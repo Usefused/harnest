@@ -1,12 +1,9 @@
 # Changelog
 
-## Unreleased
+## [2.6.1](https://github.com/Usefused/harnest/compare/v2.6.0...v2.6.1) (2026-12-05)
 
 - Removed the `hostlier-harnest` adapter (`cmd/hostlier-harnest/`) and its release artifacts from `.goreleaser.yaml`.
 - Fixed Windows MSI and `harnest runtime install` Python discovery and managed bootstrap: walk all `PATH` and persisted Windows Registry `PATH` entries past Microsoft Store `WindowsApps` alias stubs, query `py.exe -0p`, PEP 514 Windows Registry keys, and standard Windows install roots (`Programs\Python`, Python Install Manager, `pyenv-win`, `uv`, Conda, Scoop), resolve `WindowsApps` aliases to their real `sys.executable`, merge Windows environment variables case-insensitively while preserving `=X:` drive entries, enable Windows native TLS certificates (`UV_SYSTEM_CERTS=true`) by default for `uv`, retry bundled embedded `uv` / stdlib `venv` / `uv` `only-system` discovery on bootstrap failures, and persist Windows runtime install diagnostics to `~/.harnest/runtime-install.log` on failure.
-
-## [2.6.1](https://github.com/Usefused/harnest/compare/v2.6.0...v2.6.1) (2026-12-05)
-
 
 ### Fixes
 
