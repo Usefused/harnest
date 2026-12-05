@@ -456,9 +456,7 @@ class PackBinaryTests(unittest.TestCase):
             tool_names = [getattr(item, "__name__", getattr(item, "name", "")) for item in app.target.tools]
             self.assertIn("whoami", tool_names)
         finally:
-            from harnest._library import release_authored_library
             release_extensions(discover_application_extensions(compiled_dir / "source"))
-            release_authored_library(compiled_dir / "source")
 
     def test_pack_extension_missing_lib_import_reports_module_name_and_hint(self) -> None:
         """ModuleNotFoundError inside an extension lifecycle module names the missing module and suggests relative imports."""

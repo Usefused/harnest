@@ -229,6 +229,46 @@ class ProviderRuntimeTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await driver.close()
 
+    async def test_status_transition_retries_concurrent_worker_revision_bump(self):
+        """Cancelling a schedule retries when a concurrent occurrence outcome bumps revision."""
+
+        async def deliver(value):
+            """Provide one schedulable target for concurrency retry verification."""
+
+        store = MemoryTaskStore()
+        authored, application = application_for(deliver, store)
+        manager = ProviderTaskRuntimeManager(application, manage_storage=False)
+        owner = invocation()
+        self.addCleanup(revoke_context, owner)
+        original_update = store.update_cron
+        conflict_injected = False
+
+        async def racing_update(record, *, expected_revision):
+            """Simulate a background worker outcome bumping cron revision before the first cancel write."""
+
+            nonlocal conflict_injected
+            # Inject a single concurrent revision bump to reproduce the finish_task vs cancel race.
+            if not conflict_injected and record.status == "cancelled":
+                conflict_injected = True
+                current = await store.get_cron(
+                    application_id=record.application_id,
+                    user_id=record.user_id,
+                    schedule_id=record.schedule_id,
+                )
+                await original_update(current, expected_revision=current.revision)
+            return await original_update(record, expected_revision=expected_revision)
+
+        try:
+            await manager.start()
+            with activate_context(owner), cron._activate_runtime(manager.cron_runtime):
+                job = await cron.create(key="race", expression="0 9 * * *", task=authored, arguments={"value": "race"})
+                with patch.object(store, "update_cron", side_effect=racing_update):
+                    cancelled = await cron.cancel(job.id)
+                self.assertEqual(cancelled.status, "cancelled")
+                self.assertTrue(conflict_injected)
+        finally:
+            await manager.close()
+
 
 class ProviderCompilerTests(unittest.TestCase):
     def test_factory_is_shared_and_artifact_does_not_require_procrastinate(self):

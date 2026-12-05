@@ -19,6 +19,8 @@ from .task import CompiledTask, safe_task_arguments
 
 
 _AUDIT = get_logger("cron.audit")
+# Bound CAS retries on status transitions when a worker commits an occurrence outcome concurrently.
+_STATUS_UPDATE_ATTEMPTS = 4
 
 
 def next_occurrence(expression: str, after: float) -> float:
@@ -161,21 +163,39 @@ class StoredCronRuntime:
     async def set_dynamic_schedule_status(self, schedule_id: str, status: str) -> CronJob:
         """Pause, resume, or terminally cancel one owner-scoped schedule."""
 
-        current = await self._required(schedule_id)
+        # Reject invalid target states before touching durable storage.
         if status not in {"active", "paused", "cancelled"}:
             raise ValueError("invalid cron status")
-        if current.status == "cancelled" and status != "cancelled":
-            raise CronConflictError("cancelled cron jobs cannot be resumed or paused")
-        if status == "active" and _limit_reached(current):
-            raise CronConflictError("cron schedule has reached its run or failure limit")
-        if current.status == status:
-            return self._job(current)
-        now = time.time()
-        record = replace(
-            current, status=status, updated_at=now,
-            next_run_at=(next_occurrence(current.expression, now) if status == "active" else current.next_run_at),
-        )
-        return self._job(await self._save(status, record))
+        for attempt in range(_STATUS_UPDATE_ATTEMPTS):
+            current = await self._required(schedule_id)
+            # Terminal cancellation cannot be reversed even after a concurrent refresh.
+            if current.status == "cancelled" and status != "cancelled":
+                raise CronConflictError("cancelled cron jobs cannot be resumed or paused")
+            # Re-verify run and failure limits against fresh state on every retry attempt.
+            if status == "active" and _limit_reached(current):
+                raise CronConflictError("cron schedule has reached its run or failure limit")
+            # Idempotent transitions succeed without writing or emitting duplicate conflicts.
+            if current.status == status:
+                return self._job(current)
+            now = time.time()
+            record = replace(
+                current, status=status, updated_at=now,
+                next_run_at=(next_occurrence(current.expression, now) if status == "active" else current.next_run_at),
+            )
+            try:
+                saved = await _provider_call(self._store.update_cron(record, expected_revision=record.revision))
+            except CronConflictError:
+                # Worker occurrence commits and outcomes bump revision concurrently; retry on fresh state before failing.
+                if attempt + 1 < _STATUS_UPDATE_ATTEMPTS:
+                    continue
+                self._audit(status, "failed")
+                raise
+            except Exception:
+                self._audit(status, "failed")
+                raise
+            self._audit(status, "committed")
+            return self._job(saved)
+        raise CronConflictError("cron definition or revision conflicts with stored state")
 
     async def delete_dynamic_schedule(self, schedule_id: str) -> bool:
         """Delete one owned schedule without cancelling already committed jobs."""
