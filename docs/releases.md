@@ -236,16 +236,15 @@ also retain their independent daily schedule and manual trigger.
 
 After successful core checks on `main`, a final job calls
 `.github/workflows/release-please.yml` to open or update the release PR within
-the same pipeline. Manual release preparation remains available. Set
-the `RELEASE_PLEASE_TOKEN` repository secret to a fine-grained token with
-contents, issues, and pull-request write access so GitHub runs normal CI on that
-generated PR. The token is required because GitHub suppresses workflows caused
-by `GITHUB_TOKEN`, including the published-release event that starts packaging.
+the same pipeline using GitHub's built-in `GITHUB_TOKEN` (no custom PAT secret
+to rotate; ensure GitHub Actions is allowed to create pull requests in repo
+settings). Manual release preparation remains available.
 
 When the release PR is merged and its `main` CI run succeeds, Release Please
-creates the version tag and GitHub Release. That published Release independently
-starts `.github/workflows/release.yml`, which verifies the tag, source versions,
-and existing release before GoReleaser attaches platform archives and checksums.
+creates the version tag and GitHub Release, then invokes
+`.github/workflows/release.yml` directly via `workflow_call` with the released
+tag and commit SHA. `release.yml` verifies the tag, source versions, and
+existing release before GoReleaser attaches platform archives and checksums.
 A manual dispatch reruns packaging without moving the tag or replacing Release
 Please's release notes.
 

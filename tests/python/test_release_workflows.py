@@ -613,15 +613,11 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("--evals", command)
 
     def test_release_please_runs_after_successful_main_ci(self):
-        """Keep release follow-up steps guarded and safe when PR output is absent."""
+        """Keep release follow-up steps guarded, use GITHUB_TOKEN, and chain packaging via workflow_call."""
         workflow = load_yaml(".github/workflows/release-please.yml")
         events = workflow_events(workflow)
         release_job = workflow["jobs"]["release-please"]
-        token_step = next(
-            step
-            for step in release_job["steps"]
-            if step["name"] == "Require release automation token"
-        )
+        package_job = workflow["jobs"]["package-release"]
         release_step = next(
             step
             for step in release_job["steps"]
@@ -642,7 +638,6 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(set(events), {"workflow_call", "workflow_dispatch"})
         self.assertIn("github.ref == 'refs/heads/main'", release_job["if"])
         self.assertTrue(workflow["concurrency"]["cancel-in-progress"])
-        self.assertIn("RELEASE_PLEASE_TOKEN", token_step["run"])
         self.assertEqual(
             release_step["uses"],
             "googleapis/release-please-action@"
@@ -655,7 +650,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(workflow["permissions"]["issues"], "write")
         self.assertEqual(
             release_step["with"]["token"],
-            "${{ secrets.RELEASE_PLEASE_TOKEN }}",
+            "${{ secrets.GITHUB_TOKEN }}",
         )
         self.assertEqual(
             checkout_step["with"]["ref"],
@@ -663,7 +658,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(
             checkout_step["with"]["token"],
-            "${{ secrets.RELEASE_PLEASE_TOKEN }}",
+            "${{ secrets.GITHUB_TOKEN }}",
         )
         self.assertEqual(
             finalize_step["env"]["RELEASE_BRANCH"], checkout_step["with"]["ref"]
@@ -672,7 +667,20 @@ class ReleaseWorkflowTests(unittest.TestCase):
             self.assertEqual(step["if"], "${{ steps.release.outputs.prs_created == 'true' }}")
         self.assertIn("scripts/finalize_release_changelog.py", finalize_step["run"])
         self.assertIn('git push origin "HEAD:${RELEASE_BRANCH}"', finalize_step["run"])
-        self.assertEqual(tuple(workflow["jobs"]), ("release-please",))
+        self.assertEqual(tuple(workflow["jobs"]), ("release-please", "package-release"))
+        self.assertEqual(package_job["needs"], "release-please")
+        self.assertEqual(
+            package_job["if"],
+            "${{ needs.release-please.outputs.release_created == 'true' }}",
+        )
+        self.assertEqual(package_job["uses"], "./.github/workflows/release.yml")
+        self.assertEqual(
+            package_job["with"],
+            {
+                "tag_name": "${{ needs.release-please.outputs.tag_name }}",
+                "release_sha": "${{ needs.release-please.outputs.sha }}",
+            },
+        )
 
     def test_release_preparation_requires_successful_main_validation(self):
         """Never prepare releases from failed, cancelled, or skipped core checks."""
@@ -721,7 +729,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
         scripts = "\n".join(step.get("run", "") for step in release_job["steps"])
 
         self.assertEqual(events["release"]["types"], ["published"])
-        self.assertNotIn("workflow_call", events)
+        self.assertTrue(events["workflow_call"]["inputs"]["tag_name"]["required"])
+        self.assertTrue(events["workflow_call"]["inputs"]["release_sha"]["required"])
         self.assertTrue(
             events["workflow_dispatch"]["inputs"]["release_sha"]["required"]
         )

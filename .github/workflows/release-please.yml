@@ -2,9 +2,6 @@ name: Prepare Release
 
 on:
   workflow_call:
-    secrets:
-      RELEASE_PLEASE_TOKEN:
-        required: true
   workflow_dispatch:
 
 permissions:
@@ -22,24 +19,17 @@ jobs:
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      sha: ${{ steps.release.outputs.sha }}
     steps:
-      - name: Require release automation token
-        env:
-          RELEASE_PLEASE_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
-        shell: bash
-        run: |
-          if [ -z "${RELEASE_PLEASE_TOKEN}" ]; then
-            echo "Add the RELEASE_PLEASE_TOKEN repository secret before preparing releases." >&2
-            exit 1
-          fi
-
       - name: Propose or create release
         id: release
         uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4
         with:
-          # The user token lets both release PR validation and the published
-          # release event start their independent workflows.
-          token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          # GITHUB_TOKEN avoids expiring PAT secrets; packaging is chained via workflow_call below.
+          token: ${{ secrets.GITHUB_TOKEN }}
           target-branch: main
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
@@ -51,7 +41,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # releases/v6
         with:
           ref: ${{ fromJSON(steps.release.outputs.pr || '{}').headBranchName }}
-          token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          token: ${{ secrets.GITHUB_TOKEN }}
           fetch-depth: 0
 
       - name: Mark authored changelog notes with the proposed release
@@ -72,3 +62,14 @@ jobs:
           git add CHANGELOG.md
           git commit -m "chore: finalize release changelog"
           git push origin "HEAD:${RELEASE_BRANCH}"
+
+  package-release:
+    # GITHUB_TOKEN releases do not fire on: release events, so invoke packaging directly with the exact released tag and commit.
+    needs: release-please
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag_name: ${{ needs.release-please.outputs.tag_name }}
+      release_sha: ${{ needs.release-please.outputs.sha }}

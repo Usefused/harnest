@@ -4,6 +4,16 @@ on:
   release:
     types:
       - published
+  workflow_call:
+    inputs:
+      tag_name:
+        description: Existing Release Please tag to package
+        required: true
+        type: string
+      release_sha:
+        description: Expected reviewed commit for the tag
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       tag_name:
