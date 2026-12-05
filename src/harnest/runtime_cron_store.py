@@ -168,20 +168,10 @@ class StoredCronRuntime:
             raise ValueError("invalid cron status")
         for attempt in range(_STATUS_UPDATE_ATTEMPTS):
             current = await self._required(schedule_id)
-            # Terminal cancellation cannot be reversed even after a concurrent refresh.
-            if current.status == "cancelled" and status != "cancelled":
-                raise CronConflictError("cancelled cron jobs cannot be resumed or paused")
-            # Re-verify run and failure limits against fresh state on every retry attempt.
-            if status == "active" and _limit_reached(current):
-                raise CronConflictError("cron schedule has reached its run or failure limit")
+            record = _next_status_record(current, status)
             # Idempotent transitions succeed without writing or emitting duplicate conflicts.
-            if current.status == status:
+            if record is None:
                 return self._job(current)
-            now = time.time()
-            record = replace(
-                current, status=status, updated_at=now,
-                next_run_at=(next_occurrence(current.expression, now) if status == "active" else current.next_run_at),
-            )
             try:
                 saved = await _provider_call(self._store.update_cron(record, expected_revision=record.revision))
             except CronConflictError:
@@ -258,6 +248,25 @@ class StoredCronRuntime:
             raise
         if result is not None:
             self._audit("enqueue", "committed")
+
+
+def _next_status_record(current: CronRecord, status: str) -> CronRecord | None:
+    """Validate a status transition against fresh state and build the updated record, or None if unchanged."""
+
+    # Terminal cancellation cannot be reversed even after a concurrent refresh.
+    if current.status == "cancelled" and status != "cancelled":
+        raise CronConflictError("cancelled cron jobs cannot be resumed or paused")
+    # Re-verify run and failure limits against fresh state on every retry attempt.
+    if status == "active" and _limit_reached(current):
+        raise CronConflictError("cron schedule has reached its run or failure limit")
+    # Idempotent transitions need no storage write.
+    if current.status == status:
+        return None
+    now = time.time()
+    return replace(
+        current, status=status, updated_at=now,
+        next_run_at=(next_occurrence(current.expression, now) if status == "active" else current.next_run_at),
+    )
 
 
 def _limit_reached(record: CronRecord) -> bool:
