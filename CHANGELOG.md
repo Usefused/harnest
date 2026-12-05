@@ -5,6 +5,15 @@
 - Removed the `hostlier-harnest` adapter (`cmd/hostlier-harnest/`) and its release artifacts from `.goreleaser.yaml`.
 - Fixed Windows MSI and `harnest runtime install` Python discovery and managed bootstrap: walk all `PATH` and persisted Windows Registry `PATH` entries past Microsoft Store `WindowsApps` alias stubs, query `py.exe -0p`, PEP 514 Windows Registry keys, and standard Windows install roots (`Programs\Python`, Python Install Manager, `pyenv-win`, `uv`, Conda, Scoop), resolve `WindowsApps` aliases to their real `sys.executable`, merge Windows environment variables case-insensitively while preserving `=X:` drive entries, enable Windows native TLS certificates (`UV_SYSTEM_CERTS=true`) by default for `uv`, retry bundled embedded `uv` / stdlib `venv` / `uv` `only-system` discovery on bootstrap failures, and persist Windows runtime install diagnostics to `~/.harnest/runtime-install.log` on failure.
 
+## [2.6.1](https://github.com/Usefused/harnest/compare/v2.6.0...v2.6.1) (2026-12-05)
+
+
+### Fixes
+
+* add CAS retry logic for concurrent cron status transitions and updates ([7daccf4](https://github.com/Usefused/harnest/commit/7daccf46c165c3e224386f1a8cc0867c3d87e482))
+* **cron:** reduce complexity of status transition retry and restore authored library cleanup in pack binary test ([045b964](https://github.com/Usefused/harnest/commit/045b964fa2810caea86be98e154811b6463c004e))
+* improve Windows Python discovery and runtime bootstrap, remove hostlier-harnest ([58ab413](https://github.com/Usefused/harnest/commit/58ab4139882fc355d3536d443d0dff35ed96eca5))
+
 ## [2.6.0](https://github.com/Usefused/harnest/compare/v2.5.0...v2.6.0) (2026-11-26)
 
 - Prefer an already-installed system `uv` on `PATH` (or `HARNEST_UV` override) before falling back to embedded `uv` across `runtime install`, `env sync`, `studio`, `pack build`, and `runtime build`. Switched `harnest runtime install` to use `uv` with the host Python when available, removed `UV_NO_CONFIG=1` so user/system `uv.toml` and `UV_INDEX_URL`/`UV_DEFAULT_INDEX` are respected everywhere, and bridged legacy `PIP_INDEX_URL` to `UV_DEFAULT_INDEX` when no `UV_*` index is set.
