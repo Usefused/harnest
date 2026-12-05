@@ -100,6 +100,7 @@ type system struct {
 	getenv               func(string) string
 	userHomeDir          func() (string, error)
 	lookPath             func(string) (string, error)
+	discoverPythons      func(context.Context) []string
 	commandContext       func(context.Context, string, ...string) *exec.Cmd
 	embeddedWheel        func(string) (runtimewheel.Artifact, error)
 	embeddedUV           func() (uvbootstrap.Artifact, error)

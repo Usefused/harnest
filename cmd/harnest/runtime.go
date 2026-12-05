@@ -31,17 +31,6 @@ type runtimeBootstrapError struct {
 func (e runtimeBootstrapError) Error() string { return e.cause.Error() }
 func (e runtimeBootstrapError) Unwrap() error { return e.cause }
 
-// Versioned commands come first because macOS may keep an older system
-// python3 ahead of a supported package-manager installation on PATH.
-var bootstrapPythonCandidates = []string{
-	"python3.14",
-	"python3.13",
-	"python3.12",
-	"python3.11",
-	"python3",
-	"python",
-}
-
 // newRuntimeCommand separates CLI bootstrap installation from portable agent runtime builds.
 func (a *application) newRuntimeCommand() *cobra.Command {
 	command := &cobra.Command{
@@ -70,7 +59,7 @@ func (a *application) newRuntimeInstallCommand() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("load embedded Python runtime: %w", err)
 			}
-			if err := a.installRuntime(command, directory, options.bootstrapPython, artifact); err != nil {
+			if err := a.installRuntimeWithDiagnostics(command, directory, options.bootstrapPython, artifact); err != nil {
 				return err
 			}
 			fmt.Fprintf(command.OutOrStdout(), "Installed embedded Harnest runtime %s at %s\n", a.version, directory)
@@ -130,12 +119,47 @@ func (a *application) installRuntimeWithPython(
 		return err
 	}
 	// Prefer system or embedded uv with the host Python so UV_INDEX_URL, UV_DEFAULT_INDEX, and uv.toml are honored.
-	if uvPath, cleanupUV, uvErr := a.resolveUV(); uvErr == nil {
+	if uvPath, embeddedUV, cleanupUV, uvErr := a.resolveUVWithOrigin(); uvErr == nil {
 		defer cleanupUV()
-		return a.installRuntimeWithUV(command, target, uvPath, bootstrap, wheelPath, false)
+		if err := a.installHostPythonWithUV(command, target, uvPath, embeddedUV, bootstrap, wheelPath); err == nil {
+			return nil
+		} else if !isRuntimeBootstrapError(err) {
+			return err
+		}
+		// Fall back to the host interpreter's stdlib venv + pip when uv cannot initialize the host Python venv.
+		return a.installRuntimeWithStdlibVenv(command, target, bootstrap, wheelPath)
 	}
+	return a.installRuntimeWithStdlibVenv(command, target, bootstrap, wheelPath)
+}
+
+// installHostPythonWithUV creates the host-Python venv via resolved uv and retries embedded uv if system uv fails.
+func (a *application) installHostPythonWithUV(
+	command *cobra.Command,
+	target, uvPath string,
+	embeddedUV bool,
+	bootstrap, wheelPath string,
+) error {
+	err := a.installRuntimeWithUV(command, target, uvPath, bootstrap, wheelPath, false)
+	// Return immediately on success or when embedded uv / explicit HARNEST_UV was already used.
+	if err == nil || embeddedUV || strings.TrimSpace(a.system.getenv("HARNEST_UV")) != "" {
+		return err
+	}
+	embPath, embCleanup, embErr := a.stageEmbeddedUV()
+	// Keep the original system-uv error if no embedded uv fallback is available in this build.
+	if embErr != nil {
+		return err
+	}
+	defer embCleanup()
+	return a.installRuntimeWithUV(command, target, embPath, bootstrap, wheelPath, false)
+}
+
+// installRuntimeWithStdlibVenv creates the managed runtime using the host interpreter's stdlib venv and pip.
+func (a *application) installRuntimeWithStdlibVenv(
+	command *cobra.Command,
+	target, bootstrap, wheelPath string,
+) error {
 	workingDirectory := runtimeCommandWorkingDirectory(target, wheelPath)
-	// Fall back to stdlib venv + pip only when neither system nor embedded uv is available.
+	// Run stdlib venv creation in a stable existing directory so stale caller CWDs cannot fail bootstrap.
 	if err := a.runRuntimeCommandInDirectory(command, workingDirectory, nil, bootstrap, "-m", "venv", target); err != nil {
 		return runtimeBootstrapError{cause: fmt.Errorf("create managed Python environment: %w", err)}
 	}
@@ -175,23 +199,49 @@ func (a *application) installRuntimeWithManagedPython(
 		return fmt.Errorf("bootstrap managed Python after %v: %w", discoveryErr, err)
 	}
 	defer cleanup()
+	writeManagedPythonBootstrapNotice(command.OutOrStdout(), uvPath, embeddedUV)
+	managedErr := a.installRuntimeWithUV(command, target, uvPath, uvbootstrap.ManagedPythonVersion, wheelPath, true)
+	if managedErr == nil {
+		return nil
+	}
+	// Retry with bundled embedded uv when an older or misconfigured system uv on PATH failed to install Python 3.14.
+	if !embeddedUV && strings.TrimSpace(a.system.getenv("HARNEST_UV")) == "" {
+		if embPath, embCleanup, embErr := a.stageEmbeddedUV(); embErr == nil {
+			defer embCleanup()
+			if retryErr := a.installRuntimeWithUV(command, target, embPath, uvbootstrap.ManagedPythonVersion, wheelPath, true); retryErr == nil {
+				return nil
+			}
+			// If managed Python downloads are blocked (e.g. offline corporate firewall), let embedded uv probe host/registry Pythons.
+			if fallbackErr := a.installRuntimeWithUVSystemDiscovery(command, target, embPath, wheelPath); fallbackErr == nil {
+				return nil
+			}
+		}
+	}
+	// Last resort when managed download fails: let uv use any compatible system or Windows Registry Python directly.
+	if fallbackErr := a.installRuntimeWithUVSystemDiscovery(command, target, uvPath, wheelPath); fallbackErr == nil {
+		return nil
+	}
+	return managedErr
+}
+
+// writeManagedPythonBootstrapNotice prints which uv executable is being used for managed Python installation.
+func writeManagedPythonBootstrapNotice(out io.Writer, uvPath string, embeddedUV bool) {
 	// Report accurately whether managed Python is being installed via system uv or embedded uv.
 	if embeddedUV {
 		fmt.Fprintf(
-			command.OutOrStdout(),
+			out,
 			"No compatible system Python found; installing managed Python %s with embedded uv %s.\n",
 			uvbootstrap.ManagedPythonVersion,
 			uvbootstrap.Version,
 		)
-	} else {
-		fmt.Fprintf(
-			command.OutOrStdout(),
-			"No compatible system Python found; installing managed Python %s with system uv (%s).\n",
-			uvbootstrap.ManagedPythonVersion,
-			uvPath,
-		)
+		return
 	}
-	return a.installRuntimeWithUV(command, target, uvPath, uvbootstrap.ManagedPythonVersion, wheelPath, true)
+	fmt.Fprintf(
+		out,
+		"No compatible system Python found; installing managed Python %s with system uv (%s).\n",
+		uvbootstrap.ManagedPythonVersion,
+		uvPath,
+	)
 }
 
 // installRuntimeWithUV creates the runtime venv and installs the embedded wheel using the selected uv binary.
@@ -200,9 +250,14 @@ func (a *application) installRuntimeWithUV(
 	target, uvPath, pythonSpec, wheelPath string,
 	managedOnly bool,
 ) error {
-	environment := a.uvEnvironment(map[string]string{
+	overrides := map[string]string{
 		"UV_PYTHON_INSTALL_DIR": managedPythonDirectory(target),
-	})
+	}
+	// Ensure uv.toml `python-downloads = "manual"` does not block managed Python installation unless downloads are explicitly disabled.
+	if managedOnly && !strings.EqualFold(strings.TrimSpace(a.system.getenv("UV_PYTHON_DOWNLOADS")), "never") {
+		overrides["UV_PYTHON_DOWNLOADS"] = "automatic"
+	}
+	environment := a.uvEnvironment(overrides)
 	workingDirectory := runtimeCommandWorkingDirectory(target, uvPath)
 	venvArgs := []string{"venv", "--python", pythonSpec}
 	// Request uv-managed CPython explicitly when no compatible system interpreter was found.
@@ -230,6 +285,44 @@ func (a *application) installRuntimeWithUV(
 	return nil
 }
 
+// installRuntimeWithUVSystemDiscovery asks uv to create the runtime using any compatible host/registry Python without requiring a download.
+func (a *application) installRuntimeWithUVSystemDiscovery(
+	command *cobra.Command,
+	target, uvPath, wheelPath string,
+) error {
+	environment := a.uvEnvironment(map[string]string{
+		"UV_PYTHON_INSTALL_DIR": managedPythonDirectory(target),
+	})
+	workingDirectory := runtimeCommandWorkingDirectory(target, uvPath)
+	// Prefer any supported system Python (including PEP 514 Windows Registry installs) when managed download fails.
+	if err := a.runRuntimeCommandInDirectory(
+		command,
+		workingDirectory,
+		environment,
+		uvPath,
+		"venv", "--python", uvbootstrap.SupportedPythonSpec, "--python-preference", "only-system", "--clear", target,
+	); err != nil {
+		return err
+	}
+	// Install the staged Harnest wheel into the discovered system-Python environment.
+	return a.runRuntimeCommandInDirectory(
+		command,
+		workingDirectory,
+		environment,
+		uvPath,
+		"pip", "install", "--python", runtimePythonPath(target), "--upgrade", wheelPath,
+	)
+}
+
+// stageEmbeddedUV extracts the release-bundled uv binary to a temporary directory for isolated execution.
+func (a *application) stageEmbeddedUV() (string, func(), error) {
+	artifact, err := a.system.embeddedUV()
+	if err != nil {
+		return "", nil, err
+	}
+	return stageUV(artifact)
+}
+
 // resolveUV prefers HARNEST_UV or a system-installed uv on PATH before staging the embedded uv binary.
 func (a *application) resolveUV() (string, func(), error) {
 	path, _, cleanup, err := a.resolveUVWithOrigin()
@@ -252,26 +345,49 @@ func (a *application) resolveUVWithOrigin() (string, bool, func(), error) {
 		return executable, false, func() {}, nil
 	}
 	// Fall back to the embedded uv binary bundled in released Harnest executables.
-	artifact, err := a.system.embeddedUV()
+	stagedPath, cleanup, err := a.stageEmbeddedUV()
 	if err != nil {
 		return "", false, nil, err
 	}
-	stagedPath, cleanup, err := stageUV(artifact)
-	return stagedPath, true, cleanup, err
+	return stagedPath, true, cleanup, nil
 }
 
-// uvEnvironment builds subprocess env vars for uv, preserving user uv.toml and bridging legacy PIP_INDEX_URL.
+// uvEnvironment builds subprocess env vars for uv, preserving user uv.toml, Windows system certs, and legacy PIP_INDEX_URL.
 func (a *application) uvEnvironment(overrides map[string]string) []string {
-	merged := make(map[string]string, len(overrides)+2)
+	return a.uvEnvironmentForOS(runtime.GOOS, os.Environ(), overrides)
+}
+
+// uvEnvironmentForOS applies platform-aware uv environment defaults over base without overwriting explicit caller settings.
+func (a *application) uvEnvironmentForOS(goos string, base []string, overrides map[string]string) []string {
+	merged := make(map[string]string, len(overrides)+3)
 	for key, value := range overrides {
 		merged[key] = value
 	}
 	merged["UV_NO_PROGRESS"] = "1"
+	// Enable the Windows native certificate store by default so corporate proxies and root CAs do not break uv downloads.
+	if a.shouldEnableWindowsSystemCerts(goos, merged) {
+		merged["UV_SYSTEM_CERTS"] = "true"
+	}
 	// Bridge legacy PIP_INDEX_URL to UV_DEFAULT_INDEX only when no explicit UV index env var is set.
 	if a.shouldBridgePIPIndex(merged) {
 		merged["UV_DEFAULT_INDEX"] = strings.TrimSpace(a.system.getenv("PIP_INDEX_URL"))
 	}
-	return mergedEnvironment(merged)
+	return mergedEnvironmentForOS(goos, base, merged)
+}
+
+// shouldEnableWindowsSystemCerts reports whether uv should default to the Windows native TLS certificate store.
+func (a *application) shouldEnableWindowsSystemCerts(goos string, overrides map[string]string) bool {
+	// Only default to system certs on Windows where enterprise root CAs are installed in the OS trust store.
+	if goos != "windows" {
+		return false
+	}
+	// Preserve any explicit caller or override TLS setting so users can opt out cleanly.
+	if strings.TrimSpace(a.system.getenv("UV_SYSTEM_CERTS")) != "" ||
+		strings.TrimSpace(a.system.getenv("UV_NATIVE_TLS")) != "" {
+		return false
+	}
+	return strings.TrimSpace(overrides["UV_SYSTEM_CERTS"]) == "" &&
+		strings.TrimSpace(overrides["UV_NATIVE_TLS"]) == ""
 }
 
 // shouldBridgePIPIndex reports whether PIP_INDEX_URL should populate UV_DEFAULT_INDEX for uv commands.
@@ -288,37 +404,66 @@ func (a *application) shouldBridgePIPIndex(overrides map[string]string) bool {
 		strings.TrimSpace(overrides["UV_INDEX_URL"]) == ""
 }
 
+// resolveBootstrapPython finds a supported 3.11+ host Python across PATH and Windows-native install locations.
 func (a *application) resolveBootstrapPython(ctx context.Context, requested string) (string, error) {
 	if requested != "" {
 		return a.resolveRequestedBootstrapPython(ctx, requested)
 	}
-	problems := make([]string, 0, len(bootstrapPythonCandidates))
-	seen := make(map[string]struct{})
-	for _, candidate := range bootstrapPythonCandidates {
-		executable, err := a.system.lookPath(candidate)
-		if err != nil || executableAlreadyChecked(seen, executable) {
-			continue
+	candidates := a.collectBootstrapCandidates(ctx)
+	problems := make([]string, 0, len(candidates))
+	for _, executable := range candidates {
+		resolved, err := a.validateBootstrapPythonExecutable(ctx, executable)
+		// Return the first verified 3.11+ interpreter, resolving Store aliases to their real binary path.
+		if err == nil {
+			return resolved, nil
 		}
-		if err := a.validateBootstrapPython(ctx, executable); err == nil {
-			return executable, nil
-		} else {
-			problems = append(problems, err.Error())
-		}
+		problems = append(problems, err.Error())
 	}
 	return "", unsupportedPythonError(problems)
 }
 
+// collectBootstrapCandidates merges PATH lookups and Windows-native locations with Store aliases tried last.
+func (a *application) collectBootstrapCandidates(ctx context.Context) []string {
+	var primary, deferred []string
+	seen := make(map[string]struct{})
+	add := func(executable string) {
+		key := canonicalExecutableKey(executable, runtime.GOOS)
+		// Deduplicate equivalent paths using the host OS's case sensitivity rules.
+		if key == "" || executableAlreadyChecked(seen, key) {
+			return
+		}
+		// Defer WindowsApps Store aliases behind direct installs so broken stubs never shadow real interpreters.
+		if isWindowsAppsAlias(executable) {
+			deferred = append(deferred, executable)
+			return
+		}
+		primary = append(primary, executable)
+	}
+	for _, candidate := range bootstrapCandidatesForOS(runtime.GOOS) {
+		if executable, err := a.system.lookPath(candidate); err == nil {
+			add(executable)
+		}
+	}
+	for _, executable := range a.extraDiscoveredPythons(ctx) {
+		add(executable)
+	}
+	return append(primary, deferred...)
+}
+
+// resolveRequestedBootstrapPython validates an explicit --bootstrap-python or HARNEST_BOOTSTRAP_PYTHON override.
 func (a *application) resolveRequestedBootstrapPython(ctx context.Context, requested string) (string, error) {
 	executable, err := a.system.lookPath(requested)
 	if err != nil {
 		return "", fmt.Errorf("bootstrap Python executable %q is unavailable: %w", requested, err)
 	}
-	if err := a.validateBootstrapPython(ctx, executable); err != nil {
+	resolved, err := a.validateBootstrapPythonExecutable(ctx, executable)
+	if err != nil {
 		return "", err
 	}
-	return executable, nil
+	return resolved, nil
 }
 
+// executableAlreadyChecked records executable in seen and reports whether it was already visited.
 func executableAlreadyChecked(seen map[string]struct{}, executable string) bool {
 	if _, exists := seen[executable]; exists {
 		return true
@@ -341,23 +486,114 @@ func unsupportedPythonError(problems []string) error {
 
 // validateBootstrapPython rejects hosts older than the runtime package supports.
 func (a *application) validateBootstrapPython(ctx context.Context, executable string) error {
+	_, err := a.validateBootstrapPythonExecutable(ctx, executable)
+	return err
+}
+
+// validateBootstrapPythonExecutable verifies Python 3.11+ and resolves WindowsApps aliases to their real executable path.
+func (a *application) validateBootstrapPythonExecutable(ctx context.Context, executable string) (string, error) {
 	process := a.system.commandContext(
 		ctx,
 		executable,
 		"-c",
-		"import platform, sys; print(platform.python_version()); raise SystemExit(0 if sys.version_info >= (3, 11) else 1)",
+		"import platform, sys; import os; print(platform.python_version()); print(os.path.realpath(sys.executable)); raise SystemExit(0 if sys.version_info >= (3, 11) else 1)",
 	)
 	var stdout bytes.Buffer
 	process.Stdout = &stdout
 	process.Stderr = io.Discard
 	if err := process.Run(); err != nil {
-		version := strings.TrimSpace(stdout.String())
+		version := firstNonEmptyLine(stdout.String())
+		// Report the detected version cleanly when an older interpreter was executed.
 		if version != "" {
-			return fmt.Errorf("Python %s at %s is unsupported", version, executable)
+			return "", fmt.Errorf("Python %s at %s is unsupported", version, executable)
 		}
-		return fmt.Errorf("inspect Python at %s: %w", executable, err)
+		return "", fmt.Errorf("inspect Python at %s: %w", executable, err)
 	}
-	return nil
+	// Resolve Microsoft Store App Execution Aliases to the underlying python.exe so uv venv does not choke on the reparse point.
+	if isWindowsAppsAlias(executable) {
+		if resolved := secondNonEmptyLine(stdout.String()); resolved != "" && existingFile(resolved) {
+			return resolved, nil
+		}
+	}
+	return executable, nil
+}
+
+// firstNonEmptyLine returns the first trimmed non-empty line from probe output.
+func firstNonEmptyLine(output string) string {
+	for _, line := range strings.Split(output, "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+// secondNonEmptyLine returns the second trimmed non-empty line (resolved sys.executable) from probe output.
+func secondNonEmptyLine(output string) string {
+	foundFirst := false
+	for _, line := range strings.Split(output, "\n") {
+		trimmed := strings.TrimSpace(line)
+		// Skip blank lines before and between probe outputs.
+		if trimmed == "" {
+			continue
+		}
+		if !foundFirst {
+			foundFirst = true
+			continue
+		}
+		return trimmed
+	}
+	return ""
+}
+
+// installRuntimeWithDiagnostics runs installRuntime and captures output to a Windows log file if bootstrap fails.
+func (a *application) installRuntimeWithDiagnostics(
+	command *cobra.Command,
+	directory, bootstrapPython string,
+	artifact runtimewheel.Artifact,
+) error {
+	// Only tee console output on Windows where MSI deferred custom actions hide stdout/stderr on rollback.
+	if runtime.GOOS != "windows" {
+		return a.installRuntime(command, directory, bootstrapPython, artifact)
+	}
+	var transcript bytes.Buffer
+	origOut, origErr := command.OutOrStdout(), command.ErrOrStderr()
+	command.SetOut(io.MultiWriter(origOut, &transcript))
+	command.SetErr(io.MultiWriter(origErr, &transcript))
+	defer func() {
+		command.SetOut(origOut)
+		command.SetErr(origErr)
+	}()
+	err := a.installRuntime(command, directory, bootstrapPython, artifact)
+	if err != nil {
+		writeWindowsRuntimeInstallLog(directory, err, transcript.String())
+	}
+	return err
+}
+
+// writeWindowsRuntimeInstallLog persists runtime install errors and subprocess output on Windows MSI failures.
+func writeWindowsRuntimeInstallLog(directory string, installErr error, transcript string) {
+	if installErr == nil {
+		return
+	}
+	target, err := absoluteRuntimeTarget(directory)
+	if err != nil {
+		return
+	}
+	parent := filepath.Dir(target)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return
+	}
+	var content strings.Builder
+	content.WriteString("error: ")
+	content.WriteString(installErr.Error())
+	content.WriteByte('\n')
+	if trimmed := strings.TrimSpace(transcript); trimmed != "" {
+		content.WriteString("\noutput:\n")
+		content.WriteString(trimmed)
+		content.WriteByte('\n')
+	}
+	_ = os.WriteFile(filepath.Join(parent, "runtime-install.log"), []byte(content.String()), 0o600)
 }
 
 func (a *application) runRuntimeCommand(command *cobra.Command, executable string, arguments ...string) error {

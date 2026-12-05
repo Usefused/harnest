@@ -612,6 +612,9 @@ Small helpers used across areas.
 - [`project_pack_init.go`](../../cmd/harnest/project_pack_init.go): `harnest pack` and `harnest pack init NAME`: scaffolds a new Harnest pack (pack.yaml and pack.py).
 - [`provision.go`](../../cmd/harnest/provision.go): `harnest provision`: forwards provisioning to the Python provisioner.
 - [`python.go`](../../cmd/harnest/python.go): Chooses the Python interpreter for a command and loads the agent bundle it runs against.
+- [`python_discovery.go`](../../cmd/harnest/python_discovery.go): Discovers host Python interpreters across PATH, Windows launcher output, and standard install roots.
+- [`python_discovery_other.go`](../../cmd/harnest/python_discovery_other.go): Provides the non-Windows platform hook for extra Python interpreter discovery.
+- [`python_discovery_windows.go`](../../cmd/harnest/python_discovery_windows.go): Discovers installed Windows Python interpreters from PATH, persisted Registry PATH, py.exe, PEP 514 registry keys, and standard install roots.
 - [`reload.go`](../../cmd/harnest/reload.go): Hot reload for `harnest serve`: rebuilds an artifact generation when files change and swaps the server.
 - [`reload_compiler.go`](../../cmd/harnest/reload_compiler.go): Long-lived Python compiler process (harnest.compiler_daemon) that hot reload uses for fast recompiles.
 - [`root.go`](../../cmd/harnest/root.go): Builds the root `harnest` command, registers every subcommand, and holds shared process settings.
@@ -636,15 +639,6 @@ Small helpers used across areas.
 - [`main.go`](../../cmd/harnest-agent/main.go): harnest-agent is the dependency-free native launcher embedded in agent executables.
 - [`process_unix.go`](../../cmd/harnest-agent/process_unix.go): Waits for the agent process on macOS and Linux.
 - [`process_windows.go`](../../cmd/harnest-agent/process_windows.go): Runs the agent inside a Windows job object so it stops when the launcher stops.
-
-### cmd/hostlier-harnest/
-
-- [`artifact.go`](../../cmd/hostlier-harnest/artifact.go): Command hostlier-harnest packages a Harnest agent for an ordinary Hostlier container workload.
-- [`base_image.go`](../../cmd/hostlier-harnest/base_image.go): Resolves the pinned Harnest base image for a Hostlier workload.
-- [`hooks.go`](../../cmd/hostlier-harnest/hooks.go): Validates project inputs and prepares the reviewed Hostlier build context.
-- [`init.go`](../../cmd/hostlier-harnest/init.go): Proposes starter agent files and their Hostlier workload settings.
-- [`main.go`](../../cmd/hostlier-harnest/main.go): Dispatches Hostlier package discovery, initialization, and build hooks.
-- [`project.go`](../../cmd/hostlier-harnest/project.go): Reads and validates packages.harnest settings from the Hostlier project.
 
 ### engine/
 
