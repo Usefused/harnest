@@ -56,9 +56,15 @@ class _ManagedCodec(_Codec):
 class StorageRegistryDurabilityTests(unittest.TestCase):
     """How the registry chooses and owns the durability store."""
 
-    def test_existing_registries_have_no_durability_store(self) -> None:
-        registry = StorageRegistry(sessions=MemoryStore(), checkpoints=MemoryStore())
-        self.assertIsNone(registry.durability)
+    def test_built_in_checkpoint_store_serves_as_durability_store(self) -> None:
+        store = MemoryStore()
+        registry = StorageRegistry(sessions=store, checkpoints=store)
+        self.assertIs(registry.durability, store)
+        self.assertFalse(registry.durability_declared)
+        self.assertEqual(registry.owned_resources(), (store,))
+
+    def test_registries_without_durable_storage_have_none(self) -> None:
+        self.assertIsNone(StorageRegistry().durability)
 
     def test_checkpoint_store_that_is_durable_is_reused(self) -> None:
         store = _CheckpointAndDurability()
@@ -72,9 +78,11 @@ class StorageRegistryDurabilityTests(unittest.TestCase):
         self.assertIs(registry.durability, durable)
         self.assertIn(durable, registry.owned_resources())
 
-    def test_two_different_durability_stores_are_rejected(self) -> None:
-        with self.assertRaisesRegex(ValueError, "same object"):
-            StorageRegistry(checkpoints=_CheckpointAndDurability(), durability=MemoryDurabilityStore())
+    def test_declared_store_takes_priority_over_the_checkpoint_store(self) -> None:
+        declared = MemoryDurabilityStore()
+        registry = StorageRegistry(checkpoints=_CheckpointAndDurability(), durability=declared)
+        self.assertIs(registry.durability, declared)
+        self.assertTrue(registry.durability_declared)
 
     def test_codec_must_implement_the_protocol(self) -> None:
         with self.assertRaisesRegex(TypeError, "durability_codec"):
@@ -105,7 +113,7 @@ class DurabilityDiscoveryTests(unittest.TestCase):
             "@lifecycle.storage.sessions\ndef sessions():\n    return store\n"
             "@lifecycle.storage.checkpoints\ndef checkpoints():\n    return store\n"
         )
-        self.assertIsNone(discovered.storage_registry.durability)
+        self.assertIs(discovered.storage_registry.durability, discovered.checkpointer)
         self.assertIs(discovered.checkpointer, discovered.session_store)
 
     def test_durability_and_codec_factories_are_discovered(self) -> None:
@@ -233,12 +241,13 @@ class DurabilityConfigTests(unittest.IsolatedAsyncioTestCase):
 
     def test_compiler_uses_config_only_without_a_code_store(self) -> None:
         project = self.project("store: memory")
-        empty = StorageRegistry(sessions=MemoryStore(), checkpoints=MemoryStore())
+        scaffolded = StorageRegistry(sessions=MemoryStore(), checkpoints=MemoryStore())
         declared = MemoryDurabilityStore()
-        configured = _configured_durability(empty, project, "agent one")
+        configured = _configured_durability(scaffolded, project, "agent one")
         self.assertIsInstance(configured, ConfiguredDurabilityStore)
         self.assertIs(_configured_durability(StorageRegistry(durability=declared), project, "a"), declared)
-        self.assertIsNone(_configured_durability(empty, self.project(None), "a"))
+        self.assertIs(_configured_durability(scaffolded, self.project(None), "a"), scaffolded.checkpoints)
+        self.assertIsNone(_configured_durability(StorageRegistry(), self.project(None), "a"))
 
     def test_invalid_config_is_a_compile_error(self) -> None:
         empty = StorageRegistry()

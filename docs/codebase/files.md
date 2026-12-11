@@ -402,6 +402,7 @@ Small helpers used across areas.
 
 - [`_annotations.py`](../../src/harnest/_annotations.py): PEP 649-safe annotation helpers for Harnest tool and runtime wrappers.
 - [`_durability_config.py`](../../src/harnest/_durability_config.py): Read ``spec.durability`` from config.yaml and build the store it selects at startup.
+- [`_durability_delegate.py`](../../src/harnest/_durability_delegate.py): Lets the built-in session/checkpoint stores also serve as durability stores.
 - [`_durability_records.py`](../../src/harnest/_durability_records.py): Harnest's single gateway to a durability store: codec, tier checks and audit signals.
 - [`_durability_types.py`](../../src/harnest/_durability_types.py): Record, page and error types shared by the durability contract and its stores.
 - [`_durability_validation.py`](../../src/harnest/_durability_validation.py): Shared argument and JSON checks for every durability store and the record facade.

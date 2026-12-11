@@ -855,8 +855,12 @@ class RedisStoreTests(unittest.IsolatedAsyncioTestCase):
         await store.start()
 
         schema_keys = [key for key in client.values if key.endswith(":schema")]
-        self.assertEqual(len(schema_keys), 1)
-        self.assertEqual(client.values[schema_keys[0]], "5")
+        # The durable-record store keeps its own marker under the same prefix.
+        durable = [key for key in schema_keys if key.endswith(":durability:schema")]
+        store_keys = [key for key in schema_keys if key not in durable]
+        self.assertEqual(len(store_keys), 1)
+        self.assertEqual(client.values[store_keys[0]], "5")
+        self.assertEqual([client.values[key] for key in durable], ["1"])
 
     async def test_start_migrates_additive_schema_version_one(self):
         client = _RedisClient()

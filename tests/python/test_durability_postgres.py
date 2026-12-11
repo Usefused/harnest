@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import unittest
 import uuid
+from typing import Any
 
 from harnest.durability import PostgresDurabilityStore
 from harnest.testing import DurabilityStoreConformanceMixin
@@ -34,6 +35,17 @@ class PostgresDurabilityConformanceTests(DurabilityStoreConformanceMixin, unitte
         return PostgresDurabilityStore(
             _DSN or "", pool_options={"server_settings": {"search_path": schema}, "min_size": 1, "max_size": 4}
         )
+
+
+@unittest.skipUnless(_DSN, "set HARNEST_TEST_POSTGRES_DSN for live PostgreSQL")
+class BuiltInPostgresStoreDurabilityConformanceTests(PostgresDurabilityConformanceTests):
+    """PostgresStore serves durable records on its own pool."""
+
+    async def make_store(self) -> Any:
+        from harnest.store import PostgresStore
+
+        inner = await super().make_store()
+        return PostgresStore(_DSN or "", pool_options=inner._pool_options)
 
 
 @unittest.skipUnless(_DSN, "set HARNEST_TEST_POSTGRES_DSN for live PostgreSQL")

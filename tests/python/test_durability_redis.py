@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import unittest
 import uuid
+from typing import Any
 
 from fakeredis.aioredis import FakeRedis
 
@@ -17,6 +18,17 @@ class FakeRedisDurabilityConformanceTests(DurabilityStoreConformanceMixin, unitt
 
     async def make_store(self) -> RedisDurabilityStore:
         return RedisDurabilityStore("redis://unused", _client=FakeRedis())
+
+
+class BuiltInRedisStoreDurabilityConformanceTests(
+    DurabilityStoreConformanceMixin, unittest.IsolatedAsyncioTestCase
+):
+    """RedisStore serves durable records on its own client and prefix."""
+
+    async def make_store(self) -> Any:
+        from harnest.store import RedisStore
+
+        return RedisStore("redis://unused", _client=FakeRedis())
 
 
 class RedisDurabilityKeyTests(unittest.IsolatedAsyncioTestCase):

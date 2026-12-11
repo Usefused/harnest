@@ -18,6 +18,8 @@ from .output import (
     _agent_metadata_from_runtime_event,
 )
 from .session import InMemorySessionStore, SessionStore
+from ._durability_delegate import DurabilityDelegate
+from .durability_store_memory import MemoryDurabilityStore
 
 RunStatus = Literal["running", "waiting", "completed", "failed", "cancelled"]
 # "harnest" for Harnest-owned stores, otherwise the owning framework's name.
@@ -560,8 +562,8 @@ class _MemoryState:
     )
 
 
-class MemoryStore(HarnestStore, InMemorySessionStore):
-    """Process-local session, checkpoint, and continuation store with atomic CAS."""
+class MemoryStore(HarnestStore, InMemorySessionStore, DurabilityDelegate):
+    """Process-local session, checkpoint, continuation and durable-record store with atomic CAS."""
 
     def __init__(self) -> None:
         """Keep session and checkpoint state behind one process-local lock."""
@@ -570,6 +572,7 @@ class MemoryStore(HarnestStore, InMemorySessionStore):
         self._state = _MemoryState()
         self._lock = asyncio.Lock()
         self._closed = False
+        self._durability_records = MemoryDurabilityStore()
 
     async def start(self) -> None:
         """Reject reopening because closed development state is intentionally lost."""

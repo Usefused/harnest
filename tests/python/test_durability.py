@@ -26,6 +26,17 @@ class MemoryDurabilityConformanceTests(DurabilityStoreConformanceMixin, unittest
         return MemoryDurabilityStore()
 
 
+class BuiltInMemoryStoreDurabilityConformanceTests(
+    DurabilityStoreConformanceMixin, unittest.IsolatedAsyncioTestCase
+):
+    """The scaffolded session and checkpoint store is also a full durability store."""
+
+    async def make_store(self) -> Any:
+        from harnest.store import MemoryStore
+
+        return MemoryStore()
+
+
 class _Base64Codec:
     """Stand-in for a KMS codec: wraps values in a versioned envelope."""
 

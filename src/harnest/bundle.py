@@ -1968,14 +1968,15 @@ def _discover_tasks(directory: Path, application_name: str) -> tuple[CompiledTas
 
 
 def _configured_durability(registry: Any, project: Path, agent_name: str) -> Any:
-    """Return the code-declared durability store, else one built from spec.durability.
+    """Choose the durability store: declared in code, then config, then the checkpoint store.
 
-    Code takes priority over config, matching the other lifecycle features: an
-    agent that declares ``@lifecycle.storage.durability`` (or a checkpoint store
-    that is also a durability store) ignores ``spec.durability``.
+    Code takes priority over config, matching the other lifecycle features.
+    Reusing the checkpoint store is only a fallback, so adding
+    ``spec.durability`` to an agent whose scaffolded checkpoint store is also
+    a durability store still takes effect.
     """
 
-    if registry.durability is not None:
+    if registry.durability_declared:
         return registry.durability
     from ._durability_config import ConfiguredDurabilityStore, read_durability_spec
 
@@ -1984,7 +1985,7 @@ def _configured_durability(registry: Any, project: Path, agent_name: str) -> Any
     except ValueError as exc:
         raise BundleConventionError(f"invalid spec.durability in config.yaml: {exc}") from None
     if spec is None:
-        return None
+        return registry.durability
     safe_name = re.sub(r"[^A-Za-z0-9._-]", "-", agent_name) or "agent"
     return ConfiguredDurabilityStore(spec, agent_name=safe_name)
 

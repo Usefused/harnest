@@ -49,6 +49,8 @@ from .continuation import (
     external_id_key,
 )
 from .durable import ResumeArtifact
+from ._durability_delegate import DurabilityDelegate
+from .durability_store_redis import RedisDurabilityStore
 from .logging import get_logger
 from .runtime_contract import SessionConflictError, SessionRecord
 from .session import SessionLease, _require_list_options
@@ -61,7 +63,7 @@ _A2A_MISSING_TIMESTAMP_SCORE = -62_135_596_800_000_000
 _A2A_MUTATION_RETRIES = 8
 
 
-class RedisStore(HarnestStore):
+class RedisStore(HarnestStore, DurabilityDelegate):
     """Combined Redis store with atomic CAS and renewable execution leases.
 
     Production durability depends on Redis persistence, replication, and
@@ -119,6 +121,11 @@ class RedisStore(HarnestStore):
             raise RuntimeError(
                 f"unsupported Harnest Redis schema {version!r}; expected {_SCHEMA_VERSION}"
             )
+        # Durable records share this client and live under the same prefix.
+        self._durability_records = RedisDurabilityStore(
+            self._url, prefix=self._prefix, _client=self._client
+        )
+        await self._durability_records.start()
 
     async def create(
         self, *, session_id: str, user_id: str, state: Mapping[str, Any]
@@ -1019,6 +1026,9 @@ class RedisStore(HarnestStore):
     async def close(self) -> None:
         """Close only clients created and owned by this store."""
 
+        records = getattr(self, "_durability_records", None)
+        if records is not None:
+            await records.close()
         client, self._client = self._client, None
         if client is not None and self._owns_client:
             close = getattr(client, "aclose", None) or getattr(client, "close", None)

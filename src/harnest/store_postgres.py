@@ -44,6 +44,8 @@ from .continuation import (
     external_id_key,
 )
 from .durable import ResumeArtifact
+from ._durability_delegate import DurabilityDelegate
+from .durability_store_postgres import PostgresDurabilityStore
 from .logging import get_logger
 from .runtime_contract import SessionConflictError, SessionRecord
 from .session import SessionLease, _require_list_options
@@ -86,7 +88,7 @@ LIMIT $8
 """
 
 
-class PostgresStore(HarnestStore):
+class PostgresStore(HarnestStore, DurabilityDelegate):
     """Durable combined store using asyncpg and one Harnest-owned schema.
 
     The driver is imported lazily by :meth:`start`, keeping module discovery
@@ -140,6 +142,11 @@ class PostgresStore(HarnestStore):
             await self._bootstrap_schema()
         else:
             await self._validate_schema()
+        # Durable records share the session pool and the same schema policy.
+        self._durability_records = PostgresDurabilityStore(
+            self._dsn, setup_schema=self._setup_schema, _pool=self._pool
+        )
+        await self._durability_records.start()
 
     async def create(
         self, *, session_id: str, user_id: str, state: Mapping[str, Any]
@@ -1076,6 +1083,9 @@ class PostgresStore(HarnestStore):
     async def close(self) -> None:
         """Close only pools created and owned by this store."""
 
+        records = getattr(self, "_durability_records", None)
+        if records is not None:
+            await records.close()
         lease_pool, self._lease_pool = self._lease_pool, None
         pool, self._pool = self._pool, None
         try:

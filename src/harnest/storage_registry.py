@@ -43,6 +43,7 @@ class StorageRegistry:
     memory: MemoryStore | None = None
     durability: DurabilityStore | None = None
     durability_codec: DurabilityCodec | None = field(default=None, repr=False)
+    durability_declared: bool = field(init=False, default=False, repr=False)
 
     def __post_init__(self) -> None:
         """Validate contracts and prevent mutation after compilation."""
@@ -56,7 +57,12 @@ class StorageRegistry:
         if self.cron is not None and self.cron is not self.tasks:
             raise ValueError("task and cron storage must share one provider instance")
         _validate_optional(self.durability_codec, DurabilityCodec, "durability_codec")
-        object.__setattr__(self, "durability", _durability_store(self.durability, self.checkpoints))
+        _validate_optional(self.durability, DurabilityStore, "durability")
+        object.__setattr__(self, "durability_declared", self.durability is not None)
+        if self.durability is None and isinstance(self.checkpoints, DurabilityStore):
+            # Existing agents only declare a checkpoint store; when it is also a
+            # durability store it serves both, so those agents need no changes.
+            object.__setattr__(self, "durability", self.checkpoints)
         assets = _validated_mapping(self.assets, AssetStore, "assets")
         custom = _validated_mapping(self.custom, CustomStorage, "custom")
         object.__setattr__(self, "assets", MappingProxyType(assets))
@@ -110,25 +116,6 @@ def _validate_optional(value: Any, expected: Any, field_name: str) -> None:
             else expected.__name__
         )
         raise TypeError(f"{field_name} must implement {names}")
-
-
-def _durability_store(declared: Any, checkpoints: Any) -> DurabilityStore | None:
-    """Pick the durability store, reusing the checkpoint store when it qualifies.
-
-    Existing agents only declare ``@lifecycle.storage.checkpoints``. When that
-    object is also a durability store it becomes the agent's durability store,
-    so those agents need no changes. Two different durability stores would
-    split one agent's durable state, so that is rejected.
-    """
-
-    _validate_optional(declared, DurabilityStore, "durability")
-    reusable = checkpoints if isinstance(checkpoints, DurabilityStore) else None
-    if declared is not None and reusable is not None and declared is not reusable:
-        raise ValueError(
-            "durability and checkpoint storage must be the same object when both are "
-            "durability stores"
-        )
-    return declared if declared is not None else reusable
 
 
 def _owned_codec(codec: Any) -> Any:
