@@ -409,6 +409,9 @@ Small helpers used across areas.
 - [`_json.py`](../../src/harnest/_json.py): One JSON normalization boundary for public results and durable state.
 - [`durability.py`](../../src/harnest/durability.py): Portable durability storage: JSON records that Harnest builds durable execution on.
 - [`durability_store_memory.py`](../../src/harnest/durability_store_memory.py): In-process durability store for tests and local development; nothing survives restart.
+- [`durability_store_postgres.py`](../../src/harnest/durability_store_postgres.py): PostgreSQL durability store: one generic records table shared by every durable feature.
+- [`durability_store_redis.py`](../../src/harnest/durability_store_redis.py): Redis durability store for deployments that already run Redis with persistence.
+- [`durability_store_redis_scripts.py`](../../src/harnest/durability_store_redis_scripts.py): Atomic Lua operations for the Redis durability store.
 - [`durability_store_sqlite.py`](../../src/harnest/durability_store_sqlite.py): SQLite durability store for local and single-node deployments that must survive restarts.
 
 ## Other Python: bundled storage packages, Studio, companion packages, extensions, scripts

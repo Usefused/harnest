@@ -119,6 +119,7 @@
       "test_deployment_feature",
       "test_desktop_mcp_example",
       "test_docker_extension",
+      "test_durability_redis",
       "test_durability_sqlite",
       "test_eval_adk_context",
       "test_eval_adk_context_edges",
@@ -200,15 +201,16 @@
     ],
     "live": [
       "test_asset_storage_integration",
-      "test_hatchet_extension_docker_live",
-      "test_store_integration",
-      "test_task_store_postgres",
-      "test_task_store_postgres_runtime",
       "test_channel_store_postgres",
+      "test_channel_worker_postgres",
+      "test_durability_postgres",
+      "test_hatchet_extension_docker_live",
+      "test_memory_crash_live",
       "test_memory_live",
       "test_memory_model_live",
-      "test_memory_crash_live",
-      "test_channel_worker_postgres"
+      "test_store_integration",
+      "test_task_store_postgres",
+      "test_task_store_postgres_runtime"
     ]
   },
   "overrides": {
@@ -228,7 +230,8 @@
       "test_task_store_redis.LiveRedisTaskStoreConformance",
       "test_task_store_redis.LiveRedisTaskStoreTests",
       "test_memory_agent.MemoryAgentTests.test_postgres_agent_remembers_after_restart",
-      "test_memory_agent.MemoryAgentTests.test_redis_agent_remembers_after_restart"
+      "test_memory_agent.MemoryAgentTests.test_redis_agent_remembers_after_restart",
+      "test_durability_redis.LiveRedisDurabilityConformanceTests"
     ]
   }
 }

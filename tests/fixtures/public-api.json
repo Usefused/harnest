@@ -288,7 +288,9 @@
     "LeasedDurabilityStore",
     "MemoryDurabilityStore",
     "Page",
+    "PostgresDurabilityStore",
     "Record",
+    "RedisDurabilityStore",
     "SQLiteDurabilityStore",
     "durability_tier"
   ],

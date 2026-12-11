@@ -28,6 +28,8 @@ from ._durability_types import (
     Record,
 )
 from .durability_store_memory import MemoryDurabilityStore
+from .durability_store_postgres import PostgresDurabilityStore
+from .durability_store_redis import RedisDurabilityStore
 from .durability_store_sqlite import SQLiteDurabilityStore
 
 
@@ -143,7 +145,9 @@ __all__ = [
     "LeasedDurabilityStore",
     "MemoryDurabilityStore",
     "Page",
+    "PostgresDurabilityStore",
     "Record",
+    "RedisDurabilityStore",
     "SQLiteDurabilityStore",
     "durability_tier",
 ]

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Added `harnest.durability`, the storage contract for durable execution: JSON records with conditional writes (tier 1) and listing, due-record claims, leases and expiry purging (tier 2), plus a `DurabilityCodec` hook for encrypting stored values. Ships `MemoryDurabilityStore`, `SQLiteDurabilityStore` (WAL, survives restarts) and `harnest.testing.DurabilityStoreConformanceMixin` for custom stores. Not yet used by the runtime.
+- Added `harnest.durability`, the storage contract for durable execution: JSON records with conditional writes (tier 1) and listing, due-record claims, leases and expiry purging (tier 2), plus a `DurabilityCodec` hook for encrypting stored values. Ships `MemoryDurabilityStore`, `SQLiteDurabilityStore` (WAL, survives restarts), `PostgresDurabilityStore` (one `harnest_durable_records` table, PostgreSQL 13+) and `RedisDurabilityStore` (Lua, one cluster slot per prefix), and `harnest.testing.DurabilityStoreConformanceMixin` for custom stores. Not yet used by the runtime.
 
 ## [2.6.1](https://github.com/Usefused/harnest/compare/v2.6.0...v2.6.1) (2026-12-05)
 
