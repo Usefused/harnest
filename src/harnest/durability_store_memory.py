@@ -46,7 +46,7 @@ class MemoryDurabilityStore:
     async def close(self) -> None:
         """Release nothing; data lives only as long as this instance."""
 
-    async def get(self, kind: str, key: str) -> Record | None:
+    async def get_record(self, kind: str, key: str) -> Record | None:
         """Return a detached copy of the live record."""
 
         require_kind(kind)
@@ -54,7 +54,7 @@ class MemoryDurabilityStore:
         async with self._lock:
             return _public(self._live(kind, key, self._clock()))
 
-    async def put(
+    async def put_record(
         self,
         kind: str,
         key: str,
@@ -88,7 +88,7 @@ class MemoryDurabilityStore:
             self._rows.setdefault(kind, {})[key] = row
             return _public(row)
 
-    async def delete(self, kind: str, key: str, *, expected_version: int | None = None) -> bool:
+    async def delete_record(self, kind: str, key: str, *, expected_version: int | None = None) -> bool:
         """Delete the live record when the optional version matches."""
 
         require_kind(kind)
@@ -101,7 +101,7 @@ class MemoryDurabilityStore:
             del self._rows[kind][key]
             return True
 
-    async def list(self, kind: str, prefix: str, *, limit: int, cursor: str | None = None) -> Page:
+    async def list_records(self, kind: str, prefix: str, *, limit: int, cursor: str | None = None) -> Page:
         """Return live records with the prefix in key order after the cursor."""
 
         require_list_options(kind, prefix, limit, cursor)
@@ -116,7 +116,7 @@ class MemoryDurabilityStore:
         next_cursor = selected[-1] if len(keys) > limit else None
         return Page(tuple(row for row in rows if row is not None), next_cursor)
 
-    async def claim_due(
+    async def claim_due_records(
         self, kind: str, *, now: float, lease_seconds: float, limit: int
     ) -> tuple[Record, ...]:
         """Lease the earliest due, unowned records inside one critical section."""
@@ -134,7 +134,7 @@ class MemoryDurabilityStore:
             claimed = [self._lease(row, moment + seconds) for row in itertools.islice(due, limit)]
         return tuple(row for row in map(_public, claimed) if row is not None)
 
-    async def renew(
+    async def renew_record_lease(
         self, kind: str, key: str, *, lease_token: str, now: float, lease_seconds: float
     ) -> Record | None:
         """Extend the lease only for its current, unexpired owner."""
@@ -154,7 +154,7 @@ class MemoryDurabilityStore:
             self._rows[kind][key] = row
             return _public(row)
 
-    async def purge_expired(self, *, now: float, limit: int) -> int:
+    async def purge_expired_records(self, *, now: float, limit: int) -> int:
         """Remove at most limit records whose retention time has passed."""
 
         moment = require_time(now, "now")

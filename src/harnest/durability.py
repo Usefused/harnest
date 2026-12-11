@@ -4,7 +4,7 @@ A durability store only saves and reads JSON records atomically. Harnest owns
 everything else: which records exist, their keys, replay, recovery, leases and
 encryption. Stores declare one of two tiers by the methods they implement:
 
-* ``DurabilityStore`` (tier 1): ``get`` and conditional ``put``. Enough for
+* ``DurabilityStore`` (tier 1): ``get_record`` and conditional ``put_record``. Enough for
   recording tool and model results.
 * ``LeasedDurabilityStore`` (tier 2): adds listing, deletion, atomic claims of
   due records, lease renewal and expiry purging. Needed for crash recovery,
@@ -13,7 +13,11 @@ encryption. Stores declare one of two tiers by the methods they implement:
 Every successful write, claim or renewal increments a record's version, so a
 caller holding an older version or lease can never overwrite newer work.
 Records whose ``expires_at`` has passed are invisible to reads, lists and
-claims, and may be replaced by ``put(if_absent=True)``.
+claims, and may be replaced by ``put_record(if_absent=True)``.
+
+Method names carry a ``_record`` suffix so one object can also implement
+Harnest's session and checkpoint contracts, whose ``get`` and ``put`` mean
+something else.
 """
 
 from __future__ import annotations
@@ -45,11 +49,11 @@ class DurabilityStore(Protocol):
         """Release resources owned by this store."""
         ...
 
-    async def get(self, kind: str, key: str) -> Record | None:
+    async def get_record(self, kind: str, key: str) -> Record | None:
         """Return the live record, or None when missing or expired."""
         ...
 
-    async def put(
+    async def put_record(
         self,
         kind: str,
         key: str,
@@ -76,19 +80,19 @@ class DurabilityStore(Protocol):
 class LeasedDurabilityStore(DurabilityStore, Protocol):
     """Tier 2: adds listing, deletion, due-record claims and leases."""
 
-    async def delete(
+    async def delete_record(
         self, kind: str, key: str, *, expected_version: int | None = None
     ) -> bool:
         """Delete a live record, optionally only at one version."""
         ...
 
-    async def list(
+    async def list_records(
         self, kind: str, prefix: str, *, limit: int, cursor: str | None = None
     ) -> Page:
         """Return live records whose key starts with prefix, in key order."""
         ...
 
-    async def claim_due(
+    async def claim_due_records(
         self, kind: str, *, now: float, lease_seconds: float, limit: int
     ) -> tuple[Record, ...]:
         """Atomically lease due, unleased (or lease-expired) records.
@@ -98,13 +102,13 @@ class LeasedDurabilityStore(DurabilityStore, Protocol):
         """
         ...
 
-    async def renew(
+    async def renew_record_lease(
         self, kind: str, key: str, *, lease_token: str, now: float, lease_seconds: float
     ) -> Record | None:
         """Extend a matching, unexpired lease; stale owners receive None."""
         ...
 
-    async def purge_expired(self, *, now: float, limit: int) -> int:
+    async def purge_expired_records(self, *, now: float, limit: int) -> int:
         """Delete up to limit records whose retention has passed."""
         ...
 

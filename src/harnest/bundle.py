@@ -16,6 +16,7 @@ import inspect
 import json
 import warnings
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -157,6 +158,8 @@ _EXTENSION_PHASE_CAPABILITIES = {
     "task_store": "storage.tasks",
     "cron_store": "storage.cron",
     "memory_store": "storage.memory",
+    "durability_store": "storage.durability",
+    "durability_codec": "storage.durability_codec",
     "credential_provider": "context.credentials",
     "skill_source": "lifecycle.skills",
     "http_routes": "http.routes",
@@ -441,6 +444,10 @@ def _compile_advanced_application(
         task_store=discovered_extensions.storage_registry.tasks,
         cron_store=discovered_extensions.storage_registry.cron,
         memory_store=discovered_extensions.storage_registry.memory,
+        durability_store=_configured_durability(
+            discovered_extensions.storage_registry, anchor.parent, advanced.name
+        ),
+        durability_codec=discovered_extensions.storage_registry.durability_codec,
         credential_provider=discovered_extensions.credential_provider,
         http_routes=discovered_extensions.http_routes,
         output_policy=discovered_extensions.output_policy,
@@ -584,6 +591,10 @@ def _compile_managed_application(
         task_store=discovered_extensions.storage_registry.tasks,
         cron_store=discovered_extensions.storage_registry.cron,
         memory_store=discovered_extensions.storage_registry.memory,
+        durability_store=_configured_durability(
+            discovered_extensions.storage_registry, anchor.parent, application_name
+        ),
+        durability_codec=discovered_extensions.storage_registry.durability_codec,
         credential_provider=discovered_extensions.credential_provider,
         http_routes=discovered_extensions.http_routes,
         output_policy=discovered_extensions.output_policy,
@@ -1954,6 +1965,28 @@ def _discover_tasks(directory: Path, application_name: str) -> tuple[CompiledTas
             )
         )
     return tuple(tasks)
+
+
+def _configured_durability(registry: Any, project: Path, agent_name: str) -> Any:
+    """Return the code-declared durability store, else one built from spec.durability.
+
+    Code takes priority over config, matching the other lifecycle features: an
+    agent that declares ``@lifecycle.storage.durability`` (or a checkpoint store
+    that is also a durability store) ignores ``spec.durability``.
+    """
+
+    if registry.durability is not None:
+        return registry.durability
+    from ._durability_config import ConfiguredDurabilityStore, read_durability_spec
+
+    try:
+        spec = read_durability_spec(project)
+    except ValueError as exc:
+        raise BundleConventionError(f"invalid spec.durability in config.yaml: {exc}") from None
+    if spec is None:
+        return None
+    safe_name = re.sub(r"[^A-Za-z0-9._-]", "-", agent_name) or "agent"
+    return ConfiguredDurabilityStore(spec, agent_name=safe_name)
 
 
 def _discover_tasks_and_crons(

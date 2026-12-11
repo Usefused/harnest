@@ -297,6 +297,9 @@ func validateAgentConfig(directory string, config AgentConfig) error {
 	if err := config.Spec.Evaluation.validate(); err != nil {
 		return err
 	}
+	if err := config.Spec.Durability.validate(); err != nil {
+		return fmt.Errorf("%s/config.yaml: %w", directory, err)
+	}
 	return validateSecrets(directory, config)
 }
 

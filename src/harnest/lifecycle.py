@@ -58,6 +58,8 @@ _FACTORY_PHASES = frozenset(
         "task_store",
         "cron_store",
         "memory_store",
+        "durability_store",
+        "durability_codec",
         "skill_source",
     }
 )
@@ -67,7 +69,10 @@ _IMPROVEMENT_PHASES = frozenset({"eval_capture", "eval_redact"})
 _REGISTRATION_ATTRIBUTE = "__harnest_lifecycle_registration__"
 _STORAGE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9._~-]{0,63}$")
 _STORAGE_PHASES = frozenset(
-    {"session_store", "checkpointer", "asset_store", "custom_store", "task_store", "cron_store", "memory_store"}
+    {
+        "session_store", "checkpointer", "asset_store", "custom_store", "task_store",
+        "cron_store", "memory_store", "durability_store", "durability_codec",
+    }
 )
 _DECORATOR_PATHS = {
     "session_store": "storage.sessions",
@@ -76,6 +81,8 @@ _DECORATOR_PATHS = {
     "task_store": "storage.tasks",
     "cron_store": "storage.cron",
     "memory_store": "storage.memory",
+    "durability_store": "storage.durability",
+    "durability_codec": "storage.durability_codec",
     "before_invoke": "agent.before",
     "after_invoke": "agent.after",
     "on_event": "agent.on_event",
@@ -244,6 +251,10 @@ class _StorageDecorators:
     tasks = _PhaseDecorator("task_store")
     cron = _PhaseDecorator("cron_store")
     memory = _PhaseDecorator("memory_store")
+    # One store for every durable record (checkpoints, journals, waits, tasks);
+    # a durability store returned from ``checkpoints`` is used the same way.
+    durability = _PhaseDecorator("durability_store")
+    durability_codec = _PhaseDecorator("durability_codec")
 
     def assets(self, name: str, *, order: int = 0) -> Callable[[_Hook], _Hook]:
         """Declare one named asset authority assembled into the registry."""

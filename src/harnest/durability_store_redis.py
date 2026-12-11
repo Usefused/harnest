@@ -79,7 +79,7 @@ class RedisDurabilityStore:
         if client is not None and self._owns_client:
             await client.aclose()
 
-    async def get(self, kind: str, key: str) -> Record | None:
+    async def get_record(self, kind: str, key: str) -> Record | None:
         """Read one record hash and apply retention with this store's clock."""
 
         require_kind(kind)
@@ -88,7 +88,7 @@ class RedisDurabilityStore:
         record = _record(kind, _pairs(fields))
         return record if record is not None and _alive(record, self._clock()) else None
 
-    async def put(
+    async def put_record(
         self,
         kind: str,
         key: str,
@@ -123,7 +123,7 @@ class RedisDurabilityStore:
             lease_expires_at=lease_expires_at, expires_at=expires_at,
         )
 
-    async def delete(self, kind: str, key: str, *, expected_version: int | None = None) -> bool:
+    async def delete_record(self, kind: str, key: str, *, expected_version: int | None = None) -> bool:
         """Delete the live record and drop it from every index."""
 
         require_kind(kind)
@@ -135,7 +135,7 @@ class RedisDurabilityStore:
         )
         return int(removed) == 1
 
-    async def list(self, kind: str, prefix: str, *, limit: int, cursor: str | None = None) -> Page:
+    async def list_records(self, kind: str, prefix: str, *, limit: int, cursor: str | None = None) -> Page:
         """Scan the lexicographic key index inside Redis, skipping expired records."""
 
         require_list_options(kind, prefix, limit, cursor)
@@ -147,7 +147,7 @@ class RedisDurabilityStore:
         records = tuple(_required(kind, row) for row in rows)
         return Page(records, records[-1].key if int(more) and records else None)
 
-    async def claim_due(
+    async def claim_due_records(
         self, kind: str, *, now: float, lease_seconds: float, limit: int
     ) -> tuple[Record, ...]:
         """Lease records from the front of the claimable-time index."""
@@ -164,7 +164,7 @@ class RedisDurabilityStore:
         )
         return tuple(_required(kind, row) for row in rows)
 
-    async def renew(
+    async def renew_record_lease(
         self, kind: str, key: str, *, lease_token: str, now: float, lease_seconds: float
     ) -> Record | None:
         """Extend a lease only for its exact, unexpired token."""
@@ -181,7 +181,7 @@ class RedisDurabilityStore:
         )
         return None if row is None else _record(kind, _pairs(row))
 
-    async def purge_expired(self, *, now: float, limit: int) -> int:
+    async def purge_expired_records(self, *, now: float, limit: int) -> int:
         """Delete a bounded batch of records past retention, with their indexes."""
 
         moment = require_time(now, "now")

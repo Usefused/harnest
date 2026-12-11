@@ -47,6 +47,23 @@
             "mode": { "enum": ["managed", "advanced"], "default": "managed" }
           }
         },
+        "durability": {
+          "type": "object", "required": ["store"], "additionalProperties": false,
+          "description": "Where Harnest keeps durable records. Code-declared @lifecycle.storage.durability takes priority.",
+          "properties": {
+            "store": {"enum": ["memory", "sqlite", "postgres", "redis"]},
+            "path": {"type": "string", "minLength": 1, "description": "sqlite only: absolute path or exact ${NAME} reference; defaults to $HARNEST_DATA_DIR/durability/<agent>.db."},
+            "url": {"type": "string", "minLength": 1, "description": "postgres and redis: connection URL or exact ${NAME} reference, resolved when the agent starts."},
+            "prefix": {"type": "string", "minLength": 1, "description": "redis only: key prefix (default harnest)."},
+            "synchronous": {"enum": ["FULL", "NORMAL"], "description": "sqlite only: FULL (default) flushes every commit."}
+          },
+          "allOf": [
+            {"if": {"properties": {"store": {"const": "memory"}}}, "then": {"properties": {"path": false, "url": false, "prefix": false, "synchronous": false}}},
+            {"if": {"properties": {"store": {"const": "sqlite"}}}, "then": {"properties": {"url": false, "prefix": false}}},
+            {"if": {"properties": {"store": {"const": "postgres"}}}, "then": {"required": ["url"], "properties": {"path": false, "prefix": false, "synchronous": false}}},
+            {"if": {"properties": {"store": {"const": "redis"}}}, "then": {"required": ["url"], "properties": {"path": false, "synchronous": false}}}
+          ]
+        },
         "evaluation": {
           "type": "object", "required": ["runners"], "additionalProperties": false,
           "properties": {

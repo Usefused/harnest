@@ -31,12 +31,12 @@ class SQLiteDurabilityFileTests(unittest.IsolatedAsyncioTestCase):
     async def test_records_survive_reopening_the_file(self) -> None:
         store = SQLiteDurabilityStore(self.path)
         await store.start()
-        await store.put("run", "a", {"status": "running"}, due_at=1.0)
+        await store.put_record("run", "a", {"status": "running"}, due_at=1.0)
         await store.close()
         reopened = SQLiteDurabilityStore(self.path)
         await reopened.start()
         self.addAsyncCleanup(reopened.close)
-        record = await reopened.get("run", "a")
+        record = await reopened.get_record("run", "a")
         self.assertEqual((record.value, record.version, record.due_at), ({"status": "running"}, 1, 1.0))
 
     async def test_two_instances_on_one_file_never_share_a_claim(self) -> None:
@@ -45,8 +45,8 @@ class SQLiteDurabilityFileTests(unittest.IsolatedAsyncioTestCase):
             await store.start()
             self.addAsyncCleanup(store.close)
         for index in range(4):
-            await first.put("task", f"t{index}", index, due_at=1.0)
-        claims = [await store.claim_due("task", now=2.0, lease_seconds=30, limit=3) for store in (first, second)]
+            await first.put_record("task", f"t{index}", index, due_at=1.0)
+        claims = [await store.claim_due_records("task", now=2.0, lease_seconds=30, limit=3) for store in (first, second)]
         keys = [record.key for batch in claims for record in batch]
         self.assertEqual(sorted(keys), ["t0", "t1", "t2", "t3"])
 
@@ -62,7 +62,7 @@ class SQLiteDurabilityFileTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_operations_before_start_fail_clearly(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "not started"):
-            await SQLiteDurabilityStore(self.path).get("run", "a")
+            await SQLiteDurabilityStore(self.path).get_record("run", "a")
 
     def test_rejects_unknown_synchronous_mode(self) -> None:
         with self.assertRaises(ValueError):

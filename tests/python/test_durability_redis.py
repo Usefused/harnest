@@ -26,7 +26,7 @@ class RedisDurabilityKeyTests(unittest.IsolatedAsyncioTestCase):
         client = FakeRedis()
         store = RedisDurabilityStore("redis://unused", prefix="agent", _client=client)
         await store.start()
-        await store.put("run", "user-alice/session-1", {"status": "running"}, due_at=1.0, expires_at=9e9)
+        await store.put_record("run", "user-alice/session-1", {"status": "running"}, due_at=1.0, expires_at=9e9)
         names = [name.decode() for name in await client.keys("*")]
         self.assertTrue(names)
         self.assertFalse([name for name in names if "alice" in name])
@@ -37,9 +37,9 @@ class RedisDurabilityKeyTests(unittest.IsolatedAsyncioTestCase):
         client = FakeRedis()
         store = RedisDurabilityStore("redis://unused", _client=client)
         await store.start()
-        await store.put("task", "t", 1, due_at=1.0, expires_at=2.0)
-        self.assertEqual(await store.purge_expired(now=3.0, limit=10), 1)
-        self.assertEqual(await store.claim_due("task", now=3.0, lease_seconds=5, limit=10), ())
+        await store.put_record("task", "t", 1, due_at=1.0, expires_at=2.0)
+        self.assertEqual(await store.purge_expired_records(now=3.0, limit=10), 1)
+        self.assertEqual(await store.claim_due_records("task", now=3.0, lease_seconds=5, limit=10), ())
         remaining = [name.decode() for name in await client.keys("*")]
         self.assertEqual(len(remaining), 1)
         self.assertTrue(remaining[0].endswith(":durability:schema"))

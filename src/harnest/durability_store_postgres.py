@@ -129,7 +129,7 @@ class PostgresDurabilityStore:
         if pool is not None and self._owns_pool:
             await pool.close()
 
-    async def get(self, kind: str, key: str) -> Record | None:
+    async def get_record(self, kind: str, key: str) -> Record | None:
         """Read one live record."""
 
         require_kind(kind)
@@ -141,7 +141,7 @@ class PostgresDurabilityStore:
             )
         return _record(row)
 
-    async def put(
+    async def put_record(
         self,
         kind: str,
         key: str,
@@ -173,7 +173,7 @@ class PostgresDurabilityStore:
         async with self._connection() as connection:
             return _record(await connection.fetchrow(query, *arguments))
 
-    async def delete(self, kind: str, key: str, *, expected_version: int | None = None) -> bool:
+    async def delete_record(self, kind: str, key: str, *, expected_version: int | None = None) -> bool:
         """Delete the live record when the optional version matches."""
 
         require_kind(kind)
@@ -187,7 +187,7 @@ class PostgresDurabilityStore:
             )
         return status.endswith(" 1")
 
-    async def list(self, kind: str, prefix: str, *, limit: int, cursor: str | None = None) -> Page:
+    async def list_records(self, kind: str, prefix: str, *, limit: int, cursor: str | None = None) -> Page:
         """Range-scan the primary key, fetching one extra row to detect more pages."""
 
         require_list_options(kind, prefix, limit, cursor)
@@ -205,7 +205,7 @@ class PostgresDurabilityStore:
         records = tuple(_required(row) for row in rows[:limit])
         return Page(records, records[-1].key if len(rows) > limit else None)
 
-    async def claim_due(
+    async def claim_due_records(
         self, kind: str, *, now: float, lease_seconds: float, limit: int
     ) -> tuple[Record, ...]:
         """Lease due rows that no other replica is claiming at the same moment."""
@@ -221,7 +221,7 @@ class PostgresDurabilityStore:
         records = sorted((_required(row) for row in rows), key=lambda record: (record.due_at, record.key))
         return tuple(records)
 
-    async def renew(
+    async def renew_record_lease(
         self, kind: str, key: str, *, lease_token: str, now: float, lease_seconds: float
     ) -> Record | None:
         """Extend a lease only for its exact, unexpired token."""
@@ -243,7 +243,7 @@ class PostgresDurabilityStore:
             )
         return _record(row)
 
-    async def purge_expired(self, *, now: float, limit: int) -> int:
+    async def purge_expired_records(self, *, now: float, limit: int) -> int:
         """Delete a bounded batch of expired rows, skipping rows locked elsewhere."""
 
         moment = require_time(now, "now")

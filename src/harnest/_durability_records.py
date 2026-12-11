@@ -18,7 +18,7 @@ _AUDIT = get_logger("durability.audit")
 class DurableRecords:
     """Wrap one store so every Harnest feature reads and writes records the same way.
 
-    Values pass through the optional codec before ``put`` and after every read,
+    Values pass through the optional codec before ``put_record`` and after every read,
     so stores never see plaintext when a codec is configured. Mutations emit an
     audit signal after they commit, carrying only the operation, kind, outcome
     and backend class, never keys or values.
@@ -56,38 +56,38 @@ class DurableRecords:
                 f"{self._backend} implements tier {self.tier}"
             )
 
-    async def get(self, kind: str, key: str) -> Record | None:
+    async def get_record(self, kind: str, key: str) -> Record | None:
         """Read and decode one live record."""
 
-        return await self._decoded(await self._store.get(kind, key))
+        return await self._decoded(await self._store.get_record(kind, key))
 
-    async def put(self, kind: str, key: str, value: Any, **options: Any) -> Record | None:
+    async def put_record(self, kind: str, key: str, value: Any, **options: Any) -> Record | None:
         """Encode, write and audit one record; returns it with the original value."""
 
         stored = await self._encode(kind, key, value)
         written = await self._audited(
-            "durability.put", kind, lambda: self._store.put(kind, key, stored, **options)
+            "durability.put", kind, lambda: self._store.put_record(kind, key, stored, **options)
         )
         return None if written is None else replace(written, value=value)
 
-    async def delete(self, kind: str, key: str, *, expected_version: int | None = None) -> bool:
+    async def delete_record(self, kind: str, key: str, *, expected_version: int | None = None) -> bool:
         """Delete one record through a tier 2 store."""
 
         store = self._leased("delete")
         removed = await self._audited(
             "durability.delete", kind,
-            lambda: store.delete(kind, key, expected_version=expected_version),
+            lambda: store.delete_record(kind, key, expected_version=expected_version),
         )
         return bool(removed)
 
-    async def list(self, kind: str, prefix: str, *, limit: int, cursor: str | None = None) -> Page:
+    async def list_records(self, kind: str, prefix: str, *, limit: int, cursor: str | None = None) -> Page:
         """List and decode one page of records."""
 
-        page = await self._leased("list").list(kind, prefix, limit=limit, cursor=cursor)
+        page = await self._leased("list").list_records(kind, prefix, limit=limit, cursor=cursor)
         records = [await self._decoded(record) for record in page.records]
         return Page(tuple(record for record in records if record is not None), page.next_cursor)
 
-    async def claim_due(
+    async def claim_due_records(
         self, kind: str, *, now: float, lease_seconds: float, limit: int
     ) -> tuple[Record, ...]:
         """Claim and decode due records."""
@@ -95,28 +95,28 @@ class DurableRecords:
         store = self._leased("claim_due")
         claimed = await self._audited(
             "durability.claim", kind,
-            lambda: store.claim_due(kind, now=now, lease_seconds=lease_seconds, limit=limit),
+            lambda: store.claim_due_records(kind, now=now, lease_seconds=lease_seconds, limit=limit),
         )
         records = [await self._decoded(record) for record in claimed]
         return tuple(record for record in records if record is not None)
 
-    async def renew(
+    async def renew_record_lease(
         self, kind: str, key: str, *, lease_token: str, now: float, lease_seconds: float
     ) -> Record | None:
         """Renew one lease and decode the record."""
 
         store = self._leased("renew")
-        renewed = await store.renew(
+        renewed = await store.renew_record_lease(
             kind, key, lease_token=lease_token, now=now, lease_seconds=lease_seconds
         )
         return await self._decoded(renewed)
 
-    async def purge_expired(self, *, now: float, limit: int) -> int:
+    async def purge_expired_records(self, *, now: float, limit: int) -> int:
         """Remove a bounded batch of expired records."""
 
         store = self._leased("purge_expired")
         removed = await self._audited(
-            "durability.purge", "all", lambda: store.purge_expired(now=now, limit=limit)
+            "durability.purge", "all", lambda: store.purge_expired_records(now=now, limit=limit)
         )
         return int(removed)
 

@@ -112,7 +112,7 @@ class SQLiteDurabilityStore:
             self._executor = None
             executor.shutdown(wait=True)
 
-    async def get(self, kind: str, key: str) -> Record | None:
+    async def get_record(self, kind: str, key: str) -> Record | None:
         """Read one live record."""
 
         require_kind(kind)
@@ -128,7 +128,7 @@ class SQLiteDurabilityStore:
 
         return await self._run(read)
 
-    async def put(
+    async def put_record(
         self,
         kind: str,
         key: str,
@@ -176,7 +176,7 @@ class SQLiteDurabilityStore:
 
         return await self._run(_immediate(write))
 
-    async def delete(self, kind: str, key: str, *, expected_version: int | None = None) -> bool:
+    async def delete_record(self, kind: str, key: str, *, expected_version: int | None = None) -> bool:
         """Delete the live record when the optional version matches."""
 
         require_kind(kind)
@@ -194,7 +194,7 @@ class SQLiteDurabilityStore:
 
         return await self._run(_immediate(remove))
 
-    async def list(self, kind: str, prefix: str, *, limit: int, cursor: str | None = None) -> Page:
+    async def list_records(self, kind: str, prefix: str, *, limit: int, cursor: str | None = None) -> Page:
         """Range-scan the primary key for one prefix, fetching one extra row to detect more."""
 
         require_list_options(kind, prefix, limit, cursor)
@@ -217,7 +217,7 @@ class SQLiteDurabilityStore:
 
         return await self._run(scan)
 
-    async def claim_due(
+    async def claim_due_records(
         self, kind: str, *, now: float, lease_seconds: float, limit: int
     ) -> tuple[Record, ...]:
         """Select and lease due rows in one immediate transaction."""
@@ -242,7 +242,7 @@ class SQLiteDurabilityStore:
 
         return await self._run(_immediate(claim))
 
-    async def renew(
+    async def renew_record_lease(
         self, kind: str, key: str, *, lease_token: str, now: float, lease_seconds: float
     ) -> Record | None:
         """Extend a lease only for its exact, unexpired token."""
@@ -268,7 +268,7 @@ class SQLiteDurabilityStore:
 
         return await self._run(_immediate(extend))
 
-    async def purge_expired(self, *, now: float, limit: int) -> int:
+    async def purge_expired_records(self, *, now: float, limit: int) -> int:
         """Delete a bounded batch of records past their retention time."""
 
         moment = require_time(now, "now")

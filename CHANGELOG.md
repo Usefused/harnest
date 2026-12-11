@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Added `harnest.durability`, the storage contract for durable execution: JSON records with conditional writes (tier 1) and listing, due-record claims, leases and expiry purging (tier 2), plus a `DurabilityCodec` hook for encrypting stored values. Ships `MemoryDurabilityStore`, `SQLiteDurabilityStore` (WAL, survives restarts), `PostgresDurabilityStore` (one `harnest_durable_records` table, PostgreSQL 13+) and `RedisDurabilityStore` (Lua, one cluster slot per prefix), and `harnest.testing.DurabilityStoreConformanceMixin` for custom stores. Not yet used by the runtime.
+- Added `harnest.durability`, the storage contract for durable execution: JSON records with conditional writes (tier 1) and listing, due-record claims, leases and expiry purging (tier 2), plus a `DurabilityCodec` hook for encrypting stored values. Ships `MemoryDurabilityStore`, `SQLiteDurabilityStore` (WAL, survives restarts), `PostgresDurabilityStore` (one `harnest_durable_records` table, PostgreSQL 13+) and `RedisDurabilityStore` (Lua, one cluster slot per prefix), and `harnest.testing.DurabilityStoreConformanceMixin` for custom stores. Store methods use a `_record` suffix (`get_record`, `put_record`, ...) so one object can also serve sessions and checkpoints. Not yet used by the runtime.
+- Added `@lifecycle.storage.durability` and `@lifecycle.storage.durability_codec`, and `spec.durability` in `config.yaml` (`store: memory | sqlite | postgres | redis`, with `path`, `url`, `prefix` or `synchronous` per store). Code takes priority over config. `url`, `path` and `prefix` accept exact `${NAME}` references resolved when the agent starts, and SQLite defaults to `$HARNEST_DATA_DIR/durability/<agent>.db` (or `~/.local/share/harnest/...`). A checkpoint store that also implements the durability contract is reused as the durability store. Existing agents compile unchanged.
 
 ## [2.6.1](https://github.com/Usefused/harnest/compare/v2.6.0...v2.6.1) (2026-12-05)
 

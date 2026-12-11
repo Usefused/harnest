@@ -121,6 +121,7 @@
       "test_docker_extension",
       "test_durability_redis",
       "test_durability_sqlite",
+      "test_durability_wiring",
       "test_eval_adk_context",
       "test_eval_adk_context_edges",
       "test_eval_custom_service",
