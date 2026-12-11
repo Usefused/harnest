@@ -194,6 +194,7 @@ The framework-neutral runtime: driver contract, HTTP/SSE/WebSocket, A2A, AG-UI, 
 - [`runtime_auth.py`](../../src/harnest/runtime_auth.py): Authentication injection for standalone Harnest HTTP runtimes.
 - [`runtime_content.py`](../../src/harnest/runtime_content.py): Runtime wrapper for authoritative multimodal output validation.
 - [`runtime_contract.py`](../../src/harnest/runtime_contract.py): Framework-neutral contracts shared by transports and runtime drivers.
+- [`runtime_event_log.py`](../../src/harnest/runtime_event_log.py): Durable log of a response's streamed frames, so clients can reconnect and catch up.
 - [`runtime_invocation.py`](../../src/harnest/runtime_invocation.py): Shared invocation coordination for every framework-neutral transport.
 - [`runtime_live.py`](../../src/harnest/runtime_live.py): WebSocket framing and continuation handling for the neutral live API.
 - [`runtime_openapi.py`](../../src/harnest/runtime_openapi.py): Discoverable request examples without changing runtime validation or limits.

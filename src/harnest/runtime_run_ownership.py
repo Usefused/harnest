@@ -264,11 +264,15 @@ class _Lease:
 
 
 def run_key(application_id: str, request: InvocationRequest) -> str:
+    """Return the run record key for one request."""
+
+    return run_key_for(application_id, request.user_id, request.session_id, request.invocation_id)
+
+
+def run_key_for(application_id: str, user_id: str, session_id: str, run_id: str) -> str:
     """Digest the run identity so arbitrary ids can never collide or overflow a key."""
 
-    identity = "\0".join(
-        (application_id, request.user_id, request.session_id, request.invocation_id)
-    )
+    identity = "\0".join((application_id, user_id, session_id, run_id))
     return "v1/" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 
@@ -321,4 +325,4 @@ def _records_for(application: Any) -> DurableRecords | None:
     return DurableRecords(store, codec=registry.durability_codec)
 
 
-__all__ = ["RUN_KIND", "RunOwnershipRuntimeDriver", "run_key", "run_ownership_enabled"]
+__all__ = ["RUN_KIND", "RunOwnershipRuntimeDriver", "run_key", "run_key_for", "run_ownership_enabled"]

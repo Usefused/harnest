@@ -215,6 +215,7 @@ def create_neutral_router(
     a2a_task_store: Any | None = None,
     http_routes: Sequence[HTTPRouteExtension] = (),
     lifecycle_extensions: Sequence[Any] = (),
+    response_events: Any | None = None,
 ) -> Any:
     """Create shared routes, mounting live and AG-UI transports only when enabled."""
 
@@ -262,6 +263,7 @@ def create_neutral_router(
         request_timeout=request_timeout,
         max_request_bytes=max_request_bytes,
         external_continuations=external_continuations,
+        response_events=response_events,
         principal_policy=principal_policy,
     )
 
@@ -708,6 +710,31 @@ def create_neutral_router(
             session_id=session_id,
         )
 
+    @router.get(
+        "/responses/{response_id}/events", tags=["Responses"],
+        summary="Reconnect to a response's event stream",
+    )
+    async def response_events_route(
+        response_id: str,
+        request: Request,
+        session_id: str = Query(alias="sessionId"),
+        after: int = Query(default=-1, ge=-1),
+    ) -> Any:
+        """Replay frames after ``after`` and follow the response until it ends."""
+
+        if response_events is None:
+            raise HTTPException(status_code=404, detail="Response events are not recorded")
+        if not session_id.strip():
+            raise HTTPException(status_code=400, detail="sessionId must be non-empty")
+        owner = dict(user_id=principal_for(request).user_id, session_id=session_id, response_id=response_id)
+        # The owner is part of the record key, so other callers see nothing.
+        if not await response_events.exists(**owner):
+            raise HTTPException(status_code=404, detail="Response not found")
+        return StreamingResponse(
+            _replayed_frames(response_events, owner, after, request_timeout),
+            media_type="text/event-stream",
+        )
+
     @router.post("/client-tools/{tool_request_id}")
     async def submit_client_tool(tool_request_id: str, request: Request) -> Any:
         """Resume the suspended run owning one client-tool request."""
@@ -947,6 +974,17 @@ def _mount_agui_if_enabled(
     mount_agui_routes(router, coordinator=coordinator)
 
 
+async def _replayed_frames(
+    response_events: Any, owner: Mapping[str, str], after: int, timeout: float
+) -> AsyncIterator[str]:
+    """Encode replayed frames exactly as the live stream did."""
+
+    from .runtime_sse import sse
+
+    async for name, payload in response_events.replay(**owner, after=after, timeout=timeout):
+        yield sse(name, payload)
+
+
 def _validate_agent_principal_required(value: Any) -> None:
     """Reject truthy non-booleans at the custom-route security boundary."""
 
@@ -970,6 +1008,7 @@ def create_neutral_app(
     client_tool_store: InMemoryClientToolStore | None = None,
     asset_store: AssetStore | None = None,
     a2a_task_store: Any | None = None,
+    response_events: Any | None = None,
     http_routes: Sequence[HTTPRouteExtension] = (),
     lifecycle_extensions: Sequence[Any] = (),
     playground_eval_service: Any | None = None,
@@ -1043,6 +1082,7 @@ def create_neutral_app(
             client_tool_store=client_tool_store,
             asset_store=asset_store,
             a2a_task_store=a2a_task_store,
+            response_events=response_events,
             http_routes=http_routes,
             lifecycle_extensions=lifecycle_extensions,
         )

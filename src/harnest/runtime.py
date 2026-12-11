@@ -638,6 +638,8 @@ def _build_fastapi_app(
 
         # The eval service above keeps the raw driver so eval runs are never
         # captured as production traffic.
+        from .runtime_event_log import response_events_for
+
         app = create_neutral_app(
             with_eval_capture(driver, application),
             request_timeout=request_timeout,
@@ -657,6 +659,7 @@ def _build_fastapi_app(
             playground_studio_service=PlaygroundStudioService(Path(artifact) / "source", mode=application.mode, framework=application.framework) if playground_enabled else None,
             authenticator=authenticator,
             a2a_task_store=_a2a_task_store(application),
+            response_events=response_events_for(application),
         )
     instrument_fastapi(app, telemetry)
     _attach_library_lifecycle(app, Path(artifact).resolve() / "source")

@@ -90,6 +90,7 @@ class InvocationCoordinator:
         default_factory=InMemoryResponseStatusStore
     )
     external_continuations: Any | None = None
+    response_events: Any | None = None
     principal_policy: BuiltinPrincipalPolicy = field(
         default_factory=BuiltinPrincipalPolicy
     )
@@ -260,12 +261,35 @@ class InvocationCoordinator:
     ) -> AsyncIterator[str]:
         """Reserve new work or stream an existing continuation through one runner."""
 
-        from .runtime_sse import stream_response
+        from .runtime_sse import sse
 
         # Reserve before returning the iterator so capacity errors remain HTTP
         # errors rather than failures after streaming headers have been sent.
         if continuation is None:
             self.begin_response(request)
+        if continuation is None and self.response_events is not None:
+            from .runtime_event_log import recorded_stream
+
+            # Only first streams are logged: a resumed continuation restarts
+            # its sequence numbers for the same response.
+            return recorded_stream(
+                lambda capture: self._stream(request, encoder=capture, continuation=None),
+                self.response_events.recorder(request),
+                encoder or sse,
+            )
+        return self._stream(request, encoder=encoder, continuation=continuation)
+
+    def _stream(
+        self,
+        request: InvocationRequest,
+        *,
+        encoder: Callable[[str, Mapping[str, Any]], str] | None,
+        continuation: tuple[ApprovalRun, Callable[[], Awaitable[None]]] | None,
+    ) -> AsyncIterator[str]:
+        """Open the transport stream for one request."""
+
+        from .runtime_sse import stream_response
+
         return stream_response(
             store=self.approvals,
             client_tools=self.client_tools,

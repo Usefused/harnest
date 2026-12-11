@@ -168,6 +168,7 @@
       "test_provisioner_lifecycle",
       "test_provisioner_revisions",
       "test_redis_cache",
+      "test_response_events",
       "test_run_ownership",
       "test_runtime_adk_driver",
       "test_runtime_cli",
