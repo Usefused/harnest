@@ -188,6 +188,7 @@
       "test_token_policy",
       "test_token_policy_backends",
       "test_tool_adk",
+      "test_tool_call_identity",
       "test_ui_events",
       "test_upgrade_frameworks"
     ],

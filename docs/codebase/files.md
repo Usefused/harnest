@@ -410,6 +410,7 @@ Small helpers used across areas.
 - [`_exception_notes.py`](../../src/harnest/_exception_notes.py): Shared support for sanitized exception diagnostics.
 - [`_features.py`](../../src/harnest/_features.py): Process-owned opt-ins for unreleased Harnest functionality.
 - [`_json.py`](../../src/harnest/_json.py): One JSON normalization boundary for public results and durable state.
+- [`_tool_call.py`](../../src/harnest/_tool_call.py): The framework's id for the tool call in progress, bound by each adapter.
 - [`durability.py`](../../src/harnest/durability.py): Portable durability storage: JSON records that Harnest builds durable execution on.
 - [`durability_store_memory.py`](../../src/harnest/durability_store_memory.py): In-process durability store for tests and local development; nothing survives restart.
 - [`durability_store_postgres.py`](../../src/harnest/durability_store_postgres.py): PostgreSQL durability store: one generic records table shared by every durable feature.
