@@ -198,6 +198,7 @@ The framework-neutral runtime: driver contract, HTTP/SSE/WebSocket, A2A, AG-UI, 
 - [`runtime_live.py`](../../src/harnest/runtime_live.py): WebSocket framing and continuation handling for the neutral live API.
 - [`runtime_openapi.py`](../../src/harnest/runtime_openapi.py): Discoverable request examples without changing runtime validation or limits.
 - [`runtime_pipeline.py`](../../src/harnest/runtime_pipeline.py): Explicit construction order for framework-neutral runtime capabilities.
+- [`runtime_run_ownership.py`](../../src/harnest/runtime_run_ownership.py): Run owner leases and the recovery loop that releases runs whose server died.
 - [`runtime_session.py`](../../src/harnest/runtime_session.py): Runtime ownership for lifecycle-created storage resources.
 - [`runtime_session_wire.py`](../../src/harnest/runtime_session_wire.py): Privacy-safe session payloads and opaque pagination cursors.
 - [`runtime_sse.py`](../../src/harnest/runtime_sse.py): Shared response streaming with pluggable wire encoding and SSE adapters.

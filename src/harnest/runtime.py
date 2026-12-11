@@ -210,6 +210,12 @@ def _runtime_driver(
         manage_credential_provider=manage_credential_provider,
         extension_manager=extension_manager,
     )
+    from .runtime_run_ownership import RunOwnershipRuntimeDriver, run_ownership_enabled
+
+    if run_ownership_enabled(application):
+        # Inside the continuation and task wrappers, so invocations they start
+        # also hold run leases; outside storage, which must start first.
+        pipeline = RunOwnershipRuntimeDriver(pipeline, application)
     if continuations is not None:
         from .external_continuation_driver import ExternalContinuationRuntimeDriver
 
