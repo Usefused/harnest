@@ -18,6 +18,7 @@ from typing import Any, Iterator, Mapping
 import pytest
 
 from .frameworks.registry import DEFAULT_FRAMEWORK
+from .testing_durability import DurabilityStoreConformanceMixin
 from .testing_storage import TaskStoreConformanceMixin
 from .testing_memory import MemoryStoreConformanceMixin
 from .testing_channels import ChannelStoreConformanceMixin
@@ -408,4 +409,4 @@ def _pytest_args(selected: list[Path]) -> list[str]:
     ]
 
 
-__all__ = ["AgentTestError", "SmokeClient", "TaskStoreConformanceMixin", "MemoryStoreConformanceMixin", "ChannelStoreConformanceMixin", "run_agent_tests"]
+__all__ = ["AgentTestError", "SmokeClient", "DurabilityStoreConformanceMixin", "TaskStoreConformanceMixin", "MemoryStoreConformanceMixin", "ChannelStoreConformanceMixin", "run_agent_tests"]

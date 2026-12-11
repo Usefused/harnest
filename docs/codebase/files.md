@@ -329,6 +329,7 @@ harnest test, the unified evaluation API and its engines (evaluators/), eval cap
 - [`evaluators/adk/suite.py`](../../src/harnest/evaluators/adk/suite.py): ADK evaluation engine: run `harnest test --evals` and publish Harnest's result file.
 - [`testing.py`](../../src/harnest/testing.py): Pytest integration for import-free authored agent tests.
 - [`testing_channels.py`](../../src/harnest/testing_channels.py): Reusable conformance checks shipped for custom durable channel storage providers.
+- [`testing_durability.py`](../../src/harnest/testing_durability.py): Reusable conformance checks shipped for custom durability store providers.
 - [`testing_memory.py`](../../src/harnest/testing_memory.py): Reusable database conformance tests for custom explicit-memory providers.
 - [`testing_storage.py`](../../src/harnest/testing_storage.py): Reusable conformance checks shipped for custom durable storage providers.
 
@@ -400,9 +401,15 @@ Logging and OpenTelemetry.
 Small helpers used across areas.
 
 - [`_annotations.py`](../../src/harnest/_annotations.py): PEP 649-safe annotation helpers for Harnest tool and runtime wrappers.
+- [`_durability_records.py`](../../src/harnest/_durability_records.py): Harnest's single gateway to a durability store: codec, tier checks and audit signals.
+- [`_durability_types.py`](../../src/harnest/_durability_types.py): Record, page and error types shared by the durability contract and its stores.
+- [`_durability_validation.py`](../../src/harnest/_durability_validation.py): Shared argument and JSON checks for every durability store and the record facade.
 - [`_exception_notes.py`](../../src/harnest/_exception_notes.py): Shared support for sanitized exception diagnostics.
 - [`_features.py`](../../src/harnest/_features.py): Process-owned opt-ins for unreleased Harnest functionality.
 - [`_json.py`](../../src/harnest/_json.py): One JSON normalization boundary for public results and durable state.
+- [`durability.py`](../../src/harnest/durability.py): Portable durability storage: JSON records that Harnest builds durable execution on.
+- [`durability_store_memory.py`](../../src/harnest/durability_store_memory.py): In-process durability store for tests and local development; nothing survives restart.
+- [`durability_store_sqlite.py`](../../src/harnest/durability_store_sqlite.py): SQLite durability store for local and single-node deployments that must survive restarts.
 
 ## Other Python: bundled storage packages, Studio, companion packages, extensions, scripts
 

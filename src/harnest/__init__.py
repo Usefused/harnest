@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from . import credentials as credentials
     from . import cron as cron
     from . import decisions as decisions
+    from . import durability as durability
     from . import durable as durable
     from . import evaluation as evaluation
     from . import extensions as extensions
@@ -67,6 +68,7 @@ __all__ = [
     "credentials",
     "cron",
     "decisions",
+    "durability",
     "durable",
     "evaluation",
     "extensions",
