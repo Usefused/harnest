@@ -7,12 +7,12 @@ from dataclasses import replace
 import os
 import time
 import unittest
-from unittest.mock import AsyncMock
+from fakeredis.aioredis import FakeRedis
 import uuid
 
 from harnest.cron import CronRecord, CronStoreConflictError
 from harnest.task import TaskRecord, TaskStoreConflictError
-from harnest.task_store_redis import RedisTaskStore, _cron_dump, _due_member, _task_dump, _task_load
+from harnest.task_store_redis import RedisTaskStore
 from harnest.testing import TaskStoreConformanceMixin
 
 
@@ -35,40 +35,34 @@ def _cron(schedule_id="cron", **options):
     return CronRecord(**values)
 
 
-class RedisTaskStoreUnitTests(unittest.IsolatedAsyncioTestCase):
-    """Check datastore query boundaries without requiring a Redis process."""
+class RedisTaskStoreUnitTests(TaskStoreConformanceMixin, unittest.IsolatedAsyncioTestCase):
+    """Exercise task and schedule transitions over the actual record scripts."""
 
-    def test_opaque_payload_roundtrip_and_no_eager_redis_import(self):
-        record = _job(arguments={"empty_list": [], "empty_object": {}, "large": 2**60}, result=[{}, []])
-        self.assertEqual(_task_load(_task_dump(record)), record)
+    async def make_store(self):
+        """Give each test a fresh isolated Lua server."""
+        return RedisTaskStore("redis://injected", _client=FakeRedis())
 
-    def test_app_keys_share_cluster_slot_and_isolate_app_and_prefix(self):
-        store = RedisTaskStore("redis://unused", prefix="one")
-        keys = (*store._enqueue_keys(_job()), *store._cron_keys("app", "owner"))
-        slots = {key.split("{")[1].split("}")[0] for key in keys}
-        self.assertEqual(len(slots), 1)
-        self.assertNotEqual(store._durable_key("app", "jobs"), store._durable_key("other", "jobs"))
-        other = RedisTaskStore("redis://unused", prefix="two")
-        self.assertNotEqual(store._durable_key("app", "jobs"), other._durable_key("app", "jobs"))
+    async def test_due_order_across_queues(self):
+        """Unselected queue heads remain available without spending a retry."""
+        for name,queue,due in [("late","a",11),("early","b",10)]:
+            await self.store.enqueue_task(_job(name,queue=queue,scheduled_at=due,max_retries=0))
+        options=dict(application_id="app",queues=("a","b"),now=12,lease_seconds=1)
+        first,=await self.store.claim_tasks(**options)
+        second,=await self.store.claim_tasks(**options)
+        self.assertEqual((first.job_id,second.job_id,second.attempt),("early","late",1))
 
-    async def test_owner_and_due_pages_use_one_bounded_redis_query(self):
-        client = AsyncMock()
-        client.eval.return_value = [_cron_dump(_cron())]
-        store = RedisTaskStore("redis://unused", _client=client)
-        self.assertEqual(len(await store.list_crons(application_id="app", user_id="owner", limit=3)), 1)
-        client.eval.assert_awaited_once()
-        self.assertEqual(client.eval.call_args.args[-2:], (3, "owner"))
-        client.eval.reset_mock()
-        await store.list_due_crons(application_id="app", now=20, after=(10, "cron"), limit=2)
-        client.eval.assert_awaited_once()
-        self.assertEqual(client.eval.call_args.args[-4], "(" + _due_member(10, "cron"))
-        self.assertGreater(client.eval.call_args.args[-3][1:], _due_member(20, "😀"))
-        self.assertEqual(client.eval.call_args.args[-2:], (2, "due"))
+    async def test_opaque_payload_roundtrip(self):
+        """Preserve empty containers and large integers through Redis."""
+        record = _job(arguments={"list": [], "dict": {}, "large": 2**60})
+        await self.store.enqueue_task(record)
+        self.assertEqual(await self.store.get_task(application_id="app", job_id="job"), record)
 
     def test_due_cursor_preserves_float_order_without_rounding(self):
-        values = [0, 0.000000001, 1, 10, 10.00000000001, 1_800_000_000]
-        self.assertEqual(sorted(_due_member(value, "id") for value in values),
-                         [_due_member(value, "id") for value in values])
+        """Equal timestamps sort by schedule identity after the binary timestamp."""
+        from harnest._record_work import _due_key
+        values = [0, 0.0000001, 1, 1.0000000000000002, 9e12]
+        keys = [_due_key("app", value, "id") for value in values]
+        self.assertEqual(sorted(set(keys)), keys)
 
 
 class _RecordingClient:
@@ -77,6 +71,9 @@ class _RecordingClient:
     def __init__(self, client):
         self.client = client
         self.keys = set()
+
+    def __getattr__(self, name):
+        return getattr(self.client, name)
 
     async def eval(self, script, count, *arguments):
         """Record the explicit transaction keys and execute the real Lua script."""

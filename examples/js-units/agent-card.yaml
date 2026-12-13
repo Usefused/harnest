@@ -1,0 +1,18 @@
+name: JS Units
+description: A helpdesk agent whose tools, task, and cron job are written in TypeScript beside Python ones.
+version: 0.1.0
+supportedInterfaces:
+  - url: http://127.0.0.1:1908
+    protocolBinding: HTTP+JSON
+    protocolVersion: "1.0"
+capabilities:
+  streaming: true
+defaultInputModes:
+  - text/plain
+defaultOutputModes:
+  - text/plain
+skills:
+  - id: support-tickets
+    name: Support tickets
+    description: Looks up tickets, credits customers, and closes tickets with human approval.
+    tags: [support, typescript]

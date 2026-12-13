@@ -121,6 +121,8 @@ class ProjectPackTemplateTests(unittest.TestCase):
 
     def test_cli_template_preview_and_apply(self):
         """`harnest init --pack` forwards template flags without sending a default framework."""
+        with (self.pack_root / 'pack.yaml').open('a') as manifest:
+            manifest.write('units: {go: {mode: serve}}\n')
         flags = ['init', self.root, '--pack', self.pack_root, '--harnest', self.harnest,
                  '--template', 'sales', '--template-sha256', 'b' * 64]
         status, output, errors = run([*flags, '--dry-run', '--json'])
@@ -130,6 +132,8 @@ class ProjectPackTemplateTests(unittest.TestCase):
         self.assertEqual(run(flags)[0], 0)
         receipt = json.loads((self.root / 'forwarded.json').read_text())
         self.assertEqual(receipt['template'], 'sales')
+        config = yaml.safe_load((self.root / 'config.yaml').read_text())
+        self.assertEqual(config['spec']['units'], {'go': {'mode': 'serve'}})
         self.assertEqual(receipt['sha256'], 'b' * 64)
         self.assertEqual(json.loads((self.root / 'harnest-packs.lock').read_text())['packs'], {'team': 1})
 
@@ -202,6 +206,36 @@ class ProjectPackIntegrationTests(unittest.TestCase):
         self.assertEqual(plan.blockers, ())
         apply_project_plan(plan)
         return plan
+
+    def test_unit_defaults_without_hooks_preserve_agent_choices_on_upgrade(self):
+        """Exercise manifest-only init and upgrade through the real scaffold and runtime reader."""
+        from harnest.compiled_units import load_compiled_units, read_settings
+
+        folder = self.root.parent / "defaults"
+        folder.mkdir()
+        manifest = folder / "pack.yaml"
+        header = "apiVersion: harnest.dev/pack/v1\nname: defaults\nversion: '1.0'\ntitle: Defaults\n"
+        manifest.write_text(header + "units: {node: {timeoutSeconds: 20}}\n")
+        args = [self.root, "--pack", folder, "--harnest", self.binary]
+        status, _, errors = run(["init", *args, "--minimal"])
+        self.assertEqual(status, 0, errors)
+        config = self.root / "config.yaml"
+        data = yaml.safe_load(config.read_text())
+        self.assertEqual(data["spec"]["units"], {"node": {"timeoutSeconds": 20}})
+        self.assertIsNone(load_compiled_units(self.root))
+
+        data["spec"]["units"]["node"]["timeoutSeconds"] = 12
+        config.write_text(yaml.safe_dump(data))
+        manifest.write_text(header + "units: {node: {timeoutSeconds: 25, maxConcurrency: 4}, go: {mode: serve}}\n")
+        status, _, errors = run(["upgrade", *args, "--apply"])
+        self.assertEqual(status, 0, errors)
+        spec = yaml.safe_load(config.read_text())["spec"]
+        node = read_settings(spec, "node")
+        self.assertEqual((node.timeout_seconds, node.max_concurrency, node.mode), (12, 4, "serve"))
+        self.assertEqual(read_settings(spec, "go").mode, "serve")
+        plan = self.planner(packs=[load_pack(folder).project]).plan_upgrade(self.root)
+        self.assertFalse(plan.blockers)
+        self.assertEqual(plan.changes, ())
 
     def test_init_preview_is_read_only_and_options_are_typed(self):
         plan = self.planner().plan_init(self.root, options={'acme': {'team': 'support', 'environment': 'production'}})

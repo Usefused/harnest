@@ -2,6 +2,10 @@
 
 import asyncio
 import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
 import uuid
 
@@ -279,6 +283,29 @@ class _LiveStoreContract:
         self.assertEqual(cancelled.failure.code, "transport_cancelled")
         self.assertEqual(run.status, "cancelled")
         self.assertIsNone(run.pending_action)
+
+
+@unittest.skipUnless(os.getenv("HARNEST_TEST_POSTGRES_URL"), "requires live PostgreSQL")
+class LiveRecoveryTests(unittest.TestCase):
+    """Verify native replay after the process dies inside a side-effecting tool."""
+
+    def test_recovery_retains_the_original_tool_identity(self):
+        """A second process must resume both frameworks without resubmitting input."""
+
+        script = Path(__file__).with_name("_crash_recovery.py")
+        for framework in ("adk", "langgraph"):
+            with self.subTest(framework=framework), tempfile.TemporaryDirectory() as root:
+                for phase, expected in (("crash", 78), ("recover", 0)):
+                    result = subprocess.run(
+                        [sys.executable, str(script), framework, phase, root],
+                        timeout=45, capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode, expected, result.stderr[-2000:])
+                original, resumed = (Path(root) / "journal").read_text().splitlines()
+                self.assertEqual(original, resumed)
+                tool_id, key = original.split()
+                self.assertNotEqual(tool_id, "None")
+                self.assertTrue(key.startswith("harnest-idem-v1."))
 
 
 @unittest.skipUnless(

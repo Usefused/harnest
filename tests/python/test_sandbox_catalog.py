@@ -43,7 +43,7 @@ class SandboxCatalogTests(unittest.TestCase):
 
     def compose(self, names=(), **kwargs):
         """Exercise the public composition boundary rather than resolver internals."""
-        with patch("harnest.frameworks.adk.lowering.build_agent", lambda definition: definition):
+        with patch("harnest.frameworks.adk.lowering.build_agent", lambda definition, **options: definition):
             return bundle_for_framework(
                 self.root / "agent.py", Agent(name="root", model="unused", sandboxes=names, **kwargs), framework="adk",
             )

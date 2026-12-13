@@ -76,8 +76,8 @@ CONTRACTS = {
     "assets": {"asset_policy": ["Stored"]},
     "store": {"storage_registry": ["CustomStorage", "StorageRegistry"]},
     "cron": {
-        "_cron_storage": ["CronRecord", "CronStore", "CronStoreConflictError"],
-        "cron_storage": ["CronRecord", "CronStore", "CronStoreConflictError"],
+        "_cron_storage": ["CronRecord", "CronStoreConflictError"],
+        "cron_storage": ["CronRecord", "CronStoreConflictError"],
     },
 }
 
@@ -325,7 +325,7 @@ class PublicImportTests(unittest.TestCase):
         from harnest import _task_storage, task
 
         self.assertIs(task.TaskRecord, _task_storage.TaskRecord)
-        self.assertIs(task.TaskStore, _task_storage.TaskStore)
+        self.assertFalse(hasattr(task, "TaskStore"))
         self.assertIs(task.TaskStoreConflictError, _task_storage.TaskStoreConflictError)
         self.assertNotIn("task_storage", harnest.__all__)
         self.assertFalse(hasattr(harnest, "task_storage"))
@@ -339,9 +339,9 @@ class PublicImportTests(unittest.TestCase):
 import importlib
 import sys
 importlib.import_module(sys.argv[1])
-from harnest.cron import CronStore
+from harnest.durability import LeasedDurabilityStore
 from harnest.task import MemoryTaskStore
-assert isinstance(MemoryTaskStore(), CronStore)
+assert isinstance(MemoryTaskStore(), LeasedDurabilityStore)
 assert ('harnest.cron_storage' in sys.modules) == (sys.argv[1] == 'harnest.cron_storage')
 '''
         for first in ("harnest.task", "harnest.cron", "harnest.cron_storage"):

@@ -129,6 +129,14 @@ export class AgentExperience {
   result(node,input,result,project) {
     node.className=result.response.status==='failed'?'message error':'message assistant';node.textContent=responseText(result.response);
     const details=el('details','','run-details');details.append(el('summary',`Run details · ${result.response.status||'returned'} · ${(result.duration_ms/1000).toFixed(1)}s`),el('pre',JSON.stringify(result.response,null,2)));
+    if(result.steps?.length) {
+      const list=el('ol');
+      for(const step of result.steps) {
+        const time=new Date(step.completedAt*1000).toLocaleTimeString();
+        list.append(el('li',`${step.name} · ${time}`));
+      }
+      details.lastChild.before(el('strong','Recorded steps'),list);
+    }
     const actions=el('div','','run-actions');
     actions.append(button('Refine this response',()=>this.build(project,refinement(input,result.response)),'quiet'),button('Create a test',()=>this.build(project,refinement(input,result.response,true)),'quiet'));
     const link=el('a','Continue in Playground ↗');link.target='_blank';link.rel='noopener noreferrer';

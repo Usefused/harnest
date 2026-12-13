@@ -2,13 +2,15 @@
 
 A durability store only saves and reads JSON records atomically. Harnest owns
 everything else: which records exist, their keys, replay, recovery, leases and
-encryption. Stores declare one of two tiers by the methods they implement:
+encryption. Stores declare one of three tiers by the methods they implement:
 
 * ``DurabilityStore`` (tier 1): ``get_record`` and conditional ``put_record``. Enough for
   recording tool and model results.
 * ``LeasedDurabilityStore`` (tier 2): adds listing, deletion, atomic claims of
   due records, lease renewal and expiry purging. Needed for crash recovery,
   waits, tasks and cron.
+* ``ControlledDurabilityStore`` (tier 3) adds admission control across workers
+  for shared concurrency keys, rate limits and priority queues.
 
 Every successful write, claim or renewal increments a record's version, so a
 caller holding an older version or lease can never overwrite newer work.
@@ -24,6 +26,7 @@ from __future__ import annotations
 
 from typing import Any, Protocol, runtime_checkable
 
+from ._claim_controls import ClaimControls
 from ._durability_types import (
     DurabilityCodecError,
     DurabilityError,
@@ -114,6 +117,29 @@ class LeasedDurabilityStore(DurabilityStore, Protocol):
 
 
 @runtime_checkable
+class ControlledDurabilityStore(LeasedDurabilityStore, Protocol):
+    """Tier 3 admits work under shared concurrency and rolling rate limits."""
+
+    async def claim_due_records_controlled(
+        self, kind: str, *, now: float, lease_seconds: float, limit: int, controls: ClaimControls
+    ) -> tuple[Record, ...]:
+        """Reserve capacity in the same scope as the leased jobs."""
+        ...
+
+    async def update_claim_permit(
+        self,
+        kind: str,
+        *,
+        controls: ClaimControls,
+        lease_token: str,
+        now: float,
+        expires_at: float | None,
+    ) -> bool:
+        """Extend or release the matching concurrency permit."""
+        ...
+
+
+@runtime_checkable
 class DurabilityCodec(Protocol):
     """Encrypts or otherwise transforms record values before they are stored.
 
@@ -133,14 +159,18 @@ class DurabilityCodec(Protocol):
 
 
 def durability_tier(store: object) -> int:
-    """Return 2, 1, or 0 for the highest tier the object implements."""
+    """Return 3, 2, 1, or 0 for the highest tier the object implements."""
 
+    if isinstance(store, ControlledDurabilityStore):
+        return 3
     if isinstance(store, LeasedDurabilityStore):
         return 2
     return 1 if isinstance(store, DurabilityStore) else 0
 
 
 __all__ = [
+    "ClaimControls",
+    "ControlledDurabilityStore",
     "DurabilityCodec",
     "DurabilityCodecError",
     "DurabilityError",

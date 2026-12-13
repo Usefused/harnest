@@ -159,12 +159,12 @@ What code can reach during one invocation through harnest.context.
 
 Queued tasks, schedules, durable tools, and waits on external work.
 
-- [`_cron_storage.py`](../../src/harnest/_cron_storage.py): Shared cron storage implementation; import public contracts from harnest.cron.
-- [`_task_storage.py`](../../src/harnest/_task_storage.py): Task persistence contracts exposed to providers through ``harnest.task``.
+- [`_cron_storage.py`](../../src/harnest/_cron_storage.py): Cron record layout and stable schedule fingerprints.
+- [`_task_storage.py`](../../src/harnest/_task_storage.py): Task record layout and stable submission fingerprints.
 - [`continuation.py`](../../src/harnest/continuation.py): Provider-neutral durable waits for work owned by external runtimes.
 - [`cron.py`](../../src/harnest/cron.py): Declarative UTC schedules for compiler-discovered Harnest tasks.
 - [`cron_storage.py`](../../src/harnest/cron_storage.py): Compatibility imports for cron storage; prefer the public harnest.cron API.
-- [`durable.py`](../../src/harnest/durable.py): Framework suspension metadata for durable managed tools.
+- [`durable.py`](../../src/harnest/durable.py): Durable steps, waits and framework suspension metadata for managed tools and tasks.
 - [`external_continuation.py`](../../src/harnest/external_continuation.py): Exact-coroutine waits backed by provider-neutral durable continuations.
 - [`external_continuation_driver.py`](../../src/harnest/external_continuation_driver.py): Runtime-driver attachment for application-owned external continuations.
 - [`runtime_continuation.py`](../../src/harnest/runtime_continuation.py): Shared approval, client-tool, and response continuation primitives.
@@ -173,11 +173,9 @@ Queued tasks, schedules, durable tools, and waits on external work.
 - [`runtime_task_store.py`](../../src/harnest/runtime_task_store.py): Harnest-owned workers over public database-neutral persistence contracts.
 - [`task.py`](../../src/harnest/task.py): Framework-neutral queued task authoring without eager queue imports.
 - [`task_inspection.py`](../../src/harnest/task_inspection.py): Private, payload-free projection for optional task administration queries.
-- [`task_store_memory.py`](../../src/harnest/task_store_memory.py): In-process task/cron reference provider for tests and local development.
-- [`task_store_postgres.py`](../../src/harnest/task_store_postgres.py): PostgreSQL implementation of portable task and cron persistence contracts.
-- [`task_store_postgres_schema.py`](../../src/harnest/task_store_postgres_schema.py): Schema and atomic state transitions for PostgreSQL durable execution.
-- [`task_store_redis.py`](../../src/harnest/task_store_redis.py): Redis persistence for Harnest-managed durable task and cron execution.
-- [`task_store_redis_scripts.py`](../../src/harnest/task_store_redis_scripts.py): Atomic, bounded Redis operations for durable tasks and cron schedules.
+- [`task_store_memory.py`](../../src/harnest/task_store_memory.py): Memory task and cron compatibility factory backed by shared durability records.
+- [`task_store_postgres.py`](../../src/harnest/task_store_postgres.py): Postgres task and cron compatibility factory backed by shared durability records.
+- [`task_store_redis.py`](../../src/harnest/task_store_redis.py): Redis task and cron compatibility factory backed by shared durability records.
 
 ### Runtime and serving
 
@@ -194,12 +192,13 @@ The framework-neutral runtime: driver contract, HTTP/SSE/WebSocket, A2A, AG-UI, 
 - [`runtime_auth.py`](../../src/harnest/runtime_auth.py): Authentication injection for standalone Harnest HTTP runtimes.
 - [`runtime_content.py`](../../src/harnest/runtime_content.py): Runtime wrapper for authoritative multimodal output validation.
 - [`runtime_contract.py`](../../src/harnest/runtime_contract.py): Framework-neutral contracts shared by transports and runtime drivers.
+- [`runtime_durable_actions.py`](../../src/harnest/runtime_durable_actions.py): Owner-authorized HTTP actions and payload-free journal inspection for durable runs.
 - [`runtime_event_log.py`](../../src/harnest/runtime_event_log.py): Durable log of a response's streamed frames, so clients can reconnect and catch up.
 - [`runtime_invocation.py`](../../src/harnest/runtime_invocation.py): Shared invocation coordination for every framework-neutral transport.
 - [`runtime_live.py`](../../src/harnest/runtime_live.py): WebSocket framing and continuation handling for the neutral live API.
 - [`runtime_openapi.py`](../../src/harnest/runtime_openapi.py): Discoverable request examples without changing runtime validation or limits.
 - [`runtime_pipeline.py`](../../src/harnest/runtime_pipeline.py): Explicit construction order for framework-neutral runtime capabilities.
-- [`runtime_run_ownership.py`](../../src/harnest/runtime_run_ownership.py): Run owner leases and the recovery loop that releases runs whose server died.
+- [`runtime_run_ownership.py`](../../src/harnest/runtime_run_ownership.py): Run owner leases and bounded checkpoint recovery for abandoned invocations.
 - [`runtime_session.py`](../../src/harnest/runtime_session.py): Runtime ownership for lifecycle-created storage resources.
 - [`runtime_session_wire.py`](../../src/harnest/runtime_session_wire.py): Privacy-safe session payloads and opaque pagination cursors.
 - [`runtime_sse.py`](../../src/harnest/runtime_sse.py): Shared response streaming with pluggable wire encoding and SSE adapters.
@@ -307,7 +306,7 @@ Chat-platform channels and their storage.
 - [`channel_store_memory.py`](../../src/harnest/channel_store_memory.py): In-process channel store reference provider for tests and local development.
 - [`channel_store_postgres.py`](../../src/harnest/channel_store_postgres.py): PostgreSQL implementation of the portable channel persistence contract.
 - [`channel_store_postgres_schema.py`](../../src/harnest/channel_store_postgres_schema.py): Schema and atomic state transitions for PostgreSQL durable channel storage.
-- [`channel_worker.py`](../../src/harnest/channel_worker.py): Durable channel intake and delivery using Harnest's existing task store.
+- [`channel_worker.py`](../../src/harnest/channel_worker.py): Durable channel intake and delivery over leased work records.
 - [`channels.py`](../../src/harnest/channels.py): Provider-neutral chat-platform channel contract and adapter registry.
 
 ### Testing and evaluation
@@ -369,6 +368,7 @@ Docker Compose and Kubernetes deployment.
 
 - [`upgrade.py`](../../src/harnest/upgrade.py): Plan and apply explicit filesystem-contract upgrades for Harnest agents.
 - [`upgrade_cron.py`](../../src/harnest/upgrade_cron.py): Explain optional cron migrations without changing durable schedule identities.
+- [`upgrade_durability.py`](../../src/harnest/upgrade_durability.py): Migrate legacy storage factories without importing authored modules.
 - [`upgrade_framework_names.py`](../../src/harnest/upgrade_framework_names.py): Reviewed compatibility inventory for the framework-adapter project migration.
 - [`upgrade_framework_review.py`](../../src/harnest/upgrade_framework_review.py): Point out retired framework API names that harnest upgrade could not trace and left in place.
 - [`upgrade_framework_source.py`](../../src/harnest/upgrade_framework_source.py): Rewrite reviewed framework APIs without importing or reformatting authored code.
@@ -403,6 +403,7 @@ Logging and OpenTelemetry.
 Small helpers used across areas.
 
 - [`_annotations.py`](../../src/harnest/_annotations.py): PEP 649-safe annotation helpers for Harnest tool and runtime wrappers.
+- [`_claim_controls.py`](../../src/harnest/_claim_controls.py): Distributed admission for prioritized task lanes using versioned, expiring permits.
 - [`_durability_config.py`](../../src/harnest/_durability_config.py): Read ``spec.durability`` from config.yaml and build the store it selects at startup.
 - [`_durability_delegate.py`](../../src/harnest/_durability_delegate.py): Lets the built-in session/checkpoint stores also serve as durability stores.
 - [`_durability_records.py`](../../src/harnest/_durability_records.py): Harnest's single gateway to a durability store: codec, tier checks and audit signals.
@@ -410,14 +411,33 @@ Small helpers used across areas.
 - [`_durability_validation.py`](../../src/harnest/_durability_validation.py): Shared argument and JSON checks for every durability store and the record facade.
 - [`_exception_notes.py`](../../src/harnest/_exception_notes.py): Shared support for sanitized exception diagnostics.
 - [`_features.py`](../../src/harnest/_features.py): Process-owned opt-ins for unreleased Harnest functionality.
+- [`_journal.py`](../../src/harnest/_journal.py): Execution-local replay positions and codec-backed results for tools, models and steps.
 - [`_json.py`](../../src/harnest/_json.py): One JSON normalization boundary for public results and durable state.
+- [`_record_checkpoints.py`](../../src/harnest/_record_checkpoints.py): Run ownership, checkpoint history and pending writes over tier-two records.
+- [`_record_waits.py`](../../src/harnest/_record_waits.py): Provider continuation indexes and atomic run/wait transitions on durability records.
+- [`_record_work.py`](../../src/harnest/_record_work.py): Harnest worker persistence using leased records and versioned schedule dispatch.
+- [`_run_recovery.py`](../../src/harnest/_run_recovery.py): Private request snapshots and invocation-local checkpoint recovery context.
 - [`_tool_call.py`](../../src/harnest/_tool_call.py): The framework's id for the tool call in progress, bound by each adapter.
+- [`_wake.py`](../../src/harnest/_wake.py): Persisted timers, owner-scoped signal delivery and interactive action replay.
+- [`_work_validation.py`](../../src/harnest/_work_validation.py): Shared task lease, retry and cron handoff invariants.
+- [`compiled_units.py`](../../src/harnest/compiled_units.py): Discover non-Python units in an agent and register them like Python ones.
+- [`compiled_units_bindings.py`](../../src/harnest/compiled_units_bindings.py): Expose compiled units as ordinary Harnest tools, tasks, and cron jobs.
+- [`compiled_units_build.py`](../../src/harnest/compiled_units_build.py): Shared pieces for building compiled units in any language.
+- [`compiled_units_config.py`](../../src/harnest/compiled_units_config.py): Validate optional compiled-unit process overrides shared by agents and packs.
+- [`compiled_units_errors.py`](../../src/harnest/compiled_units_errors.py): Errors raised when a compiled unit fails, times out, or breaks the protocol.
+- [`compiled_units_exchange.py`](../../src/harnest/compiled_units_exchange.py): One protocol call: send a request, answer calls back into Harnest, return the outcome.
+- [`compiled_units_go.py`](../../src/harnest/compiled_units_go.py): Build an agent's Go tools, tasks, and cron jobs into one unit binary.
+- [`compiled_units_host.py`](../../src/harnest/compiled_units_host.py): Answer compiled units' calls back into Harnest: tools, sandboxes, and stores.
+- [`compiled_units_models.py`](../../src/harnest/compiled_units_models.py): Generate TypeScript and Go types from the agent's Pydantic ``models/``.
+- [`compiled_units_node.py`](../../src/harnest/compiled_units_node.py): Bundle an agent's JavaScript and TypeScript units into one Node program.
+- [`compiled_units_process.py`](../../src/harnest/compiled_units_process.py): Run compiled unit binaries over the JSON protocol in exec or serve mode.
 - [`durability.py`](../../src/harnest/durability.py): Portable durability storage: JSON records that Harnest builds durable execution on.
 - [`durability_store_memory.py`](../../src/harnest/durability_store_memory.py): In-process durability store for tests and local development; nothing survives restart.
 - [`durability_store_postgres.py`](../../src/harnest/durability_store_postgres.py): PostgreSQL durability store: one generic records table shared by every durable feature.
 - [`durability_store_redis.py`](../../src/harnest/durability_store_redis.py): Redis durability store for deployments that already run Redis with persistence.
 - [`durability_store_redis_scripts.py`](../../src/harnest/durability_store_redis_scripts.py): Atomic Lua operations for the Redis durability store.
 - [`durability_store_sqlite.py`](../../src/harnest/durability_store_sqlite.py): SQLite durability store for local and single-node deployments that must survive restarts.
+- [`units_cli.py`](../../src/harnest/units_cli.py): ``harnest units``: prepare the language libraries compiled units import.
 
 ## Other Python: bundled storage packages, Studio, companion packages, extensions, scripts
 
@@ -647,6 +667,7 @@ Small helpers used across areas.
 - [`template.go`](../../cmd/harnest/template.go): Agent templates published as wheels: resolves, downloads, and scaffolds an agent from one.
 - [`template_package.go`](../../cmd/harnest/template_package.go): `harnest template package`: packages an agent directory as a reusable template wheel.
 - [`template_services.go`](../../cmd/harnest/template_services.go): Validates the services (compose-style containers) that a template declares.
+- [`units.go`](../../cmd/harnest/units.go): The units command prepares the libraries compiled tools, tasks and cron jobs import.
 - [`upgrade.go`](../../cmd/harnest/upgrade.go): `harnest upgrade`: migrates an agent to the current Harnest layout and runs pack upgrades.
 
 ### cmd/harnest-agent/
@@ -665,6 +686,23 @@ Small helpers used across areas.
 - [`evaluation.go`](../../engine/evaluation.go): Agent evaluation settings (spec.evaluation) and their validation.
 - [`load.go`](../../engine/load.go): Loads and validates an agent bundle's config.yaml and deployment plans.
 - [`types.go`](../../engine/types.go): Package engine implements the Go-side runtime contract for Harnest agents.
+
+### examples/polyglot-units/cron/
+
+- [`nightly_reconcile.go`](../../examples/polyglot-units/cron/nightly_reconcile.go): nightly_reconcile: a Go cron job that owns its own queued task.
+
+### examples/polyglot-units/lib/
+
+- [`payments.go`](../../examples/polyglot-units/lib/payments.go): Package lib holds Go code shared by this agent's units.
+
+### examples/polyglot-units/tasks/
+
+- [`send_receipt.go`](../../examples/polyglot-units/tasks/send_receipt.go): send_receipt: a Go task that also queues a Python task.
+
+### examples/polyglot-units/tools/
+
+- [`refund_order.go`](../../examples/polyglot-units/tools/refund_order.go): refund_order: a Go tool that refunds orders, pausing for approval above £100.
+- [`void_order.go`](../../examples/polyglot-units/tools/void_order.go): void_order: a Go tool that Harnest guards with a declared approval.
 
 ### internal/agentlauncher/
 
@@ -737,6 +775,25 @@ Small helpers used across areas.
 ### schemas/
 
 - [`schemas.go`](../../schemas/schemas.go): Package schemas gives Go code the same published JSON schemas users validate their files against, so the CLI and engine never keep their own copies.
+
+### sdk/go/conformance/
+
+- [`main.go`](../../sdk/go/conformance/main.go): Command conformance serves the protocol conformance units so the shared fixtures in sdk/protocol/conformance can run against the Go library.
+
+### sdk/go/conformance/units/
+
+- [`units.go`](../../sdk/go/conformance/units/units.go): Package units declares the protocol conformance units with the Go library.
+
+### sdk/go/unit/
+
+- [`ctx.go`](../../sdk/go/unit/ctx.go): Ctx carries one call's identity, deadline, and requested effects.
+- [`deadline.go`](../../sdk/go/unit/deadline.go): A per-call deadline that pauses while the unit waits on Harnest.
+- [`errors.go`](../../sdk/go/unit/errors.go): Errors that units return and how they map to protocol failures.
+- [`host.go`](../../sdk/go/unit/host.go): Calls back into Harnest during a unit call: other tools, sandboxes, and custom stores, matched to replies by request id and sequence number.
+- [`protocol.go`](../../sdk/go/unit/protocol.go): Protocol messages and request dispatch (version 1, see sdk/protocol).
+- [`run.go`](../../sdk/go/unit/run.go): The newline-delimited JSON loop used in both exec and serve mode.
+- [`schema.go`](../../sdk/go/unit/schema.go): JSON Schema generation from Go input types.
+- [`unit.go`](../../sdk/go/unit/unit.go): Package unit declares Harnest tools, tasks, and cron jobs written in Go.
 
 ### src/harnest/_playground/
 

@@ -27,7 +27,7 @@ def _write_project(
         "from harnest.lib.storage import store\n"
         "@lifecycle.storage.sessions\n"
         "def sessions(): return InMemorySessionStore()\n"
-        "@lifecycle.storage.checkpoints\n"
+        "@lifecycle.storage.durability\n"
         "def checkpointer(): return store\n",
         encoding="utf-8",
     )

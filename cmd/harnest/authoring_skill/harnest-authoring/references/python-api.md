@@ -619,20 +619,13 @@ Use `schedule_in=` for delayed work and `idempotency_key=` for deduplicated
 submission. Harnest derives a replay-stable key when a durable tool omits one.
 Tasks are services, not model-visible tools.
 
-Register a shared provider with `@lifecycle.storage.tasks`; Harnest workers use
-it to persist jobs, retry state, and results. PostgreSQL and Redis providers are
-bundled, and custom adapters implement `TaskStore`. Put connection configuration
-in a shared `lib/` factory, read credentials from the runtime environment, and
-register it from `lifecycle/`. `@task` does not install a queue backend.
-Queued execution requires an explicit provider; there is no database fallback.
-Cron requires the same instance under `@lifecycle.storage.cron`. See
-https://usefused.com/docs/harnest/runtime/task-storage for setup and migration.
-For explicitly in-memory local development, import `MemoryTaskStore` from
-`harnest.task` and return one shared instance from a synchronous
-`@lifecycle.storage.tasks` factory (also `@lifecycle.storage.cron` when needed).
-This is separate from `harnest.store.MemoryStore`, which owns sessions and
-checkpoints. In-memory queued jobs and results are lost on process restart;
-use PostgreSQL, Redis, or a durable custom provider when persistence is required.
+Tasks and cron share the agent's tier 2 durability store. Select a persistent
+provider with `spec.durability` in `config.yaml` or return a shared provider
+from a synchronous `@lifecycle.storage.durability` factory. The factory takes
+precedence. The default memory store loses queued jobs and results on restart.
+Use SQLite for a local file or PostgreSQL or Redis for multiple replicas.
+Read credentials from the runtime environment.
+
 `max_retries` is queue retry policy, independent from agent checkpoint replay.
 Task execution reconstructs scoped agent identity and declared resources but
 never serializes credentials or a suspended Python frame. Keep payloads small,
@@ -874,9 +867,9 @@ stores must persist durably, list with set-based queries, coordinate leases
 across replicas, and emit privacy-safe OTEL audit signals after committed
 mutations. The generated `MemoryStore` declaration is development-only.
 
-Every agent also declares exactly one synchronous `@lifecycle.storage.checkpoints`
-factory. Keep a shared built-in store in root `lib/` and return the same object
-from both storage factories:
+The synchronous `@lifecycle.storage.durability` factory is optional. Without
+a factory, Harnest uses `spec.durability` or defaults to memory. To share a
+built-in store, keep it in root `lib/` and return it from both factories.
 
 ```python
 from harnest.lib.storage import store
@@ -886,7 +879,7 @@ from harnest import lifecycle
 def session_store():
     return store
 
-@lifecycle.storage.checkpoints
+@lifecycle.storage.durability
 def checkpointer():
     return store
 ```
@@ -903,11 +896,9 @@ Advanced ADK native ownership uses one `ADKStore(session_service)` from
 raw, duplicate, or mismatched authorities fail compilation. Read
 `docs/checkpoints.md` for schema and recovery limits.
 
-Custom `CheckpointStore` implementations require the complete `RunScope`
-(`application_id`, `user_id`, `session_id`, and `run_id`) for every operation
-after `begin_run`. Apply all four values in the datastore predicate and return
-the same not-found result for missing and foreign runs. Never expose a helper
-that loads checkpoints by `run_id` alone.
+Custom durability providers implement the record methods in `harnest.durability`.
+Harnest handles run ownership, framework checkpoints and continuations. Use
+`@lifecycle.storage.durability_codec` to encode and decode stored values.
 
 For other database, vector-store, embedding, or HTTP clients, declare a
 zero-argument provider and decorate it with `@context.provider("name")`. On its own the

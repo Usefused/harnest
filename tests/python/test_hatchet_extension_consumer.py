@@ -1,3 +1,5 @@
+"""Verify Hatchet consumer compilation, external continuations and persistence."""
+
 from __future__ import annotations
 
 import asyncio
@@ -240,18 +242,32 @@ async def _postgres_ownership_evidence(dsn: str, scope: RunScope) -> dict[str, i
             WITH owned_session AS (
                 SELECT state FROM harnest_sessions
                 WHERE user_id=$1 AND session_id=$2
+            ), owned_state AS (
+                SELECT value::jsonb AS doc FROM harnest_durable_records
+                WHERE kind IN ('run_state', 'run_archive')
+                  AND value::jsonb->'run'->>'application_id'=$3
+                  AND value::jsonb->'run'->>'user_id'=$1
+                  AND value::jsonb->'run'->>'session_id'=$2
+                  AND value::jsonb->'run'->>'run_id'=$4
+                LIMIT 1
             ), owned_run AS (
-                SELECT * FROM harnest_runs
-                WHERE application_id=$3 AND user_id=$1
-                  AND session_id=$2 AND run_id=$4
+                SELECT fields.* FROM owned_state,
+                jsonb_to_record(doc->'run') AS fields(
+                    status text, framework text, revision int, pending_action jsonb)
             ), owned_checkpoints AS (
-                SELECT checkpoint.* FROM harnest_checkpoints AS checkpoint
-                JOIN owned_run AS run USING (run_id)
+                SELECT fields.* FROM owned_state,
+                jsonb_each(doc->'history') AS groups,
+                jsonb_each(groups.value) AS entry
+                JOIN harnest_durable_records AS blob
+                  ON blob.kind='checkpoint' AND blob.key=entry.value->>'key',
+                jsonb_to_record(blob.value::jsonb) AS fields(
+                    checkpoint_id text, parent_checkpoint_id text, namespace text, framework text)
+                WHERE fields.namespace <> 'harnest.invocation-result'
             ), owned_continuations AS (
-                SELECT continuation.* FROM harnest_continuations AS continuation
-                JOIN owned_run AS run USING (run_id)
-                WHERE continuation.application_id=$3
-                  AND continuation.user_id=$1 AND continuation.session_id=$2
+                SELECT fields.* FROM owned_state, jsonb_each(doc->'waits') AS wait,
+                jsonb_to_record(wait.value->'record') AS fields(
+                    status text, revision int, provider text, capability text,
+                    schema_id text, result jsonb, failure jsonb)
             )
             SELECT
                 COALESCE((SELECT version FROM harnest_schema_migrations
@@ -310,33 +326,18 @@ async def _postgres_ownership_evidence(dsn: str, scope: RunScope) -> dict[str, i
 async def _delete_postgres_live_records(dsn: str, scope: RunScope) -> None:
     """Delete only records created under this test's unique ownership scope."""
 
-    asyncpg = importlib.import_module("asyncpg")
-    connection = await asyncpg.connect(dsn)
+    from harnest.store import PostgresStore
+
+    store = PostgresStore(dsn)
+    await store.start()
     try:
-        # Run deletion cascades private checkpoints and continuations; the
-        # session remains independent by design and is removed in the same SQL.
-        await connection.execute(
-            """
-            WITH deleted_run AS (
-                DELETE FROM harnest_runs
-                WHERE application_id=$3 AND user_id=$1
-                  AND session_id=$2 AND run_id=$4
-                RETURNING run_id
-            )
-            DELETE FROM harnest_sessions
-            WHERE user_id=$1 AND session_id=$2
-              AND EXISTS (SELECT 1 FROM deleted_run)
-            """,
-            scope.user_id,
-            scope.session_id,
-            scope.application_id,
-            scope.run_id,
-        )
+        # The record adapter owns blob and continuation index cleanup.
+        await store.delete_run(scope=scope)
+        await store.delete(user_id=scope.user_id, session_id=scope.session_id)
     finally:
-        await connection.close()
+        await store.close()
 
 
-@unittest.skipUnless(ADK_AVAILABLE, "Google ADK is required")
 class HatchetConsumerCompilerTests(unittest.TestCase):
     def test_fresh_agent_compiles_against_only_the_extension_public_api(self):
         """Prove filesystem installation and namespace discovery stay decoupled."""

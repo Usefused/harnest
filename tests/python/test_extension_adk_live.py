@@ -72,7 +72,7 @@ class HarnestExtensionADKLiveTests(unittest.TestCase):
             def sessions():
                 return InMemorySessionStore()
 
-            @lifecycle.storage.checkpoints
+            @lifecycle.storage.durability
             def checkpoints():
                 return MemoryStore()
             ''',

@@ -15,7 +15,7 @@ from harnest.agent_principal import active_agent_principal
 from harnest.context import activate_context, revoke_context
 from harnest.runtime_task import TaskRuntimeDriver, TaskRuntimeError
 from harnest.runtime_task_store import ProviderTaskRuntimeManager
-from harnest.task_store_postgres import PostgresTaskStore
+from test_task_store_postgres import isolated_store
 
 from test_task_runtime import _CronCallingDriver
 from test_task_store_runtime import application_for, invocation, _cron_request
@@ -32,21 +32,9 @@ class PostgresProviderRuntimeTests(unittest.IsolatedAsyncioTestCase):
         """Open a test-owned pool and isolate every application identity."""
 
         self.application_id = f"runtime-postgres-{uuid.uuid4().hex}"
-        self.store = PostgresTaskStore(_DSN)
+        self.store = await isolated_store(self)
         await self.store.start()
         self.addAsyncCleanup(self.store.close)
-        self.addAsyncCleanup(self._clear_scope)
-
-    async def _clear_scope(self):
-        """Delete only records owned by the generated integration application."""
-
-        async with self.store._connection() as connection:
-            await connection.execute(
-                "DELETE FROM harnest_durable_tasks WHERE application_id=$1", self.application_id,
-            )
-            await connection.execute(
-                "DELETE FROM harnest_durable_crons WHERE application_id=$1", self.application_id,
-            )
 
     def application(self, function):
         """Reuse framework-independent compiled fixtures with a unique scope."""
@@ -140,7 +128,7 @@ class PostgresProviderRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(observed, [("from-tool", "user-1", frozenset())])
         async with self.store._connection() as connection:
             count = await connection.fetchval(
-                "SELECT count(*) FROM harnest_durable_tasks WHERE application_id=$1", application.name,
+                "SELECT count(*) FROM harnest_durable_records WHERE kind='task_location'",
             )
         self.assertEqual(count, 1)
 

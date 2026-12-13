@@ -755,7 +755,7 @@ func TestCompiledArtifactRejectsUnknownExtensionCapability(t *testing.T) {
 }
 
 func TestCompiledExtensionCapabilitiesIncludeRuntimeAuthorities(t *testing.T) {
-	capabilities := []string{"sandbox.provider", "storage.cron", "storage.memory", "storage.tasks"}
+	capabilities := []string{"sandbox.provider", "storage.durability", "storage.durability_codec", "storage.memory"}
 	if unknown := unknownCompiledExtensionCapability(capabilities); unknown != "" {
 		t.Fatalf("runtime extension capability %q is missing from the engine vocabulary", unknown)
 	}

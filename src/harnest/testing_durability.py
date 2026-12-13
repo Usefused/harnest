@@ -7,7 +7,13 @@ import time
 from typing import Any
 import uuid
 
-from .durability import DurabilityStore, LeasedDurabilityStore, Record, durability_tier
+from .durability import (
+    ClaimControls,
+    DurabilityStore,
+    LeasedDurabilityStore,
+    Record,
+    durability_tier,
+)
 
 
 _VALUE = {"text": "héllo ✓", "items": [1, 2.5, True, None], "nested": {"a": {"b": []}}}
@@ -18,7 +24,7 @@ class DurabilityStoreConformanceMixin:
 
     ``make_store`` must return an unstarted, empty store for every test (a new
     file, schema or key prefix): claim checks assume no other due records.
-    Tier 2 checks are skipped for stores that implement tier 1 only.
+    Lease and admission checks run only for stores advertising the relevant tier.
     """
 
     store: Any
@@ -49,6 +55,61 @@ class DurabilityStoreConformanceMixin:
             self.skipTest("store implements tier 1 only")
         return self.store
 
+    async def test_controlled_claims_share_and_fence_capacity(self) -> None:
+        """Only one lane gets the shared slot, even when replicas race."""
+        if durability_tier(self.store) < 3:
+            self.skipTest("store does not implement tier three")
+        controls = ClaimControls(concurrency_key=self.key("group"), rate_limit=1, period_seconds=10)
+        now = time.time()
+        lanes = ("work.a", "work.b")
+        for kind in lanes:
+            await self.store.put_record(kind, self.key("job"), {}, due_at=now)
+
+        async def claim(kind: str, offset: float) -> tuple[Record, ...]:
+            """Simulate a worker on its own queue."""
+            return await self.store.claim_due_records_controlled(
+                kind, now=now + offset, limit=2, lease_seconds=20, controls=controls
+            )
+
+        results = await asyncio.gather(*(claim(kind, 0) for kind in lanes))
+        (job,) = [row for batch in results for row in batch]
+        other = next(kind for kind in lanes if kind != job.kind)
+        self.assertFalse(
+            await self.store.update_claim_permit(
+                job.kind, controls=controls, lease_token="stale", now=now, expires_at=None
+            )
+        )
+        self.assertTrue(
+            await self.store.update_claim_permit(
+                job.kind, controls=controls, lease_token=job.lease_token, now=now, expires_at=None
+            )
+        )
+        self.assertEqual(await claim(other, 5), ())
+        self.assertEqual(len(await claim(other, 10)), 1)
+
+    async def test_controlled_claims_renew_and_recover_expired_slots(self) -> None:
+        """A renewal delays takeover until the new deadline."""
+        if durability_tier(self.store) < 3:
+            self.skipTest("store does not implement tier three")
+        controls = ClaimControls(concurrency_key=self.key("group"))
+        now = time.time()
+        for key in ("a", "b"):
+            await self.store.put_record("work", self.key(key), {}, due_at=now)
+        claim = self.store.claim_due_records_controlled
+        options = dict(limit=2, lease_seconds=10, controls=controls)
+        (job,) = await claim("work", now=now, **options)
+        self.assertTrue(
+            await self.store.update_claim_permit(
+                "work",
+                controls=controls,
+                lease_token=job.lease_token,
+                now=now + 5,
+                expires_at=now + 20,
+            )
+        )
+        self.assertEqual(await claim("work", now=now + 15, **options), ())
+        self.assertEqual(len(await claim("work", now=now + 20, **options)), 1)
+
     async def test_put_get_round_trip_and_versions(self) -> None:
         """Values round-trip as JSON and each write increments the version."""
 
@@ -64,16 +125,23 @@ class DurabilityStoreConformanceMixin:
 
         await self.store.put_record("journal", self.key("same"), 1)
         await self.store.put_record("step", self.key("same"), 2)
-        values = [(await self.store.get_record(kind, self.key("same"))).value for kind in ("journal", "step")]
+        values = [
+            (await self.store.get_record(kind, self.key("same"))).value
+            for kind in ("journal", "step")
+        ]
         self.assertEqual(values, [1, 2])
 
     async def test_if_absent_has_one_winner(self) -> None:
         """Concurrent insert-if-missing calls create exactly one record."""
 
-        results = await asyncio.gather(*(
-            self.store.put_record("journal", self.key("once"), {"writer": index}, if_absent=True)
-            for index in range(8)
-        ))
+        results = await asyncio.gather(
+            *(
+                self.store.put_record(
+                    "journal", self.key("once"), {"writer": index}, if_absent=True
+                )
+                for index in range(8)
+            )
+        )
         winners = [result for result in results if result is not None]
         stored = await self.store.get_record("journal", self.key("once"))
         self.assertEqual(len(winners), 1)
@@ -83,12 +151,18 @@ class DurabilityStoreConformanceMixin:
         """Only a writer holding the current version can replace a record."""
 
         created = await self.store.put_record("run", self.key("r"), {"status": "running"})
-        results = await asyncio.gather(*(
-            self.store.put_record("run", self.key("r"), {"writer": index}, expected_version=created.version)
-            for index in range(6)
-        ))
+        results = await asyncio.gather(
+            *(
+                self.store.put_record(
+                    "run", self.key("r"), {"writer": index}, expected_version=created.version
+                )
+                for index in range(6)
+            )
+        )
         self.assertEqual(sum(result is not None for result in results), 1)
-        stale = await self.store.put_record("run", self.key("r"), {}, expected_version=created.version)
+        stale = await self.store.put_record(
+            "run", self.key("r"), {}, expected_version=created.version
+        )
         missing = await self.store.put_record("run", self.key("none"), {}, expected_version=1)
         self.assertIsNone(stale)
         self.assertIsNone(missing)
@@ -128,7 +202,9 @@ class DurabilityStoreConformanceMixin:
         leased = await self.store.put_record(
             "run", self.key("l"), {}, lease_token="owner", lease_expires_at=time.time() + 30
         )
-        cleared = await self.store.put_record("run", self.key("l"), {}, expected_version=leased.version)
+        cleared = await self.store.put_record(
+            "run", self.key("l"), {}, expected_version=leased.version
+        )
         self.assertEqual(leased.lease_token, "owner")
         self.assertIsNone(cleared.lease_token)
         with self.assertRaises(ValueError):
@@ -139,8 +215,12 @@ class DurabilityStoreConformanceMixin:
 
         store = self.require_tier_two()
         created = await store.put_record("wait", self.key("d"), 1)
-        self.assertFalse(await store.delete_record("wait", self.key("d"), expected_version=created.version + 1))
-        self.assertTrue(await store.delete_record("wait", self.key("d"), expected_version=created.version))
+        self.assertFalse(
+            await store.delete_record("wait", self.key("d"), expected_version=created.version + 1)
+        )
+        self.assertTrue(
+            await store.delete_record("wait", self.key("d"), expected_version=created.version)
+        )
         self.assertFalse(await store.delete_record("wait", self.key("d")))
 
     async def test_list_filters_prefix_and_pages_in_key_order(self) -> None:
@@ -152,7 +232,9 @@ class DurabilityStoreConformanceMixin:
         await store.put_record("event", self.key("run/gone"), 0, expires_at=time.time() - 1)
         await store.put_record("step", self.key("run/other-kind"), 0)
         first = await store.list_records("event", self.key("run/"), limit=2)
-        second = await store.list_records("event", self.key("run/"), limit=2, cursor=first.next_cursor)
+        second = await store.list_records(
+            "event", self.key("run/"), limit=2, cursor=first.next_cursor
+        )
         names = [record.value for record in (*first.records, *second.records)]
         self.assertEqual(names, ["run/%", "run/a", "run/b", "run/c"])
         self.assertIsNone(second.next_cursor)
@@ -182,7 +264,9 @@ class DurabilityStoreConformanceMixin:
         now = time.time()
         for index in range(5):
             await store.put_record(kind, self.key(f"due{index}"), index, due_at=now - 1)
-        batches = await asyncio.gather(*(self._claim_mine(store, kind, now, limit=2) for _ in range(6)))
+        batches = await asyncio.gather(
+            *(self._claim_mine(store, kind, now, limit=2) for _ in range(6))
+        )
         keys = [record.key for batch in batches for record in batch]
         self.assertEqual(sorted(keys), sorted(self.key(f"due{index}") for index in range(5)))
 
@@ -197,8 +281,9 @@ class DurabilityStoreConformanceMixin:
         second = (await self._claim_mine(store, "run", start + 2, limit=1))[0]
         self.assertNotEqual(first.lease_token, second.lease_token)
         stale = await store.put_record("run", self.key("crash"), {}, expected_version=first.version)
-        renewed = await store.renew_record_lease("run", self.key("crash"), lease_token=first.lease_token,
-                                    now=start + 2, lease_seconds=5)
+        renewed = await store.renew_record_lease(
+            "run", self.key("crash"), lease_token=first.lease_token, now=start + 2, lease_seconds=5
+        )
         self.assertIsNone(stale)
         self.assertIsNone(renewed)
 
@@ -209,10 +294,12 @@ class DurabilityStoreConformanceMixin:
         now = time.time()
         await store.put_record("task", self.key("hb"), 1, due_at=now - 1)
         claimed = (await self._claim_mine(store, "task", now, limit=1))[0]
-        renewed = await store.renew_record_lease("task", self.key("hb"), lease_token=claimed.lease_token,
-                                    now=now + 1, lease_seconds=60)
-        wrong = await store.renew_record_lease("task", self.key("hb"), lease_token="not-owner",
-                                  now=now + 1, lease_seconds=60)
+        renewed = await store.renew_record_lease(
+            "task", self.key("hb"), lease_token=claimed.lease_token, now=now + 1, lease_seconds=60
+        )
+        wrong = await store.renew_record_lease(
+            "task", self.key("hb"), lease_token="not-owner", now=now + 1, lease_seconds=60
+        )
         self.assertEqual(renewed.version, claimed.version + 1)
         self.assertAlmostEqual(renewed.lease_expires_at, now + 61, places=3)
         self.assertIsNone(wrong)
@@ -232,7 +319,13 @@ class DurabilityStoreConformanceMixin:
         self.assertIsNotNone(await store.get_record("journal", self.key("live")))
 
     async def _claim_mine(
-        self, store: LeasedDurabilityStore, kind: str, now: float, *, limit: int, lease: float = 30.0
+        self,
+        store: LeasedDurabilityStore,
+        kind: str,
+        now: float,
+        *,
+        limit: int,
+        lease: float = 30.0,
     ) -> tuple[Record, ...]:
         """Claim through the store and keep only records created by this test."""
 

@@ -10,8 +10,7 @@ from typing import Any, Mapping, Protocol, runtime_checkable
 from .assets import AssetStore
 from .checkpoint import CheckpointAuthority, FrameworkStorage, is_session_authority
 from .session import SessionStore
-from ._task_storage import TaskStore
-from ._cron_storage import CronStore
+from ._record_work import RecordWork
 from .memory import MemoryStore
 from .durability import DurabilityCodec, DurabilityStore
 
@@ -38,12 +37,11 @@ class StorageRegistry:
     checkpoints: CheckpointAuthority | None = None
     assets: Mapping[str, AssetStore] = field(default_factory=dict, repr=False)
     custom: Mapping[str, CustomStorage] = field(default_factory=dict, repr=False)
-    tasks: TaskStore | None = None
-    cron: CronStore | None = None
+    tasks: RecordWork | None = None
+    cron: RecordWork | None = None
     memory: MemoryStore | None = None
     durability: DurabilityStore | None = None
     durability_codec: DurabilityCodec | None = field(default=None, repr=False)
-    durability_declared: bool = field(init=False, default=False, repr=False)
 
     def __post_init__(self) -> None:
         """Validate contracts and prevent mutation after compilation."""
@@ -51,18 +49,13 @@ class StorageRegistry:
         if self.sessions is not None and not is_session_authority(self.sessions):
             raise TypeError("sessions must implement SessionStore or own native sessions")
         _validate_optional(self.checkpoints, CheckpointAuthority, "checkpoints")
-        _validate_optional(self.tasks, TaskStore, "tasks")
-        _validate_optional(self.cron, CronStore, "cron")
+        _validate_optional(self.tasks, RecordWork, "tasks")
+        _validate_optional(self.cron, RecordWork, "cron")
         _validate_optional(self.memory, MemoryStore, "memory")
         if self.cron is not None and self.cron is not self.tasks:
             raise ValueError("task and cron storage must share one provider instance")
         _validate_optional(self.durability_codec, DurabilityCodec, "durability_codec")
         _validate_optional(self.durability, DurabilityStore, "durability")
-        object.__setattr__(self, "durability_declared", self.durability is not None)
-        if self.durability is None and isinstance(self.checkpoints, DurabilityStore):
-            # Existing agents only declare a checkpoint store; when it is also a
-            # durability store it serves both, so those agents need no changes.
-            object.__setattr__(self, "durability", self.checkpoints)
         assets = _validated_mapping(self.assets, AssetStore, "assets")
         custom = _validated_mapping(self.custom, CustomStorage, "custom")
         object.__setattr__(self, "assets", MappingProxyType(assets))

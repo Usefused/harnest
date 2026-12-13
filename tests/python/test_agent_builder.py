@@ -280,7 +280,7 @@ class AgentBuilderTests(_BuilderFixture):
                 (root / session_path).write_text(session_source)
                 with patch.dict(os.environ, {"DATABASE_URL": "postgresql://localhost/test", "REDIS_URL": "redis://localhost/0"}):
                     hooks = discover_extensions(root / "lifecycle", framework="adk")
-                self.assertIs(hooks.storage_registry.tasks, hooks.storage_registry.cron)
+                self.assertIs(hooks.storage_registry.durability, hooks.checkpointer)
                 self.assertEqual(len(hooks.storage_registry.owned_resources()), 2)
 
     def test_agui_smoke_starter_runs_without_invoking_the_model(self):
@@ -1152,6 +1152,8 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
     def do_GET(self):
+        if self.path.startswith("/responses/run/steps?sessionId=studio-"):
+            return self.reply({"steps": [{"name":"lookup", "completedAt":1, "result":"private"}]})
         self.reply({"name": "preview"})
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -1159,7 +1161,7 @@ class Handler(BaseHTTPRequestHandler):
             sessions[body["id"]] = 0
             return self.reply(body)
         sessions[body["sessionId"]] += 1
-        self.reply({"status": "completed", "outputText": str(sessions[body["sessionId"]]), "output": [{"type": "tool_result", "name": "lookup", "output": {"found": True}}]})
+        self.reply({"id": "run", "status": "completed", "outputText": str(sessions[body["sessionId"]]), "output": [{"type": "tool_result", "name": "lookup", "output": {"found": True}}]})
 server = HTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), Handler)
 print("Uvicorn running on preview fixture", flush=True)
 server.serve_forever()
@@ -1188,6 +1190,7 @@ server.serve_forever()
         first = self.client.post("/api/preview/message", json=body)
         self.assertEqual(first.status_code, 200, first.text)
         self.assertEqual(first.json()["response"]["outputText"], "1")
+        self.assertEqual(first.json()["steps"], [{"name":"lookup", "completedAt":1}])
         second = self.client.post("/api/preview/message", json=body).json()
         self.assertEqual(second["response"]["outputText"], "2")
         self.assertEqual(first.json()["session_id"], second["session_id"])

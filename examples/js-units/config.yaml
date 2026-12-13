@@ -1,0 +1,26 @@
+apiVersion: harnest.dev/v1alpha1
+kind: Agent
+metadata:
+  name: js-units
+  displayName: JS Units
+spec:
+  enabled: true
+  entrypoint: agent:root_agent
+  framework:
+    name: adk
+    mode: managed
+  runtime:
+    version: "3.12"
+    dependencyFile: pyproject.toml
+  environment:
+    OPENAI_MODEL: your-model
+    OPENAI_BASE_URL: https://models.example.invalid/v1
+  secrets:
+    - environmentVariable: OPENAI_API_KEY
+      secretRef: projects/example/secrets/openai-api-key/latest
+    - environmentVariable: HELPDESK_API_TOKEN
+      secretRef: projects/example/secrets/helpdesk-api-token/latest
+server:
+  live: false
+  http:
+    port: 1908

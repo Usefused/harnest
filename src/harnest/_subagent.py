@@ -270,7 +270,7 @@ class SubAgent:
 
         Turns run one at a time. Human approvals and client tools use the
         calling run's continuation channel. Without a caller that can service
-        these waits, they raise ``SubAgentError``. Durable waits are unsupported.
+        these waits, they raise ``SubAgentError``. Durable waits resume under the parent run or task.
         The request timeout includes time spent awaiting approvals and clients.
         """
 
@@ -296,7 +296,8 @@ class SubAgent:
             assert self._session is not None and self._host is not None
             token = _NESTING.set(self._depth + 1)
             try:
-                with ExitStack() as scopes:
+                from ._journal import child_scope
+                with ExitStack() as scopes, child_scope(self.name):
                     if _ACTIVE_TOOL_PIPELINE.get() is None:
                         # Tasks have no invocation pipeline; the root's tool
                         # hooks still govern what the SubAgent's tools do.

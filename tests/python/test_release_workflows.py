@@ -892,6 +892,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 metadata_text = archive.read(metadata_path).decode("utf-8")
                 assistant = json.loads(archive.read("harnest_builder/_assistant/harnest-manifest.json"))
             self._assert_bundled_provider_imports(wheel)
+            self._assert_runtime_sdk_split(wheel, snapshot_version)
 
         self.assertIn(f"Version: {snapshot_version}\n", metadata_text)
         self.assertIn("Classifier: Typing :: Typed\n", metadata_text)
@@ -927,6 +928,31 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(str(studio_pin.specifier), "==" + assistant["framework"]["version"])
         self.assertTrue(studio_pin.marker.evaluate({"extra": "studio"}))
 
+    def _assert_runtime_sdk_split(self, wheel: Path, version: str) -> None:
+        """Exercise the native pack probe against a real wheel and verify the compiler handoff."""
+        packages = wheel.parent / "packages"
+        compiler = wheel.parent / "pack/compiler"
+        with zipfile.ZipFile(wheel) as archive:
+            archive.extractall(packages)
+        probe = ROOT / "internal/pysource/files/probes/runtime_pack.py"
+        result = subprocess.run([sys.executable, "-I", "-B", probe, packages, compiler],
+                                capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(result.stdout), version)
+        package = packages / "harnest"
+        self.assertFalse((package / "_unit_sdk").exists())
+        self.assertEqual(set(json.loads((package / "_unit_sdk.json").read_text())), {"go", "node"})
+        sync = (
+            "import sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; "
+            "from harnest.compiled_units import sync_libraries; sync_libraries(Path(sys.argv[2]))"
+        )
+        args = [sys.executable, "-I", "-B", "-c", sync, packages, wheel.parent / "agent"]
+        env = dict(os.environ, HARNEST_UNIT_SDK_DIR=str(compiler))
+        subprocess.run(args, env=env, check=True, capture_output=True)
+        (compiler / "node/index.js").write_text("modified")
+        rejected = subprocess.run(args, env=env, capture_output=True, text=True)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn("does not match the runtime pack", rejected.stderr)
+
     def _assert_bundled_provider_imports(self, wheel: Path) -> None:
         """Import providers from the built artifact, not editable source paths."""
 
@@ -935,8 +961,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
             sys.path.insert(0, sys.argv[1])
             import harnest_postgres
             import harnest_redis
-            from harnest.cron import CronStore
-            from harnest.task import TaskStore
+            from harnest.durability import LeasedDurabilityStore
             from harnest.playground import playground_available
             assert not playground_available(), 'production wheel must not contain the agent playground'
             for module in (harnest_postgres, harnest_redis):
@@ -944,8 +969,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
             postgres = harnest_postgres.PostgresStore('postgresql://not-connected')
             redis = harnest_redis.RedisStore('redis://not-connected')
             for store in (postgres, redis):
-                assert isinstance(store, TaskStore)
-                assert isinstance(store, CronStore)
+                assert isinstance(store, LeasedDurabilityStore)
             # Provider construction must not load/connect optional DB drivers.
             assert 'asyncpg' not in sys.modules
             assert 'redis.asyncio' not in sys.modules

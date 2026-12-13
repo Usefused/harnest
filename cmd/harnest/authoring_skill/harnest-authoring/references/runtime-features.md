@@ -32,15 +32,11 @@ Named targets must be deployed cron functions. `get(id)`, `list(after=..., limit
 are async APIs scoped to the active user. They require a serving runtime, not a
 compiler import or Studio process. Static schedules remain application-owned.
 
-Expressions have five numeric UTC fields. Register the **same provider instance**
-under `@lifecycle.storage.tasks` and `@lifecycle.storage.cron`. One stacked factory
-is sufficient. `MemoryTaskStore` from `harnest.task` is local-only. For persistence,
-use `PostgresTaskStore` from `harnest.task`, `PostgresStore` from `harnest_postgres`,
-or `RedisStore` from `harnest_redis`. The latter two also support sessions and
-checkpoints. The session-only providers in `harnest.store` do not implement task
-storage. Managed environments include the database drivers.
-Read URLs from environment variables inside the factory. Keep one provider per
-role, and ensure task side effects are idempotent because delivery can retry.
+Expressions have five numeric UTC fields. Tasks and cron use the same tier 2
+durability store. Choose SQLite, PostgreSQL or Redis with `spec.durability`
+or register a provider under `@lifecycle.storage.durability`. The default
+memory store loses jobs on restart. Read URLs from environment variables
+and ensure task side effects are idempotent because delivery can retry.
 
 Existing `Cron(...)` declarations targeting `@task` remain valid. Do not migrate
 them automatically: replacing the task with a cron function changes its identity.

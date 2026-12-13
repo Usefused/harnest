@@ -7,7 +7,10 @@ from typing import Any
 from ._durability_types import Page, Record
 
 
-class DurabilityDelegate:
+from ._claim_controls import ControlledClaims
+
+
+class DurabilityDelegate(ControlledClaims):
     """Forward the durability methods to a record store sharing the host's connection.
 
     Hosts set ``_durability_records`` and start or close it with their own
@@ -30,6 +33,15 @@ class DurabilityDelegate:
         """Read one durable record."""
 
         return await self._durable().get_record(kind, key)
+
+    async def _read_records(self, kind: str, keys: list[str]) -> list[Record | None]:
+        """Preserve the built-in provider's batched query path."""
+
+        store = self._durable()
+        read = getattr(store, "_read_records", None)
+        if read is not None:
+            return await read(kind, keys)
+        return [await store.get_record(kind, key) for key in keys]
 
     async def put_record(self, kind: str, key: str, value: Any, **options: Any) -> Record | None:
         """Write one durable record."""

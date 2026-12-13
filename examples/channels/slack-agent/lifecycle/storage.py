@@ -10,7 +10,7 @@ def session_store():
     return store
 
 
-@lifecycle.storage.checkpoints
+@lifecycle.storage.durability
 def checkpoint_store():
     """Keep approval checkpoints in the same lifecycle-owned store."""
     return store

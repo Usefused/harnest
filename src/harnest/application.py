@@ -21,8 +21,7 @@ from .output import OutputPolicy
 from .session import SessionStore
 from .skills import SkillRegistry
 from .storage_registry import CustomStorage, StorageRegistry
-from ._task_storage import TaskStore
-from ._cron_storage import CronStore
+from ._record_work import RecordWork
 from .memory import MemoryStore
 from .durability import DurabilityCodec, DurabilityStore
 from .structured import PydanticModel, validate_output_schema
@@ -45,8 +44,8 @@ class RuntimeCapabilities:
     telemetry_exporters: Sequence[LifecycleListener] = field(default=(), repr=False)
     context_values: Sequence[ContextValue] = ()
     custom_stores: Mapping[str, CustomStorage] = field(default_factory=dict, repr=False)
-    task_store: TaskStore | None = field(default=None, repr=False)
-    cron_store: CronStore | None = field(default=None, repr=False)
+    task_store: RecordWork | None = field(default=None, repr=False)
+    cron_store: RecordWork | None = field(default=None, repr=False)
     memory_store: MemoryStore | None = field(default=None, repr=False)
     durability_store: DurabilityStore | None = field(default=None, repr=False)
     durability_codec: DurabilityCodec | None = field(default=None, repr=False)
@@ -127,6 +126,11 @@ class CompiledApplication:
     telemetry_exporters: Sequence[Any] = field(default=(), repr=False)
     input_schema: PydanticModel | None = None
     output_schema: PydanticModel | None = None
+    journal_tools: bool = True
+    journal_models: bool = False
+    retention_seconds: int = 604800
+    recovery_max_attempts: int = 3
+    recovery_lease_seconds: int = 30
     checkpoint_metadata: dict[str, str] | None = None
     context_values: Sequence[ContextValue] = ()
     tasks: Sequence[Any] = field(default=(), repr=False)
@@ -136,8 +140,8 @@ class CompiledApplication:
     framework_distribution: str | None = None
     framework_version: str | None = None
     custom_stores: Mapping[str, CustomStorage] = field(default_factory=dict, repr=False)
-    task_store: TaskStore | None = field(default=None, repr=False)
-    cron_store: CronStore | None = field(default=None, repr=False)
+    task_store: RecordWork | None = field(default=None, repr=False)
+    cron_store: RecordWork | None = field(default=None, repr=False)
     memory_store: MemoryStore | None = field(default=None, repr=False)
     durability_store: DurabilityStore | None = field(default=None, repr=False)
     durability_codec: DurabilityCodec | None = field(default=None, repr=False)

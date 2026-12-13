@@ -40,6 +40,9 @@ ADAPTER_RENAMES = {
     "validate_native_extensions": "validate_framework_extensions",
 }
 CAPABILITY_RENAMES = {
+    "storage.checkpoints": "storage.durability",
+    "storage.tasks": "storage.durability",
+    "storage.cron": "storage.durability",
     "native.adk": "framework.extension",
     "native.langgraph": "framework.extension",
     "native.extension": "framework.extension",

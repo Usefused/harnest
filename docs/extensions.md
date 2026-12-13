@@ -49,9 +49,8 @@ never executes or imports extension code and refuses replacement unless
 `--force` is explicit. Use `harnest extensions search QUERY` to discover
 compatible PyPI distributions.
 
-Every agent declares one session-store and one checkpointer factory. `harnest
-init` keeps both in `lifecycle/storage.py` and returns the shared development
-store from `lib/storage.py`:
+Every agent declares one session-store factory. An optional durability
+factory can share the same built-in provider from `lib/storage.py`.
 
 ```python
 from harnest import lifecycle
@@ -63,7 +62,7 @@ def session_store():
     return store
 
 
-@lifecycle.storage.checkpoints
+@lifecycle.storage.durability
 def checkpointer():
     return store
 ```
@@ -73,7 +72,7 @@ application is created. Harnest starts a shared resource once, uses it across
 JSON, SSE, WebSocket, and framework adapters, and closes it with the
 application. Replace `MemoryStore` with a durable built-in or custom store for
 production. The listeners may be split across files, but duplicate,
-asynchronous, incorrectly typed, or missing factories fail compilation.
+asynchronous or incorrectly typed factories fail compilation.
 Session storage cannot also be injected by the host because that would create
 competing authorities. See [checkpoints.md](checkpoints.md).
 

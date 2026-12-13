@@ -830,7 +830,7 @@ class FrameworkArtifactTests(unittest.TestCase):
             (root / "lifecycle" / "checkpoints.py").write_text(
                 "from harnest import lifecycle\n"
                 "from harnest.lib.checkpoints import checkpoints\n"
-                "@lifecycle.storage.checkpoints\n"
+                "@lifecycle.storage.durability\n"
                 "def checkpointer(): return checkpoints\n",
                 encoding="utf-8",
             )
@@ -911,7 +911,7 @@ class FrameworkArtifactTests(unittest.TestCase):
             (root / "lifecycle" / "checkpoints.py").write_text(
                 "from harnest import lifecycle\n"
                 "from harnest.lib.checkpoints import checkpoints\n"
-                "@lifecycle.storage.checkpoints\n"
+                "@lifecycle.storage.durability\n"
                 "def checkpointer(): return checkpoints\n",
                 encoding="utf-8",
             )

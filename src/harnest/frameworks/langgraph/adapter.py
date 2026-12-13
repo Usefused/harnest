@@ -131,6 +131,12 @@ class LangGraphFramework(FrameworkAdapter):
 
         return _checkpointer(provider)
 
+    async def recovery_invocation_id(self, store: Any, scope: Any) -> str | None:
+        """Identify a resumable native checkpoint, or decline automatic replay."""
+
+        checkpoint = await store.get_checkpoint(scope=scope, namespace="")
+        return scope.run_id if checkpoint is not None else None
+
     def validate_advanced_checkpointer(
         self, advanced: AdvancedTarget, provider: Any
     ) -> None:
@@ -144,7 +150,7 @@ class LangGraphFramework(FrameworkAdapter):
             if native is not provider:
                 raise FrameworkConventionError(
                     "advanced LangGraph target must compile with the same LangGraphStore "
-                    "returned by @lifecycle.storage.checkpoints"
+                    "returned by @lifecycle.storage.durability"
                 )
             return
         if not isinstance(provider, HarnestStore):

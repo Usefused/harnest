@@ -169,7 +169,7 @@ correctness rules; diagnostics never execute source or apply fixes.
 ## Pack implementation contract
 
 A Harnest pack is one folder: an inert `pack.yaml` (identity, compatibility,
-branded `command`, and an optional `studio:` sub-pack) and optional trusted
+branded `command`, optional `units:` process defaults and an optional `studio:` sub-pack) and optional trusted
 `pack.py` hooks (`ProjectPack` init, migrations and `@pack.command`).
 `harnest.authoring.packs.read_manifest` is the single parser for the top level;
 Studio validates only the `studio:` section. `harnest init|upgrade --pack` run

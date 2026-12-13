@@ -25,10 +25,43 @@ _FIELDS_BY_STORE = {
 _REQUIRED_BY_STORE = {"postgres": frozenset({"url"}), "redis": frozenset({"url"})}
 
 
-class DurabilitySpec(BaseModel):
+class ExecutionPolicy(BaseModel):
+    """Resolve journal switches and the post-completion retention window."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    tools: bool = True
+    models: bool = False
+    retention: str = Field(default="7d", pattern=r"^[1-9][0-9]{0,7}[smhd]$")
+
+    @property
+    def seconds(self) -> int:
+        """Use the same wall-clock deadline for all records of a finished execution."""
+
+        return (
+            int(self.retention[:-1]) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[self.retention[-1]]
+        )
+
+
+class RecoverySpec(BaseModel):
+    """Bound crash retries independently of the selected storage backend."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    max_attempts: int = Field(default=3, alias="maxAttempts", ge=0)
+    lease_seconds: int = Field(default=30, alias="leaseSeconds", gt=0)
+
+
+class RuntimePolicy(ExecutionPolicy):
+    """Combine independently validated recovery and recording options at compilation."""
+
+    max_attempts: int = 3
+    lease_seconds: int = 30
+
+
+class DurabilitySpec(ExecutionPolicy):
     """Validated ``spec.durability`` section; each store accepts only its own settings."""
 
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    recovery: RecoverySpec = Field(default_factory=RecoverySpec)
     store: Literal["memory", "sqlite", "postgres", "redis"]
     path: str | None = Field(default=None, min_length=1)
     url: str | None = Field(default=None, min_length=1)
@@ -39,10 +72,16 @@ class DurabilitySpec(BaseModel):
     def validate_store_settings(self) -> Self:
         """Reject settings another store would use, and require connection URLs."""
 
-        given = {name for name in ("path", "url", "prefix", "synchronous") if getattr(self, name) is not None}
+        given = {
+            name
+            for name in ("path", "url", "prefix", "synchronous")
+            if getattr(self, name) is not None
+        }
         unexpected = sorted(given - _FIELDS_BY_STORE[self.store])
         if unexpected:
-            raise ValueError(f"spec.durability store {self.store!r} does not accept: {', '.join(unexpected)}")
+            raise ValueError(
+                f"spec.durability store {self.store!r} does not accept: {', '.join(unexpected)}"
+            )
         missing = sorted(_REQUIRED_BY_STORE.get(self.store, frozenset()) - given)
         if missing:
             raise ValueError(f"spec.durability store {self.store!r} requires: {', '.join(missing)}")
@@ -62,7 +101,10 @@ def read_durability_spec(project: Path) -> DurabilitySpec | None:
     return DurabilitySpec.model_validate(spec["durability"])
 
 
-class ConfiguredDurabilityStore:
+from ._claim_controls import ControlledClaims
+
+
+class ConfiguredDurabilityStore(ControlledClaims):
     """Build the configured store only when the agent starts.
 
     Compiling never needs production settings: ``${NAME}`` references and the
@@ -94,7 +136,8 @@ class ConfiguredDurabilityStore:
 
         if self._store is None:
             self._store = build_store(
-                self._spec, agent_name=self._agent_name,
+                self._spec,
+                agent_name=self._agent_name,
                 environ=os.environ if self._environ is None else self._environ,
             )
         await self._store.start()
@@ -111,17 +154,30 @@ class ConfiguredDurabilityStore:
 
         return await self._started().get_record(kind, key)
 
+    async def _read_records(self, kind: str, keys: list[str]) -> list[Record | None]:
+        """Preserve the built-in provider's batched query path."""
+
+        store = self._started()
+        read = getattr(store, "_read_records", None)
+        if read is not None:
+            return await read(kind, keys)
+        return [await store.get_record(kind, key) for key in keys]
+
     async def put_record(self, kind: str, key: str, value: Any, **options: Any) -> Record | None:
         """Delegate to the selected store."""
 
         return await self._started().put_record(kind, key, value, **options)
 
-    async def delete_record(self, kind: str, key: str, *, expected_version: int | None = None) -> bool:
+    async def delete_record(
+        self, kind: str, key: str, *, expected_version: int | None = None
+    ) -> bool:
         """Delegate to the selected store."""
 
         return await self._started().delete_record(kind, key, expected_version=expected_version)
 
-    async def list_records(self, kind: str, prefix: str, *, limit: int, cursor: str | None = None) -> Page:
+    async def list_records(
+        self, kind: str, prefix: str, *, limit: int, cursor: str | None = None
+    ) -> Page:
         """Delegate to the selected store."""
 
         return await self._started().list_records(kind, prefix, limit=limit, cursor=cursor)
@@ -195,7 +251,9 @@ def resolve_reference(value: str, environ: Mapping[str, str], *, field: str) -> 
         return value
     resolved = environ.get(match.group(1))
     if not resolved:
-        raise ValueError(f"spec.durability.{field} references unset environment variable {match.group(1)}")
+        raise ValueError(
+            f"spec.durability.{field} references unset environment variable {match.group(1)}"
+        )
     return resolved
 
 

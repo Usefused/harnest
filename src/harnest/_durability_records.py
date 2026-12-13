@@ -25,7 +25,7 @@ class DurableRecords:
     """
 
     def __init__(self, store: DurabilityStore, *, codec: DurabilityCodec | None = None) -> None:
-        """Bind a tier 1 or tier 2 store and an optional value codec."""
+        """Bind a provider of any supported tier and an optional value codec."""
 
         if durability_tier(store) < 1:
             raise TypeError("durability store must implement DurabilityStore")
@@ -60,6 +60,23 @@ class DurableRecords:
         """Read and decode one live record."""
 
         return await self._decoded(await self._store.get_record(kind, key))
+
+    async def read_many(self, kind: str, keys: list[str]) -> dict[str, Record]:
+        """Batch selected records on database backends without extending the public contract."""
+
+        result = {}
+        read = getattr(self._store, "_read_records", None)
+        for offset in range(0, len(keys), 500):
+            batch = keys[offset:offset + 500]
+            if read is not None:
+                rows = await read(kind, batch)
+            else:
+                rows = [await self._store.get_record(kind, key) for key in batch]
+            for row in rows:
+                decoded = await self._decoded(row)
+                if decoded is not None:
+                    result[decoded.key] = decoded
+        return result
 
     async def put_record(self, kind: str, key: str, value: Any, **options: Any) -> Record | None:
         """Encode, write and audit one record; returns it with the original value."""
@@ -99,6 +116,15 @@ class DurableRecords:
         )
         records = [await self._decoded(record) for record in claimed]
         return tuple(record for record in records if record is not None)
+
+    async def controlled(self,kind: str,controls: Any,**options: Any) -> tuple[Record,...]:
+        """Apply the same audit and decode boundary to controlled worker claims."""
+        self.require_tier(3,"task controls")
+        store: Any=self._store
+        claimed=await self._audited("durability.claim",kind,
+            lambda:store.claim_due_records_controlled(kind,controls=controls,**options))
+        rows=[await self._decoded(record) for record in claimed]
+        return tuple(row for row in rows if row is not None)
 
     async def renew_record_lease(
         self, kind: str, key: str, *, lease_token: str, now: float, lease_seconds: float
@@ -163,7 +189,9 @@ class DurableRecords:
 def _audit(operation: str, kind: str, outcome: str, backend: str) -> None:
     """Record low-cardinality facts only: never keys, values or exception text."""
 
-    _AUDIT.info(operation, operation=operation, kind=kind, outcome=outcome, backend=backend)
+    # Queue partitions are deliberately high cardinality and private.
+    label = "task" if kind.startswith("task.") else kind
+    _AUDIT.info(operation, operation=operation, kind=label, outcome=outcome, backend=backend, trigger="agent")
 
 
 __all__ = ["DurableRecords"]

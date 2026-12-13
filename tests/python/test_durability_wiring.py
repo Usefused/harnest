@@ -16,7 +16,7 @@ from harnest._durability_config import (
     read_durability_spec,
     resolve_reference,
 )
-from harnest.bundle import BundleConventionError, _configured_durability
+from harnest.bundle import BundleConventionError, _execution_storage
 from harnest.checkpoint import MemoryStore
 from harnest.durability import MemoryDurabilityStore, Record, SQLiteDurabilityStore, durability_tier
 from harnest.extension_loader import ExtensionDiscoveryError, discover_extensions
@@ -56,20 +56,19 @@ class _ManagedCodec(_Codec):
 class StorageRegistryDurabilityTests(unittest.TestCase):
     """How the registry chooses and owns the durability store."""
 
-    def test_built_in_checkpoint_store_serves_as_durability_store(self) -> None:
+    def test_checkpoint_store_does_not_select_durability(self) -> None:
         store = MemoryStore()
         registry = StorageRegistry(sessions=store, checkpoints=store)
-        self.assertIs(registry.durability, store)
-        self.assertFalse(registry.durability_declared)
+        self.assertIsNone(registry.durability)
         self.assertEqual(registry.owned_resources(), (store,))
 
     def test_registries_without_durable_storage_have_none(self) -> None:
         self.assertIsNone(StorageRegistry().durability)
 
-    def test_checkpoint_store_that_is_durable_is_reused(self) -> None:
+    def test_custom_checkpoint_store_does_not_select_durability(self) -> None:
         store = _CheckpointAndDurability()
         registry = StorageRegistry(sessions=store, checkpoints=store)
-        self.assertIs(registry.durability, store)
+        self.assertIsNone(registry.durability)
         self.assertEqual(registry.owned_resources(), (store,))
 
     def test_declared_store_wins_and_is_owned(self) -> None:
@@ -82,7 +81,6 @@ class StorageRegistryDurabilityTests(unittest.TestCase):
         declared = MemoryDurabilityStore()
         registry = StorageRegistry(checkpoints=_CheckpointAndDurability(), durability=declared)
         self.assertIs(registry.durability, declared)
-        self.assertTrue(registry.durability_declared)
 
     def test_codec_must_implement_the_protocol(self) -> None:
         with self.assertRaisesRegex(TypeError, "durability_codec"):
@@ -111,7 +109,7 @@ class DurabilityDiscoveryTests(unittest.TestCase):
             "from harnest.store import MemoryStore\n"
             "store = MemoryStore()\n"
             "@lifecycle.storage.sessions\ndef sessions():\n    return store\n"
-            "@lifecycle.storage.checkpoints\ndef checkpoints():\n    return store\n"
+            "@lifecycle.storage.durability\ndef checkpoints():\n    return store\n"
         )
         self.assertIs(discovered.storage_registry.durability, discovered.checkpointer)
         self.assertIs(discovered.checkpointer, discovered.session_store)
@@ -122,7 +120,7 @@ class DurabilityDiscoveryTests(unittest.TestCase):
             "from harnest.store import MemoryStore\n"
             "from harnest.durability import MemoryDurabilityStore\n"
             "store = MemoryStore()\n"
-            "@lifecycle.storage.sessions\n@lifecycle.storage.checkpoints\n"
+            "@lifecycle.storage.sessions\n"
             "def sessions():\n    return store\n"
             "@lifecycle.storage.durability\ndef durability():\n    return MemoryDurabilityStore()\n"
             "class Codec:\n"
@@ -139,7 +137,7 @@ class DurabilityDiscoveryTests(unittest.TestCase):
             "from harnest import lifecycle\n"
             "from harnest.store import MemoryStore\n"
             "store = MemoryStore()\n"
-            "@lifecycle.storage.sessions\n@lifecycle.storage.checkpoints\n"
+            "@lifecycle.storage.sessions\n"
             "def sessions():\n    return store\n"
         )
         for role in ("durability", "durability_codec"):
@@ -153,7 +151,7 @@ class DurabilityDiscoveryTests(unittest.TestCase):
                 "from harnest.store import MemoryStore\n"
                 "from harnest.durability import MemoryDurabilityStore\n"
                 "store = MemoryStore()\n"
-                "@lifecycle.storage.sessions\n@lifecycle.storage.checkpoints\n"
+                "@lifecycle.storage.sessions\n"
                 "def sessions():\n    return store\n"
                 "@lifecycle.storage.durability\ndef one():\n    return MemoryDurabilityStore()\n"
                 "@lifecycle.storage.durability\ndef two():\n    return MemoryDurabilityStore()\n"
@@ -182,6 +180,9 @@ class DurabilityConfigTests(unittest.IsolatedAsyncioTestCase):
             {"store": "redis", "url": "redis://x", "prefix": "agent"},
         ]
         invalid = [
+            {"store": "memory", "recovery": {"maxAttempts": -1}},
+            {"store": "memory", "recovery": {"maxAttempts": True}},
+            {"store": "memory", "recovery": {"leaseSeconds": 0}},
             {"store": "mongo"},
             {"store": "postgres"},
             {"store": "memory", "path": "/x"},
@@ -220,7 +221,7 @@ class DurabilityConfigTests(unittest.IsolatedAsyncioTestCase):
         assert spec is not None
         environ = {"HARNEST_DATA_DIR": data.name}
         store = ConfiguredDurabilityStore(spec, agent_name="helpdesk", environ=environ)
-        self.assertEqual(durability_tier(store), 2)
+        self.assertEqual(durability_tier(store), 3)
         with self.assertRaisesRegex(RuntimeError, "not started"):
             await store.get_record("run", "a")
         await store.start()
@@ -243,16 +244,23 @@ class DurabilityConfigTests(unittest.IsolatedAsyncioTestCase):
         project = self.project("store: memory")
         scaffolded = StorageRegistry(sessions=MemoryStore(), checkpoints=MemoryStore())
         declared = MemoryDurabilityStore()
-        configured = _configured_durability(scaffolded, project, "agent one")
+        configured, adapter, recovery = _execution_storage(scaffolded, project, "agent one")
         self.assertIsInstance(configured, ConfiguredDurabilityStore)
-        self.assertIs(_configured_durability(StorageRegistry(durability=declared), project, "a"), declared)
-        self.assertIs(_configured_durability(scaffolded, self.project(None), "a"), scaffolded.checkpoints)
-        self.assertIsNone(_configured_durability(StorageRegistry(), self.project(None), "a"))
+        self.assertIs(adapter._records_api.store, configured)
+        self.assertEqual(recovery.max_attempts, 3)
+        explicit, _, policy = _execution_storage(StorageRegistry(durability=declared),
+            self.project("store: sqlite\nrecovery: {maxAttempts: 0, leaseSeconds: 9}"), "a")
+        self.assertIs(explicit, declared)
+        self.assertEqual((policy.max_attempts, policy.lease_seconds), (0, 9))
+        default, provider, _ = _execution_storage(scaffolded, self.project(None), "a")
+        self.assertIsInstance(default, MemoryStore)
+        self.assertIsNot(default, scaffolded.checkpoints)
+        self.assertIs(default, provider)
 
     def test_invalid_config_is_a_compile_error(self) -> None:
         empty = StorageRegistry()
         with self.assertRaisesRegex(BundleConventionError, "spec.durability"):
-            _configured_durability(empty, self.project("store: postgres"), "a")
+            _execution_storage(empty, self.project("store: postgres"), "a")
 
 
 if __name__ == "__main__":

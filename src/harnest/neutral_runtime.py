@@ -199,6 +199,25 @@ async def _asset_stream(
             return
 
 
+def _deny_approval(coordinator: Any, pending: Any) -> dict[str, str]:
+    """Cache a denied response so subsequent polls observe the same outcome."""
+    coordinator.record_response(
+        {
+            "id": pending.call_id,
+            "sessionId": pending.session_id,
+            "status": "denied",
+            "outputText": "",
+            "output": [],
+            "metadata": {},
+            "approvalId": pending.id,
+        },
+        response_id=pending.call_id,
+        user_id=pending.user_id,
+        session_id=pending.session_id,
+    )
+    return {"id": pending.id, "status": "denied"}
+
+
 def create_neutral_router(
     driver: RuntimeDriver,
     *,
@@ -735,6 +754,30 @@ def create_neutral_router(
             media_type="text/event-stream",
         )
 
+    from . import runtime_durable_actions as actions
+
+    @router.post("/responses/{response_id}/signals/{name}",tags=["Responses"])
+    async def signal_response(response_id: str,name: str,request: Request,
+                              session_id: str | None = Query(default=None,alias="sessionId")) -> Any:
+        """Queue one signal for a waiting invocation owned by the authenticated user."""
+        from ._wake import deliver
+
+        runtime=actions.owner(coordinator)
+        payload=await read_json(request)
+        if runtime is None or runtime._records is None:
+            raise HTTPException(404,"Signal not found")
+        row=await deliver(runtime._records,runtime._application_id,principal_for(request).user_id,
+                          response_id,name,payload.get("payload") if set(payload)=={"payload"} else payload,session=session_id)
+        if row is None:
+            raise HTTPException(404,"Signal not found")
+        return {"id":response_id,"status":"accepted"}
+
+    @router.get("/responses/{response_id}/steps",tags=["Responses"])
+    async def response_steps(response_id: str,request: Request,session_id: str=Query(alias="sessionId"),
+                             cursor: str|None=None) -> Any:
+        """List the authenticated owner's recorded steps without their results."""
+        return await actions.steps(coordinator,principal_for(request).user_id,session_id,response_id,cursor)
+
     @router.post("/client-tools/{tool_request_id}")
     async def submit_client_tool(tool_request_id: str, request: Request) -> Any:
         """Resume the suspended run owning one client-tool request."""
@@ -742,6 +785,8 @@ def create_neutral_router(
         payload = await read_json(request)
         if set(payload) != {"output"}:
             raise HTTPException(status_code=400, detail="Expected client tool output")
+        if tool_request_id.startswith("dur_"):
+            return await actions.answer(coordinator,principal_for(request).user_id,tool_request_id,payload["output"],"client_tool")
         try:
             pending = await client_tools.submit(
                 tool_request_id,
@@ -779,6 +824,12 @@ def create_neutral_router(
 
         payload = await read_json(request)
         decision = _parse_approval_decision(payload)
+        if approval_id.startswith("dur_"):
+            return await actions.answer(coordinator,principal_for(request).user_id,approval_id,decision,"approval")
+        return await resume_local_approval(approval_id, decision, request)
+
+    async def resume_local_approval(approval_id: str, decision: str, request: Request) -> Any:
+        """Continue an in-memory approval using the original live coroutine."""
         pending = _commit_approval_decision(
             approvals,
             approval_id,
@@ -786,21 +837,7 @@ def create_neutral_router(
             decision=decision,
         )
         if decision == "deny":
-            coordinator.record_response(
-                {
-                    "id": pending.call_id,
-                    "sessionId": pending.session_id,
-                    "status": "denied",
-                    "outputText": "",
-                    "output": [],
-                    "metadata": {},
-                    "approvalId": pending.id,
-                },
-                response_id=pending.call_id,
-                user_id=pending.user_id,
-                session_id=pending.session_id,
-            )
-            return {"id": pending.id, "status": "denied"}
+            return _deny_approval(coordinator, pending)
         approval_run = approvals.run_for(pending)
         if approval_run is None:
             raise HTTPException(status_code=409, detail="Approval execution is unavailable")

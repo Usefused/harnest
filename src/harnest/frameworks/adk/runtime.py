@@ -7,6 +7,8 @@ wire formats belong to :mod:`harnest.neutral_runtime`.
 
 from __future__ import annotations
 
+from ..._run_recovery import recovery_id
+
 import asyncio
 import inspect
 import json
@@ -652,6 +654,10 @@ class ADKRuntimeDriver(RuntimeDriver):
         metadata = dict(request.metadata)
         run_config = RunConfig(custom_metadata=metadata) if metadata else None
         value = request.input
+        native_id = recovery_id(request)
+        if native_id is not None:
+            # An empty message resumes ADK without appending a duplicate user turn.
+            return _ADKNativeRequest(None, run_config, native_id, None, True)
         if isinstance(value, FrameworkResumeInput):
             artifact = value.artifact
             if artifact.framework != "adk":
@@ -806,6 +812,9 @@ class ADKRuntimeDriver(RuntimeDriver):
     ) -> None:
         """Release portable run ownership after ADK reaches a terminal outcome."""
 
+        # A failed recovery attempt can still be retried by the lease owner.
+        if status == "failed" and recovery_id(request) is not None:
+            return
         if status == "completed" and durable_completion_deferred(
             request.invocation_id
         ):

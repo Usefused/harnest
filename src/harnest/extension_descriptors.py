@@ -49,11 +49,10 @@ EXTENSION_CAPABILITIES = frozenset(
         "policy.output",
         "sandbox.provider",
         "storage.assets",
-        "storage.checkpoints",
+        "storage.durability",
+        "storage.durability_codec",
         "storage.custom",
         "storage.sessions",
-        "storage.tasks",
-        "storage.cron",
         "storage.memory",
         "telemetry.exporter",
     }

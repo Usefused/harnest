@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "describe lists every unit with its options",
+      "request": {"v": 1, "id": "d-1", "op": "describe"},
+      "expect": {
+        "v": 1,
+        "id": "d-1",
+        "describe": {
+          "units": [
+            {"name": "calls_host", "kind": "tool", "resumable": false},
+            {"name": "echo", "kind": "tool", "description": "Echo the text back.", "resumable": false,
+             "input_schema": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}},
+            {"name": "fails", "kind": "tool"},
+            {"name": "needs_approval", "kind": "tool", "resumable": true},
+            {"name": "nightly", "kind": "cron", "options": {"schedule": "0 2 * * *"}},
+            {"name": "panics", "kind": "tool"},
+            {"name": "queue_receipt", "kind": "task", "options": {"queue": "billing", "max_retries": 2}}
+          ]
+        }
+      }
+    },
+    {
+      "name": "invoke returns the result",
+      "request": {"v": 1, "id": "r-1", "op": "invoke", "unit": "echo", "input": {"text": "hi"},
+                  "ctx": {"invocation_id": "inv-1"}},
+      "expect": {"v": 1, "id": "r-1", "done": {"echo": "hi"}}
+    },
+    {
+      "name": "small amounts complete without approval",
+      "request": {"v": 1, "id": "r-2", "op": "invoke", "unit": "needs_approval", "input": {"amount": 50},
+                  "ctx": {"invocation_id": "inv-2"}},
+      "expect": {"done": {"status": "ok", "amount": 50}}
+    },
+    {
+      "name": "large amounts suspend for approval",
+      "request": {"v": 1, "id": "r-3", "op": "invoke", "unit": "needs_approval", "input": {"amount": 250},
+                  "ctx": {"invocation_id": "inv-3"}},
+      "expect": {"id": "r-3", "suspend": {"reason": "approval", "message": "Approve 250?", "state": {"amount": 250}}}
+    },
+    {
+      "name": "resume with approval continues",
+      "request": {"v": 1, "id": "r-4", "op": "resume", "unit": "needs_approval", "state": {"amount": 250},
+                  "decision": {"approved": true}, "ctx": {"invocation_id": "inv-3"}},
+      "expect": {"done": {"status": "approved", "amount": 250}}
+    },
+    {
+      "name": "resume with denial lets the unit decline",
+      "request": {"v": 1, "id": "r-5", "op": "resume", "unit": "needs_approval", "state": {"amount": 250},
+                  "decision": {"approved": false}, "ctx": {"invocation_id": "inv-3"}},
+      "expect": {"done": {"status": "declined"}}
+    },
+    {
+      "name": "retryable failures are reported",
+      "request": {"v": 1, "id": "r-8", "op": "invoke", "unit": "fails", "input": {"retryable": true},
+                  "ctx": {"invocation_id": "inv-8"}},
+      "expect": {"failed": {"message": {"$contains": "requested failure"}, "retryable": true}}
+    },
+    {
+      "name": "plain failures are not retryable",
+      "request": {"v": 1, "id": "r-9", "op": "invoke", "unit": "fails", "input": {"retryable": false},
+                  "ctx": {"invocation_id": "inv-9"}},
+      "expect": {"failed": {"message": {"$contains": "requested failure"}, "retryable": false}}
+    },
+    {
+      "name": "a crash inside a handler becomes a failure",
+      "request": {"v": 1, "id": "r-10", "op": "invoke", "unit": "panics", "input": {},
+                  "ctx": {"invocation_id": "inv-10"}},
+      "expect": {"id": "r-10", "failed": {"message": {"$present": true}, "retryable": false}}
+    },
+    {
+      "name": "tasks return effects",
+      "request": {"v": 1, "id": "r-11", "op": "invoke", "unit": "queue_receipt", "input": {"order_id": "A1"},
+                  "ctx": {"invocation_id": "inv-11"}},
+      "expect": {"done": {"queued": true},
+                 "effects": [{"defer_task": {"task": "send_receipt", "input": {"order_id": "A1"}}}]}
+    },
+    {
+      "name": "cron units run without input",
+      "request": {"v": 1, "id": "r-12", "op": "invoke", "unit": "nightly", "input": {},
+                  "ctx": {"invocation_id": "inv-12"}},
+      "expect": {"done": {"ran": true}}
+    },
+    {
+      "name": "unknown units fail",
+      "request": {"v": 1, "id": "r-13", "op": "invoke", "unit": "missing", "input": {},
+                  "ctx": {"invocation_id": "inv-13"}},
+      "expect": {"id": "r-13", "failed": {"message": {"$contains": "missing"}, "retryable": false}}
+    },
+    {
+      "name": "input of the wrong type fails",
+      "request": {"v": 1, "id": "r-14", "op": "invoke", "unit": "echo", "input": {"text": 5},
+                  "ctx": {"invocation_id": "inv-14"}},
+      "expect": {"id": "r-14", "failed": {"retryable": false}}
+    },
+    {
+      "name": "resuming a unit without a resume handler fails",
+      "request": {"v": 1, "id": "r-15", "op": "resume", "unit": "echo", "state": {}, "decision": {"approved": true},
+                  "ctx": {"invocation_id": "inv-15"}},
+      "expect": {"id": "r-15", "failed": {"retryable": false}}
+    },
+    {
+      "name": "other protocol versions are rejected",
+      "request": {"v": 2, "id": "r-16", "op": "describe"},
+      "expect": {"v": 1, "id": "r-16", "failed": {"message": {"$contains": "version"}, "retryable": false}}
+    },
+    {"name": "units call back into Harnest mid-call", "request": {"v": 1, "id": "h-1", "op": "invoke", "unit": "calls_host", "input": {"tool": "echo", "text": "hi"}, "ctx": {"invocation_id": "inv-h1", "call_id": "call-h1"}}, "host": [{"call": {"op": "tool.call", "args": {"name": "echo", "input": {"text": "hi"}}}, "reply": {"ok": {"echo": "hi"}}}], "expect": {"done": {"result": {"echo": "hi"}}}},
+    {"name": "host call errors reach the unit", "request": {"v": 1, "id": "h-2", "op": "invoke", "unit": "calls_host", "input": {"tool": "missing", "text": "hi"}, "ctx": {"invocation_id": "inv-h2", "call_id": "call-h2"}}, "host": [{"call": {"op": "tool.call", "args": {"name": "missing"}}, "reply": {"error": {"message": "no tool named missing", "kind": "not_found"}}}], "expect": {"done": {"error": {"$contains": "no tool named missing"}, "kind": "not_found"}}}
+  ]
+}

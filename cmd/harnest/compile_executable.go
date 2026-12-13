@@ -64,7 +64,7 @@ func (a *application) compileExecutable(command *cobra.Command, source, output, 
 	}
 	defer os.RemoveAll(temporary)
 	artifact := filepath.Join(temporary, "agent")
-	if err = a.compilePackedArtifact(command, bundle, root, artifact, entrypoint, m); err != nil {
+	if err = a.compilePackedArtifact(command, bundle, root, options.runtime, artifact, entrypoint, m); err != nil {
 		return err
 	}
 	return a.publishExecutableWithReport(command, output, artifact, root, options, m, bundle.Config.Spec.Environment)
@@ -147,7 +147,7 @@ func (a *application) prepareExecutableRuntime(bundle engine.Bundle, pack string
 }
 
 // compilePackedArtifact uses exactly the Python and dependencies that the executable will launch.
-func (a *application) compilePackedArtifact(command *cobra.Command, bundle engine.Bundle, root, artifact, entrypoint string, m agentpack.Manifest) error {
+func (a *application) compilePackedArtifact(command *cobra.Command, bundle engine.Bundle, root, pack, artifact, entrypoint string, m agentpack.Manifest) error {
 	var err error
 	if entrypoint == "" {
 		entrypoint = bundle.Config.Spec.Entrypoint
@@ -160,6 +160,12 @@ func (a *application) compilePackedArtifact(command *cobra.Command, bundle engin
 	for key, value := range bundle.Config.Spec.Environment {
 		process.Env = append(process.Env, key+"="+value)
 	}
+	// Only the compiler sees these build inputs. Launchers use the sealed runtime.
+	compiler, err := filepath.Abs(filepath.Join(pack, agentpack.CompilerDir))
+	if err != nil {
+		return err
+	}
+	process.Env = append(process.Env, "HARNEST_UNIT_SDK_DIR="+compiler)
 	if err = runCommand(process, command.InOrStdin(), io.Discard, command.ErrOrStderr()); err != nil {
 		return err
 	}

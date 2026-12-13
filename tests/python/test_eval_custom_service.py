@@ -157,7 +157,7 @@ store = MemoryStore()
 def sessions():
     """Use isolated test sessions."""
     return store
-@lifecycle.storage.checkpoints
+@lifecycle.storage.durability
 def checkpoints():
     """Use the same owner for native checkpoints."""
     return store

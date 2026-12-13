@@ -2,7 +2,14 @@
 
 from importlib import import_module
 from types import ModuleType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+
+async def signal(run_id: str,name: str,payload: Any=None) -> bool:
+    """Signal a durable wait in the active application and user scope."""
+    from .durable import signal as deliver
+    return await deliver(run_id,name,payload)
+
 
 
 # IDEs need named modules; runtime imports remain lazy to keep optional backends optional.

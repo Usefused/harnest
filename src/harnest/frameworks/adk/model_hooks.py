@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import replace
+from ..._journal import model_key, model_read, model_write
 from typing import Any
 
 from ...context import activate_agent_scope
@@ -22,6 +24,8 @@ from ...model_hooks import (
 def _adk_plugin(pipeline: ModelLifecyclePipeline) -> Any:
     from google.adk.plugins.base_plugin import BasePlugin
 
+    pending: ContextVar[str | None] = ContextVar("adk_journal", default=None)
+
     class PortableModelPlugin(BasePlugin):
         def __init__(self) -> None:
             super().__init__(name="_harnest_portable_model_lifecycle")
@@ -29,14 +33,20 @@ def _adk_plugin(pipeline: ModelLifecyclePipeline) -> Any:
         async def before_model_callback(self, *, callback_context: Any, llm_request: Any) -> Any:
             with activate_agent_scope(getattr(callback_context, "agent_name", None)):
                 request = _adk_request(llm_request)
+                agent = getattr(callback_context, "agent_name", None)
+                key = model_key(agent, request.model, request.messages)
+                pending.set(key)
+                saved = await model_read(key)
+                if saved is not None:
+                    from google.adk.models.llm_response import LlmResponse
+
+                    return LlmResponse.model_validate(saved)
 
                 async def handler(updated: ModelCallRequest) -> ModelCallResponse:
                     _apply_adk_request(llm_request, request, updated)
                     return ModelCallResponse("")
 
-                updated, short = await pipeline._before(
-                    _adk_context(callback_context), request
-                )
+                updated, short = await pipeline._before(_adk_context(callback_context), request)
                 if short is not None:
                     return _adk_response(short)
                 _apply_adk_request(llm_request, request, updated)
@@ -44,15 +54,21 @@ def _adk_plugin(pipeline: ModelLifecyclePipeline) -> Any:
 
         async def after_model_callback(self, *, callback_context: Any, llm_response: Any) -> Any:
             with activate_agent_scope(getattr(callback_context, "agent_name", None)):
+                # Partial responses are transport fragments, never replay targets.
+                if (
+                    pending.get()
+                    and not getattr(llm_response, "partial", False)
+                    and not getattr(llm_response, "error_code", None)
+                ):
+                    await model_write(
+                        pending.get(),
+                        getattr(callback_context, "agent_name", None),
+                        llm_response.model_dump(mode="json"),
+                    )
+                    pending.set(None)
                 original = _adk_response_view(llm_response)
-                updated = await pipeline._after(
-                    _adk_context(callback_context), original
-                )
-                return (
-                    None
-                    if updated == original
-                    else _apply_adk_response(llm_response, updated)
-                )
+                updated = await pipeline._after(_adk_context(callback_context), original)
+                return None if updated == original else _apply_adk_response(llm_response, updated)
 
         async def on_model_error_callback(
             self, *, callback_context: Any, llm_request: Any, error: Exception
@@ -63,6 +79,7 @@ def _adk_plugin(pipeline: ModelLifecyclePipeline) -> Any:
                 return None
 
     return PortableModelPlugin()
+
 
 def _adk_context(value: Any) -> ModelLifecycleContext:
     current = current_model_context("adk")
@@ -79,6 +96,7 @@ def _adk_context(value: Any) -> ModelLifecycleContext:
         updates["agent_name"] = agent_name
     return replace(current, **updates) if updates else current
 
+
 def _adk_request(value: Any) -> ModelCallRequest:
     return ModelCallRequest(
         model=getattr(value, "model", None),
@@ -87,6 +105,7 @@ def _adk_request(value: Any) -> ModelCallRequest:
             for content in value.contents
         ),
     )
+
 
 def _apply_adk_request(value: Any, original: ModelCallRequest, updated: ModelCallRequest) -> None:
     if len(updated.messages) != len(original.messages):
@@ -98,33 +117,36 @@ def _apply_adk_request(value: Any, original: ModelCallRequest, updated: ModelCal
         if before.text != after.text:
             _replace_parts_text(content, after.text, phase="before_model")
 
+
 def _parts_text(content: Any) -> str:
     return "".join(
-        part.text for part in getattr(content, "parts", ()) if isinstance(getattr(part, "text", None), str)
+        part.text
+        for part in getattr(content, "parts", ())
+        if isinstance(getattr(part, "text", None), str)
     )
+
 
 def _replace_parts_text(content: Any, text: str, *, phase: str) -> None:
     """Replace existing ADK text while preserving the responsible hook phase."""
 
     text_parts = [part for part in content.parts if isinstance(getattr(part, "text", None), str)]
     if not text_parts:
-        raise ModelLifecycleError(
-            f"{phase} cannot add text to a non-text ADK message"
-        )
+        raise ModelLifecycleError(f"{phase} cannot add text to a non-text ADK message")
     text_parts[0].text = text
     for part in text_parts[1:]:
         part.text = ""
 
+
 def _adk_response_view(value: Any) -> ModelCallResponse:
     return ModelCallResponse(_parts_text(getattr(value, "content", None)))
+
 
 def _adk_response(value: ModelCallResponse) -> Any:
     from google.adk.models.llm_response import LlmResponse
     from google.genai import types
 
-    return LlmResponse(
-        content=types.Content(role="model", parts=[types.Part(text=value.text)])
-    )
+    return LlmResponse(content=types.Content(role="model", parts=[types.Part(text=value.text)]))
+
 
 def _apply_adk_response(native: Any, updated: ModelCallResponse) -> Any:
     replacement = native.model_copy(deep=True)

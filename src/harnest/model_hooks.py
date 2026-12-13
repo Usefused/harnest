@@ -178,7 +178,7 @@ class ModelLifecyclePipeline:
 
 
 def portable_model_extension(
-    listeners: Sequence[LifecycleListener], *, framework: str
+    listeners: Sequence[LifecycleListener], *, framework: str, journal: bool = False
 ) -> Any | None:
     """Create one native adapter only when portable model listeners exist."""
 
@@ -187,7 +187,7 @@ def portable_model_extension(
         for item in listeners
         if item.phase in {"before_model", "after_model", "on_model_error"}
     )
-    if not selected:
+    if not selected and not journal:
         return None
     pipeline = ModelLifecyclePipeline(selected, framework=framework)
     from .frameworks.registry import get_framework

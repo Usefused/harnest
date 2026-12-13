@@ -148,7 +148,7 @@ def sessions():
     """Use test-owned ephemeral session storage."""
     return InMemorySessionStore()
 
-@lifecycle.storage.checkpoints
+@lifecycle.storage.durability
 def checkpoints():
     """Keep the live probe independent of external persistence."""
     return MemoryStore()

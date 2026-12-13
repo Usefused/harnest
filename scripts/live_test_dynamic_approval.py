@@ -190,7 +190,7 @@ from harnest.lib.storage import store
 def sessions():
     return store
 
-@lifecycle.storage.checkpoints
+@lifecycle.storage.durability
 def checkpoints():
     return store
 '''

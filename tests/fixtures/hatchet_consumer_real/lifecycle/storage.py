@@ -27,7 +27,7 @@ def sessions() -> PostgresStore:
     return _STORE
 
 
-@lifecycle.storage.checkpoints
+@lifecycle.storage.durability
 def checkpoints() -> PostgresStore:
     """Reuse the same transaction-capable store for external continuations."""
 

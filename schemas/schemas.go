@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"slices"
 )
 
 //go:embed extension.schema.json
@@ -46,4 +47,44 @@ func mustEnum(document []byte) map[string]struct{} {
 		set[value] = struct{}{}
 	}
 	return set
+}
+
+//go:embed config.schema.json
+var configSchema []byte
+
+// schemaProperty projects just the registry fields out of the recursive JSON schema.
+type schemaProperty struct {
+	Properties map[string]schemaProperty `json:"properties"`
+	Suffixes   []string                  `json:"x-suffixes"`
+}
+
+var unitLanguages = readUnitLanguages()
+
+// readUnitLanguages reads the same closed set the Python compiler uses to select builders.
+func readUnitLanguages() map[string]schemaProperty {
+	var schema schemaProperty
+	if err := json.Unmarshal(configSchema, &schema); err != nil {
+		panic(fmt.Sprintf("schemas: decode config.schema.json: %v", err))
+	}
+	languages := schema.Properties["spec"].Properties["units"].Properties
+	if len(languages) == 0 {
+		panic("schemas: config.schema.json declares no unit languages")
+	}
+	return languages
+}
+
+// KnownUnitLanguage reports whether spec.units accepts a builder's settings.
+func KnownUnitLanguage(name string) bool {
+	_, ok := unitLanguages[name]
+	return ok
+}
+
+// UnitSourceSuffix recognizes every compiled language's source files.
+func UnitSourceSuffix(suffix string) bool {
+	for _, language := range unitLanguages {
+		if slices.Contains(language.Suffixes, suffix) {
+			return true
+		}
+	}
+	return false
 }

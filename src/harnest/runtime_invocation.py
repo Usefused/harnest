@@ -425,7 +425,14 @@ class InvocationCoordinator:
     ) -> dict[str, Any]:
         """Read one principal/session-scoped response across every wait type."""
 
+        from .runtime_durable_actions import pending
         local = self._local_response(response_id, user_id, session_id)
+        if local is None or local.get("status") in {"requires_action","in_progress"}:
+            action=await pending(self,user_id,session_id,response_id)
+            if action is not None:
+                return action
+            if local and str(local.get("requiredAction",{}).get("id","")).startswith("dur_"):
+                local=None
         if local is not None and not _polls_external_continuation(local):
             return local
         if self.external_continuations is None:

@@ -9,6 +9,8 @@ from typing import Any, Callable, Mapping
 
 from pydantic import BaseModel
 
+from ..compiled_units_config import UnitDefaults
+
 
 class ProjectError(ValueError):
     """A project cannot be safely planned, validated, or changed."""
@@ -154,6 +156,7 @@ class ProjectPack:
         self.schema_version = schema_version
         self.options, self.templates = options, Path(templates) if templates is not None else None
         self.config_file, self.config_model = config_file, config_model
+        self._unit_defaults: UnitDefaults = {}
         self._initializer: Hook | None = None
         self._migrations: dict[int, Hook] = {}
         self._commands: dict[str, PackCommand] = {}

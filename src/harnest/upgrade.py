@@ -42,7 +42,8 @@ def session_store():
     return store
 
 
-@lifecycle.storage.checkpoints
+'''
+_STORAGE_DURABILITY = '''@lifecycle.storage.durability
 def checkpointer():
     """Return the same store for private in-progress execution state."""
     return store
@@ -340,7 +341,7 @@ def plan_upgrade(directory: str | Path) -> UpgradePlan:
     """Inspect an existing repository without importing authored Python."""
 
     root = _agent_root(directory)
-    framework, config_digest = _framework(root / "config.yaml")
+    framework, config_digest, configured = _framework(root / "config.yaml")
     actions: list[UpgradeAction] = []
     blockers: list[str] = []
     _plan_server(root, blockers)
@@ -352,12 +353,15 @@ def plan_upgrade(directory: str | Path) -> UpgradePlan:
     plan_python_minimum(root, actions, blockers)
     _plan_mcp(root, actions, blockers)
     _plan_extensions(root, framework, actions, blockers)
-    _plan_storage(root, actions, blockers)
+    _plan_storage(root, actions, blockers, configured=configured)
     from .upgrade_layout import plan_application_layout
 
     plan_application_layout(root, actions, blockers)
     _plan_authoring_namespaces(root, actions, blockers)
+    from .upgrade_durability import plan_durability
     from .upgrade_frameworks import plan_framework_upgrade
+
+    durability_warnings = plan_durability(root, actions, blockers, configured=configured)
 
     reviews: list[str] = []
     source_checks = plan_framework_upgrade(root, framework, actions, blockers, reviews)
@@ -369,7 +373,7 @@ def plan_upgrade(directory: str | Path) -> UpgradePlan:
         tuple(sorted(actions, key=_action_order)),
         tuple(sorted(set(blockers))),
         cron_migration_notes(root),
-        pack_merge_warnings(root),
+        (*pack_merge_warnings(root), *durability_warnings),
         (("config.yaml", config_digest), *source_checks),
         tuple(reviews),
     )
@@ -577,8 +581,8 @@ def _agent_root(directory: str | Path) -> Path:
     return root
 
 
-def _framework(path: Path) -> tuple[str, str]:
-    """Read framework selection and its digest from the same configuration snapshot."""
+def _framework(path: Path) -> tuple[str, str, bool]:
+    """Read framework and managed durability selection from one digest-bound snapshot."""
 
     try:
         raw = path.read_bytes()
@@ -588,7 +592,9 @@ def _framework(path: Path) -> tuple[str, str]:
         raise UpgradeError(f"cannot read framework from {path}") from exc
     if framework not in framework_names():
         raise UpgradeError(f"unsupported framework in {path}: {framework!r}")
-    return framework, hashlib.sha256(raw).hexdigest()
+    spec = value["spec"]
+    configured = "durability" in spec and spec["framework"].get("mode", "managed") == "managed"
+    return framework, hashlib.sha256(raw).hexdigest(), configured
 
 
 def _plan_server(root: Path, blockers: list[str]) -> None:
@@ -955,7 +961,7 @@ def _plan_extensions(
 
 
 def _plan_storage(
-    root: Path, actions: list[UpgradeAction], blockers: list[str]
+    root: Path, actions: list[UpgradeAction], blockers: list[str], *, configured: bool
 ) -> None:
     """Add the minimal shared store only when no authored authority exists."""
 
@@ -963,12 +969,11 @@ def _plan_storage(
     if factories is None or _block_duplicate_storage(factories, blockers):
         return
     present = {phase for phase, locations in factories.items() if locations}
-    if present == {"session_store", "checkpointer"}:
+    if "session_store" in present:
         return
     if present:
-        missing = ({"session_store", "checkpointer"} - present).pop()
         blockers.append(
-            f"storage lifecycle already defines one authority; add @{missing} "
+            "storage lifecycle already defines execution storage. Add @lifecycle.storage.sessions "
             "manually so ownership remains explicit"
         )
         return
@@ -985,8 +990,8 @@ def _plan_storage(
             UpgradeAction(
                 "create",
                 f"{lifecycle_directory(root).name}/storage.py",
-                "declare the required session-store and checkpointer factories",
-                content=_STORAGE_EXTENSION,
+                "declare shared sessions and durability storage",
+                content=_STORAGE_EXTENSION + ("" if configured else _STORAGE_DURABILITY),
             ),
         )
     )
@@ -1011,7 +1016,7 @@ def _storage_factories(
     except (ApplicationLayoutError, ExtensionConventionError) as error:
         blockers.append(str(error))
         return None
-    found = {"session_store": [], "checkpointer": []}
+    found = {"session_store": [], "checkpointer": [], "durability": []}
     for directory in directories:
         if not _collect_storage_factories(root, directory, found, blockers):
             return None
@@ -1061,7 +1066,7 @@ def _storage_decorator_phase(value: ast.AST) -> str | None:
     if value.attr in {"session_store", "checkpointer"}:
         return value.attr
     if isinstance(value.value, ast.Attribute) and value.value.attr == "storage":
-        return {"sessions": "session_store", "checkpoints": "checkpointer"}.get(value.attr)
+        return {"sessions": "session_store", "checkpoints": "checkpointer", "durability": "durability"}.get(value.attr)
     return None
 
 
@@ -1263,7 +1268,7 @@ def _check_task_storage_module_accesses(path: Path, module: ast.Module) -> None:
     """Block accesses to helpers that have no public task-domain equivalent."""
 
     prefixes = _task_storage_module_prefixes(module)
-    public = {"TaskRecord", "TaskStore", "TaskStoreConflictError"}
+    public = {"TaskRecord", "TaskStoreConflictError"}
     for node in ast.walk(module):
         dotted = _dotted_name(node)
         if dotted is None:
@@ -1307,7 +1312,7 @@ def _task_storage_from_import_edit(
 
     if item.module != "harnest.task_storage":
         return None
-    public = {"TaskRecord", "TaskStore", "TaskStoreConflictError"}
+    public = {"TaskRecord", "TaskStoreConflictError"}
     unsupported = [name.name for name in item.names if name.name not in public]
     if unsupported:
         raise UpgradeError(

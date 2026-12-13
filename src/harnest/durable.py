@@ -1,4 +1,4 @@
-"""Framework suspension metadata for durable managed tools."""
+"""Durable steps, waits and framework suspension metadata for managed tools and tasks."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import timedelta
 import hashlib
 import re
 from typing import Any, Iterator
@@ -42,9 +43,9 @@ class ResumeArtifact:
                 raise ValueError(f"durable resume {name} is invalid")
         # LangGraph's managed thread id contains the encoded ownership scope
         # and can exceed the smaller identifiers used in public declarations.
-        if not isinstance(
-            self.framework_invocation_id, str
-        ) or not _FRAMEWORK_IDENTIFIER.fullmatch(self.framework_invocation_id):
+        if not isinstance(self.framework_invocation_id, str) or not _FRAMEWORK_IDENTIFIER.fullmatch(
+            self.framework_invocation_id
+        ):
             raise ValueError("durable resume framework_invocation_id is invalid")
 
     def public_dict(self) -> dict[str, str]:
@@ -167,7 +168,11 @@ def is_framework_suspension(error: BaseException) -> bool:
 
     from .frameworks.registry import get_framework
 
-    return any(get_framework(name).is_suspension(error) for name in framework_names())
+    from ._wake import Parked
+
+    return isinstance(error, (FrameworkDurableSuspended, Parked)) or any(
+        get_framework(name).is_suspension(error) for name in framework_names()
+    )
 
 
 def is_durable_tool(value: Any) -> bool:
@@ -194,6 +199,10 @@ def _tool_name(value: Callable[..., Any]) -> str:
 
 
 __all__ = [
+    "step",
+    "signal",
+    "sleep",
+    "wait_for_signal",
     "FrameworkDurableSuspended",
     "FrameworkDurableCall",
     "FrameworkResumeInput",
@@ -202,3 +211,39 @@ __all__ = [
     "is_durable_tool",
     "framework_durable_call",
 ]
+
+
+async def step(name: str, function: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+    """Record a successful JSON step and reuse it at the same replay position."""
+
+    from ._journal import current
+
+    active = current()
+    if active is None:
+        raise RuntimeError("durable.step requires a running Harnest invocation or task")
+    if not isinstance(name, str) or not name.strip() or len(name) > 256 or not callable(function):
+        raise ValueError("durable.step needs a short nonempty name and callable")
+    return await active.call(
+        "step", active.position("step", name), name, lambda: function(*args, **kwargs)
+    )
+
+
+async def sleep(duration: timedelta | float) -> None:
+    """Release the current invocation or worker until the interval has elapsed."""
+    from ._wake import delay, wait
+
+    await wait("sleep", "sleep", delay(duration))
+
+
+async def wait_for_signal(name: str, *, timeout: timedelta | float | None = None) -> Any:
+    """Suspend until a scoped signal arrives or raise TimeoutError on expiry."""
+    from ._wake import delay, wait
+
+    return await wait("signal", name, None if timeout is None else delay(timeout))
+
+
+async def signal(run_id: str, name: str, payload: Any = None) -> bool:
+    """Deliver one result to a named wait for this application and owner."""
+    from ._wake import signal as deliver
+
+    return await deliver(run_id, name, payload)

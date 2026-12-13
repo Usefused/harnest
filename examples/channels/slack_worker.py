@@ -12,7 +12,7 @@ import signal
 import httpx
 
 from harnest.channels import ChannelBinding, ChannelHTTPInvoker, ChannelWorker
-from harnest.task import PostgresTaskStore
+from harnest.durability import PostgresDurabilityStore
 from harnest_fused import FusedChannelReceiver, FusedSlackReplySender, slack_mention
 
 
@@ -28,7 +28,7 @@ async def serve(config):
     """Start durable storage before intake and stop intake before closing dependencies."""
     sdk = importlib.import_module(config["sdk_module"])
     sdk_token, agent_token = required("FUSED_CHANNEL_TOKEN"), required("CHANNEL_AGENT_TOKEN")
-    store = PostgresTaskStore(required("CHANNEL_DATABASE_URL"))
+    store = PostgresDurabilityStore(required("CHANNEL_DATABASE_URL"))
     await store.start()
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()

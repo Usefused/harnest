@@ -1,3 +1,4 @@
+// Tests runtime pack integrity, sharing and executable attachment.
 package agentpack
 
 import (
@@ -210,6 +211,7 @@ func TestExecutableAttachmentDoesNotCopyDependencies(t *testing.T) {
 	root := t.TempDir()
 	pack := filepath.Join(root, "pack")
 	m := fixturePack(t, pack, filepath.Join(root, "store"))
+	writeFixture(t, pack, "compiler/node/index.js", []byte("build only"), 0644)
 	artifact := filepath.Join(root, "artifact")
 	writeFixture(t, artifact, "agent.py", []byte("agent"), 0644)
 	for _, embedded := range []bool{false, true} {
@@ -223,6 +225,9 @@ func TestExecutableAttachmentDoesNotCopyDependencies(t *testing.T) {
 		}
 		found := false
 		for _, f := range archive.File {
+			if strings.HasPrefix(f.Name, "runtime/compiler/") {
+				t.Fatal("compiler files leaked into the deployed runtime")
+			}
 			found = found || strings.HasPrefix(f.Name, "runtime/objects/")
 		}
 		archive.Close()

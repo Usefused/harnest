@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from ..._journal import model_key, model_read, model_write
 from typing import Any
 
 from ...context import activate_agent_scope
@@ -30,11 +31,7 @@ def _langgraph_middleware(
 
         def _context(self) -> ModelLifecycleContext:
             current = current_model_context("langgraph")
-            return (
-                replace(current, agent_name=agent_name)
-                if agent_name is not None
-                else current
-            )
+            return replace(current, agent_name=agent_name) if agent_name is not None else current
 
         async def awrap_model_call(self, request: Any, handler: Any) -> Any:
             with activate_agent_scope(agent_name):
@@ -44,8 +41,11 @@ def _langgraph_middleware(
                     updated_request, short = await pipeline._before(context, original)
                     if short is not None:
                         return _langgraph_short_response(short)
-                    native = await handler(
-                        _apply_langgraph_request(request, original, updated_request)
+                    native = await _journaled_model(
+                        handler,
+                        _apply_langgraph_request(request, original, updated_request),
+                        updated_request,
+                        context.agent_name,
                     )
                     response = _langgraph_response_view(native)
                     updated = await pipeline._after(context, response)
@@ -66,9 +66,7 @@ def _langgraph_middleware(
                     updated_request, short = pipeline._before_sync(context, original)
                     if short is not None:
                         return _langgraph_short_response(short)
-                    native = handler(
-                        _apply_langgraph_request(request, original, updated_request)
-                    )
+                    native = handler(_apply_langgraph_request(request, original, updated_request))
                     response = _langgraph_response_view(native)
                     updated = pipeline._after_sync(context, response)
                     return (
@@ -82,6 +80,31 @@ def _langgraph_middleware(
 
     return PortableModelMiddleware()
 
+
+async def _journaled_model(
+    handler: Any, native: Any, request: ModelCallRequest, agent: str | None
+) -> Any:
+    """Keep native tool calls and message types intact across checkpoint replay."""
+    key = model_key(agent, request.model, request.messages)
+    if key is None:
+        return await handler(native)
+    from langchain.agents.middleware.types import ModelResponse
+    from langchain_core.messages import messages_from_dict, messages_to_dict
+
+    saved = await model_read(key)
+    if saved is not None:
+        return ModelResponse(
+            result=messages_from_dict(saved["messages"]), structured_response=saved["structured"]
+        )
+    response = await handler(native)
+    await model_write(
+        key,
+        agent,
+        {"messages": messages_to_dict(response.result), "structured": response.structured_response},
+    )
+    return response
+
+
 def _langgraph_request(value: Any) -> ModelCallRequest:
     model = getattr(value.model, "model_name", None) or getattr(value.model, "model", None)
     return ModelCallRequest(
@@ -92,7 +115,10 @@ def _langgraph_request(value: Any) -> ModelCallRequest:
         ),
     )
 
-def _apply_langgraph_request(value: Any, original: ModelCallRequest, updated: ModelCallRequest) -> Any:
+
+def _apply_langgraph_request(
+    value: Any, original: ModelCallRequest, updated: ModelCallRequest
+) -> Any:
     if updated.model != original.model:
         raise ModelLifecycleError("before_model cannot replace a LangGraph model by name")
     if len(updated.messages) != len(original.messages):
@@ -110,6 +136,7 @@ def _apply_langgraph_request(value: Any, original: ModelCallRequest, updated: Mo
         return value
     return value.override(messages=messages)
 
+
 def _message_text(value: Any) -> str:
     content = getattr(value, "content", "")
     if isinstance(content, str):
@@ -118,12 +145,14 @@ def _message_text(value: Any) -> str:
         return ""
     return "".join(_content_block_text(block) for block in content)
 
+
 def _content_block_text(value: Any) -> str:
     if isinstance(value, str):
         return value
     if isinstance(value, dict) and isinstance(value.get("text"), str):
         return value["text"]
     return ""
+
 
 def _replace_langgraph_message_text(message: Any, text: str) -> Any:
     content = getattr(message, "content", None)
@@ -133,6 +162,7 @@ def _replace_langgraph_message_text(message: Any, text: str) -> Any:
         raise ModelLifecycleError("model hook cannot add text to a non-text LangGraph message")
     replacement = _replace_content_block_text(content, text)
     return message.model_copy(update={"content": replacement})
+
 
 def _replace_content_block_text(content: list[Any], text: str) -> list[Any]:
     replaced = False
@@ -149,20 +179,22 @@ def _replace_content_block_text(content: list[Any], text: str) -> list[Any]:
         raise ModelLifecycleError("model hook cannot add text to a non-text LangGraph message")
     return result
 
+
 def _is_text_content_block(value: Any) -> bool:
     return isinstance(value, str) or (
-        isinstance(value, dict)
-        and value.get("type") in {"text", "text_delta"}
-        and "text" in value
+        isinstance(value, dict) and value.get("type") in {"text", "text_delta"} and "text" in value
     )
+
 
 def _updated_content_block(value: Any, text: str) -> Any:
     if isinstance(value, str):
         return text
     return {**value, "text": text}
 
+
 def _langgraph_response_view(value: Any) -> ModelCallResponse:
     return ModelCallResponse("".join(_message_text(item) for item in value.result))
+
 
 def _langgraph_short_response(value: ModelCallResponse) -> Any:
     from langchain.agents.middleware.types import ModelResponse
@@ -170,11 +202,10 @@ def _langgraph_short_response(value: ModelCallResponse) -> Any:
 
     return ModelResponse(result=[AIMessage(content=value.text)])
 
+
 def _apply_langgraph_response(native: Any, updated: ModelCallResponse) -> Any:
     text_indices = [
-        index
-        for index, message in enumerate(native.result)
-        if _message_has_text(message)
+        index for index, message in enumerate(native.result) if _message_has_text(message)
     ]
     if not text_indices:
         raise ModelLifecycleError("after_model cannot add text to a non-text LangGraph response")
@@ -185,10 +216,9 @@ def _apply_langgraph_response(native: Any, updated: ModelCallResponse) -> Any:
         messages[index] = _replace_langgraph_message_text(messages[index], "")
     return type(native)(result=messages, structured_response=native.structured_response)
 
+
 def _message_has_text(value: Any) -> bool:
     content = getattr(value, "content", None)
     if isinstance(content, str):
         return True
-    return isinstance(content, list) and any(
-        _is_text_content_block(block) for block in content
-    )
+    return isinstance(content, list) and any(_is_text_content_block(block) for block in content)

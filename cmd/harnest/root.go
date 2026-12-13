@@ -168,6 +168,7 @@ func newRootCommandWithPack(sys system, cliVersion string, embedded *packbinary.
 		app.newAddCommand(),
 		app.newMCPCommand(),
 		app.newChannelsCommand(),
+		app.newUnitsCommand(),
 		app.newCompileCommand(),
 		app.newProvisionCommand(),
 		app.newTestCommand(),

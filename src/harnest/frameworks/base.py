@@ -411,7 +411,7 @@ class FrameworkAdapter(ABC):
         """Adapt Harnest's checkpoint store to the framework's checkpoint interface.
 
         ``provider`` is the ``HarnestStore`` returned by
-        ``@lifecycle.storage.checkpoints``. Return an object the framework
+        ``@lifecycle.storage.durability``. Return an object the framework
         calls to save and load checkpoints (LangGraph: a checkpoint saver); it
         is passed to ``lower_agent``/``lower_graph`` and returned by
         ``store.framework_checkpointer()``. Return ``None`` (the default) when
@@ -420,12 +420,17 @@ class FrameworkAdapter(ABC):
 
         return None
 
+    async def recovery_invocation_id(self, store: Any, scope: Any) -> str | None:
+        """Identify a resumable native checkpoint, or decline automatic replay."""
+
+        return None
+
     def validate_advanced_checkpointer(
         self, advanced: AdvancedTarget, provider: Any
     ) -> None:
         """Check an advanced target uses the checkpoint store the lifecycle declared.
 
-        ``provider`` is what ``@lifecycle.storage.checkpoints`` returned. Raise
+        ``provider`` is what ``@lifecycle.storage.durability`` returned. Raise
         ``FrameworkConventionError`` if the target persists somewhere else, so
         there is only ever one checkpoint authority. The default accepts any.
         """

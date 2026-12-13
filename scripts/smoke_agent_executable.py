@@ -113,7 +113,7 @@ def session_store():
     """Keep this smoke agent independent of external databases."""
     return store
 
-@lifecycle.storage.checkpoints
+@lifecycle.storage.durability
 def checkpointer():
     """Use the same authority for committed sessions and private checkpoints."""
     return store

@@ -27,7 +27,7 @@ class ExtensionContractTests(unittest.TestCase):
             (lifecycle.framework_extension(framework=["adk", "langgraph"]), "framework_extension", 0, None, None),
             (lifecycle.framework_extension(framework=("adk",)), "framework_extension", 0, "adk", None),
             (lifecycle.storage.sessions, "session_store", 0, None, None),
-            (lifecycle.storage.checkpoints, "checkpointer", 0, None, None),
+            (lifecycle.storage.durability, "durability_store", 0, None, None),
             (lifecycle.storage.assets("default"), "asset_store", 0, None, "default"),
             (lifecycle.storage.assets(name="media"), "asset_store", 0, None, "media"),
             (lifecycle.skills.source("wex", order=-5), "skill_source", -5, None, "wex"),
@@ -56,7 +56,7 @@ class ExtensionContractTests(unittest.TestCase):
         """Keep shared connection ownership concise without allowing hook stacking."""
 
         @lifecycle.storage.sessions
-        @lifecycle.storage.checkpoints
+        @lifecycle.storage.durability
         @lifecycle.storage.custom("users")
         def state():
             return object()
@@ -65,7 +65,7 @@ class ExtensionContractTests(unittest.TestCase):
 
         self.assertEqual(
             {item.phase for item in registrations},
-            {"session_store", "checkpointer", "custom_store"},
+            {"session_store", "durability_store", "custom_store"},
         )
         custom = next(item for item in registrations if item.phase == "custom_store")
         self.assertEqual(custom.name, "users")

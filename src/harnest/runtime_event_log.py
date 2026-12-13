@@ -16,6 +16,7 @@ import time
 from typing import Any
 
 from ._durability_records import DurableRecords
+from .checkpoint import CheckpointStore, RunScope, get_durable_run_result
 from .durability import durability_tier
 from .runtime_contract import InvocationRequest
 from .runtime_run_ownership import RUN_KIND, run_key_for
@@ -81,6 +82,27 @@ class ResponseEventLog:
             if state.done or not await self._keep_following(lease, state, new):
                 return
             await asyncio.sleep(self._poll)
+
+    async def finish_recovery(self, scope: RunScope, store: CheckpointStore) -> None:
+        """Append the terminal frame only to a stream that stopped mid-response."""
+
+        prefix = self._prefix(scope.user_id, scope.session_id, scope.run_id)
+        state = _Follow(-1, 0)
+        async for _ in self._read_from(prefix, state):
+            pass
+        if state.done or state.cursor is None:
+            return
+        run = await store.get_run(scope=scope)
+        if run is None or run.status not in {"completed", "failed"}:
+            return
+        result = await get_durable_run_result(store, scope=scope)
+        if result is not None and run.status == "completed":
+            data = result.completed_payload(scope.run_id, scope.session_id)
+            data.pop("id")
+        else:
+            data = {"sessionId": scope.session_id, "status": "failed", "output": [], "outputText": "", "metadata": {}}
+        data.update(type="response.completed", sequence=state.after + 1, responseId=scope.run_id)
+        await self.write(prefix, [("response.completed", data)])
 
     async def write(self, prefix: str, frames: list[tuple[str, dict[str, Any]]]) -> None:
         """Save one batch under its first sequence number."""
@@ -209,7 +231,8 @@ def response_events_for(application: Any) -> ResponseEventLog | None:
     store = getattr(registry, "durability", None)
     if store is None or durability_tier(store) < 2:
         return None
-    return ResponseEventLog(DurableRecords(store, codec=registry.durability_codec), application.name)
+    return ResponseEventLog(DurableRecords(store, codec=registry.durability_codec), application.name,
+                            retention_seconds=getattr(application, "retention_seconds", 604800))
 
 
 __all__ = ["EVENT_KIND", "FrameRecorder", "ResponseEventLog", "recorded_stream", "response_events_for"]

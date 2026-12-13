@@ -108,7 +108,7 @@ def _storage_extensions(root: Path) -> None:
     (root / "checkpoints.py").write_text(
         "from harnest.checkpoint import MemoryStore\n"
         "from harnest import lifecycle\n"
-        "@lifecycle.storage.checkpoints\n"
+        "@lifecycle.storage.durability\n"
         "def checkpoints(): return MemoryStore()\n",
         encoding="utf-8",
     )

@@ -37,7 +37,7 @@ class PlaygroundEvalTests(unittest.TestCase):
                 root / "lifecycle" / "checkpoints.py",
                 "from harnest.checkpoint import MemoryStore\n"
                 "from harnest import lifecycle\n"
-                "@lifecycle.storage.checkpoints\n"
+                "@lifecycle.storage.durability\n"
                 "def checkpointer(): return MemoryStore()\n",
             )
             self._write(

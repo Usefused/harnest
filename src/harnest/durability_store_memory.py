@@ -25,7 +25,10 @@ from ._durability_validation import (
 )
 
 
-class MemoryDurabilityStore:
+from ._claim_controls import ControlledClaims
+
+
+class MemoryDurabilityStore(ControlledClaims):
     """Implement both durability tiers in one process behind a single lock.
 
     Values are stored as JSON text and decoded on every read, so callers never

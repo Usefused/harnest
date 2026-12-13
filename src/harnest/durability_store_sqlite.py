@@ -57,7 +57,10 @@ _SCHEMA = (
 Synchronous = Literal["FULL", "NORMAL"]
 
 
-class SQLiteDurabilityStore:
+from ._claim_controls import ControlledClaims
+
+
+class SQLiteDurabilityStore(ControlledClaims):
     """Implement both durability tiers in one SQLite file.
 
     One connection runs on one dedicated thread, so calls are serialized in
@@ -125,6 +128,21 @@ class SQLiteDurabilityStore:
                 (kind, key, now),
             ).fetchone()
             return _record(row)
+
+        return await self._run(read)
+
+    async def _read_records(self, kind: str, keys: list[str]) -> list[Record]:
+        """Fetch a bounded set of live checkpoint payloads in one statement."""
+
+        def read(connection: sqlite3.Connection) -> list[Record]:
+            """Keep all values bound, including the caller's visibility clock."""
+
+            slots = ",".join("?" for _ in keys)
+            rows = connection.execute(
+                f"SELECT {_COLUMNS} FROM harnest_durable_records WHERE kind=? AND key IN ({slots}) AND {_LIVE}",
+                (kind, *keys, self._clock()),
+            )
+            return [_require(_record(row)) for row in rows]
 
         return await self._run(read)
 

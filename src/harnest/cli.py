@@ -66,9 +66,17 @@ def main(argv: list[str] | None = None) -> int:
     subparsers = parser.add_subparsers(dest="command", required=True)
     from .mcp_cli import add_mcp_parser, run_mcp_command
     from .channel_cli import add_channels_parser, run_channels_command
+    from .units_cli import add_units_parser, run_units_command
 
     add_mcp_parser(subparsers)
     add_channels_parser(subparsers)
+    add_units_parser(subparsers)
+    # Commands that own their own argument handling dispatch by name.
+    delegated = {
+        "mcp": run_mcp_command,
+        "channels": run_channels_command,
+        "units": run_units_command,
+    }
     plan_parser = subparsers.add_parser("plan", help="export a Python orchestrator as JSON")
     plan_parser.add_argument("orchestrator", type=Path)
     compile_parser = subparsers.add_parser(
@@ -149,10 +157,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(arguments)
 
     try:
-        if args.command == "mcp":
-            return run_mcp_command(args)
-        if args.command == "channels":
-            return run_channels_command(args)
+        if args.command in delegated:
+            return delegated[args.command](args)
         if args.command == "compile":
             manifest = compile_artifact(
                 args.agent,

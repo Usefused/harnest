@@ -1,14 +1,20 @@
+// Verify store selection and crash recovery limits before compilation.
 package engine
 
 import "testing"
 
+// TestAgentDurabilityValidation covers store-specific and shared policy settings.
 func TestAgentDurabilityValidation(t *testing.T) {
+	zero, negative := 0, -1
 	cases := []struct {
 		name  string
 		value *AgentDurability
 		ok    bool
 	}{
 		{"absent", nil, true},
+		{"zero attempts", &AgentDurability{Store: "memory", Recovery: &RunRecovery{MaxAttempts: &zero}}, true},
+		{"negative attempts", &AgentDurability{Store: "sqlite", Recovery: &RunRecovery{MaxAttempts: &negative}}, false},
+		{"zero lease", &AgentDurability{Store: "memory", Recovery: &RunRecovery{LeaseSeconds: &zero}}, false},
 		{"memory", &AgentDurability{Store: "memory"}, true},
 		{"sqlite default path", &AgentDurability{Store: "sqlite"}, true},
 		{"sqlite with settings", &AgentDurability{Store: "sqlite", Path: "/data/agent.db", Synchronous: "NORMAL"}, true},

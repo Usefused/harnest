@@ -11,7 +11,7 @@ def session_store():
     return store
 
 
-@lifecycle.storage.checkpoints
+@lifecycle.storage.durability
 def checkpointer():
     """Use the same authority for private execution checkpoints."""
     return store

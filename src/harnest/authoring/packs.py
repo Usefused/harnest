@@ -22,6 +22,7 @@ from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from ..compiled_units_config import UnitDefaults, validate_languages
 from ..frameworks.registry import framework_metadata
 from .contracts import ProjectError, ProjectPack, validate_pack_name
 from .context import yaml_mapping
@@ -120,7 +121,10 @@ class PackManifest(_Strict):
     skills: list[str] = Field(default_factory=list, max_length=64)
     packages: list[str] = Field(default_factory=list, max_length=128)
     extensions: list[str] = Field(default_factory=list, max_length=32)
+    units: UnitDefaults = Field(default_factory=dict)
     studio: dict[str, Any] | None = None
+
+    _units = field_validator("units")(validate_languages)
 
     @field_validator("packages", mode="before")
     @classmethod
@@ -180,7 +184,7 @@ class PackManifest(_Strict):
 
 @dataclass(frozen=True)
 class Pack:
-    """One loaded pack. ``project`` is None when the pack has no pack.py."""
+    """One loaded pack with optional project hooks or declarative defaults."""
     root: Path
     manifest: PackManifest
     project: ProjectPack | None
@@ -225,6 +229,11 @@ def load_pack(root: str | Path, *, import_project: bool = True) -> Pack:
     """Load a pack folder; pack.py runs only when ``import_project`` is true."""
     path, manifest = read_manifest(root)
     project = _import_project(path, manifest.name) if import_project else None
+    if import_project and any(manifest.units.values()):
+        # A defaults-only pack participates in the same planner and lock as hooks.
+        if project is None:
+            project = ProjectPack(schema_version=1).bind(manifest.name, path)
+        project._unit_defaults = manifest.units
     return Pack(path, manifest, project)
 
 

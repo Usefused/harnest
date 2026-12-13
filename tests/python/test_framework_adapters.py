@@ -113,14 +113,9 @@ class RegisteredFrameworkContractTests(unittest.TestCase):
         embedded = _ROOT / "internal/frameworks/frameworks.json"
         self.assertEqual(canonical.read_bytes(), embedded.read_bytes())
 
-    def test_postgres_schema_accepts_exactly_the_registered_frameworks(self):
-        # The durable store constrains framework names. Registering a framework
-        # therefore needs a store schema migration, not just a new adapter.
-        constraints = re.findall(r"CHECK \(framework IN \(([^)]*)\)\)", SCHEMA_SQL)
-        self.assertTrue(constraints)
-        for constraint in constraints:
-            names = tuple(re.findall(r"'([^']+)'", constraint))
-            self.assertEqual(names, framework_names())
+    def test_postgres_schema_is_framework_neutral(self):
+        """Framework registration no longer requires a database schema migration."""
+        self.assertNotIn("CHECK (framework IN", SCHEMA_SQL)
 
 
 class _EchoDriver:
@@ -458,7 +453,7 @@ root_agent = Agent(name="root", instruction="Respond briefly.",
                     "from harnest import lifecycle\nfrom harnest.store import MemoryStore\n"
                     "store = MemoryStore()\n"
                     "@lifecycle.storage.sessions\ndef sessions(): return store\n"
-                    "@lifecycle.storage.checkpoints\ndef checkpoints(): return store\n"
+                    "@lifecycle.storage.durability\ndef checkpoints(): return store\n"
                 )
                 try:
                     application = compile_application(
@@ -558,7 +553,7 @@ class GenerationConfigWarningTests(unittest.TestCase):
                 "from harnest import lifecycle\nfrom harnest.store import MemoryStore\n"
                 "store = MemoryStore()\n"
                 "@lifecycle.storage.sessions\ndef sessions(): return store\n"
-                "@lifecycle.storage.checkpoints\ndef checkpoints(): return store\n"
+                "@lifecycle.storage.durability\ndef checkpoints(): return store\n"
             )
             artifact = Path(directory) / "compiled"
             try:

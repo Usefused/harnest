@@ -33,7 +33,7 @@ class ExtensionDiscoveryTests(unittest.TestCase):
         (root / "checkpoints.py").write_text(
             "from harnest.checkpoint import MemoryStore\n"
             "from harnest import lifecycle\n"
-            "@lifecycle.storage.checkpoints\n"
+            "@lifecycle.storage.durability\n"
             "def checkpointer(): return MemoryStore()\n",
             encoding="utf-8",
         )
@@ -150,9 +150,9 @@ class ExtensionDiscoveryTests(unittest.TestCase):
                 None,
                 "from harnest import lifecycle\n"
                 "from harnest.store import MemoryStore\n"
-                "@lifecycle.storage.checkpoints\n"
+                "@lifecycle.storage.durability\n"
                 "def checkpoints(): return MemoryStore()\n",
-                "exactly one.*checkpointer.*found 2",
+                "only one.*storage.durability",
             ),
             (provider, provider, "at most one.*credential_provider"),
             (output, output, "at most one.*output_policy"),
@@ -188,7 +188,7 @@ class ExtensionDiscoveryTests(unittest.TestCase):
                 "from harnest import lifecycle\n"
                 "from harnest.store import MemoryStore\n"
                 "@lifecycle.storage.sessions\n"
-                "@lifecycle.storage.checkpoints\n"
+                "@lifecycle.storage.durability\n"
                 "@lifecycle.storage.custom('users')\n"
                 "def state(): return MemoryStore()\n",
             )
@@ -359,7 +359,7 @@ class ExtensionDiscoveryTests(unittest.TestCase):
             (root / "storage" / "checkpoints.py").write_text(
                 "from harnest import lifecycle\n"
                 "from harnest.store import MemoryStore\n"
-                "@lifecycle.storage.checkpoints\n"
+                "@lifecycle.storage.durability\n"
                 "def checkpoints(): return MemoryStore()\n",
                 encoding="utf-8",
             )
@@ -561,20 +561,19 @@ class ExtensionDiscoveryTests(unittest.TestCase):
             with self.assertRaisesRegex(ExtensionDiscoveryError, "at most one"):
                 discover_extensions(root, framework="adk")
 
-    def test_requires_exactly_one_typed_checkpointer_factory(self):
+    def test_optional_durability_factory_must_be_typed(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self._session_store(root)
             (root / "checkpoints.py").unlink()
-            with self.assertRaisesRegex(ExtensionDiscoveryError, "found 0"):
-                discover_extensions(root, framework="adk")
+            self.assertIsNone(discover_extensions(root, framework="adk").checkpointer)
             (root / "checkpoints.py").write_text(
                 "from harnest import lifecycle\n"
-                "@lifecycle.storage.checkpoints\n"
+                "@lifecycle.storage.durability\n"
                 "def checkpointer(): return object()\n",
                 encoding="utf-8",
             )
-            with self.assertRaisesRegex(ExtensionDiscoveryError, "checkpoint authority"):
+            with self.assertRaisesRegex(ExtensionDiscoveryError, "must implement DurabilityStore"):
                 discover_extensions(root, framework="adk")
 
     def test_harnest_checkpointer_must_implement_the_store_contract(self):
@@ -585,13 +584,13 @@ class ExtensionDiscoveryTests(unittest.TestCase):
                 "from harnest.checkpoint import HarnestStore\n"
                 "from harnest import lifecycle\n"
                 "class IncompleteStore(HarnestStore): pass\n"
-                "@lifecycle.storage.checkpoints\n"
+                "@lifecycle.storage.durability\n"
                 "def checkpointer(): return IncompleteStore()\n",
                 encoding="utf-8",
             )
 
             with self.assertRaisesRegex(
-                ExtensionDiscoveryError, "does not implement CheckpointStore"
+                ExtensionDiscoveryError, "must implement DurabilityStore"
             ):
                 discover_extensions(root, framework="adk")
 
@@ -605,7 +604,7 @@ class ExtensionDiscoveryTests(unittest.TestCase):
                 "store = ADKStore(object())\n"
                 "@lifecycle.storage.sessions\n"
                 "def session_store(): return store\n"
-                "@lifecycle.storage.checkpoints\n"
+                "@lifecycle.storage.durability\n"
                 "def checkpointer(): return store\n",
                 encoding="utf-8",
             )
@@ -621,7 +620,7 @@ class ExtensionDiscoveryTests(unittest.TestCase):
             (root / "checkpoints.py").write_text(
                 "from harnest.frameworks.adk import ADKStore\n"
                 "from harnest import lifecycle\n"
-                "@lifecycle.storage.checkpoints\n"
+                "@lifecycle.storage.durability\n"
                 "def checkpointer(): return ADKStore(object())\n",
                 encoding="utf-8",
             )
@@ -689,7 +688,7 @@ class ExtensionDiscoveryTests(unittest.TestCase):
                 "@lifecycle.storage.sessions\n"
                 "@context.provider('sessions')\n"
                 "def session_store(): return store\n"
-                "@lifecycle.storage.checkpoints\n"
+                "@lifecycle.storage.durability\n"
                 "@context.provider('checkpoints')\n"
                 "def checkpointer(): return store\n",
                 encoding="utf-8",

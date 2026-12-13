@@ -44,6 +44,13 @@ from .cron import CompiledCron, Cron
 from .cron import _registration_for as cron_registration_for
 from .compile_selection import read_compile_selection, write_compile_report
 from .compile_source import compile_source_paths
+from .compiled_units import (
+    COMPILED_UNIT_SUFFIXES,
+    CompiledUnitError,
+    CompiledUnits,
+    copy_built_units,
+    load_compiled_units,
+)
 from .frameworks.base import (
     AdvancedTargetError,
     Capability,
@@ -152,11 +159,8 @@ _EXTENSION_PHASE_CAPABILITIES = {
     "resource": "context.resources",
     "context": "context.resources",
     "session_store": "storage.sessions",
-    "checkpointer": "storage.checkpoints",
     "asset_store": "storage.assets",
     "custom_store": "storage.custom",
-    "task_store": "storage.tasks",
-    "cron_store": "storage.cron",
     "memory_store": "storage.memory",
     "durability_store": "storage.durability",
     "durability_codec": "storage.durability_codec",
@@ -420,13 +424,15 @@ def _compile_advanced_application(
         prepend_extensions=credential_extensions,
     )
     advanced = _prepare_advanced(advanced, framework=framework)
-    _validate_advanced_checkpointer(
-        advanced, discovered_extensions.checkpointer, framework=framework
+    durable, provider, recovery = _execution_storage(
+        discovered_extensions.storage_registry, anchor.parent, advanced.name
     )
+    _validate_advanced_checkpointer(advanced, provider, framework=framework)
     skill_registry = _advanced_skill_registry(
         advanced.name, discovered_extensions.skill_sources
     )
     tasks, crons = _discover_tasks_and_crons(anchor.parent, advanced.name)
+    work = _work_store(tasks, durable, discovered_extensions.storage_registry.durability_codec,recovery.seconds)
     return CompiledApplication(
         name=advanced.name,
         framework=framework,
@@ -437,22 +443,25 @@ def _compile_advanced_application(
         bridge=value,
         lifecycle_extensions=discovered_extensions.listeners,
         session_store=discovered_extensions.session_store,
-        checkpointer=discovered_extensions.checkpointer,
+        checkpointer=provider,
         asset_store=discovered_extensions.asset_store,
         asset_stores=discovered_extensions.asset_stores,
         custom_stores=discovered_extensions.storage_registry.custom,
-        task_store=discovered_extensions.storage_registry.tasks,
-        cron_store=discovered_extensions.storage_registry.cron,
+        task_store=work,
+        cron_store=work,
         memory_store=discovered_extensions.storage_registry.memory,
-        durability_store=_configured_durability(
-            discovered_extensions.storage_registry, anchor.parent, advanced.name
-        ),
+        durability_store=durable,
+        journal_tools=recovery.tools,
+        journal_models=recovery.models,
+        retention_seconds=recovery.seconds,
+        recovery_max_attempts=recovery.max_attempts,
+        recovery_lease_seconds=recovery.lease_seconds,
         durability_codec=discovered_extensions.storage_registry.durability_codec,
         credential_provider=discovered_extensions.credential_provider,
         http_routes=discovered_extensions.http_routes,
         output_policy=discovered_extensions.output_policy,
         telemetry_exporters=discovered_extensions.telemetry_exporters,
-        checkpoint_metadata=checkpoint_metadata(discovered_extensions.checkpointer),
+        checkpoint_metadata=checkpoint_metadata(provider),
         context_values=discovered_extensions.context_values,
         skill_registry=skill_registry,
         tasks=tasks,
@@ -501,8 +510,11 @@ def _compile_managed_application(
         extension_descriptors, discovered_extensions.declared_listeners
     )
     portable_extensions = discovered_extensions.listeners
+    durable, provider, recovery = _execution_storage(
+        discovered_extensions.storage_registry, anchor.parent, value.name
+    )
     model_extension = portable_model_extension(
-        portable_extensions, framework=framework
+        portable_extensions, framework=framework, journal=recovery.models
     )
     authored_framework_extensions = discovered_extensions.framework_extensions + (
         (model_extension,) if model_extension is not None else ()
@@ -515,7 +527,6 @@ def _compile_managed_application(
     # Credentials bind first so every authored native callback observes the
     # same private invocation authority as tools and subagents.
     framework_extensions = credential_extensions + authored_framework_extensions
-    provider = discovered_extensions.checkpointer
     # Managed compilation owns framework adaptation. Native wrappers would
     # create a second authority outside that portable ownership boundary.
     if not isinstance(provider, HarnestStore):
@@ -568,6 +579,7 @@ def _compile_managed_application(
         raise BundleConventionError(str(exc)) from exc
     application_name = getattr(target, "name", value.name)
     tasks, crons = _discover_tasks_and_crons(anchor.parent, application_name)
+    work = _work_store(tasks, durable, discovered_extensions.storage_registry.durability_codec,recovery.seconds)
     from .context_sandboxes import SandboxRegistry
 
     # Named sandboxes are runtime capabilities, not additions to model schemas.
@@ -588,12 +600,15 @@ def _compile_managed_application(
         asset_store=discovered_extensions.asset_store,
         asset_stores=discovered_extensions.asset_stores,
         custom_stores=discovered_extensions.storage_registry.custom,
-        task_store=discovered_extensions.storage_registry.tasks,
-        cron_store=discovered_extensions.storage_registry.cron,
+        task_store=work,
+        cron_store=work,
         memory_store=discovered_extensions.storage_registry.memory,
-        durability_store=_configured_durability(
-            discovered_extensions.storage_registry, anchor.parent, application_name
-        ),
+        durability_store=durable,
+        journal_tools=recovery.tools,
+        journal_models=recovery.models,
+        retention_seconds=recovery.seconds,
+        recovery_max_attempts=recovery.max_attempts,
+        recovery_lease_seconds=recovery.lease_seconds,
         durability_codec=discovered_extensions.storage_registry.durability_codec,
         credential_provider=discovered_extensions.credential_provider,
         http_routes=discovered_extensions.http_routes,
@@ -828,6 +843,7 @@ def compile_artifact(
         )
         try:
             _copy_selected_source(source_directory, staging / "source", selection)
+            copy_built_units(source_directory, staging / "source")
             _copy_pack_extensions(source_directory, staging / "source")
             # Runtime policy stays mutable beside the launcher; source remains hashed.
             (staging / SERVER_CONFIG_FILENAME).write_text(
@@ -1664,10 +1680,16 @@ def _discover_folder_resources(
 ) -> _DiscoveredResources:
     tools = _merge_named_sources(
         "tool",
-        ("root", _discover_tools(bundle_root / "tools")),
+        (
+            "root",
+            _discover_tools(bundle_root / "tools", compiled=is_root)
+            + _compiled_tools(bundle_root, is_root),
+        ),
         *_extension_tool_sources(extension_descriptors),
         identity=_tool_name,
     )
+    if is_root:
+        _bind_unit_tools(bundle_root, tools)
     subagents = _merge_named_sources(
         "subagent",
         (
@@ -1898,11 +1920,13 @@ def _read_required_text(path: Path, *, kind: str) -> str:
     return contents
 
 
-def _discover_tools(directory: Path) -> tuple[Callable[..., Any], ...]:
+def _discover_tools(
+    directory: Path, *, compiled: bool = False
+) -> tuple[Callable[..., Any], ...]:
     """Load strict filename-matched tools in deterministic filesystem order."""
 
     tools = []
-    for path in _resource_files(directory, kind="tools"):
+    for path in _resource_files(directory, kind="tools", compiled=compiled):
         name = path.stem
         module, value = _load_export(path, name)
         if not callable(value) or not getattr(value, "__harnest_tool__", False):
@@ -1931,7 +1955,7 @@ def _discover_tasks(directory: Path, application_name: str) -> tuple[CompiledTas
     """Load strict task exports and assign artifact-stable native names."""
 
     tasks = []
-    for path in _resource_files(directory, kind="tasks"):
+    for path in _resource_files(directory, kind="tasks", compiled=True):
         export_name = path.stem
         module, value = _load_export(path, export_name)
         # Schedules are discovered only in cron/; accepting this here would
@@ -1967,27 +1991,60 @@ def _discover_tasks(directory: Path, application_name: str) -> tuple[CompiledTas
     return tuple(tasks)
 
 
-def _configured_durability(registry: Any, project: Path, agent_name: str) -> Any:
-    """Choose the durability store: declared in code, then config, then the checkpoint store.
+def _execution_storage(registry: Any, project: Path, agent_name: str) -> tuple[Any, CheckpointAuthority, Any]:
+    """Bind native checkpoint ownership or adapt the selected record provider once."""
 
-    Code takes priority over config, matching the other lifecycle features.
-    Reusing the checkpoint store is only a fallback, so adding
-    ``spec.durability`` to an agent whose scaffolded checkpoint store is also
-    a durability store still takes effect.
-    """
-
-    if registry.durability_declared:
-        return registry.durability
-    from ._durability_config import ConfiguredDurabilityStore, read_durability_spec
+    from ._durability_config import ConfiguredDurabilityStore, RuntimePolicy, read_durability_spec
+    from ._durability_records import DurableRecords
+    from .checkpoint import FrameworkStorage, MemoryStore, RecordStore
+    from .durability import durability_tier
 
     try:
         spec = read_durability_spec(project)
     except ValueError as exc:
         raise BundleConventionError(f"invalid spec.durability in config.yaml: {exc}") from None
-    if spec is None:
-        return registry.durability
-    safe_name = re.sub(r"[^A-Za-z0-9._-]", "-", agent_name) or "agent"
-    return ConfiguredDurabilityStore(spec, agent_name=safe_name)
+    recovery = RuntimePolicy(
+        tools=spec.tools, models=spec.models, retention=spec.retention,
+        max_attempts=spec.recovery.max_attempts, lease_seconds=spec.recovery.lease_seconds,
+    ) if spec else RuntimePolicy()
+    store = registry.durability
+    if store is None and spec is not None:
+        safe_name = re.sub(r"[^A-Za-z0-9._-]", "-", agent_name) or "agent"
+        store = ConfiguredDurabilityStore(spec, agent_name=safe_name)
+    if store is None:
+        store = MemoryStore()
+    if isinstance(registry.checkpoints, FrameworkStorage):
+        return store, registry.checkpoints, recovery
+    if durability_tier(store) < 2:
+        import warnings
+        warnings.warn("Tier 1 durability cannot recover runs. Checkpoints use memory.", stacklevel=2)
+        return store, MemoryStore(), recovery
+    records = DurableRecords(store, codec=registry.durability_codec)
+    if isinstance(store, HarnestStore):
+        # Advanced graphs already hold this exact saver. Keep its identity.
+        store._checkpoint_gateway = records
+        adapter = store
+    else:
+        adapter = RecordStore(records)
+    adapter._retention = recovery.seconds
+    adapter._checkpoint_ttl = None
+    return store, adapter, recovery
+
+
+def _work_store(tasks: Sequence[CompiledTask], store: Any, codec: Any, retention: int=604800) -> Any:
+    """Share one provider between schedules and jobs when workers are required."""
+
+    if not tasks:
+        return None
+    from ._durability_records import DurableRecords
+    from ._record_work import RecordWork
+
+    records = DurableRecords(store, codec=codec)
+    if records.tier < 2:
+        raise BundleConventionError("Tasks and cron require a tier 2 durability store")
+    if records.tier<3 and any(task.definition.controls.required for task in tasks):
+        raise BundleConventionError("Task concurrency, rate limits and priority require a tier 3 durability store")
+    return RecordWork(records,tasks,retention)
 
 
 def _discover_tasks_and_crons(
@@ -2002,7 +2059,58 @@ def _discover_tasks_and_crons(
         )
     # Decorated cron functions have their own task namespace so a same-named
     # task in tasks/ remains a separate executable with independent policy.
-    return tasks + implicit, crons
+    return _with_compiled_tasks(bundle_root, application_name, tasks + implicit, crons)
+
+
+def _with_compiled_tasks(
+    bundle_root: Path,
+    application_name: str,
+    tasks: tuple[CompiledTask, ...],
+    crons: tuple[CompiledCron, ...],
+) -> tuple[tuple[CompiledTask, ...], tuple[CompiledCron, ...]]:
+    """Merge Go tasks and cron jobs into the Python ones under the same names."""
+
+    units = _compiled_units(bundle_root)
+    if units is None:
+        return tasks, crons
+    try:
+        compiled_tasks, compiled_crons = units.tasks_and_crons(application_name)
+    except CompiledUnitError as exc:
+        raise BundleExportError(str(exc)) from exc
+    merged = tasks + compiled_tasks
+    # Effects name tasks by file stem, so only tasks/ entries are deferrable;
+    # cron-owned tasks stay private to their schedule, as with @cron.
+    units.bind_tasks(
+        {Path(item.source).stem: item.authored for item in merged if item.source.startswith("tasks/")}
+    )
+    # The engine requires schedules strictly ordered by source path.
+    return merged, tuple(sorted(crons + compiled_crons, key=lambda item: item.source))
+
+
+def _compiled_units(bundle_root: Path) -> CompiledUnits | None:
+    """Build or reuse the agent's compiled units with compiler-style errors."""
+
+    try:
+        return load_compiled_units(bundle_root)
+    except CompiledUnitError as exc:
+        raise BundleConventionError(str(exc)) from exc
+
+
+def _bind_unit_tools(bundle_root: Path, tools: Sequence[Any]) -> None:
+    """Let compiled units call the root agent's tools, in any language, by name."""
+
+    units = _compiled_units(bundle_root)
+    if units is not None:
+        units.bind_tools({_tool_name(item): item for item in tools})
+
+
+def _compiled_tools(bundle_root: Path, is_root: bool) -> tuple[Callable[..., Any], ...]:
+    """Return compiled tools for the root agent; nested folders have none."""
+
+    if not is_root:
+        return ()
+    units = _compiled_units(bundle_root)
+    return units.tools if units is not None else ()
 
 
 def _discover_crons(
@@ -2015,7 +2123,7 @@ def _discover_crons(
 
     crons = []
     implicit = []
-    for path in _resource_files(directory, kind="cron"):
+    for path in _resource_files(directory, kind="cron", compiled=True):
         export_name = path.stem
         module, value = _load_export(path, export_name)
         definition = cron_registration_for(value)
@@ -2862,7 +2970,9 @@ def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def _resource_files(directory: Path, *, kind: str) -> tuple[Path, ...]:
+def _resource_files(
+    directory: Path, *, kind: str, compiled: bool = False
+) -> tuple[Path, ...]:
     """Validate feature files consistently without silently skipping authoring mistakes."""
     if directory.is_symlink():
         raise BundleConventionError(
@@ -2877,7 +2987,7 @@ def _resource_files(directory: Path, *, kind: str) -> tuple[Path, ...]:
     for path in directory.iterdir():
         if path.is_symlink():
             raise BundleConventionError(f"{kind} resource cannot be a symlink: {path}")
-        if _is_ignored(path):
+        if _is_ignored(path) or _compiled_unit_file(path, kind=kind, allowed=compiled):
             continue
         if not path.is_file() or path.suffix != ".py":
             raise BundleConventionError(
@@ -2886,6 +2996,19 @@ def _resource_files(directory: Path, *, kind: str) -> tuple[Path, ...]:
         _validate_resource_name(path.stem, path)
         files.append(path)
     return tuple(sorted(files, key=lambda item: item.name))
+
+
+def _compiled_unit_file(path: Path, *, kind: str, allowed: bool) -> bool:
+    """Leave compiled unit files to compiled-unit discovery, at the root only."""
+
+    if not path.is_file() or path.suffix not in COMPILED_UNIT_SUFFIXES:
+        return False
+    if not allowed:
+        raise BundleConventionError(
+            f"{kind} file {path} is a compiled unit; compiled units are supported only "
+            "in the root agent's tools/, tasks/, and cron/ folders"
+        )
+    return True
 
 
 def _is_ignored(path: Path) -> bool:

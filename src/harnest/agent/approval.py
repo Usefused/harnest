@@ -657,17 +657,23 @@ async def _authorize(
     arguments: Mapping[str, Any],
     policy: ApprovalPolicy,
 ) -> PendingApproval | None:
+    """Bind interactive decisions to the exact original action and arguments."""
+    from .._wake import interactive,wait
     execution = _CURRENT_EXECUTION.get()
-    if execution is None:
-        raise ApprovalEnforcementError(
-            f"{kind} {name!r} requires the managed Harnest approval runtime"
-        )
     challenge = ApprovalChallenge(
         action=f"{kind}:{name}",
         argument_hash=_argument_hash(arguments),
         message=_render_message(policy.message, arguments),
         policy=policy,
     )
+    if interactive():
+        answer=await wait("approval",challenge.action,policy.timeout_seconds,
+            public={"action":challenge.action,"message":challenge.message},binding=challenge.argument_hash)
+        if answer!="approve":
+            raise ApprovalDenied("approval was denied")
+        return None
+    if execution is None:
+        raise ApprovalEnforcementError(f"{kind} {name!r} requires the managed Harnest approval runtime")
     return await execution.authorize(challenge)
 
 

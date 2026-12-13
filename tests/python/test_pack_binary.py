@@ -128,7 +128,7 @@ def _write_minimal_agent(root: Path) -> None:
         "@lifecycle.storage.sessions\n"
         "def sessions() -> MemoryStore:\n"
         "    return store\n\n"
-        "@lifecycle.storage.checkpoints\n"
+        "@lifecycle.storage.durability\n"
         "def checkpoints() -> MemoryStore:\n"
         "    return store\n",
         encoding="utf-8",
@@ -165,6 +165,7 @@ class PackBinaryTests(unittest.TestCase):
             "version: 1.0.0\n"
             "title: Acme agents\n"
             "command: acme\n"
+            "units: {go: {mode: serve}}\n"
             "skills:\n"
             "  - coding-skills/acme-standards\n"
             "packages:\n"
@@ -180,6 +181,9 @@ class PackBinaryTests(unittest.TestCase):
         pack_dir = self._create_full_pack(include_local_pkg=True)
         staging = self.root / "staged"
         manifest = prepare_pack_binary(pack_dir, staging)
+        # Embedded launchers route init and upgrade through this flag even without pack.py.
+        self.assertTrue(manifest["hasProjectHooks"])
+        self.assertEqual(load_pack(staging / "pack").manifest.units, {"go": {"mode": "serve"}})
         self.assertEqual(manifest["format"], BINARY_FORMAT)
         self.assertEqual(manifest["command"], "acme")
         self.assertEqual([s["name"] for s in manifest["skills"]], ["acme-standards"])
@@ -242,6 +246,8 @@ class PackBinaryTests(unittest.TestCase):
         code = run_pack_command(["validate", str(pack_dir)], stdout=stdout, stderr=stderr)
         self.assertEqual(code, 0, stderr.getvalue())
         output = stdout.getvalue()
+        self.assertIn("project hooks: none", output)
+        self.assertIn("unit defaults: go", output)
         self.assertIn("skills: 1", output)
         self.assertIn("packages: 2", output)
         self.assertIn("extensions: 1", output)

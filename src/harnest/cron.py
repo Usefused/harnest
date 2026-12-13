@@ -11,7 +11,7 @@ import re
 from types import MappingProxyType
 from typing import Any, Callable, Iterator, Mapping, TypeVar
 
-from ._cron_storage import CronRecord, CronStore, CronStoreConflictError
+from ._cron_storage import CronRecord, CronStoreConflictError
 from .task import (
     CompiledTask,
     TaskCallable,
@@ -494,7 +494,6 @@ __all__ = [
     "CronNotFoundError",
     "CronRuntimeError",
     "CronRecord",
-    "CronStore",
     "CronStoreConflictError",
     "CronUnavailableError",
     "cancel",

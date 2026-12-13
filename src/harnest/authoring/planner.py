@@ -146,6 +146,12 @@ def _run_pack(pack: ProjectPack, engine: OperationEngine, name: str,
             raise ProjectError(f"{pack.name}: hook must return ChangePlan")
         for operation in proposals.operations:
             engine.apply(pack.name, operation)
+    # Templates and hooks get first choice. Claim only the individual fields
+    # supplied by this pack, keeping other languages and agent overrides intact.
+    for language, settings in pack._unit_defaults.items():
+        for field, value in settings.items():
+            key = ("spec", "units", language, field)
+            engine.apply(pack.name, ProjectYAML(engine.files).set("config.yaml", key=key, value=value))
     if pack.config_model is not None:
         data = ProjectYAML(engine.files).read(pack.config_file)
         _validate_model(pack.config_model, data, pack.config_file)

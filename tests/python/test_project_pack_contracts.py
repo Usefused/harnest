@@ -187,6 +187,12 @@ class PackLoaderTests(unittest.TestCase):
 
     def test_invalid_manifests_and_modules_are_rejected(self):
         cases = {
+            'unknown language': (MANIFEST + 'units: {rust: {mode: exec}}\n', None),
+            'unknown field': (MANIFEST + 'units: {go: {timeOut: 5}}\n', None),
+            'bad mode': (MANIFEST + 'units: {go: {mode: daemon}}\n', None),
+            'invalid limit': (MANIFEST + 'units: {node: {maxConcurrency: 257}}\n', None),
+            'invalid timeout': (MANIFEST + 'units: {go: {timeoutSeconds: 0}}\n', None),
+            'boolean timeout': (MANIFEST + 'units: {go: {timeoutSeconds: true}}\n', None),
             'unknown key': (MANIFEST + 'surprise: 1\n', None),
             'old api': (MANIFEST.replace('pack/v1', 'studio-pack/v1'), None),
             'bad version': (MANIFEST.replace("'1.0'", 'not-a-version'), None),

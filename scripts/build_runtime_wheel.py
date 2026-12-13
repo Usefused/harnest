@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import shutil
 import subprocess
@@ -67,6 +68,16 @@ def stage_source(root: Path, destination: Path, version: str) -> None:
     )
     shutil.copy2(root / "README.md", destination / "README.md")
     shutil.copytree(root / "src", destination / "src")
+    # The wheel force-includes the unit libraries; agents build against them.
+    schema = root / "schemas" / "config.schema.json"
+    (destination / "schemas").mkdir()
+    shutil.copy2(schema, destination / "schemas")
+    spec = json.loads(schema.read_text(encoding="utf-8"))["properties"]["spec"]
+    for language in spec["properties"]["units"]["properties"]:
+        shutil.copytree(
+            root / "sdk" / language, destination / "sdk" / language,
+            ignore=shutil.ignore_patterns("*_test.go", "test", "conformance", "node_modules"),
+        )
     compatibility_path = destination / "src/harnest/compatibility.py"
     compatibility = compatibility_path.read_text(encoding="utf-8")
     compatibility_path.write_text(

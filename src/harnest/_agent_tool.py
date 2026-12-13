@@ -32,6 +32,7 @@ def tool(
     description: str | None = None,
     output_schema: PydanticModel | None = None,
     durable: bool = False,
+    journal: bool = True,
     permission: str | None = None,
 ) -> Callable[[F], F]: ...
 
@@ -42,6 +43,7 @@ def tool(
     description: str | None = None,
     output_schema: PydanticModel | None = None,
     durable: bool = False,
+    journal: bool = True,
     permission: str | None = None,
 ) -> F | Callable[[F], F]:
     """Mark a typed Python function as a managed Harnest agent tool.
@@ -53,15 +55,15 @@ def tool(
     suspension boundary and therefore must be asynchronous.
     """
 
+    if type(journal) is not bool:
+        raise TypeError("tool journal must be a boolean")
     if type(durable) is not bool:
         raise TypeError("tool durable must be a boolean")
     if permission is not None:
         from .agent_principal import validate_permission
 
         validate_permission(permission)
-    configured_schema = validate_output_schema(
-        output_schema, field_name="tool output_schema"
-    )
+    configured_schema = validate_output_schema(output_schema, field_name="tool output_schema")
 
     def decorate(fn: F) -> F:
         _validate_tool_authoring(fn, description)
@@ -70,6 +72,7 @@ def tool(
         schema = configured_schema or callable_output_schema(fn)
         _validate_stored_tool(fn, schema)
         wrapped = _validated_tool(fn, schema) if schema is not None else fn
+        setattr(wrapped, "__harnest_journal__", journal)
         setattr(wrapped, "__harnest_tool__", True)
         setattr(wrapped, "__harnest_durable_tool__", durable)
         if schema is not None:
@@ -119,9 +122,7 @@ def _validate_stored_tool(function: Any, schema: PydanticModel | None) -> None:
         return
     if inspect.iscoroutinefunction(function):
         return
-    raise TypeError(
-        "Stored media requires an async @tool function so asset storage can be awaited"
-    )
+    raise TypeError("Stored media requires an async @tool function so asset storage can be awaited")
 
 
 def _validated_tool(function: F, schema: PydanticModel) -> F:

@@ -80,7 +80,10 @@ RETURNING stored.kind, stored.key, stored.value, stored.version, stored.due_at,
 """
 
 
-class PostgresDurabilityStore:
+from ._claim_controls import ControlledClaims
+
+
+class PostgresDurabilityStore(ControlledClaims):
     """Implement both durability tiers in the ``harnest_durable_records`` table.
 
     Every operation is a single statement, so atomicity comes from PostgreSQL
@@ -140,6 +143,16 @@ class PostgresDurabilityStore:
                 kind, key, self._clock(),
             )
         return _record(row)
+
+    async def _read_records(self, kind: str, keys: list[str]) -> list[Record]:
+        """Fetch a bounded set of live checkpoint payloads in one statement."""
+
+        async with self._connection() as connection:
+            rows = await connection.fetch(
+                f"SELECT {_COLUMNS} FROM harnest_durable_records WHERE kind=$1 AND key=ANY($2::text[]) AND {_LIVE % 3}",
+                kind, keys, self._clock(),
+            )
+        return [_required(row) for row in rows]
 
     async def put_record(
         self,

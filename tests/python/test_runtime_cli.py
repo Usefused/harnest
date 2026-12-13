@@ -61,8 +61,8 @@ def _response(text="done"):
 
 
 class RuntimeCLITests(unittest.TestCase):
-    def test_compiled_run_explains_missing_task_storage(self):
-        """The real artifact process retains the task provider's configuration hint."""
+    def test_compiled_run_uses_shared_durability_for_tasks(self):
+        """Workers in a compiled artifact use the same store as checkpointing."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "agent"
             (root / "tasks").mkdir(parents=True)
@@ -72,7 +72,7 @@ class RuntimeCLITests(unittest.TestCase):
                 "from harnest.store import MemoryStore\n"
                 "store = MemoryStore()\n"
                 "@lifecycle.storage.sessions\n"
-                "@lifecycle.storage.checkpoints\n"
+                "@lifecycle.storage.durability\n"
                 "def state_store():\n"
                 "    return store\n"
             )
@@ -100,9 +100,8 @@ class RuntimeCLITests(unittest.TestCase):
                         env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[2] / "src")),
                         capture_output=True, text=True, timeout=60,
                     )
-                    self.assertEqual(result.returncode, 1, result.stderr)
-                    self.assertIn("queued tasks require an explicit storage provider", result.stderr)
-                    self.assertIn("@lifecycle.storage.tasks", result.stderr)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("done", result.stdout)
                     self.assertNotIn("local invocation failed with TaskRuntimeError", result.stderr)
 
     def test_run_preserves_safe_task_diagnostics_but_hides_provider_payloads(self):

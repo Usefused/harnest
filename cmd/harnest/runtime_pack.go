@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"harnest.dev/harnest/internal/agentpack"
+	"harnest.dev/harnest/internal/pysource"
 )
 
 type runtimePackOptions struct {
@@ -186,7 +187,8 @@ func (a *application) preparePackPayload(command *cobra.Command, uv, wheel, stag
 	if err = a.relocatePackTools(command, packages, python); err != nil {
 		return payload, err
 	}
-	result, err := a.packCommandOutput(command, staging, nil, python, "-I", "-c", `import importlib.metadata,json,sys; sys.path.insert(0,sys.argv[1]); print(json.dumps(importlib.metadata.version("harnest")))`, packages)
+	result, err := a.packCommandOutput(command, staging, nil, python, "-I", "-B", "-c", pysource.File("probes/runtime_pack.py"),
+		packages, filepath.Join(staging, "pack", agentpack.CompilerDir))
 	// Fail if installed Harnest metadata cannot be read from the staged packages directory.
 	if err != nil {
 		return payload, err

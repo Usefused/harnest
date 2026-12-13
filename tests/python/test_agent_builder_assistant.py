@@ -441,7 +441,7 @@ class AgentBuilderAssistantTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(Provider.requests), 4)
         feedback = [item for item in Provider.requests[-1]["messages"] if item.get("role") == "tool"]
         self.assertIn("does not exist", json.dumps(feedback))
-        self.assertIn("MemoryTaskStore", json.dumps(feedback))
+        self.assertIn("@lifecycle.storage.durability", json.dumps(feedback))
         self.assertEqual((await self.server.client.get("/sessions")).json()["sessions"], [])
 
     async def test_fused_management_skills_are_discoverable_and_loadable(self):

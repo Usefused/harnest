@@ -58,9 +58,9 @@ def _arguments(value: str) -> dict:
 def task_storage_source(identity: str, options: dict) -> dict[str, str]:
     """Assign task and cron roles to one provider so leases share an authority."""
     providers = {
-        "memory": ("from harnest.task import MemoryTaskStore", "MemoryTaskStore()", "Local development only: state is lost on restart."),
-        "postgres": ("import os\nfrom harnest.task import PostgresTaskStore", 'PostgresTaskStore(os.environ["DATABASE_URL"])', "Run harnest env sync and supply DATABASE_URL at runtime."),
-        "redis": ("import os\nfrom harnest_redis import RedisStore", 'RedisStore(os.environ["REDIS_URL"])', "Run harnest env sync; configure Redis persistence and supply REDIS_URL."),
+        "memory": ("from harnest.store import MemoryStore", "MemoryStore()", "Local development only: state is lost on restart."),
+        "postgres": ("import os\nfrom harnest.store import PostgresStore", 'PostgresStore(os.environ["DATABASE_URL"])', "Run harnest env sync and supply DATABASE_URL at runtime."),
+        "redis": ("import os\nfrom harnest.store import RedisStore", 'RedisStore(os.environ["REDIS_URL"])', "Run harnest env sync; configure Redis persistence and supply REDIS_URL."),
     }
     provider = providers.get(options.get("provider", "memory"))
     if provider is None:
@@ -71,9 +71,8 @@ def task_storage_source(identity: str, options: dict) -> dict[str, str]:
 
 
 # {note}
-# Replace existing task/cron providers; each role must have exactly one owner.
-@lifecycle.storage.tasks
-@lifecycle.storage.cron
+# Replace the existing durability factory if one is declared.
+@lifecycle.storage.durability
 def {identity}():
     """Share one store instance for queued tasks and scheduled dispatch."""
     return {factory}

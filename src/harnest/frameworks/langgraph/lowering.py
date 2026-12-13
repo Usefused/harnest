@@ -127,7 +127,8 @@ def _langchain_tools(values: Sequence[Any]) -> list[Any]:
                 if is_durable_tool(value)
                 else value
             )
-            native = _strict_langchain_tool(langchain_tool(runtime_value))
+            from ..._journal import async_boundary
+            native = _strict_langchain_tool(langchain_tool(async_boundary(runtime_value)))
             result.append(_retain_tool_permissions(value, native))
         else:
             raise TypeError(

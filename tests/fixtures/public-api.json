@@ -266,7 +266,6 @@
     "CronNotFoundError",
     "CronRecord",
     "CronRuntimeError",
-    "CronStore",
     "CronStoreConflictError",
     "CronUnavailableError",
     "cancel",
@@ -280,6 +279,8 @@
     "update"
   ],
   "harnest.durability": [
+    "ClaimControls",
+    "ControlledDurabilityStore",
     "DurabilityCodec",
     "DurabilityCodecError",
     "DurabilityError",
@@ -301,7 +302,11 @@
     "ResumeArtifact",
     "current_framework_durable_call",
     "framework_durable_call",
-    "is_durable_tool"
+    "is_durable_tool",
+    "signal",
+    "sleep",
+    "step",
+    "wait_for_signal"
   ],
   "harnest.evaluation": [
     "EVAL_TRAJECTORIES",
@@ -528,7 +533,6 @@
     "TaskDefinition",
     "TaskHandle",
     "TaskRecord",
-    "TaskStore",
     "TaskStoreConflictError",
     "TaskUnavailableError",
     "safe_task_result",

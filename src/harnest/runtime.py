@@ -216,6 +216,8 @@ def _runtime_driver(
         # Inside the continuation and task wrappers, so invocations they start
         # also hold run leases; outside storage, which must start first.
         pipeline = RunOwnershipRuntimeDriver(pipeline, application)
+        if continuations is not None:
+            continuations.run_owner = pipeline
     if continuations is not None:
         from .external_continuation_driver import ExternalContinuationRuntimeDriver
 

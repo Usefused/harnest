@@ -6,6 +6,20 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["apiVersion", "kind", "metadata", "spec"],
+  "$defs": {
+    "unitProcess": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "enum": ["exec", "serve"],
+          "description": "exec starts one process per call; serve keeps one process running for all calls."
+        },
+        "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 60 },
+        "maxConcurrency": { "type": "integer", "minimum": 1, "maximum": 256, "default": 8 }
+      }
+    }
+  },
   "properties": {
     "server": {
       "description": "Optional standalone server overrides; omitted settings use safe defaults.",
@@ -51,6 +65,16 @@
           "type": "object", "required": ["store"], "additionalProperties": false,
           "description": "Where Harnest keeps durable records. Code-declared @lifecycle.storage.durability takes priority.",
           "properties": {
+            "tools": {"type": "boolean", "default": true},
+            "models": {"type": "boolean", "default": false},
+            "retention": {"type": "string", "pattern": "^[1-9][0-9]{0,7}[smhd]$", "default": "7d"},
+            "recovery": {
+              "type": "object", "additionalProperties": false,
+              "properties": {
+                "maxAttempts": {"type": "integer", "minimum": 0, "default": 3},
+                "leaseSeconds": {"type": "integer", "minimum": 1, "default": 30}
+              }
+            },
             "store": {"enum": ["memory", "sqlite", "postgres", "redis"]},
             "path": {"type": "string", "minLength": 1, "description": "sqlite only: absolute path or exact ${NAME} reference; defaults to $HARNEST_DATA_DIR/durability/<agent>.db."},
             "url": {"type": "string", "minLength": 1, "description": "postgres and redis: connection URL or exact ${NAME} reference, resolved when the agent starts."},
@@ -123,6 +147,25 @@
                 "minLength": 1,
                 "description": "Opaque identifier resolved by the deployment engine, never a secret value."
               }
+            }
+          }
+        },
+        "units": {
+          "type": "object",
+          "description": "Process settings for tools, tasks, and cron jobs written in compiled languages.",
+          "additionalProperties": false,
+          "properties": {
+            "go": {
+              "$ref": "#/$defs/unitProcess",
+              "description": "Go units.",
+              "x-suffixes": [".go"],
+              "x-defaultMode": "exec"
+            },
+            "node": {
+              "$ref": "#/$defs/unitProcess",
+              "description": "JavaScript and TypeScript units.",
+              "x-suffixes": [".ts", ".js"],
+              "x-defaultMode": "serve"
             }
           }
         },

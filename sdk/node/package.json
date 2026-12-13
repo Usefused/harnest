@@ -1,0 +1,26 @@
+{
+  "name": "@harnest/unit",
+  "version": "0.0.0",
+  "description": "Declare Harnest tools, tasks, and cron jobs in JavaScript or TypeScript.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./models": {
+      "types": "./models.d.ts",
+      "default": "./models.js"
+    }
+  },
+  "files": ["index.js", "index.d.ts", "fields.js", "models.js", "models.d.ts", "protocol.js", "schema.js"],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test test/conformance.test.js test/fields.test.js"
+  }
+}

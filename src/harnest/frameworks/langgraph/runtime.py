@@ -7,6 +7,8 @@ the public Harnest session state authoritative.
 
 from __future__ import annotations
 
+from ..._run_recovery import recovery_id
+
 from collections.abc import Iterator
 
 import asyncio
@@ -293,7 +295,11 @@ class LangGraphRuntimeDriver(RuntimeDriver):
         ) as session:
             scope = AssetScope(user_id=request.user_id, session_id=session_id)
             config = self._execution_config(request, session_id)
-            if native_resume is None:
+            if recovery_id(request) is not None:
+                # Pregel restores its input and pending writes on the original thread.
+                graph_input = None
+                turn_start = _message_count(session.record.state)
+            elif native_resume is None:
                 await self._apply_request_delta(session, request)
                 graph_input = await _graph_input(
                     self._application,
@@ -748,6 +754,9 @@ class LangGraphRuntimeDriver(RuntimeDriver):
     ) -> None:
         """Release portable run ownership after the graph becomes terminal."""
 
+        # A failed recovery attempt can still be retried by the lease owner.
+        if status == "failed" and recovery_id(request) is not None:
+            return
         if status == "completed" and durable_completion_deferred(
             request.invocation_id
         ):

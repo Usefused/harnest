@@ -27,8 +27,13 @@ class Element {
   replaceChildren(...nodes) { this.children = nodes; }
   setAttribute(key, value) { this.attributes[key] = value; }
   addEventListener(name, callback) { this.listeners[name] = callback; }
-  querySelector() { return this.children[0] ||= new Element("ul"); }
-  querySelectorAll() { return this.children.flatMap((node) => [node, ...node.querySelectorAll()]); }
+  querySelector(tag) {
+    return this.querySelectorAll().find(node => node.tag === tag) || (this.children[0] ||= new Element("ul"));
+  }
+  querySelectorAll(selector) {
+    const nodes = this.children.flatMap((node) => [node, ...node.querySelectorAll()]);
+    return selector === '[data-category="step"]' ? nodes.filter(node => node.dataset.category === "step") : nodes;
+  }
 }
 
 function browser() {
@@ -82,6 +87,29 @@ function workspacePage() {
   page.run('runtime.sessionId = "session-kept"; runtime.evalCatalog = {suites: []}; ui.token.value = "";');
   return page;
 }
+
+test("recorded steps use the selected run, paginate and expose only metadata", async () => {
+  const page = workspacePage();
+  const paths = [];
+  page.context.fetch = async url => {
+    paths.push(url);
+    const first = paths.length === 1;
+    const row = { name: first ? "later" : "earlier", completedAt: first ? 2 : 1, result: "private" };
+    return { ok: true, json: async () => ({ steps: [row], nextCursor: first ? "next" : null }) };
+  };
+  await page.run(`ui.traceId.textContent="run";
+    loadRecordedSteps({id:"run"},runtime.sessionId,ui.token.value)`);
+  assert.equal(paths.length, 2);
+  assert.match(paths[0], /responses\/run\/steps\?sessionId=session-kept$/);
+  assert.match(paths[1], /cursor=next/);
+  const timeline = page.run("ui.traceTimeline");
+  const texts = descendants(timeline).map(node => node.textContent);
+  assert.ok(texts.includes("earlier") && texts.indexOf("earlier") < texts.indexOf("later"));
+  assert.ok(!texts.includes("private"));
+  page.run('ui.traceId.textContent="other"; ui.traceTimeline.replaceChildren();');
+  await page.run('loadRecordedSteps({id:"run"},runtime.sessionId,ui.token.value)');
+  assert.equal(timeline.children.length, 0);
+});
 
 test("private input displays its schema and clears values before a failed submission", async () => {
   const page = workspacePage();

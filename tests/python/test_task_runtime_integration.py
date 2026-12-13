@@ -1,3 +1,5 @@
+"""Verify task worker execution and transport continuations on live PostgreSQL."""
+
 from __future__ import annotations
 
 import asyncio
@@ -36,7 +38,9 @@ from harnest.runtime_task import (
     TaskRuntimeDriver,
 )
 from harnest.runtime_task_store import ProviderTaskRuntimeManager
-from harnest_postgres import PostgresStore
+from harnest.store import PostgresStore
+from harnest._durability_records import DurableRecords
+from harnest._record_work import RecordWork
 from harnest.task import CompiledTask, registration_for, task
 
 from test_neutral_runtime import FakeDriver
@@ -190,6 +194,7 @@ def _compiled_a2a_application(
         definition=definition,
         authored=authored_task,
     )
+    work = RecordWork(DurableRecords(store))
     return CompiledApplication(
         name=application_id,
         framework="adk",
@@ -197,8 +202,9 @@ def _compiled_a2a_application(
         target=object(),
         tasks=(compiled,),
         checkpointer=store,
-        task_store=store,
-        cron_store=store,
+        task_store=work,
+        cron_store=work,
+        durability_store=store,
     )
 
 
@@ -315,17 +321,18 @@ async def _task_database_evidence(task_name: str) -> dict[str, object]:
     try:
         row = await connection.fetchrow(
             """
-            SELECT payload.job_id AS payload_id,
-                   payload.status AS payload_status,
-                   payload.failure_code,
-                   payload.arguments::text AS arguments,
-                   payload.invocation::text AS invocation,
-                   payload.agent_permissions::text AS agent_permissions,
-                   payload.job_id,
-                   payload.status AS job_status
-            FROM harnest_durable_tasks AS payload
-            WHERE payload.task_name=$1
-            ORDER BY payload.created_at DESC
+            SELECT job->>'job_id' AS payload_id,
+                   job->>'status' AS payload_status,
+                   job->>'failure_code' AS failure_code,
+                   job->>'arguments' AS arguments,
+                   job->>'invocation' AS invocation,
+                   job->>'agent_permissions' AS agent_permissions,
+                   job->>'job_id' AS job_id,
+                   job->>'status' AS job_status
+            FROM (SELECT value::jsonb->'job' AS job FROM harnest_durable_records
+                  WHERE kind LIKE 'task.%') AS payload
+            WHERE job->>'task_name'=$1
+            ORDER BY (job->>'created_at')::double precision DESC
             LIMIT 1
             """,
             task_name,
@@ -345,13 +352,13 @@ async def _continuation_database_evidence(run_id: str) -> dict[str, object]:
         for _attempt in range(100):
             row = await connection.fetchrow(
                 """
-                SELECT run.status AS run_status,
-                       run.pending_action::text AS pending_action,
-                       continuation.status AS continuation_status,
-                       continuation.failure::text AS failure
-                FROM harnest_runs AS run
-                JOIN harnest_continuations AS continuation USING (run_id)
-                WHERE run.run_id=$1
+                SELECT state.value::jsonb->'run'->>'status' AS run_status,
+                       state.value::jsonb->'run'->>'pending_action' AS pending_action,
+                       wait.value->'record'->>'status' AS continuation_status,
+                       wait.value->'record'->>'failure' AS failure
+                FROM harnest_durable_records AS state,
+                     jsonb_each(state.value::jsonb->'waits') AS wait
+                WHERE state.kind='run_state' AND state.value::jsonb->'run'->>'run_id'=$1
                 """,
                 run_id,
             )
@@ -397,7 +404,10 @@ class ProviderTaskIntegrationTests(unittest.IsolatedAsyncioTestCase):
             target=object(),
             tasks=(compiled,),
         )
-        application = replace(application, task_store=PostgresStore(_POSTGRES_DSN))
+        store = PostgresStore(_POSTGRES_DSN)
+        await store.start()
+        self.addAsyncCleanup(store.close)
+        application = replace(application, task_store=RecordWork(DurableRecords(store)), durability_store=store)
         manager = ProviderTaskRuntimeManager(application)
         context_value = create_agent_context(
             framework="langgraph",
@@ -456,7 +466,10 @@ class ProviderTaskIntegrationTests(unittest.IsolatedAsyncioTestCase):
             target=object(),
             tasks=(compiled,),
         )
-        application = replace(application, task_store=PostgresStore(_POSTGRES_DSN))
+        store = PostgresStore(_POSTGRES_DSN)
+        await store.start()
+        self.addAsyncCleanup(store.close)
+        application = replace(application, task_store=RecordWork(DurableRecords(store)), durability_store=store)
         manager = ProviderTaskRuntimeManager(application)
         started = time.monotonic()
         try:
@@ -609,9 +622,7 @@ class A2ADurableTaskIntegrationTests(unittest.TestCase):
             cancelled.json()["status"]["state"], "TASK_STATE_CANCELED"
         )
         self.assertEqual(after["payload_status"], "cancelled")
-        # Cancellation has its own provider status; only execution failures
-        # populate failure_code. The continuation still receives task_cancelled.
-        self.assertIsNone(after["failure_code"])
+        self.assertEqual(after["failure_code"], "task_cancelled")
         self.assertEqual(after["arguments"], "{}")
         self.assertIsNone(after["invocation"])
         self.assertIsNone(after["agent_permissions"])

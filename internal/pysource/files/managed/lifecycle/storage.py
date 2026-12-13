@@ -3,7 +3,6 @@ from harnest.store import MemoryStore
 
 
 @lifecycle.storage.sessions
-@lifecycle.storage.checkpoints
 def state_store():
-    """Share one lifecycle-owned store without placing it in lib."""
+    """Store sessions locally. Configure durability separately in config.yaml."""
     return MemoryStore()

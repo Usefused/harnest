@@ -30,6 +30,7 @@ from .runtime_contract import (
 )
 from .external_continuation import PendingExternalContinuation
 from .durable import FrameworkDurableSuspended
+from ._wake import Parked, boundary as wait_boundary
 from .output import (
     _agent_metadata_from_runtime_event,
     _aggregate_token_usage,
@@ -360,6 +361,12 @@ def start_approval_run(
                     if stream
                     else await driver.invoke(request)
                 )
+        except Parked as parked:
+            # The parent tool owns a nested agent's persisted wait.
+            if inherit_waits:
+                run.notifications.put_nowait(("error",parked))
+            else:
+                run.notifications.put_nowait(wait_boundary(parked.wait))
         except FrameworkDurableSuspended:
             # The framework adapter raises only after its native checkpoint is
             # committed. Arming here closes the callback-before-checkpoint race
@@ -421,6 +428,16 @@ def _run_wait_scope(
         _ACTIVE_WAIT_RUN.reset(token)
         # Only the owner clears media; borrowed bytes can outlive a child turn.
         execution.transient_media.clear()
+
+
+@contextmanager
+def recovered_wait_scope(request: InvocationRequest) -> Iterator[None]:
+    """Rebuild the root call context so descendants inherit its authority on replay."""
+    store = InMemoryApprovalStore()
+    run = store.create_run(user_id=request.user_id, session_id=request.session_id, call_id=request.invocation_id)
+    run.task = asyncio.current_task()
+    with _run_wait_scope(store, InMemoryClientToolStore(), run, inherit_waits=False):
+        yield
 
 
 async def next_run_boundary(run: ApprovalRun, *, timeout: float) -> tuple[str, Any]:

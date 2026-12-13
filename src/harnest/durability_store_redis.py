@@ -28,7 +28,10 @@ from . import durability_store_redis_scripts as scripts
 _SCHEMA_VERSION = "1"
 
 
-class RedisDurabilityStore:
+from ._claim_controls import ControlledClaims
+
+
+class RedisDurabilityStore(ControlledClaims):
     """Implement both durability tiers with Redis hashes, sorted sets and Lua.
 
     Durability depends on the Redis deployment: enable AOF persistence and
@@ -87,6 +90,17 @@ class RedisDurabilityStore:
         fields = await self._require_client().hgetall(self._record_key(kind, key))
         record = _record(kind, _pairs(fields))
         return record if record is not None and _alive(record, self._clock()) else None
+
+    async def _read_records(self, kind: str, keys: list[str]) -> list[Record]:
+        """Pipeline checkpoint hash reads in one round trip."""
+
+        async with self._require_client().pipeline(transaction=False) as pipeline:
+            for key in keys:
+                pipeline.hgetall(self._record_key(kind, key))
+            rows = await pipeline.execute()
+        now = self._clock()
+        records = (_record(kind, _pairs(fields)) for fields in rows)
+        return [row for row in records if row is not None and _alive(row, now)]
 
     async def put_record(
         self,

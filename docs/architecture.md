@@ -812,10 +812,10 @@ the principal ID scopes all neutral execution and session operations. The
 middleware authenticates advanced ADK native routes, but deployment policy must
 still authorize their native user fields. Health and discovery remain public.
 
-The generated storage extensions return one shared development `MemoryStore`.
-Exactly one `@lifecycle.storage.sessions` and one `@lifecycle.storage.checkpoints`
-factory are required. Removing either or declaring duplicates fails
-compilation. Production and advanced ownership rules are detailed in
+The managed scaffold declares one required `@lifecycle.storage.sessions`
+factory. Its optional `@lifecycle.storage.durability` factory takes precedence
+over `spec.durability`. Without either, execution records use memory. Duplicate
+factories fail compilation. Production and advanced ownership rules are detailed in
 [checkpoints.md](checkpoints.md).
 Other database, vector, embedding, and HTTP clients belong in optional
 zero-argument context providers. `@context.provider` exposes a value once per invocation;

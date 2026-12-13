@@ -4,7 +4,7 @@ import os
 import unittest
 import uuid
 
-from harnest.task_store_postgres import PostgresTaskStore
+from test_task_store_postgres import isolated_store
 import test_channel_worker as contract
 
 
@@ -17,23 +17,10 @@ class PostgresChannelWorkerTests(contract.ChannelWorkerTests):
         """Use a fresh test scope and register cleanup before closing the shared pool."""
         self.prefix, self.scopes = uuid.uuid4().hex, set()
         await super().asyncSetUp()
-        self.store = PostgresTaskStore(_DSN)
+        self.store = await isolated_store(self)
         await self.store.start()
         self.addAsyncCleanup(self.store.close)
-        self.addAsyncCleanup(self.clear_scope)
         self.worker = self.make_worker()
-
-    def make_worker(self, **changes):
-        """Track only this test's application identities for bounded record cleanup."""
-        changes["application_id"] = self.prefix + ":" + changes.get("application_id", "agent1")
-        worker = super().make_worker(**changes)
-        self.scopes.add(worker.scope)
-        return worker
-
-    async def clear_scope(self):
-        """Remove only this case's tasks without disturbing other channel jobs."""
-        async with self.store._connection() as connection:
-            await connection.execute("DELETE FROM harnest_durable_tasks WHERE application_id=ANY($1::text[])", list(self.scopes))
 
     async def test_fresh_pool_recovers_admitted_input_and_unsent_reply(self):
         """Close all connections at both crash boundaries and recover through a new pool."""

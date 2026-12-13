@@ -1,11 +1,11 @@
-"""Task persistence contracts exposed to providers through ``harnest.task``."""
+"""Task record layout and stable submission fingerprints."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 import hashlib
 import json
-from typing import Any, Mapping, Protocol, runtime_checkable
+from typing import Any, Mapping
 
 
 class TaskStoreConflictError(RuntimeError):
@@ -44,86 +44,6 @@ class TaskRecord:
     cron_schedule_id: str | None = None
 
 
-@runtime_checkable
-class TaskStore(Protocol):
-    """Atomic operations required for at-least-once task execution.
-
-    All selection, scope predicates, ordering, and limits execute inside the
-    datastore. A provider must durably commit before returning success. Expired
-    lease holders cannot renew or finish work. Terminal transitions clear
-    arguments, invocation and permissions while retaining the result/failure.
-    """
-
-    async def start(self) -> None:
-        """Open owned resources and initialize the provider's durable schema."""
-        ...
-
-    async def close(self) -> None:
-        """Release owned resources after workers and dispatchers have stopped."""
-        ...
-
-    async def enqueue_task(self, record: TaskRecord) -> TaskRecord:
-        """Atomically persist payload and job, or return an identical submission.
-
-        Idempotency is scoped by application, user, task name and optional key.
-        Conflicting definitions raise TaskStoreConflictError. Persist a separate
-        fingerprint so terminal payload cleanup cannot defeat deduplication.
-        """
-        ...
-
-    async def get_task(
-        self, *, application_id: str, job_id: str, user_id: str | None = None
-    ) -> TaskRecord | None:
-        """Read one scoped job; omitted user is a trusted worker-only lookup."""
-        ...
-
-    async def claim_tasks(
-        self, *, application_id: str, queues: tuple[str, ...], now: float,
-        lease_seconds: float, limit: int = 1,
-    ) -> tuple[TaskRecord, ...]:
-        """Atomically claim due pending or expired running jobs in queue scope.
-
-        Return a bounded eligible batch with best-effort earliest-due ordering;
-        concurrent workers and lease recovery do not guarantee strict FIFO.
-        Each claim increments attempt and issues a fresh lease token.
-        Expired final attempts become failed with
-        task_failed instead of remaining stranded or retrying indefinitely.
-        Empty queues selects no work. Limits are integers from 1 to 1000 and
-        apply to returned claims.
-        """
-        ...
-
-    async def renew_task_lease(
-        self, *, application_id: str, job_id: str, lease_token: str,
-        now: float, lease_seconds: float,
-    ) -> bool:
-        """Extend a running, unexpired matching lease; stale owners return false."""
-        ...
-
-    async def finish_task(
-        self, *, application_id: str, job_id: str, lease_token: str,
-        now: float, status: str, result: Any = None,
-        failure_code: str | None = None, retry_at: float | None = None,
-    ) -> bool:
-        """Fence a completion, failure or retry with a matching unexpired lease.
-
-        Status is completed, failed, or pending. Pending requires retry_at and
-        remaining retries; it preserves payload. All transitions clear leases.
-        Stale owners return false and must never overwrite another attempt.
-        """
-        ...
-
-    async def cancel_task(
-        self, *, application_id: str, user_id: str, job_id: str, now: float
-    ) -> bool:
-        """Atomically cancel pending/running work, invalidate leases and scrub.
-
-        Unknown, foreign and terminal jobs return false. A running effect may
-        already have happened; cancellation prevents subsequent state commits.
-        """
-        ...
-
-
 def task_fingerprint(record: TaskRecord) -> str:
     """Keep enqueue equivalence stable across retries and terminal scrubbing."""
 
@@ -148,4 +68,4 @@ def plain_json(value: Any) -> Any:
     return value
 
 
-__all__ = ["TaskRecord", "TaskStore", "TaskStoreConflictError"]
+__all__ = ["TaskRecord", "TaskStoreConflictError"]

@@ -164,7 +164,10 @@ def _validate_namespace_file(path: Path, binding: _AuthoredNamespace) -> int:
     if path.name.startswith("."):
         return 0
     if path.suffix != ".py":
-        if path.name.startswith("_"):
+        # Shared code for compiled units (Go, JS, TS) sits beside Python in lib/.
+        from .compiled_units import COMPILED_UNIT_SUFFIXES
+
+        if path.name.startswith("_") or path.suffix in COMPILED_UNIT_SUFFIXES:
             return 0
         raise LibraryConventionError(
             authoring_guidance(
