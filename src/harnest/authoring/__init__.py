@@ -4,6 +4,7 @@ A pack is a folder with an inert ``pack.yaml`` and optional trusted ``pack.py``
 hooks. Run it with ``harnest init|upgrade|studio --pack DIR`` or build its
 branded command with ``harnest pack build DIR``.
 """
+from .._learning_config import LearningConfig, SkillPolicy
 from .contracts import (
     ChangeKind, ChangePlan, PackCommand, ProjectChange, ProjectContext, ProjectError, ProjectPack,
     ProjectPlan, WritePolicy,
@@ -13,7 +14,7 @@ from .packs import Pack, PackManifest, load_pack, load_packs
 from .planner import ProjectPlanner
 
 __all__ = [
-    'ChangeKind', 'ChangePlan', 'Pack', 'PackCommand', 'PackManifest', 'ProjectChange',
-    'ProjectContext', 'ProjectError', 'ProjectPack', 'ProjectPlan', 'ProjectPlanner', 'WritePolicy',
+    'ChangeKind', 'ChangePlan', 'LearningConfig', 'Pack', 'PackCommand', 'PackManifest', 'ProjectChange',
+    'ProjectContext', 'ProjectError', 'ProjectPack', 'ProjectPlan', 'ProjectPlanner', 'SkillPolicy', 'WritePolicy',
     'apply_project_plan', 'load_pack', 'load_packs',
 ]

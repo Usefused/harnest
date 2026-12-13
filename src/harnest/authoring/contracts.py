@@ -7,8 +7,9 @@ from pathlib import Path
 import re
 from typing import Any, Callable, Mapping
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
+from .._learning_config import LearningConfig
 from ..compiled_units_config import UnitDefaults
 
 
@@ -146,8 +147,9 @@ class ProjectPack:
 
     def __init__(self, schema_version: int, *, options: type[BaseModel] | None = None,
                  templates: str | Path | None = None, config_file: str | None = None,
-                 config_model: type[BaseModel] | None = None) -> None:
-        """Declare the project schema, optional typed inputs, templates and configuration validation."""
+                 config_model: type[BaseModel] | None = None,
+                 learning: LearningConfig | Mapping[str, Any] | None = None) -> None:
+        """Declare the schema, optional typed inputs, templates and learning defaults."""
         if type(schema_version) is not int or schema_version < 1:
             raise ProjectError("schema_version must be a positive integer")
         if (config_file is None) != (config_model is None):
@@ -157,6 +159,12 @@ class ProjectPack:
         self.options, self.templates = options, Path(templates) if templates is not None else None
         self.config_file, self.config_model = config_file, config_model
         self._unit_defaults: UnitDefaults = {}
+        try:
+            self.learning = LearningConfig.model_validate(learning) if learning is not None else None
+        except ValidationError as exc:
+            issue = exc.errors(include_input=False)[0]
+            path = ".".join(map(str, issue["loc"]))
+            raise ProjectError(f"invalid ProjectPack learning.{path}: {issue['msg']}") from None
         self._initializer: Hook | None = None
         self._migrations: dict[int, Hook] = {}
         self._commands: dict[str, PackCommand] = {}

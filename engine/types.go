@@ -75,6 +75,7 @@ type AgentConfigSpec struct {
 	Environment map[string]string `yaml:"environment,omitempty" json:"environment,omitempty"`
 	Secrets     []SecretBinding   `yaml:"secrets,omitempty" json:"secrets,omitempty"`
 	Permissions Permissions       `yaml:"permissions,omitempty" json:"permissions,omitempty"`
+	Learning    *AgentLearning    `yaml:"learning,omitempty" json:"learning,omitempty"`
 	Units       CompiledUnits     `yaml:"units,omitempty" json:"units,omitempty"`
 }
 

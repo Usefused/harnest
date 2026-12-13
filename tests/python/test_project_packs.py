@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 
@@ -44,6 +45,24 @@ def run(arguments):
     """Run `harnest pack ...` in process and capture its output streams."""
     output, errors = io.StringIO(), io.StringIO()
     return run_pack_command([str(item) for item in arguments], stdout=output, stderr=errors), output.getvalue(), errors.getvalue()
+
+
+_LEARNING_HOOK = textwrap.dedent("""\
+    from harnest.authoring import ChangePlan, ProjectPack
+    from pydantic import BaseModel
+
+    class Options(BaseModel):
+        private: bool = False
+
+    pack = ProjectPack(1, options=Options, learning={"skills": {"scope": "team"}})
+
+    @pack.initialize
+    def initialize(ctx):
+        if not ctx.options.private:
+            return ChangePlan()
+        return ChangePlan(ctx.yaml.set("config.yaml", key=("spec", "learning", "skills"),
+                                       value={"scope": "user", "requireOutcome": True}))
+""")
 
 
 _TEMPLATE_CLI = '''"""Stand in for the existing native template downloader at the process boundary."""
@@ -206,6 +225,53 @@ class ProjectPackIntegrationTests(unittest.TestCase):
         self.assertEqual(plan.blockers, ())
         apply_project_plan(plan)
         return plan
+
+    def test_learning_policy_precedence_and_upgrade(self):
+        """Check YAML, Python and initializer defaults through the same CLI path."""
+        folder = self.root.parent / "policy"
+        folder.mkdir()
+        policy = {
+            "enabled": True, "minSuccessfulRuns": 3, "scope": "organization",
+            "requireOutcome": True, "approval": "automatic", "evaluation": "required",
+        }
+        header = "apiVersion: harnest.dev/pack/v1\nname: policy\nversion: '1.0'\ntitle: Policy\n"
+        (folder / "pack.yaml").write_text(header + yaml.safe_dump({"learning": {"skills": policy}}))
+        status, output, errors = run(["validate", folder])
+        self.assertEqual(status, 0, errors)
+        self.assertIn("project hooks: none", output)
+        self.assertEqual(json.loads(output.split("skill learning: ")[1].splitlines()[0]), policy)
+
+        def initialize(name, *options):
+            """Exercise the same CLI path for each source of defaults."""
+            root = self.root.parent / name
+            args = [root, "--pack", folder, "--harnest", self.binary]
+            status, _, errors = run(["init", *args, "--minimal", *options])
+            self.assertEqual(status, 0, errors)
+            return yaml.safe_load((root / "config.yaml").read_text())["spec"]["learning"]["skills"]
+
+        self.assertEqual(initialize("manifest"), policy)
+        root = self.root.parent / "manifest"
+        config = root / "config.yaml"
+        data = yaml.safe_load(config.read_text())
+        data["spec"]["learning"]["skills"] = False
+        config.write_text(yaml.safe_dump(data))
+        (folder / "pack.yaml").write_text(header + "learning: {skills: true}\n")
+        status, _, errors = run(["upgrade", root, "--pack", folder, "--harnest", self.binary, "--apply"])
+        self.assertEqual(status, 0, errors)
+        self.assertIs(yaml.safe_load(config.read_text())["spec"]["learning"]["skills"], False)
+
+        (folder / "pack.py").write_text(_LEARNING_HOOK)
+        self.assertIsNone(load_pack(folder, import_project=False).project)
+        planner = self.planner(packs=[load_pack(folder).project])
+        for name, options, expected in (
+            ("shared", [], {"scope": "team"}),
+            ("private", ["--option", "private=true"], {"scope": "user", "requireOutcome": True}),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(initialize(name, *options), expected)
+                plan = planner.plan_upgrade(self.root.parent / name)
+                self.assertFalse(plan.blockers)
+                self.assertFalse(plan.changes)
 
     def test_unit_defaults_without_hooks_preserve_agent_choices_on_upgrade(self):
         """Exercise manifest-only init and upgrade through the real scaffold and runtime reader."""

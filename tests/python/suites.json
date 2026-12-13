@@ -73,6 +73,7 @@
       "test_sandbox_control",
       "test_sandbox_deadlines",
       "test_sandbox_metadata",
+      "test_skill_learning",
       "test_skill_selection",
       "test_skills",
       "test_store_backends",

@@ -217,3 +217,62 @@ class SkillSelectionCompilerTests(unittest.TestCase):
                     self.assertEqual(response.status_code, 200, response.text)
                     self.assertEqual(response.json()["outputText"], "ok")
                 self.assertEqual(journal.read_text(), "evaluated")
+
+
+class SkillLearningBackendTests(unittest.IsolatedAsyncioTestCase):
+    async def test_native_tool_traces_survive_artifact_restarts(self):
+        """Draft a real governed tool workflow across fresh runtimes sharing SQLite."""
+        from pathlib import Path
+        import tempfile
+
+        from harnest.bundle import compile_artifact, compile_application
+        from harnest.runtime import run_agent_message
+        from test_decision_frameworks import write
+
+        models = {
+            "adk": "TwoPassADK(model='test')",
+            "langgraph": "RecordingLangGraph(responses=[AIMessage(content='', tool_calls=["
+                         "{'name':'lookup', 'args':{}, 'id':'test-call'}]), AIMessage(content='ok')])",
+        }
+        for framework, model in models.items():
+            with self.subTest(framework=framework), tempfile.TemporaryDirectory() as directory:
+                root, artifact = Path(directory) / "agent", Path(directory) / "compiled"
+                write(root / "agent.py", f'''
+                    from harnest.agent import Agent, tool
+                    from test_skill_selection_backends import TwoPassADK, RecordingLangGraph
+                    from langchain_core.messages import AIMessage
+
+                    @tool(description="Look up a record")
+                    def lookup() -> str:
+                        return "record"
+
+                    root_agent = Agent(name="root", model={model}, tools=[lookup])
+                ''')
+                write(root / "config.yaml", f'''
+                    spec:
+                      learning:
+                        skills: {{minSuccessfulRuns: 2}}
+                      durability:
+                        store: sqlite
+                        path: "{Path(directory) / 'catalog.db'}"
+                ''')
+                write(root / "lifecycle/sessions.py", '''
+                    from harnest import lifecycle
+                    from harnest.session import InMemorySessionStore
+                    @lifecycle.storage.sessions
+                    def sessions():
+                        return InMemorySessionStore()
+                ''')
+                write(root / "instructions.md", "Look up records.")
+                write(root / "agent-card.yaml", "name: Root\ndescription: Lookup\nversion: 0.1.0\n")
+                compile_artifact(root, artifact, framework=framework)
+                for _ in range(2):
+                    result = await run_agent_message(artifact, "find a record")
+                    self.assertEqual(result["text"], "ok")
+                app = compile_application(root, entrypoint="agent:root_agent", framework=framework)
+                await app.durability_store.start()
+                try:
+                    drafts = await app.skill_learning.review().list()
+                    self.assertEqual([item.tools for item in drafts], [("lookup",)])
+                finally:
+                    await app.durability_store.close()

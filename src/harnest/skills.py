@@ -762,6 +762,22 @@ class SkillAccess:
         self._scope = scope
         self._active = active
 
+    def record_outcome(self, *, successful: bool) -> None:
+        """Tell skill learning whether this invocation achieved the business outcome."""
+
+        from ._learning_runtime import record_outcome
+
+        self._active._require_active()
+        record_outcome(SkillContext(self._active), successful)
+
+    async def propose(self, *, name: str, reason: str) -> bool:
+        """Nominate this workflow for review without granting publication rights."""
+
+        from ._learning_runtime import nominate
+
+        self._active._require_active()
+        return nominate(SkillContext(self._active), name, reason)
+
     async def list(
         self,
         *,

@@ -14,7 +14,7 @@ A pack is one folder:
 - `pack.yaml`: inert data, read without running code. It holds `name`,
   `version`, `title`, `description`, `command` (the branded command name),
   `requires` (Harnest and Studio versions), optional `skills` (coding-IDE skills),
-  optional `packages` (PEP 508 requirements, local Python package directories, or `.whl` files), optional `units` (compiled-unit process defaults), optional `extensions`
+  optional `packages` (PEP 508 requirements, local Python package directories, or `.whl` files), optional `units` (compiled-unit process defaults), optional `learning` (skill policy), optional `extensions`
   (pack-owned Harnest Extensions), and an optional `studio:` sub-pack.
 - `pack.py`: optional and trusted. It defines
   `pack = ProjectPack(schema_version=..., options=..., templates=...)` with
@@ -52,9 +52,13 @@ applies it in one transaction. `examples/packs/acme` uses every feature.
    `ProjectPlanner` first runs core `harnest init` (or core upgrade) into a
    staging folder. It then runs each pack's hooks against that staged tree.
    After the hooks, the planner fills missing `spec.units` fields from
-   `pack.yaml` through the same YAML operations. A pack with unit defaults
-   alone gets a schema-1 project so branded launchers can apply it without
-   a `pack.py`. The unit runner reads only the resulting agent configuration.
+   `pack.yaml` through the same YAML operations. The planner sets
+   `spec.learning.skills` as a single default so it cannot partially overwrite
+   approval or evaluation policy. A `ProjectPack(learning=...)` default takes
+   precedence over `pack.yaml` after any template or hook choices. Either
+   type of manifest default creates a schema-1
+   project when a pack has no `pack.py`. The runtime reads the resulting agent
+   configuration.
 5. **Apply operations.**
    [authoring/operations.py](../../src/harnest/authoring/operations.py)
    `OperationEngine` applies each operation and records who owns what in the

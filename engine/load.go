@@ -301,6 +301,9 @@ func validateAgentConfig(directory string, config AgentConfig) error {
 	if err := config.Spec.Durability.validate(); err != nil {
 		return fmt.Errorf("%s/config.yaml: %w", directory, err)
 	}
+	if err := config.Spec.Learning.validate(); err != nil {
+		return fmt.Errorf("%s: %w", directory, err)
+	}
 	if err := validateCompiledUnits(directory, config.Spec.Units); err != nil {
 		return err
 	}

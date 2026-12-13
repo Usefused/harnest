@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Managed agents can draft skills from repeated tool workflows with `spec.learning.skills: true` or defaults in `pack.yaml` or `ProjectPack(learning=...)`. Review evidence, compare offline scenarios, approve, roll back and retire versions through `application.skill_learning`. Published skills appear in the scoped `learned` source without rebuilding.
+
 - **Breaking change.** Finish in-flight runs, waits and queued tasks before running `harnest upgrade`. It rewrites checkpoint, task and cron storage factories to one `@lifecycle.storage.durability` factory and flags ambiguous providers for review. Legacy execution records are not migrated. Session storage remains separate.
 - Runs, framework checkpoints, continuations and workers now use JSON records through `harnest.durability`. Custom stores can implement conditional writes (tier 1) and add listing, leases and expiry (tier 2). Use `harnest.testing.DurabilityStoreConformanceMixin` to verify a provider and `@lifecycle.storage.durability_codec` to encrypt values.
 - Choose memory (default), SQLite, PostgreSQL or Redis via `spec.durability.store` in `config.yaml`. A Python durability factory takes priority. The `url`, `path` and `prefix` fields accept exact `${NAME}` references. SQLite uses WAL, supports `synchronous` and defaults to `$HARNEST_DATA_DIR/durability/<agent>.db` or `~/.local/share/harnest/durability/<agent>.db`. Built-in session stores can also serve durability when explicitly selected.

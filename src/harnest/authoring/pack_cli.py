@@ -14,7 +14,7 @@ from typing import Sequence, TextIO
 
 from ..cli import cli_name
 from ..frameworks.registry import framework_names
-from .contracts import ProjectError, ProjectPlan
+from .contracts import ProjectError, ProjectPack, ProjectPlan
 from .filesystem import apply_project_plan
 from .packs import PROJECT_MODULE, check_studio, load_pack, load_packs, parse_options
 from .planner import ProjectPlanner
@@ -136,6 +136,15 @@ def _finish(
     return 0
 
 
+def _show_learning(project: ProjectPack | None, output: TextIO) -> None:
+    """Show resolved defaults before any template or initializer selects a policy."""
+    if project is None or project.learning is None:
+        return
+    policy = project.learning.policy()
+    resolved = policy.model_dump_json() if policy else "disabled"
+    print(f"  skill learning: {resolved}", file=output)
+
+
 def _validate(roots: Sequence[Path], output: TextIO) -> int:
     """Validate manifests, hooks, Studio sub-packs, and binary payload declarations."""
     from .binary_payload import validate_pack_payload
@@ -152,6 +161,7 @@ def _validate(roots: Sequence[Path], output: TextIO) -> int:
         commands = ", ".join(item.name for item in project.commands) if project else ""
         print(f"  commands: {commands or 'none'}", file=output)
         print(f"  studio: {studio}", file=output)
+        _show_learning(project, output)
         if pack.manifest.units:
             print(f"  unit defaults: {', '.join(pack.manifest.units)}", file=output)
         print(f"  skills: {len(pack.manifest.skills)}", file=output)

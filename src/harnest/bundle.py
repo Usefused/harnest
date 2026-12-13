@@ -26,7 +26,13 @@ from functools import wraps
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Callable, Iterator, Mapping, Sequence, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping, Sequence, TypeVar
+
+if TYPE_CHECKING:
+    from ._learning_config import SkillPolicy
+    from .durability import DurabilityStore
+    from .learning import SkillLearning
+    from .lifecycle import LifecycleListener
 
 from .agent import AgentDefinition, _AdvancedAgentDefinition
 from .authoring_errors import authoring_guidance, folder_entry_error, inactive_entry_hint
@@ -62,6 +68,7 @@ from .frameworks.registry import DEFAULT_FRAMEWORK, get_framework
 from .frameworks.context import current_framework, framework_scope
 from .graph import Graph
 from .extension_loader import (
+    DiscoveredExtensions,
     ExtensionDiscoveryError,
     ExtensionSource,
     discover_extension_sources,
@@ -428,6 +435,7 @@ def _compile_advanced_application(
         discovered_extensions.storage_registry, anchor.parent, advanced.name
     )
     _validate_advanced_checkpointer(advanced, provider, framework=framework)
+    _learning_policy(anchor.parent, managed_root=False)
     skill_registry = _advanced_skill_registry(
         advanced.name, discovered_extensions.skill_sources
     )
@@ -509,9 +517,11 @@ def _compile_managed_application(
     _validate_extension_capabilities(
         extension_descriptors, discovered_extensions.declared_listeners
     )
-    portable_extensions = discovered_extensions.listeners
     durable, provider, recovery = _execution_storage(
         discovered_extensions.storage_registry, anchor.parent, value.name
+    )
+    learning, sources, portable_extensions = _learning_sources(
+        anchor.parent, value, discovered_extensions, durable
     )
     model_extension = portable_model_extension(
         portable_extensions, framework=framework, journal=recovery.models
@@ -542,7 +552,7 @@ def _compile_managed_application(
             value,
             framework=framework,
             extension_descriptors=extension_descriptors,
-            skill_sources=discovered_extensions.skill_sources,
+            skill_sources=sources,
             skill_scopes=skill_scopes,
         )
         sandbox_definition = definition
@@ -557,7 +567,7 @@ def _compile_managed_application(
             value,
             framework=framework,
             extension_descriptors=extension_descriptors,
-            skill_sources=discovered_extensions.skill_sources,
+            skill_sources=sources,
             skill_scopes=skill_scopes,
         )
         sandbox_definition = graph
@@ -624,6 +634,7 @@ def _compile_managed_application(
         ),
         checkpoint_metadata=checkpoint_metadata(provider),
         context_values=discovered_extensions.context_values,
+        skill_learning=learning,
         skill_registry=SkillRegistry(skill_scopes),
         sandbox_registry=sandbox_registry,
         tasks=tasks,
@@ -633,6 +644,44 @@ def _compile_managed_application(
         framework_distribution=compatibility.distribution,
         framework_version=compatibility.distribution_version,
     )
+
+
+def _learning_policy(root: Path, *, managed_root: bool) -> SkillPolicy | None:
+    """Require a managed root with an enumerable, governed set of tools."""
+
+    from ._learning_config import read_skill_policy
+
+    try:
+        policy = read_skill_policy(root)
+    except ValueError as exc:
+        raise BundleConventionError(f"invalid spec.learning in config.yaml: {exc}") from None
+    if policy is not None and not managed_root:
+        raise BundleConventionError("spec.learning.skills requires a managed root Agent")
+    return policy
+
+
+def _learning_sources(
+    root: Path,
+    value: AgentDefinition | Graph,
+    extensions: DiscoveredExtensions,
+    durable: DurabilityStore,
+) -> tuple[SkillLearning | None, Mapping[str, SkillSource], Sequence[LifecycleListener]]:
+    """Register one learned catalog beside existing sources only on explicit opt-in."""
+
+    policy = _learning_policy(root, managed_root=isinstance(value, AgentDefinition))
+    sources = extensions.skill_sources
+    if policy is None:
+        return None, sources, extensions.listeners
+    from ._durability_records import DurableRecords
+    from ._learning_runtime import LearnedSource, learning_listeners
+    from .learning import SkillLearning
+
+    if "learned" in sources:
+        raise BundleDuplicateError("skill source 'learned' conflicts with spec.learning.skills")
+    records = DurableRecords(durable, codec=extensions.storage_registry.durability_codec)
+    learning = SkillLearning(value.name, policy, records)
+    listeners = (*extensions.listeners, *learning_listeners())
+    return learning, {**sources, "learned": LearnedSource(learning)}, listeners
 
 
 def _advanced_skill_registry(
@@ -1837,6 +1886,31 @@ def _agent_subagents_for_framework(
     return ()
 
 
+def _agent_sources(
+    sources: Mapping[str, SkillSource] | None, agent_name: str,
+    tools: tuple[Any, ...] | None = None,
+) -> Mapping[str, SkillSource]:
+    """Bind discovered tools to the root source and keep it out of child scopes."""
+
+    if sources is None:
+        return {}
+    from ._learning_runtime import LearnedSource
+    from .agent_principal import required_permissions
+
+    source = sources.get("learned")
+    if not isinstance(source, LearnedSource):
+        return sources
+    if source.learning.agent != agent_name:
+        return {key: item for key, item in sources.items() if key != "learned"}
+    if tools is not None:
+        # Bind before adding skill catalog tools so they never become workflow steps.
+        source.learning._permissions = {
+            name: required_permissions(tool) for tool in tools
+            if re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]{0,63}", name := _tool_name(tool))
+        }
+    return sources
+
+
 def _attach_skill_tools(
     skill_directories: Sequence[Path],
     tools: tuple[Any, ...],
@@ -1850,7 +1924,7 @@ def _attach_skill_tools(
     scope = _register_skill_scope(
         agent_name,
         skill_directories,
-        skill_sources=skill_sources,
+        skill_sources=_agent_sources(skill_sources, agent_name, tools),
         skill_scopes=skill_scopes,
     )
     if not scope.source_names:
@@ -2442,7 +2516,7 @@ def _compose_explicit_subagent_skills(
         _register_skill_scope(
             _subagent_name(value),
             (),
-            skill_sources=skill_sources,
+            skill_sources=_agent_sources(skill_sources, _subagent_name(value)),
             skill_scopes=skill_scopes,
         )
         return value

@@ -428,7 +428,9 @@ async def _run_agent_message(
             card = {}
         # A one-shot invocation may execute tasks, but it must never compete
         # with a long-lived server for periodic schedule ownership.
-        driver = _runtime_driver(application, card=card, enable_cron=False)
+        from ._learning_runtime import with_skill_learning
+
+        driver = with_skill_learning(_runtime_driver(application, card=card, enable_cron=False), application)
         validate_agent_principal_runtime(agent_principal, driver.info)
         session_id = uuid.uuid4().hex
         await driver.create_session(

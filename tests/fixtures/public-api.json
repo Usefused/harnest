@@ -21,6 +21,7 @@
     "extensions",
     "graph",
     "http",
+    "learning",
     "lifecycle",
     "logging",
     "mcp",
@@ -118,6 +119,7 @@
   "harnest.authoring": [
     "ChangeKind",
     "ChangePlan",
+    "LearningConfig",
     "Pack",
     "PackCommand",
     "PackManifest",
@@ -127,6 +129,7 @@
     "ProjectPack",
     "ProjectPlan",
     "ProjectPlanner",
+    "SkillPolicy",
     "WritePolicy",
     "apply_project_plan",
     "load_pack",
@@ -350,6 +353,12 @@
     "HTTPLifecycleError",
     "HTTPResponseHead",
     "HTTPRouteError"
+  ],
+  "harnest.learning": [
+    "SkillCandidate",
+    "SkillEvaluation",
+    "SkillLearning",
+    "SkillReview"
   ],
   "harnest.lifecycle": [
     "CoverageLevel",

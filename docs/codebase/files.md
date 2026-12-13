@@ -413,6 +413,8 @@ Small helpers used across areas.
 - [`_features.py`](../../src/harnest/_features.py): Process-owned opt-ins for unreleased Harnest functionality.
 - [`_journal.py`](../../src/harnest/_journal.py): Execution-local replay positions and codec-backed results for tools, models and steps.
 - [`_json.py`](../../src/harnest/_json.py): One JSON normalization boundary for public results and durable state.
+- [`_learning_config.py`](../../src/harnest/_learning_config.py): Validate opt-in skill learning policy for agents and authoring packs.
+- [`_learning_runtime.py`](../../src/harnest/_learning_runtime.py): Collect completed managed tool traces and serve authorized learned skills.
 - [`_record_checkpoints.py`](../../src/harnest/_record_checkpoints.py): Run ownership, checkpoint history and pending writes over tier-two records.
 - [`_record_waits.py`](../../src/harnest/_record_waits.py): Provider continuation indexes and atomic run/wait transitions on durability records.
 - [`_record_work.py`](../../src/harnest/_record_work.py): Harnest worker persistence using leased records and versioned schedule dispatch.
@@ -437,6 +439,7 @@ Small helpers used across areas.
 - [`durability_store_redis.py`](../../src/harnest/durability_store_redis.py): Redis durability store for deployments that already run Redis with persistence.
 - [`durability_store_redis_scripts.py`](../../src/harnest/durability_store_redis_scripts.py): Atomic Lua operations for the Redis durability store.
 - [`durability_store_sqlite.py`](../../src/harnest/durability_store_sqlite.py): SQLite durability store for local and single-node deployments that must survive restarts.
+- [`learning.py`](../../src/harnest/learning.py): Own trace-derived skill drafts, isolated evaluation and operator publication.
 - [`units_cli.py`](../../src/harnest/units_cli.py): ``harnest units``: prepare the language libraries compiled units import.
 
 ## Other Python: bundled storage packages, Studio, companion packages, extensions, scripts
@@ -684,6 +687,7 @@ Small helpers used across areas.
 - [`discover.go`](../../engine/discover.go): Finds agent directories in a project and loads their bundles.
 - [`durability.go`](../../engine/durability.go): Agent durability settings (spec.durability) and their validation.
 - [`evaluation.go`](../../engine/evaluation.go): Agent evaluation settings (spec.evaluation) and their validation.
+- [`learning.go`](../../engine/learning.go): Validates opt-in skill learning policy before compiling an agent.
 - [`load.go`](../../engine/load.go): Loads and validates an agent bundle's config.yaml and deployment plans.
 - [`types.go`](../../engine/types.go): Package engine implements the Go-side runtime contract for Harnest agents.
 

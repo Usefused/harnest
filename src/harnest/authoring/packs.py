@@ -22,6 +22,7 @@ from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from .._learning_config import LearningConfig
 from ..compiled_units_config import UnitDefaults, validate_languages
 from ..frameworks.registry import framework_metadata
 from .contracts import ProjectError, ProjectPack, validate_pack_name
@@ -121,6 +122,7 @@ class PackManifest(_Strict):
     skills: list[str] = Field(default_factory=list, max_length=64)
     packages: list[str] = Field(default_factory=list, max_length=128)
     extensions: list[str] = Field(default_factory=list, max_length=32)
+    learning: LearningConfig | None = None
     units: UnitDefaults = Field(default_factory=dict)
     studio: dict[str, Any] | None = None
 
@@ -229,11 +231,15 @@ def load_pack(root: str | Path, *, import_project: bool = True) -> Pack:
     """Load a pack folder; pack.py runs only when ``import_project`` is true."""
     path, manifest = read_manifest(root)
     project = _import_project(path, manifest.name) if import_project else None
-    if import_project and any(manifest.units.values()):
+    if import_project and (manifest.learning is not None or any(manifest.units.values())):
         # A defaults-only pack participates in the same planner and lock as hooks.
         if project is None:
             project = ProjectPack(schema_version=1).bind(manifest.name, path)
         project._unit_defaults = manifest.units
+        # Explicit Python defaults replace the whole YAML policy. Combining
+        # partial policies could silently change publication or tenant scope.
+        if project.learning is None:
+            project.learning = manifest.learning
     return Pack(path, manifest, project)
 
 

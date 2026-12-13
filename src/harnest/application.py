@@ -20,6 +20,7 @@ from .lifecycle_coverage import LifecycleCoverage, lifecycle_coverage
 from .output import OutputPolicy
 from .session import SessionStore
 from .skills import SkillRegistry
+from .learning import SkillLearning
 from .storage_registry import CustomStorage, StorageRegistry
 from ._record_work import RecordWork
 from .memory import MemoryStore
@@ -147,6 +148,7 @@ class CompiledApplication:
     durability_codec: DurabilityCodec | None = field(default=None, repr=False)
     skill_registry: SkillRegistry = field(default_factory=SkillRegistry, repr=False)
     sandbox_registry: SandboxRegistry = field(default_factory=SandboxRegistry, repr=False)
+    skill_learning: SkillLearning | None = field(default=None, repr=False)
     runtime_capabilities: RuntimeCapabilities = field(
         init=False, repr=False, compare=False
     )

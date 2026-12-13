@@ -21,7 +21,9 @@ class ProjectPackContractTests(unittest.TestCase):
         self.assertIn("? agent.py:3: `build_langgraph` may be retired", plan.render())
         self.assertEqual(plan.public()["manualReview"], ["agent.py:3: `build_langgraph` may be retired"])
 
-    def test_names_and_versions_are_validated(self):
+    def test_invalid_pack_settings_are_rejected(self):
+        with self.assertRaisesRegex(ProjectError, "learning"):
+            ProjectPack(1, learning={"skills": {"approval": "automatic", "evaluation": "optional"}})
         for version in [True, 0, '1']:
             with self.subTest(version=version), self.assertRaises(ProjectError):
                 ProjectPack(version)
@@ -170,15 +172,18 @@ class PackLoaderTests(unittest.TestCase):
         pack = load_pack(_write(self.root / 'acme', {
             'pack.yaml': MANIFEST,
             'pack.py': """
-                from harnest.authoring import ProjectPack
+                from harnest.authoring import LearningConfig, ProjectPack, SkillPolicy
                 from helpers import VERSION
-                pack = ProjectPack(VERSION, templates='templates')
+                policy = SkillPolicy(minSuccessfulRuns=8, scope="organization")
+                pack = ProjectPack(VERSION, templates='templates', learning=LearningConfig(skills=policy))
             """,
             'helpers.py': 'VERSION = 3\n',
         }))
         self.assertEqual((pack.name, pack.manifest.version, pack.manifest.command_name), ('acme', '1.0', 'acme'))
         self.assertEqual((pack.project.name, pack.project.schema_version), ('acme', 3))
         self.assertEqual(pack.project.templates, pack.root / 'templates')
+        policy = pack.project.learning.policy()
+        self.assertEqual((policy.minSuccessfulRuns, policy.scope), (8, "organization"))
 
     def test_manifest_alone_is_a_studio_or_identity_only_pack(self):
         pack = load_pack(_write(self.root / 'ui', {'pack.yaml': MANIFEST + 'studio: {resources: []}\n'}))
@@ -187,6 +192,8 @@ class PackLoaderTests(unittest.TestCase):
 
     def test_invalid_manifests_and_modules_are_rejected(self):
         cases = {
+            'unsafe learning': (MANIFEST + 'learning: {skills: {approval: automatic, evaluation: optional}}\n', None),
+            'unknown learning option': (MANIFEST + 'learning: {skills: {minSuccesses: 3}}\n', None),
             'unknown language': (MANIFEST + 'units: {rust: {mode: exec}}\n', None),
             'unknown field': (MANIFEST + 'units: {go: {timeOut: 5}}\n', None),
             'bad mode': (MANIFEST + 'units: {go: {mode: daemon}}\n', None),

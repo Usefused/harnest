@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from . import extensions as extensions
     from . import graph as graph
     from . import http as http
+    from . import learning as learning
     from . import lifecycle as lifecycle
     from . import logging as logging
     from . import mcp as mcp
@@ -81,6 +82,7 @@ __all__ = [
     "extensions",
     "graph",
     "http",
+    "learning",
     "lifecycle",
     "logging",
     "mcp",

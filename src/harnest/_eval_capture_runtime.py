@@ -72,7 +72,11 @@ def eval_capture_policy(
 
 
 def with_eval_capture(driver: Any, application: Any) -> Any:
-    """Wrap a runtime driver when ``lifecycle/evals_improvement.py`` enables capture."""
+    """Observe production traffic only, keeping eval runs outside both observers."""
+
+    from ._learning_runtime import with_skill_learning
+
+    driver = with_skill_learning(driver, application)
 
     policy = eval_capture_policy(
         getattr(application, "lifecycle_extensions", ()),
