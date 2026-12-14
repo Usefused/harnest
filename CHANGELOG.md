@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [2.8.0](https://github.com/Usefused/harnest/compare/v2.7.0...v2.8.0) (2026-12-14)
 
 - Define a judge once with a Python rule, service, LLM rubric or typed decision. Reuse it in routing, live scoring, retained turns and offline suites. Rubrics use the configured OpenAI-compatible endpoint and allow an explicit model ID.
 - Configure judges, evaluation runners and result exporters independently in projects and packs. Select declared implementations and destinations per CLI invocation or disable export with `--no-eval-export`. Delivery is opt-in and excludes prompts, replies and native reports.
@@ -8,6 +8,10 @@
 - Use consistent typography across Playground chat, tools, inspectors, forms and review screens. Keep Markdown text steady during streaming and clarify score targets and mobile filters.
 - Copy user messages and original Markdown replies from icon buttons in Playground.
 - Rate completed answers in the local Playground or through the Responses feedback API. Configure reasons, comments and corrections in Python. Use SQLite or PostgreSQL, review votes in the permission-scoped inbox and draft regression cases from reviewed feedback. Lifecycle hooks support validation, error reporting and durable notifications after commit.
+
+### Features
+
+* add reusable judges, online evaluation and response feedback ([3c2877a](https://github.com/Usefused/harnest/commit/3c2877a7e5318c5dfa1de95183c246760af694aa))
 
 ## [2.7.0](https://github.com/Usefused/harnest/compare/v2.6.1...v2.7.0) (2026-12-14)
 
