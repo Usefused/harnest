@@ -6,6 +6,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import time
 import unittest
 import uuid
 
@@ -20,6 +21,21 @@ def command(*arguments):
     if result.returncode:
         raise AssertionError(f'{arguments[0]} failed: {result.stderr}')
     return result.stdout.strip()
+
+
+def wait_for_valkey(container: str) -> None:
+    """Wait for the server to accept commands after Docker starts the process."""
+    deadline = time.monotonic() + 10
+    while True:
+        result = subprocess.run(
+            ['docker', 'exec', container, 'valkey-cli', 'ping'],
+            capture_output=True, text=True, timeout=5,
+        )
+        if result.returncode == 0 and result.stdout.strip() == 'PONG':
+            return
+        if time.monotonic() >= deadline:
+            raise AssertionError(f'Valkey did not become ready: {result.stderr or result.stdout}')
+        time.sleep(0.1)
 
 
 def free_port():
@@ -77,12 +93,12 @@ class MemoryCrashLiveTests(unittest.IsolatedAsyncioTestCase):
                             '-p', f'127.0.0.1:{port}:6379', 'valkey/valkey:9.0.0',
                             'valkey-server', '--appendonly', 'yes', '--appendfsync', 'always')
         try:
-            command('docker', 'exec', container, 'valkey-cli', 'ping')
+            wait_for_valkey(container)
             def restart():
                 """Preserve this container's volume while simulating abrupt process loss."""
                 command('docker', 'kill', '--signal', 'KILL', container)
                 command('docker', 'start', container)
-                command('docker', 'exec', container, 'valkey-cli', 'ping')
+                wait_for_valkey(container)
             await self.exercise(lambda: RedisMemoryStore(f'redis://127.0.0.1:{port}/0'), restart)
         finally:
             command('docker', 'stop', container)

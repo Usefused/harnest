@@ -600,18 +600,6 @@
     "MemoryStorageError",
     "MemoryStore"
   ],
-  "harnest_fused": [
-    "FusedCLIError",
-    "FusedChannelAdapter",
-    "FusedChannelConfig",
-    "FusedChannelReceiver",
-    "FusedEventMapping",
-    "FusedMCPClient",
-    "FusedSetupResult",
-    "FusedSlackReplySender",
-    "OpenAPISpec",
-    "slack_mention"
-  ],
   "harnest.decisions": [
     "Choice",
     "ChoicePolicy",

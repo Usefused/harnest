@@ -19,7 +19,7 @@ from harnest.sandbox import Sandbox, SandboxResult
 
 _ROOT = Path(__file__).resolve().parents[2]
 _EXAMPLE = _ROOT / "examples" / "chrome-sandbox"
-_DOCKER_EXTENSION = _ROOT / "official-extensions" / "docker"
+_DOCKER_EXTENSION = _ROOT / "examples" / "extensions" / "docker"
 
 
 class RecordingBackend:

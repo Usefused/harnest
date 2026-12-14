@@ -44,7 +44,7 @@ REAL_LIVE_READY = REAL_MODEL_LIVE and all(
 )
 _FIXTURE = Path(__file__).parents[1] / "fixtures" / "hatchet_consumer"
 _REAL_FIXTURE = Path(__file__).parents[1] / "fixtures" / "hatchet_consumer_real"
-_PRODUCER_EXTENSION = Path(__file__).parents[2] / "official-extensions" / "hatchet"
+_PRODUCER_EXTENSION = Path(__file__).parents[2] / "examples" / "extensions" / "hatchet"
 
 
 def _install_hatchet_extension(source: Path) -> Path:

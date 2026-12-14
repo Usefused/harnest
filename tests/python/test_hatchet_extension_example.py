@@ -23,8 +23,7 @@ from harnest.extension_descriptors import discover_application_extensions
 
 _SOURCE = (
     Path(__file__).resolve().parents[2]
-    / "official-extensions"
-    / "hatchet"
+    / "examples" / "extensions" / "hatchet"
 )
 
 

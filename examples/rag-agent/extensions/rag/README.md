@@ -1,6 +1,6 @@
-# Harnest RAG Extension
+# RAG example
 
-The official RAG Harnest Extension gives Agent Tools and Tasks one typed API for
+This local example gives Agent Tools and Tasks one typed API for
 retrieval-augmented generation. It includes durable PostgreSQL storage, a
 bounded in-memory backend, document chunking and embedding orchestration,
 tenant namespaces, metadata filters, exact fetches, and keyword, semantic, and
@@ -30,9 +30,6 @@ code under Harnest lifecycle management.
 - [Build an extension on RAG](#build-an-extension-on-rag)
 - [Public API](#public-api)
 - [Validation and safety bounds](#validation-and-safety-bounds)
-
-Read the detailed public guide at
-[usefused.com/docs/harnest/build/extensions/official/rag](https://usefused.com/docs/harnest/build/extensions/official/rag).
 
 ## What the extension provides
 
@@ -68,19 +65,16 @@ document corpus.
 
 ## Install
 
-Requires Harnest `>=0.21.3,<0.24`.
-
-Install the published extension into an agent project, then synchronize its
-Python environment:
+The example agent includes this source. To reuse it in another agent, review
+the files and run these commands from a Harnest checkout.
 
 ```bash
-harnest extensions install rag --project my-agent
+harnest extensions install ./examples/rag-agent/extensions/rag --project my-agent
 harnest env sync my-agent
 ```
 
-The distribution is `harnest-extension-rag`. Its only datastore client
-dependency is `asyncpg`; stock PostgreSQL is sufficient and `pgvector` is not
-required.
+The memory backend needs no datastore. The example declares `asyncpg` for PostgreSQL
+so `env sync` includes it in the agent environment.
 
 ## Quick start
 
@@ -439,9 +433,7 @@ from harnest.extensions.rag import RAGBackend, RAGChunk, RAGQuery
 
 Harnest rejects missing or cyclic dependencies, imports dependencies before
 dependants, starts them in dependency order, and closes them in reverse order.
-A published provider distribution should also declare
-`harnest-extension-rag` as a Python package dependency so installation brings
-the base distribution with it.
+Install this example alongside the dependent provider.
 
 ## Public API
 

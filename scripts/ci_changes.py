@@ -11,9 +11,7 @@ import subprocess
 from typing import Any
 
 
-_EXTENSION_ROOTS = tuple(
-    f"official-extensions/{name}/" for name in ("docker", "hatchet", "rag")
-)
+_EXTENSION_ROOTS = ("official-extensions/threadify/",)
 _EXTENSION_COORDINATORS = frozenset({
     ".github/workflows/ci.yml",
     ".github/workflows/publish-extensions.yml",

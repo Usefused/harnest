@@ -306,7 +306,7 @@ async function extensionPanel() {
     list.append(card);
   }
   form.append(el("h3","Discover on PyPI"));
-  const query=field(form,"Search extensions","",{placeholder:"postgres, docker, slack…"});
+  const query=field(form,"Search extensions","",{placeholder:"threadify, slack…"});
   const results=el("div","","extension-list");
   form.append(button("Search catalog",async()=>{
     const job=await command({action:"search-extensions",project,input:query.value});
@@ -332,7 +332,7 @@ function installExtension(project,initial="") {
     const job=await command({action:"install-extension",project,name:source.value});
     state.callbacks.set(job.id,async()=>{if(state.project?.id===project)await refreshProject();status("Extension installed. Open Extensions to configure it and sync dependencies.");});
   });
-  source=field(form,"Package name or absolute folder path",initial,{required:true,placeholder:"harnest-extension-docker"});
+  source=field(form,"Package name or absolute folder path",initial,{required:true,placeholder:"harnest-extension-threadify"});
   form.append(button("Browse local extension…",()=>chooseFolder("Choose an extension folder",source.value.startsWith("/")?source.value:state.workspace.path,path=>{installExtension(project,path);return false;},()=>installExtension(project,source.value))));
 }
 
@@ -379,7 +379,7 @@ async function addComponent(kind,point) {
   if(kind==="channel") via=field(form,"Transport extension","fused",{required:true,hint:"The installed extension owns the platform transport and credentials."});
   options=runtimeFields(kind,form,state.project.files);
   if(kind==="eval")metric=evaluationFields(form,metrics);
-  const notes={sandbox:"Install the docker extension from Run & test → Install extension, then assign this sandbox name to an Agent. Docker is needed when it executes.",node:"This creates a subagent source file and adds it to Graph.nodes. Connect it in Workflow to include it in execution.",storage:"Only one provider may own each storage role. Replace an existing provider instead of creating duplicate authorities.",subagent:"The CLI adds discovered subagents to managed ADK agents. For a Graph, use Graph agent instead.",tool:"The CLI validates framework and authoring mode. Advanced agents wire tools explicitly in source."};
+  const notes={sandbox:"Use Run & test → Install extension with the absolute path to examples/extensions/docker in a Harnest checkout, then assign this sandbox name to an Agent. Docker is needed when it executes.",node:"This creates a subagent source file and adds it to Graph.nodes. Connect it in Workflow to include it in execution.",storage:"Only one provider may own each storage role. Replace an existing provider instead of creating duplicate authorities.",subagent:"The CLI adds discovered subagents to managed ADK agents. For a Graph, use Graph agent instead.",tool:"The CLI validates framework and authoring mode. Advanced agents wire tools explicitly in source."};
   if(notes[kind]) form.append(el("p",notes[kind],"empty-note"));
 }
 

@@ -444,71 +444,20 @@ Small helpers used across areas.
 
 ## Other Python: bundled storage packages, Studio, companion packages, extensions, scripts
 
-### official-extensions/docker/
+### official-extensions/threadify/
 
-- [`extension.py`](../../official-extensions/docker/extension.py): Docker-backed, framework-neutral sandbox definitions for Harnest applications.
+- [`extension.py`](../../official-extensions/threadify/extension.py): Managed Threadify SDK access and event delivery for Harnest agents.
 
-### official-extensions/docker/_scripts/
+### official-extensions/threadify/_examples/
 
-- [`live_test_named_sandboxes.py`](../../official-extensions/docker/_scripts/live_test_named_sandboxes.py): Opt-in real-model/Docker probe for sandbox capabilities in authored tools.
-- [`live_test_sandbox_container.py`](../../official-extensions/docker/_scripts/live_test_sandbox_container.py): Opt-in real Docker sandbox probe; never substitutes a mocked executor.
-- [`live_test_sandbox_models.py`](../../official-extensions/docker/_scripts/live_test_sandbox_models.py): Opt-in compiled ADK/LangGraph probe using a real model and real Docker.
-- [`live_test_sandbox_security.py`](../../official-extensions/docker/_scripts/live_test_sandbox_security.py): Opt-in bounded security regressions against an already available Docker image.
+- [`telemetry.py`](../../official-extensions/threadify/_examples/telemetry.py): Copy into an agent's lifecycle/ directory to opt into Threadify.
 
-### official-extensions/docker/lib/
+### official-extensions/threadify/lib/
 
-- [`__init__.py`](../../official-extensions/docker/lib/__init__.py): Private Docker provider implementation owned by the official extension.
-- [`backend.py`](../../official-extensions/docker/lib/backend.py): Identity-scoped Docker backend for the public Harnest sandbox contract.
-- [`docker_runtime.py`](../../official-extensions/docker/lib/docker_runtime.py): Framework-independent Docker execution and lifecycle ownership.
-- [`guard.py`](../../official-extensions/docker/lib/guard.py): Host-owned Docker transport, output, deadline, and cleanup bounds.
-- [`socket_stream.py`](../../official-extensions/docker/lib/socket_stream.py): Bounded reader for Docker's non-TTY multiplexed execution stream.
-- [`startup.py`](../../official-extensions/docker/lib/startup.py): Capture Docker resource ownership before startup can fail.
-- [`telemetry.py`](../../official-extensions/docker/lib/telemetry.py): Privacy-safe Docker extension lifecycle logs and traces.
-- [`topology.py`](../../official-extensions/docker/lib/topology.py): Immutable authoring contracts for extension-owned Docker topologies.
-
-### official-extensions/hatchet/
-
-- [`extension.py`](../../official-extensions/hatchet/extension.py): Agentic Hatchet adapter backed by a separately owned runtime.
-
-### official-extensions/hatchet/lib/
-
-- [`client.py`](../../official-extensions/hatchet/lib/client.py): Secret-safe adapter over the official Hatchet Python SDK.
-- [`continuations.py`](../../official-extensions/hatchet/lib/continuations.py): Provider-neutral continuation ports consumed by the Hatchet adapter.
-- [`payloads.py`](../../official-extensions/hatchet/lib/payloads.py): Bound and snapshot JSON payloads crossing the Hatchet trust boundary.
-
-### official-extensions/rag/
-
-- [`extension.py`](../../official-extensions/rag/extension.py): Provider-neutral RAG factories for Harnest agents and durable Tasks.
-
-### official-extensions/rag/lib/
-
-- [`__init__.py`](../../official-extensions/rag/lib/__init__.py): Private implementation modules for the official RAG extension.
-- [`contracts.py`](../../official-extensions/rag/lib/contracts.py): Provider-neutral documents, retrieval requests, and backend contracts.
-- [`memory.py`](../../official-extensions/rag/lib/memory.py): Deterministic in-memory backend for development and contract tests.
-- [`postgres.py`](../../official-extensions/rag/lib/postgres.py): PostgreSQL storage and datastore-side ranking for the RAG extension.
-- [`service.py`](../../official-extensions/rag/lib/service.py): Backend-neutral chunking, embedding, indexing, and retrieval orchestration.
-
-### packages/harnest-fused/src/harnest_fused/
-
-- [`__init__.py`](../../packages/harnest-fused/src/harnest_fused/__init__.py): Declarative multi-service Fused MCP clients and explicit provisioning.
-- [`_cli.py`](../../packages/harnest-fused/src/harnest_fused/_cli.py): Bounded subprocess calls without parsing human output or retaining secrets.
-- [`_serialize.py`](../../packages/harnest-fused/src/harnest_fused/_serialize.py): Emit standard Harnest client factories with environment credential references.
-- [`channel.py`](../../packages/harnest-fused/src/harnest_fused/channel.py): Generic Fused-backed channel adapter: any Fused-connected service, one class.
-- [`channel_reply.py`](../../packages/harnest-fused/src/harnest_fused/channel_reply.py): Deliver a Slack reply through an explicitly selected Fused SDK operation.
-- [`channel_sdk.py`](../../packages/harnest-fused/src/harnest_fused/channel_sdk.py): Connect generated Fused webhook receivers to durable Harnest channel intake.
-- [`client.py`](../../packages/harnest-fused/src/harnest_fused/client.py): Offline authoring contracts; provisioning is never an import side effect.
-- [`provision.py`](../../packages/harnest-fused/src/harnest_fused/provision.py): Explicit developer provisioning through Fused's existing CLI contracts.
-
-### packages/harnest-threadify/examples/
-
-- [`telemetry.py`](../../packages/harnest-threadify/examples/telemetry.py): Copy into an agent's lifecycle/ directory to opt into Threadify.
-
-### packages/harnest-threadify/src/harnest_threadify/
-
-- [`__init__.py`](../../packages/harnest-threadify/src/harnest_threadify/__init__.py): Opt-in Threadify integration; importing this module opens no connections.
-- [`client.py`](../../packages/harnest-threadify/src/harnest_threadify/client.py): Lifecycle-owned Threadify connections and session-oriented business telemetry.
-- [`exporter.py`](../../packages/harnest-threadify/src/harnest_threadify/exporter.py): Bridge synchronous OpenTelemetry batches to a lifecycle-owned async SDK.
-- [`filtering.py`](../../packages/harnest-threadify/src/harnest_threadify/filtering.py): Allowlist business telemetry before it reaches any Threadify transport.
+- [`__init__.py`](../../official-extensions/threadify/lib/__init__.py): Internal helpers for the threadify Harnest Extension.
+- [`exporter.py`](../../official-extensions/threadify/lib/exporter.py): Bridge synchronous OpenTelemetry batches to a lifecycle-owned async SDK.
+- [`filtering.py`](../../official-extensions/threadify/lib/filtering.py): Allowlist business telemetry before it reaches any Threadify transport.
+- [`telemetry.py`](../../official-extensions/threadify/lib/telemetry.py): Session-oriented business telemetry using the managed Threadify connection.
 
 ### scripts/
 

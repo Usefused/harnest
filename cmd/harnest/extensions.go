@@ -434,6 +434,9 @@ func (a *application) fetchPyPIExtensionMetadata(
 	if decoder.Decode(&extra) != io.EOF {
 		return pypiProjectMetadata{}, fmt.Errorf("unexpected data after PyPI metadata")
 	}
+	if err := a.verifyFusedPublisher(ctx, name, metadata); err != nil {
+		return pypiProjectMetadata{}, err
+	}
 	return metadata, nil
 }
 

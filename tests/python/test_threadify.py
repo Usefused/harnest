@@ -2,26 +2,26 @@
 
 import asyncio
 import os
-from pathlib import Path
-import shutil
-import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from _session_store_fixture import write_session_store
-
 from harnest import lifecycle
-from harnest.bundle import compile_application
 from harnest.http_lifecycle import HTTPLifecycleMiddleware
 from harnest.lifecycle_runtime import LifecycleRuntimeDriver
 from harnest.runtime_contract import AgentInfo, InvocationRequest, InvocationResult, SessionRecord
-from harnest_threadify import BusinessFilter, Threadify
+from _official_extensions import extension_module
+
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanExportResult
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import Status, StatusCode
+
+
+telemetry = extension_module("threadify", "lib.telemetry")
+BusinessFilter = telemetry.BusinessFilter
+ThreadifyTelemetry = telemetry.ThreadifyTelemetry
 
 
 def listener(phase, callback):
@@ -77,7 +77,6 @@ class SDK:
         self.get_thread_by_ref = AsyncMock(side_effect=self.lookup)
         self.start = AsyncMock(side_effect=self.create)
         self.join = AsyncMock(side_effect=self.resume)
-        self.thread = AsyncMock(return_value=NativeThread('business-1'))
 
     async def lookup(self, key, value):
         """Match the native SDK's archived thread identity response."""
@@ -130,21 +129,20 @@ class ThreadifyTests(unittest.IsolatedAsyncioTestCase):
         self.provider = TracerProvider(resource=Resource({'secret': 'resource secret'}))
         self.capture = InMemorySpanExporter()
         self.provider.add_span_processor(SimpleSpanProcessor(self.capture))
-        self.client = Threadify(service_name='support', filter=BusinessFilter(attributes=('order.id',)))
-        self.factory = SimpleNamespace(connect=AsyncMock(return_value=self.sdk))
+        self.client = ThreadifyTelemetry(service_name='support', filter=BusinessFilter(attributes=('order.id',)))
         self.patches = [
-            patch.object(Threadify, 'native_class', self.factory),
-            patch('harnest_threadify.client.trace.get_tracer_provider', return_value=self.provider),
-            patch('harnest_threadify.client.get_tracer', side_effect=self.provider.get_tracer),
+            patch('harnest_extension_threadify.lib.telemetry.trace.get_tracer_provider', return_value=self.provider),
+            patch('harnest_extension_threadify.lib.telemetry.get_tracer', side_effect=self.provider.get_tracer),
             patch.dict(os.environ, {'THREADIFY_API_KEY': 'private token'}),
         ]
         for item in self.patches:
             item.start()
-        await self.client.__aenter__()
+        self.client.start(self.sdk)
 
     async def asyncTearDown(self):
         """Close SDK resources before stopping the isolated telemetry provider."""
-        await self.client.__aexit__(None, None, None)
+        await self.client.stop()
+        self.sdk.close.assert_not_awaited()
         self.provider.shutdown()
         for item in reversed(self.patches):
             item.stop()
@@ -177,33 +175,6 @@ class ThreadifyTests(unittest.IsolatedAsyncioTestCase):
         self.sdk.get_thread_by_ref.side_effect = RuntimeError('private detail')
         self.assertIsNone(await self.client.session(user_id='u', session_id='s'))
         self.sdk.start.assert_not_awaited()
-
-    async def test_contract_workflow_is_shared_and_fails_closed(self):
-        """A governed operation uses the SDK's atomic key and never degrades to telemetry."""
-        workflow = await self.client.workflow(
-            'refund:order-1', contract='agent_refund:1', role='processor',
-            refs={'order': 'order-1'},
-        )
-        self.assertEqual(workflow.thread_id, 'business-1')
-        self.sdk.thread.assert_awaited_once_with(
-            'refund:order-1', {
-                'contract': 'agent_refund:1', 'role': 'processor',
-                'refs': {'order': 'order-1'},
-            },
-        )
-        self.client._native = None
-        with self.assertRaisesRegex(RuntimeError, 'not connected'):
-            await self.client.workflow('refund:order-1', contract='agent_refund:1', role='processor')
-
-    async def test_join_workflow_uses_trusted_thread_identity(self):
-        """A second service joins an existing thread with an explicit role."""
-        self.sdk.threads['thread-1'] = NativeThread('thread-1')
-        joined = await self.client.join_workflow('thread-1', role='processor')
-        self.assertEqual(joined.thread_id, 'thread-1')
-        self.sdk.join.assert_awaited_once_with(thread_id='thread-1', role='processor')
-        self.client._native = None
-        with self.assertRaisesRegex(RuntimeError, 'not connected'):
-            await self.client.join_workflow('thread-1', role='processor')
 
     async def test_both_frameworks_link_decisions_and_filter_noise(self):
         """The common driver supplies ownership before nested framework work."""
@@ -281,7 +252,7 @@ class ThreadifyTests(unittest.IsolatedAsyncioTestCase):
         """Inspect the real OTLP encoder output before an HTTP request is sent."""
         from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
         from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
-        from harnest_threadify.exporter import BusinessExporter
+        from harnest_extension_threadify.lib.exporter import BusinessExporter
         await self.client.session(user_id='u', session_id='s')
         with self.provider.get_tracer('private-scope').start_as_current_span('business.refund') as span:
             self.client.annotate(span, 'u', 's')
@@ -305,7 +276,7 @@ class ThreadifyTests(unittest.IsolatedAsyncioTestCase):
         self.client.business_tools = frozenset({'issue_refund'})
         await self.client.session(user_id='u', session_id='s')
         active = SimpleNamespace(user_id='u', session_id='s')
-        with patch('harnest_threadify.exporter.optional_active_context', return_value=active):
+        with patch('harnest_extension_threadify.lib.exporter.optional_active_context', return_value=active):
             self.client._tool_outcome('list_skills', 'completed')
             self.client._tool_outcome('issue_refund', 'failed')
         spans = self.capture.get_finished_spans()
@@ -331,28 +302,7 @@ class OptionalImportTests(unittest.TestCase):
     def test_configuration_is_deferred_and_filters_require_exact_attribute_names(self):
         """Constructing config must not connect or require an API key."""
         with patch.dict(os.environ, {}, clear=True):
-            client = Threadify(service_name='agent')
+            client = ThreadifyTelemetry(service_name='agent')
             self.assertIsNone(client.loop)
         with self.assertRaises(ValueError):
             BusinessFilter(attributes=('business.*',))
-
-
-class ThreadifyCompilerTests(unittest.TestCase):
-    def test_optional_config_compiles_for_adk_and_langgraph_without_credentials(self):
-        """Exercise discovery of the real opt-in example without starting its SDK."""
-        source = Path(__file__).resolve().parents[2] / "packages/harnest-threadify/examples/telemetry.py"
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            write_session_store(root)
-            (root / 'agent.py').write_text(
-                "from harnest.agent import Agent\nfrom harnest.model import LiteLLMModel\n"
-                "root_agent = Agent(name='support', model=LiteLLMModel('openai/test', api_key='unused'))\n"
-            )
-            (root / 'instructions.md').write_text('Help with support.')
-            shutil.copyfile(source, root / 'lifecycle/telemetry.py')
-            for framework in ('adk', 'langgraph'):
-                with patch.dict(os.environ, {}, clear=True):
-                    app = compile_application(root, entrypoint="agent:root_agent", framework=framework)
-                phases = {item.phase for item in app.lifecycle_extensions}
-                self.assertTrue({'resource', 'session_created', 'before_invoke', 'http_scope'}.issubset(phases))
-                self.assertEqual(len(app.telemetry_exporters), 1)

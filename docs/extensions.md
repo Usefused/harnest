@@ -31,8 +31,8 @@ harnest extensions install ../harnest-extension-temporal --project ./my-agent
 Install a published extension by its PyPI project name or short slug:
 
 ```bash
-harnest extensions install harnest-extension-docker --project ./my-agent
-# Equivalent: harnest extensions install docker --project ./my-agent
+harnest extensions install harnest-extension-threadify --project ./my-agent
+# Equivalent: harnest extensions install threadify --project ./my-agent
 harnest env sync ./my-agent
 ```
 

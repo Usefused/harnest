@@ -13,7 +13,7 @@ func TestAddChannelScaffoldsProviderNeutralBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	stdout, _, err := executeForTest(
-		t, defaultSystem(), "add", "channel", "slack", "--via", "fused", "--project", root,
+		t, defaultSystem(), "add", "channel", "slack", "--via", "direct", "--project", root,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -26,12 +26,12 @@ func TestAddChannelScaffoldsProviderNeutralBinding(t *testing.T) {
 		"from harnest.channels import ChannelBinding",
 		"def binding() -> ChannelBinding:",
 		`platform="slack"`,
-		`extension="fused"`,
+		`extension="direct"`,
 	})
 
 	invalid := [][]string{
 		{},
-		{"--via", "Fused"},
+		{"--via", "Direct"},
 		{"--via", ""},
 	}
 	for index, arguments := range invalid {

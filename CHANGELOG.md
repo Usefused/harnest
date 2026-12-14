@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Docker, Hatchet and RAG are now source examples. Their wheels and bundled editor stubs leave the official release process. Existing installed copies keep working. Use Harnest durability for native workflows.
+
+- **Breaking change.** Removed the `harnest-fused` agent package, its channel adapters and Slack worker. Use `MCPClient.from_openapi()` for one local OpenAPI spec per client or `MCPClient.streamable_http()` for existing MCP servers. Generic channels and Studio and Playground workspace management remain available.
+- **Breaking change.** Replace `harnest-threadify` with the opt-in `threadify` extension and import from `harnest.extensions.threadify`. It uses SDK 0.6.x and requires `THREADIFY_ENGINE_URL` and `THREADIFY_API_KEY`.
+
 - Managed agents can draft skills from repeated tool workflows with `spec.learning.skills: true` or defaults in `pack.yaml` or `ProjectPack(learning=...)`. Review evidence, compare offline scenarios, approve, roll back and retire versions through `application.skill_learning`. Published skills appear in the scoped `learned` source without rebuilding.
 
 - **Breaking change.** Finish in-flight runs, waits and queued tasks before running `harnest upgrade`. It rewrites checkpoint, task and cron storage factories to one `@lifecycle.storage.durability` factory and flags ambiguous providers for review. Legacy execution records are not migrated. Session storage remains separate.

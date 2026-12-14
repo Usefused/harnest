@@ -27,9 +27,8 @@ func (a *application) newAddChannelCommand() *cobra.Command {
 The binding declares policy only: which platform, which extension, and which
 installations or conversations are authorized. It does not create external
 apps, expand scopes, or write credentials; the named extension owns those.`,
-		Example: `  harnest add channel slack --via fused
-  harnest add channel slack --via direct`,
-		Args: cobra.ExactArgs(1),
+		Example: `  harnest add channel slack --via direct`,
+		Args:    cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, arguments []string) error {
 			if err := options.validate(); err != nil {
 				return err

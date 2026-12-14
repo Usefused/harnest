@@ -327,8 +327,8 @@ not Agent Plugins.
 
 Optional: Yes. Delete this folder if no agent executes isolated code.
 
-Install a sandbox provider extension, then add one Python file per named
-sandbox. For example, ` + "`sandbox/calculations.py`" + ` can contain:
+Install a sandbox provider such as examples/extensions/docker from a Harnest
+checkout, then add one Python file per named sandbox. For example, ` + "`sandbox/calculations.py`" + ` can contain:
 
 ` + "```python" + `
 from harnest.extensions.docker import docker

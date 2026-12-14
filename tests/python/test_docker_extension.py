@@ -18,7 +18,7 @@ from harnest.sandbox import (
 )
 
 
-_SOURCE = Path(__file__).parents[2] / "official-extensions" / "docker"
+_SOURCE = Path(__file__).parents[2] / "examples" / "extensions" / "docker"
 
 
 @pytest.fixture

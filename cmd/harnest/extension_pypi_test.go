@@ -225,11 +225,13 @@ func TestExtensionInstallRejectsAmbiguousSources(t *testing.T) {
 	}
 }
 
+// TestExtensionInstallRecognizesOfficialProjects keeps official status scoped to Threadify.
 func TestExtensionInstallRecognizesOfficialProjects(t *testing.T) {
-	for _, project := range []string{
-		"harnest-extension-docker", "Harnest_Extension_Hatchet", "harnest-extension-rag",
-	} {
-		if trust := extensionProjectTrust(project); trust != "official" {
+	if trust := extensionProjectTrust("harnest-extension-threadify"); trust != "official" {
+		t.Errorf("trust for Threadify = %s", trust)
+	}
+	for _, project := range []string{"harnest-extension-fused", "harnest-extension-docker", "Harnest_Extension_Hatchet", "harnest-extension-rag"} {
+		if trust := extensionProjectTrust(project); trust != "community" {
 			t.Errorf("trust for %s = %s", project, trust)
 		}
 	}
@@ -379,6 +381,35 @@ func TestExtensionMetadataFixtureRemainsJSON(t *testing.T) {
 	var metadata pypiProjectMetadata
 	wheel := extensionWheelFixture(t, "harnest-extension-docker", "docker", "harnest_extension_docker", "0.2.0")
 	if err := json.Unmarshal([]byte(extensionMetadataFixture(t, "harnest-extension-docker", wheel, "0.2.0")), &metadata); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestReservedExtensionInstall checks the short name and rejects unrelated publishers.
+func TestReservedExtensionInstall(t *testing.T) {
+	const slug = "threadify"
+	project := "harnest-extension-" + slug
+	wheel := extensionWheelFixture(t, project, slug, "harnest_extension_"+slug, "1.0.0")
+	publisher := "another/project"
+	transport := extensionRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/pypi/" + project + "/json":
+			return extensionHTTPResponse(200, extensionMetadataFixture(t, project, wheel, "1.0.0"), nil), nil
+		case "/integrity/" + project + "/1.0.0/" + extensionReleaseFile(project, wheel).Filename + "/provenance":
+			data := fmt.Sprintf(`{"attestation_bundles":[{"publisher":{"kind":"GitHub","repository":%q,"workflow":"publish-extensions.yml","environment":"pypi"}}]}`, publisher)
+			return extensionHTTPResponse(200, data, nil), nil
+		case "/files/" + project + ".whl":
+			return extensionHTTPBytesResponse(200, wheel, nil), nil
+		}
+		return extensionHTTPResponse(404, "", nil), nil
+	})
+	sys := extensionSearchTestSystem(transport, t.TempDir())
+	agent := extensionTestProject(t)
+	if _, _, err := executeForTest(t, sys, "extensions", "install", slug, "--project", agent); err == nil || !strings.Contains(err.Error(), "publisher") {
+		t.Fatalf("unexpected publisher result for %s: %v", slug, err)
+	}
+	publisher = "Usefused/harnest"
+	if _, _, err := executeForTest(t, sys, "extensions", "install", slug, "--project", agent); err != nil {
 		t.Fatal(err)
 	}
 }

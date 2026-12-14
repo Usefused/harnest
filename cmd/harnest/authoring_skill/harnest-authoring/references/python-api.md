@@ -810,8 +810,8 @@ types, `harnest.runtime` for runtime contracts, `harnest.assets` for `Stored`, a
 `lifecycle.coverage(...)`. Avoid implementation-module paths in new examples.
 
 `harnest.sandbox.Sandbox.provider(...)` defines a lazy, framework-neutral
-executor contract. Concrete providers are Harnest Extensions. For Docker, run
-`harnest extensions install docker --project <agent-root>` and then
+executor contract. Concrete providers are Harnest Extensions. For the Docker example, run from a Harnest checkout
+`harnest extensions install ./examples/extensions/docker --project <agent-root>` and then
 `harnest env sync <agent-root>`. Define `sandbox/<name>.py` with a matching
 variable and explicitly assign `Agent(sandboxes=["<name>"])` on every allowed
 agent. A Docker definition uses the installed public namespace:

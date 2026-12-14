@@ -77,11 +77,9 @@ by the agent.
 
 ## 2. A companion package
 
-`packages/harnest-fused` is the model: a separate distribution that depends on
-`harnest` and uses only its public API. How to use it is in the public
-[Compose APIs with Fused](https://usefused.com/docs/harnest/build/fused-mcp)
-guide and the
-[`harnest_fused` reference](https://usefused.com/docs/harnest/reference/api/harnest_fused).
+Use a separate distribution for standalone libraries. For agent integrations
+that need lifecycle hooks or scoped imports, follow the Threadify
+example under `official-extensions/`.
 
 To add another package to this repository, give it its own
 `packages/<name>/pyproject.toml` with a `harnest` range that includes the

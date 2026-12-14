@@ -123,5 +123,5 @@ select = ["F"]
 "**/orchestrator.py" = ["F821"]
 
 [tool.pytest.ini_options]
-pythonpath = ["src", "packages/harnest-fused/src", "packages/harnest-threadify/src"]
+pythonpath = ["src"]
 testpaths = ["tests/python"]

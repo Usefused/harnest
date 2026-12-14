@@ -637,7 +637,7 @@ class HarnestExtensionCompilerIntegrationTests(unittest.TestCase):
             self.assertNotIn("harnest.extensions.core", sys.modules)
             self.assertFalse(hasattr(extension_namespace, "core"))
 
-    def test_official_rag_contract_compiles_with_a_dependent_extension(self):
+    def test_example_rag_contract_compiles_with_a_dependent_extension(self):
         """Keep RAG imports usable by agents and dependent provider extensions."""
 
         with tempfile.TemporaryDirectory() as temp:
@@ -645,7 +645,7 @@ class HarnestExtensionCompilerIntegrationTests(unittest.TestCase):
             output = Path(temp) / "compiled"
             self._root_agent(root)
             shutil.copytree(
-                ROOT / "official-extensions" / "rag",
+                ROOT / "examples" / "rag-agent" / "extensions" / "rag",
                 root / "extensions" / "rag",
             )
             provider = self._runtime_extension(

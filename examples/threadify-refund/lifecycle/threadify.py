@@ -1,37 +1,29 @@
-"""Own one Threadify connection for both telemetry and contract checks."""
+"""Correlate refund sessions using the installed Threadify extension."""
 
-import os
+from harnest import lifecycle
+from harnest.extensions.threadify import ThreadifyTelemetry, threadify
 
-from harnest import context, lifecycle
-from harnest_threadify import Threadify
-
-
-threadify = Threadify(
+business = ThreadifyTelemetry(
     service_name="refund-agent",
-    connection_options={"engine_url": os.environ.get("THREADIFY_ENGINE_URL", "http://127.0.0.1:8081")},
 )
+
+
+threadify.telemetry = business
 
 
 @lifecycle.telemetry_exporter
 def telemetry():
-    """Keep session telemetry filtered by the integration's default policy."""
-    return threadify.telemetry_exporter()
-
-
-@lifecycle.resource
-@context.provider("threadify")
-def connection():
-    """Expose the lifecycle-owned connection only inside an invocation."""
-    return threadify
+    """Export only session-linked business spans to Threadify."""
+    return business.telemetry_exporter()
 
 
 @lifecycle.session.created
 async def session_created(info, session):
-    """Link a committed Harnest session to its filtered telemetry thread."""
-    await threadify.session_created(info, session)
+    """Create or recover the thread after session persistence succeeds."""
+    await business.session_created(info, session)
 
 
 @lifecycle.agent.before
 async def invocation(active, request):
-    """Recover older sessions and correlate business spans during the turn."""
-    return await threadify.before_invocation(active, request)
+    """Link existing sessions and all supported invocation transports."""
+    return await business.before_invocation(active, request)

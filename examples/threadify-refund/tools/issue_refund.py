@@ -7,7 +7,7 @@ import httpx
 from harnest import context
 from harnest.agent import tool
 from harnest.agent.approval import request_human_approval
-from harnest_threadify import Threadify
+from harnest.extensions.threadify import threadify
 from threadify import ThreadifyError, WaitOptions
 
 
@@ -51,7 +51,6 @@ def _permission_failure(error: Exception) -> dict[str, str]:
 async def issue_refund(order_id: str) -> dict[str, str]:
     """Refund an owned order after human approval and a Threadify contract grant."""
     active = context.current()
-    integration = context.resource("threadify", Threadify)
     base_url = os.environ["REFUND_API_URL"]
     async with httpx.AsyncClient(base_url=base_url, timeout=5) as backend:
         try:
@@ -65,7 +64,7 @@ async def issue_refund(order_id: str) -> dict[str, str]:
             arguments={"order_id": order["id"], "amount": order["amount"], "currency": order["currency"]},
         ):
             try:
-                workflow = await integration.join_workflow(order["thread_id"], role="processor")
+                workflow = await threadify.join_thread(order["thread_id"], role="processor")
                 # Harnest's one-time approval is recorded before Threadify checks
                 # the cross-service prerequisite for this exact refund attempt.
                 await workflow.step("approval").idempotency_key(f"approval:{invocation_id}").add_context(

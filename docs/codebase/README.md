@@ -27,8 +27,7 @@ common changes. To use Harnest rather than change it, read the public docs at
 | `internal/` | Go internals: `frameworks` (framework metadata), `runtimewheel` (the Python wheel embedded in release CLIs), `uvbootstrap` (embedded uv), `agentpack` and `agentlauncher` (agent executables), `agentscaffold`, `pysource` (the Python files the CLI writes into agents or runs, see [its README](../../internal/pysource/README.md)), `features` |
 | `src/harnest/` | The Python package: the authoring API agents import, the compiler, the runtime, and the framework adapters |
 | `studio/` | Harnest Studio: its Python server (`src/harnest_builder`) and editor frontend |
-| `packages/` | Companion Python distributions released separately (`harnest-fused`, `harnest-threadify`) |
-| `official-extensions/` | First-party Harnest Extensions (`docker`, `hatchet`, `rag`) |
+| `official-extensions/` | Official Threadify extension. Docker and Hatchet live in `examples/extensions/` and RAG in `examples/rag-agent/extensions/`. |
 | `schemas/` | JSON schemas for `config.yaml`, extension manifests, eval results, and other file formats. Go code reads them through the `schemas` package instead of keeping its own copies |
 | `requirements/` | Known-good and minimum framework versions for the compatibility matrix |
 | `examples/` | Sample agents and packs, several of them exercised by tests |

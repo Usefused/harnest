@@ -491,9 +491,9 @@ description: Answer clearly, distinguish verified facts from assumptions, and id
 		"sandbox/_README.md": `# Optional sandboxes
 
 Add one Python file per named sandbox. The variable must match the filename.
-Install a provider extension first. For Docker:
+Install a provider extension first. For the Docker example, run from a Harnest checkout:
 
-    harnest extensions install docker --project <agent-root>
+    harnest extensions install ./examples/extensions/docker --project <agent-root>
     harnest env sync <agent-root>
 
 Then calculations.py contains:

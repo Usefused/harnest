@@ -21,6 +21,7 @@ from packaging.version import Version
 import tomllib
 
 
+OFFICIAL_EXTENSIONS = ("threadify",)
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -114,7 +115,7 @@ class CISelectionTests(unittest.TestCase):
         self.git("config", "user.name", "CI Test")
         self.git("config", "user.email", "ci-test@example.invalid")
         (self.root / "core.py").write_text("original\n")
-        extension = self.root / "official-extensions/docker/lib.py"
+        extension = self.root / "official-extensions/threadify/lib.py"
         extension.parent.mkdir(parents=True)
         extension.write_text("original\n")
         self.base = self.commit()
@@ -150,7 +151,7 @@ class CISelectionTests(unittest.TestCase):
     def test_pr_excludes_base_changes_but_push_includes_them(self):
         """A core change on main must not turn an extension-only PR into core CI."""
         self.git("checkout", "-b", "extension-change")
-        (self.root / "official-extensions/docker/lib.py").write_text("updated\n")
+        (self.root / "official-extensions/threadify/lib.py").write_text("updated\n")
         head = self.commit()
         self.git("checkout", "main")
         (self.root / "core.py").write_text("updated base\n")
@@ -165,7 +166,7 @@ class CISelectionTests(unittest.TestCase):
 
     def test_move_into_extension_keeps_core_deletion_checks(self):
         """Renames across ownership boundaries must validate both sides."""
-        self.git("mv", "core.py", "official-extensions/docker/moved.py")
+        self.git("mv", "core.py", "official-extensions/threadify/moved.py")
         head = self.commit()
         result, output = self.select("push", {"before": self.base, "after": head})
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -286,13 +287,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
         scripts = "\n".join(step.get("run", "") for step in build_job["steps"])
 
         self.assertEqual(workflow["name"], "Publish Official Extensions")
+        self.assertEqual(set(workflow["jobs"]), {"build", *(f"publish-{name}" for name in OFFICIAL_EXTENSIONS)})
         self.assertEqual(
             events["push"]["tags"],
-            [
-                "harnest-extension-docker-v*",
-                "harnest-extension-hatchet-v*",
-                "harnest-extension-rag-v*",
-            ],
+            [f"harnest-extension-{slug}-v*" for slug in OFFICIAL_EXTENSIONS],
         )
         self.assertEqual(set(events), {"push", "workflow_dispatch"})
         self.assertEqual(set(events["push"]), {"tags"})
@@ -304,11 +302,11 @@ class ReleaseWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(
             events["workflow_dispatch"]["inputs"]["extension"]["options"],
-            ["docker", "hatchet", "rag"],
+            list(OFFICIAL_EXTENSIONS),
         )
         self.assertEqual(
             build_job["strategy"]["matrix"]["extension"],
-            ["docker", "hatchet", "rag"],
+            list(OFFICIAL_EXTENSIONS),
         )
         self.assertEqual(workflow["permissions"]["contents"], "read")
         self.assertNotIn("id-token", workflow["permissions"])
@@ -328,7 +326,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                     continue
                 repository, revision = action.split("@", 1)
                 self.assertEqual(revision, expected_actions[repository])
-        for slug in ("docker", "hatchet", "rag"):
+        for slug in OFFICIAL_EXTENSIONS:
             publish_job = workflow["jobs"][f"publish-{slug}"]
             publish_step = next(
                 step
@@ -359,51 +357,17 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("pip install --no-deps dist/*.whl", scripts)
         self.assertIn("distribution.files", scripts)
         self.assertIn("entries[0].load()", scripts)
-        self.assertIn("official-extensions/docker/_tests/test_backend.py", scripts)
-        self.assertIn("official-extensions/docker/_tests/test_telemetry.py", scripts)
-        self.assertIn("official-extensions/docker/_tests/test_topology.py", scripts)
-        self.assertIn("tests/python/test_hatchet_extension_example.py", scripts)
-        self.assertIn("tests/python/test_hatchet_extension_consumer.py", scripts)
-        self.assertIn("official-extensions/rag/_tests", scripts)
+        self.assertIn("official-extensions/threadify/_tests", scripts)
         self.assertIn("check_python_complexity.py --max 10", scripts)
 
     def test_official_extension_wheels_expose_verified_entry_points(self):
         expected_modules = {
-            "docker": {
-                "lib/__init__.py",
-                "lib/backend.py",
-                "lib/docker_runtime.py",
-                "lib/guard.py",
-                "lib/socket_stream.py",
-                "lib/startup.py",
-                "lib/telemetry.py",
-                "lib/topology.py",
-            },
-            "hatchet": {
-                "lib/client.py",
-                "lib/continuations.py",
-                "lib/payloads.py",
-            },
-            "rag": {
-                "lib/__init__.py",
-                "lib/contracts.py",
-                "lib/memory.py",
-                "lib/postgres.py",
-                "lib/service.py",
-            },
+            "threadify": {"lib/py.typed", "lib/telemetry.py", "lib/exporter.py", "lib/filtering.py"},
         }
         expected_requirements = {
-            "docker": {"docker": "<8,>=7.1", "harnest": "<3,>=1.0.0"},
-            "hatchet": {
-                "harnest": "<3,>=1.0.0",
-                "hatchet-sdk": "<2,>=1.38",
-            },
-            "rag": {
-                "asyncpg": "<1,>=0.30",
-                "harnest": "<3,>=1.0.0",
-            },
+            "threadify": {"harnest": "<3,>=1.0.0", "threadify-sdk": "<0.7,>=0.6.0"},
         }
-        for slug in ("docker", "hatchet", "rag"):
+        for slug in OFFICIAL_EXTENSIONS:
             with (
                 self.subTest(extension=slug),
                 tempfile.TemporaryDirectory() as temporary,
@@ -479,9 +443,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def test_official_extension_harnest_version_bounds(self):
         """Accept Harnest 1.x and 2.x while excluding pre-1.0 and the next major release."""
-        projects = [ROOT / "official-extensions" / slug for slug in ("docker", "hatchet", "rag")]
-        # Companion packages share the bounds so one Harnest major release never strands them.
-        projects += [ROOT / "packages" / name for name in ("harnest-fused", "harnest-threadify")]
+        projects = [ROOT / "official-extensions" / slug for slug in OFFICIAL_EXTENSIONS]
         for folder in projects:
             slug = folder.name
             project = tomllib.loads((folder / "pyproject.toml").read_text())
@@ -496,7 +458,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         quality_requirements = set(
             project["project"]["optional-dependencies"]["quality"]
         )
-        for slug in ("docker", "hatchet", "rag"):
+        for slug in OFFICIAL_EXTENSIONS:
             with self.subTest(extension=slug):
                 root = ROOT / "official-extensions" / slug
                 extension = tomllib.loads(
@@ -594,9 +556,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(json.loads(fallback[1]), {
             "python": ["3.11", "3.14"], "resolution": ["locked", "minimum", "latest"],
         })
-        docker_steps = workflow["jobs"]["contracts"]["steps"][-2:]
-        for step in docker_steps:
-            self.assertEqual(step["if"], "matrix.python == '3.14' && matrix.resolution == 'latest'")
+        self.assertNotIn("docker", str(workflow["jobs"]["contracts"]["steps"]))
 
     def test_ci_example_test_withholds_external_credentials(self):
         """Keep the default example lane offline even on credentialed runners."""
@@ -877,15 +837,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
             with zipfile.ZipFile(wheel) as archive:
                 archived_paths = set(archive.namelist())
                 self.assertFalse(any(name.startswith("harnest/_playground/") for name in archived_paths))
-                extension_stubs = {
-                    path: archive.read(path)
-                    for path in (
-                        "harnest/extensions/docker.pyi",
-                        "harnest/extensions/hatchet.pyi",
-                        "harnest/extensions/rag.pyi",
-                    )
-                    if path in archived_paths
-                }
+                self._assert_extension_stubs(archive, archived_paths)
                 metadata_path = next(
                     name for name in archive.namelist() if name.endswith(".dist-info/METADATA")
                 )
@@ -907,11 +859,18 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(requirements["litellm"], "==1.110.2")
         self.assertNotIn("harnest-postgres", requirements)
         self.assertNotIn("harnest-redis", requirements)
-        self.assertIn("harnest/extensions/docker.pyi", archived_paths)
-        self.assertIn("harnest/extensions/hatchet.pyi", archived_paths)
-        self.assertIn("harnest/extensions/rag.pyi", archived_paths)
-        for path, source in extension_stubs.items():
-            compile(source, path, "exec")
+        for dependency in ("threadify-sdk", "harnest-fused", "harnest-threadify"):
+            self.assertNotIn(dependency, requirements)
+
+    def _assert_extension_stubs(self, archive: zipfile.ZipFile, paths: set[str]) -> None:
+        """Ship editor support for the official catalog without bundling agent packages."""
+        stubs = {path for path in paths if path.startswith("harnest/extensions/") and path.endswith(".pyi")}
+        self.assertEqual(stubs, {f"harnest/extensions/{name}.pyi" for name in OFFICIAL_EXTENSIONS})
+        for path in stubs:
+            compile(archive.read(path), path, "exec")
+            self.assertNotIn(str(Path(path).with_suffix(".py")), paths)
+        self.assertNotIn("harnest/extensions/fused.py", paths)
+        self.assertFalse(any(path.startswith(("harnest_fused/", "harnest_threadify/", "harnest_extension_")) for path in paths))
 
     def _assert_studio_bundle(self, archived_paths, assistant, snapshot_version, metadata_text):
         """Verify release assets, compiled version identity, and the assistant framework pin."""

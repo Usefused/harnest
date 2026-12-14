@@ -17,8 +17,7 @@ _LIVE = os.getenv("HARNEST_HATCHET_LIVE") == "1"
 _SDK_AVAILABLE = importlib.util.find_spec("hatchet_sdk") is not None
 _CLIENT_SOURCE = (
     Path(__file__).resolve().parents[2]
-    / "official-extensions"
-    / "hatchet"
+    / "examples" / "extensions" / "hatchet"
     / "lib"
     / "client.py"
 )

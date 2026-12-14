@@ -29,13 +29,6 @@ const (
 	maxExtensionInspectionBytes = 16 * 1024
 )
 
-// Add names only after Fused controls the corresponding public PyPI project.
-var officialPyPIExtensionProjects = []string{
-	"harnest-extension-docker",
-	"harnest-extension-hatchet",
-	"harnest-extension-rag",
-}
-
 type pypiReleaseFile struct {
 	Filename    string `json:"filename"`
 	PackageType string `json:"packagetype"`
@@ -95,14 +88,8 @@ func (a *application) inspectPyPIExtension(
 
 // extensionProjectTrust applies the explicit Fused ownership policy.
 func extensionProjectTrust(name string) string {
-	return classifyExtensionProject(name, officialPyPIExtensionProjects)
-}
-
-func classifyExtensionProject(name string, officialProjects []string) string {
-	for _, official := range officialProjects {
-		if normalizeProjectName(name) == normalizeProjectName(official) {
-			return "official"
-		}
+	if requiresFusedPublisher(name) {
+		return "official"
 	}
 	return "community"
 }
@@ -510,4 +497,60 @@ func (a *application) writeExtensionInspection(inspection extensionInspection) {
 	if temporary.Close() == nil {
 		_ = os.Rename(temporaryPath, path)
 	}
+}
+
+// requiresFusedPublisher lists the official catalog. Verify each selected wheel before trusting it.
+func requiresFusedPublisher(name string) bool {
+	return normalizeProjectName(name) == "harnest-extension-threadify"
+}
+
+// verifyFusedPublisher checks PyPI's publisher record for the exact selected wheel.
+// Both discovery and install pass through this check, including cached inspections.
+func (a *application) verifyFusedPublisher(ctx context.Context, name string, metadata pypiProjectMetadata) error {
+	if !requiresFusedPublisher(name) {
+		return nil
+	}
+	wheel, err := selectExtensionWheel(metadata.URLs)
+	if err != nil {
+		return err
+	}
+	version := metadata.Info.Version
+	if !safeExtensionMetadataValue(version, 50) || version == "." || version == ".." {
+		return fmt.Errorf("invalid extension release")
+	}
+	route := "/integrity/" + normalizeProjectName(name) + "/" + url.PathEscape(version) + "/" + url.PathEscape(wheel.Filename) + "/provenance"
+	request, err := a.newPyPIRequest(ctx, http.MethodGet, route)
+	if err != nil {
+		return err
+	}
+	response, err := a.extensionHTTPClient().Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK || !hasFusedPublisher(response.Body) {
+		return fmt.Errorf("cannot verify the Fused publisher for %s %s", name, version)
+	}
+	return nil
+}
+
+// hasFusedPublisher accepts only the Harnest extension release workflow.
+func hasFusedPublisher(body io.Reader) bool {
+	var provenance struct {
+		Bundles []struct {
+			Publisher struct{ Kind, Repository, Workflow, Environment string }
+		} `json:"attestation_bundles"`
+	}
+	data, err := io.ReadAll(io.LimitReader(body, maxExtensionMetadataBytes+1))
+	if err != nil || len(data) > maxExtensionMetadataBytes || json.Unmarshal(data, &provenance) != nil {
+		return false
+	}
+	for _, bundle := range provenance.Bundles {
+		publisher := bundle.Publisher
+		if publisher.Kind == "GitHub" && strings.EqualFold(publisher.Repository, "Usefused/harnest") &&
+			publisher.Workflow == "publish-extensions.yml" && publisher.Environment == "pypi" {
+			return true
+		}
+	}
+	return false
 }
