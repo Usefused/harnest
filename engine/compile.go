@@ -309,7 +309,8 @@ func validateCompiledCompatibility(manifest CompiledManifest) error {
 var compiledTaskNamePattern = regexp.MustCompile(`^harnest\.[A-Za-z_][A-Za-z0-9_]*\.tasks\.(cron\.)?[A-Za-z_][A-Za-z0-9_]*$`)
 var compiledTaskQueuePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._~-]{0,63}$`)
 var compiledCronNamePattern = regexp.MustCompile(`^harnest\.[A-Za-z_][A-Za-z0-9_]*\.cron\.[A-Za-z_][A-Za-z0-9_]*$`)
-var compiledCronSourcePattern = regexp.MustCompile(`^cron/([A-Za-z_][A-Za-z0-9_]*)\.py$`)
+var generatedUnitDeclaration = regexp.MustCompile(`^(tools|tasks|cron)/[a-z][a-z0-9_]*\.unit$`)
+var compiledCronSourcePattern = regexp.MustCompile(`^cron/([A-Za-z_][A-Za-z0-9_]*)$`)
 
 var compiledCronFieldLimits = [][2]int{{0, 59}, {0, 23}, {1, 31}, {1, 12}, {0, 7}}
 
@@ -367,9 +368,16 @@ func validCompiledTaskSource(task CompiledTask) bool {
 	// Dynamic-only cron targets have no schedule record, so validate their
 	// source identity here rather than relying on fixed-schedule validation.
 	if implicit {
-		return task.Source == "cron/"+name+".py"
+		return hasUnitSourceSuffix(task.Source) && strings.TrimSuffix(task.Source, filepath.Ext(task.Source)) == "cron/"+name
 	}
-	return strings.HasPrefix(task.Source, "tasks/") && strings.HasSuffix(task.Source, ".py")
+	return strings.HasPrefix(task.Source, "tasks/") && hasUnitSourceSuffix(task.Source)
+}
+
+// hasUnitSourceSuffix reports whether a source path uses a supported unit language.
+func hasUnitSourceSuffix(source string) bool {
+	suffix := path.Ext(source)
+	// Custom programs emit one immutable protocol declaration per unit.
+	return suffix == ".py" || suffix == ".unit" || schemas.UnitSourceSuffix(suffix)
 }
 
 // validateCompiledCrons binds stable schedule identities to compiled task names.
@@ -425,8 +433,8 @@ func validateCompiledCron(
 // validateCompiledCronIdentity derives the manifest name from its source file so
 // records cannot rename schedules independently from compiler discovery.
 func validateCompiledCronIdentity(application string, cron CompiledCron) error {
-	matches := compiledCronSourcePattern.FindStringSubmatch(cron.Source)
-	if matches == nil {
+	matches := compiledCronSourcePattern.FindStringSubmatch(strings.TrimSuffix(cron.Source, path.Ext(cron.Source)))
+	if matches == nil || !hasUnitSourceSuffix(cron.Source) {
 		return fmt.Errorf("compiled cron %q has invalid source %q", cron.Name, cron.Source)
 	}
 	expected := "harnest." + application + ".cron." + matches[1]
@@ -717,6 +725,11 @@ func validateCompiledSourceRecord(sourceRoot, packExtensionsDir, relative string
 			record.Path = extRel
 			return validateCompiledRecordFile(packExtensionsDir, record)
 		}
+	}
+	// Custom unit declarations are generated in the compiler cache, then
+	// staged under the resource folders to bind task and cron identities.
+	if generatedUnitDeclaration.MatchString(relative) {
+		relative = ".harnest/units/.declarations/" + relative
 	}
 	record.Path = relative
 	return validateCompiledRecordFile(sourceRoot, record)

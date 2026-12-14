@@ -201,7 +201,7 @@ class TaskRuntimeConfigurationTests(unittest.TestCase):
 
         _, _, application = _compiled(deliver)
         with patch.dict("os.environ", {"HARNEST_TASK_DATABASE_URL": "postgresql://unused"}):
-            with self.assertRaisesRegex(TaskRuntimeError, "lifecycle.storage.tasks"):
+            with self.assertRaisesRegex(TaskRuntimeError, "lifecycle.storage.durability"):
                 ProviderTaskRuntimeManager(application)
 
 

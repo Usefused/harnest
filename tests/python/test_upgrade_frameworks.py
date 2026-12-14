@@ -274,6 +274,12 @@ class FrameworkManualReviewTests(unittest.TestCase):
 
 
 class FrameworkManifestTests(unittest.TestCase):
+    def test_storage_capabilities_collapse_to_one_provider(self):
+        source = "kind: Extension\ncapabilities: [storage.checkpoints, storage.cron, storage.tasks, storage.durability]\n"
+        updated = _manifest_source(source, "extension.yaml")
+        self.assertEqual(yaml.safe_load(updated)["capabilities"], ["storage.durability"])
+
+
     def test_literal_lists_merge_capabilities_without_changing_comments_or_other_values(self):
         for capabilities in (
             "[native.adk, native.langgraph, native.extension, framework.extension] # preserve",

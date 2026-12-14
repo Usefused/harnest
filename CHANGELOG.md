@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+- Polling a durable response now returns `in_progress` while an accepted approval or client tool result is being replayed.
+
+- **Beta.** Use a team-built or prebuilt protocol program for tools, tasks and scheduled jobs. Configure its artifact and launch command per agent or in `pack.yaml` or `ProjectPack(units=...)`. Compiled agents run the packaged program without invoking the build.
+
+- Docker, Hatchet and RAG are now source examples. Their wheels and bundled editor stubs leave the official release process. Existing installed copies keep working. Use Harnest durability for native workflows.
+
+- **Breaking change.** Removed the `harnest-fused` agent package, its channel adapters and Slack worker. Use `MCPClient.from_openapi()` for one local OpenAPI spec per client or `MCPClient.streamable_http()` for existing MCP servers. Generic channels and Studio and Playground workspace management remain available.
+- **Breaking change.** Replace `harnest-threadify` with the opt-in `threadify` extension and import from `harnest.extensions.threadify`. It uses SDK 0.6.x and requires `THREADIFY_ENGINE_URL` and `THREADIFY_API_KEY`.
+
+- Managed agents can draft skills from repeated tool workflows with `spec.learning.skills: true` or defaults in `pack.yaml` or `ProjectPack(learning=...)`. Review evidence, compare offline scenarios, approve, roll back and retire versions through `application.skill_learning`. Published skills appear in the scoped `learned` source without rebuilding.
+
+- **Breaking change.** Finish in-flight runs, waits and queued tasks before running `harnest upgrade`. It rewrites checkpoint, task and cron storage factories to one `@lifecycle.storage.durability` factory and flags ambiguous providers for review. Legacy execution records are not migrated. Session storage remains separate.
+- Runs, framework checkpoints, continuations and workers now use JSON records through `harnest.durability`. Custom stores can implement conditional writes (tier 1) and add listing, leases and expiry (tier 2). Use `harnest.testing.DurabilityStoreConformanceMixin` to verify a provider and `@lifecycle.storage.durability_codec` to encrypt values.
+- Choose memory (default), SQLite, PostgreSQL or Redis via `spec.durability.store` in `config.yaml`. A Python durability factory takes priority. The `url`, `path` and `prefix` fields accept exact `${NAME}` references. SQLite uses WAL, supports `synchronous` and defaults to `$HARNEST_DATA_DIR/durability/<agent>.db` or `~/.local/share/harnest/durability/<agent>.db`. Built-in session stores can also serve durability when explicitly selected.
+- With tier 2 storage, replicas recover abandoned ADK and LangGraph runs from their saved request and native checkpoint after the owner lease expires. Configure `spec.durability.recovery.leaseSeconds` and `maxAttempts` (defaults 30 seconds and 3 attempts). Runs without a replayable request or checkpoint fail and release the session. Waiting runs stay suspended.
+- Added `context.tool_call_id` and `context.idempotency_key` for ADK and LangGraph. Use the stable key to deduplicate external side effects during retries and recovery.
+- Tools record successful results by default. Use `@tool(journal=False)` for fresh reads. Configure `tools`, `models` (off by default) and `retention` (default `7d`) under `spec.durability`. Playground and Studio show completed step names and times.
+- Tools, tasks and SubAgents can replay `durable.step`, sleep without holding a worker, and wait for signals from `harnest.signal` or `POST /responses/{responseId}/signals/{name}`. Persistent runs can resume approvals and client tools after restart.
+- Tasks accept `timeout`. Tier 3 stores also support `concurrency_key`, `concurrency_limit`, `rate_limit` and `priority`. Task, cron and channel work now use leased records. Custom providers replace the `TaskStore` and `CronStore` interfaces with `LeasedDurabilityStore`.
+- Harnest discovers Go, JavaScript and TypeScript tools, tasks and schedules without configuration. Standalone Go units can omit `go.mod`. Packs can supply individual process defaults in `pack.yaml` under `units`. Artifacts include only active unit programs for the target platform. New executable runtimes keep SDK sources separate from deployed files. Opt into recording unit responses and approval boundaries with Go `.Durable()` or JavaScript and TypeScript `durable: true`.
+- Reconnect to streamed responses with `GET /responses/{responseId}/events?sessionId=...&after=<sequence>`. Tier 2 stores retain frames for the configured retention period. Text and thinking deltas are batched for up to one second or 64 frames. Resumed approval continuations are excluded.
+
 ## [2.6.1](https://github.com/Usefused/harnest/compare/v2.6.0...v2.6.1) (2026-12-05)
 
 - Removed the `hostlier-harnest` adapter (`cmd/hostlier-harnest/`) and its release artifacts from `.goreleaser.yaml`.

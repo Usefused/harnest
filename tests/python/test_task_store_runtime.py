@@ -18,6 +18,7 @@ from harnest.runtime_task import TaskRuntimeDriver, TaskRuntimeError
 from harnest.runtime_contract import InvocationRequest
 from harnest.runtime_task_store import ProviderTaskRuntimeManager
 from harnest.storage_registry import StorageRegistry
+from harnest.testing_storage import TaskStoreConformanceMixin
 from harnest.task import task, CompiledTask, MemoryTaskStore, registration_for
 
 from test_task_runtime import _CronCallingDriver
@@ -29,10 +30,10 @@ def _cron_request():
     return InvocationRequest(input="schedule it", user_id="user-1", session_id="session-1", invocation_id="inv-cron-tool", metadata={}, state_delta={})
 
 
-def application_for(function, store):
+def application_for(function, store, **options):
     """Compile the same authored callable against any structural task provider."""
 
-    authored = task(function)
+    authored = task(function, **options)
     compiled = CompiledTask(
         name="harnest.provider_test.tasks.deliver", source="tasks/deliver.py",
         definition=registration_for(authored), authored=authored,
@@ -121,7 +122,9 @@ class ProviderRuntimeTests(unittest.IsolatedAsyncioTestCase):
             completed.set()
             return {"delivered": True}
 
-        store = CustomProvider()
+        from harnest._record_work import RecordWork
+        from harnest._durability_records import DurableRecords
+        store = RecordWork(DurableRecords(CustomProvider()))
         authored, application = application_for(deliver, store)
         manager = ProviderTaskRuntimeManager(application)
         active = invocation()
@@ -281,21 +284,18 @@ class ProviderCompilerTests(unittest.TestCase):
             (lifecycle / "storage.py").write_text(
                 "from harnest import lifecycle\n"
                 "from harnest.checkpoint import MemoryStore\n"
-                "from harnest.task import MemoryTaskStore\n"
-                "@lifecycle.storage.sessions\n@lifecycle.storage.checkpoints\n"
+                "@lifecycle.storage.sessions\n@lifecycle.storage.durability\n"
                 "def sessions():\n    return MemoryStore()\n"
-                "@lifecycle.storage.tasks\n@lifecycle.storage.cron\n"
-                "def work():\n    return MemoryTaskStore()\n"
             )
             discovered = discover_extensions(lifecycle, framework="langgraph")
             self.assertIs(discovered.session_store, discovered.checkpointer)
-            self.assertIs(discovered.storage_registry.tasks, discovered.storage_registry.cron)
-            self.assertEqual(len(discovered.storage_registry.owned_resources()), 2)
+            self.assertIs(discovered.storage_registry.durability, discovered.session_store)
+            self.assertEqual(len(discovered.storage_registry.owned_resources()), 1)
 
             async def deliver():
                 """Compile one task using the custom storage provider."""
 
-            _, application = application_for(deliver, discovered.storage_registry.tasks)
+            _, application = application_for(deliver, MemoryTaskStore())
             (root / "agent.py").write_text("root_agent = object()\n")
             with patch("harnest.bundle.compile_application", return_value=application):
                 manifest = compile_artifact(root, root / ".harnest" / "artifact", framework="langgraph")
@@ -306,3 +306,17 @@ class ProviderCompilerTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "share one provider"):
             StorageRegistry(tasks=MemoryTaskStore(), cron=MemoryTaskStore())
+
+
+
+
+class RecordWorkTests(TaskStoreConformanceMixin, unittest.IsolatedAsyncioTestCase):
+    """Run the provider contract through the registry's shared record adapter."""
+
+    async def make_store(self):
+        """Exercise the same worker capabilities selected during compilation."""
+        from harnest.bundle import _work_store
+        from types import SimpleNamespace
+        from harnest.durability import MemoryDurabilityStore, ClaimControls
+
+        return _work_store([SimpleNamespace(name="dummy", definition=SimpleNamespace(controls=ClaimControls()))], MemoryDurabilityStore(), None)

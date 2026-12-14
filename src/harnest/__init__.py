@@ -2,7 +2,14 @@
 
 from importlib import import_module
 from types import ModuleType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+
+async def signal(run_id: str,name: str,payload: Any=None) -> bool:
+    """Signal a durable wait in the active application and user scope."""
+    from .durable import signal as deliver
+    return await deliver(run_id,name,payload)
+
 
 
 # IDEs need named modules; runtime imports remain lazy to keep optional backends optional.
@@ -22,11 +29,13 @@ if TYPE_CHECKING:
     from . import credentials as credentials
     from . import cron as cron
     from . import decisions as decisions
+    from . import durability as durability
     from . import durable as durable
     from . import evaluation as evaluation
     from . import extensions as extensions
     from . import graph as graph
     from . import http as http
+    from . import learning as learning
     from . import lifecycle as lifecycle
     from . import logging as logging
     from . import mcp as mcp
@@ -67,11 +76,13 @@ __all__ = [
     "credentials",
     "cron",
     "decisions",
+    "durability",
     "durable",
     "evaluation",
     "extensions",
     "graph",
     "http",
+    "learning",
     "lifecycle",
     "logging",
     "mcp",

@@ -69,7 +69,7 @@ class SandboxTests(unittest.TestCase):
         return root
 
     def _definition(self, root: Path) -> AgentDefinition:
-        with patch("harnest.frameworks.adk.lowering.build_agent", lambda definition: definition):
+        with patch("harnest.frameworks.adk.lowering.build_agent", lambda definition, **options: definition):
             return compile_agent(root)
 
     def test_provider_backend_is_lazy_and_validated(self):

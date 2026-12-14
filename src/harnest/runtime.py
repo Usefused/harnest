@@ -210,6 +210,14 @@ def _runtime_driver(
         manage_credential_provider=manage_credential_provider,
         extension_manager=extension_manager,
     )
+    from .runtime_run_ownership import RunOwnershipRuntimeDriver, run_ownership_enabled
+
+    if run_ownership_enabled(application):
+        # Inside the continuation and task wrappers, so invocations they start
+        # also hold run leases; outside storage, which must start first.
+        pipeline = RunOwnershipRuntimeDriver(pipeline, application)
+        if continuations is not None:
+            continuations.run_owner = pipeline
     if continuations is not None:
         from .external_continuation_driver import ExternalContinuationRuntimeDriver
 
@@ -420,7 +428,9 @@ async def _run_agent_message(
             card = {}
         # A one-shot invocation may execute tasks, but it must never compete
         # with a long-lived server for periodic schedule ownership.
-        driver = _runtime_driver(application, card=card, enable_cron=False)
+        from ._learning_runtime import with_skill_learning
+
+        driver = with_skill_learning(_runtime_driver(application, card=card, enable_cron=False), application)
         validate_agent_principal_runtime(agent_principal, driver.info)
         session_id = uuid.uuid4().hex
         await driver.create_session(
@@ -632,6 +642,8 @@ def _build_fastapi_app(
 
         # The eval service above keeps the raw driver so eval runs are never
         # captured as production traffic.
+        from .runtime_event_log import response_events_for
+
         app = create_neutral_app(
             with_eval_capture(driver, application),
             request_timeout=request_timeout,
@@ -651,6 +663,7 @@ def _build_fastapi_app(
             playground_studio_service=PlaygroundStudioService(Path(artifact) / "source", mode=application.mode, framework=application.framework) if playground_enabled else None,
             authenticator=authenticator,
             a2a_task_store=_a2a_task_store(application),
+            response_events=response_events_for(application),
         )
     instrument_fastapi(app, telemetry)
     _attach_library_lifecycle(app, Path(artifact).resolve() / "source")

@@ -47,7 +47,6 @@ _FACTORY_PHASES = frozenset(
     {
         "framework_extension",
         "session_store",
-        "checkpointer",
         "asset_store",
         "credential_provider",
         "http_routes",
@@ -55,9 +54,9 @@ _FACTORY_PHASES = frozenset(
         "telemetry_exporter",
         "resource",
         "custom_store",
-        "task_store",
-        "cron_store",
         "memory_store",
+        "durability_store",
+        "durability_codec",
         "skill_source",
     }
 )
@@ -67,15 +66,17 @@ _IMPROVEMENT_PHASES = frozenset({"eval_capture", "eval_redact"})
 _REGISTRATION_ATTRIBUTE = "__harnest_lifecycle_registration__"
 _STORAGE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9._~-]{0,63}$")
 _STORAGE_PHASES = frozenset(
-    {"session_store", "checkpointer", "asset_store", "custom_store", "task_store", "cron_store", "memory_store"}
+    {
+        "session_store", "asset_store", "custom_store",
+        "memory_store", "durability_store", "durability_codec",
+    }
 )
 _DECORATOR_PATHS = {
     "session_store": "storage.sessions",
-    "checkpointer": "storage.checkpoints",
     "asset_store": "storage.assets",
-    "task_store": "storage.tasks",
-    "cron_store": "storage.cron",
     "memory_store": "storage.memory",
+    "durability_store": "storage.durability",
+    "durability_codec": "storage.durability_codec",
     "before_invoke": "agent.before",
     "after_invoke": "agent.after",
     "on_event": "agent.on_event",
@@ -240,10 +241,9 @@ class _StorageDecorators:
     """Namespace storage roles while retaining distributed file discovery."""
 
     sessions = _PhaseDecorator("session_store")
-    checkpoints = _PhaseDecorator("checkpointer")
-    tasks = _PhaseDecorator("task_store")
-    cron = _PhaseDecorator("cron_store")
     memory = _PhaseDecorator("memory_store")
+    durability = _PhaseDecorator("durability_store")
+    durability_codec = _PhaseDecorator("durability_codec")
 
     def assets(self, name: str, *, order: int = 0) -> Callable[[_Hook], _Hook]:
         """Declare one named asset authority assembled into the registry."""

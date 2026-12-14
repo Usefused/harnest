@@ -14,7 +14,7 @@ def write_session_store(root: Path) -> None:
     (lifecycle / "checkpoints.py").write_text(
         "from harnest.checkpoint import MemoryStore\n"
         "from harnest import lifecycle\n"
-        "@lifecycle.storage.checkpoints\n"
+        "@lifecycle.storage.durability\n"
         "def checkpointer(): return MemoryStore()\n",
         encoding="utf-8",
     )

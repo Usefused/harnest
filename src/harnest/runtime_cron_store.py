@@ -51,7 +51,7 @@ class StoredCronRuntime:
 
         self._manager._require_ready()
         if not self._enabled or self._store is None:
-            raise CronUnavailableError("configure lifecycle.storage.cron and use harnest serve")
+            raise CronUnavailableError("configure lifecycle.storage.durability and use harnest serve")
         return self._user_id if self._user_id is not None else context.current().user_id
 
     def _audit(self, operation: str, outcome: str) -> None:

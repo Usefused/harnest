@@ -9,7 +9,13 @@ from .compile_selection import FILENAME
 _PROJECT_FILES = frozenset({
     "config.yaml", "server.yaml", "agent-card.yaml", "pyproject.toml",
     "harnest.lock", "harnest-runtime.lock", FILENAME,
+    # Compiled units: the startup cache check hashes these against the build.
+    "go.mod", "go.sum", "package.json", "package-lock.json",
 })
+_SOURCE_SUFFIXES = frozenset({".py", ".pyi", ".go"})
+# JavaScript is common in UI assets, so it is only source inside unit folders.
+_UNIT_SCRIPT_SUFFIXES = frozenset({".ts", ".js"})
+_UNIT_FOLDERS = frozenset({"tools", "tasks", "cron", "lib"})
 
 
 def compile_source_paths(root: Path) -> frozenset[Path]:
@@ -58,7 +64,7 @@ def _agent_scopes(root: Path) -> frozenset[Path]:
 
 def _included_file(path: Path, root: Path, scopes: frozenset[Path], trees: list[Path]) -> bool:
     """Apply inclusion rules independently of the stricter shared exclusion policy."""
-    if path.suffix in {".py", ".pyi"}:
+    if path.suffix in _SOURCE_SUFFIXES or _unit_script(path, root):
         return True
     if path.parent == root and path.name in _PROJECT_FILES:
         return True
@@ -67,6 +73,15 @@ def _included_file(path: Path, root: Path, scopes: frozenset[Path], trees: list[
     if _evaluation_file(path, scopes):
         return True
     return any(path == tree or tree in path.parents for tree in trees)
+
+
+def _unit_script(path: Path, root: Path) -> bool:
+    """Include JS/TS units and shared code, but not scripts elsewhere."""
+
+    if path.suffix not in _UNIT_SCRIPT_SUFFIXES:
+        return False
+    parts = path.relative_to(root).parts
+    return len(parts) > 1 and parts[0] in _UNIT_FOLDERS
 
 
 def _evaluation_file(path: Path, scopes: frozenset[Path]) -> bool:

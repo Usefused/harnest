@@ -13,6 +13,7 @@ from ...context import activate_context, derive_agent_context
 from ...lifecycle import LifecycleListener
 from ...mcp_context import _is_governed_mcp_operation
 from ...tool_arguments import callable_argument_names, unknown_argument_error
+from ..._tool_call import set_tool_call_id
 from ...tool_lifecycle import (
     ToolCallRequest,
     ToolLifecycleContext,
@@ -42,6 +43,8 @@ class ADKPortableToolLifecyclePlugin(BasePlugin):
 
         from ...agent_principal import require_capability
 
+        # Bound before any early return so every call, governed or not, sees it.
+        set_tool_call_id(getattr(tool_context, "function_call_id", None))
         require_capability(tool, name=_tool_name(tool))
 
         argument_error = unknown_argument_error(
@@ -86,6 +89,7 @@ class ADKPortableToolLifecyclePlugin(BasePlugin):
         """Transform native output once and preserve later plugins if unchanged."""
 
         del tool_args
+        set_tool_call_id(None)
         if _already_governed(tool):
             return None
         with _tool_agent_scope(tool_context):
@@ -110,6 +114,7 @@ class ADKPortableToolLifecyclePlugin(BasePlugin):
         """Notify portable observers while leaving ADK's failure authoritative."""
 
         del tool_args
+        set_tool_call_id(None)
         if _already_governed(tool):
             return
         with _tool_agent_scope(tool_context):

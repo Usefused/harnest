@@ -421,7 +421,7 @@ class AuthoredLibraryTests(unittest.TestCase):
                 "from harnest import lifecycle\n"
                 "@lifecycle.storage.sessions\n"
                 "def sessions(): return store\n"
-                "@lifecycle.storage.checkpoints\n"
+                "@lifecycle.storage.durability\n"
                 "def checkpoints(): return store\n",
             )
             self._write(

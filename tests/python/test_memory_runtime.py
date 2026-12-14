@@ -78,7 +78,7 @@ class MemoryDiscoveryTests(unittest.TestCase):
                 "from harnest import lifecycle\n"
                 "from harnest.checkpoint import MemoryStore\n"
                 "from harnest.memory import InMemoryStore\n"
-                "@lifecycle.storage.sessions\n@lifecycle.storage.checkpoints\n"
+                "@lifecycle.storage.sessions\n@lifecycle.storage.durability\n"
                 "def sessions():\n    return MemoryStore()\n"
                 "@lifecycle.storage.memory\n"
                 "def memories():\n    return InMemoryStore()\n"
@@ -93,7 +93,7 @@ class MemoryDiscoveryTests(unittest.TestCase):
             root = Path(directory)
             (root / "storage.py").write_text(
                 "from harnest import lifecycle\nfrom harnest.checkpoint import MemoryStore\n"
-                "@lifecycle.storage.sessions\n@lifecycle.storage.checkpoints\n"
+                "@lifecycle.storage.sessions\n@lifecycle.storage.durability\n"
                 "def sessions():\n    return MemoryStore()\n"
                 "@lifecycle.storage.memory\ndef bad():\n    return object()\n"
             )

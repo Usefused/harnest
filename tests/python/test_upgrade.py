@@ -1,3 +1,5 @@
+"""Verify repository upgrade planning, rewrites and ownership checks."""
+
 import os
 import tempfile
 import tomllib
@@ -22,7 +24,7 @@ class RepositoryUpgradeTests(unittest.TestCase):
             apply_upgrade(plan_upgrade(root))
             path = root / "lib" / "provider.py"
             self.write(path,
-                "from harnest.task_storage import TaskRecord as Job, TaskStore\n"
+                "from harnest.task_storage import TaskRecord as Job, TaskStoreConflictError\n"
                 "import harnest.task_storage\n"
                 "import harnest.task_storage as records\n"
                 "from harnest import task_storage as storage\n"
@@ -35,7 +37,7 @@ class RepositoryUpgradeTests(unittest.TestCase):
             self.assertFalse(plan.blockers)
             apply_upgrade(plan)
             migrated = path.read_text(encoding="utf-8")
-            self.assertIn("from harnest.task import TaskRecord as Job, TaskStore", migrated)
+            self.assertIn("from harnest.task import TaskRecord as Job, TaskStoreConflictError", migrated)
             self.assertIn("import harnest.task\n", migrated)
             self.assertIn("import harnest.task as records", migrated)
             self.assertIn("import harnest.task as storage", migrated)
@@ -429,7 +431,7 @@ class RepositoryUpgradeTests(unittest.TestCase):
             self.assertFalse((root / "server.yaml").exists())
             self.assertTrue((root / "mcp_servers").is_dir())
 
-    def test_partial_storage_is_a_manual_blocker(self):
+    def test_session_only_storage_uses_default_durability(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self.legacy_agent(root)
@@ -442,9 +444,67 @@ class RepositoryUpgradeTests(unittest.TestCase):
 
             plan = plan_upgrade(root)
 
-        self.assertTrue(
-            any("add @checkpointer manually" in value for value in plan.blockers)
-        )
+        self.assertFalse(plan.blockers)
+
+    def test_upgrade_merges_separate_factories_for_one_shared_binding(self):
+        """Several thin wrappers around one provider are unambiguous."""
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.legacy_agent(root)
+            roles = ("sessions", "checkpoints", "tasks", "cron")
+            self.write(root / "extensions" / "storage.py",
+                       "from harnest import lifecycle\nfrom harnest.store import MemoryStore\n"
+                       "shared = MemoryStore()\n" + "".join(
+                           f"@lifecycle.storage.{role}\ndef {role}(): return shared\n" for role in roles))
+            apply_upgrade(plan_upgrade(root))
+            text = (root / "lifecycle" / "storage.py").read_text()
+            self.assertEqual(text.count("@lifecycle.storage.durability"), 1)
+            self.assertEqual(text.count("@lifecycle.storage."), 2)
+            self.assertEqual(plan_upgrade(root).actions, ())
+
+    def test_upgrade_preserves_configured_managed_durability(self):
+        """An old memory checkpoint decorator must not override configured SQLite."""
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.legacy_agent(root)
+            config = root / "config.yaml"
+            config.write_text(config.read_text() + "  durability: {store: sqlite}\n")
+            self.write(root / "extensions" / "storage.py",
+                       "from harnest import lifecycle\nfrom harnest.store import MemoryStore\n"
+                       "@lifecycle.storage.sessions\n@lifecycle.storage.checkpoints\n"
+                       "def state(): return MemoryStore()\n")
+            apply_upgrade(plan_upgrade(root))
+            text = (root / "lifecycle" / "storage.py").read_text()
+            self.assertIn("@lifecycle.storage.sessions", text)
+            self.assertNotIn("@lifecycle.storage.durability", text)
+            self.assertNotIn("@lifecycle.storage.checkpoints", text)
+            self.assertEqual(plan_upgrade(root).actions, ())
+
+    def test_durability_upgrade_collapses_worker_roles_and_warns_before_cutover(self):
+        """Migrate the generated session and queue factories without importing them."""
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.legacy_agent(root)
+            self.write(root / "extensions" / "storage.py",
+                       "from harnest import lifecycle as hooks\n"
+                       "from harnest.store import MemoryStore\n"
+                       "from harnest.task import PostgresTaskStore\n"
+                       "@hooks.storage.sessions\n@hooks.storage.checkpoints\n"
+                       "def state(): return MemoryStore()\n"
+                       "@hooks.storage.tasks\n@hooks.storage.cron\n"
+                       "def work(): return PostgresTaskStore('unused')\n")
+            plan = plan_upgrade(root)
+            self.assertFalse(plan.blockers)
+            self.assertIn("in-flight runs", " ".join(plan.warnings))
+            apply_upgrade(plan)
+            text = (root / "lifecycle" / "storage.py").read_text()
+            self.assertEqual(text.count("@hooks.storage.durability"), 1)
+            self.assertNotIn("@hooks.storage.checkpoints", text)
+            self.assertIn("from harnest.store import PostgresStore as PostgresTaskStore", text)
+            self.assertEqual(plan_upgrade(root).actions, ())
 
     def test_new_storage_path_after_planning_invalidates_apply(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -761,7 +821,7 @@ class RepositoryUpgradeTests(unittest.TestCase):
             self.assertIn("@context.provider('memory')", tool)
             self.assertIn("from harnest import lifecycle", storage)
             self.assertIn("@lifecycle.storage.sessions", storage)
-            self.assertIn("@lifecycle.storage.checkpoints", storage)
+            self.assertIn("@lifecycle.storage.durability", storage)
             self.assertEqual(
                 storage.count('@lifecycle.storage.assets("default")'), 2
             )

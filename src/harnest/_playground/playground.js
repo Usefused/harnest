@@ -1202,8 +1202,38 @@ function renderTrace(trace) {
   ui.traceStatus.textContent = trace?.status || "Idle";
   ui.traceStatus.dataset.status = trace?.status || "idle";
   ui.traceId.textContent = trace?.id || "Not created";
+  if (trace?.id && runtime.sessionId) void loadRecordedSteps(trace, runtime.sessionId, ui.token.value);
   for (const entry of trace?.entries || []) {
     if (entry.category !== "log") ui.traceTimeline.append(traceEntry(entry));
+  }
+}
+
+/** Fetch only step names and completion times for the still-selected run. */
+async function loadRecordedSteps(trace, sessionId, token) {
+  const query = new URLSearchParams({ sessionId });
+  const steps = [];
+  try {
+    do {
+      const path = `${endpoints.responses}/${encodeURIComponent(trace.id)}/steps?${query}`;
+      const page = await (await api(path, { method: "GET" })).json();
+      if (!selectionMatches(sessionId, token) || ui.traceId.textContent !== trace.id) return;
+      steps.push(...page.steps);
+      if (!page.nextCursor) break;
+      query.set("cursor", page.nextCursor);
+    } while (true);
+  } catch {
+    // Transient runs and older servers have no durable history.
+    return;
+  }
+  ui.traceTimeline.querySelectorAll('[data-category="step"]').forEach(item => item.remove());
+  for (const step of steps.sort((a, b) => a.completedAt - b.completedAt)) {
+    const item = traceEntry({ category: "step", message: step.name });
+    item.querySelector("small").textContent = "Recorded step";
+    const time = item.querySelector("time");
+    const completed = new Date(step.completedAt * 1000);
+    time.dateTime = completed.toISOString();
+    time.textContent = completed.toLocaleTimeString();
+    ui.traceTimeline.append(item);
   }
 }
 

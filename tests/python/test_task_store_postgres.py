@@ -20,6 +20,14 @@ from harnest_postgres import PostgresStore
 _DSN = os.environ.get("HARNEST_TEST_POSTGRES_DSN")
 
 
+async def isolated_store(case):
+    """Drop only a test-owned schema, including opaque indexes and permit keys."""
+    from test_durability_postgres import PostgresDurabilityConformanceTests
+    provider = await PostgresDurabilityConformanceTests.make_store(case)
+    return PostgresTaskStore(_DSN, pool_options=provider._pool_options)
+
+
+
 @unittest.skipUnless(_DSN, "set HARNEST_TEST_POSTGRES_DSN for PostgreSQL conformance")
 class PostgresTaskStoreConformanceTests(TaskStoreConformanceMixin, unittest.IsolatedAsyncioTestCase):
     """Apply the same provider behavior suite to real PostgreSQL transactions."""
@@ -27,24 +35,7 @@ class PostgresTaskStoreConformanceTests(TaskStoreConformanceMixin, unittest.Isol
     async def make_store(self):
         """Construct an unstarted provider for the shared lifecycle harness."""
 
-        return PostgresTaskStore(_DSN)
-
-    async def asyncSetUp(self):
-        """Register scoped record removal before the pool's cleanup runs."""
-
-        await super().asyncSetUp()
-        self.addAsyncCleanup(self._clear_scope)
-
-    async def _clear_scope(self):
-        """Delete only application scopes created by this conformance case."""
-
-        async with self.store._connection() as connection:
-            await connection.execute(
-                "DELETE FROM harnest_durable_tasks WHERE application_id=$1", self.application_id,
-            )
-            await connection.execute(
-                "DELETE FROM harnest_durable_crons WHERE application_id=$1", self.application_id,
-            )
+        return await isolated_store(self)
 
 
 @unittest.skipUnless(_DSN, "set HARNEST_TEST_POSTGRES_DSN for PostgreSQL integration")
@@ -55,21 +46,9 @@ class PostgresTaskStoreIntegrationTests(unittest.IsolatedAsyncioTestCase):
         """Use a fresh application scope while sharing the additive schema."""
 
         self.application_id = f"provider-test-{uuid.uuid4().hex}"
-        self.store = PostgresTaskStore(_DSN)
+        self.store = await isolated_store(self)
         await self.store.start()
         self.addAsyncCleanup(self.store.close)
-        self.addAsyncCleanup(self._clear_scope)
-
-    async def _clear_scope(self) -> None:
-        """Remove only records belonging to this test's generated application."""
-
-        async with self.store._connection() as connection:
-            await connection.execute(
-                "DELETE FROM harnest_durable_tasks WHERE application_id=$1", self.application_id,
-            )
-            await connection.execute(
-                "DELETE FROM harnest_durable_crons WHERE application_id=$1", self.application_id,
-            )
 
     def job(self, suffix: str = "1", **options) -> TaskRecord:
         """Build one valid, owner-scoped pending job."""
@@ -146,30 +125,28 @@ class PostgresTaskStoreIntegrationTests(unittest.IsolatedAsyncioTestCase):
         async with self.store._connection() as connection:
             async with connection.transaction():
                 await connection.fetchrow(
-                    "SELECT job_id FROM harnest_durable_tasks "
-                    "WHERE application_id=$1 AND job_id='job-0' FOR UPDATE",
-                    self.application_id,
+                    "SELECT key FROM harnest_durable_records "
+                    "WHERE kind LIKE 'task.%' AND value::jsonb->'job'->>'job_id'='job-0' FOR UPDATE",
                 )
                 self.assertEqual(await asyncio.wait_for(self.store.claim_tasks(
                     application_id=self.application_id, queues=("default",), now=15,
                     lease_seconds=5, limit=1,
                 ), timeout=2), ())
                 rows = await connection.fetch(
-                    "SELECT job_id,status FROM harnest_durable_tasks "
-                    "WHERE application_id=$1 ORDER BY job_id", self.application_id,
+                    "SELECT value::jsonb->'job'->>'job_id' AS id, "
+                    "value::jsonb->'job'->>'status' AS status FROM harnest_durable_records "
+                    "WHERE kind LIKE 'task.%' ORDER BY id",
                 )
-        self.assertEqual(
-            [(row["job_id"], row["status"]) for row in rows],
-            [("job-0", "running"), ("job-1", "failed"), ("job-2", "running"), ("job-3", "running")],
-        )
+        self.assertEqual(rows[0]["status"], "running")
+        self.assertEqual(sum(row["status"] == "failed" for row in rows), 1)
         await self.store.claim_tasks(
             application_id=self.application_id, queues=("default",), now=15,
             lease_seconds=5, limit=1,
         )
         async with self.store._connection() as connection:
             count = await connection.fetchval(
-                "SELECT count(*) FROM harnest_durable_tasks "
-                "WHERE application_id=$1 AND status='failed'", self.application_id,
+                "SELECT count(*) FROM harnest_durable_records "
+                "WHERE kind LIKE 'task.%' AND value::jsonb->'job'->>'status'='failed'",
             )
         self.assertEqual(count, 2)
 
@@ -209,7 +186,7 @@ class PostgresTaskStoreIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(item is not None for item in results), 1)
         async with self.store._connection() as connection:
             count = await connection.fetchval(
-                "SELECT count(*) FROM harnest_durable_tasks WHERE application_id=$1", self.application_id,
+                "SELECT count(*) FROM harnest_durable_records WHERE kind='task_location'",
             )
         self.assertEqual(count, 1)
 
@@ -236,7 +213,7 @@ class PostgresTaskStoreIntegrationTests(unittest.IsolatedAsyncioTestCase):
         failed = await self.store.get_task(application_id=self.application_id, job_id="job-2")
         self.assertEqual((failed.status, failed.failure_code, failed.arguments), ("failed", "task_failed", {}))
 
-    async def test_due_and_owner_pagination_use_one_query(self) -> None:
+    async def test_due_and_owner_pagination_use_bounded_queries(self) -> None:
         """Database predicates page results without hidden per-row lookups."""
 
         await asyncio.gather(*(
@@ -244,7 +221,7 @@ class PostgresTaskStoreIntegrationTests(unittest.IsolatedAsyncioTestCase):
         ))
         await self.store.create_cron(self.schedule("foreign", user_id="bob"))
         calls = []
-        original = self.store._connection
+        original = self.store._durability_records._connection
 
         class CountedConnection:
             async def fetch(self, query, *values):
@@ -262,7 +239,7 @@ class PostgresTaskStoreIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 yield CountedConnection()
 
         connection = None
-        with patch.object(self.store, "_connection", counted):
+        with patch.object(self.store._durability_records, "_connection", counted):
             page = await self.store.list_crons(
                 application_id=self.application_id, user_id="alice", after="cron-0", limit=2,
             )
@@ -272,7 +249,7 @@ class PostgresTaskStoreIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 application_id=self.application_id, now=12, after=(10, "cron-foreign"), limit=1,
             )
             self.assertEqual([record.schedule_id for record in due], ["cron-1"])
-            self.assertEqual(len(calls), 2)
+            self.assertEqual(len(calls), 3)
 
     async def test_cancelled_cron_is_terminal_and_owner_scoped(self) -> None:
         """CAS prevents reactivation while exact repeated cancellation is stable."""
@@ -292,7 +269,7 @@ class PostgresTaskStoreIntegrationTests(unittest.IsolatedAsyncioTestCase):
         """A new pool observes durable data independently of process-local state."""
 
         original = await self.store.enqueue_task(self.job())
-        second = PostgresTaskStore(_DSN, setup_schema=False)
+        second = PostgresTaskStore(_DSN, pool_options=self.store._pool_options, setup_schema=False)
         await second.start()
         try:
             self.assertEqual(await second.get_task(

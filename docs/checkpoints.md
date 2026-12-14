@@ -1,13 +1,13 @@
 # Checkpoints and storage ownership
 
-Every compiled agent declares exactly one checkpoint authority with a
-synchronous, zero-argument `@lifecycle.storage.checkpoints` factory. Compilation
-rejects missing, duplicate, raw, framework-mismatched, and hidden providers.
-Changing the provider requires recompiling the immutable agent artifact; the
-running server never rewires storage.
+A synchronous, zero-argument `@lifecycle.storage.durability` factory takes
+precedence over `spec.durability`. With neither present the compiler selects
+memory. Compilation rejects duplicate and framework-mismatched providers.
+Managed checkpoints use a tier 2 durability store. With a tier 1 store,
+compilation warns and uses process-local checkpoints. Workers require tier 2.
 
 `SessionStore` remains the authority for completed multi-turn conversation and
-business state. `CheckpointStore` holds private in-progress execution state:
+business state. The internal `CheckpointStore` adapter manages private
 run status, framework snapshots, pending parallel writes, and resumable wait
 metadata. A session permits one running or waiting invocation. Status changes
 use compare-and-swap so two replicas cannot resume the same run successfully.
@@ -15,6 +15,18 @@ After `begin_run`, every checkpoint operation requires a `RunScope` containing
 the application, authenticated user, session, and run IDs. Built-in stores
 apply the complete scope before returning or mutating data; a bare `run_id` is
 not a checkpoint lookup capability.
+
+The record adapter uses a session-scoped `run_state` document for atomic status,
+checkpoint pointers and wait changes. It archives terminal runs under
+`run_archive` before reusing a slot. Immutable `checkpoint` records contain
+base64-encoded framework bytes. The 4 MiB encoded record limit leaves just
+under 3 MiB for binary data before any extra codec expansion.
+
+A separate `run` lease contains the replayable request and restricted principal
+grants. Recovery fences the previous owner, checks for an already committed
+result and uses the framework adapter to resume an eligible running invocation.
+It never replays a waiting invocation. Persistent session storage is still
+needed for the conversation to survive a process restart.
 
 ## Managed agents
 
@@ -37,7 +49,7 @@ from harnest import lifecycle
 def session_store():
     return store
 
-@lifecycle.storage.checkpoints
+@lifecycle.storage.durability
 def checkpointer():
     return store
 ```
@@ -72,7 +84,8 @@ session boundary; checkpoint payloads remain private.
 
 Built-in choices:
 
-- `MemoryStore`: local development and tests; process loss deletes everything.
+- `MemoryStore` keeps data for the lifetime of one process.
+- `SQLiteDurabilityStore` persists execution records locally. Sessions use their own provider.
 - `PostgresStore`: recommended production backend. The compiled environment
   includes Harnest's release-bounded `asyncpg` driver. It provides transactional
   CAS, advisory session leases, and versioned schema bootstrap.
@@ -109,7 +122,7 @@ checkpoints = LangGraphStore(native_saver)
 graph = builder.compile(checkpointer=checkpoints)
 ```
 
-Return `checkpoints` from `@lifecycle.storage.checkpoints`, and keep a separate
+Return `checkpoints` from `@lifecycle.storage.durability`, and keep a separate
 `SessionStore` factory for committed conversation state. For
 ADK-native ownership, create `ADKStore(session_service)` (from
 `harnest.frameworks.adk`) once in

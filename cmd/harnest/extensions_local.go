@@ -168,7 +168,7 @@ func (a *application) newExtensionInstallCommand() *cobra.Command {
 		Use:   "install SOURCE",
 		Short: "Install a local or PyPI Harnest Extension",
 		Long: `Install a Harnest Extension from a local directory, a complete PyPI
-project name such as harnest-extension-docker, or its short slug such as docker.
+project name such as harnest-extension-threadify, or its short slug such as threadify.
 
 PyPI installs verify the published wheel digest and extension contract without
 executing package code. Harnest materializes that exact release and preserves

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import inspect
+from datetime import timedelta
+from ._claim_controls import ClaimControls
 import math
 import re
 from threading import RLock
 from typing import TYPE_CHECKING, Any, Callable, Generic, Mapping, TypeVar, overload
 
-from ._task_storage import TaskRecord, TaskStore, TaskStoreConflictError
+from ._task_storage import TaskRecord, TaskStoreConflictError
 from .task_store_memory import MemoryTaskStore
 from .task_store_postgres import PostgresTaskStore
 
@@ -32,6 +34,8 @@ class TaskDefinition:
     function: Callable[..., Any] = field(repr=False, compare=False)
     queue: str
     max_retries: int
+    timeout: float | None = None
+    controls: ClaimControls = ClaimControls()
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,15 +104,14 @@ class TaskCallable(Generic[F]):
         self.__qualname__ = definition.function.__qualname__
         self.__module__ = definition.function.__module__
         self.__doc__ = definition.function.__doc__
-        self.__annotations__ = dict(
-            getattr(definition.function, "__annotations__", {})
-        )
+        self.__annotations__ = dict(getattr(definition.function, "__annotations__", {}))
         self.__signature__ = inspect.signature(definition.function)
 
     if TYPE_CHECKING:
         # The authored callable already carries its complete parameter and return types.
         __call__: F
     else:
+
         def __call__(self, *args: Any, **kwargs: Any) -> Any:
             """Execute inline when the author deliberately calls the task itself."""
 
@@ -140,7 +143,14 @@ def task(function: F) -> TaskCallable[F]: ...
 
 @overload
 def task(
-    *, queue: str = "default", max_retries: int = 3
+    *,
+    queue: str = "default",
+    max_retries: int = 3,
+    timeout: float | timedelta | None = None,
+    concurrency_key: str | None = None,
+    concurrency_limit: int = 1,
+    rate_limit: int | tuple[int, float] | None = None,
+    priority: int = 0,
 ) -> Callable[[F], TaskCallable[F]]: ...
 
 
@@ -149,21 +159,31 @@ def task(
     *,
     queue: str = "default",
     max_retries: int = 3,
+    timeout: float | timedelta | None = None,
+    concurrency_key: str | None = None,
+    concurrency_limit: int = 1,
+    rate_limit: int | tuple[int, float] | None = None,
+    priority: int = 0,
 ) -> Any:
     """Mark a callable for queue, scheduling, and retry execution.
 
     Deferred execution uses Harnest workers and the application's configured
-    ``lifecycle.storage.tasks`` provider. Durable storage makes queued work
+    ``lifecycle.storage.durability`` provider. Durable storage makes queued work
     recoverable across restarts; importing this API requires no queue library.
     Direct calls remain ordinary Python calls; ``defer`` is queue execution and
     never promises restoration of a suspended Python frame.
     """
 
+    from ._wake import delay
+
     _validate_options(queue, max_retries)
+    seconds = None if timeout is None else delay(timeout)
+    rate, period = rate_limit if isinstance(rate_limit, tuple) else (rate_limit, 1.0)
+    controls = ClaimControls(concurrency_key, concurrency_limit, rate, period, priority)
 
     def decorate(value: F) -> TaskCallable[F]:
         _validate_function(value)
-        return TaskCallable(TaskDefinition(value, queue, max_retries))
+        return TaskCallable(TaskDefinition(value, queue, max_retries, seconds, controls))
 
     return decorate(function) if function is not None else decorate
 
@@ -213,9 +233,7 @@ def _runtime_for(task_value: TaskCallable[Any]) -> Any:
     with _RUNTIME_LOCK:
         runtime = _RUNTIMES.get(id(task_value))
     if runtime is None:
-        raise TaskUnavailableError(
-            "task defer requires an active compiled Harnest runtime"
-        )
+        raise TaskUnavailableError("task defer requires an active compiled Harnest runtime")
     return runtime
 
 
@@ -268,9 +286,7 @@ def _safe_value(value: Any, *, active: set[int]) -> Any:
             lambda: [_safe_value(item, active=active) for item in value],
             active=active,
         )
-    raise TypeError(
-        f"task arguments must contain only JSON values; got {type(value).__name__}"
-    )
+    raise TypeError(f"task arguments must contain only JSON values; got {type(value).__name__}")
 
 
 def _safe_container(value: Any, factory: Callable[[], Any], *, active: set[int]) -> Any:
@@ -301,9 +317,7 @@ def _validate_function(function: Any) -> None:
         parameter.kind in unsupported
         for parameter in inspect.signature(function).parameters.values()
     ):
-        raise TypeError(
-            "deferred tasks cannot declare positional-only or *args parameters"
-        )
+        raise TypeError("deferred tasks cannot declare positional-only or *args parameters")
 
 
 def _validate_options(queue: Any, max_retries: Any) -> None:
@@ -319,9 +333,7 @@ def _validate_options(queue: Any, max_retries: Any) -> None:
         raise ValueError("task max_retries must be an integer from 0 to 100")
 
 
-def _validate_defer_options(
-    idempotency_key: Any, schedule_in: Any
-) -> None:
+def _validate_defer_options(idempotency_key: Any, schedule_in: Any) -> None:
     """Bound scheduling controls before they reach the durable queue."""
 
     if idempotency_key is not None and (
@@ -329,9 +341,7 @@ def _validate_defer_options(
         or not idempotency_key.strip()
         or len(idempotency_key) > 512
     ):
-        raise ValueError(
-            "task idempotency_key must be non-empty text of at most 512 characters"
-        )
+        raise ValueError("task idempotency_key must be non-empty text of at most 512 characters")
     if schedule_in is not None and (
         isinstance(schedule_in, bool)
         or not isinstance(schedule_in, (int, float))
@@ -349,7 +359,6 @@ __all__ = [
     "TaskDefinition",
     "TaskHandle",
     "TaskRecord",
-    "TaskStore",
     "TaskStoreConflictError",
     "TaskUnavailableError",
     "safe_task_result",

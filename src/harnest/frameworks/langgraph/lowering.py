@@ -18,6 +18,7 @@ from typing import Annotated, Any, TypedDict
 
 from ...agent import AgentDefinition, _AdvancedAgentDefinition
 from ...durable import is_durable_tool
+from ..._tool_call import tool_call_scope
 from .durable import langgraph_durable_callable
 from ...graph import (
     START,
@@ -126,7 +127,8 @@ def _langchain_tools(values: Sequence[Any]) -> list[Any]:
                 if is_durable_tool(value)
                 else value
             )
-            native = _strict_langchain_tool(langchain_tool(runtime_value))
+            from ..._journal import async_boundary
+            native = _strict_langchain_tool(langchain_tool(async_boundary(runtime_value)))
             result.append(_retain_tool_permissions(value, native))
         else:
             raise TypeError(
@@ -407,16 +409,24 @@ def _langgraph_agent_scope_middleware(agent_name: str) -> Any:
                 return handler(_project_principal_tools(request))
 
         async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
-            with _managed_agent_scope(agent_name):
+            with _managed_agent_scope(agent_name), tool_call_scope(_tool_call_id(request)):
                 _require_principal_tool(request)
                 return await handler(request)
 
         def wrap_tool_call(self, request: Any, handler: Any) -> Any:
-            with _managed_agent_scope(agent_name):
+            with _managed_agent_scope(agent_name), tool_call_scope(_tool_call_id(request)):
                 _require_principal_tool(request)
                 return handler(request)
 
     return HarnestAgentScopeMiddleware()
+
+
+def _tool_call_id(request: Any) -> str | None:
+    """Read LangChain's ToolCall id, which LangGraph keeps in checkpoints."""
+
+    call = getattr(request, "tool_call", None)
+    value = call.get("id") if isinstance(call, Mapping) else None
+    return value if isinstance(value, str) else None
 
 
 def _project_principal_tools(request: Any) -> Any:

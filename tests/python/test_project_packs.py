@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest.mock import patch
 
@@ -44,6 +45,24 @@ def run(arguments):
     """Run `harnest pack ...` in process and capture its output streams."""
     output, errors = io.StringIO(), io.StringIO()
     return run_pack_command([str(item) for item in arguments], stdout=output, stderr=errors), output.getvalue(), errors.getvalue()
+
+
+_LEARNING_HOOK = textwrap.dedent("""\
+    from harnest.authoring import ChangePlan, ProjectPack
+    from pydantic import BaseModel
+
+    class Options(BaseModel):
+        private: bool = False
+
+    pack = ProjectPack(1, options=Options, learning={"skills": {"scope": "team"}})
+
+    @pack.initialize
+    def initialize(ctx):
+        if not ctx.options.private:
+            return ChangePlan()
+        return ChangePlan(ctx.yaml.set("config.yaml", key=("spec", "learning", "skills"),
+                                       value={"scope": "user", "requireOutcome": True}))
+""")
 
 
 _TEMPLATE_CLI = '''"""Stand in for the existing native template downloader at the process boundary."""
@@ -121,6 +140,8 @@ class ProjectPackTemplateTests(unittest.TestCase):
 
     def test_cli_template_preview_and_apply(self):
         """`harnest init --pack` forwards template flags without sending a default framework."""
+        with (self.pack_root / 'pack.yaml').open('a') as manifest:
+            manifest.write('units: {go: {mode: serve}}\n')
         flags = ['init', self.root, '--pack', self.pack_root, '--harnest', self.harnest,
                  '--template', 'sales', '--template-sha256', 'b' * 64]
         status, output, errors = run([*flags, '--dry-run', '--json'])
@@ -130,6 +151,8 @@ class ProjectPackTemplateTests(unittest.TestCase):
         self.assertEqual(run(flags)[0], 0)
         receipt = json.loads((self.root / 'forwarded.json').read_text())
         self.assertEqual(receipt['template'], 'sales')
+        config = yaml.safe_load((self.root / 'config.yaml').read_text())
+        self.assertEqual(config['spec']['units'], {'go': {'mode': 'serve'}})
         self.assertEqual(receipt['sha256'], 'b' * 64)
         self.assertEqual(json.loads((self.root / 'harnest-packs.lock').read_text())['packs'], {'team': 1})
 
@@ -202,6 +225,99 @@ class ProjectPackIntegrationTests(unittest.TestCase):
         self.assertEqual(plan.blockers, ())
         apply_project_plan(plan)
         return plan
+
+    def test_learning_policy_precedence_and_upgrade(self):
+        """Check YAML, Python and initializer defaults through the same CLI path."""
+        folder = self.root.parent / "policy"
+        folder.mkdir()
+        policy = {
+            "enabled": True, "minSuccessfulRuns": 3, "scope": "organization",
+            "requireOutcome": True, "approval": "automatic", "evaluation": "required",
+        }
+        header = "apiVersion: harnest.dev/pack/v1\nname: policy\nversion: '1.0'\ntitle: Policy\n"
+        (folder / "pack.yaml").write_text(header + yaml.safe_dump({"learning": {"skills": policy}}))
+        status, output, errors = run(["validate", folder])
+        self.assertEqual(status, 0, errors)
+        self.assertIn("project hooks: none", output)
+        self.assertEqual(json.loads(output.split("skill learning: ")[1].splitlines()[0]), policy)
+
+        def initialize(name, *options):
+            """Exercise the same CLI path for each source of defaults."""
+            root = self.root.parent / name
+            args = [root, "--pack", folder, "--harnest", self.binary]
+            status, _, errors = run(["init", *args, "--minimal", *options])
+            self.assertEqual(status, 0, errors)
+            return yaml.safe_load((root / "config.yaml").read_text())["spec"]["learning"]["skills"]
+
+        self.assertEqual(initialize("manifest"), policy)
+        root = self.root.parent / "manifest"
+        config = root / "config.yaml"
+        data = yaml.safe_load(config.read_text())
+        data["spec"]["learning"]["skills"] = False
+        config.write_text(yaml.safe_dump(data))
+        (folder / "pack.yaml").write_text(header + "learning: {skills: true}\n")
+        status, _, errors = run(["upgrade", root, "--pack", folder, "--harnest", self.binary, "--apply"])
+        self.assertEqual(status, 0, errors)
+        self.assertIs(yaml.safe_load(config.read_text())["spec"]["learning"]["skills"], False)
+
+        (folder / "pack.py").write_text(_LEARNING_HOOK)
+        self.assertIsNone(load_pack(folder, import_project=False).project)
+        planner = self.planner(packs=[load_pack(folder).project])
+        for name, options, expected in (
+            ("shared", [], {"scope": "team"}),
+            ("private", ["--option", "private=true"], {"scope": "user", "requireOutcome": True}),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(initialize(name, *options), expected)
+                plan = planner.plan_upgrade(self.root.parent / name)
+                self.assertFalse(plan.blockers)
+                self.assertFalse(plan.changes)
+
+    def test_unit_defaults_without_hooks_preserve_agent_choices_on_upgrade(self):
+        """Exercise manifest-only init and upgrade through the real scaffold and runtime reader."""
+        from harnest.compiled_units import load_compiled_units, read_settings
+
+        folder = self.root.parent / "defaults"
+        folder.mkdir()
+        manifest = folder / "pack.yaml"
+        header = "apiVersion: harnest.dev/pack/v1\nname: defaults\nversion: '1.0'\ntitle: Defaults\n"
+        manifest.write_text(header + "units: {node: {timeoutSeconds: 20}}\n")
+        args = [self.root, "--pack", folder, "--harnest", self.binary]
+        status, _, errors = run(["init", *args, "--minimal"])
+        self.assertEqual(status, 0, errors)
+        config = self.root / "config.yaml"
+        data = yaml.safe_load(config.read_text())
+        self.assertEqual(data["spec"]["units"], {"node": {"timeoutSeconds": 20}})
+        self.assertIsNone(load_compiled_units(self.root))
+
+        data["spec"]["units"]["node"]["timeoutSeconds"] = 12
+        config.write_text(yaml.safe_dump(data))
+        manifest.write_text(header + "units: {node: {timeoutSeconds: 25, maxConcurrency: 4}, go: {mode: serve}}\n")
+        status, _, errors = run(["upgrade", *args, "--apply"])
+        self.assertEqual(status, 0, errors)
+        spec = yaml.safe_load(config.read_text())["spec"]
+        node = read_settings(spec, "node")
+        self.assertEqual((node.timeout_seconds, node.max_concurrency, node.mode), (12, 4, "serve"))
+        self.assertEqual(read_settings(spec, "go").mode, "serve")
+        plan = self.planner(packs=[load_pack(folder).project]).plan_upgrade(self.root)
+        self.assertFalse(plan.blockers)
+        self.assertEqual(plan.changes, ())
+
+    def test_custom_programs_in_yaml_and_python_packs(self):
+        """A Python declaration replaces one language while other YAML defaults survive."""
+        program = {"artifact": "build/tools.jar", "build": ["./gradlew", "shadowJar"],
+                   "command": ["java", "-jar", "{artifact}"], "mode": "serve"}
+        folder = write_pack(self.root.parent / "programs", "programs",
+                            "from harnest.authoring import ProjectPack\n"
+                            f"pack = ProjectPack(1, units={{'java': {program!r}}})\n")
+        with (folder / "pack.yaml").open("a") as manifest:
+            manifest.write(yaml.safe_dump({"units": {"java": {"artifact": "old"}, "rust": {
+                "build": ["cargo", "build"], "artifact": "target/debug/tool", "suffixes": [".rs"]}}}))
+        status, _, errors = run(["init", self.root, "--pack", folder, "--harnest", self.binary, "--minimal"])
+        self.assertEqual(status, 0, errors)
+        defaults = yaml.safe_load((self.root / "config.yaml").read_text())["spec"]["units"]
+        self.assertEqual(defaults["java"], program)
+        self.assertEqual(defaults["rust"]["suffixes"], [".rs"])
 
     def test_init_preview_is_read_only_and_options_are_typed(self):
         plan = self.planner().plan_init(self.root, options={'acme': {'team': 'support', 'environment': 'production'}})

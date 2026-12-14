@@ -1,1 +1,1 @@
-"""Private implementation modules for the official RAG extension."""
+"""Private implementation modules for the example RAG extension."""

@@ -53,7 +53,7 @@ export function evaluationFields(form, metrics) {
 export function executionFields(form, action) {
   const input=field(form,"Prompt for the agent","",{multiline:true,rows:3,placeholder:"What can you help me with?"});
   const port=field(form,"Local server port","1907",{type:"number",min:1024,max:65535});
-  const extension=field(form,"Extension package or slug","docker",{placeholder:"docker, rag, hatchet, or a package name"});
+  const extension=field(form,"Extension package or slug","threadify",{placeholder:"threadify or a package name"});
   const trajectory=select(form,"Tool trajectory matching",[["business","Business · required calls in order"],["strict","Strict · exact authored call sequence"]],"business");
   const profile=select(form,"Dependency profile",[["runtime","Runtime · serving dependencies"],["compile","Compile · artifact creation"],["development","Development · local testing"],["eval","Evaluation · scoring dependencies"]],"runtime");
   const hint=el("p","","empty-note");form.append(hint);

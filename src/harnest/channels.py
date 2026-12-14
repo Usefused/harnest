@@ -2,10 +2,8 @@
 
 A channel lets a user message a Harnest agent through a chat platform (Slack,
 Teams, or a custom system) with the agent replying in the same conversation.
-This module defines the transport-agnostic contract only: no platform, and no
-provider such as Fused, is a dependency of anything here. Concrete platforms
-are shipped as extensions that register a ChannelAdapter factory under their
-own name; Harnest core never imports a specific extension.
+Platform integrations register a ChannelAdapter factory under their own name.
+The core runtime stays independent of transport and provider SDKs.
 """
 
 from __future__ import annotations
@@ -43,10 +41,7 @@ class ChannelBinding:
     """Local policy connecting one platform conversation scope to this agent.
 
     ``extension`` names the registered ChannelAdapter factory that owns the
-    platform transport (for example a Fused-backed Slack extension, or a
-    direct-API extension); the binding itself never depends on how that
-    extension talks to the platform. Empty allow-lists mean nothing is
-    authorized yet, not that everything is; an adapter must fail closed.
+    platform transport. An adapter must fail closed when an allow-list is empty.
     """
 
     platform: str

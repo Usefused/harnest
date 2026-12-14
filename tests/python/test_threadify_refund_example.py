@@ -84,12 +84,13 @@ class ThreadifyRefundExampleTests(unittest.IsolatedAsyncioTestCase):
         sdk = ModuleType("threadify")
         sdk.ThreadifyError = _ThreadifyError
         sdk.WaitOptions = lambda **values: SimpleNamespace(**values)
-        with patch.dict(sys.modules, {"threadify": sdk}):
+        self.integration = SimpleNamespace(join_thread=AsyncMock(side_effect=self._open_workflow))
+        extension = SimpleNamespace(threadify=self.integration)
+        with patch.dict(sys.modules, {"threadify": sdk, "harnest.extensions.threadify": extension}):
             self.tool_module = _load("refund_tool_example", _ROOT / "tools/issue_refund.py")
         self.tool = inspect.unwrap(self.tool_module.issue_refund)
         self.calls: list[str] = []
         self.workflow = _Workflow(self.calls)
-        self.integration = SimpleNamespace(join_workflow=AsyncMock(side_effect=self._open_workflow))
         self.order = {
             "id": "O-42", "amount": 42, "currency": "GBP", "thread_id": "thread-42",
         }
@@ -126,7 +127,6 @@ class ThreadifyRefundExampleTests(unittest.IsolatedAsyncioTestCase):
             patch.object(self.tool_module.context, "current", return_value=SimpleNamespace(
                 user_id="alice", invocation_id="turn-1",
             )),
-            patch.object(self.tool_module.context, "resource", return_value=self.integration),
             patch.object(self.tool_module, "request_human_approval", self._approval),
             patch.object(self.tool_module, "_authorized_order", AsyncMock(return_value=self.order)),
             patch.object(self.tool_module, "_issue", AsyncMock(side_effect=self._issue)),

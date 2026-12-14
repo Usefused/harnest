@@ -15,11 +15,13 @@
     "credentials",
     "cron",
     "decisions",
+    "durability",
     "durable",
     "evaluation",
     "extensions",
     "graph",
     "http",
+    "learning",
     "lifecycle",
     "logging",
     "mcp",
@@ -117,6 +119,7 @@
   "harnest.authoring": [
     "ChangeKind",
     "ChangePlan",
+    "LearningConfig",
     "Pack",
     "PackCommand",
     "PackManifest",
@@ -126,6 +129,7 @@
     "ProjectPack",
     "ProjectPlan",
     "ProjectPlanner",
+    "SkillPolicy",
     "WritePolicy",
     "apply_project_plan",
     "load_pack",
@@ -265,7 +269,6 @@
     "CronNotFoundError",
     "CronRecord",
     "CronRuntimeError",
-    "CronStore",
     "CronStoreConflictError",
     "CronUnavailableError",
     "cancel",
@@ -278,6 +281,23 @@
     "resume",
     "update"
   ],
+  "harnest.durability": [
+    "ClaimControls",
+    "ControlledDurabilityStore",
+    "DurabilityCodec",
+    "DurabilityCodecError",
+    "DurabilityError",
+    "DurabilityStore",
+    "DurabilityTierError",
+    "LeasedDurabilityStore",
+    "MemoryDurabilityStore",
+    "Page",
+    "PostgresDurabilityStore",
+    "Record",
+    "RedisDurabilityStore",
+    "SQLiteDurabilityStore",
+    "durability_tier"
+  ],
   "harnest.durable": [
     "FrameworkDurableCall",
     "FrameworkDurableSuspended",
@@ -285,7 +305,11 @@
     "ResumeArtifact",
     "current_framework_durable_call",
     "framework_durable_call",
-    "is_durable_tool"
+    "is_durable_tool",
+    "signal",
+    "sleep",
+    "step",
+    "wait_for_signal"
   ],
   "harnest.evaluation": [
     "EVAL_TRAJECTORIES",
@@ -329,6 +353,12 @@
     "HTTPLifecycleError",
     "HTTPResponseHead",
     "HTTPRouteError"
+  ],
+  "harnest.learning": [
+    "SkillCandidate",
+    "SkillEvaluation",
+    "SkillLearning",
+    "SkillReview"
   ],
   "harnest.lifecycle": [
     "CoverageLevel",
@@ -512,7 +542,6 @@
     "TaskDefinition",
     "TaskHandle",
     "TaskRecord",
-    "TaskStore",
     "TaskStoreConflictError",
     "TaskUnavailableError",
     "safe_task_result",
@@ -530,6 +559,7 @@
   "harnest.testing": [
     "AgentTestError",
     "ChannelStoreConformanceMixin",
+    "DurabilityStoreConformanceMixin",
     "MemoryStoreConformanceMixin",
     "SmokeClient",
     "TaskStoreConformanceMixin",
@@ -569,18 +599,6 @@
     "MemoryScope",
     "MemoryStorageError",
     "MemoryStore"
-  ],
-  "harnest_fused": [
-    "FusedCLIError",
-    "FusedChannelAdapter",
-    "FusedChannelConfig",
-    "FusedChannelReceiver",
-    "FusedEventMapping",
-    "FusedMCPClient",
-    "FusedSetupResult",
-    "FusedSlackReplySender",
-    "OpenAPISpec",
-    "slack_mention"
   ],
   "harnest.decisions": [
     "Choice",

@@ -23,7 +23,7 @@ from harnest.extensions import release_extensions
 
 
 _ROOT = Path(__file__).resolve().parents[2]
-_DOCKER_EXTENSION = _ROOT / "official-extensions" / "docker"
+_DOCKER_EXTENSION = _ROOT / "examples" / "extensions" / "docker"
 
 
 class InitExampleTests(unittest.TestCase):

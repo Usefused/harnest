@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ._run_recovery import recovery_id
+
 from ._exception_notes import merge_cleanup_failure as _merge_cleanup_failure
 
 import asyncio
@@ -274,8 +276,9 @@ class StorageRuntimeDriver(RuntimeDriver):
     async def _fail_run(self, request: InvocationRequest) -> None:
         """Release a still-running durable run after outer finalization fails."""
 
+        # Recovery owns retry accounting and decides when failure is terminal.
         store = self._checkpoint_store
-        if store is None:
+        if store is None or recovery_id(request) is not None:
             return
         scope = self._run_scope(request, request.session_id)
         current = await store.get_run(scope=scope)

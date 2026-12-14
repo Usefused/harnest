@@ -460,12 +460,20 @@ def client_tool(
             from .agent_principal import require_capability
 
             require_capability(invoke, name=fn.__name__)
+            from ._wake import interactive,wait
+            from .agent.approval import _argument_hash
             execution = _CURRENT.get()
+            arguments = bind_tool_arguments(fn, args, kwargs)
+            if interactive():
+                output = await wait("client_tool",fn.__name__,timeout_seconds,
+                    public={"name":fn.__name__,"arguments":arguments},binding=_argument_hash(arguments),
+                    schema=schema.model_json_schema() if schema else None)
+                return output if schema is None else validate_output_value(
+                    schema,output,boundary=f"client tool {fn.__name__!r} output")
             if execution is None:
                 raise ClientToolError(
                     f"client tool {fn.__name__!r} requires the managed Harnest runtime"
                 )
-            arguments = bind_tool_arguments(fn, args, kwargs)
             output = await execution.execute(
                 name=fn.__name__,
                 arguments=arguments,

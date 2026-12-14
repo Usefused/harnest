@@ -27,8 +27,7 @@ common changes. To use Harnest rather than change it, read the public docs at
 | `internal/` | Go internals: `frameworks` (framework metadata), `runtimewheel` (the Python wheel embedded in release CLIs), `uvbootstrap` (embedded uv), `agentpack` and `agentlauncher` (agent executables), `agentscaffold`, `pysource` (the Python files the CLI writes into agents or runs, see [its README](../../internal/pysource/README.md)), `features` |
 | `src/harnest/` | The Python package: the authoring API agents import, the compiler, the runtime, and the framework adapters |
 | `studio/` | Harnest Studio: its Python server (`src/harnest_builder`) and editor frontend |
-| `packages/` | Companion Python distributions released separately (`harnest-fused`, `harnest-threadify`) |
-| `official-extensions/` | First-party Harnest Extensions (`docker`, `hatchet`, `rag`) |
+| `official-extensions/` | Official Threadify extension. Docker and Hatchet live in `examples/extensions/` and RAG in `examples/rag-agent/extensions/`. |
 | `schemas/` | JSON schemas for `config.yaml`, extension manifests, eval results, and other file formats. Go code reads them through the `schemas` package instead of keeping its own copies |
 | `requirements/` | Known-good and minimum framework versions for the compatibility matrix |
 | `examples/` | Sample agents and packs, several of them exercised by tests |
@@ -42,7 +41,7 @@ folders, creates and locks each agent's Python environment with an embedded
 uv, scaffolds files, packages artifacts and executables, and supervises the
 server process.
 
-Everything about agents is Python, in `src/harnest`: the API authors import
+The Python package in `src/harnest` owns the API authors import
 (`harnest.agent`, `harnest.graph`, `harnest.lifecycle`, ...), the compiler that
 turns an agent folder into a framework-native application, and the runtime that
 serves it. Compiler commands run through
@@ -54,6 +53,19 @@ JSON from stdout. Hot reload keeps one compiler process alive instead
 Shared metadata crosses the boundary in `src/harnest/frameworks/frameworks.json`
 (framework names, packages, capabilities; the Go copy in `internal/frameworks`
 must stay byte-identical) and the JSON schemas in `schemas/`.
+
+## Compiled unit programs
+
+The `spec.units` properties in [config.schema.json](../../schemas/config.schema.json)
+register built-in languages, their source suffixes and default process modes. The Go
+engine embeds the schema. The Python compiler uses the same file to load
+`compiled_units_<language>.py` builders. Each builder owns its file exclusions,
+program filename and SDK inputs. An explicit `artifact` selects
+`compiled_units_custom.py`. It builds in a project copy or loads a prebuilt
+program and generates manifest-bound `.unit` declarations from `describe`.
+The engine verifies those declarations against `.harnest/units/.declarations/`.
+[The SDK guide](../../sdk/README.md) maps
+the remaining responsibilities.
 
 ## Follow one command: `harnest serve my-agent`
 
@@ -117,7 +129,11 @@ worth reading first.
 | Framework adapters | `frameworks/base.py` | All framework-specific code. Shared code never names a framework |
 | Runtime | `runtime.py`, `runtime_contract.py`, `runtime_pipeline.py` | Driver wrappers, invocation flow, sessions, transports |
 | Lifecycle and extensions | `lifecycle.py`, `extension_loader.py` | Decorator hooks and Harnest Extensions, discovered at compile time |
-| Storage | `checkpoint.py`, `session.py`, `store.py` | Portable storage contracts and the built-in Postgres and Redis backends |
+| Replay and waits | `_journal.py`, `_wake.py`, `runtime_durable_actions.py` | Execution positions, timer and signal delivery, interactive actions and journal inspection |
+| Workers | `_record_work.py`, `_claim_controls.py`, `runtime_task_store.py` | Leased task and channel records, schedule handoff, concurrency and rate permits |
+| Compiled units | `compiled_units.py`, `compiled_units_bindings.py`, `sdk/` | Built-in and custom programs, protocol and recorded unit replies |
+| Storage | `session.py`, `store.py`, `durability.py`, `_record_checkpoints.py`, `_record_waits.py`, `_record_work.py` | Session providers and the shared record implementations for runs, checkpoints, continuations and workers |
+| Run recovery | `runtime_run_ownership.py`, `_run_recovery.py`, framework adapters | Owner leases, request snapshots and native checkpoint resume |
 | Testing and evals | `testing.py`, `evaluation.py`, `evaluators/` | `harnest test`, the unified evaluation API, evaluation engines (`evaluators/adk/`), eval capture |
 | Packs | `authoring/packs.py` | Harnest packs and branded CLIs; see [packs.md](packs.md) |
 

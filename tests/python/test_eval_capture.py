@@ -32,7 +32,7 @@ STORAGE = textwrap.dedent(
     from harnest.store import MemoryStore
 
     @lifecycle.storage.sessions
-    @lifecycle.storage.checkpoints
+    @lifecycle.storage.durability
     def state_store():
         return MemoryStore()
 

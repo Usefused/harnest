@@ -29,8 +29,18 @@ def bundle_studio(root: Path, staged: Path, version: str) -> None:
     text = project.read_text()
     requirement = "google-adk==" + manifest["framework"]["version"]
     text = text.replace('studio = ["google-adk>=2.8,<3", "ruff>=0.14,<1"]', "studio = " + json.dumps([requirement, "ruff>=0.14,<1"]))
-    text += '\n[tool.hatch.build.targets.wheel.force-include]\n"src/harnest_builder" = "harnest_builder"\n'
-    project.write_text(text)
+    project.write_text(_with_forced_include(text, '"src/harnest_builder" = "harnest_builder"'))
+
+
+def _with_forced_include(text: str, entry: str) -> str:
+    """Add one entry to the wheel's force-include table, declaring it only once."""
+
+    header = "[tool.hatch.build.targets.wheel.force-include]\n"
+    # TOML forbids declaring a table twice, and pyproject.toml already
+    # force-includes the Go unit library.
+    if header in text:
+        return text.replace(header, header + entry + "\n", 1)
+    return text + "\n" + header + entry + "\n"
 
 
 def _builder(root: Path):

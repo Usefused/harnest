@@ -12,6 +12,9 @@ import (
 	"strings"
 )
 
+// CompilerDir holds the pack's SDK sources outside the runtime object inventory.
+const CompilerDir = "compiler"
+
 const executableFormat = "harnest.executable/v1"
 const executableManifest = "executable.json"
 
@@ -104,6 +107,10 @@ func writeZipTree(archive *zip.Writer, root, prefix string) error {
 			return walkErr
 		}
 		if entry.IsDir() {
+			// A pack can compile future agents. Launchers only need its runtime.
+			if prefix == "runtime" && filename == filepath.Join(root, CompilerDir) {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		info, err := entry.Info()

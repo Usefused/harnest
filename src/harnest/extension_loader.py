@@ -43,15 +43,18 @@ from .output import OutputPolicy
 from .session import SessionStore
 from .skills import SkillSource
 from .storage_registry import CustomStorage, StorageRegistry
-from ._task_storage import TaskStore
-from ._cron_storage import CronStore
 from .memory import MemoryStore
+from .durability import DurabilityCodec, DurabilityStore
 
 
 _IGNORED_NAMES = frozenset({"__init__.py", ".DS_Store", "__pycache__"})
 _STORAGE_PHASES = frozenset(
-    {"session_store", "checkpointer", "asset_store", "custom_store", "task_store", "cron_store", "memory_store"}
+    {
+        "session_store", "asset_store", "custom_store",
+        "memory_store", "durability_store", "durability_codec",
+    }
 )
+_DURABILITY_ROLES = {"durability_store": "durability", "durability_codec": "durability_codec"}
 _EVAL_IMPROVEMENT_PHASES = frozenset({"eval_capture", "eval_redact"})
 _EVAL_IMPROVEMENT_FILE = re.compile(r"^root/[^/]+/evals_improvement\.py$")
 _ROOT_EXTENSION_ORIGIN = "root/extensions"
@@ -209,26 +212,36 @@ def _create_storage_registry(
     values: dict[int, Any] = {}
     session_store = _storage_factory_value(sessions, values)
     _validate_session_authority(session_store, sessions, framework)
-    checkpoints = _single_storage_listener(storage, "checkpointer")
-    checkpoint_store = _storage_factory_value(checkpoints, values)
-    _validate_checkpoint_authority(checkpoint_store, checkpoints, framework)
     assets = tuple(item for item in storage if item.phase == "asset_store")
     custom = tuple(item for item in storage if item.phase == "custom_store")
     _validate_named_storage(assets, kind="asset store")
     _validate_named_storage(custom, kind="custom storage")
     for listener in assets + custom:
         _storage_factory_value(listener, values)
-    _validate_storage_ownership(session_store, checkpoint_store)
+    declared, checkpoint_store = _execution_providers(storage, values, session_store, framework)
     registry = StorageRegistry(
         sessions=session_store,
         checkpoints=checkpoint_store,
         assets=_named_storage_values(assets, values),
         custom=_named_storage_values(custom, values),
-        tasks=_optional_storage_value(storage, "task_store", values),
-        cron=_optional_storage_value(storage, "cron_store", values),
         memory=_optional_storage_value(storage, "memory_store", values),
+        durability=declared,
+        durability_codec=_optional_storage_value(storage, "durability_codec", values),
     )
     return registry, storage, remaining
+
+
+def _execution_providers(storage: tuple[LifecycleListener, ...], values: dict[int, Any],
+                         session_store: Any, framework: str) -> tuple[Any, CheckpointAuthority | None]:
+    """Validate native storage ownership while leaving record adaptation to the compiler."""
+
+    declared = _optional_storage_value(storage, "durability_store", values)
+    checkpoint_store = declared if isinstance(declared, CheckpointAuthority) else None
+    if checkpoint_store is not None:
+        factory = next(item for item in storage if item.phase == "durability_store")
+        _validate_checkpoint_authority(checkpoint_store, factory, framework)
+        _validate_storage_ownership(session_store, checkpoint_store)
+    return (None if isinstance(declared, FrameworkStorage) else declared), checkpoint_store
 
 
 def _optional_storage_value(
@@ -251,7 +264,7 @@ def _single_storage_listener(
 
     factories = tuple(item for item in listeners if item.phase == phase)
     if len(factories) != 1:
-        decorator = "session_store" if phase == "session_store" else "checkpointer"
+        decorator = "session_store"
         raise ExtensionDiscoveryError(
             f"application extensions must declare exactly one @lifecycle.{decorator} "
             f"factory; found {len(factories)}"
@@ -288,7 +301,13 @@ def _storage_factory_value(
 def _validate_storage_value(listener: LifecycleListener, value: Any) -> None:
     """Validate repeatable storage roles without duplicating instantiation logic."""
 
-    contracts = {"task_store": TaskStore, "cron_store": CronStore, "memory_store": MemoryStore}
+    contracts = {
+        "memory_store": MemoryStore,
+        "durability_store": DurabilityStore, "durability_codec": DurabilityCodec,
+    }
+    # In advanced mode an adapter may own native checkpoints directly.
+    if listener.phase == "durability_store" and isinstance(value, FrameworkStorage):
+        return
     contract = contracts.get(listener.phase)
     if contract is not None and not isinstance(value, contract):
         raise ExtensionDiscoveryError(
@@ -325,14 +344,12 @@ def _storage_value_for_listener(
 
     if listener.phase == "session_store":
         return registry.sessions
-    if listener.phase == "checkpointer":
-        return registry.checkpoints
-    if listener.phase == "task_store":
-        return registry.tasks
-    if listener.phase == "cron_store":
-        return registry.cron
     if listener.phase == "memory_store":
         return registry.memory
+    if listener.phase == "durability_store" and isinstance(registry.checkpoints, FrameworkStorage):
+        return registry.checkpoints
+    if listener.phase in _DURABILITY_ROLES:
+        return getattr(registry, _DURABILITY_ROLES[listener.phase])
     mapping = registry.assets if listener.phase == "asset_store" else registry.custom
     return mapping[listener.registration_name or "default"]
 
@@ -518,7 +535,7 @@ def _validate_storage_ownership(
         name = type(checkpointer).__name__
         raise ExtensionDiscoveryError(
             f"native {name} storage requires @lifecycle.storage.sessions and "
-            f"@lifecycle.storage.checkpoints to return the same {name} object"
+            f"@lifecycle.storage.durability to return the same {name} object"
         )
 
 
@@ -716,12 +733,10 @@ def _validate_context_provider(
         "context",
         "resource",
         "session_store",
-        "checkpointer",
         "asset_store",
         "custom_store",
-        "task_store",
-        "cron_store",
         "memory_store",
+        "durability_store",
     }
     if phase not in allowed:
         raise ExtensionDiscoveryError(
@@ -738,12 +753,11 @@ def _validate_listener_signature(
     factory_phases = {
         "framework_extension",
         "session_store",
-        "checkpointer",
         "asset_store",
         "custom_store",
-        "task_store",
-        "cron_store",
         "memory_store",
+        "durability_store",
+        "durability_codec",
         "credential_provider",
         "http_routes",
         "output_policy",

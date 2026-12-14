@@ -22,7 +22,7 @@ sandbox; the model never receives a general code execution tool.
 
 You do not need to install Python or Playwright locally. `harnest env sync`
 creates the isolated agent environment and installs Harnest's managed framework
-runtime. The agent installs `harnest-extension-docker` from PyPI into its local
+runtime. The agent copies the Docker example from this checkout into its local
 `extensions/docker/` package; core Harnest does not bundle the Docker SDK. The
 Dockerfile installs Playwright and Chromium in the sandbox image, so the root
 `pyproject.toml` has no browser dependency.
@@ -50,7 +50,7 @@ docker build \
   -t harnest-chrome-sandbox:1.61.0 \
   examples/chrome-sandbox/sandbox/_chrome_image
 
-harnest extensions install harnest-extension-docker \
+harnest extensions install ./examples/extensions/docker \
   --project examples/chrome-sandbox
 harnest env sync examples/chrome-sandbox
 harnest test examples/chrome-sandbox

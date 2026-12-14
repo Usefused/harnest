@@ -69,6 +69,11 @@ class _ADKMCPContextCoordinator:
         activation = _activate_mcp_context(clients, self._listeners)
         activation.__enter__()
         self._bindings[invocation_id] = _InvocationBinding(activation)
+        # Native after-run callbacks are skipped on durable suspension.
+        from ..._journal import current
+        active=current()
+        if active:
+            active.teardown.append(lambda:self.exit(invocation_context))
 
     def exit(self, invocation_context: Any) -> None:
         """Revoke native and copied facade authority after one ADK run."""

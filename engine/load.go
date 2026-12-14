@@ -297,7 +297,44 @@ func validateAgentConfig(directory string, config AgentConfig) error {
 	if err := config.Spec.Evaluation.validate(); err != nil {
 		return err
 	}
+	if err := config.Spec.Durability.validate(); err != nil {
+		return fmt.Errorf("%s/config.yaml: %w", directory, err)
+	}
+	if err := config.Spec.Learning.validate(); err != nil {
+		return fmt.Errorf("%s: %w", directory, err)
+	}
+	if err := validateCompiledUnits(directory, config.Spec.Units); err != nil {
+		return err
+	}
 	return validateSecrets(directory, config)
+}
+
+// validateCompiledUnits checks per-language process settings. Zero values mean
+// "use the default", matching the omitempty YAML encoding.
+func validateCompiledUnits(directory string, units CompiledUnits) error {
+	for name, settings := range units {
+		if err := validateUnitProgram(name, settings); err != nil {
+			return fmt.Errorf("%s/config.yaml: spec.units.%s: %w", directory, name, err)
+		}
+		if err := validateUnitProcess(directory, name, settings); err != nil {
+			return err
+		}
+	}
+	return validateUnitSuffixes(units)
+}
+
+// validateUnitProcess checks one language's settings.
+func validateUnitProcess(directory, language string, settings CompiledUnitProcess) error {
+	if settings.Mode != "" && settings.Mode != "exec" && settings.Mode != "serve" {
+		return fmt.Errorf("%s/config.yaml: spec.units.%s.mode must be exec or serve", directory, language)
+	}
+	if settings.TimeoutSeconds < 0 || settings.TimeoutSeconds > 3600 {
+		return fmt.Errorf("%s/config.yaml: spec.units.%s.timeoutSeconds must be between 1 and 3600", directory, language)
+	}
+	if settings.MaxConcurrency < 0 || settings.MaxConcurrency > 256 {
+		return fmt.Errorf("%s/config.yaml: spec.units.%s.maxConcurrency must be between 1 and 256", directory, language)
+	}
+	return nil
 }
 
 func validateConfigIdentity(directory string, config AgentConfig) error {

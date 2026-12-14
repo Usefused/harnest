@@ -18,6 +18,10 @@ from .output import (
     _agent_metadata_from_runtime_event,
 )
 from .session import InMemorySessionStore, SessionStore
+from ._durability_records import DurableRecords
+from ._record_waits import RecordWaits
+from ._durability_delegate import DurabilityDelegate
+from .durability_store_memory import MemoryDurabilityStore
 
 RunStatus = Literal["running", "waiting", "completed", "failed", "cancelled"]
 # "harnest" for Harnest-owned stores, otherwise the owning framework's name.
@@ -517,7 +521,7 @@ def is_session_authority(value: Any) -> bool:
     )
 
 
-class HarnestStore(CheckpointAuthority):
+class HarnestStore(CheckpointAuthority, RecordWaits):
     """Base for framework-neutral stores owned by the Harnest runtime."""
 
     owner: CheckpointOwner = "harnest"
@@ -540,28 +544,31 @@ class HarnestStore(CheckpointAuthority):
         return checkpointer
 
 
+class RecordStore(HarnestStore):
+    """Adapt a registry-owned tier-two store to portable framework storage."""
+
+    def __init__(self, records: DurableRecords) -> None:
+        """Borrow the gateway without starting or closing the backing pool."""
+
+        records.require_tier(2, "checkpointing")
+        self._checkpoint_gateway = records
+
+    async def start(self) -> None:
+        """Lifecycle ownership belongs to the registry."""
+
+    async def close(self) -> None:
+        """Leave the shared provider open for other registry users."""
+
+
 @dataclass(slots=True)
 class _MemoryState:
-    runs: dict[str, RunRecord] = field(default_factory=dict)
-    active: dict[tuple[str, str, str], str] = field(default_factory=dict)
-    checkpoints: dict[tuple[str, str, str], CheckpointRecord] = field(
-        default_factory=dict
-    )
-    writes: dict[tuple[str, str], list[CheckpointWrite]] = field(
-        default_factory=dict
-    )
-    continuations: dict[str, Any] = field(default_factory=dict)
-    continuation_external_ids: dict[str, str] = field(default_factory=dict)
-    continuation_external_keys: dict[tuple[str, str, str], str] = field(
-        default_factory=dict
-    )
     a2a_tasks: dict[tuple[str, str, str], A2ATaskRecord] = field(
         default_factory=dict
     )
 
 
-class MemoryStore(HarnestStore, InMemorySessionStore):
-    """Process-local session, checkpoint, and continuation store with atomic CAS."""
+class MemoryStore(HarnestStore, InMemorySessionStore, DurabilityDelegate):
+    """Process-local session, checkpoint, continuation and durable-record store with atomic CAS."""
 
     def __init__(self) -> None:
         """Keep session and checkpoint state behind one process-local lock."""
@@ -570,6 +577,7 @@ class MemoryStore(HarnestStore, InMemorySessionStore):
         self._state = _MemoryState()
         self._lock = asyncio.Lock()
         self._closed = False
+        self._durability_records = MemoryDurabilityStore()
 
     async def start(self) -> None:
         """Reject reopening because closed development state is intentionally lost."""
@@ -666,570 +674,6 @@ class MemoryStore(HarnestStore, InMemorySessionStore):
         if removed is not None:
             _audit_a2a_task("deleted", "committed", "memory")
         return removed is not None
-
-    async def begin_run(
-        self,
-        *,
-        application_id: str,
-        user_id: str,
-        session_id: str,
-        run_id: str,
-        framework: FrameworkName,
-    ) -> RunRecord:
-        """Claim the session for one idempotent invocation run."""
-
-        _require_fields(application_id, user_id, session_id, run_id)
-        key = (application_id, user_id, session_id)
-        async with self._lock:
-            existing = self._state.runs.get(run_id)
-            if existing is not None:
-                return _validate_same_run(
-                    existing,
-                    application_id,
-                    user_id,
-                    session_id,
-                    framework,
-                )
-            active = self._state.active.get(key)
-            if active is not None:
-                raise CheckpointConflictError(
-                    f"session already has active checkpoint run {active!r}"
-                )
-            record = RunRecord(*key, run_id, framework)
-            self._state.runs[run_id] = record
-            self._state.active[key] = run_id
-        _audit(record, "run_started", "committed")
-        return record
-
-    async def get_run(self, *, scope: RunScope) -> RunRecord | None:
-        """Read one process-local run through its complete ownership scope."""
-
-        async with self._lock:
-            return _owned_run(self._state.runs.get(scope.run_id), scope)
-
-    async def get_checkpoint(
-        self,
-        *,
-        scope: RunScope,
-        checkpoint_id: str | None = None,
-        namespace: str = "",
-    ) -> CheckpointRecord | None:
-        """Load an exact checkpoint or the newest checkpoint in a namespace."""
-
-        async with self._lock:
-            if _owned_run(self._state.runs.get(scope.run_id), scope) is None:
-                return None
-            if checkpoint_id is not None:
-                return self._state.checkpoints.get(
-                    (scope.run_id, namespace, checkpoint_id)
-                )
-            matches = (
-                value
-                for key, value in self._state.checkpoints.items()
-                if key[0] == scope.run_id and key[1] == namespace
-            )
-            return max(matches, key=lambda item: item.revision, default=None)
-
-    async def list_checkpoints(
-        self,
-        *,
-        scope: RunScope,
-        namespace: str | None = None,
-        before: str | None = None,
-        limit: int = 20,
-    ) -> AsyncIterator[CheckpointRecord]:
-        """Yield a bounded newest-first checkpoint history."""
-
-        if limit < 1:
-            raise ValueError("checkpoint list limit must be positive")
-        async with self._lock:
-            if _owned_run(self._state.runs.get(scope.run_id), scope) is None:
-                return
-            values = tuple(
-                value
-                for key, value in self._state.checkpoints.items()
-                if key[0] == scope.run_id
-                and (namespace is None or key[1] == namespace)
-                and (before is None or value.checkpoint_id < before)
-            )
-        for value in sorted(
-            values, key=lambda item: item.revision, reverse=True
-        )[:limit]:
-            yield value
-
-    async def put(
-        self,
-        checkpoint: CheckpointRecord,
-        *,
-        scope: RunScope,
-        expected_revision: int | None,
-    ) -> CheckpointRecord:
-        """Persist a checkpoint only when its expected revision still matches."""
-
-        _require_checkpoint_scope(checkpoint, scope)
-        key = (checkpoint.run_id, checkpoint.namespace, checkpoint.checkpoint_id)
-        async with self._lock:
-            record = _require_owned_run(
-                self._state.runs.get(checkpoint.run_id), scope
-            )
-            _require_running(record)
-            current = self._state.checkpoints.get(key)
-            current_revision = -1 if current is None else current.revision
-            if current_revision != (
-                -1 if expected_revision is None else expected_revision
-            ):
-                raise CheckpointConflictError("checkpoint revision changed")
-            revision = max(
-                (
-                    item.revision
-                    for item in self._state.checkpoints.values()
-                    if item.run_id == checkpoint.run_id
-                    and item.namespace == checkpoint.namespace
-                ),
-                default=-1,
-            )
-            stored = replace(checkpoint, revision=revision + 1)
-            self._state.checkpoints[key] = stored
-        _audit(self._state.runs[checkpoint.run_id], "checkpoint_saved", "committed")
-        return stored
-
-    async def put_writes(
-        self,
-        *,
-        scope: RunScope,
-        checkpoint_id: str,
-        writes: Sequence[CheckpointWrite],
-    ) -> None:
-        """Add pending writes idempotently by task and channel."""
-
-        async with self._lock:
-            record = _require_owned_run(
-                self._state.runs.get(scope.run_id), scope
-            )
-            _require_running(record)
-            target = self._state.writes.setdefault(
-                (scope.run_id, checkpoint_id), []
-            )
-            existing = {(item.task_id, item.channel) for item in target}
-            target.extend(
-                item
-                for item in writes
-                if (item.task_id, item.channel) not in existing
-            )
-        _audit(record, "writes_saved", "committed")
-
-    async def get_writes(
-        self, *, scope: RunScope, checkpoint_id: str
-    ) -> Sequence[CheckpointWrite]:
-        """Read process-local pending writes for one owned checkpoint."""
-
-        async with self._lock:
-            if _owned_run(self._state.runs.get(scope.run_id), scope) is None:
-                return ()
-            return tuple(
-                self._state.writes.get((scope.run_id, checkpoint_id), ())
-            )
-
-    async def get_writes_batch(
-        self, *, scope: RunScope, checkpoint_ids: Sequence[str]
-    ) -> Mapping[str, Sequence[CheckpointWrite]]:
-        """Load writes for several checkpoints without per-checkpoint calls."""
-
-        async with self._lock:
-            if _owned_run(self._state.runs.get(scope.run_id), scope) is None:
-                return {}
-            return {
-                checkpoint_id: tuple(
-                    self._state.writes.get((scope.run_id, checkpoint_id), ())
-                )
-                for checkpoint_id in checkpoint_ids
-            }
-
-    async def transition(
-        self,
-        *,
-        scope: RunScope,
-        expected_status: RunStatus,
-        status: RunStatus,
-        pending_action: PendingAction | None = None,
-    ) -> RunRecord:
-        """Apply one valid compare-and-swap run-state transition."""
-
-        _validate_transition(expected_status, status, pending_action)
-        async with self._lock:
-            current = _require_owned_run(
-                self._state.runs.get(scope.run_id), scope
-            )
-            if current.status != expected_status:
-                raise CheckpointConflictError("checkpoint run status changed")
-            updated = replace(
-                current,
-                status=status,
-                pending_action=pending_action,
-                revision=current.revision + 1,
-                updated_at=_timestamp(),
-            )
-            self._state.runs[scope.run_id] = updated
-            if status in _TERMINAL:
-                self._state.active.pop(_run_key(current), None)
-        _audit(updated, f"run_{status}", "committed")
-        return updated
-
-    async def suspend_continuation(
-        self, *, record: Any, external_id: str
-    ) -> Any:
-        """Atomically register provider work and move its owned run to waiting."""
-
-        from .continuation import (
-            ContinuationConflictError,
-            audit_continuation,
-            external_id_key,
-        )
-
-        key = (
-            record.application_id,
-            record.provider,
-            external_id_key(record.provider, external_id),
-        )
-        try:
-            async with self._lock:
-                run = _owned_run(
-                    self._state.runs.get(record.run_id), record.scope
-                )
-                if run is None or run.status != "running":
-                    raise ContinuationConflictError("continuation run is not running")
-                if record.continuation_id in self._state.continuations or key in self._state.continuation_external_keys:
-                    raise ContinuationConflictError("continuation already exists")
-                self._state.continuations[record.continuation_id] = record
-                self._state.continuation_external_ids[record.continuation_id] = external_id
-                self._state.continuation_external_keys[key] = record.continuation_id
-                self._state.runs[run.run_id] = replace(
-                    run,
-                    status="waiting",
-                    pending_action=record.pending_action,
-                    revision=run.revision + 1,
-                    updated_at=_timestamp(),
-                )
-        except Exception:
-            audit_continuation("suspended", "failed", "memory")
-            raise
-        audit_continuation("suspended", "committed", "memory")
-        return record
-
-    async def get_continuation(
-        self, *, scope: RunScope, continuation_id: str
-    ) -> Any | None:
-        """Return one record only when every run ownership field matches."""
-
-        async with self._lock:
-            record = self._state.continuations.get(continuation_id)
-            return record if record is not None and record.scope == scope else None
-
-    async def get_provider_continuation(
-        self, *, scope: RunScope, provider: str, continuation_id: str
-    ) -> Any | None:
-        """Return an exact continuation together with its provider external ID."""
-
-        from .continuation import ProviderPendingContinuation
-
-        _require_fields(provider, continuation_id)
-        async with self._lock:
-            record = self._state.continuations.get(continuation_id)
-            external_id = self._state.continuation_external_ids.get(
-                continuation_id
-            )
-            if (
-                record is None
-                or external_id is None
-                or record.scope != scope
-                or record.provider != provider
-            ):
-                return None
-            return ProviderPendingContinuation(record, external_id)
-
-    async def get_continuation_by_external_id(
-        self, *, application_id: str, provider: str, external_id: str
-    ) -> Any | None:
-        """Resolve one provider identity through the same indexed ownership key."""
-
-        from .continuation import ProviderPendingContinuation, external_id_key
-
-        _require_fields(application_id, provider, external_id)
-        key = (application_id, provider, external_id_key(provider, external_id))
-        async with self._lock:
-            continuation_id = self._state.continuation_external_keys.get(key)
-            record = self._state.continuations.get(continuation_id or "")
-            if record is None:
-                return None
-            stored_external_id = self._state.continuation_external_ids.get(
-                record.continuation_id
-            )
-            if stored_external_id is None:
-                return None
-            return ProviderPendingContinuation(record, stored_external_id)
-
-    async def list_pending_continuations(
-        self,
-        *,
-        application_id: str,
-        provider: str,
-        after: str | None = None,
-        limit: int = 100,
-    ) -> Sequence[Any]:
-        """Return a bounded provider page for local reconciliation."""
-
-        from .continuation import ProviderPendingContinuation, _require_page
-
-        _require_fields(application_id, provider)
-        _require_page(after, limit)
-        async with self._lock:
-            records = sorted(
-                (
-                    value
-                    for value in self._state.continuations.values()
-                    if value.application_id == application_id
-                    and value.provider == provider
-                    and value.status == "pending"
-                    and (after is None or value.continuation_id > after)
-                ),
-                key=lambda value: value.continuation_id,
-            )[:limit]
-            return tuple(
-                ProviderPendingContinuation(
-                    value,
-                    self._state.continuation_external_ids[value.continuation_id],
-                )
-                for value in records
-            )
-
-    async def resolve_continuation(
-        self,
-        *,
-        scope: RunScope,
-        provider: str,
-        external_id: str,
-        schema_id: str,
-        result: Any = None,
-        failure: Any = None,
-    ) -> Any:
-        """Commit a provider result or failure with one status compare-and-swap."""
-
-        from .continuation import (
-            ContinuationConflictError,
-            _validated_resolution,
-            audit_continuation,
-            external_id_key,
-        )
-
-        result, failure = _validated_resolution(result, failure)
-        key = (scope.application_id, provider, external_id_key(provider, external_id))
-        try:
-            async with self._lock:
-                continuation_id = self._state.continuation_external_keys.get(key)
-                record = self._state.continuations.get(continuation_id or "")
-                if record is None or record.scope != scope:
-                    raise ContinuationConflictError("continuation state changed")
-                if record.status != "pending" or record.schema_id != schema_id:
-                    raise ContinuationConflictError("continuation state changed")
-                status = "failed" if failure is not None else "completed"
-                updated = replace(
-                    record,
-                    status=status,
-                    result=result,
-                    failure=failure,
-                    revision=record.revision + 1,
-                    updated_at=_timestamp(),
-                )
-                self._state.continuations[record.continuation_id] = updated
-        except Exception:
-            audit_continuation("resolved", "failed", "memory")
-            raise
-        audit_continuation("resolved", "committed", "memory")
-        return updated
-
-    async def cancel_continuation(
-        self,
-        *,
-        scope: RunScope,
-        provider: str,
-        continuation_id: str,
-        expected_revision: int,
-        failure: Any,
-    ) -> Any:
-        """Fail one pending continuation and cancel its exact waiting run."""
-
-        from .continuation import (
-            ContinuationConflictError,
-            ContinuationFailure,
-            audit_continuation,
-        )
-
-        if not isinstance(failure, ContinuationFailure):
-            audit_continuation("cancelled", "failed", "memory")
-            raise TypeError("continuation cancellation failure is invalid")
-
-        try:
-            async with self._lock:
-                record = self._state.continuations.get(continuation_id)
-                run = _owned_run(self._state.runs.get(scope.run_id), scope)
-                if not _valid_continuation_cancel(
-                    record,
-                    run,
-                    provider,
-                    continuation_id,
-                    expected_revision,
-                ):
-                    raise ContinuationConflictError(
-                        "continuation cancellation changed"
-                    )
-                updated = replace(
-                    record,
-                    status="failed",
-                    failure=failure,
-                    revision=record.revision + 1,
-                    updated_at=_timestamp(),
-                )
-                self._state.continuations[continuation_id] = updated
-                self._state.runs[run.run_id] = replace(
-                    run,
-                    status="cancelled",
-                    pending_action=None,
-                    revision=run.revision + 1,
-                    updated_at=_timestamp(),
-                )
-                self._state.active.pop(_run_key(run), None)
-        except Exception:
-            audit_continuation("cancelled", "failed", "memory")
-            raise
-        audit_continuation("cancelled", "committed", "memory")
-        return updated
-
-    async def claim_continuation(
-        self,
-        *,
-        scope: RunScope,
-        provider: str,
-        continuation_id: str,
-        expected_revision: int,
-    ) -> Any:
-        """Claim an outcome and return the waiting run to running atomically."""
-
-        from .continuation import ContinuationConflictError, audit_continuation
-
-        try:
-            async with self._lock:
-                record = self._state.continuations.get(continuation_id)
-                run = _owned_run(self._state.runs.get(scope.run_id), scope)
-                if (
-                    record is None
-                    or record.scope != scope
-                    or record.provider != provider
-                    or run is None
-                ):
-                    raise ContinuationConflictError("continuation claim changed")
-                if not _valid_continuation_claim(
-                    record, run, continuation_id, expected_revision
-                ):
-                    raise ContinuationConflictError("continuation claim changed")
-                updated = replace(
-                    record,
-                    status="claimed",
-                    revision=record.revision + 1,
-                    updated_at=_timestamp(),
-                )
-                self._state.continuations[continuation_id] = updated
-                self._state.runs[run.run_id] = replace(
-                    run,
-                    status="running",
-                    pending_action=None,
-                    revision=run.revision + 1,
-                    updated_at=_timestamp(),
-                )
-        except Exception:
-            audit_continuation("claimed", "failed", "memory")
-            raise
-        audit_continuation("claimed", "committed", "memory")
-        return updated
-
-    async def arm_continuation(
-        self,
-        *,
-        scope: RunScope,
-        provider: str,
-        continuation_id: str,
-        expected_revision: int,
-    ) -> Any:
-        """Arm a provider wait after its native suspension is checkpointed."""
-
-        from .continuation import ContinuationConflictError, audit_continuation
-
-        try:
-            async with self._lock:
-                record = self._state.continuations.get(continuation_id)
-                valid = (
-                    record is not None
-                    and record.scope == scope
-                    and record.provider == provider
-                    and record.revision == expected_revision
-                    and not record.ready
-                    and record.status in {"pending", "completed", "failed"}
-                )
-                if not valid:
-                    raise ContinuationConflictError("continuation arm changed")
-                updated = replace(
-                    record,
-                    ready=True,
-                    revision=record.revision + 1,
-                    updated_at=_timestamp(),
-                )
-                self._state.continuations[continuation_id] = updated
-        except Exception:
-            audit_continuation("armed", "failed", "memory")
-            raise
-        audit_continuation("armed", "committed", "memory")
-        return updated
-
-    async def delete_run(self, *, scope: RunScope) -> None:
-        """Delete a run and every private checkpoint owned by it."""
-
-        async with self._lock:
-            record = _owned_run(self._state.runs.get(scope.run_id), scope)
-            if record is None:
-                return
-            self._state.runs.pop(scope.run_id)
-            self._state.active.pop(_run_key(record), None)
-            for key in tuple(self._state.checkpoints):
-                if key[0] == scope.run_id:
-                    self._state.checkpoints.pop(key)
-            for key in tuple(self._state.writes):
-                if key[0] == scope.run_id:
-                    self._state.writes.pop(key)
-            continuation_ids = tuple(
-                value.continuation_id
-                for value in self._state.continuations.values()
-                if value.run_id == scope.run_id
-            )
-            for continuation_id in continuation_ids:
-                self._remove_continuation(continuation_id)
-        _audit(record, "run_deleted", "committed")
-
-    def _remove_continuation(self, continuation_id: str) -> None:
-        """Remove private mappings together so deleted runs cannot be reconciled."""
-
-        from .continuation import external_id_key
-
-        record = self._state.continuations.pop(continuation_id, None)
-        external_id = self._state.continuation_external_ids.pop(
-            continuation_id, None
-        )
-        if record is None or external_id is None:
-            return
-        key = (
-            record.application_id,
-            record.provider,
-            external_id_key(record.provider, external_id),
-        )
-        self._state.continuation_external_keys.pop(key, None)
 
     async def close(self) -> None:
         """Close both session and checkpoint sides of the shared store."""

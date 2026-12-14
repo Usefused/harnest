@@ -49,7 +49,7 @@ Typical workflow:
   harnest agent-plugins install ./portable-plugin --project my-agent
   harnest extensions init postgres --project my-agent
   harnest extensions install ./harnest-extension-postgres --project my-agent
-  harnest extensions install docker --project my-agent
+  harnest extensions install threadify --project my-agent
   harnest extensions search postgres
   harnest pack init acme --output ./acme-pack
   harnest init minimal-agent --minimal
@@ -168,6 +168,7 @@ func newRootCommandWithPack(sys system, cliVersion string, embedded *packbinary.
 		app.newAddCommand(),
 		app.newMCPCommand(),
 		app.newChannelsCommand(),
+		app.newUnitsCommand(),
 		app.newCompileCommand(),
 		app.newProvisionCommand(),
 		app.newTestCommand(),

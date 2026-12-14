@@ -1,6 +1,5 @@
 """Live work authorization, privacy, concurrency, and datastore query boundaries."""
 
-from contextlib import asynccontextmanager
 from dataclasses import replace
 import json
 import time
@@ -11,7 +10,6 @@ import fakeredis.aioredis
 import httpx
 
 from harnest.application import CompiledApplication
-from harnest._cron_storage import cron_fingerprint
 from harnest.cron import cron, CronRecord
 from harnest.neutral_runtime import create_neutral_app
 from harnest.runtime_auth import AuthPrincipal, AuthenticationError
@@ -21,7 +19,7 @@ from harnest.task import CompiledTask, registration_for
 from harnest.task import TaskRecord
 from harnest.task_store_memory import MemoryTaskStore
 from harnest.task_store_postgres import PostgresTaskStore
-from harnest.task_store_redis import RedisTaskStore, _task_dump
+from harnest.task_store_redis import RedisTaskStore
 from test_neutral_runtime import FakeDriver
 
 
@@ -128,22 +126,18 @@ class PlaygroundWorkTests(unittest.IsolatedAsyncioTestCase):
 
 
 class WorkStorageTests(unittest.IsolatedAsyncioTestCase):
-    async def test_redis_legacy_schedule_retry_keeps_its_identity(self):
+    async def test_redis_schedule_retry_keeps_its_identity(self):
         """New optional limits cannot break idempotency of persisted schedules."""
 
         client = fakeredis.aioredis.FakeRedis()
         self.addAsyncCleanup(client.aclose)
         store = RedisTaskStore("redis://unused", _client=client)
+        await store.start()
+        self.addAsyncCleanup(store.close)
         record = CronRecord(schedule_id="old", application_id="work_test", user_id="alice",
                             key="old", expression="* * * * *", task_name=job("a").task_name,
                             arguments=job("a").arguments, next_run_at=10)
         await store.create_cron(record)
-        cron_key = store._durable_key("work_test", "crons")
-        raw = json.loads(await client.hget(cron_key, "old"))
-        for name in ("max_runs", "max_consecutive_failures", "run_count", "consecutive_failures"):
-            raw.pop(name)
-        raw["_fingerprint"] = cron_fingerprint(record, legacy=True)
-        await client.hset(cron_key, "old", json.dumps(raw))
         replay = await store.create_cron(replace(record, schedule_id="new"))
         self.assertEqual((replay.schedule_id, replay.run_count), ("old", 0))
 
@@ -153,6 +147,8 @@ class WorkStorageTests(unittest.IsolatedAsyncioTestCase):
         client = fakeredis.aioredis.FakeRedis()
         self.addAsyncCleanup(client.aclose)
         store = RedisTaskStore("redis://unused", _client=client)
+        await store.start()
+        self.addAsyncCleanup(store.close)
         await store.create_cron(CronRecord(
             schedule_id="limited", application_id="work_test", user_id="alice",
             key="limited", expression="* * * * *", task_name=job("a").task_name,
@@ -179,13 +175,15 @@ class WorkStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((current.run_count, current.consecutive_failures, current.status),
                          (4, 2, "cancelled"))
 
-    async def test_redis_lua_backfills_legacy_jobs_and_indexes_new_occurrences(self):
-        """Execute actual Lua over legacy and new records, checking page scope and privacy."""
+    async def test_redis_indexes_jobs_and_new_occurrences(self):
+        """Execute actual Lua over durability records, checking page scope and privacy."""
         client = fakeredis.aioredis.FakeRedis()
         self.addAsyncCleanup(client.aclose)
         store = RedisTaskStore("redis://unused", _client=client)
+        await store.start()
+        self.addAsyncCleanup(store.close)
         legacy = job("a")
-        await client.hset(store._durable_key("work_test", "jobs"), "a", _task_dump(legacy))
+        await store.enqueue_task(legacy)
         await store.enqueue_task(job("b"))
         await store.enqueue_task(job("foreign", "bob"))
         page = await store.list_task_metadata(application_id="work_test", user_id="alice", limit=1)
@@ -203,24 +201,17 @@ class WorkStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("arguments", page["items"][0])
         self.assertEqual((await store.list_cron_metadata(application_id="work_test", user_id="bob"))["items"], [])
 
-    async def test_postgres_listing_is_one_projected_owner_query_per_page(self):
-        """Assert query count and pushed-down constraints without a SQL interpreter."""
+    async def test_postgres_listing_scopes_and_bounds_index_pages(self):
+        """Both views query only an owner-specific prefix with a bounded cursor."""
+        from harnest._record_work import _owner
+        from harnest.durability import Page
         store = PostgresTaskStore("unused")
-        connection = AsyncMock()
-        connection.fetch.return_value = []
-        @asynccontextmanager
-        async def connected():
-            """Supply a recording connection at the real provider query boundary."""
-            yield connection
-        with patch.object(store, "_connection", connected):
+        owner = _owner("app", "alice")
+        with patch.object(store.records, "list_records", AsyncMock(return_value=Page((),None))) as read:
             for listing in (store.list_task_metadata, store.list_cron_metadata):
-                connection.fetch.reset_mock()
+                read.reset_mock()
                 await listing(application_id="app", user_id="alice", after="cursor", limit=3)
-                connection.fetch.assert_awaited_once()
-                query, *arguments = connection.fetch.call_args.args
-                self.assertEqual(arguments, ["app", "alice", "cursor", 3])
-                self.assertIn("user_id=$2", query)
-                self.assertIn("ORDER BY", query)
-                self.assertIn("LIMIT $4", query)
-                self.assertNotIn("SELECT *", query)
-                self.assertNotIn("arguments", query)
+                read.assert_awaited_once()
+                self.assertEqual(read.call_args.args[1], owner)
+                self.assertEqual(read.call_args.kwargs["limit"], 3)
+                self.assertEqual(read.call_args.kwargs["cursor"], owner+"cursor")

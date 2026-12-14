@@ -217,7 +217,7 @@ def _write_agent(root: Path, framework: str, mode: str) -> None:
     (root / "lifecycle/storage.py").write_text(
         "from harnest import lifecycle\nfrom harnest.session import InMemorySessionStore\nfrom harnest.checkpoint import MemoryStore\n"
         "@lifecycle.storage.sessions\ndef sessions(): return InMemorySessionStore()\n"
-        "@lifecycle.storage.checkpoints\ndef checkpoints(): return MemoryStore()\n", encoding="utf-8",
+        "@lifecycle.storage.durability\ndef checkpoints(): return MemoryStore()\n", encoding="utf-8",
     )
     (root / "agent.py").write_text(source, encoding="utf-8")
     (root / "instructions.md").write_text("Compiled instructions", encoding="utf-8")

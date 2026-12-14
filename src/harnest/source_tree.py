@@ -15,6 +15,8 @@ IGNORED_SOURCE_DIRECTORIES = frozenset(
         ".ruff_cache",
         ".venv",
         "__pycache__",
+        # JavaScript units are bundled with their dependencies at compile time.
+        "node_modules",
         "venv",
     }
 )

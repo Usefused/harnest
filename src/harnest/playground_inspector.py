@@ -61,7 +61,7 @@ _LIFECYCLE_ROLES = frozenset(
         "resource",
         "skills.source",
         "storage.assets",
-        "storage.checkpoints",
+        "storage.durability",
         "storage.custom",
         "storage.sessions",
         "telemetry_exporter",

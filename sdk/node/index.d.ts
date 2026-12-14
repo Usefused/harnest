@@ -1,0 +1,228 @@
+// Types for @harnest/unit: Harnest tools, tasks, and cron jobs in TypeScript.
+
+/** A JSON Schema describing a unit's input. The top level must be an object. */
+export interface JSONSchema {
+  type?: "object" | "string" | "integer" | "number" | "boolean" | "array" | "null";
+  description?: string;
+  properties?: Record<string, JSONSchema>;
+  required?: readonly string[];
+  items?: JSONSchema;
+  enum?: readonly unknown[];
+  minimum?: number;
+  maximum?: number;
+  minLength?: number;
+  maxLength?: number;
+  minItems?: number;
+  maxItems?: number;
+  [keyword: string]: unknown;
+}
+
+/** One input field, made by an s.* builder. Required unless .optional(). */
+export interface Field<T, Optional extends boolean = false> {
+  readonly schema: JSONSchema;
+  readonly isOptional: Optional;
+  /** Let callers leave this field out. */
+  optional(): Field<T, true>;
+  /** Set the description the model reads. */
+  describe(text: string): Field<T, Optional>;
+  /** Smallest value (numbers), length (strings), or item count (arrays). */
+  min(limit: number): Field<T, Optional>;
+  /** Largest value (numbers), length (strings), or item count (arrays). */
+  max(limit: number): Field<T, Optional>;
+}
+
+/** An object field made by s.object(); keeps its fields for type inference. */
+export interface ObjectField<S extends Shape, Optional extends boolean = false> extends Field<Infer<S>, Optional> {
+  readonly shape: S;
+  optional(): ObjectField<S, true>;
+  describe(text: string): ObjectField<S, Optional>;
+}
+
+/** Input fields by name, as passed to tool({ input }) or s.object(). */
+export type Shape = { readonly [name: string]: Field<unknown, boolean> };
+
+type ValueOf<F> = F extends Field<infer T, boolean> ? T : never;
+type RequiredNames<S extends Shape> = { [K in keyof S]: S[K] extends Field<unknown, false> ? K : never }[keyof S];
+type OptionalNames<S extends Shape> = Exclude<keyof S, RequiredNames<S>>;
+type Flatten<T> = { [K in keyof T]: T[K] } & {};
+
+/** The TypeScript type of the input described by a shape. */
+export type Infer<S extends Shape | Field<unknown, boolean>> = S extends Field<infer T, boolean>
+  ? T
+  : S extends Shape
+    ? Flatten<{ [K in RequiredNames<S>]: ValueOf<S[K]> } & { [K in OptionalNames<S>]?: ValueOf<S[K]> }>
+    : never;
+
+/** Builders for input fields. Each produces standard JSON Schema for Harnest. */
+export const s: {
+  string(description?: string): Field<string>;
+  number(description?: string): Field<number>;
+  integer(description?: string): Field<number>;
+  boolean(description?: string): Field<boolean>;
+  enum<const Values extends readonly (string | number)[]>(
+    values: Values,
+    description?: string,
+  ): Field<Values[number]>;
+  array<Item extends Field<unknown, boolean>>(items: Item, description?: string): Field<ValueOf<Item>[]>;
+  object<S extends Shape>(shape: S, description?: string): ObjectField<S>;
+  /** A field from raw JSON Schema; give its TypeScript type as a type argument. */
+  schema<T = unknown>(schema: JSONSchema): Field<T>;
+};
+export function isField(value: unknown): value is Field<unknown, boolean>;
+
+/** One call's identity, deadline, and requested effects. Read configuration and secrets from process.env. */
+export interface Ctx {
+  /** The Harnest agent run this call belongs to; shared by every call in the run. */
+  readonly invocationId: string;
+  /** Unique to this call. Use it as an idempotency key with other services. */
+  readonly callId: string;
+  /** The user or system the call runs for, when known. */
+  readonly principal: string | null;
+  /** Aborts when Harnest's deadline for the call passes. Pass it to fetch(). */
+  readonly signal: AbortSignal;
+  /** Write one log line; Harnest collects it with the call. */
+  log(level: "debug" | "info" | "warning" | "error", message: string): void;
+  /** Queue a task (JS, Go, or Python, by file name) after this call succeeds. */
+  deferTask(task: string, input?: Record<string, unknown>): void;
+  /** Pause a tool until a human decides. Return the result from run(). */
+  requestApproval(message: string, state?: unknown): Suspension;
+  /** Call any of the agent's tools (Python, Go, or JS) through Harnest; approvals still apply. */
+  readonly tools: {
+    call<Result = unknown>(name: string, input?: Record<string, unknown>): Promise<Result>;
+  };
+  /** The agent's sandboxes by name, as Python's context.sandboxes. */
+  readonly sandboxes: { readonly [name: string]: Sandbox };
+  /**
+   * A custom store by name, as Python's context.storage(name). Calling a method
+   * runs it on the store with the arguments as keyword arguments, and resolves
+   * to its JSON-serialised result.
+   */
+  storage(name: string): Store;
+}
+
+/** One of the agent's sandboxes. */
+export interface Sandbox {
+  run(code: string, options?: { files?: readonly SandboxFile[] }): Promise<SandboxResult>;
+}
+
+/** A file passed to or produced by a sandbox; content is base64. */
+export interface SandboxFile {
+  name: string;
+  content_base64: string;
+  mime_type?: string;
+}
+
+export interface SandboxResult {
+  status: "succeeded" | "failed" | "timed_out" | "output_limit_exceeded" | "cancelled";
+  exit_code: number | null;
+  stdout: string;
+  stderr: string;
+  files: SandboxFile[];
+}
+
+/** Methods of a custom store, called through Harnest. */
+export type Store = {
+  readonly [method: string]: <Result = unknown>(args?: Record<string, unknown>) => Promise<Result>;
+};
+
+/** A call back into Harnest failed. */
+export class HostError extends Error {
+  /** not_found, denied, error, unavailable, or cancelled. */
+  readonly kind: string;
+  /** The operation that failed, such as "tool.call". */
+  readonly op: string;
+}
+
+/** Returned by Ctx.requestApproval. */
+export interface Suspension {
+  readonly message: string;
+  readonly state: unknown;
+}
+
+/** The human decision delivered to onResume. */
+export interface Resumption<State = unknown> {
+  readonly approved: boolean;
+  readonly state: State;
+}
+
+type Result = unknown;
+type Awaitable<T> = T | Promise<T>;
+
+interface Common<Input> {
+  /** What the unit does. Models read this for tools. */
+  description: string;
+  /** Harnest stops a call that runs longer than this. */
+  durable?: boolean;
+  timeoutSeconds?: number;
+  run(ctx: Ctx, input: Input): Awaitable<Result | Suspension>;
+}
+
+/** Input as s.* fields (required unless .optional()) or an s.object(...). */
+interface FieldInput<S extends Shape> {
+  input: S | ObjectField<S>;
+}
+
+/** Input as a raw JSON Schema object; give the TypeScript type as a type argument. */
+interface SchemaInput {
+  input?: JSONSchema;
+}
+
+export interface ToolOptions<Input, State> extends Common<Input> {
+  /** Ask a human before every call. Placeholders such as {order_id} use the input. */
+  approval?: string;
+  /** Handle the decision after run() returned ctx.requestApproval(...). */
+  onResume?(ctx: Ctx, decision: Resumption<State>): Awaitable<Result>;
+}
+
+export interface TaskOptions<Input> extends Common<Input> {
+  queue?: string;
+  maxRetries?: number;
+}
+
+export interface CronOptions {
+  description: string;
+  /** Five-column UTC cron expression, such as "0 9 * * 1-5". */
+  schedule: string;
+  queue?: string;
+  maxRetries?: number;
+  durable?: boolean;
+  timeoutSeconds?: number;
+  run(ctx: Ctx): Awaitable<Result>;
+}
+
+/** A declared unit. Default-export it from its file. */
+export interface UnitDefinition {
+  readonly kind: "tool" | "task" | "cron";
+}
+
+/**
+ * Declare a model-callable tool. With s.* fields the input type is inferred.
+ * onResume's state defaults to the input type, the usual thing to save with
+ * ctx.requestApproval(message, input); annotate the decision parameter to use
+ * another type.
+ */
+export function tool<S extends Shape, State = Infer<S>>(
+  options: ToolOptions<Infer<S>, State> & FieldInput<S>,
+): UnitDefinition;
+/** Declare a tool whose whole input is one field, such as a generated model. */
+export function tool<Input extends object, State = Input>(
+  options: ToolOptions<Input, State> & { input: Field<Input> },
+): UnitDefinition;
+export function tool<Input = Record<string, unknown>, State = unknown>(
+  options: ToolOptions<Input, State> & SchemaInput,
+): UnitDefinition;
+/** Declare a queued task. With s.* fields the input type is inferred. */
+export function task<S extends Shape>(options: TaskOptions<Infer<S>> & FieldInput<S>): UnitDefinition;
+export function task<Input extends object>(options: TaskOptions<Input> & { input: Field<Input> }): UnitDefinition;
+export function task<Input = Record<string, unknown>>(options: TaskOptions<Input> & SchemaInput): UnitDefinition;
+export function cron(options: CronOptions): UnitDefinition;
+
+/** Throw for temporary failures such as timeouts or rate limits. */
+export class RetryableError extends Error {
+  readonly retryable: true;
+}
+export function retryable(error: unknown): RetryableError;
+
+/** Called by Harnest's generated entry module. */
+export function run(units: ReadonlyArray<readonly [string, UnitDefinition]>): Promise<void>;
+export function isUnit(value: unknown): value is UnitDefinition;

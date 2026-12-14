@@ -18,8 +18,8 @@ async def main(order_id: str, owner: str) -> None:
         )
         response.raise_for_status()
     connection = await Threadify.connect(
-        os.environ["THREADIFY_ORDERS_API_KEY"], service_name="orders",
-        engine_url=os.environ["THREADIFY_ENGINE_URL"],
+        os.environ["THREADIFY_ENGINE_URL"], os.environ["THREADIFY_ORDERS_API_KEY"],
+        service_name="orders",
     )
     try:
         workflow = await connection.thread(

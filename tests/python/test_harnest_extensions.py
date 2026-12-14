@@ -399,7 +399,7 @@ class HarnestExtensionTests(unittest.TestCase):
         agent(tmp_path)
         directory = package(
             tmp_path,
-            capabilities=("storage.sessions", "storage.checkpoints"),
+            capabilities=("storage.sessions", "storage.durability"),
             contributions=("lifecycle",),
         )
         (tmp_path / "lifecycle").rename(directory / "lifecycle")

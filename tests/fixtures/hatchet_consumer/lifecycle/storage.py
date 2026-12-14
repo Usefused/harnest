@@ -12,7 +12,7 @@ def sessions() -> InMemorySessionStore:
     return InMemorySessionStore()
 
 
-@lifecycle.storage.checkpoints
+@lifecycle.storage.durability
 def checkpoints() -> MemoryStore:
     """Retain the exact managed graph position while the job is outstanding."""
 

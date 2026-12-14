@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=82,<85"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "harnest-extension-threadify"
+version = "0.1.0"
+description = "Managed Threadify workflows, subscriptions and filtered telemetry for Harnest"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+authors = [
+  { name = "Fused" },
+]
+dependencies = [
+  "threadify-sdk>=0.6.0,<0.7",
+  "harnest>=1.0.0,<3",
+]
+
+[project.urls]
+Documentation = "https://usefused.com/docs/harnest/build/extensions/official/threadify"
+Repository = "https://github.com/Usefused/harnest"
+
+[project.entry-points."harnest.extensions"]
+threadify = "harnest_extension_threadify.extension:extension"
+
+[tool.setuptools]
+packages = ["harnest_extension_threadify", "harnest_extension_threadify.lib"]
+package-dir = { harnest_extension_threadify = ".", "harnest_extension_threadify.lib" = "lib" }
+
+[tool.setuptools.package-data]
+harnest_extension_threadify = ["extension.yaml", "README.md"]
+"harnest_extension_threadify.lib" = ["py.typed"]

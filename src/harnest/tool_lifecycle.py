@@ -221,15 +221,17 @@ def _wrap_async_tool(function: F) -> F:
         require_capability(invoke, name=function.__name__)
         # SubAgents this call starts, including in its hooks, end with the call.
         async with tool_owner_scope():
+            from ._journal import tool_result
+
             pipeline = _ACTIVE_TOOL_PIPELINE.get()
             if pipeline is None:
-                return await function(*args, **kwargs)
+                return await tool_result(function, lambda: function(*args, **kwargs))
             request = ToolCallRequest(function.__name__, tuple(args), kwargs)
 
             async def handler(updated: ToolCallRequest) -> Any:
                 return await function(*updated.args, **dict(updated.kwargs))
 
-            return await pipeline.run(request, handler, _tool_context(request.name))
+            return await tool_result(function, lambda: pipeline.run(request, handler, _tool_context(request.name)))
 
     preserve_wrapped_annotations(invoke, function)
     return invoke  # type: ignore[return-value]

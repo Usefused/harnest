@@ -66,6 +66,7 @@ type AgentMetadata struct {
 
 type AgentConfigSpec struct {
 	Evaluation  *AgentEvaluation  `yaml:"evaluation,omitempty" json:"evaluation,omitempty"`
+	Durability  *AgentDurability  `yaml:"durability,omitempty" json:"durability,omitempty"`
 	Enabled     *bool             `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 	Entrypoint  string            `yaml:"entrypoint" json:"entrypoint"`
 	Framework   AgentFramework    `yaml:"framework" json:"framework"`
@@ -74,6 +75,28 @@ type AgentConfigSpec struct {
 	Environment map[string]string `yaml:"environment,omitempty" json:"environment,omitempty"`
 	Secrets     []SecretBinding   `yaml:"secrets,omitempty" json:"secrets,omitempty"`
 	Permissions Permissions       `yaml:"permissions,omitempty" json:"permissions,omitempty"`
+	Learning    *AgentLearning    `yaml:"learning,omitempty" json:"learning,omitempty"`
+	Units       CompiledUnits     `yaml:"units,omitempty" json:"units,omitempty"`
+}
+
+// CompiledUnits configures how Harnest runs tools, tasks, and cron jobs written
+// in compiled languages. Each language has its own process settings.
+type CompiledUnits map[string]CompiledUnitProcess
+
+// CompiledUnitProcess controls one language's unit binary.
+type CompiledUnitProcess struct {
+	// Artifact opts into a user-supplied program. The Python compiler owns
+	// process execution, while the engine validates and preserves arguments.
+	Artifact  string   `yaml:"artifact,omitempty" json:"artifact,omitempty"`
+	Build     []string `yaml:"build,omitempty" json:"build,omitempty"`
+	Command   []string `yaml:"command,omitempty" json:"command,omitempty"`
+	Suffixes  []string `yaml:"suffixes,omitempty" json:"suffixes,omitempty"`
+	SourceDir string   `yaml:"sourceDir,omitempty" json:"sourceDir,omitempty"`
+	// Mode is exec (one process per call) or serve (one long-lived process
+	// shared by calls). Go defaults to exec and Node to serve.
+	Mode           string `yaml:"mode,omitempty" json:"mode,omitempty"`
+	TimeoutSeconds int    `yaml:"timeoutSeconds,omitempty" json:"timeoutSeconds,omitempty"`
+	MaxConcurrency int    `yaml:"maxConcurrency,omitempty" json:"maxConcurrency,omitempty"`
 }
 
 // AgentInterfaces contains explicit opt-ins for non-server invocation surfaces.

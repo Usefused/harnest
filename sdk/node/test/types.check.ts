@@ -1,0 +1,103 @@
+// Compile-time checks for index.d.ts. Run: npx -p typescript@5 tsc -p test
+// Lines marked @ts-expect-error must fail to type-check; the rest must pass.
+import { cron, HostError, s, task, tool, type Infer, type Resumption, type SandboxResult } from "../index.js";
+
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+const assert = <T extends true>(_: T) => {};
+
+const shape = {
+  ticket_id: s.string("Ticket"),
+  amount_pence: s.integer("Pence").min(1),
+  note: s.string().optional(),
+  tags: s.array(s.string()).optional(),
+  priority: s.enum(["low", "high"]),
+  address: s.object({ city: s.string(), postcode: s.string().optional() }),
+};
+assert<
+  Equal<
+    Infer<typeof shape>,
+    {
+      ticket_id: string;
+      amount_pence: number;
+      note?: string;
+      tags?: string[];
+      priority: "low" | "high";
+      address: { city: string; postcode?: string };
+    }
+  >
+>(true);
+
+tool({
+  description: "Shape input infers the run() input and the resume state.",
+  input: shape,
+  run(ctx, input) {
+    const id: string = input.ticket_id;
+    const note: string | undefined = input.note;
+    // @ts-expect-error unknown field
+    input.missing;
+    if (input.amount_pence > 5_000) return ctx.requestApproval(`Credit ${id}?`, input);
+    return { id, note };
+  },
+  onResume(ctx, decision) {
+    const pence: number = decision.state.amount_pence;
+    return { approved: decision.approved, pence };
+  },
+});
+
+tool({
+  description: "An annotated decision picks another state type.",
+  input: { order_id: s.string() },
+  run: (ctx, input) => ctx.requestApproval("Refund?", { order: input.order_id, at: 1 }),
+  onResume(ctx, decision: Resumption<{ order: string; at: number }>) {
+    return decision.state.at;
+  },
+});
+
+tool({
+  description: "s.object() works as the whole input too.",
+  input: s.object({ city: s.string() }),
+  run: (ctx, input) => input.city.toUpperCase(),
+});
+
+tool<{ order_id: string }>({
+  description: "Raw JSON Schema still works with an explicit type.",
+  input: { type: "object", properties: { order_id: { type: "string" } }, required: ["order_id"] },
+  run: (ctx, input) => input.order_id,
+});
+
+task({
+  description: "Tasks infer too.",
+  queue: "notifications",
+  input: { ticket_id: s.string(), attempts: s.integer().optional() },
+  run(ctx, input) {
+    const attempts: number = input.attempts ?? 0;
+    return { ticket: input.ticket_id, attempts };
+  },
+});
+
+cron({ description: "No input.", schedule: "0 8 * * 1-5", run: () => ({ ok: true }) });
+
+tool({
+  description: "Wrong field use is a compile error.",
+  input: { count: s.integer() },
+  // @ts-expect-error count is a number, not a string
+  run: (ctx, input) => input.count.toUpperCase(),
+});
+
+tool({
+  description: "Calls back into Harnest are typed.",
+  input: { ticket_id: s.string() },
+  async run(ctx, input) {
+    const ticket = await ctx.tools.call<{ customer: string }>("lookup_ticket", { ticket_id: input.ticket_id });
+    const run: SandboxResult = await ctx.sandboxes.python.run("print(1)");
+    const notes = await ctx.storage("ticket_notes").add<string[]>({ ticket_id: input.ticket_id });
+    try {
+      await ctx.tools.call("missing");
+    } catch (error) {
+      if (error instanceof HostError) return error.kind;
+    }
+    // @ts-expect-error results are typed by the caller
+    ticket.missing;
+    return { customer: ticket.customer, status: run.status, notes: notes.length };
+  },
+});

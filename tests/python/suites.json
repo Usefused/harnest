@@ -29,6 +29,7 @@
       "test_credentials",
       "test_decision_output",
       "test_decisions",
+      "test_durability",
       "test_durable",
       "test_dynamic_agent_plugins",
       "test_eval_capture",
@@ -43,8 +44,6 @@
       "test_external_continuation",
       "test_framework_adapters",
       "test_fused_admin_client",
-      "test_fused_channel",
-      "test_fused_client",
       "test_harnest_extensions",
       "test_http_routes",
       "test_json",
@@ -72,6 +71,7 @@
       "test_sandbox_control",
       "test_sandbox_deadlines",
       "test_sandbox_metadata",
+      "test_skill_learning",
       "test_skill_selection",
       "test_skills",
       "test_store_backends",
@@ -81,6 +81,7 @@
       "test_task_store_isolation",
       "test_task_store_recovery",
       "test_task_store_runtime",
+      "test_durable_execution",
       "test_task_store_static",
       "test_telemetry",
       "test_tool_lifecycle",
@@ -109,6 +110,11 @@
       "test_client_input",
       "test_compatibility",
       "test_compile_selection",
+      "test_compiled_unit_conformance",
+      "test_compiled_units",
+      "test_compiled_units_host",
+      "test_compiled_units_models",
+      "test_compiled_units_node",
       "test_compiler_daemon",
       "test_context_adk",
       "test_context_frameworks",
@@ -118,6 +124,9 @@
       "test_deployment_feature",
       "test_desktop_mcp_example",
       "test_docker_extension",
+      "test_durability_redis",
+      "test_durability_sqlite",
+      "test_durability_wiring",
       "test_eval_adk_context",
       "test_eval_adk_context_edges",
       "test_eval_custom_service",
@@ -129,7 +138,6 @@
       "test_extension_adk_live",
       "test_extension_compiler_integration",
       "test_extension_live_integration",
-      "test_fused_setup",
       "test_graph_adk",
       "test_graph_langgraph",
       "test_hatchet_extension_example",
@@ -164,6 +172,8 @@
       "test_provisioner_lifecycle",
       "test_provisioner_revisions",
       "test_redis_cache",
+      "test_response_events",
+      "test_run_ownership",
       "test_runtime_adk_driver",
       "test_runtime_cli",
       "test_runtime_contract_matrix",
@@ -183,6 +193,7 @@
       "test_token_policy",
       "test_token_policy_backends",
       "test_tool_adk",
+      "test_tool_call_identity",
       "test_ui_events",
       "test_upgrade_frameworks"
     ],
@@ -198,15 +209,16 @@
     ],
     "live": [
       "test_asset_storage_integration",
-      "test_hatchet_extension_docker_live",
-      "test_store_integration",
-      "test_task_store_postgres",
-      "test_task_store_postgres_runtime",
       "test_channel_store_postgres",
+      "test_channel_worker_postgres",
+      "test_durability_postgres",
+      "test_hatchet_extension_docker_live",
+      "test_memory_crash_live",
       "test_memory_live",
       "test_memory_model_live",
-      "test_memory_crash_live",
-      "test_channel_worker_postgres"
+      "test_store_integration",
+      "test_task_store_postgres",
+      "test_task_store_postgres_runtime"
     ]
   },
   "overrides": {
@@ -226,7 +238,8 @@
       "test_task_store_redis.LiveRedisTaskStoreConformance",
       "test_task_store_redis.LiveRedisTaskStoreTests",
       "test_memory_agent.MemoryAgentTests.test_postgres_agent_remembers_after_restart",
-      "test_memory_agent.MemoryAgentTests.test_redis_agent_remembers_after_restart"
+      "test_memory_agent.MemoryAgentTests.test_redis_agent_remembers_after_restart",
+      "test_durability_redis.LiveRedisDurabilityConformanceTests"
     ]
   }
 }

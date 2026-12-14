@@ -49,7 +49,7 @@ class ExtensionCompilerTests(unittest.TestCase):
         (path / "checkpoints.py").write_text(
             "from harnest.lib.checkpoints import checkpoints\n"
             "from harnest import lifecycle\n"
-            "@lifecycle.storage.checkpoints\n"
+            "@lifecycle.storage.durability\n"
             "def checkpointer(): return checkpoints\n",
             encoding="utf-8",
         )

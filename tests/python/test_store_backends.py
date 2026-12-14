@@ -16,7 +16,6 @@ from harnest.checkpoint import (
     CheckpointRecord,
     CheckpointStore,
     MemoryStore,
-    RunRecord,
     RunScope,
 )
 from harnest.continuation import (
@@ -25,10 +24,9 @@ from harnest.continuation import (
     ContinuationStore,
     PrincipalGrantSnapshot,
 )
-from harnest.durable import ResumeArtifact
 from harnest.session import SessionStore
 from harnest.store import PostgresStore, RedisStore
-from harnest.store_redis import _continuation_dump, _run_dump
+from fakeredis.aioredis import FakeRedis
 
 
 class _Transaction(AbstractAsyncContextManager):
@@ -125,29 +123,6 @@ class _OverlappingPostgresConnection(_PostgresConnection):
             return dict(self.row)
         finally:
             self.active_writes -= 1
-
-
-class _PostgresCheckpointConnection(_PostgresConnection):
-    def __init__(self, *, current_revision=None, next_revision=0):
-        super().__init__()
-        self.current_revision = current_revision
-        self.next_revision = next_revision
-
-    async def fetchval(self, query, *arguments):
-        self.fetched.append((query, arguments))
-        return self.next_revision
-
-    async def fetchrow(self, query, *arguments):
-        self.fetched.append((query, arguments))
-        if "SELECT status" in query:
-            return {"status": "running"}
-        if "SELECT revision" in query:
-            if self.current_revision is None:
-                return None
-            return {"revision": self.current_revision}
-        if "INSERT INTO harnest_checkpoints" in query:
-            return _checkpoint_row(arguments)
-        return None
 
 
 class _RedisClient:
@@ -279,33 +254,6 @@ def _checkpoint():
     )
 
 
-def _continuation_row(continuation_id="continuation-1"):
-    now = datetime.now(timezone.utc)
-    return {
-        "continuation_id": continuation_id,
-        "run_id": "run-1",
-        "application_id": "support",
-        "user_id": "u-1",
-        "session_id": "s-1",
-        "provider": "hatchet",
-        "capability": "workflow.run",
-        "schema_id": "result/v1",
-        "resume": None,
-        "principal_grants": json.dumps(
-            {"version": 1, "permissions": ["reports.read"]}
-        ),
-        "external_id": "job-1",
-        "external_key": "digest",
-        "status": "pending",
-        "revision": 0,
-        "ready": False,
-        "result": None,
-        "failure": None,
-        "created_at": now,
-        "updated_at": now,
-    }
-
-
 def _continuation(continuation_id="continuation-1"):
     return ContinuationRecord(
         continuation_id=continuation_id,
@@ -349,25 +297,6 @@ def _a2a_row(task_id="task-1", *, status=2, timestamp=None):
 
 def _scope():
     return RunScope("support", "u-1", "s-1", "run-1")
-
-
-def _checkpoint_row(arguments):
-    names = (
-        "run_id",
-        "namespace",
-        "checkpoint_id",
-        "framework",
-        "type_name",
-        "payload",
-        "metadata_type",
-        "metadata",
-        "versions_type",
-        "versions",
-        "parent_checkpoint_id",
-        "created_at",
-        "revision",
-    )
-    return dict(zip(names, arguments))
 
 
 class BuiltInStoreContractTests(unittest.IsolatedAsyncioTestCase):
@@ -584,20 +513,6 @@ class PostgresStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(lease.record.state, {"count": 2})
         self.assertEqual(lease.record.application_data, {"wex": {"ready": True}})
 
-    async def test_run_lookup_applies_complete_ownership_scope(self):
-        connection = _PostgresConnection()
-        store = PostgresStore(
-            "postgres://example", _pool=_Pool(connection), setup_schema=False
-        )
-
-        self.assertIsNone(await store.get_run(scope=_scope()))
-
-        query, arguments = connection.fetched[-1]
-        self.assertIn("application_id=$2", query)
-        self.assertIn("user_id=$3", query)
-        self.assertIn("session_id=$4", query)
-        self.assertEqual(arguments, ("run-1", "support", "u-1", "s-1"))
-
     async def test_start_bootstraps_schema_under_advisory_lock(self):
         connection = _PostgresConnection()
         store = PostgresStore("postgres://example", _pool=_Pool(connection))
@@ -607,13 +522,13 @@ class PostgresStoreTests(unittest.IsolatedAsyncioTestCase):
         statements = "\n".join(query for query, _ in connection.executed)
         self.assertIn("pg_advisory_xact_lock", statements)
         self.assertIn("harnest_schema_migrations", statements)
-        self.assertIn("harnest_one_active_run", statements)
+        self.assertNotIn("harnest_runs", statements)
         self.assertIn("application_data", statements)
         self.assertIn("harnest_a2a_tasks", statements)
         self.assertIn("harnest_a2a_tasks_by_context_status", statements)
-        self.assertIn("harnest_continuations", statements)
-        self.assertIn("principal_grants", statements)
-        self.assertIn("harnest_pending_continuations", statements)
+        self.assertNotIn("harnest_continuations", statements)
+        self.assertNotIn("harnest_checkpoints", statements)
+        self.assertIn("harnest_durable_records", statements)
 
     async def test_start_migrates_additive_postgres_schema_version_two(self):
         connection = _PostgresConnection()
@@ -624,7 +539,7 @@ class PostgresStoreTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(connection.schema_version, 6)
         statements = "\n".join(query for query, _ in connection.executed)
-        self.assertIn("CREATE TABLE IF NOT EXISTS harnest_continuations", statements)
+        self.assertIn("CREATE TABLE IF NOT EXISTS harnest_durable_records", statements)
 
     async def test_a2a_list_pushes_filters_order_cursor_and_limit_to_sql(self):
         connection = _PostgresConnection()
@@ -675,152 +590,16 @@ class PostgresStoreTests(unittest.IsolatedAsyncioTestCase):
         _, arguments = connection.fetched[-1]
         self.assertEqual(arguments, ("u-1", "a", 2))
 
-    async def test_checkpoint_list_pushes_filter_cursor_and_limit_to_sql(self):
-        connection = _PostgresConnection()
-        store = PostgresStore(
-            "postgres://example", _pool=_Pool(connection), setup_schema=False
-        )
-
-        values = [
-            value
-            async for value in store.list_checkpoints(
-                scope=_scope(), namespace="graph", before="cp-9", limit=7
-            )
-        ]
-
-        self.assertEqual(values, [])
-        query, arguments = connection.fetched[-1]
-        self.assertIn("LIMIT $7", query)
-        self.assertEqual(
-            arguments,
-            ("run-1", "support", "u-1", "s-1", "graph", "cp-9", 7),
-        )
-
-    async def test_checkpoint_put_serializes_global_revision_allocation(self):
-        connection = _PostgresCheckpointConnection(next_revision=4)
-        store = PostgresStore(
-            "postgres://example", _pool=_Pool(connection), setup_schema=False
-        )
-
-        stored = await store.put(
-            _checkpoint(), scope=_scope(), expected_revision=None
-        )
-
-        self.assertEqual(stored.revision, 4)
-        queries = "\n".join(query for query, _ in connection.fetched)
-        self.assertIn("FOR UPDATE", queries)
-        self.assertIn("MAX(revision)", queries)
-
-    async def test_continuation_reconciliation_is_one_indexed_query(self):
-        connection = _PostgresConnection()
-        connection.rows = [_continuation_row()]
-        store = PostgresStore(
-            "postgres://example", _pool=_Pool(connection), setup_schema=False
-        )
-
-        values = await store.list_pending_continuations(
-            application_id="support", provider="hatchet", after="a", limit=5
-        )
-
-        self.assertEqual(values[0].external_id, "job-1")
-        self.assertEqual(
-            values[0].record.principal_grants.permissions,
-            ("reports.read",),
-        )
-        query, arguments = connection.fetched[-1]
-        self.assertIn("application_id=$1 AND provider=$2", query)
-        self.assertIn("status='pending'", query)
-        self.assertIn("continuation_id > $3", query)
-        self.assertIn("ORDER BY continuation_id", query)
-        self.assertIn("LIMIT $4", query)
-        self.assertEqual(arguments, ("support", "hatchet", "a", 5))
-
-    async def test_continuation_suspend_persists_private_principal_grants(self):
-        """Write the versioned grant snapshot in the atomic suspension statement."""
+    async def test_checkpoint_payloads_use_one_batched_lookup(self):
+        """History and provider reconciliation must avoid per-item SQL reads."""
 
         connection = _PostgresConnection()
-        connection.rows = [_continuation_row()]
-        store = PostgresStore(
-            "postgres://example", _pool=_Pool(connection), setup_schema=False
-        )
-
-        stored = await store.suspend_continuation(
-            record=_continuation(), external_id="job-1"
-        )
-
-        query, arguments = connection.fetched[-1]
-        self.assertIn("principal_grants", query)
-        self.assertEqual(
-            json.loads(arguments[9]),
-            {"permissions": ["reports.read"], "version": 1},
-        )
-        self.assertEqual(stored.principal_grants.permissions, ("reports.read",))
-
-    async def test_legacy_postgres_continuation_has_omitted_principal(self):
-        """Decode pre-snapshot rows using their historical compatibility mode."""
-
-        connection = _PostgresConnection()
-        legacy = _continuation_row()
-        legacy.pop("principal_grants")
-        connection.rows = [legacy]
-        store = PostgresStore(
-            "postgres://example", _pool=_Pool(connection), setup_schema=False
-        )
-
-        values = await store.list_pending_continuations(
-            application_id="support", provider="hatchet"
-        )
-
-        self.assertIsNone(values[0].record.principal_grants)
-
-    async def test_continuation_cancel_scopes_and_transitions_in_one_query(self):
-        connection = _PostgresConnection()
-        connection.rows = [_continuation_row()]
-        store = PostgresStore(
-            "postgres://example", _pool=_Pool(connection), setup_schema=False
-        )
-
-        cancelled = await store.cancel_continuation(
-            scope=_scope(),
-            provider="hatchet",
-            continuation_id="continuation-1",
-            expected_revision=0,
-            failure=ContinuationFailure("task_cancelled"),
-        )
-
-        self.assertEqual(cancelled.continuation_id, "continuation-1")
-        query, arguments = connection.fetched[-1]
-        self.assertIn("run.application_id=$3", query)
-        self.assertIn("status='cancelled'", query)
-        self.assertIn("continuation.status='pending'", query)
-        self.assertEqual(json.loads(arguments[-1])["code"], "task_cancelled")
-        self.assertEqual(
-            arguments[:7],
-            (
-                "continuation-1",
-                "run-1",
-                "support",
-                "u-1",
-                "s-1",
-                "hatchet",
-                0,
-            ),
-        )
-
-    async def test_checkpoint_put_rejects_stale_revision_before_write(self):
-        connection = _PostgresCheckpointConnection(current_revision=3)
-        store = PostgresStore(
-            "postgres://example", _pool=_Pool(connection), setup_schema=False
-        )
-
-        with self.assertRaises(CheckpointConflictError):
-            await store.put(
-                _checkpoint(), scope=_scope(), expected_revision=2
-            )
-
-        self.assertFalse(
-            any("INSERT INTO harnest_checkpoints" in query for query, _ in connection.fetched)
-        )
+        store = PostgresStore("postgres://example", _pool=_Pool(connection))
+        await store.start()
+        connection.fetched.clear()
+        await store._records_api.read_many("checkpoint", ["a", "b"])
+        self.assertEqual(len(connection.fetched), 1)
+        self.assertIn("key=ANY", connection.fetched[0][0])
 
     async def test_missing_asyncpg_has_actionable_error(self):
         store = PostgresStore("postgres://example")
@@ -833,21 +612,6 @@ class PostgresStoreTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RedisStoreTests(unittest.IsolatedAsyncioTestCase):
-    async def test_foreign_scope_cannot_read_or_delete_run(self):
-        client = _RedisClient()
-        store = RedisStore("redis://example", _client=client)
-        client.values[store._run_key("run-1")] = _run_dump(
-            RunRecord("support", "u-1", "s-1", "run-1", "langgraph")
-        )
-        foreign = RunScope("support", "other-user", "s-1", "run-1")
-
-        self.assertIsNone(await store.get_run(scope=foreign))
-        self.assertIsNone(await store.get_checkpoint(scope=foreign))
-        await store.delete_run(scope=foreign)
-
-        self.assertEqual(client.evals, [])
-        self.assertIsNotNone(await store.get_run(scope=_scope()))
-
     async def test_start_sets_and_validates_schema_version(self):
         client = _RedisClient()
         store = RedisStore("redis://example", _client=client)
@@ -855,8 +619,12 @@ class RedisStoreTests(unittest.IsolatedAsyncioTestCase):
         await store.start()
 
         schema_keys = [key for key in client.values if key.endswith(":schema")]
-        self.assertEqual(len(schema_keys), 1)
-        self.assertEqual(client.values[schema_keys[0]], "5")
+        # The durable-record store keeps its own marker under the same prefix.
+        durable = [key for key in schema_keys if key.endswith(":durability:schema")]
+        store_keys = [key for key in schema_keys if key not in durable]
+        self.assertEqual(len(store_keys), 1)
+        self.assertEqual(client.values[store_keys[0]], "5")
+        self.assertEqual([client.values[key] for key in durable], ["1"])
 
     async def test_start_migrates_additive_schema_version_one(self):
         client = _RedisClient()
@@ -910,9 +678,7 @@ class RedisStoreTests(unittest.IsolatedAsyncioTestCase):
         store = RedisStore("redis://example")
         keys = (
             store._session_key("user", "session"),
-            store._run_key("run"),
-            store._active_key("app", "user", "session"),
-            store._checkpoint_index("run", "graph"),
+            store._a2a_task_key("app", "user", "task"),
         )
 
         slots = {key[key.index("{") : key.index("}") + 1] for key in keys}
@@ -959,63 +725,6 @@ class RedisStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((minimum, maximum), ("(b", "+"))
         self.assertEqual(options, {"start": 0, "num": 1})
 
-    async def test_continuation_reconciliation_uses_one_batched_read(self):
-        """Round-trip durable identity and grants through one indexed read."""
-
-        client = _RedisClient()
-        client.session_ids = [b"continuation-1"]
-        record = replace(
-            _continuation(),
-            resume=ResumeArtifact("langgraph", "invocation-1", "call-1", "workflow"),
-        )
-        encoded = _continuation_dump(record, "job-1")
-        client.multi_values = [encoded]
-        store = RedisStore("redis://example", _client=client)
-
-        values = await store.list_pending_continuations(
-            application_id="support", provider="hatchet", limit=5
-        )
-
-        self.assertEqual(values[0].external_id, "job-1")
-        self.assertEqual(values[0].record, record)
-        self.assertEqual(
-            json.loads(encoded)["record"]["resume"],
-            {
-                "framework": "langgraph",
-                "native_invocation_id": "invocation-1",
-                "tool_call_id": "call-1",
-                "tool_name": "workflow",
-                "version": "harnest-continuation/v1",
-            },
-        )
-        self.assertEqual(
-            values[0].record.principal_grants.permissions,
-            ("reports.read",),
-        )
-        self.assertEqual(client.mget_calls, 1)
-        self.assertEqual(len(client.zrangebylex_calls), 1)
-        self.assertEqual(client.zrangebylex_calls[0][-1]["num"], 5)
-        self.assertEqual(
-            json.loads(encoded)["record"]["principal_grants"],
-            {"permissions": ["reports.read"], "version": 1},
-        )
-
-    async def test_legacy_redis_continuation_has_omitted_principal(self):
-        """Decode pre-v5 records without inventing a restricted authority."""
-
-        envelope = json.loads(_continuation_dump(_continuation(), "job-1"))
-        envelope["record"].pop("principal_grants")
-        client = _RedisClient()
-        client.session_ids = [b"continuation-1"]
-        client.multi_values = [json.dumps(envelope)]
-        store = RedisStore("redis://example", _client=client)
-
-        values = await store.list_pending_continuations(
-            application_id="support", provider="hatchet"
-        )
-
-        self.assertIsNone(values[0].record.principal_grants)
-
     async def test_mutation_audit_excludes_tenant_identifiers_and_state(self):
         store = RedisStore("redis://example", _client=_RedisClient())
 
@@ -1033,23 +742,47 @@ class RedisStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(hasattr(record, "user_id"))
         self.assertNotIn("secret-state", record.getMessage())
 
-    async def test_checkpoint_put_round_trips_opaque_bytes(self):
-        client = _RedisClient()
-        store = RedisStore("redis://example", _client=client)
-        client.values[store._run_key("run-1")] = _run_dump(
-            RunRecord("support", "u-1", "s-1", "run-1", "langgraph")
-        )
+    async def test_checkpoint_and_continuation_round_trip_on_shared_redis(self):
+        """Exercise real Lua for binary history, grants, CAS and cross-owner reads."""
 
-        stored = await store.put(
-            _checkpoint(), scope=_scope(), expected_revision=None
-        )
+        store = RedisStore("redis://unused", _client=FakeRedis())
+        await store.start()
+        self.addAsyncCleanup(store.close)
+        scope = _scope()
+        await store.begin_run(application_id="support", user_id="u-1", session_id="s-1",
+                              run_id="run-1", framework="langgraph")
+        saved = await store.put(_checkpoint(), scope=scope, expected_revision=None)
+        with self.assertRaises(CheckpointConflictError):
+            await store.put(_checkpoint(), scope=scope, expected_revision=None)
+        foreign = replace(scope, user_id="other")
+        await store.delete_run(scope=foreign)
+        self.assertIsNone(await store.get_checkpoint(scope=foreign, namespace="graph"))
+        self.assertEqual([item async for item in store.list_checkpoints(scope=scope)], [saved])
+        await store.suspend_continuation(record=_continuation(), external_id="job-1")
+        pending, = await store.list_pending_continuations(application_id="support", provider="hatchet")
+        self.assertEqual(pending.record.principal_grants.permissions, ("reports.read",))
+        await store.cancel_continuation(scope=scope, provider="hatchet", continuation_id="continuation-1",
+                                        expected_revision=0, failure=ContinuationFailure("cancelled"))
+        self.assertEqual((await store.get_run(scope=scope)).status, "cancelled")
 
-        self.assertEqual(stored.payload, b"payload")
-        self.assertEqual(stored.metadata, b"metadata")
-        self.assertEqual(stored.versions, b"versions")
-        _script, key_count, values = client.evals[-1]
-        self.assertEqual(key_count, 7)
-        self.assertNotIn("run-1", " ".join(map(str, values[:key_count])))
+    async def test_redis_checkpoint_deadline_covers_history_and_waits(self):
+        """A single Redis retention deadline covers the full invocation generation."""
+
+        store = RedisStore("redis://unused", checkpoint_ttl_seconds=60, _client=FakeRedis())
+        await store.start()
+        self.addAsyncCleanup(store.close)
+        await store.begin_run(application_id="support", user_id="u-1", session_id="s-1",
+                              run_id="run-1", framework="langgraph")
+        await store.put(_checkpoint(), scope=_scope(), expected_revision=None)
+        await store.suspend_continuation(record=_continuation(), external_id="job-1")
+        deadlines = []
+        for kind in ("run_state", "checkpoint", "wait", "wait_external"):
+            row, = (await store.list_records(kind, "", limit=10)).records
+            deadlines.append(row.expires_at)
+        self.assertIsNotNone(deadlines[0])
+        self.assertEqual(len(set(deadlines)), 1)
+        self.assertEqual(await store.purge_expired_records(now=deadlines[0] + 1, limit=10), 4)
+        self.assertIsNone(await store.get_run(scope=_scope()))
 
     async def test_missing_redis_has_actionable_error(self):
         with patch(

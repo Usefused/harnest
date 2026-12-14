@@ -337,6 +337,29 @@ class _ContextAccess:
         return self.current().user_id
 
     @property
+    def tool_call_id(self) -> str | None:
+        """The framework's id for the tool call in progress; None outside a tool call."""
+
+        from ._tool_call import current_tool_call_id
+
+        self.current()
+        return current_tool_call_id()
+
+    @property
+    def idempotency_key(self) -> str | None:
+        """A key for external side effects that stays the same when this call is replayed.
+
+        Derived from the run id and the tool-call id, both of which survive
+        retries, crash recovery and durable resumes. None outside a tool call.
+        """
+
+        from ._tool_call import current_tool_call_id, idempotency_key
+
+        call_id = current_tool_call_id()
+        invocation_id = self.current().invocation_id
+        return None if call_id is None else idempotency_key(invocation_id, call_id)
+
+    @property
     def session_id(self) -> str:
         return self.current().session_id
 
@@ -585,6 +608,7 @@ _ACCESS_MEMBERS = frozenset(
         "decisions",
         "extensions",
         "framework",
+        "idempotency_key",
         "invocation_id",
         "is_root",
         "mcp",
@@ -596,6 +620,7 @@ _ACCESS_MEMBERS = frozenset(
         "session_id",
         "skills",
         "storage",
+        "tool_call_id",
         "user_id",
     }
 )
@@ -611,6 +636,7 @@ if TYPE_CHECKING:
     depth = _access.depth
     extensions = _access.extensions
     framework = _access.framework
+    idempotency_key = _access.idempotency_key
     invocation_id = _access.invocation_id
     is_root = _access.is_root
     mcp = _access.mcp
@@ -622,6 +648,7 @@ if TYPE_CHECKING:
     session_id = _access.session_id
     skills = _access.skills
     storage = _access.storage
+    tool_call_id = _access.tool_call_id
     user_id = _access.user_id
 
 

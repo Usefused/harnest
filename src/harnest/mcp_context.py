@@ -470,7 +470,10 @@ def _activate_mcp_context(
         # Resetting the current task is insufficient because child tasks copy
         # ContextVars; the shared lifetime closes that authority as well.
         lifetime.active = False
-        _ACTIVE_MCP.reset(token)
+        # A suspended framework may unwind an inherited binding from its
+        # parent task. Never reset an unrelated context in that case.
+        if _ACTIVE_MCP.get() is binding:
+            _ACTIVE_MCP.reset(token)
 
 
 def _managed_client(

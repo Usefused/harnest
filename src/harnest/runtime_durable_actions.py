@@ -1,0 +1,129 @@
+"""Owner-authorized HTTP actions and payload-free journal inspection for durable runs."""
+
+from __future__ import annotations
+
+from typing import Any
+from starlette.exceptions import HTTPException
+
+from ._journal import prefix
+from ._record_checkpoints import digest
+from ._wake import boundary, deliver
+from .checkpoint import RunScope
+from .runtime_continuation import json_client_requires_action, json_requires_action
+
+
+def owner(coordinator: Any) -> Any:
+    """Find the process-local consumer through the existing continuation binding."""
+    return getattr(coordinator.external_continuations, "run_owner", None)
+
+
+async def pending(
+    coordinator: Any, user: str, session: str, identity: str
+) -> dict[str, Any] | None:
+    """Report the scoped run while an answer moves from a prompt to replay."""
+    runtime = owner(coordinator)
+    if runtime is None or runtime._records is None:
+        return None
+    scope = RunScope(runtime._application_id, user, session, identity)
+    run = await runtime._checkpoints.get_run(scope=scope)
+    if run is None:
+        return None
+    if run.status != "running":
+        action = run.pending_action
+        if (
+            action is None
+            or action.type == "external_continuation"
+            or not action.action_id.startswith("dur_")
+        ):
+            return None
+        prompt = await _prompt(runtime, scope, action.action_id)
+        if prompt is not None:
+            return prompt
+    # Recovery consumes the prompt before switching the checkpoint to running.
+    # Keep this receipt transient so the next poll can observe a new wait or result.
+    return {
+        "id": identity,
+        "sessionId": session,
+        "status": "in_progress",
+        "outputText": "",
+        "output": [],
+        "metadata": {},
+    }
+
+
+async def _prompt(runtime: Any, scope: RunScope, action_id: str) -> dict[str, Any] | None:
+    """Resolve only the live prompt for the same session and response."""
+    session, identity = scope.session_id, scope.run_id
+    lookup = digest(scope.application_id, scope.user_id, action_id)
+    ref = await runtime._records.get_record("wait_lookup", lookup)
+    if not ref:
+        return None
+    row = await runtime._records.get_record(ref.value["kind"], ref.value["key"])
+    if not row or row.value["session"] != session or row.value["run"] != identity:
+        return None
+    # A different worker can claim the answer before this request wakes the run.
+    if "payload" in row.value:
+        return None
+    kind, item = boundary(row.value)
+    render = json_requires_action if kind == "approval" else json_client_requires_action
+    return render(item, response_id=identity, session_id=session)
+
+
+async def answer(
+    coordinator: Any, user: str, identity: str, value: Any, action: str
+) -> dict[str, Any]:
+    """Redeem an opaque approval or client ID exactly once and return the next boundary."""
+    runtime = owner(coordinator)
+    if runtime is None or runtime._records is None:
+        raise HTTPException(404, "Action not found")
+    try:
+        row = await deliver(
+            runtime._records, runtime._application_id, user, "", identity, value, action=action
+        )
+    except ValueError:
+        raise HTTPException(409, "Invalid client tool result") from None
+    if row is None:
+        raise HTTPException(404, "Action not found")
+    await runtime.wake_due()
+    if action == "approval" and value == "deny":
+        response, session = row.value["run"], row.value["session"]
+        coordinator.record_response(
+            {
+                "id": response,
+                "sessionId": session,
+                "status": "denied",
+                "approvalId": identity,
+                "output": [],
+                "outputText": "",
+                "metadata": {},
+            },
+            response_id=response,
+            user_id=user,
+            session_id=session,
+        )
+        return {"id": identity, "status": "denied"}
+    return await coordinator.poll_json(
+        user_id=user, session_id=row.value["session"], response_id=row.value["run"]
+    )
+
+
+async def steps(
+    coordinator: Any, user: str, session: str, identity: str, cursor: str | None
+) -> dict[str, Any]:
+    """Only expose completed step names and timestamps within an owned invocation."""
+    runtime = owner(coordinator)
+    if runtime is None or runtime._records is None:
+        raise HTTPException(404, "Response not found")
+    scope = RunScope(runtime._application_id, user, session, identity)
+    if not await runtime._checkpoints.get_run(scope=scope):
+        raise HTTPException(404, "Response not found")
+    key = prefix(runtime._application_id, user, session, identity)
+    if cursor and not cursor.startswith(key):
+        raise HTTPException(400, "Invalid step cursor")
+    page = await runtime._records.list_records("step", key, limit=100, cursor=cursor)
+    return {
+        "steps": [
+            {"name": r.value["name"], "completedAt": r.value["completedAt"]} for r in page.records
+        ],
+        "nextCursor": page.next_cursor,
+    }

@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock
 
 from harnest.channels import ChannelBinding, ChannelEvent, ChannelWorker
 from harnest.task_store_memory import MemoryTaskStore
-from harnest_fused import FusedChannelReceiver, slack_mention
 
 
 class ChannelWorkerTests(unittest.IsolatedAsyncioTestCase):
@@ -19,7 +18,7 @@ class ChannelWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.store.close)
         self.invoke = AsyncMock(return_value="A test answer")
         self.send = AsyncMock(return_value={"ok": True})
-        self.binding = ChannelBinding("slack", "fused", ("T1",), ("C1",))
+        self.binding = ChannelBinding("slack", "direct", ("T1",), ("C1",))
         self.worker = self.make_worker()
         self.event = ChannelEvent("slack", "T1", "E1", "app_mention", "U1", "C1", "1.0", 1.0, content="hello")
 
@@ -122,26 +121,3 @@ class ChannelWorkerTests(unittest.IsolatedAsyncioTestCase):
         await self.worker.step()
         self.assertEqual(await self.worker.step(), 0)
         self.send.assert_not_awaited()
-
-    async def test_receiver_ack_is_after_admission_and_storage_failure_nacks(self):
-        """ACK proves durable responsibility, never merely parsing or model completion."""
-        context = {"ack": AsyncMock(), "nack": AsyncMock()}
-        receiver = FusedChannelReceiver(None, self.worker, lambda _: self.event)
-        await receiver.handle({}, context)
-        context["ack"].assert_awaited_once()
-        self.invoke.assert_not_awaited()
-        self.worker.admit = AsyncMock(side_effect=OSError("database unavailable"))
-        with self.assertRaisesRegex(RuntimeError, "admission failed"):
-            await receiver.handle({}, context)
-        context["nack"].assert_awaited_once()
-        context["ack"].assert_awaited_once()
-
-    def test_slack_mapping_checks_actual_app_team_and_bot_fields(self):
-        """Installation identity comes from the verified envelope, never a constant overwrite."""
-        payload = {"body": {"team_id": "T1", "api_app_id": "A1", "event_id": "E1", "event": {
-            "type": "app_mention", "user": "U1", "channel": "C1", "ts": "1.0", "text": "hi"}}}
-        self.assertEqual(slack_mention(payload, installation_id="T1", app_id="A1").provider_event_id, "E1")
-        self.assertIsNone(slack_mention(payload, installation_id="T2", app_id="A1"))
-        self.assertIsNone(slack_mention(payload, installation_id="T1", app_id="A2"))
-        payload["body"]["event"]["bot_id"] = "B1"
-        self.assertIsNone(slack_mention(payload, installation_id="T1", app_id="A1"))

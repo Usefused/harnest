@@ -223,9 +223,7 @@ func TestExtensionSearchValidationAndRanking(t *testing.T) {
 	if validPyPIProjectName("harnest-extension-bad\nname") {
 		t.Fatal("unsafe project name was accepted")
 	}
-	if trust := classifyExtensionProject(
-		"Harnest_Extension_Official", []string{"harnest-extension-official"},
-	); trust != "official" {
+	if trust := extensionProjectTrust("Harnest_Extension_Threadify"); trust != "official" {
 		t.Fatalf("explicit Fused policy returned %q", trust)
 	}
 	_, _, err := executeForTest(t, defaultSystem(), "extensions", "search", "x", "--limit", "0")

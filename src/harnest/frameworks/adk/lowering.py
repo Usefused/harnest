@@ -207,7 +207,7 @@ def _build_agent_node(
 ) -> Any:
     """Select ADK's workflow-only dispatch mode for a managed agent node."""
 
-    built = build_agent(definition)
+    built = build_agent(definition, managed=True)
     if definition.history == "turn":
         return _copy_agent_mode(
             built,
@@ -272,7 +272,7 @@ __all__ = ["lower_graph"]
 
 
 @framework_scope("adk")
-def build_agent(definition: AgentDefinition) -> Any:
+def build_agent(definition: AgentDefinition, *, managed: bool = False) -> Any:
     """Lower one managed agent definition to ADK's ``LlmAgent``.
 
     ADK is imported lazily so config generation and validation do not need
@@ -293,7 +293,7 @@ def build_agent(definition: AgentDefinition) -> Any:
             "google-adk is required to build an agent; install the harnest package"
         ) from exc
 
-    kwargs = _agent_kwargs(definition)
+    kwargs = _agent_kwargs(definition, managed=managed)
     from .agent_scope import managed_adk_agent_type
 
     native_type = managed_adk_agent_type(LlmAgent)
@@ -305,14 +305,14 @@ def build_agent(definition: AgentDefinition) -> Any:
         propagate_mcp_lifecycles(child, built)
     return built
 
-def _agent_kwargs(definition: AgentDefinition) -> dict[str, Any]:
+def _agent_kwargs(definition: AgentDefinition, *, managed: bool = False) -> dict[str, Any]:
     """Translate the portable definition into ADK constructor arguments."""
 
     from .mcp_tools import build_toolset
 
-    children = [_build_adk_subagent(child) for child in definition.subagents]
+    children = [_build_adk_subagent(child, managed=managed) for child in definition.subagents]
     runtime_tools = [
-        *(_adk_runtime_tool(tool) for tool in definition.tools),
+        *(_adk_runtime_tool(tool, managed=managed) for tool in definition.tools),
         *(build_toolset(client) for client in definition.mcp),
     ]
     from ...sandbox_assignments import assigned_sandboxes
@@ -383,12 +383,16 @@ def _content_config(definition: AgentDefinition) -> Any:
     return types.GenerateContentConfig(**dict(config))
 
 
-def _adk_runtime_tool(tool: Tool) -> Tool:
+def _adk_runtime_tool(tool: Tool, *, managed: bool = False) -> Tool:
     """Serialize validated Pydantic tool values before ADK wraps responses."""
 
     if not callable(tool):
         return tool
+    from ..._journal import async_boundary
+
     runtime_tool = _adk_serializing_tool(tool)
+    if managed:
+        runtime_tool = async_boundary(runtime_tool)
     return adk_durable_tool(runtime_tool) if is_durable_tool(tool) else runtime_tool
 
 
@@ -420,11 +424,11 @@ def _adk_tool_result(value: Any) -> Any:
     return value
 
 
-def _build_adk_subagent(value: Any) -> Any:
+def _build_adk_subagent(value: Any, *, managed: bool = False) -> Any:
     """Build or unwrap one value for ADK's native subagent collection."""
 
     if isinstance(value, AgentDefinition):
-        return build_agent(value)
+        return build_agent(value, managed=managed)
     from .agent_scope import scope_native_adk_agent
 
     if not isinstance(value, _AdvancedAgentDefinition):

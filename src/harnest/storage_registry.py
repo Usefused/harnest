@@ -10,9 +10,9 @@ from typing import Any, Mapping, Protocol, runtime_checkable
 from .assets import AssetStore
 from .checkpoint import CheckpointAuthority, FrameworkStorage, is_session_authority
 from .session import SessionStore
-from ._task_storage import TaskStore
-from ._cron_storage import CronStore
+from ._record_work import RecordWork
 from .memory import MemoryStore
+from .durability import DurabilityCodec, DurabilityStore
 
 
 _STORAGE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9._~-]{0,63}$")
@@ -37,9 +37,11 @@ class StorageRegistry:
     checkpoints: CheckpointAuthority | None = None
     assets: Mapping[str, AssetStore] = field(default_factory=dict, repr=False)
     custom: Mapping[str, CustomStorage] = field(default_factory=dict, repr=False)
-    tasks: TaskStore | None = None
-    cron: CronStore | None = None
+    tasks: RecordWork | None = None
+    cron: RecordWork | None = None
     memory: MemoryStore | None = None
+    durability: DurabilityStore | None = None
+    durability_codec: DurabilityCodec | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         """Validate contracts and prevent mutation after compilation."""
@@ -47,11 +49,13 @@ class StorageRegistry:
         if self.sessions is not None and not is_session_authority(self.sessions):
             raise TypeError("sessions must implement SessionStore or own native sessions")
         _validate_optional(self.checkpoints, CheckpointAuthority, "checkpoints")
-        _validate_optional(self.tasks, TaskStore, "tasks")
-        _validate_optional(self.cron, CronStore, "cron")
+        _validate_optional(self.tasks, RecordWork, "tasks")
+        _validate_optional(self.cron, RecordWork, "cron")
         _validate_optional(self.memory, MemoryStore, "memory")
         if self.cron is not None and self.cron is not self.tasks:
             raise ValueError("task and cron storage must share one provider instance")
+        _validate_optional(self.durability_codec, DurabilityCodec, "durability_codec")
+        _validate_optional(self.durability, DurabilityStore, "durability")
         assets = _validated_mapping(self.assets, AssetStore, "assets")
         custom = _validated_mapping(self.custom, CustomStorage, "custom")
         object.__setattr__(self, "assets", MappingProxyType(assets))
@@ -72,6 +76,8 @@ class StorageRegistry:
             self.tasks,
             self.cron,
             self.memory,
+            self.durability,
+            _owned_codec(self.durability_codec),
             *self.assets.values(),
             *self.custom.values(),
         )
@@ -103,6 +109,12 @@ def _validate_optional(value: Any, expected: Any, field_name: str) -> None:
             else expected.__name__
         )
         raise TypeError(f"{field_name} must implement {names}")
+
+
+def _owned_codec(codec: Any) -> Any:
+    """Start and close a codec only when it owns resources (for example a KMS client)."""
+
+    return codec if isinstance(codec, CustomStorage) else None
 
 
 def _unique_by_identity(*values: Any) -> tuple[Any, ...]:

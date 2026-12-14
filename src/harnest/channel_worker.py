@@ -1,4 +1,4 @@
-"""Durable channel intake and delivery using Harnest's existing task store."""
+"""Durable channel intake and delivery over leased work records."""
 
 from __future__ import annotations
 
@@ -13,7 +13,10 @@ from typing import Any, TYPE_CHECKING
 from .channel_storage import ChannelEvent, ChannelReply
 if TYPE_CHECKING:
     from .channels import ChannelBinding
-from ._task_storage import TaskRecord, TaskStore
+from ._task_storage import TaskRecord
+from ._record_work import RecordWork
+from ._durability_records import DurableRecords
+from .durability import LeasedDurabilityStore, DurabilityCodec
 
 
 def channel_identity(*parts: str) -> str:
@@ -30,7 +33,7 @@ class ChannelWorker:
     """
 
     def __init__(self, *, application_id: str, binding_id: str, binding: ChannelBinding,
-                 store: TaskStore, invoke: Any, send: Any, allowed_senders: tuple[str, ...],
+                 store: LeasedDurabilityStore, codec: DurabilityCodec | None = None, invoke: Any, send: Any, allowed_senders: tuple[str, ...],
                  allowed_kinds: tuple[str, ...] = ("app_mention",), timeout: float = 120,
                  not_before: float = 0) -> None:
         """Require explicit routing and actor policy before subscribing to events."""
@@ -42,8 +45,12 @@ class ChannelWorker:
             raise ValueError("timeout must be positive and at most 3600 seconds")
         if not math.isfinite(not_before) or not_before < 0:
             raise ValueError("not_before must be a finite non-negative Unix timestamp")
+        self.application_id = application_id
         self.scope = "channel:" + channel_identity(application_id, binding_id)
-        self.binding, self.store, self.invoke, self.send = binding, store, invoke, send
+        records = DurableRecords(store, codec=codec)
+        records.require_tier(2, "channel workers")
+        self.store = RecordWork(records)
+        self.binding, self.invoke, self.send = binding, invoke, send
         self.allowed_senders, self.allowed_kinds, self.timeout = allowed_senders, allowed_kinds, timeout
         self.not_before = not_before
 
@@ -125,7 +132,11 @@ class ChannelWorker:
         """Isolate sessions by agent, binding, installation, conversation, thread and actor."""
         session = channel_identity(self.scope, event.platform, event.installation_id,
                                    event.conversation_id, event.thread_id or event.message_id, event.sender_id)
-        text = await self.invoke(event, session, job.user_id)
+        from ._wake import signal_scope
+
+        # A channel handler can signal only runs for this authenticated actor.
+        with signal_scope(self.store.records,self.application_id,job.user_id):
+            text = await self.invoke(event, session, job.user_id)
         if not isinstance(text, str) or not text.strip():
             raise ValueError("channel invocation did not return a completed text response")
         if not await self.store.renew_task_lease(

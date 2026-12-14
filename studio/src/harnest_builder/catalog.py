@@ -25,7 +25,7 @@ CATALOG = [
     ("skill", "Agent skill", "Capabilities", "Progressively loaded instructions in a native SKILL.md.", ""),
     ("plugin", "Agent plugin", "Capabilities", "An Agent Plugins 1.0 package for skills and MCP connections.", ""),
     ("extension", "Harnest extension", "Capabilities", "Scaffold a reusable extension through the Harnest CLI.", ""),
-    ("sandbox", "Sandbox", "Capabilities", "An isolated Docker provider; install docker and assign it to an Agent.", ""),
+    ("sandbox", "Sandbox", "Capabilities", "Install the local Docker example and assign the sandbox to an Agent.", ""),
     ("channel", "Channel", "Capabilities", "Bind a messaging platform to its transport extension.", ""),
     ("task", "Durable task", "Runtime", "Queue work with retries outside the model's tool loop.", ""),
     ("cron", "Cron schedule", "Runtime", "Fixed UTC schedules, dynamic cron targets, or schedules for existing tasks.", ""),
@@ -84,9 +84,9 @@ async def {identity}(message: str) -> dict:
         "test": (f"tests/unit/test_{identity}.py", f'def test_{identity}(agent):\n    """The compiled root exposes its public identity."""\n    assert agent.name\n'),
         "smoke": (f"tests/smoke/test_{identity}.py", f'def test_{identity}(client):\n    """The running agent reports healthy status."""\n    response = client.get("/healthz")\n    assert response.status_code == 200\n'),
         "agui": (f"tests/smoke/test_{identity}.py", 'def test_agui_handshake(client):\n    """An empty AG-UI run initializes a thread without invoking the model."""\n    response = client.post("/agui", json={"messages": [], "state": {}, "tools": [], "context": []})\n    assert response.status_code == 200\n    assert "text/event-stream" in response.headers["content-type"]\n    assert "RUN_FINISHED" in response.text\n'),
-        "storage": (f"lifecycle/{identity}.py", 'from harnest import lifecycle\nfrom harnest.store import MemoryStore\n\n\n@lifecycle.storage.sessions\n@lifecycle.storage.checkpoints\ndef state_store():\n    """Own one shared in-memory store for local development."""\n    return MemoryStore()\n'),
+        "storage": (f"lifecycle/{identity}.py", 'from harnest import lifecycle\nfrom harnest.store import MemoryStore\n\n\n@lifecycle.storage.sessions\ndef state_store():\n    """Own one shared in-memory store for local development."""\n    return MemoryStore()\n'),
         "node": (f"subagents/{identity}.py", f'from harnest.agent import Agent\nfrom harnest.model import LiteLLMModel\n\n{identity} = Agent(\n    name={identity!r},\n    model=LiteLLMModel.from_openai_environment(),\n    instruction="Complete your assigned step and return a clear result.",\n    history="session",\n)\n'),
-        "sandbox": (f"sandbox/{identity}.py", f'from harnest.extensions.docker import docker\nfrom harnest.sandbox import SandboxNetworkPolicy\n\n# Install the docker extension and assign this name in Agent(sandboxes=[...]).\n{identity} = docker.sandbox(\n    image="python:3.12-slim",\n    network_policy=SandboxNetworkPolicy.none(),\n    timeout_seconds=120,\n)\n'),
+        "sandbox": (f"sandbox/{identity}.py", f'from harnest.extensions.docker import docker\nfrom harnest.sandbox import SandboxNetworkPolicy\n\n# Install examples/extensions/docker from a Harnest checkout and assign this name in Agent(sandboxes=[...]).\n{identity} = docker.sandbox(\n    image="python:3.12-slim",\n    network_policy=SandboxNetworkPolicy.none(),\n    timeout_seconds=120,\n)\n'),
     }
     if kind in simple:
         path, text = simple[kind]

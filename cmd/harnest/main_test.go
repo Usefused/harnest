@@ -109,7 +109,7 @@ func TestInitCreatesMinimalLoadableKebabNamedCompatibleAgent(t *testing.T) {
 		"pyproject.toml":           `[tool.uv]`,
 		"lib/_README.md":           "from harnest.lib.audit import record_change",
 		"models/_README.md":        "from harnest.models.support import",
-		"lifecycle/storage.py":     "@lifecycle.storage.checkpoints",
+		"lifecycle/storage.py":     "@lifecycle.storage.sessions",
 		"tools/_README.md":         "Add one @tool callable",
 		"tasks/_README.md":         "durable @task callable",
 		"cron/_README.md":          "Add one @cron function",

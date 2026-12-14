@@ -85,7 +85,7 @@ func taskDependencyFixture(t *testing.T, root, provider string) string {
 	}
 	mustWriteEnvironmentFixture(t, filepath.Join(agent, "tasks", "deliver.py"), "from harnest.task import task\n@task\ndef deliver():\n    '''Return completed work.'''\n    return True\n")
 	if provider != "none" {
-		mustWriteEnvironmentFixture(t, filepath.Join(agent, "lifecycle", "queue.py"), "from harnest import lifecycle\nimport "+provider+"\n@lifecycle.storage.tasks\ndef storage():\n    raise AssertionError('environment sync must not evaluate storage factories')\n")
+		mustWriteEnvironmentFixture(t, filepath.Join(agent, "lifecycle", "queue.py"), "from harnest import lifecycle\nimport "+provider+"\n@lifecycle.storage.durability\ndef storage():\n    raise AssertionError('environment sync must not evaluate storage factories')\n")
 	}
 	return agent
 }

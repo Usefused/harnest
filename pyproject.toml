@@ -20,6 +20,7 @@ dependencies = [
   "fastapi>=0.115",
   "httpx[socks]>=0.28,<1",
   "pydantic>=2.10,<3",
+  "jsonschema>=4.21,<5",
   "uvicorn>=0.31",
   "PyYAML>=6,<7",
   "opentelemetry-api>=1.40,<=1.45.2",
@@ -91,6 +92,21 @@ all = [
 packages = ["src/harnest", "src/harnest_postgres", "src/harnest_redis"]
 exclude = ["src/harnest/_playground/**", "src/harnest/_studio/**", "src/harnest/studio_*.py"]
 
+# The unit libraries ship inside the wheel so every agent builds against the
+# copies that match this Harnest version (see sdk/README.md).
+[tool.hatch.build.targets.wheel.force-include]
+"schemas/config.schema.json" = "harnest/config.schema.json"
+"sdk/go/go.mod" = "harnest/_unit_sdk/go/go.mod"
+"sdk/go/unit" = "harnest/_unit_sdk/go/unit"
+"sdk/node/package.json" = "harnest/_unit_sdk/node/package.json"
+"sdk/node/index.js" = "harnest/_unit_sdk/node/index.js"
+"sdk/node/index.d.ts" = "harnest/_unit_sdk/node/index.d.ts"
+"sdk/node/fields.js" = "harnest/_unit_sdk/node/fields.js"
+"sdk/node/models.js" = "harnest/_unit_sdk/node/models.js"
+"sdk/node/models.d.ts" = "harnest/_unit_sdk/node/models.d.ts"
+"sdk/node/protocol.js" = "harnest/_unit_sdk/node/protocol.js"
+"sdk/node/schema.js" = "harnest/_unit_sdk/node/schema.js"
+
 [tool.ruff]
 target-version = "py311"
 
@@ -107,5 +123,5 @@ select = ["F"]
 "**/orchestrator.py" = ["F821"]
 
 [tool.pytest.ini_options]
-pythonpath = ["src", "packages/harnest-fused/src", "packages/harnest-threadify/src"]
+pythonpath = ["src"]
 testpaths = ["tests/python"]

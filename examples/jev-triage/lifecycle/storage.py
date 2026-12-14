@@ -10,7 +10,7 @@ def session_store():
     return store
 
 
-@lifecycle.storage.checkpoints
+@lifecycle.storage.durability
 def checkpointer():
     """Keep checkpoints under the same lifecycle as committed sessions."""
     return store

@@ -75,7 +75,7 @@ class ADKFramework(FrameworkAdapter):
         # neither argument is used here.
         from .lowering import build_agent
 
-        return build_agent(definition)
+        return build_agent(definition, managed=True)
 
     def lower_graph(
         self,
@@ -191,6 +191,20 @@ class ADKFramework(FrameworkAdapter):
         _reject_duplicate_plugins(plugins, "duplicate ADK application plugin names: ")
         framework_app = app.model_copy(update={"plugins": list(plugins)})
         return replace(advanced, framework_app=framework_app)
+
+    async def recovery_invocation_id(self, store: Any, scope: Any) -> str | None:
+        """Identify a resumable native checkpoint, or decline automatic replay."""
+
+        import json
+
+        # ADK allocates an independent ID on a fresh turn. Only its persisted
+        # event identifies the native invocation that owns the original calls.
+        checkpoint = await store.get_checkpoint(scope=scope, namespace="events")
+        if checkpoint is None:
+            return None
+        event = json.loads(checkpoint.payload)
+        native_id = event.get("invocationId") or event.get("invocation_id")
+        return native_id if isinstance(native_id, str) and native_id else None
 
     def validate_advanced_checkpointer(
         self, advanced: AdvancedTarget, provider: Any

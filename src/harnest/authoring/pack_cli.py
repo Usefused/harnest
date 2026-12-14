@@ -14,9 +14,9 @@ from typing import Sequence, TextIO
 
 from ..cli import cli_name
 from ..frameworks.registry import framework_names
-from .contracts import ProjectError, ProjectPlan
+from .contracts import ProjectError, ProjectPack, ProjectPlan
 from .filesystem import apply_project_plan
-from .packs import check_studio, load_pack, load_packs, parse_options
+from .packs import PROJECT_MODULE, check_studio, load_pack, load_packs, parse_options
 from .planner import ProjectPlanner
 
 
@@ -91,7 +91,7 @@ def _planner(args: argparse.Namespace) -> tuple[ProjectPlanner, dict]:
     packs = load_packs(args.packs)
     missing = [pack.name for pack in packs if pack.project is None]
     if missing:
-        raise ProjectError(f"{', '.join(missing)}: no pack.py, so there is nothing to apply to agents")
+        raise ProjectError(f"{', '.join(missing)}: no pack.py or unit defaults to apply to agents")
     options = parse_options(args.options, packs)
     return ProjectPlanner([pack.project for pack in packs], harnest_command=(args.harnest,)), options
 
@@ -136,6 +136,15 @@ def _finish(
     return 0
 
 
+def _show_learning(project: ProjectPack | None, output: TextIO) -> None:
+    """Show resolved defaults before any template or initializer selects a policy."""
+    if project is None or project.learning is None:
+        return
+    policy = project.learning.policy()
+    resolved = policy.model_dump_json() if policy else "disabled"
+    print(f"  skill learning: {resolved}", file=output)
+
+
 def _validate(roots: Sequence[Path], output: TextIO) -> int:
     """Validate manifests, hooks, Studio sub-packs, and binary payload declarations."""
     from .binary_payload import validate_pack_payload
@@ -146,10 +155,15 @@ def _validate(roots: Sequence[Path], output: TextIO) -> int:
         validate_pack_payload(pack)
         project = pack.project
         print(f"{pack.name} {pack.manifest.version}: command `{pack.manifest.command_name}`", file=output)
-        print(f"  project hooks: {'schema ' + str(project.schema_version) if project else 'none'}", file=output)
+        # Declarative defaults use the project planner without any trusted hooks.
+        hooks = project if (pack.root / PROJECT_MODULE).is_file() else None
+        print(f"  project hooks: {'schema ' + str(hooks.schema_version) if hooks else 'none'}", file=output)
         commands = ", ".join(item.name for item in project.commands) if project else ""
         print(f"  commands: {commands or 'none'}", file=output)
         print(f"  studio: {studio}", file=output)
+        _show_learning(project, output)
+        if pack.manifest.units:
+            print(f"  unit defaults: {', '.join(pack.manifest.units)}", file=output)
         print(f"  skills: {len(pack.manifest.skills)}", file=output)
         print(f"  packages: {len(pack.manifest.packages)}", file=output)
         print(f"  extensions: {len(pack.manifest.extensions)}", file=output)

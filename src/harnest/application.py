@@ -20,10 +20,11 @@ from .lifecycle_coverage import LifecycleCoverage, lifecycle_coverage
 from .output import OutputPolicy
 from .session import SessionStore
 from .skills import SkillRegistry
+from .learning import SkillLearning
 from .storage_registry import CustomStorage, StorageRegistry
-from ._task_storage import TaskStore
-from ._cron_storage import CronStore
+from ._record_work import RecordWork
 from .memory import MemoryStore
+from .durability import DurabilityCodec, DurabilityStore
 from .structured import PydanticModel, validate_output_schema
 
 
@@ -44,9 +45,11 @@ class RuntimeCapabilities:
     telemetry_exporters: Sequence[LifecycleListener] = field(default=(), repr=False)
     context_values: Sequence[ContextValue] = ()
     custom_stores: Mapping[str, CustomStorage] = field(default_factory=dict, repr=False)
-    task_store: TaskStore | None = field(default=None, repr=False)
-    cron_store: CronStore | None = field(default=None, repr=False)
+    task_store: RecordWork | None = field(default=None, repr=False)
+    cron_store: RecordWork | None = field(default=None, repr=False)
     memory_store: MemoryStore | None = field(default=None, repr=False)
+    durability_store: DurabilityStore | None = field(default=None, repr=False)
+    durability_codec: DurabilityCodec | None = field(default=None, repr=False)
     skill_registry: SkillRegistry = field(default_factory=SkillRegistry, repr=False)
     sandbox_registry: SandboxRegistry = field(default_factory=SandboxRegistry, repr=False)
     storage_registry: StorageRegistry = field(init=False, repr=False, compare=False)
@@ -67,8 +70,11 @@ class RuntimeCapabilities:
             tasks=self.task_store,
             cron=self.cron_store,
             memory=self.memory_store,
+            durability=self.durability_store,
+            durability_codec=self.durability_codec,
         )
         object.__setattr__(self, "storage_registry", registry)
+        object.__setattr__(self, "durability_store", registry.durability)
         object.__setattr__(self, "asset_stores", registry.assets)
         object.__setattr__(self, "asset_store", registry.default_assets)
         object.__setattr__(self, "custom_stores", registry.custom)
@@ -121,6 +127,11 @@ class CompiledApplication:
     telemetry_exporters: Sequence[Any] = field(default=(), repr=False)
     input_schema: PydanticModel | None = None
     output_schema: PydanticModel | None = None
+    journal_tools: bool = True
+    journal_models: bool = False
+    retention_seconds: int = 604800
+    recovery_max_attempts: int = 3
+    recovery_lease_seconds: int = 30
     checkpoint_metadata: dict[str, str] | None = None
     context_values: Sequence[ContextValue] = ()
     tasks: Sequence[Any] = field(default=(), repr=False)
@@ -130,11 +141,14 @@ class CompiledApplication:
     framework_distribution: str | None = None
     framework_version: str | None = None
     custom_stores: Mapping[str, CustomStorage] = field(default_factory=dict, repr=False)
-    task_store: TaskStore | None = field(default=None, repr=False)
-    cron_store: CronStore | None = field(default=None, repr=False)
+    task_store: RecordWork | None = field(default=None, repr=False)
+    cron_store: RecordWork | None = field(default=None, repr=False)
     memory_store: MemoryStore | None = field(default=None, repr=False)
+    durability_store: DurabilityStore | None = field(default=None, repr=False)
+    durability_codec: DurabilityCodec | None = field(default=None, repr=False)
     skill_registry: SkillRegistry = field(default_factory=SkillRegistry, repr=False)
     sandbox_registry: SandboxRegistry = field(default_factory=SandboxRegistry, repr=False)
+    skill_learning: SkillLearning | None = field(default=None, repr=False)
     runtime_capabilities: RuntimeCapabilities = field(
         init=False, repr=False, compare=False
     )
@@ -161,6 +175,8 @@ class CompiledApplication:
             task_store=self.task_store,
             cron_store=self.cron_store,
             memory_store=self.memory_store,
+            durability_store=self.durability_store,
+            durability_codec=self.durability_codec,
             credential_provider=self.credential_provider,
             http_routes=self.http_routes,
             output_policy=self.output_policy,
@@ -214,6 +230,8 @@ def _publish_compatibility_attributes(
         "task_store",
         "cron_store",
         "memory_store",
+        "durability_store",
+        "durability_codec",
         "storage_registry",
         "credential_provider",
         "http_routes",

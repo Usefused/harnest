@@ -39,8 +39,8 @@ class _StubAdapter(ChannelAdapter):
 
 class ChannelBindingTests(unittest.TestCase):
     def test_binding_requires_platform_and_extension(self):
-        ChannelBinding(platform="slack", extension="fused")
-        for platform, extension in (("", "fused"), ("slack", "")):
+        ChannelBinding(platform="slack", extension="direct")
+        for platform, extension in (("", "direct"), ("slack", "")):
             with self.assertRaises(ValueError):
                 ChannelBinding(platform=platform, extension=extension)
 
@@ -68,7 +68,7 @@ class ChannelDiscoveryTests(unittest.TestCase):
             (root / "channels" / "slack.py").write_text(
                 "from harnest.channels import ChannelBinding\n"
                 "def binding():\n"
-                "    return ChannelBinding(platform='slack', extension='fused', "
+                "    return ChannelBinding(platform='slack', extension='direct', "
                 "allowed_installations=('T1',))\n"
             )
             bindings = discover_channel_bindings(root / "channels")

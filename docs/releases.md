@@ -250,14 +250,12 @@ Please's release notes.
 
 Official Harnest Extensions publish independently through
 `.github/workflows/publish-extensions.yml`. Configure a PyPI Trusted Publisher
-for each of `harnest-extension-docker` and `harnest-extension-hatchet`, using
+for `harnest-extension-threadify`, using
 owner `Usefused`, repository `harnest`, workflow `publish-extensions.yml`, and
-GitHub environment `pypi`. One PyPI account may own both projects, but each
-project keeps its own Trusted Publisher binding. The workflow uses OIDC and
+GitHub environment `pypi`. The workflow uses OIDC and
 therefore must not receive a PyPI API token.
 
-Tag Docker as `harnest-extension-docker-v<version>` and Hatchet as
-`harnest-extension-hatchet-v<version>`. A manual dispatch from `main` requires
+Tag Threadify as `harnest-extension-threadify-v<version>`. A manual dispatch from `main` requires
 selecting exactly one extension. Before building, the workflow rejects a
 mismatch between that extension's tag, `pyproject.toml`, and `extension.yaml`.
 The CI coordinator uses `scripts/ci_changes.py` to select checks from the push

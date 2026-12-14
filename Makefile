@@ -29,11 +29,11 @@ test-live:
 quality: test complexity lint typing-quality studio-types studio-tests skill-quality format-check vet validate-examples
 
 complexity:
-	$(PYTHON) scripts/check_python_complexity.py --max 10 src packages scripts tests/python examples/self-serve examples/channels examples/jev-triage examples/desktop-mcp-agent studio/src
+	$(PYTHON) scripts/check_python_complexity.py --max 10 src scripts tests/python examples/self-serve examples/jev-triage examples/desktop-mcp-agent studio/src
 	GOCACHE=$(GOCACHE) go tool gocyclo -over 10 cmd engine internal schemas
 
 lint:
-	$(PYTHON) -m ruff check src packages scripts tests/python examples/self-serve examples/channels examples/jev-triage examples/desktop-mcp-agent official-extensions studio/src
+	$(PYTHON) -m ruff check src scripts tests/python examples/self-serve examples/jev-triage examples/desktop-mcp-agent official-extensions studio/src
 
 codebase-map:
 	$(PYTHON) scripts/codebase_map.py

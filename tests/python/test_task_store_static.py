@@ -10,10 +10,10 @@ from unittest.mock import AsyncMock, patch
 from harnest import cron
 from harnest.bundle import _discover_tasks_and_crons
 from harnest.context import activate_context, revoke_context
-from harnest.cron import CompiledCron, CronNotFoundError, CronRuntimeError, CronStore
+from harnest.cron import CompiledCron, CronNotFoundError, CronRuntimeError
 from harnest.runtime_task import TaskExecutionError, TaskRuntimeError
 from harnest.runtime_task_store import _record_snapshot
-from harnest.task import MemoryTaskStore, TaskRecord, TaskStore
+from harnest.task import MemoryTaskStore, TaskRecord
 from harnest.testing import TaskStoreConformanceMixin
 
 from test_task_store_recovery import ControlledWorkerManager
@@ -231,11 +231,10 @@ class MemoryTaskStoreTests(TaskStoreConformanceMixin, unittest.IsolatedAsyncioTe
 
         return MemoryTaskStore()
 
-    async def test_public_protocols_recognize_reference_provider(self):
-        """Feature namespaces expose usable runtime structural contracts."""
-
-        self.assertIsInstance(self.store, TaskStore)
-        self.assertIsInstance(self.store, CronStore)
+    async def test_reference_provider_supports_leased_records(self):
+        """The compatibility constructor exposes the shared contract."""
+        from harnest.durability import LeasedDurabilityStore
+        self.assertIsInstance(self.store, LeasedDurabilityStore)
 
 
 if __name__ == "__main__":

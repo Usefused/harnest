@@ -108,6 +108,24 @@ class Preview:
         except (httpx.HTTPError, ValueError) as error:
             raise HTTPException(502, "The agent did not return a usable response. Inspect server output before retrying; an action may already have run.") from error
 
+    async def recorded_steps(self, identity: str, session: str) -> list[dict]:
+        """Read only scoped step metadata from the preview process."""
+        from urllib.parse import quote, urlencode
+        steps = []
+        query = {"sessionId": session}
+        while True:
+            path = f"/responses/{quote(identity, safe='')}/steps?{urlencode(query)}"
+            try:
+                page = await self.request("GET", path, timeout=3)
+            except HTTPException:
+                # A missing journal must never cause the user's turn to be retried.
+                return steps
+            for item in page.get("steps", []):
+                steps.append({"name": item["name"], "completedAt": item["completedAt"]})
+            if not page.get("nextCursor"):
+                return sorted(steps, key=lambda item: item["completedAt"])
+            query["cursor"] = page["nextCursor"]
+
     async def invoke(self, body):
         """Retain native conversation state and serialize turns without replaying side effects."""
         if self.invoking.locked():
@@ -124,7 +142,10 @@ class Preview:
                 self.sessions[body.conversation] = session
             started = time.monotonic()
             result = await self.request("POST", "/responses", body={"input": body.input, "sessionId": self.sessions[body.conversation], "stream": False})
-            return {"response": result, "session_id": self.sessions[body.conversation], "duration_ms": round((time.monotonic() - started) * 1000)}
+            session = self.sessions[body.conversation]
+            duration = round((time.monotonic() - started) * 1000)
+            steps = await self.recorded_steps(result["id"], session) if result.get("id") else []
+            return {"response": result, "session_id": session, "duration_ms": duration, "steps": steps}
 
 
 def install_routes(app, workspace, jobs):
