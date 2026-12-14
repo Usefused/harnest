@@ -9,6 +9,13 @@
 - Copy user messages and original Markdown replies from icon buttons in Playground.
 - Rate completed answers in the local Playground or through the Responses feedback API. Configure reasons, comments and corrections in Python. Use SQLite or PostgreSQL, review votes in the permission-scoped inbox and draft regression cases from reviewed feedback. Lifecycle hooks support validation, error reporting and durable notifications after commit.
 
+## [2.8.0](https://github.com/Usefused/harnest/compare/v2.7.0...v2.8.0) (2026-12-14)
+
+
+### Features
+
+* add reusable judges, online evaluation and response feedback ([3c2877a](https://github.com/Usefused/harnest/commit/3c2877a7e5318c5dfa1de95183c246760af694aa))
+
 ## [2.7.0](https://github.com/Usefused/harnest/compare/v2.6.1...v2.7.0) (2026-12-14)
 
 - Polling a durable response now returns `in_progress` while an accepted approval or client tool result is being replayed.
