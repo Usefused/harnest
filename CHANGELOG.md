@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [2.7.0](https://github.com/Usefused/harnest/compare/v2.6.1...v2.7.0) (2026-12-14)
 
 - Polling a durable response now returns `in_progress` while an accepted approval or client tool result is being replayed.
 
@@ -23,9 +23,6 @@
 - Tasks accept `timeout`. Tier 3 stores also support `concurrency_key`, `concurrency_limit`, `rate_limit` and `priority`. Task, cron and channel work now use leased records. Custom providers replace the `TaskStore` and `CronStore` interfaces with `LeasedDurabilityStore`.
 - Harnest discovers Go, JavaScript and TypeScript tools, tasks and schedules without configuration. Standalone Go units can omit `go.mod`. Packs can supply individual process defaults in `pack.yaml` under `units`. Artifacts include only active unit programs for the target platform. New executable runtimes keep SDK sources separate from deployed files. Opt into recording unit responses and approval boundaries with Go `.Durable()` or JavaScript and TypeScript `durable: true`.
 - Reconnect to streamed responses with `GET /responses/{responseId}/events?sessionId=...&after=<sequence>`. Tier 2 stores retain frames for the configured retention period. Text and thinking deltas are batched for up to one second or 64 frames. Resumed approval continuations are excluded.
-
-## [2.7.0](https://github.com/Usefused/harnest/compare/v2.6.1...v2.7.0) (2026-12-14)
-
 
 ### Features
 
