@@ -20,15 +20,35 @@ def owner(coordinator: Any) -> Any:
 async def pending(
     coordinator: Any, user: str, session: str, identity: str
 ) -> dict[str, Any] | None:
-    """Rebuild prompts from committed records after process loss."""
+    """Report the scoped run while an answer moves from a prompt to replay."""
     runtime = owner(coordinator)
     if runtime is None or runtime._records is None:
         return None
     scope = RunScope(runtime._application_id, user, session, identity)
     run = await runtime._checkpoints.get_run(scope=scope)
-    if not run or not run.pending_action or not run.pending_action.action_id.startswith("dur_"):
+    if run is None:
         return None
-    return await _prompt(runtime, scope, run.pending_action.action_id)
+    if run.status != "running":
+        action = run.pending_action
+        if (
+            action is None
+            or action.type == "external_continuation"
+            or not action.action_id.startswith("dur_")
+        ):
+            return None
+        prompt = await _prompt(runtime, scope, action.action_id)
+        if prompt is not None:
+            return prompt
+    # Recovery consumes the prompt before switching the checkpoint to running.
+    # Keep this receipt transient so the next poll can observe a new wait or result.
+    return {
+        "id": identity,
+        "sessionId": session,
+        "status": "in_progress",
+        "outputText": "",
+        "output": [],
+        "metadata": {},
+    }
 
 
 async def _prompt(runtime: Any, scope: RunScope, action_id: str) -> dict[str, Any] | None:
@@ -40,6 +60,9 @@ async def _prompt(runtime: Any, scope: RunScope, action_id: str) -> dict[str, An
         return None
     row = await runtime._records.get_record(ref.value["kind"], ref.value["key"])
     if not row or row.value["session"] != session or row.value["run"] != identity:
+        return None
+    # A different worker can claim the answer before this request wakes the run.
+    if "payload" in row.value:
         return None
     kind, item = boundary(row.value)
     render = json_requires_action if kind == "approval" else json_client_requires_action

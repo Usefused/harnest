@@ -199,6 +199,30 @@ def sessions(): return PostgresStore(os.environ["HARNEST_TEST_POSTGRES_DSN"])
 class WorkerReplayTests(unittest.IsolatedAsyncioTestCase):
     """Exercise plain function replay without a session or model."""
 
+    async def test_poll_during_approval_replay(self):
+        """A consumed approval stays pollable before and after the owner resumes."""
+        from harnest.checkpoint import PendingAction, RunScope
+        from harnest.runtime_durable_actions import pending
+
+        scope = RunScope("app", "user", "session", "response")
+        action = PendingAction("human_approval", "dur_1", "approval")
+        waiting = SimpleNamespace(status="waiting", pending_action=action)
+        running = SimpleNamespace(status="running", pending_action=None)
+        checkpoints = SimpleNamespace(get_run=AsyncMock(side_effect=[waiting, waiting, running, None]))
+        alias = SimpleNamespace(value={"kind": "timer", "key": "key"})
+        answered = SimpleNamespace(value={"session": "session", "run": "response", "payload": "approve"})
+        records = SimpleNamespace(get_record=AsyncMock(side_effect=[alias, answered, None]))
+        owner = SimpleNamespace(_application_id="app", _records=records, _checkpoints=checkpoints)
+        coordinator = SimpleNamespace(external_continuations=SimpleNamespace(run_owner=owner))
+
+        for stage in ("answered", "consumed", "running"):
+            with self.subTest(stage=stage):
+                result = await pending(coordinator, "user", "session", "response")
+                checkpoints.get_run.assert_awaited_with(scope=scope)
+                self.assertEqual(result["status"], "in_progress")
+                self.assertNotIn("requiredAction", result)
+        self.assertIsNone(await pending(coordinator, "user", "other", "response"))
+
     async def test_tool_and_model_recording_policy(self):
         """Record successes, skip fresh reads, and disable model recording by default."""
         from harnest.agent import tool
