@@ -30,6 +30,7 @@
       "test_decision_output",
       "test_decisions",
       "test_durability",
+      "test_judges",
       "test_durable",
       "test_dynamic_agent_plugins",
       "test_eval_capture",
@@ -91,6 +92,8 @@
       "test_uv_assets"
     ],
     "integration": [
+      "test_feedback",
+      "test_feedback_backends",
       "test_a2a",
       "test_agent_builder",
       "test_agent_builder_assistant",
@@ -129,8 +132,11 @@
       "test_durability_wiring",
       "test_eval_adk_context",
       "test_eval_adk_context_edges",
+      "test_eval_components",
       "test_eval_custom_service",
+      "test_eval_exports",
       "test_eval_model_transport",
+      "test_eval_online",
       "test_eval_progress",
       "test_eval_runner_packages",
       "test_eval_transport_entrypoints",
@@ -229,6 +235,8 @@
       "test_release_workflows.CISelectionTests"
     ],
     "live": [
+      "test_eval_online.PostgresTests",
+      "test_feedback_backends.PostgresFeedbackTests",
       "test_hatchet_extension_consumer.HatchetConsumerDockerLiveTests",
       "test_hatchet_extension_consumer.HatchetConsumerRealModelPostgresLiveTests",
       "test_task_runtime_integration.A2ADurableTaskIntegrationTests",

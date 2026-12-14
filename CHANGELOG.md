@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Define a judge once with a Python rule, service, LLM rubric or typed decision. Reuse it in routing, live scoring, retained turns and offline suites. Rubrics use the configured OpenAI-compatible endpoint and allow an explicit model ID.
+- Configure judges, evaluation runners and result exporters independently in projects and packs. Select declared implementations and destinations per CLI invocation or disable export with `--no-eval-export`. Delivery is opt-in and excludes prompts, replies and native reports.
+- Select production responses with `@lifecycle.evals.online`. Score them live or use `EvaluationDecision.defer()` to save pending, versioned metric assignments for your own evaluator. Selection uses the original request context even on timeout. Review assignments and scores in Playground, store them in SQLite or PostgreSQL and evaluate retained turns without replaying the agent.
+- Use consistent typography across Playground chat, tools, inspectors, forms and review screens. Keep Markdown text steady during streaming and clarify score targets and mobile filters.
+- Copy user messages and original Markdown replies from icon buttons in Playground.
+- Rate completed answers in the local Playground or through the Responses feedback API. Configure reasons, comments and corrections in Python. Use SQLite or PostgreSQL, review votes in the permission-scoped inbox and draft regression cases from reviewed feedback. Lifecycle hooks support validation, error reporting and durable notifications after commit.
+
 ## [2.7.0](https://github.com/Usefused/harnest/compare/v2.6.1...v2.7.0) (2026-12-14)
 
 - Polling a durable response now returns `in_progress` while an accepted approval or client tool result is being replayed.

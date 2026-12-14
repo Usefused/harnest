@@ -221,6 +221,30 @@ class DiscoveryTests(unittest.TestCase):
 
 
 class RuntimeCaptureTests(unittest.TestCase):
+    def test_capture_timestamps_follow_turn_completion_even_when_selection_is_slow(self):
+        """A slower first decision should not invert a retained conversation."""
+        store = MemoryStore()
+
+        async def scenario():
+            release = asyncio.Event()
+
+            async def select(event):
+                if event.input_text == "first":
+                    await release.wait()
+                else:
+                    release.set()
+                return True
+
+            driver = EvalCaptureRuntimeDriver(FakeDriver(), policy_for(select, store))
+            await driver.invoke(request("first"))
+            await driver.invoke(replace(request("second"), invocation_id="inv-2"))
+            await driver.close()
+
+        asyncio.run(scenario())
+        second, first = store.records
+        self.assertEqual(second.invocation_id, "inv-2")
+        self.assertLess(first.captured_at, second.captured_at)
+
     def test_rule_sees_content_but_store_gets_only_structure(self):
         """Selection can inspect private facts without copying them into storage."""
         store = MemoryStore()

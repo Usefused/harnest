@@ -13,6 +13,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
+from ._eval_exports import publish_runner
 from ._eval_runner_api import EvalRunnerContext, EvalRunnerResult
 from ._eval_runner_config import BUILTIN_RUNNER, RunnerSpec
 from .runtime import create_fastapi_app
@@ -70,6 +71,7 @@ class _Execution:
         """Catch package failures at the runner boundary so later suites still execute."""
         directory = self.run_dir / spec.name
         reports: list[Path] = []
+        outcomes = ()
         try:
             directory.mkdir()
             if spec.name == BUILTIN_RUNNER:
@@ -84,12 +86,16 @@ class _Execution:
                 result = _custom(spec, self.artifact, self.project, directory)
                 status = result.status
                 reports = _reports(directory, result.artifacts)
+                outcomes = result.outcomes
             row = {"name": spec.name, "status": status}
         except Exception as exc:
             # A third-party exception may contain credentials. Preserve its class, never its payload.
             row = {"name": spec.name, "status": "error", "error": type(exc).__name__}
             if isinstance(exc, _RunnerContractError):
                 row["message"] = str(exc)
+        # Built-in evaluation publishes its typed metrics at finalization. The run
+        # scope suppresses this fallback when that richer report already arrived.
+        publish_runner(spec.name, row["status"], outcomes)
         return {**row, "artifacts": [str(path.relative_to(self.report_base)) for path in reports]}
 
 

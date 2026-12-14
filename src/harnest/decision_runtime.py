@@ -59,13 +59,21 @@ class Decisions:
         self._providers = MappingProxyType(_providers(providers))
         self._bindings = MappingProxyType(_bindings(bindings, self._providers))
 
-    async def evaluate(self, name: str, state: Mapping[str, Any]) -> DecisionEvaluation:
-        """Evaluate an isolated snapshot once; failures never trigger implicit retries."""
+    def definition(self, name: str) -> DecisionDefinition:
+        """Return a registered definition for validation without running its provider."""
+        return self._binding(name).definition
+
+    def _binding(self, name: str) -> DecisionBinding:
+        """Resolve a trusted registration before accepting provider work."""
         identifier(name)
         binding = self._bindings.get(name)
         if binding is None:
             raise KeyError("decision is not registered")
-        return await self._evaluate_binding(binding, state)
+        return binding
+
+    async def evaluate(self, name: str, state: Mapping[str, Any]) -> DecisionEvaluation:
+        """Evaluate an isolated snapshot once; failures never trigger implicit retries."""
+        return await self._evaluate_binding(self._binding(name), state)
 
     async def evaluate_definition(
         self, definition: DecisionDefinition, state: Mapping[str, Any], *, provider: str | None = None,
@@ -112,6 +120,7 @@ class Decisions:
                 raise error
             outcome = binding.on_error
         else:
+            assert response is not None
             outcome = binding.policy.apply(response) if binding.policy is not None else None
         if outcome is not None:
             span.set_attribute("harnest.decision.action", outcome.action.value)
@@ -164,8 +173,11 @@ async def _call(
     except asyncio.CancelledError:
         # Cancellation belongs to the caller; an on_error branch must not resume it.
         raise
-    except asyncio.TimeoutError:
+    except (asyncio.TimeoutError, DecisionTimeoutError):
         return None, DecisionTimeoutError("decision evaluation timed out")
+    except DecisionValidationError:
+        # A provider can reject malformed wire data before returning typed answers.
+        return None, DecisionValidationError("decision provider returned an invalid response")
     except Exception:
         return None, DecisionProviderError("decision provider evaluation failed")
     try:

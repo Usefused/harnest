@@ -1,6 +1,7 @@
 """An application-local Jev Choice adapter using the public decision contract."""
 
 from collections.abc import Mapping
+import os
 from typing import TYPE_CHECKING, Any
 
 from harnest.decisions import (
@@ -51,6 +52,26 @@ class JevProvider:
         if result.model != self.version:
             raise ValueError("Jev returned a different model revision")
         return DecisionResponse({name: choice_result(answer) for name, answer in result.answers.items()})
+
+
+def new_client() -> "AsyncTypeSafeClient":
+    """Resolve credentials only when the owner is ready to open the connection."""
+    from typesafe_sdk import AsyncTypeSafeClient, RetryPolicy
+
+    api_key = os.environ.get("TYPESAFE_API_KEY") or os.environ.get("TYPESAFE_AI_KEY")
+    return AsyncTypeSafeClient(api_key=api_key, timeout=5, retry=RetryPolicy(max_retries=0))
+
+
+class Jev:
+    """Give standalone judges a scoped client even without a running agent."""
+
+    version = JevProvider.version
+    capabilities = JevProvider.capabilities
+
+    async def evaluate(self, request: DecisionRequest) -> DecisionResponse:
+        """Share the adapter across routing, detached scoring and offline suites."""
+        async with new_client() as client:
+            return await JevProvider(client).evaluate(request)
 
 
 def choice_result(answer: Any) -> ChoiceResult:

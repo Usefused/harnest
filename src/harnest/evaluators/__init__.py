@@ -42,6 +42,10 @@ class EvalResultRow:
 class Evaluator(ABC):
     """One engine that runs Harnest's evaluation inputs and reports its results."""
 
+    def judge_state(self, invocation: Any) -> dict[str, str] | None:
+        """Extract public turn text for a judge, withholding unsupported formats."""
+        return None
+
     @abstractmethod
     def file_schemas(self) -> tuple[type[Any], type[Any]]:
         """Return the eval-set and test-config models that validate ``evals/`` files."""

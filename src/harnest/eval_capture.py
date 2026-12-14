@@ -109,6 +109,7 @@ class CaptureRecord:
     error_type: str | None = None
     content: Literal["omitted", "redacted"] = "omitted"
     schema_version: int = CAPTURE_SCHEMA_VERSION
+    conversation_id: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         """Serialize schema version 1 without content unless explicitly redacted."""
@@ -118,6 +119,7 @@ class CaptureRecord:
         record = self if self.content == "redacted" else default_redactor(self)
         return {
             "schemaVersion": self.schema_version,
+            **({"conversationId": self.conversation_id} if self.conversation_id else {}),
             "id": self.id,
             "capturedAt": self.captured_at,
             "agentName": self.agent_name,
@@ -141,6 +143,7 @@ class CaptureRecord:
             raise ValueError("capture content must be omitted or redacted")
         record = cls(
             id=str(value["id"]),
+            conversation_id=value.get("conversationId"),
             captured_at=str(value["capturedAt"]),
             agent_name=str(value["agentName"]),
             invocation_id=str(value["invocationId"]),

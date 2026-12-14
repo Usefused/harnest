@@ -1,3 +1,5 @@
+"""Verify transport, ownership and lifecycle contracts across compiled runtimes."""
+
 import asyncio
 from contextlib import contextmanager
 import importlib.util
@@ -13,6 +15,7 @@ from _session_store_fixture import write_session_store
 from harnest.application import CompiledApplication
 from harnest.bundle import compile_artifact
 from harnest import context
+from harnest.eval_online import SQLiteEvalStore
 from harnest.credentials import Credential, CredentialProvider
 from harnest.lifecycle import LifecycleListener
 from harnest.neutral_runtime import (
@@ -85,7 +88,40 @@ def _write_contract_agent(root: Path) -> None:
 
 
 def _write_contract_extensions(root: Path) -> None:
-    """Add authentication and a custom route backed by the shared invoker."""
+    """Exercise authenticated routes, feedback and mixed evaluation from a bundle."""
+
+    _write(
+        root / "lifecycle" / "evals_improvement.py",
+        f"""
+        from harnest import lifecycle
+        from harnest.eval_online import EvaluationDecision, SQLiteEvalStore
+
+        @lifecycle.storage.custom("quality")
+        def quality():
+            return SQLiteEvalStore({str(root.parent / "quality.db")!r}, namespace="contract")
+
+        @lifecycle.evals.online(store="quality", metadata_keys=("source",), conversation_secret=b"x" * 32)
+        def select(event):
+            if event.transport == "custom_http" and event.metadata.get("source") == "custom":
+                return EvaluationDecision.defer(metrics={{"external": "2"}})
+            return EvaluationDecision.evaluate(metrics=["completed"])
+        """,
+    )
+    _write(
+        root / "lifecycle" / "feedback.py",
+        f"""
+        from harnest import lifecycle
+        from harnest.feedback import Feedback, SQLiteFeedbackStore
+
+        @lifecycle.storage.custom("votes")
+        def votes():
+            return SQLiteFeedbackStore({str(root.parent / "votes.sqlite3")!r})
+
+        @lifecycle.feedback.configure
+        def feedback():
+            return Feedback(store="votes", prompt="Solved?")
+        """,
+    )
 
     _write(
         root / "lifecycle" / "gateway.py",
@@ -103,7 +139,7 @@ def _write_contract_extensions(root: Path) -> None:
             user_id = connection.headers.get("x-user")
             if not user_id:
                 raise AuthenticationError()
-            return AuthPrincipal(user_id)
+            return AuthPrincipal(user_id, {"harnest:feedback:review": user_id == "bob"})
 
 
         @lifecycle.http_routes
@@ -182,6 +218,11 @@ def _exercise_http_contract(client: TestClient, framework: str) -> dict:
         headers=alice,
         json={"input": "custom", "sessionId": session_id},
     )
+    feedback_path = f"/responses/{standard.json()['id']}/feedback?sessionId={session_id}"
+    saved = client.put(feedback_path, headers=alice, json={"rating": "positive"})
+    foreign = client.get(feedback_path, headers=bob)
+    denied = client.get("/feedback/inbox", headers=alice)
+    inbox = client.get("/feedback/inbox", headers=bob)
     documented_routes = client.get("/openapi.json", headers=alice).json()["paths"]
     failed = client.post(
         "/responses",
@@ -229,6 +270,7 @@ def _exercise_http_contract(client: TestClient, framework: str) -> dict:
             invalid_response.json()["detail"],
         ),
         "standard": _common_response(standard.json()),
+        "feedback": (saved.status_code, saved.json()["form"]["prompt"], foreign.status_code, denied.status_code, inbox.json()["positive"]),
         "custom": _common_response(custom.json()),
         "customRoute": (custom.status_code, "/business/invoke" in documented_routes),
         "failure": (
@@ -278,6 +320,18 @@ class ManagedRuntimeContractTests(unittest.TestCase):
                     create_fastapi_app(artifact), raise_server_exceptions=False
                 ) as client:
                     outcomes[framework] = _exercise_http_contract(client, framework)
+                    agent_id = client.get("/agent", headers={"x-user":"alice"}).json()["id"]
+                store = SQLiteEvalStore(Path(tmp) / "quality.db", namespace="contract")
+                page = asyncio.run(store.evaluations(agent_id))
+                self.assertGreater(page.scored, 0)
+                self.assertTrue(any(row.outcome == "completed" for row in page.items))
+                # The custom route runs twice in one chat and resumes an approval in another.
+                pending = asyncio.run(store.evaluations(agent_id, mode="defer"))
+                self.assertEqual((pending.pending, pending.scored), (3, 0))
+                groups = {row.assignment.conversation_id for row in pending.items}
+                self.assertNotIn(None, groups)
+                self.assertEqual(len(groups), 2)
+                self.assertCountEqual([row.outcome for row in pending.items], ["completed", "failed", "completed"])
                 self._assert_http_contract(outcomes[framework])
 
         # Per-backend assertions remain useful when parity cannot be evaluated.
@@ -288,6 +342,7 @@ class ManagedRuntimeContractTests(unittest.TestCase):
         """Keep concrete route guarantees so identical regressions cannot pass parity."""
 
         self.assertEqual(outcome["unauthorized"], (401, 401))
+        self.assertEqual(outcome["feedback"], (200, "Solved?", 404, 403, 1))
         self.assertEqual(outcome["session"]["hidden"], (404, 404, 404))
         self.assertEqual(outcome["failure"], (500, False, 500, False))
         self.assertEqual(outcome["approval"]["status"], "requires_action")

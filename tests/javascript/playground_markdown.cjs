@@ -22,6 +22,8 @@ class Element {
     for (const child of children) child.parent = this;
     this.children.push(...children);
   }
+  get firstElementChild() { return this.children[0]; }
+  addEventListener(name, callback) { this["on" + name] = callback; }
   closest() { return this.parent; }
   remove() { this.parent?.children.splice(this.parent.children.indexOf(this), 1); }
   replaceChildren(...children) { this.children = []; this.append(...children); }
@@ -35,6 +37,7 @@ function playground() {
   const elements = new Map();
   const document = {
     createElement: (tag) => new Element(tag),
+    createElementNS: (_, tag) => new Element(tag),
     querySelector: (selector) => {
       if (!elements.has(selector)) elements.set(selector, new Element());
       return elements.get(selector);
@@ -114,4 +117,29 @@ test("user prompts stay literal and debug results are not interpreted as Markdow
   assert.equal(bubble.innerHTML, "");
   run('appendResult({value:"**literal** <script>"})');
   assert.doesNotMatch(run("ui.conversation.children.at(-1).innerHTML"), /<strong>|<script>/);
+});
+
+test("copy uses the literal prompt and latest streamed source without tool or feedback text", async () => {
+  const run = playground();
+  run(`
+    const copied = [];
+    const navigator = {clipboard: {writeText: async text => copied.push(text)}};
+    const setTimeout = () => 1, clearTimeout = () => {};
+    appendTurn("user", "<hello> **world**");
+    beginStreamingOutput();
+    showTypingIndicator();
+    appendStreamingText("**reply");
+    appendStreamingText("**");
+    finishStreamingOutput({status:"completed"});
+    const [prompt, reply] = ui.conversation.children;
+    const extra = document.createElement("span");
+    extra.textContent = "Feedback and tools";
+    reply.append(extra);
+  `);
+  await run("prompt.children[2].children[0].onclick()");
+  await run("reply.children[2].children[0].onclick()");
+  assert.deepEqual(Array.from(run("copied")), ["<hello> **world**", "**reply**"]);
+  run("navigator.clipboard.writeText = async () => { throw new Error('denied'); }");
+  await run("prompt.children[2].children[0].onclick()");
+  assert.match(run("prompt.children[2].children[1].textContent"), /Clipboard unavailable/);
 });

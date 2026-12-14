@@ -221,7 +221,7 @@ const harnestBuilder = (() => {
     }
   }
   /** Preserve all existing case fields and multimodal content unless explicitly edited. */
-  async function editCase(document, index = null, duplicate = false, captured = null) {
+  async function editCase(document, index = null, duplicate = false, captured = null, review = false) {
     if (document) document = {...document, ...await json(`/_harnest/authoring/document?path=${encodeURIComponent(document.path)}`)};
     const suite = document ? parsedSuite(document) : {eval_set_id: "", name: "", eval_cases: []};
     const existing = index === null ? null : clone(casesOf(suite)[index]);
@@ -254,7 +254,8 @@ const harnestBuilder = (() => {
       if (authoring.available) await saved();
       else byId("eval-authoring-status").textContent = `Saved to ${path}. Restart harnest serve to run the updated suite.`;
     });
-    if (download) form.append(el("p", "Review your conversation and download the suite for your agent’s evals/ folder. To save directly to the workspace, run harnest serve locally from the agent folder.", "builder-note"));
+    if (review) form.append(el("p", "Write a sanitized example and a verified response. No user text is copied into this draft.", "builder-note"));
+    else if (download) form.append(el("p", "Review your conversation and download the suite for your agent’s evals/ folder. To save directly to the workspace, run harnest serve locally from the agent folder.", "builder-note"));
     if (!document) {
       const suiteDetails = section(form, "Suite details", "Group related checks into a reusable suite.");
       suiteID = field(suiteDetails, "Suite ID", "quality"); suiteID.required = true; suiteID.pattern = "[A-Za-z][A-Za-z0-9_]*";
@@ -268,6 +269,7 @@ const harnestBuilder = (() => {
       const userKey = "user_content" in turn ? "user_content" : "userContent", replyKey = "final_response" in turn ? "final_response" : "finalResponse";
       const prompt = field(turnGroup, "Input prompt", textOf(turn[userKey]), "textarea"); prompt.required = true;
       const response = field(turnGroup, "Expected response", textOf(turn[replyKey]), "textarea");
+      if (review) response.required = true;
       const details = el("details"); details.append(el("summary", "Expected tools and advanced turn data"));
       const raw = field(details, "Turn JSON (preserves tool calls and additional fields)", pretty(turn), "textarea");
       turnGroup.append(details);
@@ -276,7 +278,9 @@ const harnestBuilder = (() => {
       const expectedTools = field(details, "Expected tool calls (JSON array, optional)", pretty(turn[dataKey]?.[callsKey] || []), "textarea");
       expectedTools.rows = 2;
       details.insertBefore(expectedTools.parentElement, raw.parentElement);
-      turns.push({apply() { const next = JSON.parse(raw.value); next[userKey] = replaceText(next[userKey], prompt.value, "user"); next[replyKey] = replaceText(next[replyKey], response.value, "model"); const calls = JSON.parse(expectedTools.value || "[]");
+      turns.push({apply() {
+        if (review && (!prompt.value.trim() || !response.value.trim())) throw new Error("Enter both the sanitized input and the expected response");
+        const next = JSON.parse(raw.value); next[userKey] = replaceText(next[userKey], prompt.value, "user"); next[replyKey] = replaceText(next[replyKey], response.value, "model"); const calls = JSON.parse(expectedTools.value || "[]");
         if (!Array.isArray(calls)) throw new Error("Expected tool calls must be a JSON array");
         if (calls.length || next[dataKey]) next[dataKey] = {...next[dataKey], [callsKey]: calls};
         Object.assign(turn, next); }});
@@ -319,17 +323,28 @@ const harnestBuilder = (() => {
       else if (conversation.length && bubble.markdownSource) conversation[conversation.length - 1].finalResponse.parts[0].text += bubble.markdownSource;
     }
     if (!conversation.length) throw new Error("Send a message in Playground before saving an eval");
-    if (!canCapture()) return editCase(null, null, false, conversation);
+    return chooseSuite(conversation);
+  }
+
+  /** Keep unverified corrections, comments and the active chat out of regression cases. */
+  async function draftRegression(request) {
+    api = request;
+    await refreshAuthoring();
+    return chooseSuite([{userContent: {role: "user", parts: [{text: ""}]}, finalResponse: {role: "model", parts: [{text: ""}]}}], true);
+  }
+
+  function chooseSuite(conversation, review = false) {
+    if (!canCapture()) return editCase(null, null, false, conversation, review);
     let suite;
-    const form = modal("Save conversation as eval", "Review case", async () => {
+    const form = modal(review ? "Draft regression case" : "Save conversation as eval", "Review case", async () => {
       const target = authoring.suites.find(item => item.path === suite.value);
       byId("builder-dialog").close();
       // Open after the chooser has closed so its submit lifecycle cannot dismiss the case editor.
-      setTimeout(() => editCase(target, null, false, conversation).catch(showError), 0);
+      setTimeout(() => editCase(target, null, false, conversation, review).catch(showError), 0);
     });
     const destination = section(form, "Save to suite");
     suite = choices(destination, "Destination suite", [["", "Create a new suite"], ...authoring.suites.map(item => [item.path, parsedSuite(item).name || item.path])]);
-    form.append(el("p", `${conversation.length} conversation turn(s). Review the expected responses and add tool expectations before saving.`, "builder-note"));
+    form.append(el("p", review ? "Choose where to save a new, manually verified regression case." : `${conversation.length} conversation turn(s). Review the expected responses and add tool expectations before saving.`, "builder-note"));
   }
-  return {openEvals, captureConversation, syncEvalSelection};
+  return {openEvals, captureConversation, draftRegression, syncEvalSelection};
 })();

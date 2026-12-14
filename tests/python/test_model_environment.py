@@ -16,6 +16,7 @@ from harnest.bundle import EvalSuite
 from harnest.evaluation import eval_config
 from harnest.evaluators.adk.model_transport import eval_model_transports
 from harnest.model import LiteLLMModel
+from harnest.judges import Judge
 from test_eval_transport_http import _exercise_models
 
 
@@ -61,6 +62,42 @@ def _authored_eval_config(path):
 
 
 class ModelEnvironmentAdapterTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reusable_judges_keep_captured_gateway_auth_and_namespaced_ids(self):
+        """Verify standalone and overridden judge IDs at the final HTTP boundary."""
+        calls = []
+
+        async def send(_client, request, **_kwargs):
+            """Respond locally without forwarding anything to a provider."""
+            payload = json.loads(request.content)
+            calls.append((str(request.url), payload["model"], request.headers["authorization"]))
+            self.assertNotIn("tools", payload)
+            self.assertEqual(payload["max_tokens"], 32)
+            return httpx.Response(200, request=request, json={
+                "id": "judge", "object": "chat.completion", "created": 1,
+                "model": payload["model"],
+                "choices": [{"index": 0, "finish_reason": "stop", "message": {
+                    "role": "assistant", "content": "0.75", "reasoning_content": "0.12",
+                }}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            })
+
+        with patch.dict(os.environ, {
+            "OPENAI_MODEL": "team/primary", "OPENAI_BASE_URL": "https://gateway.invalid/v1",
+            "OPENAI_API_KEY": "test-token", "LITELLM_LOCAL_MODEL_COST_MAP": "True",
+        }, clear=True), patch("httpx.AsyncClient.send", new=send), patch(
+            "httpx.Client.send", side_effect=AssertionError("synchronous HTTP is forbidden")
+        ):
+            default = Judge(rubric="Rate quality", max_tokens=32)
+            alternate = Judge("team/fast", "Rate quality", max_tokens=32)
+            os.environ.update(OPENAI_BASE_URL="https://other.invalid", OPENAI_API_KEY="changed")
+            for judge in (default, alternate):
+                self.assertNotIn("test-token", repr(judge))
+                self.assertEqual(await judge.score({"answer": "Example"}), 0.75)
+        self.assertEqual(calls, [
+            ("https://gateway.invalid/v1/chat/completions", name, "Bearer test-token")
+            for name in ("team/primary", "team/fast")
+        ])
+
     async def test_agent_judge_and_simulator_share_compatible_http_contract(self):
         """Exercise real ADK and LangGraph callers without OpenAI credential fallback."""
 

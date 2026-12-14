@@ -1,6 +1,6 @@
 """Invalid consumer calls that must fail static checking instead of becoming Any."""
 
-from harnest import context
+from harnest import context, eval_online, judges
 
 
 class CompanyService:
@@ -12,3 +12,9 @@ async def invalid_tool() -> None:
     await context.agent.create_session(state=123)
     await context.session.misspelled_method()
     context.resource("company", CompanyService).misspelled_method()
+
+
+def invalid_components() -> None:
+    """Reject incorrectly typed component names and metric handles."""
+    judges.Judge.configured(42)
+    eval_online.Metric.from_judge("misspelled")

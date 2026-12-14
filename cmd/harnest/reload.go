@@ -130,7 +130,7 @@ func (a *application) prepareReloadGeneration(
 func (a *application) reloadBundleAndPython(
 	command *cobra.Command, source string,
 ) (engine.Bundle, pythonSelection, error) {
-	bundle, err := loadAgentBundle(source)
+	bundle, err := loadServeBundle(command, source)
 	if err != nil {
 		return engine.Bundle{}, pythonSelection{}, err
 	}
@@ -138,7 +138,7 @@ func (a *application) reloadBundleAndPython(
 	if err != nil {
 		return engine.Bundle{}, pythonSelection{}, err
 	}
-	refreshed, err := loadAgentBundle(source)
+	refreshed, err := loadServeBundle(command, source)
 	if err != nil {
 		python.releaseLease()
 		return engine.Bundle{}, pythonSelection{}, err
@@ -153,7 +153,7 @@ func (a *application) reloadBundleAndPython(
 	if err != nil {
 		return engine.Bundle{}, pythonSelection{}, err
 	}
-	final, err := loadAgentBundle(source)
+	final, err := loadServeBundle(command, source)
 	if err != nil {
 		python.releaseLease()
 	}
@@ -189,7 +189,7 @@ func (a *application) startReloadGeneration(
 	child.Stdin = command.InOrStdin()
 	child.Stdout = command.OutOrStdout()
 	child.Stderr = command.ErrOrStderr()
-	child.Env = configuredEnvironment(generation.bundle)
+	child.Env = evaluationEnvironment(command, generation.bundle)
 	if err := child.Start(); err != nil {
 		return nil, fmt.Errorf("start reload generation %d: %w", generation.number, err)
 	}

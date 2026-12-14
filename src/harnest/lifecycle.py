@@ -9,11 +9,15 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
-from typing import Any, Callable, Mapping, MutableMapping, Sequence, TypeVar, overload
+from typing import TYPE_CHECKING, Any, Callable, Mapping, MutableMapping, Sequence, TypeVar, overload
 
 from .frameworks.registry import framework_names
 from .lifecycle_transition import Finish, Next, TransitionContext
 from .lifecycle_coverage import CoverageLevel, LifecycleCoverage, lifecycle_coverage
+
+
+if TYPE_CHECKING:
+    from ._eval_online_types import Metric, Projector
 
 
 _Hook = TypeVar("_Hook", bound=Callable[..., Any])
@@ -50,6 +54,10 @@ _FACTORY_PHASES = frozenset(
         "asset_store",
         "credential_provider",
         "http_routes",
+        "feedback_configure",
+        "feedback_before",
+        "feedback_after",
+        "feedback_on_error",
         "output_policy",
         "telemetry_exporter",
         "resource",
@@ -62,7 +70,7 @@ _FACTORY_PHASES = frozenset(
 )
 # Improvement hooks take one argument and are bound to one reserved lifecycle
 # file each, so deleting that file is guaranteed to switch the feature off.
-_IMPROVEMENT_PHASES = frozenset({"eval_capture", "eval_redact"})
+_IMPROVEMENT_PHASES = frozenset({"eval_capture", "eval_redact", "eval_online"})
 _REGISTRATION_ATTRIBUTE = "__harnest_lifecycle_registration__"
 _STORAGE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9._~-]{0,63}$")
 _STORAGE_PHASES = frozenset(
@@ -96,6 +104,11 @@ _DECORATOR_PATHS = {
     "before_mcp": "mcp.before",
     "after_mcp": "mcp.after",
     "on_mcp_error": "mcp.on_error",
+    "feedback_configure": "feedback.configure",
+    "feedback_before": "feedback.before",
+    "feedback_after": "feedback.after",
+    "feedback_on_error": "feedback.on_error",
+    "eval_online": "evals.online",
     "eval_capture": "evals.capture",
     "eval_redact": "evals.redact",
 }
@@ -289,6 +302,15 @@ class _SessionDecorators:
     created = _PhaseDecorator("session_created")
 
 
+class _FeedbackDecorators:
+    """Configure response feedback independently of offline evaluation."""
+
+    configure = _PhaseDecorator("feedback_configure")
+    before = _PhaseDecorator("feedback_before")
+    after = _PhaseDecorator("feedback_after")
+    on_error = _PhaseDecorator("feedback_on_error")
+
+
 class _HTTPDecorators:
     """Group server middleware hooks under the HTTP lifecycle boundary."""
 
@@ -328,13 +350,20 @@ class EvalCaptureOptions:
 
     store: str
     sample_rate: float | None = None
+    conversation_secret: bytes | None = field(default=None, repr=False)
+
+
+def _validate_conversation_secret(secret: bytes | None) -> None:
+    """Apply the same minimum key length to capture and assignment grouping."""
+    if secret is not None and (not isinstance(secret, bytes) or len(secret) < 32):
+        raise ValueError("conversation_secret requires at least 32 bytes")
 
 
 class _EvalDecorators:
     """Production eval improvement hooks, valid only in ``lifecycle/evals_improvement.py``."""
 
     def capture(
-        self, *, store: str, sample_rate: float | None = None
+        self, *, store: str, sample_rate: float | None = None, conversation_secret: bytes | None = None
     ) -> Callable[[_Hook], _Hook]:
         """Select finished invocations for structure-only or team-redacted capture.
 
@@ -347,7 +376,8 @@ class _EvalDecorators:
         """
 
         _validate_storage_name(store, kind="eval capture store")
-        options = EvalCaptureOptions(store, _validated_sample_rate(sample_rate))
+        _validate_conversation_secret(conversation_secret)
+        options = EvalCaptureOptions(store, _validated_sample_rate(sample_rate), conversation_secret)
         decorator = _registration_decorator("eval_capture", order=0, name=store)
 
         def decorate(function: _Hook) -> _Hook:
@@ -355,6 +385,38 @@ class _EvalDecorators:
 
             registered = decorator(function)
             setattr(registered, _EVAL_CAPTURE_OPTIONS_ATTRIBUTE, options)
+            return registered
+
+        return decorate
+
+    def online(
+        self, *, store: str, revision: str = "default", metrics: Sequence[Metric] = (),
+        project: Projector | None = None, metadata_keys: Sequence[str] = (),
+        max_calls_per_day: int = 0, concurrency: int = 2,
+        queue_size: int = 128, timeout_seconds: float = 10,
+        conversation_secret: bytes | None = None,
+    ) -> Callable[[_Hook], _Hook]:
+        """Select terminal responses for scoring or deferred customer evaluation.
+
+        Set conversation_secret to group deferred turns by a keyed reference.
+        Use the same key as capture to correlate assignments and retained turns.
+        """
+        from ._eval_online_types import OnlineOptions
+
+        _validate_storage_name(store, kind="online evaluation store")
+        _validate_conversation_secret(conversation_secret)
+        if isinstance(metadata_keys, str):
+            raise TypeError("metadata_keys requires a sequence of keys")
+        options = OnlineOptions(
+            revision, tuple(metrics), project, tuple(metadata_keys), max_calls_per_day,
+            concurrency, queue_size, timeout_seconds, conversation_secret,
+        )
+        decorator = _registration_decorator("eval_online", order=0, name=store)
+
+        def decorate(function: _Hook) -> _Hook:
+            """Keep selection callable and retain immutable policy beside registration."""
+            registered = decorator(function)
+            setattr(registered, "__harnest_online_options__", options)
             return registered
 
         return decorate
@@ -394,6 +456,7 @@ session = _SessionDecorators()
 mcp = _MCPDecorators()
 skills = _SkillDecorators()
 evals = _EvalDecorators()
+feedback = _FeedbackDecorators()
 
 credential_provider = _PhaseDecorator("credential_provider")
 http_routes = _PhaseDecorator("http_routes")
@@ -594,6 +657,7 @@ __all__ = [
     "credential_provider",
     "eval_capture_options",
     "evals",
+    "feedback",
     "http",
     "session",
     "http_routes",

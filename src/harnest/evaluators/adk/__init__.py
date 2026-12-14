@@ -20,6 +20,20 @@ if TYPE_CHECKING:
 class ADKEvaluator(Evaluator):
     """Run evaluations with ``google.adk.evaluation``."""
 
+    def judge_state(self, invocation: Any) -> dict[str, str] | None:
+        """Forward only actual public text, excluding tools, thoughts and reference answers."""
+        from ...runtime_contract import _customer_facing_parts
+
+        def text(content: Any) -> str:
+            """Preserve the order and whitespace of visible text parts."""
+            parts = _customer_facing_parts(content.parts) if content else ()
+            return "".join(p.text for p in parts if p.text and not p.function_call and not p.function_response)
+
+        prompt, answer = text(invocation.user_content), text(invocation.final_response)
+        if not prompt.strip() or not answer.strip():
+            return None
+        return {"input": prompt, "answer": answer}
+
     def file_schemas(self) -> tuple[type[Any], type[Any]]:
         """Return ADK's ``EvalSet`` and ``EvalConfig`` models."""
         from .config import _eval_file_schemas

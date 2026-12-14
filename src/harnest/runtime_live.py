@@ -837,7 +837,7 @@ async def _execute_live_response(
         result=result.result,
         request_id=request_id,
     )
-    response_statuses.record(
+    await response_statuses.publish(
         response_id=response_id,
         user_id=run.user_id,
         session_id=session_id,
@@ -870,6 +870,7 @@ async def serve_live_frame(
         user_id=session.user_id,
         session_id=session.id,
         metadata=metadata,
+        transport="live",
         request_id=request_id,
     )
     await websocket.send_json(

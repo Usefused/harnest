@@ -13,6 +13,37 @@ from harnest.skills import SkillAccess
 from harnest.context_sandboxes import ScopedSandboxes
 
 
+@harnest.lifecycle.feedback.configure
+def feedback_form() -> harnest.feedback.Feedback:
+    """Keep feedback authoring discoverable from public domains."""
+    reason = harnest.feedback.Reason("other", "Other")
+    return harnest.feedback.Feedback(negative_reasons=(reason,))
+
+
+assert_type(feedback_form(), harnest.feedback.Feedback)
+
+
+@harnest.lifecycle.feedback.before
+def validate_vote(ctx: harnest.feedback.FeedbackContext, vote: harnest.feedback.Vote) -> None:
+    if not ctx.agent or vote.comment == "blocked":
+        raise harnest.feedback.FeedbackRejected()
+
+
+@harnest.lifecycle.feedback.after
+async def observe_vote(ctx: harnest.feedback.FeedbackContext, event: harnest.feedback.FeedbackEvent) -> None:
+    assert_type(ctx.event_id, str | None)
+    assert_type(event.revision, int)
+
+
+@harnest.lifecycle.feedback.on_error
+def feedback_failed(ctx: harnest.feedback.FeedbackContext, failure: harnest.feedback.FeedbackFailure) -> None:
+    assert_type(ctx.response_id, str)
+    assert_type(failure.error_type, str)
+
+
+feedback_backend: harnest.feedback.FeedbackStore = harnest.feedback.PostgresFeedbackStore("postgresql:///example")
+
+
 class CompanyService:
     """Example application-owned resource exposed by a context provider."""
 
@@ -137,3 +168,67 @@ async def runtime_subagent(model: str) -> str:
     started: SubAgent = await SubAgent(Agent(name="other", model=model, instruction="Help.")).start()
     await started.close()
     return reply.output_text
+
+
+@harnest.lifecycle.evals.online(
+    store="quality",
+    metrics=(harnest.eval_online.Metric("quick", lambda event: float(not event.tool_error)),),
+)
+def select_online(event: harnest.eval_online.EvaluationEvent) -> harnest.eval_online.EvaluationDecision:
+    """Keep rule inputs and selection decisions statically discoverable."""
+    assert_type(event.total_tokens, int | None)
+    if event.tool_error:
+        return harnest.eval_online.EvaluationDecision.defer(metrics={"accuracy": "2"}, reason="tool_error")
+    if event.used_tool("refund"):
+        return harnest.eval_online.EvaluationDecision.evaluate(metrics=["quick"])
+    return harnest.eval_online.EvaluationDecision.sample(rate=0.1, metrics=["completed"])
+
+
+online_store: harnest.eval_online.EvaluationStore = harnest.eval_online.SQLiteEvalStore(
+    "quality.db", namespace="support"
+)
+
+
+async def pending_work() -> None:
+    """Check the store-to-customer handoff using only public types."""
+    page = await online_store.evaluations("agent", mode="defer")
+    assert_type(page.pending, int)
+    for result in page.items:
+        if result.assignment is not None:
+            assert_type(result.assignment, harnest.eval_online.EvaluationAssignment)
+            assert_type(result.assignment.metrics[0], harnest.eval_online.AssignedMetric)
+            assert_type(result.assignment.evidence, harnest.eval_online.Evidence | None)
+
+
+async def shared_judges(registry: harnest.decisions.Decisions) -> None:
+    """Expose the same score, decision and metric contracts across public namespaces."""
+    judge = harnest.judges.Judge(rubric="Rate completeness")
+    provider: harnest.decisions.DecisionProvider = judge
+    assert_type(await judge.score({"answer": "Yes"}), float | None)
+    check = harnest.judges.DecisionJudge(registry, "triage", "team", expected="billing")
+    assert_type(await check.evaluate({"input": "Invoice"}), harnest.decisions.DecisionEvaluation)
+    assert_type(await check.score({"input": "Invoice"}), float)
+    harnest.eval_online.Metric("department", check)
+    harnest.eval_online.Metric("quality", judge)
+    assert_type(harnest.model.LiteLLMModel.from_openai_environment(model="judge"), harnest.model.LiteLLMModel)
+
+
+@harnest.judges.Judge.function("steps", metered=False)
+def has_steps(state: Mapping[str, str]) -> bool:
+    """Check the public type preserved by the callable decorator."""
+    return "download" in state["answer"]
+
+
+async def reusable_components(exporter: harnest.evaluation.EvaluationExporter,
+                              event: harnest.evaluation.ExportEvent) -> None:
+    """The same check can be used by a graph, online scoring and a suite."""
+    assert_type(has_steps, harnest.judges.BoundJudge[bool])
+    assert_type(await has_steps.evaluate({}), harnest.judges.Judgment[bool])
+    assert_type(await has_steps.score({}), float | None)
+    assert_type(harnest.judges.Judge.configured("steps"), harnest.judges.BoundJudge[Any])
+    assert_type(harnest.eval_online.Metric.from_judge(has_steps), harnest.eval_online.Metric)
+    harnest.evaluation.metric(has_steps)
+    outcome = harnest.evaluation.EvalMetricOutcome(metric="steps", score=1.0, status="scored")
+    result = harnest.evaluation.EvalRunnerResult("passed", outcomes=(outcome,))
+    assert_type(result.outcomes, tuple[harnest.evaluation.EvalMetricOutcome, ...])
+    assert_type(await exporter.export(event), None)

@@ -127,6 +127,8 @@ def create_playground_router(
     @router.get("/_harnest/selects.css", include_in_schema=False)
     @router.get("/_harnest/selects.js", include_in_schema=False)
     @router.get("/_harnest/work.js", include_in_schema=False)
+    @router.get("/_harnest/online.js", include_in_schema=False)
+    @router.get("/_harnest/feedback.js", include_in_schema=False)
     @router.get("/_harnest/agui.js", include_in_schema=False)
     @router.get("/_harnest/builder.js", include_in_schema=False)
     @router.get("/_harnest/builder.css", include_in_schema=False)

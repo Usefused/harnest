@@ -1,0 +1,50 @@
+[
+  {
+    "name": "judges only",
+    "evaluation": {
+      "judges": {
+        "invoice_steps": {
+          "default": "rules",
+          "implementations": {
+            "rules": {"entrypoint": "checks.rules:build"},
+            "service": {"entrypoint": "checks.hosted:build", "options": {"policy": "v1"}}
+          }
+        }
+      }
+    },
+    "valid": true, "runners": ["adk"]
+  },
+  {
+    "name": "exporters only",
+    "evaluation": {"exporters": [{"name": "quality", "entrypoint": "company:exporter", "sources": ["online", "offline"]}]},
+    "valid": true, "runners": ["adk"]
+  },
+  {
+    "name": "ordered mixed runners",
+    "evaluation": {
+      "runners": [{"name": "regression", "entrypoint": "company:run"}, {"name": "adk"}],
+      "exporters": [{"name": "archive", "entrypoint": "company:archive", "sources": ["offline"]}]
+    },
+    "valid": true, "runners": ["regression", "adk"]
+  },
+  {
+    "name": "package only",
+    "evaluation": {"runners": [{"name": "company", "entrypoint": "checks:run", "options": {"suite": "quality"}}]},
+    "valid": true, "runners": ["company"]
+  },
+  {"name": "null section", "evaluation": null, "valid": false},
+  {"name": "empty runners", "evaluation": {"runners": []}, "valid": false},
+  {"name": "null runners", "evaluation": {"runners": null}, "valid": false},
+  {"name": "null judges", "evaluation": {"judges": null}, "valid": false},
+  {"name": "null exporters", "evaluation": {"exporters": null}, "valid": false},
+  {"name": "missing implementations", "evaluation": {"judges": {"a": {"default": "rules", "implementations": {}}}}, "valid": false},
+  {"name": "unknown default", "evaluation": {"judges": {"a": {"default": "model", "implementations": {"rules": {"entrypoint": "pkg:make"}}}}}, "valid": false},
+  {"name": "invalid judge entrypoint", "evaluation": {"judges": {"a": {"default": "rules", "implementations": {"rules": {"entrypoint": "pkg.make"}}}}}, "valid": false},
+  {"name": "null factory options", "evaluation": {"exporters": [{"name": "x", "entrypoint": "pkg:factory", "sources": ["online"], "options": null}]}, "valid": false},
+  {"name": "missing sources", "evaluation": {"exporters": [{"name": "x", "entrypoint": "pkg:factory"}]}, "valid": false},
+  {"name": "unknown source", "evaluation": {"exporters": [{"name": "x", "entrypoint": "pkg:factory", "sources": ["live"]}]}, "valid": false},
+  {"name": "duplicate source", "evaluation": {"exporters": [{"name": "x", "entrypoint": "pkg:factory", "sources": ["online", "online"]}]}, "valid": false},
+  {"name": "duplicate exporter", "evaluation": {"exporters": [{"name": "x", "entrypoint": "pkg:a", "sources": ["online"]}, {"name": "x", "entrypoint": "pkg:b", "sources": ["offline"]}]}, "valid": false},
+  {"name": "duplicate runner", "evaluation": {"runners": [{"name": "adk"}, {"name": "adk"}]}, "valid": false},
+  {"name": "unknown key", "evaluation": {"unexpected": true}, "valid": false}
+]

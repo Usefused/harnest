@@ -106,6 +106,9 @@ def main(argv: list[str] | None = None) -> int:
         "test",
         help="compile an agent and run its pytest suites",
     )
+    from ._eval_components import add_selection_flags, command_selection
+
+    add_selection_flags(test_parser, test=True)
     test_parser.add_argument("agent", type=Path)
     test_parser.add_argument(
         "--smoke",
@@ -176,17 +179,18 @@ def main(argv: list[str] | None = None) -> int:
             # load the testing surface only after the user selects this command.
             from .testing import run_agent_tests
 
-            return run_agent_tests(
-                args.agent,
-                include_smoke=args.smoke,
-                include_evals=args.evals,
-                eval_trajectory=args.eval_trajectory,
-                no_output=args.no_output,
-                eval_output=args.eval_output,
-                framework=args.framework,
-                mode=args.mode,
-                cli_enabled=args.enable_cli,
-            )
+            with command_selection(args):
+                return run_agent_tests(
+                    args.agent,
+                    include_smoke=args.smoke,
+                    include_evals=args.evals,
+                    eval_trajectory=args.eval_trajectory,
+                    no_output=args.no_output,
+                    eval_output=args.eval_output,
+                    framework=args.framework,
+                    mode=args.mode,
+                    cli_enabled=args.enable_cli,
+                )
         if args.command == "upgrade":
             return _run_upgrade(args.agent, apply=args.apply)
         orchestrator = load_orchestrator(args.orchestrator)

@@ -70,7 +70,7 @@ const ui = {
 const themeStorageKey = "harnest.playground.theme";
 const sessionQueryKey = "session";
 const workspaceQueryKey = "view";
-const workspaceNames = new Set(["chat", "evals", "work"]);
+const workspaceNames = new Set(["chat", "evals", "work", "feedback"]);
 const supportedThemes = new Set(["dark", "light", "system"]);
 const themeNames = { dark: "Dark", light: "Light", system: "System" };
 
@@ -84,6 +84,7 @@ const runtime = {
   socket: null,
   liveSessionId: "",
   liveEnabled: false,
+  feedback: false,
   busy: false,
   streamingBubble: null,
   typingBubble: null,
@@ -135,7 +136,7 @@ function requestHeaders() {
 }
 
 async function api(path, options = {}) {
-  const response = await fetch(path, { ...options, headers: requestHeaders() });
+  const response = await fetch(path, { ...options, headers: {...requestHeaders(), ...options.headers} });
   if (!response.ok) throw await responseError(response);
   return response;
 }
@@ -175,6 +176,60 @@ function pretty(value) {
   return JSON.stringify(value, null, 2) ?? "null";
 }
 
+/** Use a shared icon size and expose every action to keyboards and screen readers. */
+function messageAction(label, drawing, action) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "message-action";
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  icon.setAttribute("viewBox", "0 0 24 24");
+  icon.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(icon.namespaceURI, "path");
+  path.setAttribute("d", drawing);
+  icon.append(path);
+  button.append(icon);
+  button.addEventListener("click", action);
+  return button;
+}
+
+/** Read on click so streamed Markdown is current and tool or feedback UI stays out. */
+function messageActions(role, bubble) {
+  const actions = document.createElement("div");
+  actions.className = "turn-actions";
+  const status = document.createElement("span");
+  status.className = "sr-only";
+  status.setAttribute("role", "status");
+  const label = role === "user" ? "Copy user message" : "Copy agent response";
+  const copyIcon = "M10 8h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2ZM5 16a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2";
+  let timer;
+  const copy = messageAction(label, copyIcon, async () => {
+    const text = bubble.markdownSource ?? bubble.textContent;
+    if (!text) return;
+    clearTimeout(timer);
+    try {
+      await navigator.clipboard.writeText(text);
+      copy.dataset.copied = "true";
+      copy.firstElementChild.firstElementChild.setAttribute("d", "M4 12l5 5L20 6");
+      copy.title = status.textContent = "Copied";
+      status.className = "sr-only";
+    } catch {
+      status.className = "copy-error";
+      status.textContent = "Clipboard unavailable. Select the text to copy it.";
+    }
+    timer = setTimeout(() => {
+      copy.title = label;
+      delete copy.dataset.copied;
+      copy.firstElementChild.firstElementChild.setAttribute("d", copyIcon);
+      status.textContent = "";
+      status.className = "sr-only";
+    }, status.className === "sr-only" ? 1800 : 5000);
+  });
+  actions.append(copy, status);
+  return actions;
+}
+
 /** Add one visible chat turn without merging activity across tool boundaries. */
 function appendTurn(role, text = "") {
   ui.emptyState?.remove();
@@ -187,7 +242,7 @@ function appendTurn(role, text = "") {
   bubble.className = "bubble";
   if (role === "assistant") setAssistantText(bubble, text);
   else bubble.textContent = text;
-  turn.append(label, bubble);
+  turn.append(label, bubble, messageActions(role, bubble));
   if (role === "assistant" && text) {
     runtime.responseAssistantTurn = turn;
   }
@@ -560,6 +615,12 @@ async function loadAgent() {
   ui.agentDescription.textContent = agent.description || "No description provided.";
   ui.agentFramework.textContent = agent.framework || "custom";
   ui.agentMode.textContent = agent.mode || "managed";
+  runtime.feedback = Boolean(agent.endpoints?.feedback && agent.feedback?.playground);
+  if (runtime.feedback) harnestFeedback.restore();
+  runtime.online = Boolean(agent.endpoints?.onlineEvaluations);
+  if (runtime.online) await harnestOnline.checkAccess();
+  runtime.inbox = Boolean(runtime.feedback && agent.endpoints?.feedbackInbox);
+  if (runtime.inbox) await harnestFeedback.checkAccess();
   configureLiveTransport(agent);
   const agui = document.querySelector('.transport[data-transport="agui"]');
   agui.disabled = !agent.endpoints?.agui;
@@ -582,12 +643,14 @@ function configureLiveTransport(agent) {
 /** Switch developer views without discarding the conversation or retrieved context. */
 async function selectWorkspace(name, { push = false } = {}) {
   name = workspaceNames.has(name) ? name : "chat";
+  if (name === "feedback" && document.querySelector('[data-workspace="feedback"]').hidden) name = "chat";
   runtime.workspace = name;
   syncWorkspaceUrl(name, { push });
   const evaluating = name === "evals";
   document.body.classList.toggle("eval-mode", name !== "chat");
   ui.chatWorkspace.hidden = name !== "chat";
   ui.evalWorkspace.hidden = !evaluating;
+  document.querySelector("#feedback-workspace").hidden = name !== "feedback";
   document.querySelector("#work-workspace").hidden = name !== "work";
 
   ui.workspaceEyebrow.textContent = evaluating ? "Evaluation" : "Playground";
@@ -598,6 +661,11 @@ async function selectWorkspace(name, { push = false } = {}) {
     const active = button.dataset.workspace === name;
     button.classList.toggle("active", active);
     button.setAttribute("aria-pressed", String(active));
+  }
+  if (name === "feedback") {
+    ui.workspaceEyebrow.textContent = "Feedback";
+    ui.workspaceTitle.textContent = "Reviewer inbox";
+    await harnestFeedback.openInbox();
   }
   if (name === "work") {
     ui.workspaceEyebrow.textContent = "Runtime"; ui.workspaceTitle.textContent = "Tasks & schedules";
@@ -1091,13 +1159,17 @@ async function loadSessionMessages() {
 function renderSessionMessages(messages) {
   resetConversation();
   for (const message of messages) renderSessionMessage(message);
+  if (runtime.feedback) harnestFeedback.restore();
 }
 
 function renderSessionMessage(message) {
   const content = sessionMessageText(message.content);
   if (!content) return;
   if (message.role === "user") appendTurn("user", content);
-  else if (message.role === "assistant" || message.role === "system") appendTurn("assistant", content);
+  else if (message.role === "assistant" || message.role === "system") {
+    const turn = appendTurn("assistant", content).closest(".turn");
+    if (message.role === "assistant" && message.id) turn.dataset.assistantMessage = message.id;
+  }
   else appendResult(message.content);
 }
 
@@ -1401,6 +1473,7 @@ function renderCompleted(response, actionTransport = runtime.transport) {
   if (response.result !== undefined && !(response.output || []).some((item) => item.type === "output")) {
     appendResult(response.result);
   }
+  if (runtime.feedback) harnestFeedback.completed(response);
 }
 
 /** Route resumable actions to the protocol endpoint that owns their ID. */
@@ -1762,6 +1835,7 @@ function finishStreamingOutput(frame) {
   const graphOutputs = (frame.output || []).filter((item) => item.type === "output");
   for (const output of graphOutputs) appendResult(output.value);
   if (frame.result !== undefined && !graphOutputs.length) appendResult(frame.result);
+  if (runtime.feedback) harnestFeedback.completed(frame);
   runtime.streamingBubble = null;
 }
 
@@ -1978,7 +2052,18 @@ function moveThemeFocus(event, index) {
 }
 
 function bindEvents() {
+  ui.token.addEventListener("input", () => {
+    if (runtime.online) harnestOnline.clear();
+    if (!runtime.inbox) return;
+    harnestFeedback.clearInbox();
+    if (runtime.workspace === "feedback") selectWorkspace("chat");
+  });
+  ui.token.addEventListener("change", () => {
+    if (runtime.online) harnestOnline.checkAccess();
+    if (runtime.inbox) harnestFeedback.checkAccess();
+  });
   document.querySelector("#save-as-eval").addEventListener("click", () => runAction(async () => {
+    if (runtime.online) harnestOnline.offline();
     await selectWorkspace("evals");
     await harnestBuilder.captureConversation();
   }));

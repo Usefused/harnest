@@ -87,7 +87,7 @@ async def answer(
     await runtime.wake_due()
     if action == "approval" and value == "deny":
         response, session = row.value["run"], row.value["session"]
-        coordinator.record_response(
+        await coordinator.record_response(
             {
                 "id": response,
                 "sessionId": session,

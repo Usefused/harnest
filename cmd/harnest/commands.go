@@ -86,6 +86,7 @@ func (a *application) newCompileCommand() *cobra.Command {
 
 // newTestCommand compiles an agent and delegates its selected test lanes to Python.
 func (a *application) newTestCommand() *cobra.Command {
+	var evaluation evaluationFlags
 	var includeSmoke bool
 	var includeEvals bool
 	var noOutput bool
@@ -101,6 +102,9 @@ func (a *application) newTestCommand() *cobra.Command {
 			}
 			bundle, err := loadAgentBundle(arguments[0])
 			if err != nil {
+				return err
+			}
+			if err := evaluation.apply(command, bundle.Config.Spec.Evaluation, "offline"); err != nil {
 				return err
 			}
 			profile := developmentEnvironmentProfile
@@ -128,11 +132,12 @@ func (a *application) newTestCommand() *cobra.Command {
 			)
 			return runPythonCLI(
 				command.Context(), a, python, pythonArguments,
-				a.packSubprocessEnv(configuredEnvironment(bundle)), command.InOrStdin(),
+				a.packSubprocessEnv(evaluationEnvironment(command, bundle)), command.InOrStdin(),
 				command.OutOrStdout(), command.ErrOrStderr(),
 			)
 		},
 	}
+	evaluation.bind(command, true)
 	command.Flags().BoolVar(&includeSmoke, "smoke", false, "also run tests/smoke")
 	command.Flags().BoolVar(&includeEvals, "evals", false, "run evals after Python tests pass")
 	command.Flags().BoolVar(
@@ -197,6 +202,7 @@ func withTestOptions(
 
 // newServeCommand exposes one-shot serving and the constrained development supervisor.
 func (a *application) newServeCommand() *cobra.Command {
+	var evaluation evaluationFlags
 	var output string
 	var host string
 	var port int
@@ -211,6 +217,9 @@ func (a *application) newServeCommand() *cobra.Command {
 		RunE: func(command *cobra.Command, arguments []string) error {
 			bundle, err := loadAgentBundle(arguments[0])
 			if err != nil {
+				return err
+			}
+			if err := evaluation.apply(command, bundle.Config.Spec.Evaluation, "online"); err != nil {
 				return err
 			}
 			options := serveOptions{
@@ -231,6 +240,7 @@ func (a *application) newServeCommand() *cobra.Command {
 			return a.serveBundle(command, bundle, options)
 		},
 	}
+	evaluation.bind(command, false)
 	command.Flags().StringVarP(&output, "output", "o", "", "retain the compiled artifact in this directory")
 	command.Flags().StringVar(&host, "host", "127.0.0.1", "HTTP bind host")
 	command.Flags().IntVar(&port, "port", 1907, "HTTP bind port")
@@ -352,7 +362,7 @@ func (a *application) serveBundle(command *cobra.Command, bundle engine.Bundle, 
 	)
 	server := a.system.commandContext(command.Context(), python.Executable, args...)
 	// An environment handoff keeps older locked launchers compatible with this CLI.
-	server.Env = append(configuredEnvironment(bundle), "HARNEST_PLAYGROUND_EVAL_ROOT="+bundle.Directory)
+	server.Env = append(evaluationEnvironment(command, bundle), "HARNEST_PLAYGROUND_EVAL_ROOT="+bundle.Directory)
 	if err := runCommand(server, command.InOrStdin(), command.OutOrStdout(), command.ErrOrStderr()); err != nil {
 		return fmt.Errorf("run generated harnest-agent: %w", err)
 	}
@@ -366,7 +376,8 @@ func (a *application) serveArtifact(
 	python pythonSelection,
 	output string,
 ) (string, func(), bool, error) {
-	if strings.TrimSpace(output) == "" && managedServeArtifactCacheAvailable(python) {
+	// A judge override can change declarations during authored imports. Keep the default cache intact.
+	if strings.TrimSpace(output) == "" && managedServeArtifactCacheAvailable(python) && len(selectedEvaluation(command).Judges) == 0 {
 		artifact, cached, err := a.prepareCachedServeArtifact(command, bundle, python)
 		return artifact, func() {}, cached, err
 	}
@@ -406,7 +417,7 @@ func (a *application) compileBundle(
 	var output bytes.Buffer
 	args := []string{"compile", bundle.Directory, "--source-run", "--output", artifact, "--entrypoint", bundle.Config.Spec.Entrypoint, "--framework", bundle.Config.Spec.Framework.Name, "--mode", bundle.Config.Spec.Framework.EffectiveMode()}
 	args = withCLICompilerInterface(args, bundle)
-	return runPythonCLI(command.Context(), a, python, args, a.packSubprocessEnv(configuredEnvironment(bundle)), stdin, &output, command.ErrOrStderr())
+	return runPythonCLI(command.Context(), a, python, args, a.packSubprocessEnv(evaluationEnvironment(command, bundle)), stdin, &output, command.ErrOrStderr())
 }
 
 // withCLICompilerInterface keeps source policy identical across every compile path.

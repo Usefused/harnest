@@ -287,7 +287,8 @@ class PublicImportTests(unittest.TestCase):
         errors = [item for item in result["generalDiagnostics"] if item["severity"] == "error"]
         self.assertEqual(
             [item["rule"] for item in errors],
-            ["reportArgumentType", "reportAttributeAccessIssue", "reportAttributeAccessIssue"],
+            ["reportArgumentType", "reportAttributeAccessIssue", "reportAttributeAccessIssue",
+             "reportArgumentType", "reportArgumentType"],
             errors,
         )
 

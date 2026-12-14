@@ -11,7 +11,8 @@ from harnest.decisions import (
 )
 from harnest.lib.decision_resources import decision_registry
 from harnest.lib.definitions import TRIAGE, ROUTING
-from harnest.lib.jev import JevProvider
+from harnest.judges import Judge
+from harnest.lib.jev import Jev, JevProvider
 from harnest.lib.triage import recommendation
 
 
@@ -30,6 +31,34 @@ def response_body(department="billing", confidence=0.95):
                               for key in ("billing", "support", "other")},
         }},
     }
+
+
+def test_scoped_judge_keeps_target_local_and_closes_each_client(monkeypatch):
+    """Exercise a reusable judge without relying on a live application scope."""
+    clients = []
+    real_client = sdk.AsyncTypeSafeClient
+
+    def handle(request):
+        payload = json.loads(request.content)
+        assert "expected" not in payload["questions"]["department"]
+        return httpx2.Response(200, json=response_body())
+
+    def client_factory(**options):
+        client = real_client(transport=httpx2.MockTransport(handle), **options)
+        clients.append(client)
+        return client
+
+    monkeypatch.setattr(sdk, "AsyncTypeSafeClient", client_factory)
+    monkeypatch.setenv("TYPESAFE_API_KEY", "test-only")
+    department = Judge.choice(
+        "department", provider=Jev(), instructions="Choose the department.",
+        options=TRIAGE.questions[0].options, expected="billing",
+    )
+    assert not clients
+    result = asyncio.run(department.evaluate({"input": "invoice"}))
+    assert (result.value, result.score, result.confidence) == ("billing", 1, 0.95)
+    assert asyncio.run(department.score({"input": "invoice"})) == 1
+    assert len(clients) == 2 and all(client._http_client.is_closed for client in clients)
 
 
 @pytest.mark.parametrize("department,confidence,action", [

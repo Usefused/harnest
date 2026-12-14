@@ -20,6 +20,12 @@ from starlette.responses import Response
 from starlette.exceptions import HTTPException
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
+from ._eval_capture_runtime import production_driver
+from ._eval_online_runtime import OnlineRuntime
+from .feedback_hooks import feedback_workers
+from .feedback_types import FeedbackInbox
+from .feedback_runtime import FeedbackRuntime, configure_feedback
+from .response_status import InMemoryResponseStatusStore
 from .agent_principal import AgentRuntimePrincipal
 from .assets import (
     DEFAULT_MAX_ASSET_BYTES,
@@ -199,9 +205,9 @@ async def _asset_stream(
             return
 
 
-def _deny_approval(coordinator: Any, pending: Any) -> dict[str, str]:
+async def _deny_approval(coordinator: Any, pending: Any) -> dict[str, str]:
     """Cache a denied response so subsequent polls observe the same outcome."""
-    coordinator.record_response(
+    await coordinator.record_response(
         {
             "id": pending.call_id,
             "sessionId": pending.session_id,
@@ -216,6 +222,19 @@ def _deny_approval(coordinator: Any, pending: Any) -> dict[str, str]:
         session_id=pending.session_id,
     )
     return {"id": pending.id, "status": "denied"}
+
+
+def _quality_endpoints(
+    value: dict[str, Any], online: OnlineRuntime | None, feedback: FeedbackRuntime | None
+) -> None:
+    """Advertise configured capabilities without exposing access claims or store names."""
+    if online is not None:
+        value["endpoints"]["onlineEvaluations"] = "/evaluations/online"
+    if feedback is not None:
+        value["endpoints"]["feedback"] = "/responses/{responseId}/feedback"
+        if isinstance(feedback.store, FeedbackInbox):
+            value["endpoints"]["feedbackInbox"] = "/feedback/inbox"
+        value["feedback"] = {"playground": feedback.policy.playground}
 
 
 def create_neutral_router(
@@ -235,6 +254,8 @@ def create_neutral_router(
     http_routes: Sequence[HTTPRouteExtension] = (),
     lifecycle_extensions: Sequence[Any] = (),
     response_events: Any | None = None,
+    feedback: FeedbackRuntime | None = None,
+    online: OnlineRuntime | None = None,
 ) -> Any:
     """Create shared routes, mounting live and AG-UI transports only when enabled."""
 
@@ -284,6 +305,7 @@ def create_neutral_router(
         external_continuations=external_continuations,
         response_events=response_events,
         principal_policy=principal_policy,
+        response_statuses=InMemoryResponseStatusStore(feedback=feedback, online=online),
     )
 
     async def read_json(request: Request) -> dict[str, Any]:
@@ -302,6 +324,11 @@ def create_neutral_router(
         if not isinstance(value, dict):
             raise HTTPException(status_code=400, detail="Expected a JSON object")
         return value
+
+    from .feedback_http import mount_feedback
+    mount_feedback(router, feedback, read_json)
+    from ._eval_online_http import mount_online
+    mount_online(router, online)
 
     def parse_response(payload: Mapping[str, Any]) -> BaseModel:
         """Validate the public envelope without changing established HTTP errors."""
@@ -421,6 +448,7 @@ def create_neutral_router(
                 **dict(info.extra_endpoints),
             },
         }
+        _quality_endpoints(value, online, feedback)
         value["resources"] = openapi_resources()
         if not getattr(request.app.state, "openapi_enabled", True):
             value["resources"] = []
@@ -808,7 +836,7 @@ def create_neutral_router(
                 session_id=pending.session_id,
                 client_tool_id=pending.id,
             )
-            return coordinator.record_response(
+            return await coordinator.record_response(
                 result,
                 response_id=pending.call_id,
                 user_id=pending.user_id,
@@ -837,7 +865,7 @@ def create_neutral_router(
             decision=decision,
         )
         if decision == "deny":
-            return _deny_approval(coordinator, pending)
+            return await _deny_approval(coordinator, pending)
         approval_run = approvals.run_for(pending)
         if approval_run is None:
             raise HTTPException(status_code=409, detail="Approval execution is unavailable")
@@ -856,7 +884,7 @@ def create_neutral_router(
                     session_id=pending.session_id,
                 )
                 required["approvalId"] = value.id
-                return coordinator.record_response(
+                return await coordinator.record_response(
                     required,
                     response_id=pending.call_id,
                     user_id=pending.user_id,
@@ -868,7 +896,7 @@ def create_neutral_router(
                     response_id=pending.call_id,
                     session_id=pending.session_id,
                 )
-                return coordinator.record_response(
+                return await coordinator.record_response(
                     required,
                     response_id=pending.call_id,
                     user_id=pending.user_id,
@@ -901,7 +929,7 @@ def create_neutral_router(
         completed.pop("sequence")
         completed["id"] = completed.pop("responseId")
         completed["approvalId"] = pending.id
-        return coordinator.record_response(
+        return await coordinator.record_response(
             completed,
             response_id=pending.call_id,
             user_id=pending.user_id,
@@ -1048,6 +1076,7 @@ def create_neutral_app(
     response_events: Any | None = None,
     http_routes: Sequence[HTTPRouteExtension] = (),
     lifecycle_extensions: Sequence[Any] = (),
+    custom_stores: Mapping[str, Any] | None = None,
     playground_eval_service: Any | None = None,
     playground_mcp_service: Any | None = None,
     playground_studio_service: Any | None = None,
@@ -1074,11 +1103,13 @@ def create_neutral_app(
             # Host startup surfaces configuration failures before the process
             # accepts traffic, while direct invocation retains safe lazy start.
             await start_runtime_pipeline(driver)
-            yield
+            async with feedback_workers(_app):
+                yield
         finally:
             await runtime_driver.close()
 
-    runtime_driver = driver
+    # Keep offline runners and background work on the raw application driver.
+    runtime_driver, online = production_driver(driver, lifecycle_extensions, custom_stores or {})
     trace_store = None
     if playground_enabled:
         from .playground_trace import (
@@ -1087,7 +1118,7 @@ def create_neutral_app(
         )
 
         trace_store = PlaygroundTraceStore()
-        runtime_driver = PlaygroundTraceRuntimeDriver(driver, trace_store)
+        runtime_driver = PlaygroundTraceRuntimeDriver(runtime_driver, trace_store)
 
     app = FastAPI(
         title=f"Harnest: {runtime_driver.info.name}",
@@ -1122,6 +1153,11 @@ def create_neutral_app(
             response_events=response_events,
             http_routes=http_routes,
             lifecycle_extensions=lifecycle_extensions,
+            online=online,
+            feedback=configure_feedback(
+                app, driver.info.id, lifecycle_extensions, custom_stores or {},
+                authenticator, playground_enabled,
+            ),
         )
     )
     # Authentication is added last and therefore runs outside this middleware,

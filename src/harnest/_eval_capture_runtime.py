@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-import inspect
+import hmac
 import json
 import os
 import random
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable, cast
 import uuid
 
+from ._eval_online_runtime import MAX_TOOL_EVENTS, OnlineRuntime, configure_online
+from ._eval_scoring import call
 from .eval_capture import (
     CaptureEvent,
     CaptureRecord,
@@ -33,6 +35,12 @@ _OFF_VALUES = frozenset({"0", "false", "off", "no", "disabled"})
 _CLOSE_GRACE_SECONDS = 5.0
 
 
+def conversation_reference(secret: bytes, agent: str, user: str, session: str) -> str:
+    """Join captures and assignments without retaining the owner's raw identifiers."""
+    scope = json.dumps([agent, user, session]).encode()
+    return hmac.digest(secret, scope, "sha256").hex()
+
+
 @dataclass(frozen=True, slots=True)
 class EvalCapturePolicy:
     """Resolved capture behaviour: authored code first, then environment, then defaults."""
@@ -41,6 +49,7 @@ class EvalCapturePolicy:
     redactor: Callable[[CaptureRecord], Any] | None
     store: CaptureStore
     sample_rate: float
+    conversation_secret: bytes | None = field(default=None, repr=False)
 
 
 def eval_capture_policy(
@@ -67,32 +76,46 @@ def eval_capture_policy(
         rule=capture.callback,
         redactor=redact.callback if redact is not None else None,
         store=store,
+        conversation_secret=options.conversation_secret,
         sample_rate=_sample_rate(options.sample_rate, environ),
     )
 
 
-def with_eval_capture(driver: Any, application: Any) -> Any:
-    """Observe production traffic only, keeping eval runs outside both observers."""
+def production_driver(
+    driver: Any, listeners: Sequence[Any], stores: Mapping[str, Any]
+) -> tuple[Any, OnlineRuntime | None]:
+    """Prevent in-process runner requests from becoming production evidence."""
+    from ._eval_exports import offline_active
 
+    if offline_active():
+        return driver, None
+    policy = eval_capture_policy(listeners, stores)
+    online = configure_online(driver.info.id, listeners, stores)
+    if policy is None and online is None:
+        return driver, None
+    return EvalCaptureRuntimeDriver(driver, policy, online), online
+
+
+def with_eval_capture(driver: Any, application: Any) -> Any:
+    """Preserve the existing wrapper entry point for application integrations."""
     from ._learning_runtime import with_skill_learning
 
-    driver = with_skill_learning(driver, application)
-
-    policy = eval_capture_policy(
+    return production_driver(
+        with_skill_learning(driver, application),
         getattr(application, "lifecycle_extensions", ()),
         getattr(application, "custom_stores", {}),
-    )
-    return driver if policy is None else EvalCaptureRuntimeDriver(driver, policy)
+    )[0]
 
 
 class EvalCaptureRuntimeDriver:
     """Observe invocations and capture them in the background without changing results."""
 
-    def __init__(self, driver: Any, policy: EvalCapturePolicy) -> None:
+    def __init__(self, driver: Any, policy: EvalCapturePolicy | None, online: OnlineRuntime | None = None) -> None:
         """Keep the wrapped driver and the resolved policy."""
 
         self._driver = driver
         self._policy = policy
+        self._online = online
         self._pending: set[asyncio.Task[None]] = set()
 
     def __getattr__(self, name: str) -> Any:
@@ -111,7 +134,7 @@ class EvalCaptureRuntimeDriver:
 
         starter = getattr(self._driver, "start", None)
         if callable(starter):
-            await starter()
+            await cast(Callable[[], Awaitable[None]], starter)()
 
     async def invoke(self, request: InvocationRequest) -> InvocationResult:
         """Return the wrapped result unchanged, then capture it in the background."""
@@ -131,7 +154,12 @@ class EvalCaptureRuntimeDriver:
         status, error_type = "cancelled", None
         try:
             async for event in self._driver.stream(request):
-                events.append(event)
+                # Online scoring reads the answer from the terminal receipt. Keep only
+                # tool events and one overflow marker when capture is disabled.
+                if self._policy or (
+                    event.get("type") in ("tool_call", "tool_result") and len(events) <= MAX_TOOL_EVENTS
+                ):
+                    events.append(event)
                 yield event
             status = "completed"
         except Exception as error:
@@ -143,6 +171,8 @@ class EvalCaptureRuntimeDriver:
     async def close(self) -> None:
         """Give pending captures a bounded grace period, then close the driver."""
 
+        if self._online:
+            await self._online.close()
         if self._pending:
             await asyncio.wait(set(self._pending), timeout=_CLOSE_GRACE_SECONDS)
         for task in tuple(self._pending):
@@ -159,7 +189,14 @@ class EvalCaptureRuntimeDriver:
     ) -> None:
         """Hand the finished invocation to a background task the response never awaits."""
 
-        if status == "cancelled":
+        if self._online is not None:
+            self._online.observe(request, events)
+        if self._policy is None or status == "cancelled":
+            return
+        if len(self._pending) >= 128:
+            _AUDIT.warning(
+                "eval.capture.drop", operation="enqueue", trigger="runtime", outcome="dropped"
+            )
             return
         task = asyncio.create_task(self._capture(request, events, text, status, error_type))
         self._pending.add(task)
@@ -171,14 +208,23 @@ class EvalCaptureRuntimeDriver:
     ) -> None:
         """Keep projection failures as well as policy and store failures off the response path."""
 
+        assert self._policy is not None
         agent_name = "agent"
         try:
             agent_name = str(getattr(self._driver.info, "name", "agent"))
             event = _capture_event(agent_name, request, events, text, status, error_type)
+            # Order retained turns by completion, even if selection finishes out of order.
+            captured_at = datetime.now(timezone.utc).isoformat()
             reasons = await self._reasons(event)
             if not reasons:
                 return
-            record = await _redacted(self._policy.redactor, _record(event, reasons))
+            record = await _redacted(self._policy.redactor, _record(event, reasons, captured_at))
+            if self._policy.conversation_secret:
+                # Group retained turns without writing either raw ownership identifier.
+                reference = conversation_reference(
+                    self._policy.conversation_secret, self.info.id, event.user_id, event.session_id
+                )
+                record = replace(record, conversation_id=reference)
             await self._policy.store.append(record)
         except Exception as error:  # noqa: BLE001 - capture must never affect users
             _AUDIT.warning(
@@ -200,9 +246,8 @@ class EvalCaptureRuntimeDriver:
     async def _reasons(self, event: CaptureEvent) -> tuple[str, ...]:
         """Return why this invocation is captured: the rule first, then sampling."""
 
-        decision = self._policy.rule(event)
-        if inspect.isawaitable(decision):
-            decision = await decision
+        assert self._policy is not None
+        decision = await call(self._policy.rule, event)
         if decision is True:
             return ("rule",)
         if self._policy.sample_rate and random.random() < self._policy.sample_rate:
@@ -219,9 +264,7 @@ async def _redacted(
     # successful execution of a team-owned redaction policy.
     if redactor is None:
         return default_redactor(record)
-    value = redactor(record)
-    if inspect.isawaitable(value):
-        value = await value
+    value = await call(redactor, record)
     if not isinstance(value, CaptureRecord):
         raise TypeError("eval redactor must return a CaptureRecord")
     # The runtime owns this marker; redactors need only return their edited record.
@@ -253,12 +296,12 @@ def _capture_event(
     )
 
 
-def _record(event: CaptureEvent, reasons: tuple[str, ...]) -> CaptureRecord:
+def _record(event: CaptureEvent, reasons: tuple[str, ...], captured_at: str) -> CaptureRecord:
     """Copy only what a draft eval case needs; user and session ids stay behind."""
 
     return CaptureRecord(
         id=uuid.uuid4().hex,
-        captured_at=datetime.now(timezone.utc).isoformat(),
+        captured_at=captured_at,
         agent_name=event.agent_name,
         invocation_id=event.invocation_id,
         reasons=reasons,
@@ -321,7 +364,7 @@ def _attach_result(
     """Attach one tool result to its call, or record an orphan result."""
 
     call_id = event.get("id")
-    target = by_id.get(call_id)
+    target: dict[str, Any] | None = by_id.get(call_id)
     if call_id is None:
         # Only id-less results can use call order. An unknown explicit ID is an orphan.
         name = event.get("name")

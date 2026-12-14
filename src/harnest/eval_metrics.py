@@ -2,13 +2,9 @@
 
 from __future__ import annotations
 
-
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from google.adk.evaluation.evaluator import EvaluationResult
-
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import wraps
 import inspect
@@ -17,10 +13,13 @@ from numbers import Real
 from statistics import mean
 from typing import TYPE_CHECKING, Any
 
+from .judges import ScoringJudge, is_judge, require_scorable
+
 if TYPE_CHECKING:
     from google.adk.evaluation.conversation_scenarios import ConversationScenario
     from google.adk.evaluation.eval_case import Invocation
     from google.adk.evaluation.eval_metrics import EvalMetric
+    from google.adk.evaluation.evaluator import EvaluationResult
 
 
 @dataclass(frozen=True)
@@ -56,13 +55,58 @@ class MetricContext:
         return self.metric.criterion.threshold
 
 
-def metric(function: Callable[[MetricContext], Any]) -> Callable[..., Any]:
-    """Adapt a context-based scorer to ADK's four-argument custom metric contract.
+_versions: ContextVar[dict[str, str] | None] = ContextVar("metric_versions", default=None)
 
+
+@contextmanager
+def collect_versions(versions: dict[str, str]) -> Iterator[None]:
+    """Associate metric aliases with their actual scorers within a single eval set."""
+    token = _versions.set(versions)
+    try:
+        yield
+    finally:
+        _versions.reset(token)
+
+
+def _judge_metric(judge: ScoringJudge) -> Callable[..., Any]:
+    """Adapt judge scoring per actual turn through the selected evaluation engine."""
+    require_scorable(judge)
+
+    async def score_turns(context: MetricContext) -> list[MetricScore]:
+        """Preserve unscored turns even when there is no corresponding golden answer."""
+        from .frameworks.context import current_framework
+        from .frameworks.registry import DEFAULT_FRAMEWORK, get_framework
+
+        try:
+            adapter = current_framework()
+        except RuntimeError:
+            # A standalone invocation of an exported metric has no application scope.
+            adapter = get_framework(DEFAULT_FRAMEWORK)
+        evaluator = adapter.evaluator()
+        versions = _versions.get()
+        version = getattr(judge, "version", None)
+        if versions is not None and version is not None:
+            versions[context.metric.metric_name] = version
+        scores = []
+        for invocation in context.actual:
+            state = evaluator.judge_state(invocation)
+            value = None if state is None else await judge.score(state)
+            scores.append(MetricScore(value))
+        return scores
+
+    return metric(score_turns)
+
+
+def metric(function: Callable[[MetricContext], Any] | ScoringJudge) -> Callable[..., Any]:
+    """Adapt a context-based scorer or reusable judge to a four-argument custom metric.
+
+    A judge receives actual input and final answer text once per complete turn.
     Return a MetricScore for the whole conversation, a sequence with one score
     per actual invocation, or a native ADK EvaluationResult. Native ADK scorers
     can also remain undecorated and register through the same customMetrics map.
     """
+    if is_judge(function):
+        return _judge_metric(function)
     if not callable(function):
         raise TypeError("metric requires a callable scorer")
 

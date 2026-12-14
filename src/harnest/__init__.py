@@ -31,10 +31,13 @@ if TYPE_CHECKING:
     from . import decisions as decisions
     from . import durability as durability
     from . import durable as durable
+    from . import eval_online as eval_online
     from . import evaluation as evaluation
     from . import extensions as extensions
+    from . import feedback as feedback
     from . import graph as graph
     from . import http as http
+    from . import judges as judges
     from . import learning as learning
     from . import lifecycle as lifecycle
     from . import logging as logging
@@ -78,10 +81,13 @@ __all__ = [
     "decisions",
     "durability",
     "durable",
+    "eval_online",
     "evaluation",
     "extensions",
+    "feedback",
     "graph",
     "http",
+    "judges",
     "learning",
     "lifecycle",
     "logging",

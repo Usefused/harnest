@@ -54,7 +54,7 @@ def prepare_resume(
             # stream consumer. A rejected first submission owns no work.
             if delivered:
                 coordinator.approvals.cancel_run(run)
-                coordinator.record_cancelled_response(request)
+                await coordinator.record_cancelled_response(request)
             raise
 
     request = coordinator.create_request(

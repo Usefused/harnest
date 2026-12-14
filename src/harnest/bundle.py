@@ -352,10 +352,11 @@ def compile_application(
 
 @contextmanager
 def _bundle_library(bundle_root: Path) -> Iterator[None]:
-    """Translate authored namespace failures into the compiler error model."""
+    """Resolve judge selections before loading authored packages or extensions."""
+    from ._eval_components import evaluation_scope
 
     try:
-        with unit_compilation(bundle_root), authored_library(bundle_root):
+        with unit_compilation(bundle_root), evaluation_scope(bundle_root), authored_library(bundle_root):
             yield
     except (LibraryConventionError, CompiledUnitError) as exc:
         raise BundleConventionError(str(exc)) from exc

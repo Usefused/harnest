@@ -327,8 +327,8 @@ function builderPage() {
   page.context.queueMicrotask = callback => callback();
   // Expose editor entrypoints in the VM; generation reload is covered by runtime integration.
   const source = fs.readFileSync(path.join(assets, "builder.js"), "utf8").replace(
-    "return {openEvals, captureConversation, syncEvalSelection}",
-    "return {editCase, captureConversation, showError, setup(request, capabilities = authoring) { api = request; authoring = capabilities; saved = async () => {}; }}"
+    "return {openEvals, captureConversation, draftRegression, syncEvalSelection}",
+    "return {editCase, captureConversation, draftRegression, showError, setup(request, capabilities = authoring) { api = request; authoring = capabilities; saved = async () => {}; }}"
   );
   vm.runInContext(source, page.context);
   return page;
@@ -539,4 +539,119 @@ test("custom UI event payloads render as inert JSON across native and AG-UI tran
   await page.run('harnestAgui.run("session-kept","start")');
   card=page.get("#conversation").children.at(-1);
   assert.equal(card.children[0].textContent,"UI event · app.status");
+});
+
+test("reviewer drafts require fresh input and a verified expectation before saving", async () => {
+  const page = builderPage(), writes = [];
+  let review;
+  page.context.setTimeout = callback => { review = callback; };
+  page.context.request = async (_, options) => {
+    if (options.method === "PUT") writes.push(JSON.parse(options.body));
+    return {json: async () => ({captureAvailable:true, suites:[]})};
+  };
+  page.context.document.querySelectorAll = () => { throw new Error("Draft accessed chat"); };
+  await page.run("harnestBuilder.draftRegression(request)");
+  const submit = () => descendants(page.get("builder-dialog")).find(node => node.tag === "form").listeners.submit({preventDefault() {}});
+  await submit();
+  await review();
+  const prompt = inputByLabel(page, "Input prompt"), reply = inputByLabel(page, "Expected response");
+  assert.equal(prompt.value, "");
+  assert.equal(reply.value, "");
+  assert.equal(reply.required, true);
+  prompt.value = "Sanitized input";
+  reply.value = " ";
+  await submit();
+  assert.equal(writes.length, 0);
+  reply.value = "Verified answer";
+  await submit();
+  const turn = JSON.parse(writes[0].text).eval_cases[0].conversation[0];
+  assert.equal(turn.userContent.parts[0].text, "Sanitized input");
+  assert.equal(turn.finalResponse.parts[0].text, "Verified answer");
+});
+
+function reviewerPage(asset) {
+  const page = workspacePage();
+  vm.runInContext(fs.readFileSync(path.join(assets, asset), "utf8"), page.context);
+  page.context.Option = class extends Element {};
+  const create = page.context.document.createElement;
+  page.context.document.createElement = tag => {
+    const node = create(tag);
+    node.add = option => node.append(option);
+    node.querySelector = () => null;
+    Object.defineProperty(node, "lastChild", {get: () => node.children.at(-1)});
+    return node;
+  };
+  return page;
+}
+
+test("reviewer access changes discard in-flight votes and hide the inbox", async () => {
+  const page = reviewerPage("feedback.js");
+  const nav = page.get('[data-workspace="feedback"]');
+  const inbox = page.get("#feedback-workspace");
+  const row = {responseId:"resp_1", revision:1, updatedAt:1, reviewed:true, vote:{rating:"negative", comment:"<private>"}};
+  let resolve;
+  const pending = new Promise(done => { resolve = done; });
+  page.context.fetch = async (path, options) => {
+    assert.ok(path.startsWith("/feedback/inbox"));
+    if (options.method === "HEAD") return {ok:true};
+    return {ok:true, json:() => pending};
+  };
+  await page.run("harnestFeedback.checkAccess()");
+  assert.equal(nav.hidden, false);
+  const load = page.run("harnestFeedback.openInbox()");
+  page.run("harnestFeedback.clearInbox()");
+  resolve({items:[row], eligible:1, negative:1, positive:0, pending:0});
+  await load;
+  assert.equal(nav.hidden, true);
+  assert.equal(inbox.children.length, 0);
+  await page.run("harnestFeedback.checkAccess()");
+  await page.run("harnestFeedback.openInbox()");
+  const visible = descendants(inbox).map(node => node.textContent);
+  assert.ok(visible.includes("<private>"));
+  assert.ok(visible.includes("Draft eval"));
+  page.context.fetch = async () => ({ok:false, status:403});
+  await page.run("harnestFeedback.checkAccess()");
+  assert.equal(nav.hidden, true);
+  assert.equal(inbox.children.length, 0);
+});
+
+test("online review separates targets from scores and clears results on access change", async () => {
+  const page = reviewerPage("online.js");
+  const row = {
+    response_id: "resp_1", revision: "r1", reason: "tool_use", mode: "rule", selected: true,
+    outcome: "completed", completed_at: 1000, tool_count: 1, elapsed_ms: 10,
+    scores: [
+      {metric: "helpful", version: "2", score: 0.65, status: "scored", threshold: 0.8},
+      {metric: "completed", version: "1", score: 1, status: "scored", threshold: 1},
+      {metric: "quality", version: "1", score: null, status: "missing_evidence"},
+    ],
+  };
+  page.context.fetch = async (url, options) => {
+    assert.ok(url.startsWith("/evaluations/online"));
+    if (options.method === "HEAD") return {ok: true};
+    return {ok: true, headers: {get: () => "0"}, json: async () => ({
+      eligible: 2, selected: 2, scored: 1, pending: 1, errors: 0,
+      items: [row, {...row, response_id: "resp_2", mode: "defer", scores: [],
+        assignment: {status: "pending", metrics: [{metric: "customer_check", version: "3"}]}}],
+    })};
+  };
+  await page.run("harnestOnline.checkAccess()");
+  await page.get("online-toggle").listeners.click();
+  const results = page.get("online-results");
+  const visible = descendants(results).map(node => node.textContent);
+  for (const text of ["(50%)", "0.65", "Target 0.8", "Below threshold", "Passed", "No evidence",
+    "1 pending", "Pending evaluation", "customer_check", "v3", "Pending"]) {
+    assert.ok(visible.includes(text), text);
+  }
+  page.run("harnestOnline.clear()");
+  assert.equal(page.get("eval-switch").hidden, true);
+  assert.equal(results.children.length, 0);
+});
+
+test("Playground text respects the reader's font scale across workspaces", () => {
+  for (const file of ["playground.css", "builder.css", "selects.css"]) {
+    const css = fs.readFileSync(path.join(assets, file), "utf8");
+    // A fixed font in a compact or mobile rule overrides the reader's base size.
+    assert.doesNotMatch(css, /\bfont(?:-size)?\s*:[^;{}]*\dpx\b/, file);
+  }
 });

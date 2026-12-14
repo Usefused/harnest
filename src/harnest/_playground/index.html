@@ -5,9 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="dark light">
     <title>Harnest Playground</title>
-    <link rel="stylesheet" href="/_harnest/playground.css?v=15">
-    <link rel="stylesheet" href="/_harnest/builder.css?v=5">
-    <link rel="stylesheet" href="/_harnest/selects.css?v=3">
+    <link rel="stylesheet" href="/_harnest/playground.css?v=20">
+    <link rel="stylesheet" href="/_harnest/builder.css?v=6">
+    <link rel="stylesheet" href="/_harnest/selects.css?v=4">
   </head>
   <body>
     <div class="shell">
@@ -31,6 +31,7 @@
           <button class="workspace-nav-item active" data-workspace="chat" type="button" aria-pressed="true"><span aria-hidden="true">⌁</span> Playground</button>
           <button class="workspace-nav-item" data-workspace="evals" type="button" aria-pressed="false"><span aria-hidden="true">✓</span> Evals</button>
           <button class="workspace-nav-item" data-workspace="work" type="button" aria-pressed="false"><span aria-hidden="true">◷</span> Work</button>
+          <button class="workspace-nav-item" data-workspace="feedback" type="button" aria-pressed="false" hidden><span aria-hidden="true">♡</span> Feedback</button>
         </nav>
 
         <section class="session-panel chat-only" aria-labelledby="session-heading">
@@ -131,6 +132,7 @@
 
         <div id="error-banner" class="error-banner" role="alert" hidden></div>
 
+        <section id="feedback-workspace" class="work-workspace" hidden aria-label="Feedback inbox"></section>
         <section id="work-workspace" class="work-workspace" hidden aria-label="Tasks and schedules"></section>
 
         <div id="chat-workspace" class="chat-workspace">
@@ -145,17 +147,25 @@
           <form id="composer" class="composer">
             <div class="conversation-actions"><button id="save-as-eval" class="secondary-button" type="button">Save as eval</button></div>
             <label class="sr-only" for="message-input">Message</label>
-            <textarea id="message-input" rows="1" placeholder="Send a message to the agent…" required></textarea>
+            <textarea id="message-input" rows="1" placeholder="Send a message…" required></textarea>
             <button id="send-message" class="send-button" type="submit">
               <span>Send</span><span aria-hidden="true">↑</span>
             </button>
           </form>
         </div>
 
-        <section id="eval-workspace" class="eval-workspace" aria-labelledby="eval-heading" hidden>
+        <section id="eval-workspace" class="eval-workspace" aria-label="Evaluations" hidden>
+          <div class="eval-nav">
+            <div id="eval-switch" class="eval-switch" hidden>
+              <button type="button" class="quiet-button" aria-pressed="true" id="offline-toggle">Suites</button>
+              <button type="button" class="quiet-button" aria-pressed="false" id="online-toggle">Online</button>
+            </div>
+            <a href="https://usefused.com/docs/harnest/build/evaluations/online-evaluation" target="_blank" rel="noreferrer">Online evaluation guide <span aria-hidden="true">↗</span></a>
+          </div>
+          <section id="online-results" aria-label="Online evaluations" hidden></section>
+          <div id="offline-results">
           <header class="eval-header">
             <div>
-              <span class="eyebrow">Local evaluation</span>
               <h2 id="eval-heading">Evaluation suites</h2>
               <p>Build a repeatable set of checks for your agent.</p>
             </div>
@@ -179,6 +189,7 @@
             <section id="eval-results" class="eval-results" aria-live="polite">
               <div class="eval-results-empty"><strong>No runs yet</strong><p>Run this suite to compare responses and tool calls against your expectations.</p></div>
             </section>
+          </div>
           </div>
         </section>
       </main>
@@ -262,9 +273,11 @@
     <script src="/_harnest/markdown.js?v=1" defer></script>
     <dialog id="builder-dialog" class="builder-dialog" aria-labelledby="builder-dialog-title"></dialog>
     <script src="/_harnest/selects.js?v=2" defer></script>
-    <script src="/_harnest/builder.js?v=4" defer></script>
+    <script src="/_harnest/builder.js?v=5" defer></script>
     <script src="/_harnest/work.js"></script>
+    <script src="/_harnest/online.js?v=2" defer></script>
+    <script src="/_harnest/feedback.js?v=3" defer></script>
     <script src="/_harnest/agui.js"></script>
-    <script src="/_harnest/playground.js?v=15" defer></script>
+    <script src="/_harnest/playground.js?v=18" defer></script>
   </body>
 </html>

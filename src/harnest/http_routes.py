@@ -143,6 +143,8 @@ _RESERVED_PREFIXES = (
     "/approvals",
     "/client-tools",
     "/docs",
+    "/evaluations/online",
+    "/feedback/inbox",
     "/health",
     "/healthz",
     "/live",

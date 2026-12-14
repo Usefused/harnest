@@ -233,6 +233,7 @@ def _build_native_adk_app(
     """Apply neutral transport and API-documentation policy to native ADK routes."""
 
     from ...neutral_runtime import create_neutral_router
+    from ...feedback_runtime import configure_feedback
     from ...runtime_openapi import configure_openapi
     from ...http_lifecycle import install_http_lifecycle
     from ...playground import create_playground_router
@@ -256,11 +257,14 @@ def _build_native_adk_app(
         sessions=sessions,
     )
     pipeline_driver = driver
-    from ..._eval_capture_runtime import with_eval_capture
+    from ..._eval_capture_runtime import production_driver
+    from ..._learning_runtime import with_skill_learning
 
     # Capture wraps the request path only; evals and startup keep the raw
     # driver so eval runs are never captured as production traffic.
-    driver = with_eval_capture(driver, application)
+    driver, online = production_driver(
+        with_skill_learning(driver, application), application.lifecycle_extensions, application.custom_stores
+    )
     trace_store = None
     if playground_enabled:
         from ...playground_trace import (
@@ -301,6 +305,11 @@ def _build_native_adk_app(
         a2a_task_store=_runtime._a2a_task_store(application),
         http_routes=application.http_routes,
         lifecycle_extensions=application.lifecycle_extensions,
+        online=online,
+        feedback=configure_feedback(
+            app, driver.info.id, application.lifecycle_extensions, application.custom_stores,
+            authenticator, playground_enabled,
+        ),
     )
     # ADK owns a flat public route table, so preserve it when adding neutral APIs.
     app.router.routes.extend(neutral.routes)

@@ -254,6 +254,9 @@ func decodeBundleYAMLValue(decoder *yaml.Decoder, target any) error {
 		}
 		delete(spec, "resources")
 		delete(spec, "scaling")
+		if err := checkEvaluationYAML(spec["evaluation"]); err != nil {
+			return err
+		}
 		if err := node.Encode(spec); err != nil {
 			return err
 		}

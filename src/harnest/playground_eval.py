@@ -59,11 +59,11 @@ class PlaygroundEvalService:
         if path is None:
             raise KeyError(suite_id)
         async with self._run_lock:
-            from .frameworks.registry import get_framework
+            from .frameworks.context import framework_scope
 
-            adapter = get_framework(self._application.framework)
-            async with adapter.evaluation_runtime(self._application, self._driver):
-                return await self._run_locked(path, trajectory)
+            with framework_scope(self._application.framework) as adapter:
+                async with adapter.evaluation_runtime(self._application, self._driver):
+                    return await self._run_locked(path, trajectory)
 
     async def _run_locked(self, path: Path, trajectory: str) -> dict[str, Any]:
         """Own evaluator registration and temporary output for one complete run."""

@@ -277,6 +277,7 @@ def _selected_evaluations(
     trajectory: str, quiet: bool, output: Path | None,
 ) -> int:
     """Keep the legacy report for ADK alone and compose reports for installed runners."""
+    from ._eval_exports import offline_exports
     from ._eval_runner import run_configured
     from ._eval_runner_config import BUILTIN_RUNNER, read_runners
 
@@ -287,17 +288,32 @@ def _selected_evaluations(
         suite = discover_evals(artifact / "source" / "agent.py", framework=framework)
         if not suite.eval_sets:
             raise AgentTestError("--evals requires evals/ with at least one *.evalset.json")
-        from .frameworks.registry import get_framework
+        from .frameworks.context import framework_scope
 
-        return get_framework(framework).run_builtin_evals(
-            artifact=artifact, application=plugin.compiled_application, suite=suite,
-            trajectory=trajectory, print_results=not quiet, result_output=destination,
-        )
+        with framework_scope(framework) as adapter:
+            return adapter.run_builtin_evals(
+                artifact=artifact, application=plugin.compiled_application, suite=suite,
+                trajectory=trajectory, print_results=not quiet, result_output=destination,
+            )
 
-    with _test_output(suppressed=quiet):
+    with _test_output(suppressed=quiet), offline_exports(agent=plugin.compiled_application.name):
         if [runner.name for runner in runners] == [BUILTIN_RUNNER]:
             return run_builtin(output)
         return run_configured(runners, artifact, project, output, run_builtin, _write_eval_result, quiet=quiet)
+
+
+@contextmanager
+def _test_artifact(project: Path) -> Iterator[Path]:
+    """Bind the same judge instances through compilation, testing and suite execution."""
+    from ._eval_components import evaluation_scope
+
+    with tempfile.TemporaryDirectory(prefix="harnest-test-") as directory:
+        artifact = Path(directory) / "compiled_agent"
+        with evaluation_scope(project, "offline", compiled_source=artifact / "source"):
+            try:
+                yield artifact
+            finally:
+                release_authored_library(artifact / "source")
 
 
 def run_agent_tests(
@@ -312,8 +328,7 @@ def run_agent_tests(
     mode: str = "managed",
     cli_enabled: bool = False,
 ) -> int:
-    """Test authored source with eval preparation progress and optional quiet output."""
-
+    """Bind the test selection for imports, pytest and the entire offline run."""
     _require_eval_trajectory(eval_trajectory)
     # Reject a dead output target before compiling so direct Python callers get
     # the same contract as the public Go command.
@@ -325,8 +340,7 @@ def run_agent_tests(
         source_directory = source_directory.parent
     source_directory = source_directory.resolve()
 
-    with tempfile.TemporaryDirectory(prefix="harnest-test-") as temp_directory:
-        artifact = Path(temp_directory) / "compiled_agent"
+    with _test_artifact(source_directory) as artifact:
         _eval_progress("Compiling agent", enabled=show_progress)
         compile_artifact(
             source_directory,
@@ -336,21 +350,18 @@ def run_agent_tests(
             cli_enabled=cli_enabled,
             bundle_selection=False,
         )
-        try:
-            _eval_progress("Loading agent and Python tests", enabled=show_progress)
-            selected = _selected_test_directories(artifact, include_smoke)
-            authored = _authored_test_directories(selected)
-            plugin = _HarnestPytestPlugin(artifact, include_smoke=include_smoke)
-            with _test_output(suppressed=no_output):
-                _eval_progress("Running Python tests", enabled=show_progress)
-                test_status = _run_pytest(plugin, authored)
-            if test_status != 0 or not include_evals:
-                return test_status
+        _eval_progress("Loading agent and Python tests", enabled=show_progress)
+        selected = _selected_test_directories(artifact, include_smoke)
+        authored = _authored_test_directories(selected)
+        plugin = _HarnestPytestPlugin(artifact, include_smoke=include_smoke)
+        with _test_output(suppressed=no_output):
+            _eval_progress("Running Python tests", enabled=show_progress)
+            test_status = _run_pytest(plugin, authored)
+        if test_status != 0 or not include_evals:
+            return test_status
 
-            return _selected_evaluations(artifact, source_directory, plugin, framework,
-                                         eval_trajectory, no_output, eval_output)
-        finally:
-            release_authored_library(artifact / "source")
+        return _selected_evaluations(artifact, source_directory, plugin, framework,
+                                     eval_trajectory, no_output, eval_output)
 
 
 def _selected_test_directories(artifact: Path, include_smoke: bool) -> list[Path]:

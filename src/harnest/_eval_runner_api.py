@@ -8,6 +8,8 @@ from typing import Any, Literal
 
 import httpx
 
+from ._eval_export_api import EvalMetricOutcome
+
 
 @dataclass(frozen=True, slots=True)
 class EvalRunnerContext:
@@ -21,7 +23,15 @@ class EvalRunnerContext:
 
 @dataclass(frozen=True, slots=True)
 class EvalRunnerResult:
-    """A quality verdict and optional report files relative to the runner's directory."""
+    """A verdict, relative report paths and optional outcomes for independent export."""
 
     status: Literal["passed", "failed", "not_evaluated"]
     artifacts: tuple[str, ...] = ()
+    outcomes: tuple[EvalMetricOutcome, ...] = ()
+
+    def __post_init__(self) -> None:
+        """Require typed, immutable metric outcomes even if delivery is disabled."""
+        if not isinstance(self.outcomes, tuple) or any(
+            type(item) is not EvalMetricOutcome for item in self.outcomes
+        ):
+            raise TypeError("outcomes must be a tuple of EvalMetricOutcome values")

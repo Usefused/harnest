@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from ._eval_export_api import EvalMetricOutcome, EvaluationExporter, ExportEvent, TransientExportError
 from ._eval_runner_api import EvalRunnerContext, EvalRunnerResult
 from .eval_metrics import MetricContext, MetricScore, metric
 
@@ -59,7 +60,11 @@ def supported_metric_names() -> tuple[str, ...]:
 
 __all__ = [
     "EVAL_TRAJECTORIES",
+    "EvalMetricOutcome",
     "EvaluationError",
+    "EvaluationExporter",
+    "ExportEvent",
+    "TransientExportError",
     "EvalRunnerContext",
     "EvalRunnerResult",
     "MetricContext",

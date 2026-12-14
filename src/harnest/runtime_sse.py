@@ -306,7 +306,7 @@ async def stream_response(
         if not activated:
             raise
         store.cancel_run(run)
-        _record_response_status(
+        await _record_response_status(
             response_statuses,
             {
                 "type": "response.completed",
@@ -340,7 +340,7 @@ async def stream_response(
             "output": [],
             "metadata": dict(metadata),
         }
-        _record_response_status(
+        await _record_response_status(
             response_statuses,
             failed,
             response_id=response_id,
@@ -398,7 +398,7 @@ async def _sse_run_frames(
                 session_id=session_id,
                 sequence=sequence + 1,
             )
-            _record_response_status(
+            await _record_response_status(
                 response_statuses,
                 status,
                 response_id=response_id,
@@ -426,7 +426,7 @@ async def _sse_run_frames(
                 session_id=session_id,
                 sequence=sequence + 1,
             )
-            _record_response_status(
+            await _record_response_status(
                 response_statuses,
                 status,
                 response_id=response_id,
@@ -454,7 +454,7 @@ async def _sse_run_frames(
                 session_id=session_id,
                 sequence=sequence,
             )
-            _record_response_status(
+            await _record_response_status(
                 response_statuses,
                 status,
                 response_id=response_id,
@@ -482,7 +482,7 @@ async def _sse_run_frames(
             metadata=value.metadata,
             result=value.result,
         )
-        _record_response_status(
+        await _record_response_status(
             response_statuses,
             status,
             response_id=response_id,
@@ -518,7 +518,7 @@ async def _next_stream_boundary(run: ApprovalRun, *, deadline: float) -> tuple[s
             return kind, value
 
 
-def _record_response_status(
+async def _record_response_status(
     store: InMemoryResponseStatusStore | None,
     payload: Mapping[str, Any],
     *,
@@ -529,7 +529,7 @@ def _record_response_status(
     """Publish a transport result only when the host exposes status polling."""
 
     if store is not None:
-        store.record(
+        await store.publish(
             response_id=response_id,
             user_id=user_id,
             session_id=session_id,

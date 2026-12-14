@@ -6,7 +6,7 @@ prints progress, and writes the framework-neutral EvalRunResult envelope.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import (
     AbstractAsyncContextManager,
     AbstractContextManager,
@@ -19,9 +19,14 @@ import logging
 from pathlib import Path
 import sys
 import time
-from typing import Any, Iterator
+from typing import Any
+
+from ..._eval_export_api import EvalMetricOutcome
+from ..._eval_exports import publish_runner
+from ..._eval_runner_config import BUILTIN_RUNNER
 
 from ...bundle import EvalSuite
+from ...eval_metrics import collect_versions
 from ...logging import get_logger
 from ...testing import _EVAL_RESULT_API_VERSION, AgentTestError, _eval_progress, _write_eval_result
 from .model_transport import eval_model_transports, restore_eval_model_names
@@ -38,6 +43,7 @@ class _EvalResultCollector:
         self._framework = framework
         self._trajectory = trajectory
         self._results: dict[tuple[str, str], dict[str, Any]] = {}
+        self.versions: dict[str, dict[str, str]] = {}
 
     def register_eval_set(self, *, app_name: str, eval_set_id: str) -> None:
         """Retain an authored suite even when it contains no evaluable cases."""
@@ -169,6 +175,23 @@ def _eval_case_result_payload(result: Any) -> dict[str, Any]:
     return payload
 
 
+def _export_metrics(payload: dict[str, Any], versions: dict[str, dict[str, str]]) -> Iterator[EvalMetricOutcome]:
+    """Project only scored turn fields, keeping native evidence in local reports."""
+    for suite in payload["evalSetResults"]:
+        declared = versions.get(suite["evalSetId"], {})
+        for case in suite["evalCaseResults"]:
+            for turn, invocation in enumerate(case["evalMetricResultPerInvocation"], 1):
+                for metric in invocation["evalMetricResults"]:
+                    criterion = metric.get("criterion") or {}
+                    yield EvalMetricOutcome(
+                        suite_id=suite["evalSetId"], case_id=case["evalId"], turn=turn,
+                        metric=metric["metricName"], status=metric["evalStatus"],
+                        version=declared.get(metric["metricName"]),
+                        score=metric.get("score"),
+                        threshold=criterion.get("threshold", metric.get("threshold")),
+                    )
+
+
 def _publish_eval_result(
     collector: _EvalResultCollector,
     *,
@@ -194,6 +217,7 @@ def _publish_eval_result(
     # requested result artifact after evaluation has already completed.
     if result_output is not None:
         _write_eval_result(result_output, payload)
+    publish_runner(BUILTIN_RUNNER, payload["status"], _export_metrics(payload, collector.versions))
     if print_results:
         print(json.dumps(payload, indent=2, sort_keys=True))
 
@@ -329,7 +353,12 @@ async def _evaluate_eval_sets(
             "eval.started", trigger="user", outcome="started", suite=path.name
         )
         try:
-            with _eval_suite_progress(offset + index, total or len(suite.eval_sets), enabled=print_results):
+            # Preserve judge provenance separately so the native report schema stays unchanged.
+            versions = result_collector.versions.setdefault(eval_set.eval_set_id, {}) if result_collector else {}
+            with (
+                collect_versions(versions),
+                _eval_suite_progress(offset + index, total or len(suite.eval_sets), enabled=print_results),
+            ):
                 await evaluator.evaluate_eval_set(
                     agent_module=module_name,
                     eval_set=eval_set,

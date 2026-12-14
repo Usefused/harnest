@@ -10,6 +10,7 @@ from google.adk.evaluation.evaluator import EvaluationResult
 from google.genai import types
 
 from harnest.evaluation import MetricContext, MetricScore, metric
+from harnest.judges import Judge, JudgeError
 
 
 def invocation(text):
@@ -28,6 +29,33 @@ class MetricAdapterTests(unittest.IsolatedAsyncioTestCase):
             metric_name="company", criterion=BaseCriterion(threshold=0.8)
         )
         self.actual = [invocation("first"), invocation("second")]
+
+    async def test_judge_only_receives_visible_actual_turns(self):
+        """Missing replies abstain and private reasoning never enters judge state."""
+        seen = []
+
+        @Judge.function("quality", metered=False)
+        def check(state):
+            seen.append(state)
+            return True
+
+        self.actual[0].final_response = types.Content(role="model", parts=[
+            types.Part(text="hidden", thought=True), types.Part(text="public"), types.Part(text=" reply"),
+        ])
+        result = await metric(check)(self.metric, self.actual, [invocation("golden")], "scenario")
+        self.assertEqual(seen, [{"input": "first", "answer": "public reply"}])
+        self.assertEqual([row.score for row in result.per_invocation_results], [1, None])
+        self.assertEqual(result.overall_score, 1)
+        empty = await metric(check)(self.metric, self.actual[1:], None, None)
+        self.assertEqual(empty.overall_eval_status, EvalStatus.NOT_EVALUATED)
+
+    async def test_judge_errors_are_sanitized_instead_of_abstaining(self):
+        """A package failure must fail the suite without exposing its input."""
+        self.actual[0].final_response = types.Content(parts=[types.Part(text="reply")])
+        check = Judge.function("broken", lambda state: state["private"])
+        with self.assertRaises(JudgeError) as error:
+            await metric(check)(self.metric, self.actual, None, None)
+        self.assertNotIn("private", str(error.exception))
 
     async def test_conversation_score_is_counted_once_and_retains_evidence(self):
         """Whole-case scoring must agree with ADK's scored-turn average."""

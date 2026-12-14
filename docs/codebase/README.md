@@ -134,7 +134,7 @@ worth reading first.
 | Compiled units | `compiled_units.py`, `compiled_units_bindings.py`, `sdk/` | Built-in and custom programs, protocol and recorded unit replies |
 | Storage | `session.py`, `store.py`, `durability.py`, `_record_checkpoints.py`, `_record_waits.py`, `_record_work.py` | Session providers and the shared record implementations for runs, checkpoints, continuations and workers |
 | Run recovery | `runtime_run_ownership.py`, `_run_recovery.py`, framework adapters | Owner leases, request snapshots and native checkpoint resume |
-| Testing and evals | `testing.py`, `evaluation.py`, `evaluators/` | `harnest test`, the unified evaluation API, evaluation engines (`evaluators/adk/`), eval capture |
+| Testing and evals | `testing.py`, `judges.py`, `evaluation.py`, `evaluators/`, `_eval_components.py`, `_eval_exports.py` | Reusable judges, scoped package selection, CLI suites, live scoring and result delivery |
 | Packs | `authoring/packs.py` | Harnest packs and branded CLIs; see [packs.md](packs.md) |
 
 Two rules hold everywhere. Modules whose names start with `_` are private.

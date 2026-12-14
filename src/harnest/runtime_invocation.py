@@ -329,25 +329,25 @@ class InvocationCoordinator:
                 )
                 response = self._boundary_response(kind, value, request=request)
                 if response is not None:
-                    return self.record_response(response, request=request)
+                    return await self.record_response(response, request=request)
                 result = value
                 require_customer_facing_output(result.text, result.result)
         except asyncio.TimeoutError as exc:
             self.approvals.cancel_run(run)
-            self.record_failed_response(request)
+            await self.record_failed_response(request)
             raise HTTPException(status_code=504, detail="Response timed out") from exc
         except asyncio.CancelledError:
             self.approvals.cancel_run(run)
-            self.record_cancelled_response(request)
+            await self.record_cancelled_response(request)
             raise
         except NoCustomerFacingOutputError as exc:
-            self.record_failed_response(request)
+            await self.record_failed_response(request)
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         except Exception:
             self.approvals.cancel_run(run)
-            self.record_failed_response(request)
+            await self.record_failed_response(request)
             raise
-        return self.record_response(
+        return await self.record_response(
             self._completed_json(result, request=request), request=request
         )
 
@@ -362,6 +362,7 @@ class InvocationCoordinator:
                 user_id=request.user_id,
                 session_id=request.session_id,
                 metadata=request.metadata,
+                transport=request.transport,
                 request_id=request_id,
             )
         except ResponseStatusCapacityError as exc:
@@ -369,7 +370,7 @@ class InvocationCoordinator:
                 status_code=503, detail="Response status capacity is exhausted"
             ) from exc
 
-    def record_response(
+    async def record_response(
         self,
         payload: Mapping[str, Any],
         *,
@@ -386,17 +387,17 @@ class InvocationCoordinator:
             session_id = request.session_id
         if response_id is None or user_id is None or session_id is None:
             raise ValueError("response owner scope is required")
-        return self.response_statuses.record(
+        return await self.response_statuses.publish(
             response_id=response_id,
             user_id=user_id,
             session_id=session_id,
             payload=payload,
         )
 
-    def record_failed_response(self, request: InvocationRequest) -> dict[str, Any]:
+    async def record_failed_response(self, request: InvocationRequest) -> dict[str, Any]:
         """Retain a payload-free failure receipt after a transport error."""
 
-        return self.record_response(
+        return await self.record_response(
             self._failed_json(
                 RuntimeError("invocation failed"),
                 request.invocation_id,
@@ -405,10 +406,10 @@ class InvocationCoordinator:
             request=request,
         )
 
-    def record_cancelled_response(self, request: InvocationRequest) -> dict[str, Any]:
+    async def record_cancelled_response(self, request: InvocationRequest) -> dict[str, Any]:
         """Release a cancelled invocation's active receipt as terminal state."""
 
-        return self.record_response(
+        return await self.record_response(
             {
                 "id": request.invocation_id,
                 "sessionId": request.session_id,
@@ -467,7 +468,7 @@ class InvocationCoordinator:
                 return local
             raise HTTPException(status_code=404, detail="Response not found") from exc
         if kind == "final":
-            return self.record_response(
+            return await self.record_response(
                 value,
                 response_id=response_id,
                 user_id=user_id,
@@ -480,14 +481,14 @@ class InvocationCoordinator:
                 user_id=user_id,
                 session_id=session_id,
             )
-            return self.record_response(
+            return await self.record_response(
                 payload,
                 response_id=response_id,
                 user_id=user_id,
                 session_id=session_id,
             )
         if kind == "external_continuation":
-            return self.record_response(
+            return await self.record_response(
                 self._external_in_progress(
                     value, response_id=response_id, session_id=session_id
                 ),
@@ -498,7 +499,7 @@ class InvocationCoordinator:
         if kind == "error":
             payload = self._failed_json(value, response_id, session_id)
             self._retain_final(payload, response_id, user_id, session_id)
-            return self.record_response(
+            return await self.record_response(
                 payload,
                 response_id=response_id,
                 user_id=user_id,
@@ -517,7 +518,7 @@ class InvocationCoordinator:
             ),
         )
         if boundary is not None:
-            return self.record_response(
+            return await self.record_response(
                 boundary,
                 response_id=response_id,
                 user_id=user_id,
@@ -536,7 +537,7 @@ class InvocationCoordinator:
             ),
         )
         self._retain_final(payload, response_id, user_id, session_id)
-        return self.record_response(
+        return await self.record_response(
             payload,
             response_id=response_id,
             user_id=user_id,

@@ -21,11 +21,14 @@ ModelInput: TypeAlias = Any
 
 
 def _openai_model_name_from_environment(
-    default_model: str | None = None,
+    default_model: str | None = None, *, model: str | None = None,
 ) -> str:
     """Resolve Harnest's canonical OpenAI-compatible model environment."""
 
-    configured = os.getenv("OPENAI_MODEL", default_model or "").strip()
+    configured = model if model is not None else os.getenv("OPENAI_MODEL", default_model or "")
+    if not isinstance(configured, str):
+        raise TypeError("OpenAI-compatible model ID must be text")
+    configured = configured.strip()
     if not configured:
         raise ValueError("OPENAI_MODEL is required; choose a model served by your endpoint")
     # A slash can belong to the server's model ID, not a LiteLLM provider.
@@ -160,6 +163,7 @@ class LiteLLMModel(ModelConnector):
     def from_openai_environment(
         cls,
         *,
+        model: str | None = None,
         default_model: str | None = None,
         thinking: bool | None = None,
         lifecycle: LiteLLMLifecycle | None = None,
@@ -168,14 +172,15 @@ class LiteLLMModel(ModelConnector):
     ) -> "LiteLLMModel":
         """Use an explicitly configured OpenAI-compatible API, not a default vendor.
 
-        OPENAI_MODEL and OPENAI_BASE_URL are required; OPENAI_API_KEY is optional.
+        Explicit model overrides OPENAI_MODEL while default_model is a fallback.
+        OPENAI_BASE_URL is required and OPENAI_API_KEY is optional.
         This reads the process environment without loading dotenv. Explicit
         completion arguments override environment values. Model IDs may contain
         slashes; the optional ``openai/`` prefix selects the wire protocol only.
         """
 
         return cls(
-            _openai_model_name_from_environment(default_model),
+            _openai_model_name_from_environment(default_model, model=model),
             thinking=thinking,
             lifecycle=lifecycle,
             prompt_cache=prompt_cache,

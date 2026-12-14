@@ -9,7 +9,7 @@ from harnest.decisions import (
     DecisionResponse, Decisions, FixtureDecisionProvider,
 )
 from harnest.lib.definitions import TRIAGE, ROUTING
-from harnest.lib.jev import JevProvider
+from harnest.lib.jev import JevProvider, new_client
 
 
 def offline_enabled() -> bool:
@@ -43,14 +43,7 @@ async def decision_registry() -> AsyncIterator[Decisions]:
         yield offline_registry()
         return
 
-    # Optional provider imports and credentials stay out of compilation and fixtures.
-    from typesafe_sdk import AsyncTypeSafeClient, RetryPolicy
-
-    # Preserve the SDK's standard name while accepting the example's shared key.
-    api_key = os.environ.get("TYPESAFE_API_KEY") or os.environ.get("TYPESAFE_AI_KEY")
-    async with AsyncTypeSafeClient(
-        api_key=api_key, timeout=5, retry=RetryPolicy(max_retries=0),
-    ) as client:
+    async with new_client() as client:
         yield Decisions(
             providers={"jev": JevProvider(client)},
             bindings=(DecisionBinding(

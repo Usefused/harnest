@@ -309,17 +309,41 @@ Chat-platform channels and their storage.
 - [`channel_worker.py`](../../src/harnest/channel_worker.py): Durable channel intake and delivery over leased work records.
 - [`channels.py`](../../src/harnest/channels.py): Provider-neutral chat-platform channel contract and adapter registry.
 
+### User feedback
+
+Code-first forms, response ownership, HTTP and feedback persistence.
+
+- [`feedback.py`](../../src/harnest/feedback.py): Public code-first feedback policy, persistence contracts and built-in backends.
+- [`feedback_database.py`](../../src/harnest/feedback_database.py): Shared transactional vote, reviewer inbox and delivery semantics for SQL stores.
+- [`feedback_hooks.py`](../../src/harnest/feedback_hooks.py): Dispatch validation hooks and deliver committed feedback changes across restarts.
+- [`feedback_http.py`](../../src/harnest/feedback_http.py): Expose owner-scoped feedback and language-independent form metadata over HTTP.
+- [`feedback_postgres.py`](../../src/harnest/feedback_postgres.py): PostgreSQL pool, schema and row locks for multi-replica feedback.
+- [`feedback_runtime.py`](../../src/harnest/feedback_runtime.py): Resolve authored feedback policy and bind each answer to its original owner.
+- [`feedback_sqlite.py`](../../src/harnest/feedback_sqlite.py): SQLite persistence and upgrade path for single-host feedback.
+- [`feedback_types.py`](../../src/harnest/feedback_types.py): Typed feedback forms, votes and the storage contract for completed answers.
+
 ### Testing and evaluation
 
 harnest test, the unified evaluation API and its engines (evaluators/), eval capture, and provider conformance suites.
 
 - [`_eval_capture_runtime.py`](../../src/harnest/_eval_capture_runtime.py): Run the authored eval capture rule after invocations, off the response path.
+- [`_eval_components.py`](../../src/harnest/_eval_components.py): Resolve evaluation components once per app or suite and bind them during authored imports.
+- [`_eval_database.py`](../../src/harnest/_eval_database.py): Shared SQLite and PostgreSQL storage for captures, online scores and judge budgets.
+- [`_eval_delivery.py`](../../src/harnest/_eval_delivery.py): Bound each evaluation destination's queue, client, retries and shutdown independently.
+- [`_eval_export_api.py`](../../src/harnest/_eval_export_api.py): Public, evidence-free result contracts for evaluation packages and exporters.
+- [`_eval_exports.py`](../../src/harnest/_eval_exports.py): Project committed online scores and finalized offline runs into independent deliveries.
+- [`_eval_online_http.py`](../../src/harnest/_eval_online_http.py): Serve payload-free online evaluation summaries to authorized reviewers.
+- [`_eval_online_runtime.py`](../../src/harnest/_eval_online_runtime.py): Join capture-driver facts with terminal receipts and run bounded evaluation workers.
+- [`_eval_online_types.py`](../../src/harnest/_eval_online_types.py): Typed selection, scoring and persistence contracts for production responses.
 - [`_eval_runner.py`](../../src/harnest/_eval_runner.py): Execute a team's evaluation packages and retain their independent reports.
 - [`_eval_runner_api.py`](../../src/harnest/_eval_runner_api.py): Public contracts for evaluation packages, re-exported from harnest.evaluation.
-- [`_eval_runner_config.py`](../../src/harnest/_eval_runner_config.py): Read evaluation runner declarations without importing user code.
+- [`_eval_runner_config.py`](../../src/harnest/_eval_runner_config.py): Validate independent judge, runner and exporter declarations without importing user code.
+- [`_eval_scoring.py`](../../src/harnest/_eval_scoring.py): Evaluate projected online and retained turns without executing the agent.
+- [`_judge_core.py`](../../src/harnest/_judge_core.py): Execute reusable Python checks and normalize their public judgments.
 - [`eval_capture.py`](../../src/harnest/eval_capture.py): Production eval capture contracts: what a capture rule sees and what a store keeps.
 - [`eval_errors.py`](../../src/harnest/eval_errors.py): Privacy-safe distinction between native execution errors and scored failures.
 - [`eval_metrics.py`](../../src/harnest/eval_metrics.py): Small authored metric contracts adapted to the ADK evaluation engine's custom-metric hook.
+- [`eval_online.py`](../../src/harnest/eval_online.py): Public production selection, database stores and retrospective evaluation API.
 - [`evaluation.py`](../../src/harnest/evaluation.py): Harnest's unified evaluation API: trajectories, errors, metrics, and runner contracts.
 - [`evaluators/__init__.py`](../../src/harnest/evaluators/__init__.py): Evaluation engines behind Harnest's unified evaluation API.
 - [`evaluators/adk/__init__.py`](../../src/harnest/evaluators/adk/__init__.py): The ADK evaluation engine: Harnest's eval files scored by Google ADK's evaluation library.
@@ -328,6 +352,7 @@ harnest test, the unified evaluation API and its engines (evaluators/), eval cap
 - [`evaluators/adk/model_transport.py`](../../src/harnest/evaluators/adk/model_transport.py): ADK evaluation engine: run-scoped judge and simulator models that borrow an agent's transport.
 - [`evaluators/adk/playground.py`](../../src/harnest/evaluators/adk/playground.py): ADK evaluation engine: run one eval set for the Playground and read its result rows.
 - [`evaluators/adk/suite.py`](../../src/harnest/evaluators/adk/suite.py): ADK evaluation engine: run `harnest test --evals` and publish Harnest's result file.
+- [`judges.py`](../../src/harnest/judges.py): Reusable callable, model and typed decision judges for routing and evaluation.
 - [`testing.py`](../../src/harnest/testing.py): Pytest integration for import-free authored agent tests.
 - [`testing_channels.py`](../../src/harnest/testing_channels.py): Reusable conformance checks shipped for custom durable channel storage providers.
 - [`testing_durability.py`](../../src/harnest/testing_durability.py): Reusable conformance checks shipped for custom durability store providers.
@@ -419,6 +444,7 @@ Small helpers used across areas.
 - [`_record_waits.py`](../../src/harnest/_record_waits.py): Provider continuation indexes and atomic run/wait transitions on durability records.
 - [`_record_work.py`](../../src/harnest/_record_work.py): Harnest worker persistence using leased records and versioned schedule dispatch.
 - [`_run_recovery.py`](../../src/harnest/_run_recovery.py): Private request snapshots and invocation-local checkpoint recovery context.
+- [`_sql_transactions.py`](../../src/harnest/_sql_transactions.py): Async transaction adapters shared by SQL feedback and evaluation stores.
 - [`_tool_call.py`](../../src/harnest/_tool_call.py): The framework's id for the tool call in progress, bound by each adapter.
 - [`_wake.py`](../../src/harnest/_wake.py): Persisted timers, owner-scoped signal delivery and interactive action replay.
 - [`_work_validation.py`](../../src/harnest/_work_validation.py): Shared task lease, retry and cron handoff invariants.
@@ -578,6 +604,7 @@ Small helpers used across areas.
 - [`environment_slots.go`](../../cmd/harnest/environment_slots.go): Reusable environment slots: replacing an environment safely and migrating legacy layouts.
 - [`environment_vscode.go`](../../cmd/harnest/environment_vscode.go): Points VS Code's Python interpreter setting at the agent's managed environment.
 - [`eval_progress.go`](../../cmd/harnest/eval_progress.go): Terminal progress display for `harnest test --evals`.
+- [`eval_selection.go`](../../cmd/harnest/eval_selection.go): Validates invocation-only evaluation choices and forwards them to compiler and runtime children.
 - [`extension_format.go`](../../cmd/harnest/extension_format.go): Naming rules for Harnest Extension distributions: the canonical package prefix and wheel format.
 - [`extension_pypi.go`](../../cmd/harnest/extension_pypi.go): Downloads and stages Harnest Extensions published on PyPI.
 - [`extension_verify.go`](../../cmd/harnest/extension_verify.go): Verifies a PyPI extension before installing it: release files, wheel names, hashes, and entry points.
@@ -637,7 +664,7 @@ Small helpers used across areas.
 - [`digest.go`](../../engine/digest.go): Content digest of an agent bundle, used to detect source changes.
 - [`discover.go`](../../engine/discover.go): Finds agent directories in a project and loads their bundles.
 - [`durability.go`](../../engine/durability.go): Agent durability settings (spec.durability) and their validation.
-- [`evaluation.go`](../../engine/evaluation.go): Agent evaluation settings (spec.evaluation) and their validation.
+- [`evaluation.go`](../../engine/evaluation.go): Agent evaluation settings and package validation before any Python code runs.
 - [`learning.go`](../../engine/learning.go): Validates opt-in skill learning policy before compiling an agent.
 - [`load.go`](../../engine/load.go): Loads and validates an agent bundle's config.yaml and deployment plans.
 - [`types.go`](../../engine/types.go): Package engine implements the Go-side runtime contract for Harnest agents.

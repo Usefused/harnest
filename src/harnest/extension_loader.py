@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import importlib.util
 import inspect
 from pathlib import Path
@@ -55,7 +55,7 @@ _STORAGE_PHASES = frozenset(
     }
 )
 _DURABILITY_ROLES = {"durability_store": "durability", "durability_codec": "durability_codec"}
-_EVAL_IMPROVEMENT_PHASES = frozenset({"eval_capture", "eval_redact"})
+_EVAL_IMPROVEMENT_PHASES = frozenset({"eval_capture", "eval_redact", "eval_online"})
 _EVAL_IMPROVEMENT_FILE = re.compile(r"^root/[^/]+/evals_improvement\.py$")
 _ROOT_EXTENSION_ORIGIN = "root/extensions"
 _PLUGIN_EXTENSION_ORIGIN = re.compile(
@@ -142,6 +142,7 @@ def discover_extension_sources(
     storage, storage_listeners, remaining = _create_storage_registry(
         ordered, framework
     )
+    remaining = _configure_feedback(remaining, storage)
     _validate_eval_improvement(remaining, storage)
     credential_provider, remaining = _create_credential_provider(remaining)
     skill_sources, remaining = _create_skill_sources(remaining)
@@ -760,6 +761,7 @@ def _validate_listener_signature(
         "durability_codec",
         "credential_provider",
         "http_routes",
+        "feedback_configure",
         "output_policy",
         "telemetry_exporter",
         "resource",
@@ -803,6 +805,29 @@ def _validate_single_argument(relative: str, name: str, function: Any) -> None:
         )
 
 
+def _configure_feedback(
+    listeners: tuple[LifecycleListener, ...], storage: StorageRegistry
+) -> tuple[LifecycleListener, ...]:
+    """Resolve one immutable feedback form before any transport starts."""
+    _require_single_hook("feedback_configure", listeners)
+    factory = next((item for item in listeners if item.phase == "feedback_configure"), None)
+    if factory is None:
+        return listeners
+    from .feedback import Feedback, FeedbackStore
+
+    policy = _call_factory(factory, label="feedback")
+    if not isinstance(policy, Feedback):
+        raise ExtensionDiscoveryError("@lifecycle.feedback.configure must return Feedback")
+    if policy.enabled and policy.store and not isinstance(storage.custom.get(policy.store), FeedbackStore):
+        raise ExtensionDiscoveryError("feedback store must implement FeedbackStore")
+
+    def resolved() -> Feedback:
+        """Share the validated value without executing authored code twice."""
+        return policy
+
+    return tuple(replace(item, callback=resolved) if item is factory else item for item in listeners)
+
+
 def _validate_eval_improvement(
     listeners: tuple[LifecycleListener, ...], storage: StorageRegistry
 ) -> None:
@@ -816,12 +841,18 @@ def _validate_eval_improvement(
     for listener in selected:
         if listener.phase == "eval_capture":
             _require_capture_store(listener, storage)
+        if listener.phase == "eval_online":
+            from ._eval_online_types import EvaluationStore
+            if not isinstance(storage.custom.get(listener.registration_name or ""), EvaluationStore):
+                raise ExtensionDiscoveryError(
+                    "@lifecycle.evals.online requires a registered EvaluationStore"
+                )
 
 
 def _require_single_hook(
     phase: str, listeners: tuple[LifecycleListener, ...]
 ) -> None:
-    """One capture rule and one redactor keep the effective policy unambiguous."""
+    """Reject competing declarations of a singleton lifecycle phase."""
 
     matches = tuple(item for item in listeners if item.phase == phase)
     if len(matches) > 1:

@@ -21,6 +21,7 @@ import sys
 from typing import Any, Mapping
 import uuid
 
+from ._eval_components import EvaluationMiddleware, add_selection_flags, command_selection, evaluation_scope
 from ._library import (
     LibraryConventionError,
     LibraryImportError,
@@ -75,7 +76,7 @@ def _apply_observability_defaults(framework: str) -> None:
 
 
 def load_compiled_application(artifact: str | Path) -> Any:
-    """Load the application and retain authored namespaces for lazy imports."""
+    """Bind the artifact configuration before importing any authored namespace."""
 
     directory = Path(artifact).resolve()
     if directory.is_symlink() or not directory.is_dir():
@@ -84,16 +85,17 @@ def load_compiled_application(artifact: str | Path) -> Any:
     if entrypoint.is_symlink() or not entrypoint.is_file():
         raise AgentRuntimeError(f"compiled artifact is missing agent.py: {directory}")
     source_root = directory / "source"
-    try:
-        library_acquired = activate_authored_library(source_root)
-    except (LibraryConventionError, LibraryImportError) as exc:
-        raise AgentRuntimeError(f"invalid authored Python namespace: {exc}") from exc
-    try:
-        return _import_compiled_application(entrypoint)
-    except Exception:
-        if library_acquired:
-            release_authored_library(source_root)
-        raise
+    with evaluation_scope(source_root):
+        try:
+            library_acquired = activate_authored_library(source_root)
+        except (LibraryConventionError, LibraryImportError) as exc:
+            raise AgentRuntimeError(f"invalid authored Python namespace: {exc}") from exc
+        try:
+            return _import_compiled_application(entrypoint)
+        except Exception:
+            if library_acquired:
+                release_authored_library(source_root)
+            raise
 
 
 def _import_compiled_application(entrypoint: Path) -> Any:
@@ -515,7 +517,7 @@ def create_fastapi_app(
     framework_session_storage: Any | None = None,
     authenticator: Authenticator | None = None,
 ) -> Any:
-    """Build a server with explicit policy and no UI when production assets are absent."""
+    """Bind the selected components while loading the graph and constructing its server."""
 
     if request_timeout <= 0:
         raise ValueError("request timeout must be greater than zero")
@@ -534,29 +536,33 @@ def create_fastapi_app(
     playground_enabled = playground_enabled and playground_available()
     if not isinstance(agent_principal_required, bool):
         raise TypeError("agent_principal_required must be boolean")
-    application = load_compiled_application(artifact)
-    application = _application_with_asset_store(application)
-    try:
-        return _build_fastapi_app(
-            artifact,
-            application=application,
-            bind_host=bind_host,
-            request_timeout=request_timeout,
-            max_concurrency=max_concurrency,
-            max_request_bytes=max_request_bytes,
-            playground_enabled=playground_enabled,
-            openapi_enabled=openapi_enabled,
-            live_enabled=live_enabled,
-            agui_enabled=agui_enabled,
-            agent_principal_required=agent_principal_required,
-            session_store=session_store,
-            framework_session_storage=framework_session_storage,
-            authenticator=authenticator,
-        )
-    except Exception:
-        _release_application_extensions(application)
-        release_authored_library(Path(artifact).resolve() / "source")
-        raise
+    with evaluation_scope(Path(artifact) / "source", "online") as components:
+        application = load_compiled_application(artifact)
+        application = _application_with_asset_store(application)
+        try:
+            app = _build_fastapi_app(
+                artifact,
+                application=application,
+                bind_host=bind_host,
+                request_timeout=request_timeout,
+                max_concurrency=max_concurrency,
+                max_request_bytes=max_request_bytes,
+                playground_enabled=playground_enabled,
+                openapi_enabled=openapi_enabled,
+                live_enabled=live_enabled,
+                agui_enabled=agui_enabled,
+                agent_principal_required=agent_principal_required,
+                session_store=session_store,
+                framework_session_storage=framework_session_storage,
+                authenticator=authenticator,
+            )
+            if components.judges:
+                app.add_middleware(EvaluationMiddleware, components=components)
+            return app
+        except Exception:
+            _release_application_extensions(application)
+            release_authored_library(Path(artifact).resolve() / "source")
+            raise
 
 
 def _build_fastapi_app(
@@ -638,20 +644,21 @@ def _build_fastapi_app(
                 application,
                 driver,
             )
-        from ._eval_capture_runtime import with_eval_capture
 
         # The eval service above keeps the raw driver so eval runs are never
         # captured as production traffic.
+        from ._learning_runtime import with_skill_learning
         from .runtime_event_log import response_events_for
 
         app = create_neutral_app(
-            with_eval_capture(driver, application),
+            with_skill_learning(driver, application),
             request_timeout=request_timeout,
             max_concurrency=max_concurrency,
             max_request_bytes=max_request_bytes,
             asset_store=application.asset_store,
             http_routes=application.http_routes,
             lifecycle_extensions=application.lifecycle_extensions,
+            custom_stores=application.custom_stores,
             playground_enabled=playground_enabled,
             openapi_enabled=openapi_enabled,
             live_enabled=live_enabled,
@@ -706,6 +713,7 @@ def _attach_driver_lifecycle(
     app: Any, driver: Any, *, startup_driver: Any | None = None
 ) -> None:
     """Run the final pipeline inside ADK's active custom lifespan."""
+    from .feedback_hooks import feedback_workers
 
     original_lifespan = app.router.lifespan_context
 
@@ -720,7 +728,8 @@ def _attach_driver_lifecycle(
             await start_runtime_pipeline(selected)
             async with original_lifespan(application):
                 try:
-                    yield
+                    async with feedback_workers(application):
+                        yield
                 finally:
                     # FastAPI skips shutdown handlers when a custom lifespan
                     # owns the app, so cleanup must occur before it exits.
@@ -783,6 +792,7 @@ def _runtime_parser() -> argparse.ArgumentParser:
     parser.add_argument("--artifact", type=Path, required=True, help=argparse.SUPPRESS)
     commands = parser.add_subparsers(dest="command", required=True)
     serve = commands.add_parser("serve", help="serve the compiled agent over HTTP")
+    add_selection_flags(serve, test=False)
     serve.add_argument("--host", default=None)
     serve.add_argument("--port", type=int, default=None)
     serve.add_argument("--request-timeout", type=float, default=None)
@@ -879,7 +889,8 @@ def _serve_command(args: Any) -> int:
     """Serve a compiled artifact after validating its network exposure policy."""
 
     try:
-        app, http = _load_server(args)
+        with command_selection(args):
+            app, http = _load_server(args)
         import uvicorn
     except (
         AgentRuntimeError,

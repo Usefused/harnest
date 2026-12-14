@@ -1,0 +1,6 @@
+apiVersion: harnest.dev/pack/v1
+name: quality-kit
+version: 1.0.0
+title: Quality kit
+description: Add an invoice judge, a regression suite or a local result log independently.
+command: quality-kit

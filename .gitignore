@@ -22,8 +22,9 @@ bin/
 /harnest
 /harnest_dev
 
-# Local assistant settings and generated Fused planning state.
+# Local assistant settings, project plans and generated Fused planning state.
 /.claude/settings.json
+/plans/
 /.fused/.state/
 
 # Retired Studio prototype source paths; the released package lives in studio/.
