@@ -250,8 +250,10 @@ class ThreadifyTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_otlp_protobuf_contains_only_filtered_business_data(self):
         """Inspect the real OTLP encoder output before an HTTP request is sent."""
+        from opentelemetry.exporter.otlp.proto.http import Compression
         from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
         from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
+        from requests import Response, Session
         from harnest_extension_threadify.lib.exporter import BusinessExporter
         await self.client.session(user_id='u', session_id='s')
         with self.provider.get_tracer('private-scope').start_as_current_span('business.refund') as span:
@@ -259,17 +261,25 @@ class ThreadifyTests(unittest.IsolatedAsyncioTestCase):
             span.set_attribute('order.id', 'O-42')
             span.set_attribute('gen_ai.prompt', 'PAYLOAD_SECRET')
             span.add_event('exception', {'exception.message': 'ERROR_SECRET'})
-        transport = OTLPSpanExporter(endpoint='http://unused.invalid/v1/traces')
-        response = SimpleNamespace(ok=True, status_code=200)
-        with patch.object(transport._session, 'post', return_value=response) as post:
+        # Capture the prepared request across exporter versions that use post() or request().
+        session = Session()
+        transport = OTLPSpanExporter(
+            endpoint='http://unused.invalid/v1/traces',
+            session=session,
+            compression=Compression.NoCompression,
+        )
+        self.addCleanup(transport.shutdown)
+        response = Response()
+        response.status_code = 200
+        with patch.object(session, 'send', return_value=response) as send:
             result = BusinessExporter(self.client, transport).export(self.capture.get_finished_spans())
         self.assertIs(result, SpanExportResult.SUCCESS)
-        payload = ExportTraceServiceRequest.FromString(post.call_args.kwargs['data'])
+        send.assert_called_once()
+        payload = ExportTraceServiceRequest.FromString(send.call_args.args[0].body)
         self.assertIn('O-42', str(payload))
         self.assertNotIn('SECRET', str(payload))
         self.assertNotIn('private-scope', str(payload))
         self.assertNotIn('resource secret', str(payload))
-        transport.shutdown()
 
     async def test_business_tools_are_explicitly_selected(self):
         """Built-in skill and model utility calls do not become business steps."""
