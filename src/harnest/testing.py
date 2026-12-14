@@ -23,11 +23,11 @@ from .testing_storage import TaskStoreConformanceMixin
 from .testing_memory import MemoryStoreConformanceMixin
 from .testing_channels import ChannelStoreConformanceMixin
 from .bundle import (
-    _discover_tools,
     _tool_name,
     compile_artifact,
     discover_evals,
 )
+from .compiled_units import unit_compilation
 from .runtime import (
     create_fastapi_app,
     load_compiled_application,
@@ -163,14 +163,16 @@ def _parse_sse(payload: str) -> list[dict[str, Any]]:
 
 class _HarnestPytestPlugin:
     def __init__(self, artifact: Path, *, include_smoke: bool) -> None:
+        """Expose the same local tools that the artifact loader registered."""
         self.artifact = artifact
         self.include_smoke = include_smoke
-        self.compiled_application = load_compiled_application(artifact)
+        # A second scan would reimport Python tools and lose the compilation's
+        # bindings for packaged programs and their generated declarations.
+        with unit_compilation(artifact / "source") as session:
+            self.compiled_application = load_compiled_application(artifact)
         self.compiled_agent = self.compiled_application.target
-        source = artifact / "source"
-        discovered = list(_discover_tools(source / "tools"))
         self.discovered_tools = MappingProxyType(
-            {_tool_name(tool): tool for tool in discovered}
+            {_tool_name(tool): tool for tool in session.root_tools}
         )
 
     @staticmethod

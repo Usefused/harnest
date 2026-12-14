@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fixed `harnest test` rejecting compiled tools and generated `.unit` files. The read-only `tools` fixture now exposes the loaded agent's local Python and compiled tools together.
+
 ## [2.8.0](https://github.com/Usefused/harnest/compare/v2.7.0...v2.8.0) (2026-12-14)
 
 - Define a judge once with a Python rule, service, LLM rubric or typed decision. Reuse it in routing, live scoring, retained turns and offline suites. Rubrics use the configured OpenAI-compatible endpoint and allow an explicit model ID.

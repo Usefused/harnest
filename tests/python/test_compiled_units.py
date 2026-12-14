@@ -27,6 +27,7 @@ from harnest.compiled_units import CompiledUnits, load_compiled_units
 from harnest.compiled_units_build import sdk_digest
 from harnest.compiled_units_go import PROGRAM, sdk_files
 from harnest.compiled_units_process import CompiledUnitTimeout
+from harnest.testing import run_agent_tests
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -56,7 +57,7 @@ def write_agent(root: Path, files: dict[str, str], *, units: str = "") -> Path:
     """Write a minimal managed agent with the given extra files."""
 
     shutil.copytree(EXAMPLE, root, ignore=shutil.ignore_patterns(
-        "harnest.lock", ".harnest", "__pycache__", "tools", "tasks", "cron", "lib", "go.mod",
+        "harnest.lock", ".harnest", "__pycache__", "tools", "tasks", "cron", "lib", "go.mod", "tests",
     ))
     config = (root / "config.yaml").read_text(encoding="utf-8")
     config = config.replace("server:\n", units + "server:\n")
@@ -161,6 +162,19 @@ class CustomProgramTests(unittest.TestCase):
         compile_artifact(root, self.root / "empty")
         self.assertFalse((self.root / "empty/source/.harnest/units/demo").exists())
 
+    def test_authored_tests_can_call_a_packaged_tool(self) -> None:
+        """A generated .unit declaration must expose only the program's tools to pytest."""
+        root = self.agent({
+            "out/my program": _PROGRAM,
+            "tests/unit/test_quote.py": (
+                "import asyncio\n\n"
+                "def test_quote(tools):\n"
+                "    assert set(tools) == {'quote'}\n"
+                "    assert asyncio.run(tools['quote']()) == 'quote'\n"
+            ),
+        })
+        self.assertEqual(run_agent_tests(root), 0)
+
     def test_unsafe_paths_and_ambiguous_programs_fail(self) -> None:
         """An explicit program cannot escape the agent or collide with another unit."""
         for artifact in ("../worker", "/tmp/worker", ".env", ".harnest/units/go/units"):
@@ -194,6 +208,10 @@ class _GoTestCase(unittest.TestCase):
 
 class CompiledUnitCompilerTests(_GoTestCase):
     """The compiler treats Go units as first-class folder resources."""
+
+    def test_authored_tests_call_go_and_python_tools_together(self) -> None:
+        """Exercise a real Go process and a local Python tool through the same fixture."""
+        self.assertEqual(run_agent_tests(copy_example(self.temporary)), 0)
 
     def test_go_units_register_beside_python_ones(self) -> None:
         root = copy_example(self.temporary)

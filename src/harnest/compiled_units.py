@@ -110,7 +110,7 @@ class CompiledUnits:
 
 @dataclass
 class UnitCompilation:
-    """Share one build between tool registration, task discovery and staging."""
+    """Share one build and its local tool bindings across a compilation."""
 
     root: Path
     spec: Mapping[str, Any]
@@ -118,6 +118,7 @@ class UnitCompilation:
     custom: tuple[CustomProgram, ...] = ()
     loaded: CompiledUnits | None = None
     complete: bool = False
+    root_tools: tuple[Callable[..., Any], ...] = ()
 
     def discover(self, directory: Path) -> dict[ModuleType, tuple[UnitFile, ...]]:
         """Only use shipped builders for languages without a custom program."""

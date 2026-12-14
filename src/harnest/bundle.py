@@ -1740,13 +1740,10 @@ def _discover_folder_resources(
     skill_sources: Mapping[str, SkillSource] | None = None,
     skill_scopes: dict[str, SkillScope] | None = None,
 ) -> _DiscoveredResources:
+    """Compose local and extension resources within one agent's folder scope."""
     tools = _merge_named_sources(
         "tool",
-        (
-            "root",
-            _discover_tools(bundle_root / "tools", compiled=is_root)
-            + _compiled_tools(bundle_root, is_root),
-        ),
+        ("root", _local_tools(bundle_root, is_root)),
         *_extension_tool_sources(extension_descriptors),
         identity=_tool_name,
     )
@@ -2191,13 +2188,15 @@ def _bind_unit_tools(bundle_root: Path, tools: Sequence[Any]) -> None:
         units.bind_tools({_tool_name(item): item for item in tools})
 
 
-def _compiled_tools(bundle_root: Path, is_root: bool) -> tuple[Callable[..., Any], ...]:
-    """Return compiled tools for the root agent; nested folders have none."""
-
+def _local_tools(bundle_root: Path, is_root: bool) -> tuple[Callable[..., Any], ...]:
+    """Keep the root's local callables before extensions and skill tools are added."""
+    tools = _discover_tools(bundle_root / "tools", compiled=is_root)
     if not is_root:
-        return ()
-    units = _compiled_units(bundle_root)
-    return units.tools if units is not None else ()
+        return tools
+    with unit_compilation(bundle_root) as session:
+        units = session.load()
+        session.root_tools = tools + units.tools if units is not None else tools
+        return session.root_tools
 
 
 def _discover_crons(
