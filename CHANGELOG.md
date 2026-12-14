@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [2.7.0](https://github.com/Usefused/harnest/compare/v2.6.1...v2.7.0) (2026-12-14)
 
 - Polling a durable response now returns `in_progress` while an accepted approval or client tool result is being replayed.
 
@@ -23,6 +23,25 @@
 - Tasks accept `timeout`. Tier 3 stores also support `concurrency_key`, `concurrency_limit`, `rate_limit` and `priority`. Task, cron and channel work now use leased records. Custom providers replace the `TaskStore` and `CronStore` interfaces with `LeasedDurabilityStore`.
 - Harnest discovers Go, JavaScript and TypeScript tools, tasks and schedules without configuration. Standalone Go units can omit `go.mod`. Packs can supply individual process defaults in `pack.yaml` under `units`. Artifacts include only active unit programs for the target platform. New executable runtimes keep SDK sources separate from deployed files. Opt into recording unit responses and approval boundaries with Go `.Durable()` or JavaScript and TypeScript `durable: true`.
 - Reconnect to streamed responses with `GET /responses/{responseId}/events?sessionId=...&after=<sequence>`. Tier 2 stores retain frames for the configured retention period. Text and thinking deltas are batched for up to one second or 64 frames. Resumed approval continuations are excluded.
+
+### Features
+
+* **context:** expose tool_call_id and idempotency_key to tools ([2aadf7d](https://github.com/Usefused/harnest/commit/2aadf7de6ae2068a63cdd5b7582c9e98bbd34e13))
+* **durability:** add JSON record store contract, memory and SQLite stores ([7f70792](https://github.com/Usefused/harnest/commit/7f70792d7e3e83d97bcb608319c07d55e5cf3736))
+* **durability:** add PostgreSQL and Redis durability stores ([1c7fba8](https://github.com/Usefused/harnest/commit/1c7fba81a3aaeebc5687ef01e3bd560861330ae1))
+* **durability:** built-in stores also serve durable records ([bc63f3b](https://github.com/Usefused/harnest/commit/bc63f3b949302b93d4c7a4ec029305cf13d65903))
+* **durability:** run owner leases and recovery of abandoned runs ([cecc06d](https://github.com/Usefused/harnest/commit/cecc06db9414e3b01726512017dd28fb2dfba0fe))
+* **durability:** wire durability storage into lifecycle and config.yaml ([6e3b3f8](https://github.com/Usefused/harnest/commit/6e3b3f8a5c38d7fe74e42858baeec3e0285fc215))
+* extend durable execution and support compiled agent units ([15d745c](https://github.com/Usefused/harnest/commit/15d745c0492bedf1ece209f4d69bcb41ec47a62e))
+* **extensions:** consolidate the official catalog around Threadify ([7b03c57](https://github.com/Usefused/harnest/commit/7b03c575bedc55e186fb75d5eee10911c1366604))
+* learn and review skills from successful agent runs ([aebb3c4](https://github.com/Usefused/harnest/commit/aebb3c48dfda2e68f5ee7935f6f7b59accea3fe4))
+* **runtime:** reconnect to a response's event stream ([448e6df](https://github.com/Usefused/harnest/commit/448e6dff181c3144e9c3f546efa67758c594654d))
+* **units:** support user-defined builds and prebuilt protocol programs ([027afd9](https://github.com/Usefused/harnest/commit/027afd95332450779d9e1a6b1ec29604e35aae1c))
+
+
+### Fixes
+
+* **durability:** keep responses pollable while replaying accepted actions ([05c783d](https://github.com/Usefused/harnest/commit/05c783dfd747e89fde54d811076307c3528d1adf))
 
 ## [2.6.1](https://github.com/Usefused/harnest/compare/v2.6.0...v2.6.1) (2026-12-05)
 
