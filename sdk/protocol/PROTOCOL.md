@@ -1,7 +1,7 @@
 # Harnest compiled-unit protocol, version 1
 
-This is the contract between Harnest and a binary built from an agent's
-non-Python unit files (`tools/*.go`, `tasks/*.go`, `cron/*.go`). The language
+This is the contract between Harnest and a program supplied by a built-in
+SDK or [custom language configuration](https://usefused.com/docs/harnest/build/unit-protocol). The language
 libraries under `sdk/` implement it so unit authors never write it by hand.
 Every library must pass the shared fixtures in `conformance/cases.json`.
 
@@ -17,7 +17,7 @@ All messages are single JSON objects encoded as UTF-8. Every message carries
 | `v` | integer | Always `1` |
 | `id` | string | Echoed in the response. Unique per in-flight request |
 | `op` | string | `describe`, `invoke`, or `resume` |
-| `unit` | string | Unit name (the file stem). Absent for `describe` |
+| `unit` | string | Unit name from `describe`. Absent for `describe` |
 | `input` | object | Unit input, valid against the unit's `input_schema`. `invoke` only |
 | `state` | any JSON | The `state` the unit returned when it suspended. `resume` only |
 | `decision` | object | `{"approved": true|false}`. `resume` only |
@@ -63,7 +63,7 @@ applying the effects of one call twice never queues the same work twice.
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `name` | string | Unit name, as registered by the generated entry point |
+| `name` | string | Unique snake_case name registered by the program |
 | `kind` | string | `tool`, `task`, or `cron` |
 | `description` | string | Required and non-empty |
 | `input_schema` | object | JSON Schema (`type: object`) for `input`. Cron units take no input |
@@ -124,6 +124,8 @@ outer tool (a durable framework interrupt) abandons the call: Harnest replies
 
 The library reads `HARNEST_UNIT_MODE` to pick a mode. The same binary must
 support both, and both use newline-delimited JSON on stdin and stdout.
+The compiler can end a `describe` request with EOF instead of a newline.
+Flush the response even when the host keeps stdin open.
 
 **exec** (default): Harnest starts the binary for each call, writes one
 request line, answers any calls back, and closes stdin after the final

@@ -67,3 +67,25 @@ func TestCompiledUnitSettingsAreBounded(t *testing.T) {
 		t.Fatalf("absent units block: %v", err)
 	}
 }
+
+func TestUserSuppliedUnitProgram(t *testing.T) {
+	java := CompiledUnitProcess{
+		Build: []string{"./gradlew", "shadowJar"}, Artifact: "build/libs/tools.jar",
+		Command: []string{"java", "-jar", "{artifact}"}, Mode: "serve",
+	}
+	if err := validateCompiledUnits("agent", CompiledUnits{"java": java, "rust": {Artifact: "bin/worker", Suffixes: []string{".rs"}}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []CompiledUnitProcess{
+		{Artifact: "../worker"}, {Artifact: "/worker"}, {Artifact: "bin/worker", Command: []string{"java"}},
+		{Artifact: "app.jar", Suffixes: []string{".go"}}, {Build: []string{"make"}},
+	} {
+		if err := validateCompiledUnits("agent", CompiledUnits{"java": invalid}); err == nil {
+			t.Errorf("accepted invalid program: %#v", invalid)
+		}
+	}
+	cron := CompiledCron{Name: "harnest.app.cron.nightly", Source: "cron/nightly.unit"}
+	if err := validateCompiledCronIdentity("app", cron); err != nil {
+		t.Fatal(err)
+	}
+}

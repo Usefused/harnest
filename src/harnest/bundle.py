@@ -51,11 +51,13 @@ from .cron import _registration_for as cron_registration_for
 from .compile_selection import read_compile_selection, write_compile_report
 from .compile_source import compile_source_paths
 from .compiled_units import (
-    COMPILED_UNIT_SUFFIXES,
     CompiledUnitError,
     CompiledUnits,
+    UnitCompilation,
+    compiled_suffixes,
     copy_built_units,
     load_compiled_units,
+    unit_compilation,
 )
 from .frameworks.base import (
     AdvancedTargetError,
@@ -353,9 +355,9 @@ def _bundle_library(bundle_root: Path) -> Iterator[None]:
     """Translate authored namespace failures into the compiler error model."""
 
     try:
-        with authored_library(bundle_root):
+        with unit_compilation(bundle_root), authored_library(bundle_root):
             yield
-    except LibraryConventionError as exc:
+    except (LibraryConventionError, CompiledUnitError) as exc:
         raise BundleConventionError(str(exc)) from exc
     except AuthoredLibraryImportError as exc:
         raise BundleImportError(str(exc)) from exc
@@ -835,6 +837,18 @@ def _load_extensions(
         raise BundleConventionError(str(exc)) from exc
 
 
+def _artifact_application(
+    anchor: Path, entrypoint: str, framework: str, mode: str,
+) -> tuple[CompiledApplication, UnitCompilation]:
+    """Retain the same unit programs for artifact staging and framework registration."""
+    try:
+        with unit_compilation(anchor.parent) as session:
+            built = compile_application(anchor, entrypoint=entrypoint, framework=framework, mode=mode)
+            return built, session
+    except CompiledUnitError as exc:
+        raise BundleConventionError(str(exc)) from exc
+
+
 def compile_artifact(
     source: str | Path,
     output: str | Path,
@@ -876,9 +890,7 @@ def compile_artifact(
     # Reject conflicting or invalid server settings before importing authored Python.
     server_contents = project_server_config_yaml(source_directory)
     selection = _compile_selection(source_directory, bundle_selection)
-    built = compile_application(
-        anchor, entrypoint=entrypoint, framework=framework, mode=mode
-    )
+    built, unit_build = _artifact_application(anchor, entrypoint, framework, mode)
     try:
         # Keep warning-as-error failures inside extension cleanup. The loader
         # recompiles on startup, so emit this warning only when building artifacts.
@@ -892,7 +904,7 @@ def compile_artifact(
         )
         try:
             _copy_selected_source(source_directory, staging / "source", selection)
-            copy_built_units(source_directory, staging / "source")
+            copy_built_units(source_directory, staging / "source", unit_build)
             _copy_pack_extensions(source_directory, staging / "source")
             # Runtime policy stays mutable beside the launcher; source remains hashed.
             (staging / SERVER_CONFIG_FILENAME).write_text(
@@ -2142,7 +2154,7 @@ def _with_compiled_tasks(
     tasks: tuple[CompiledTask, ...],
     crons: tuple[CompiledCron, ...],
 ) -> tuple[tuple[CompiledTask, ...], tuple[CompiledCron, ...]]:
-    """Merge Go tasks and cron jobs into the Python ones under the same names."""
+    """Merge compiled tasks and cron jobs into the Python ones under the same names."""
 
     units = _compiled_units(bundle_root)
     if units is None:
@@ -3075,7 +3087,7 @@ def _resource_files(
 def _compiled_unit_file(path: Path, *, kind: str, allowed: bool) -> bool:
     """Leave compiled unit files to compiled-unit discovery, at the root only."""
 
-    if not path.is_file() or path.suffix not in COMPILED_UNIT_SUFFIXES:
+    if not path.is_file() or path.suffix not in compiled_suffixes():
         return False
     if not allowed:
         raise BundleConventionError(

@@ -303,6 +303,22 @@ class ProjectPackIntegrationTests(unittest.TestCase):
         self.assertFalse(plan.blockers)
         self.assertEqual(plan.changes, ())
 
+    def test_custom_programs_in_yaml_and_python_packs(self):
+        """A Python declaration replaces one language while other YAML defaults survive."""
+        program = {"artifact": "build/tools.jar", "build": ["./gradlew", "shadowJar"],
+                   "command": ["java", "-jar", "{artifact}"], "mode": "serve"}
+        folder = write_pack(self.root.parent / "programs", "programs",
+                            "from harnest.authoring import ProjectPack\n"
+                            f"pack = ProjectPack(1, units={{'java': {program!r}}})\n")
+        with (folder / "pack.yaml").open("a") as manifest:
+            manifest.write(yaml.safe_dump({"units": {"java": {"artifact": "old"}, "rust": {
+                "build": ["cargo", "build"], "artifact": "target/debug/tool", "suffixes": [".rs"]}}}))
+        status, _, errors = run(["init", self.root, "--pack", folder, "--harnest", self.binary, "--minimal"])
+        self.assertEqual(status, 0, errors)
+        defaults = yaml.safe_load((self.root / "config.yaml").read_text())["spec"]["units"]
+        self.assertEqual(defaults["java"], program)
+        self.assertEqual(defaults["rust"]["suffixes"], [".rs"])
+
     def test_init_preview_is_read_only_and_options_are_typed(self):
         plan = self.planner().plan_init(self.root, options={'acme': {'team': 'support', 'environment': 'production'}})
         self.assertFalse(self.root.exists())

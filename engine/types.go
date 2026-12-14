@@ -85,6 +85,13 @@ type CompiledUnits map[string]CompiledUnitProcess
 
 // CompiledUnitProcess controls one language's unit binary.
 type CompiledUnitProcess struct {
+	// Artifact opts into a user-supplied program. The Python compiler owns
+	// process execution, while the engine validates and preserves arguments.
+	Artifact  string   `yaml:"artifact,omitempty" json:"artifact,omitempty"`
+	Build     []string `yaml:"build,omitempty" json:"build,omitempty"`
+	Command   []string `yaml:"command,omitempty" json:"command,omitempty"`
+	Suffixes  []string `yaml:"suffixes,omitempty" json:"suffixes,omitempty"`
+	SourceDir string   `yaml:"sourceDir,omitempty" json:"sourceDir,omitempty"`
 	// Mode is exec (one process per call) or serve (one long-lived process
 	// shared by calls). Go defaults to exec and Node to serve.
 	Mode           string `yaml:"mode,omitempty" json:"mode,omitempty"`

@@ -1,9 +1,14 @@
 # Compiled-unit libraries
 
-Agents can write tools, tasks, and cron jobs in compiled languages beside
+With built-in SDKs, agents can write tools, tasks, and cron jobs beside
 their Python files, one unit per file, in the same `tools/`, `tasks/`, and
 `cron/` folders. Harnest builds all units of one language into one binary and
 calls it over the JSON protocol in [protocol/PROTOCOL.md](protocol/PROTOCOL.md).
+
+[Custom programs](https://usefused.com/docs/harnest/build/unit-protocol)
+implement the same protocol. Their `describe` responses supply names and
+kinds independently of file layout. The compiler packages one program and
+a generated `.unit` declaration for each registered tool, task or schedule.
 
 | Directory | What it holds |
 | --- | --- |
@@ -46,6 +51,7 @@ executables can run without the compiler directory. Node units still need Node.j
 | `src/harnest/compiled_units.py` | Discovery, `config.yaml` settings, validation, and registration |
 | `src/harnest/compiled_units_config.py` | Shared validation of optional agent and pack process settings |
 | `src/harnest/compiled_units_build.py` | Shared unit-file records, the build cache, and library copying |
+| `src/harnest/compiled_units_custom.py` | User-defined builds, prebuilt artifacts and manifest-bound declarations |
 | `src/harnest/compiled_units_go.py` | Go file checks, code generation, the cached build, and `describe` |
 | `src/harnest/compiled_units_node.py` | JS/TS file checks, the generated entry module, esbuild bundling, and `describe` |
 | `src/harnest/compiled_units_bindings.py` | Turning units into `@tool`/`@task`/cron records, approvals, and effects |

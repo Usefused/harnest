@@ -1,4 +1,4 @@
-"""Go tools, tasks, and cron jobs compile, ship, and run like Python ones."""
+"""Custom and Go tools, tasks, and cron jobs compile, ship, and run like Python ones."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import inspect
 import json
 import os
 import shutil
+import sys
 import tempfile
 import time
 import unittest
@@ -90,6 +91,91 @@ var Slow = unit.Tool(func(ctx *unit.Ctx, in SlowInput) (any, error) {
 \treturn map[string]int{"pid": os.Getpid()}, nil
 })
 """
+
+
+_PROGRAM = """import json, sys
+
+def descriptor(name, kind, **options):
+    return dict(name=name, kind=kind, description=name, options=options,
+                input_schema={"type":"object", "properties":{}})
+
+units = [descriptor("quote", "tool"), descriptor("receipt", "task", queue="billing"),
+         descriptor("daily", "cron", schedule="0 2 * * *")]
+for line in sys.stdin:
+    request = json.loads(line)
+    outcome = {"describe": {"units": units}} if request["op"] == "describe" else {"done": request["unit"]}
+    print(json.dumps({"v": 1, "id": request["id"], **outcome}), flush=True)
+"""
+
+
+class CustomProgramTests(unittest.TestCase):
+    """Exercise the real protocol and artifact loader without a third language toolchain."""
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        environment = patch.dict(os.environ, ENVIRONMENT)
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    def agent(self, files: dict[str, str], **settings: Any) -> Path:
+        """Keep the interpreter and its possibly spaced artifact path as separate arguments."""
+        config = {"artifact": "out/my program", "command": [sys.executable, "{artifact}"], **settings}
+        return write_agent(self.root / "agent", files, units="  units: " + json.dumps({"demo": config}) + "\n")
+
+    def test_build_once_and_relocate_without_compiler(self) -> None:
+        """All three kinds share one build and the deployed program survives source removal."""
+        script = ("from pathlib import Path\n"
+                  "assert not Path('.env').exists()\n"
+                  "Path('out').mkdir()\n"
+                  "Path('out/my program').write_bytes(Path('tools/Quote.demo').read_bytes())\n")
+        root = self.agent({"tools/Quote.demo": _PROGRAM, "build-script": script, ".env": "PRIVATE=1"},
+                          build=[sys.executable, "build-script"])
+        output = self.root / "compiled"
+        from harnest.compiled_units_custom import _run_build
+        with patch("harnest.compiled_units_custom._run_build", wraps=_run_build) as build:
+            manifest = compile_artifact(root, output)
+            build.assert_called_once()
+        self.assertFalse((root / "out").exists())
+        self.assertEqual(manifest["crons"][0]["source"], "cron/daily.unit")
+        self.assertIn("tasks/receipt.unit", {item["source"] for item in manifest["tasks"]})
+        shutil.rmtree(root)
+        deployed = output / "source"
+        self.assertFalse((deployed / "build-script").exists())
+        app = compile_agent(deployed)
+        self.assertEqual(asyncio.run(next(t for t in app.managed_definition.tools if t.__name__ == "quote")()), "quote")
+        (deployed / ".harnest/units/demo/my program").write_text("changed")
+        with self.assertRaisesRegex(BundleConventionError, "digest"):
+            compile_agent(deployed)
+
+    def test_prebuilt_and_inactive_programs(self) -> None:
+        """A prebuilt program needs no source, while absent build inputs ignore stale outputs."""
+        root = self.agent({"out/my program": _PROGRAM})
+        units = load_compiled_units(root)
+        assert units is not None
+        self.assertEqual({item.kind for item in units.descriptors}, {"tool", "task", "cron"})
+        shutil.rmtree(root)
+        root = self.agent({"out/my program": _PROGRAM}, build=["must-not-run"])
+        self.assertIsNone(load_compiled_units(root))
+        compile_artifact(root, self.root / "empty")
+        self.assertFalse((self.root / "empty/source/.harnest/units/demo").exists())
+
+    def test_unsafe_paths_and_ambiguous_programs_fail(self) -> None:
+        """An explicit program cannot escape the agent or collide with another unit."""
+        for artifact in ("../worker", "/tmp/worker", ".env", ".harnest/units/go/units"):
+            with self.subTest(artifact=artifact), self.assertRaisesRegex(BundleConventionError, "artifact"):
+                compile_agent(self.agent({}, artifact=artifact))
+            shutil.rmtree(self.root / "agent")
+        root = self.agent({"out/my program": _PROGRAM})
+        (root / "out/my program").unlink()
+        (root / "out/my program").symlink_to(self.root / "outside")
+        with self.assertRaisesRegex(BundleConventionError, "symlink"):
+            compile_agent(root)
+        (root / "out/my program").unlink()
+        (root / "out/my program").write_text(_PROGRAM.replace('"receipt"', '"quote"'))
+        with self.assertRaisesRegex(BundleConventionError, "reported"):
+            compile_agent(root)
 
 
 class _GoTestCase(unittest.TestCase):

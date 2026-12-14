@@ -60,7 +60,7 @@ type schemaProperty struct {
 
 var unitLanguages = readUnitLanguages()
 
-// readUnitLanguages reads the same closed set the Python compiler uses to select builders.
+// readUnitLanguages reads the built-in builders shared with the Python compiler.
 func readUnitLanguages() map[string]schemaProperty {
 	var schema schemaProperty
 	if err := json.Unmarshal(configSchema, &schema); err != nil {
@@ -73,7 +73,7 @@ func readUnitLanguages() map[string]schemaProperty {
 	return languages
 }
 
-// KnownUnitLanguage reports whether spec.units accepts a builder's settings.
+// KnownUnitLanguage reports whether Harnest supplies the builder.
 func KnownUnitLanguage(name string) bool {
 	_, ok := unitLanguages[name]
 	return ok
@@ -81,10 +81,15 @@ func KnownUnitLanguage(name string) bool {
 
 // UnitSourceSuffix recognizes every compiled language's source files.
 func UnitSourceSuffix(suffix string) bool {
-	for _, language := range unitLanguages {
+	return UnitSourceLanguage(suffix) != ""
+}
+
+// UnitSourceLanguage returns the built-in owner so custom programs cannot steal its files.
+func UnitSourceLanguage(suffix string) string {
+	for name, language := range unitLanguages {
 		if slices.Contains(language.Suffixes, suffix) {
-			return true
+			return name
 		}
 	}
-	return false
+	return ""
 }

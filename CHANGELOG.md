@@ -4,6 +4,8 @@
 
 - Polling a durable response now returns `in_progress` while an accepted approval or client tool result is being replayed.
 
+- **Beta.** Use a team-built or prebuilt protocol program for tools, tasks and scheduled jobs. Configure its artifact and launch command per agent or in `pack.yaml` or `ProjectPack(units=...)`. Compiled agents run the packaged program without invoking the build.
+
 - Docker, Hatchet and RAG are now source examples. Their wheels and bundled editor stubs leave the official release process. Existing installed copies keep working. Use Harnest durability for native workflows.
 
 - **Breaking change.** Removed the `harnest-fused` agent package, its channel adapters and Slack worker. Use `MCPClient.from_openapi()` for one local OpenAPI spec per client or `MCPClient.streamable_http()` for existing MCP servers. Generic channels and Studio and Playground workspace management remain available.

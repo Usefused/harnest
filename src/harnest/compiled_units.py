@@ -1,6 +1,6 @@
 """Discover non-Python units in an agent and register them like Python ones.
 
-Tools, tasks, and cron jobs written in Go, JavaScript, or TypeScript sit beside
+Built-in language units and user-supplied protocol programs sit beside
 Python files in the same folders. All units of one language are built into one
 program that Harnest calls over a JSON protocol (see
 ``sdk/protocol/PROTOCOL.md``). This module reads the per-language settings in
@@ -14,12 +14,14 @@ from __future__ import annotations
 import json
 import shutil
 import threading
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, cast
 
 from .compiled_units_bindings import (
     EffectApplier,
@@ -30,7 +32,8 @@ from .compiled_units_bindings import (
     tool_callable,
 )
 from .compiled_units_build import UNIT_FOLDERS, UnitBuild, UnitFile, sdk_digest
-from .compiled_units_config import LANGUAGES, unit_overrides, validate_languages
+from .compiled_units_config import LANGUAGES, UnitDefaults, UnitOverrides, configured_units, unit_suffixes
+from .compiled_units_custom import DESCRIPTOR_SUFFIX, CustomProgram, has_custom_units, programs
 from .compiled_units_host import HostServices
 from .compiled_units_process import CompiledUnitError, UnitRunner, unit_environment
 from .cron import CompiledCron
@@ -105,44 +108,83 @@ class CompiledUnits:
             invoker.runner.close()
 
 
-def _discover(root: Path) -> dict[ModuleType, tuple[UnitFile, ...]]:
-    """Use each builder's file exclusions for both compilation and packaging."""
+@dataclass
+class UnitCompilation:
+    """Share one build between tool registration, task discovery and staging."""
 
-    return {builder: files for builder in _BUILDERS.values() if (files := builder.unit_files(root))}
+    root: Path
+    spec: Mapping[str, Any]
+    defaults: UnitDefaults
+    custom: tuple[CustomProgram, ...] = ()
+    loaded: CompiledUnits | None = None
+    complete: bool = False
+
+    def discover(self, directory: Path) -> dict[ModuleType, tuple[UnitFile, ...]]:
+        """Only use shipped builders for languages without a custom program."""
+        return {
+            builder: files for name, builder in _BUILDERS.items()
+            if "artifact" not in self.defaults.get(name, cast(UnitOverrides, {})) and (files := builder.unit_files(directory))
+        }
+
+    def load(self) -> CompiledUnits | None:
+        """Build once for this compilation and share the registered units with each discovery pass."""
+        if self.complete:
+            return self.loaded
+        found = self.discover(self.root)
+        files = [file for group in found.values() for file in group]
+        environment = _environment(self.spec)
+        self.custom = tuple(programs(self.root, self.defaults, environment))
+        files.extend(file for program in self.custom for file in program.build.files)
+        reject_duplicate_names(self.root, files)
+        if files:
+            builds = [builder.build_units(self.root, group, environment) for builder, group in found.items()]
+            builds.extend(program.build for program in self.custom)
+            built = [(build, read_settings(self.spec, build.language)) for build in builds]
+            self.loaded = _reuse_or_load(self.root, built)
+        self.complete = True
+        return self.loaded
+
+
+_CURRENT: ContextVar[UnitCompilation | None] = ContextVar("unit_compilation", default=None)
+
+
+@contextmanager
+def unit_compilation(root: Path) -> Iterator[UnitCompilation]:
+    """Scope build results to a single compile, including its packaging step."""
+    root = root.resolve()
+    current = _CURRENT.get()
+    if current is not None and current.root == root:
+        yield current
+        return
+    spec = _config_spec(root)
+    session = UnitCompilation(root, spec, configured_units(spec))
+    token = _CURRENT.set(session)
+    try:
+        yield session
+    finally:
+        _CURRENT.reset(token)
+
+
+def compiled_suffixes() -> frozenset[str]:
+    """Limit project-specific file conventions to the current compilation."""
+    current = _CURRENT.get()
+    if current is None:
+        return COMPILED_UNIT_SUFFIXES
+    return COMPILED_UNIT_SUFFIXES.union(
+        {DESCRIPTOR_SUFFIX}, *(unit_suffixes(name, values) for name, values in current.defaults.items())
+    )
 
 
 def has_compiled_units(root: Path) -> bool:
-    """Report whether any registered builder has authored units."""
-
-    return bool(_discover(root))
+    """Discover active units without executing a build or an agent program."""
+    with unit_compilation(root) as session:
+        return bool(session.discover(root)) or has_custom_units(root, session.defaults)
 
 
 def load_compiled_units(root: Path) -> CompiledUnits | None:
-    """Build (or reuse) each language's program and describe its units.
-
-    Repeated calls during one compile return the same object, so tools and
-    tasks share one effects registry and one runner per language.
-    """
-
-    root = root.resolve()
-    found = _discover(root)
-    if not found:
-        return None
-    reject_duplicate_names(root, [file for files in found.values() for file in files])
-    return _reuse_or_load(root, _build_all(root, found))
-
-
-def _build_all(
-    root: Path, found: Mapping[ModuleType, Sequence[UnitFile]]
-) -> list[tuple[UnitBuild, UnitSettings]]:
-    """Build (or reuse) each language's program with its own settings."""
-
-    spec = _config_spec(root)
-    built = []
-    for language, files in found.items():
-        settings = read_settings(spec, language.LANGUAGE)
-        built.append((language.build_units(root, files, settings.environment), settings))
-    return built
+    """Load all units in one agent, sharing effects and a runner per language."""
+    with unit_compilation(root) as session:
+        return session.load()
 
 
 def _reuse_or_load(root: Path, built: Sequence[tuple[UnitBuild, UnitSettings]]) -> CompiledUnits:
@@ -236,6 +278,8 @@ def validate_units(
 
     by_name = {item.get("name"): item for item in reported if isinstance(item, Mapping)}
     expected = {item.name: item for item in files}
+    if len(reported) != len(by_name):
+        raise CompiledUnitError(f"{language} program reported duplicate or invalid unit names")
     if set(by_name) != set(expected):
         raise CompiledUnitError(
             f"{language} units reported {sorted(map(str, by_name))}, expected {sorted(expected)}"
@@ -266,26 +310,24 @@ def _descriptor(raw: Mapping[str, Any], source: UnitFile, language: str) -> Unit
 def read_settings(spec: Mapping[str, Any], language: str) -> UnitSettings:
     """Read spec.units.<language>, spec.secrets, and spec.environment."""
 
-    units = spec.get("units", {})
-    if not isinstance(units, Mapping):
-        raise CompiledUnitError("config.yaml spec.units must be a mapping")
-    try:
-        validate_languages(units)
-    except ValueError as exc:
-        raise CompiledUnitError(f"config.yaml spec.units: {exc}") from exc
-    values = unit_overrides(units.get(language, {}), language)
+    values = configured_units(spec).get(language, cast(UnitOverrides, {}))
+    default_mode = LANGUAGES[language].default_mode if language in LANGUAGES else "exec"
     secrets = frozenset(
         item["environmentVariable"]
         for item in spec.get("secrets") or ()
         if isinstance(item, Mapping) and isinstance(item.get("environmentVariable"), str)
     )
-    environment = {str(key): str(value) for key, value in (spec.get("environment") or {}).items()}
     return UnitSettings(
-        mode=values.get("mode", LANGUAGES[language].default_mode),
+        mode=values.get("mode", default_mode),
         timeout_seconds=values.get("timeoutSeconds", _DEFAULT_TIMEOUT_SECONDS),
         max_concurrency=values.get("maxConcurrency", _DEFAULT_MAX_CONCURRENCY),
-        secrets=secrets, environment=environment,
+        secrets=secrets, environment=_environment(spec),
     )
+
+
+def _environment(spec: Mapping[str, Any]) -> dict[str, str]:
+    """Share declared non-secret variables with describe and invocation."""
+    return {str(key): str(value) for key, value in (spec.get("environment") or {}).items()}
 
 
 def _config_spec(root: Path) -> Mapping[str, Any]:
@@ -303,12 +345,14 @@ def _config_spec(root: Path) -> Mapping[str, Any]:
     return spec if isinstance(spec, Mapping) else {}
 
 
-def copy_built_units(source: Path, destination: Path) -> None:
+def copy_built_units(source: Path, destination: Path, session: UnitCompilation) -> None:
     """Copy just the current platform's program for each selected language."""
 
     # Selection may omit a whole language. Never infer active units from a
     # previous build, or even from files excluded from the staged source.
-    for builder in _discover(destination):
+    for program in session.custom:
+        program.stage(source, destination)
+    for builder in session.discover(destination):
         relative = Path(".harnest", "units", builder.LANGUAGE)
         (destination / relative).mkdir(parents=True, exist_ok=True)
         for name in ("build.json", builder.PROGRAM):
@@ -339,7 +383,10 @@ __all__ = [
     "CompiledUnitError",
     "CompiledUnits",
     "LANGUAGES",
+    "UnitCompilation",
     "UnitSettings",
+    "compiled_suffixes",
+    "unit_compilation",
     "copy_built_units",
     "has_compiled_units",
     "load_compiled_units",

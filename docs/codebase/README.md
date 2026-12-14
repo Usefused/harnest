@@ -57,10 +57,14 @@ must stay byte-identical) and the JSON schemas in `schemas/`.
 ## Compiled unit programs
 
 The `spec.units` properties in [config.schema.json](../../schemas/config.schema.json)
-register each language, its source suffixes and default process mode. The Go
+register built-in languages, their source suffixes and default process modes. The Go
 engine embeds the schema. The Python compiler uses the same file to load
 `compiled_units_<language>.py` builders. Each builder owns its file exclusions,
-program filename and SDK inputs. [The SDK guide](../../sdk/README.md) maps
+program filename and SDK inputs. An explicit `artifact` selects
+`compiled_units_custom.py`. It builds in a project copy or loads a prebuilt
+program and generates manifest-bound `.unit` declarations from `describe`.
+The engine verifies those declarations against `.harnest/units/.declarations/`.
+[The SDK guide](../../sdk/README.md) maps
 the remaining responsibilities.
 
 ## Follow one command: `harnest serve my-agent`
@@ -127,7 +131,7 @@ worth reading first.
 | Lifecycle and extensions | `lifecycle.py`, `extension_loader.py` | Decorator hooks and Harnest Extensions, discovered at compile time |
 | Replay and waits | `_journal.py`, `_wake.py`, `runtime_durable_actions.py` | Execution positions, timer and signal delivery, interactive actions and journal inspection |
 | Workers | `_record_work.py`, `_claim_controls.py`, `runtime_task_store.py` | Leased task and channel records, schedule handoff, concurrency and rate permits |
-| Compiled units | `compiled_units.py`, `compiled_units_bindings.py`, `sdk/` | Go and Node build, protocol and recorded unit replies |
+| Compiled units | `compiled_units.py`, `compiled_units_bindings.py`, `sdk/` | Built-in and custom programs, protocol and recorded unit replies |
 | Storage | `session.py`, `store.py`, `durability.py`, `_record_checkpoints.py`, `_record_waits.py`, `_record_work.py` | Session providers and the shared record implementations for runs, checkpoints, continuations and workers |
 | Run recovery | `runtime_run_ownership.py`, `_run_recovery.py`, framework adapters | Owner leases, request snapshots and native checkpoint resume |
 | Testing and evals | `testing.py`, `evaluation.py`, `evaluators/` | `harnest test`, the unified evaluation API, evaluation engines (`evaluators/adk/`), eval capture |

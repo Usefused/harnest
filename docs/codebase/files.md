@@ -426,6 +426,7 @@ Small helpers used across areas.
 - [`compiled_units_bindings.py`](../../src/harnest/compiled_units_bindings.py): Expose compiled units as ordinary Harnest tools, tasks, and cron jobs.
 - [`compiled_units_build.py`](../../src/harnest/compiled_units_build.py): Shared pieces for building compiled units in any language.
 - [`compiled_units_config.py`](../../src/harnest/compiled_units_config.py): Validate optional compiled-unit process overrides shared by agents and packs.
+- [`compiled_units_custom.py`](../../src/harnest/compiled_units_custom.py): Build, describe and package user-supplied programs for the compiled-unit protocol.
 - [`compiled_units_errors.py`](../../src/harnest/compiled_units_errors.py): Errors raised when a compiled unit fails, times out, or breaks the protocol.
 - [`compiled_units_exchange.py`](../../src/harnest/compiled_units_exchange.py): One protocol call: send a request, answer calls back into Harnest, return the outcome.
 - [`compiled_units_go.py`](../../src/harnest/compiled_units_go.py): Build an agent's Go tools, tasks, and cron jobs into one unit binary.
@@ -631,6 +632,7 @@ Small helpers used across areas.
 ### engine/
 
 - [`compile.go`](../../engine/compile.go): Runs the Python compiler for a bundle, then loads the compiled artifact and checks its manifest.
+- [`compiled_units.go`](../../engine/compiled_units.go): Validates user-owned build and launch settings for protocol programs.
 - [`deploy.go`](../../engine/deploy.go): Compiles and deploys many bundles concurrently and records each result.
 - [`digest.go`](../../engine/digest.go): Content digest of an agent bundle, used to detect source changes.
 - [`discover.go`](../../engine/discover.go): Finds agent directories in a project and loads their bundles.

@@ -18,7 +18,6 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"harnest.dev/harnest/internal/frameworks"
-	"harnest.dev/harnest/schemas"
 )
 
 var (
@@ -314,14 +313,14 @@ func validateAgentConfig(directory string, config AgentConfig) error {
 // "use the default", matching the omitempty YAML encoding.
 func validateCompiledUnits(directory string, units CompiledUnits) error {
 	for name, settings := range units {
-		if !schemas.KnownUnitLanguage(name) {
-			return fmt.Errorf("%s/config.yaml: unknown unit language spec.units.%s", directory, name)
+		if err := validateUnitProgram(name, settings); err != nil {
+			return fmt.Errorf("%s/config.yaml: spec.units.%s: %w", directory, name, err)
 		}
 		if err := validateUnitProcess(directory, name, settings); err != nil {
 			return err
 		}
 	}
-	return nil
+	return validateUnitSuffixes(units)
 }
 
 // validateUnitProcess checks one language's settings.

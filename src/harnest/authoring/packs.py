@@ -235,7 +235,13 @@ def load_pack(root: str | Path, *, import_project: bool = True) -> Pack:
         # A defaults-only pack participates in the same planner and lock as hooks.
         if project is None:
             project = ProjectPack(schema_version=1).bind(manifest.name, path)
-        project._unit_defaults = manifest.units
+        # Keep each program's build and launch commands together. A Python
+        # declaration replaces the YAML defaults for that language only.
+        project._unit_defaults = {**manifest.units, **project._unit_defaults}
+        try:
+            validate_languages(project._unit_defaults)
+        except ValueError as exc:
+            raise ProjectError(f"{path}: invalid unit defaults: {exc}") from exc
         # Explicit Python defaults replace the whole YAML policy. Combining
         # partial policies could silently change publication or tenant scope.
         if project.learning is None:
