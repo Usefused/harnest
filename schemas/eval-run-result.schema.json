@@ -19,7 +19,7 @@
     "apiVersion": { "const": "harnest.dev/v1alpha1" },
     "kind": { "const": "EvalRunResult" },
     "createdAt": { "type": "string", "format": "date-time" },
-    "framework": { "enum": ["adk", "langgraph"] },
+    "framework": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,62}$", "description": "The agent's framework: a default (adk, langgraph) or a plugin framework name." },
     "trajectory": { "enum": ["business", "strict"] },
     "status": { "$ref": "#/$defs/runStatus" },
     "summary": { "$ref": "#/$defs/summary" },

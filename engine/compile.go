@@ -286,10 +286,8 @@ func validateCompiledCompatibility(manifest CompiledManifest) error {
 	}
 	// The package identity is retained separately from the framework name so an
 	// engine can diagnose dependency drift without importing the Python runtime.
-	selected, _ := frameworks.Lookup(manifest.Framework.Name)
-	expectedDistribution := selected.Distribution
-	if manifest.Framework.Distribution != expectedDistribution {
-		return fmt.Errorf("compiled manifest framework distribution %q does not match %q", manifest.Framework.Distribution, expectedDistribution)
+	if err := validateCompiledDistribution(manifest.Framework); err != nil {
+		return err
 	}
 	if strings.TrimSpace(manifest.Framework.Version) == "" {
 		return fmt.Errorf("compiled manifest framework version cannot be empty")
@@ -304,6 +302,24 @@ func validateCompiledCompatibility(manifest CompiledManifest) error {
 		return err
 	}
 	return validateCompiledCrons(manifest.Name, manifest.Crons, manifest.Tasks)
+}
+
+// validateCompiledDistribution checks the recorded framework package. A default
+// framework must match this release's catalogue. A plugin framework is not in
+// the catalogue, so the engine accepts the distribution the Python compiler
+// read from the installed adapter's framework.json, provided it is well formed.
+func validateCompiledDistribution(framework CompiledFramework) error {
+	selected, known := frameworks.Lookup(framework.Name)
+	if !known {
+		if !frameworks.ValidDistribution(framework.Distribution) {
+			return fmt.Errorf("compiled manifest framework distribution %q is not a valid package name", framework.Distribution)
+		}
+		return nil
+	}
+	if framework.Distribution != selected.Distribution {
+		return fmt.Errorf("compiled manifest framework distribution %q does not match %q", framework.Distribution, selected.Distribution)
+	}
+	return nil
 }
 
 var compiledTaskNamePattern = regexp.MustCompile(`^harnest\.[A-Za-z_][A-Za-z0-9_]*\.tasks\.(cron\.)?[A-Za-z_][A-Za-z0-9_]*$`)

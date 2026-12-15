@@ -5,6 +5,9 @@ package main
 import (
 	"fmt"
 	"strings"
+
+	"harnest.dev/harnest/engine"
+	"harnest.dev/harnest/internal/frameworks"
 )
 
 type environmentProfile string
@@ -62,10 +65,7 @@ func (p environmentProfile) requirementsLockFile() string {
 func (p environmentProfile) wheelExtras(
 	framework string, plan runtimeDependencyPlan,
 ) []string {
-	extras := []string{framework}
-	if plan.HasMCP {
-		extras = append(extras, framework+"-mcp")
-	}
+	extras := frameworkWheelExtras(framework, plan.HasMCP)
 	if p == developmentEnvironmentProfile || (p == evalEnvironmentProfile && plan.CustomEvalOnly) {
 		extras = append(extras, "test")
 	}
@@ -73,4 +73,41 @@ func (p environmentProfile) wheelExtras(
 		extras = append(extras, "eval")
 	}
 	return extras
+}
+
+// frameworkWheelExtras names the Harnest wheel extras that install a default
+// framework. A plugin framework has no Harnest extra: the package named in
+// spec.framework.package brings its adapter and SDK (including any MCP support).
+func frameworkWheelExtras(framework string, mcp bool) []string {
+	selected, ok := frameworks.Lookup(framework)
+	if !ok || selected.InstallExtra == "" {
+		return []string{}
+	}
+	extras := []string{selected.InstallExtra}
+	if mcp {
+		extras = append(extras, selected.InstallExtra+"-mcp")
+	}
+	return extras
+}
+
+// harnestRequirement renders the Harnest requirement line, omitting the
+// brackets when a plugin-only environment selects no extras.
+func harnestRequirement(extras []string, location string) string {
+	name := "harnest"
+	if len(extras) > 0 {
+		name += "[" + strings.Join(extras, ",") + "]"
+	}
+	if location == "" {
+		return name
+	}
+	return name + " @ " + location
+}
+
+// frameworkPackageRequirements returns the plugin adapter requirement an agent
+// environment installs alongside Harnest; default frameworks need none.
+func frameworkPackageRequirements(framework engine.AgentFramework) []string {
+	if framework.Package == "" {
+		return []string{}
+	}
+	return []string{framework.Package}
 }

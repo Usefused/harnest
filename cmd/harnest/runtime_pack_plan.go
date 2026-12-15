@@ -74,6 +74,7 @@ func appendAgentRuntimePlan(result *runtimePackPlan, directory string, embedded 
 	if pin != "" {
 		result.Pins = append(result.Pins, pin)
 	}
+	result.Pins = append(result.Pins, frameworkPackageRequirements(bundle.Config.Spec.Framework)...)
 	plan, err := inspectCompileDependencyPlan(bundle)
 	if err != nil {
 		return err
@@ -99,6 +100,7 @@ func appendAgentRuntimePlan(result *runtimePackPlan, directory string, embedded 
 // runtimePackInput binds dependency declarations, not source paths or unrelated agent code.
 func runtimePackInput(bundle engine.Bundle, plan runtimeDependencyPlan) (string, error) {
 	requirements := append([]string{}, plan.CompileRequirements...)
+	requirements = append(requirements, frameworkPackageRequirements(bundle.Config.Spec.Framework)...)
 	for _, project := range plan.ProjectFiles {
 		values, err := projectRuntimeRequirements(project, "runtime pack")
 		if err != nil {
@@ -140,7 +142,7 @@ func uniqueSorted(values []string) []string {
 // writePackRequirements includes the release wheel, embedded pack packages, and leaves provider resolution to uv.
 func writePackRequirements(root, wheel string, plan runtimePackPlan) (string, error) {
 	filename := filepath.Join(root, "runtime.in")
-	requirement := fmt.Sprintf("harnest[%s] @ %s\n", strings.Join(plan.Requirements, ","), runtimeWheelURI(wheel))
+	requirement := harnestRequirement(plan.Requirements, runtimeWheelURI(wheel)) + "\n"
 	requirements := append(append([]string{}, plan.Pins...), plan.CompileRequirements...)
 	for _, entry := range plan.PackWheels {
 		wheelPath := filepath.Join(plan.PackWheelsDir, filepath.Base(entry.Filename))

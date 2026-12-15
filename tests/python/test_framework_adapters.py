@@ -9,9 +9,13 @@ from contextlib import contextmanager
 from contextvars import copy_context
 import tempfile
 from dataclasses import replace
+import importlib
 import importlib.util
+from importlib import metadata as importlib_metadata
 import inspect
+import json
 from pathlib import Path
+import sys
 import re
 import tomllib
 import unittest
@@ -30,7 +34,9 @@ from harnest.frameworks import (
     get_framework,
     shared_runtime_requirements,
 )
-from harnest.frameworks import registry
+from harnest.frameworks import UnknownFrameworkError, registry
+from harnest.frameworks.base import adapter_contract_gaps
+from harnest.testing import assert_framework_adapter
 from harnest.frameworks.context import current_framework, framework_scope
 from harnest.bundle import compile_application
 from harnest._library import release_authored_library
@@ -43,22 +49,6 @@ from harnest.tokens import TokenPolicy, TokenRequest
 
 _ROOT = Path(__file__).resolve().parents[2]
 
-# Each capability promises callers an optional hook; declaring one without
-# implementing its hooks would fail only when a user reaches that feature.
-_CAPABILITY_HOOKS = {
-    Capability.GRAPHS: ("lower_graph",),
-    Capability.FRAMEWORK_API_SERVER: ("exposes_framework_server", "build_framework_server"),
-    Capability.FRAMEWORK_SESSION_SERVICE: ("host_sessions", "accepts_framework_session_store"),
-    Capability.EVALS: ("run_builtin_evals", "playground_eval_agent_module"),
-}
-
-
-def _overrides(adapter: FrameworkAdapter, hook: str) -> bool:
-    """Report whether an adapter replaces the base implementation of one hook."""
-
-    return getattr(type(adapter), hook) is not getattr(FrameworkAdapter, hook)
-
-
 class RegisteredFrameworkContractTests(unittest.TestCase):
     def test_every_registered_framework_has_a_complete_adapter(self):
         for name in framework_names():
@@ -66,12 +56,14 @@ class RegisteredFrameworkContractTests(unittest.TestCase):
                 adapter = get_framework(name)
                 self.assertIsInstance(adapter, FrameworkAdapter)
                 self.assertFalse(inspect.isabstract(type(adapter)))
-                for capability in adapter.metadata.capabilities:
-                    for hook in _CAPABILITY_HOOKS.get(capability, ()):
-                        self.assertTrue(
-                            _overrides(adapter, hook),
-                            f"{name} declares {capability.value} but keeps base {hook}",
-                        )
+                # The same rule the registry enforces at load time (CAPABILITY_HOOKS).
+                self.assertEqual(adapter_contract_gaps(type(adapter), adapter.metadata.capabilities), ())
+
+    def test_defaults_pass_the_plugin_author_contract_check(self):
+        """The public helper accepts the defaults, including their import-weight check."""
+        for name in registry.default_adapter_names():
+            with self.subTest(framework=name):
+                self.assertEqual(assert_framework_adapter(name), framework_metadata()[name])
 
     def test_frameworks_without_a_capability_report_it_clearly(self):
         adapter = get_framework("langgraph")
@@ -108,10 +100,32 @@ class RegisteredFrameworkContractTests(unittest.TestCase):
         found = {**_python_framework_literals(names), **_go_framework_literals(names)}
         self.assertEqual(found, expected)
 
-    def test_go_cli_embeds_identical_metadata(self):
-        canonical = _ROOT / "src/harnest/frameworks/frameworks.json"
+    def test_go_cli_embeds_the_generated_default_catalogue(self):
+        """The Go CLI validates projects before Python exists, so it embeds the defaults."""
+        catalogue = _load_script("framework_catalogue")
         embedded = _ROOT / "internal/frameworks/frameworks.json"
-        self.assertEqual(canonical.read_bytes(), embedded.read_bytes())
+        self.assertEqual(
+            embedded.read_text(encoding="utf-8"),
+            catalogue.render_catalogue(),
+            "run python scripts/framework_catalogue.py",
+        )
+
+    def test_defaults_register_like_plugins_from_their_own_metadata(self):
+        """Each default adapter's metadata is the framework.json in its package."""
+        for name in registry.default_adapter_names():
+            with self.subTest(framework=name):
+                package = type(get_framework(name)).__module__.rpartition(".")[0]
+                declared = json.loads(
+                    (_ROOT / "src" / Path(*package.split(".")) / "framework.json").read_text()
+                )
+                self.assertEqual(declared["name"], name)
+                self.assertEqual(framework_metadata()[name].distribution, declared["distribution"])
+
+    def test_config_schema_offers_exactly_the_default_frameworks(self):
+        config = json.loads((_ROOT / "schemas/config.schema.json").read_text())
+        framework = config["properties"]["spec"]["properties"]["framework"]
+        self.assertEqual(framework["properties"]["name"]["anyOf"][0]["enum"], list(registry.default_adapter_names()))
+        self.assertEqual(framework["if"]["properties"]["name"]["enum"], list(registry.default_adapter_names()))
 
     def test_postgres_schema_is_framework_neutral(self):
         """Framework registration no longer requires a database schema migration."""
@@ -206,27 +220,76 @@ class _EchoFramework(FrameworkAdapter):
         return list(schemas)
 
 
+def _load_script(name):
+    """Import one repository script by file path."""
+
+    spec = importlib.util.spec_from_file_location(name, _ROOT / "scripts" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _clear_registry_caches():
+    """Forget discovered adapters so the next lookup rescans entry points."""
+
+    for cached in (registry._discovery, registry.framework_metadata, registry.get_framework):
+        cached.cache_clear()
+
+
+_ECHO_METADATA = {
+    "name": "echo",
+    "display_name": "Echo",
+    "distribution": "echo-framework",
+    "versions": ">=1,<2",
+    "requirements": ["echo-framework>=1,<2"],
+    "capabilities": [],
+}
+
+
+@contextmanager
+def _installed_plugins(plugins):
+    """Install adapter packages through the ``harnest.frameworks`` entry-point group.
+
+    ``plugins`` maps an entry-point name to ``(package, metadata, adapter source)``.
+    Yield the import root so tests can customize packages before discovery.
+    Each package holds ``framework.json`` and ``adapter.py`` as an installed distribution would.
+    """
+
+    with tempfile.TemporaryDirectory() as directory:
+        points = []
+        for name, (package, metadata, source) in plugins.items():
+            root = Path(directory) / package
+            root.mkdir()
+            (root / "__init__.py").write_text("")
+            (root / "framework.json").write_text(json.dumps(metadata))
+            (root / "adapter.py").write_text(source)
+            points.append(
+                importlib_metadata.EntryPoint(name=name, value=f"{package}.adapter:Adapter", group=registry.ENTRY_POINT_GROUP)
+            )
+        sys.path.insert(0, directory)
+        _clear_registry_caches()
+        try:
+            with patch.object(registry, "_plugin_entry_points", return_value=points):
+                yield Path(directory)
+        finally:
+            sys.path.remove(directory)
+            for package, _, _ in plugins.values():
+                for module in [key for key in sys.modules if key == package or key.startswith(package + ".")]:
+                    del sys.modules[module]
+            _clear_registry_caches()
+
+
+# A plugin that subclasses the contract but implements no hooks.
+_ABSTRACT_ADAPTER = "from harnest.frameworks import FrameworkAdapter\n\nclass Adapter(FrameworkAdapter):\n    pass\n"
+
+
 @contextmanager
 def _registered_echo_framework():
-    """Register the fixture the same way an in-tree framework is registered."""
+    """Register the fixture as a plugin, the same way any third-party adapter is."""
 
-    metadata = replace(
-        framework_metadata()["langgraph"],
-        name="echo",
-        display_name="Echo",
-        distribution="echo-framework",
-        capabilities=frozenset(),
-    )
-    extended = {**framework_metadata(), "echo": metadata}
-    adapters = {**registry._ADAPTERS, "echo": f"{__name__}:_EchoFramework"}
-    registry.get_framework.cache_clear()
-    try:
-        with patch.object(registry, "framework_metadata", return_value=extended), patch.object(
-            registry, "_ADAPTERS", adapters
-        ):
-            yield get_framework("echo")
-    finally:
-        registry.get_framework.cache_clear()
+    source = f"from {__name__} import _EchoFramework as Adapter\n"
+    with _installed_plugins({"echo": ("echo_plugin", _ECHO_METADATA, source)}):
+        yield get_framework("echo")
 
 
 class NewFrameworkExtensibilityTests(unittest.TestCase):
@@ -276,6 +339,144 @@ class NewFrameworkExtensibilityTests(unittest.TestCase):
             result = asyncio.run(exercise())
             self.assertEqual(result.text, "hello")
             self.assertEqual(result.metadata["model_adapter"], "echo-model")
+
+    def test_plugin_metadata_comes_from_its_package(self):
+        with _registered_echo_framework() as adapter:
+            self.assertEqual(adapter.metadata.distribution, "echo-framework")
+            self.assertEqual(adapter.metadata.install_extra, "")
+            self.assertEqual(framework_names()[: len(registry.default_adapter_names())], registry.default_adapter_names())
+            self.assertNotIn("echo", registry.default_adapter_names())
+
+    def test_unusable_plugins_are_reported_without_breaking_other_frameworks(self):
+        echo = f"from {__name__} import _EchoFramework as Adapter\n"
+        default = registry.default_adapter_names()[0]
+        plugins = {
+            "renamed": ("renamed_plugin", {**_ECHO_METADATA, "name": "other"}, echo),
+            default: ("shadow_plugin", {**_ECHO_METADATA, "name": default}, echo),
+            "future": ("future_plugin", {**_ECHO_METADATA, "name": "future", "capabilities": ["time-travel"]}, echo),
+            "notadapter": ("object_plugin", {**_ECHO_METADATA, "name": "notadapter"}, "Adapter = object\n"),
+        }
+        with self.assertLogs(registry.__name__, level="WARNING"), _installed_plugins(plugins):
+            self.assertNotIn("renamed", framework_names())
+            self.assertNotIn("future", framework_names())
+            self.assertEqual(type(get_framework(default)).__module__.split(".")[:2], ["harnest", "frameworks"])
+            with self.assertRaisesRegex(UnknownFrameworkError, "declares framework 'other'"):
+                registry.require_framework("renamed")
+            with self.assertRaisesRegex(UnknownFrameworkError, "unknown capability"):
+                get_framework("future")
+            with self.assertRaisesRegex(UnknownFrameworkError, "not a FrameworkAdapter subclass"):
+                get_framework("notadapter")
+
+    def test_plugin_initializer_failure_is_isolated_during_discovery(self):
+        """A crashing package must leave defaults and later plugins usable."""
+        defaults = registry.default_adapter_names()
+        echo = f"from {__name__} import _EchoFramework as Adapter\n"
+        plugins = {
+            "broken": ("broken_plugin", {**_ECHO_METADATA, "name": "broken"}, echo),
+            "echo": ("echo_plugin", _ECHO_METADATA, echo),
+        }
+        with _installed_plugins(plugins) as root:
+            # Reading package resources executes __init__.py before adapter.py loads.
+            (root / "broken_plugin" / "__init__.py").write_text('raise RuntimeError("plugin startup failed")\n')
+            with self.assertLogs(registry.__name__, level="WARNING") as logs:
+                self.assertEqual(framework_names(), (*defaults, "echo"))
+            self.assertIsInstance(get_framework(defaults[0]), FrameworkAdapter)
+            self.assertIsInstance(get_framework("echo"), _EchoFramework)
+            with self.assertRaisesRegex(UnknownFrameworkError, "broken.*plugin startup failed") as failure:
+                get_framework("broken")
+            self.assertEqual([record.getMessage() for record in logs.records], [str(failure.exception)])
+
+    def test_runtime_checks_skip_broken_adapters_but_explicit_selection_still_fails(self):
+        """Lazy import and contract failures must not disable later adapters."""
+        from harnest.agent.approval import _bound_arguments
+        from harnest.durable import is_framework_suspension
+        from harnest.sandbox_runtime import validate_backend
+
+        plugins = {
+            "broken": ("broken_plugin", {**_ECHO_METADATA, "name": "broken"}, 'raise RuntimeError("import failed")\n'),
+            "partial": ("partial_plugin", {**_ECHO_METADATA, "name": "partial"}, _ABSTRACT_ADAPTER),
+            "echo": ("echo_plugin", _ECHO_METADATA, f"from {__name__} import _EchoFramework as Adapter\n"),
+        }
+        with _installed_plugins(plugins):
+            echo = get_framework("echo")
+            context, executor = object(), object()
+            pause = RuntimeError("pause")
+            with (
+                patch.object(echo, "is_suspension", side_effect=lambda error: error is pause),
+                patch.object(echo, "is_injected_tool_context", side_effect=lambda value: value is context),
+                patch.object(echo, "is_framework_code_executor", side_effect=lambda value: value is executor),
+                self.assertLogs(registry.__name__, level="WARNING") as logs,
+            ):
+                self.assertTrue(is_framework_suspension(pause))
+                self.assertFalse(is_framework_suspension(ValueError()))
+                self.assertEqual(_bound_arguments({"ctx": context, "amount": 10}), {"amount": 10})
+                self.assertIs(validate_backend(executor), executor)
+                with self.assertRaisesRegex(TypeError, "sandbox provider must return"):
+                    validate_backend(object())
+
+            # Repeated checks across all three callers should warn once per failed adapter.
+            self.assertEqual(len(logs.records), 2)
+            self.assertRegex(logs.output[0], "broken.*import failed")
+            self.assertRegex(logs.output[1], "partial.*required hooks")
+            with self.assertRaisesRegex(RuntimeError, "import failed"):
+                get_framework("broken")
+            with self.assertRaisesRegex(UnknownFrameworkError, "required hooks"):
+                get_framework("partial")
+
+    def test_runtime_checks_propagate_builtin_load_and_plugin_hook_errors(self):
+        """Only third-party load failures are optional during a runtime check."""
+        from harnest.durable import is_framework_suspension
+
+        # Start with fresh registrations so an earlier check cannot mask a failed load.
+        with _installed_plugins({}), patch.object(registry, "get_framework", side_effect=RuntimeError("bad default")):
+            with self.assertRaisesRegex(RuntimeError, "bad default"):
+                is_framework_suspension(ValueError())
+
+        with _registered_echo_framework() as echo:
+            with patch.object(echo, "is_suspension", side_effect=RuntimeError("hook failed")):
+                with self.assertRaisesRegex(RuntimeError, "hook failed"):
+                    is_framework_suspension(ValueError())
+
+    def test_incomplete_adapters_are_rejected_when_they_load(self):
+        """A plugin missing hooks fails at load, naming the adapter and the hooks."""
+        echo = f"from {__name__} import _EchoFramework as Adapter\n"
+        plugins = {
+            "partial": ("partial_plugin", {**_ECHO_METADATA, "name": "partial"}, _ABSTRACT_ADAPTER),
+            "grapher": ("grapher_plugin", {**_ECHO_METADATA, "name": "grapher", "capabilities": ["graphs"]}, echo),
+        }
+        with _installed_plugins(plugins):
+            with self.assertRaisesRegex(UnknownFrameworkError, r"partial_plugin.adapter:Adapter .*required hooks: .*lower_agent"):
+                get_framework("partial")
+            with self.assertRaisesRegex(UnknownFrameworkError, "declares 'graphs' without overriding: lower_graph"):
+                get_framework("grapher")
+            self.assertIn("partial", framework_names())
+
+    def test_contract_helper_reports_every_problem_to_plugin_authors(self):
+        echo = f"from {__name__} import _EchoFramework as Adapter\n"
+        plugins = {
+            "echo": ("echo_plugin", _ECHO_METADATA, echo),
+            "partial": ("partial_plugin", {**_ECHO_METADATA, "name": "partial", "capabilities": ["evals"]}, _ABSTRACT_ADAPTER),
+            "heavy": ("heavy_plugin", {**_ECHO_METADATA, "name": "heavy", "doctor_modules": [{"module": "wave", "distribution": "wave"}]},
+                      "import wave\n" + echo),
+            "broken": ("broken_plugin", {"name": "broken"}, echo),
+            "self": ("self_plugin", {**_ECHO_METADATA, "name": "self", "doctor_modules": [{"module": "self_plugin", "distribution": "self-plugin"}]}, echo),
+        }
+        with self.assertLogs(registry.__name__, level="WARNING"), _installed_plugins(plugins):
+            self.assertEqual(assert_framework_adapter("echo_plugin.adapter:Adapter").name, "echo")
+            # Listing the adapter's own package as a doctor module is not an SDK import.
+            self.assertEqual(assert_framework_adapter("self_plugin.adapter:Adapter").name, "self")
+            with self.assertRaisesRegex(AssertionError, r"required hooks: .*declares 'evals' without overriding: evaluator"):
+                assert_framework_adapter("partial")
+            # A class is checked against the framework.json beside its own module.
+            partial_class = importlib.import_module("partial_plugin.adapter").Adapter
+            with self.assertRaisesRegex(AssertionError, "partial_plugin.adapter:Adapter .*required hooks"):
+                assert_framework_adapter(partial_class)
+            with self.assertRaisesRegex(AssertionError, r"imports SDK modules \['wave'\]"):
+                assert_framework_adapter("heavy_plugin.adapter:Adapter")
+            with self.assertRaisesRegex(AssertionError, "missing"):
+                assert_framework_adapter("broken_plugin.adapter:Adapter")
+            with self.assertRaisesRegex(AssertionError, "not a registered framework"):
+                assert_framework_adapter("missing")
 
     def test_optional_hooks_fail_with_a_named_feature(self):
         with _registered_echo_framework() as adapter:

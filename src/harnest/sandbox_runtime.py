@@ -143,16 +143,16 @@ class SandboxRuntime:
 def validate_backend(
     value: Any, *, network_policy: SandboxNetworkPolicy | None = None,
 ) -> Any:
-    """Accept supported executors and validate explicit policy before execution."""
+    """Validate portable or recognized native executors and their network policy."""
     if isinstance(value, SandboxBackend) and callable(value.execute):
         _validate_network_capabilities(value, network_policy)
         return value
     # Portable providers do not require importing any framework. A framework's
     # native code executor is accepted only when the portable protocol is absent.
-    from .frameworks.registry import framework_names, get_framework
+    from .frameworks.registry import iter_probe_adapters
 
-    adapters = [get_framework(name) for name in framework_names()]
-    for adapter in adapters:
+    labels = []
+    for adapter in iter_probe_adapters():
         if adapter.is_framework_code_executor(value):
             if network_policy is not None:
                 raise SandboxPolicyUnsupportedError(
@@ -160,8 +160,9 @@ def validate_backend(
                     "cannot declare Harnest network-policy capabilities"
                 )
             return value
-    labels = [adapter.framework_code_executor_label for adapter in adapters]
-    accepted = " or ".join(["SandboxBackend", *(label for label in labels if label)])
+        if adapter.framework_code_executor_label:
+            labels.append(adapter.framework_code_executor_label)
+    accepted = " or ".join(["SandboxBackend", *labels])
     raise TypeError(f"sandbox provider must return {accepted}")
 
 

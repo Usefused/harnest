@@ -4,7 +4,7 @@ import json
 import platform
 import sys
 
-# argv[1] carries the selected framework's modules from frameworks.json.
+# argv[1] carries the selected framework's modules from its framework.json.
 framework_modules = json.loads(sys.argv[1])
 dependencies = [
     ("harnest", "harnest"),

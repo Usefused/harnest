@@ -1,21 +1,73 @@
 package frameworks
 
 import (
-	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 )
 
-// The Python compiler owns the canonical file; the Go copy must match it
-// byte-for-byte so both halves of a release agree on every framework.
-func TestEmbeddedMetadataMatchesPythonSource(t *testing.T) {
-	canonical, err := os.ReadFile(filepath.Join("..", "..", "src", "harnest", "frameworks", "frameworks.json"))
+// readSourceJSON decodes one Python-owned metadata file from the source tree.
+func readSourceJSON(t *testing.T, value any, parts ...string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(append([]string{"..", "..", "src"}, parts...)...))
 	if err != nil {
-		t.Fatalf("read canonical frameworks.json: %v", err)
+		t.Fatalf("read %s: %v", filepath.Join(parts...), err)
 	}
-	if !bytes.Equal(canonical, embedded) {
-		t.Fatal("internal/frameworks/frameworks.json differs from src/harnest/frameworks/frameworks.json; copy the canonical file")
+	if err := json.Unmarshal(data, value); err != nil {
+		t.Fatalf("decode %s: %v", filepath.Join(parts...), err)
+	}
+}
+
+// The embedded catalogue is generated from the Python sources; this fails when
+// it is stale (run python scripts/framework_catalogue.py).
+func TestEmbeddedCatalogueMatchesPythonSources(t *testing.T) {
+	var release struct {
+		DefaultFramework          string   `json:"default_framework"`
+		SharedRuntimeRequirements []string `json:"shared_runtime_requirements"`
+		DefaultAdapters           []string `json:"default_adapters"`
+	}
+	readSourceJSON(t, &release, "harnest", "frameworks", "frameworks.json")
+	if release.DefaultFramework != metadata.DefaultFramework ||
+		!slices.Equal(release.SharedRuntimeRequirements, metadata.SharedRuntimeRequirements) ||
+		len(release.DefaultAdapters) != len(metadata.Frameworks) {
+		t.Fatal("internal/frameworks/frameworks.json is stale; run python scripts/framework_catalogue.py")
+	}
+	for index, adapter := range release.DefaultAdapters {
+		module, _, _ := strings.Cut(adapter, ":")
+		parts := strings.Split(module, ".")
+		var declared Framework
+		readSourceJSON(t, &declared, append(parts[:len(parts)-1], "framework.json")...)
+		if !reflect.DeepEqual(declared, metadata.Frameworks[index]) {
+			t.Fatalf("catalogue entry %d differs from %s framework.json; run python scripts/framework_catalogue.py", index, module)
+		}
+	}
+}
+
+func TestValidateSelectionSeparatesDefaultsFromPlugins(t *testing.T) {
+	cases := []struct {
+		name, pkg string
+		ok        bool
+	}{
+		{"adk", "", true},
+		{"adk", "harnest-adk>=1", false},
+		{"crewai", "harnest-crewai>=0.1,<1", true},
+		{"crewai", "", false},
+		{"crewai", "--index-url=https://example.test", false},
+		{"crewai", "harnest-crewai\n--pre", false},
+		{"CrewAI", "harnest-crewai", false},
+	}
+	for _, item := range cases {
+		err := ValidateSelection(item.name, item.pkg)
+		if (err == nil) != item.ok {
+			t.Errorf("ValidateSelection(%q, %q) = %v, want ok=%v", item.name, item.pkg, err, item.ok)
+		}
+	}
+	if IsPlugin("adk") || !IsPlugin("crewai") {
+		t.Fatal("IsPlugin must be true only outside the default catalogue")
 	}
 }
 

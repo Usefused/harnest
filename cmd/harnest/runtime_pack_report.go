@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 
 	"harnest.dev/harnest/internal/agentpack"
 )
@@ -57,7 +56,7 @@ func packRequirementReasons(plan runtimePackPlan) ([]packRequirementReason, erro
 		}
 		result = appendRequirementReasons(result, dependencyPlan.CompileRequirements, filepath.Base(bundle.Directory)+"/"+compileSelectionFile+":extras")
 	}
-	result = appendRequirementReasons(result, []string{"harnest[" + strings.Join(plan.Requirements, ",") + "]"}, "Harnest compiler")
+	result = appendRequirementReasons(result, []string{harnestRequirement(plan.Requirements, "")}, "Harnest compiler")
 	return canonicalRequirementReasons(result), nil
 }
 

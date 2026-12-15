@@ -1,0 +1,33 @@
+{
+  "name": "langgraph",
+  "display_name": "LangGraph",
+  "distribution": "langgraph",
+  "versions": ">=1.2,<2",
+  "install_extra": "langgraph",
+  "requirements": [
+    "langgraph>=1.2,<2",
+    "langchain>=1.3,<2",
+    "langchain-litellm>=0.7,<1"
+  ],
+  "mcp_requirements": [
+    "langchain-mcp-adapters>=0.3,<1"
+  ],
+  "doctor_modules": [
+    {
+      "module": "langgraph",
+      "distribution": "langgraph"
+    },
+    {
+      "module": "langchain",
+      "distribution": "langchain"
+    },
+    {
+      "module": "langchain_litellm",
+      "distribution": "langchain-litellm"
+    }
+  ],
+  "capabilities": [
+    "graphs",
+    "evals"
+  ]
+}

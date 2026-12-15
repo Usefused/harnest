@@ -15,6 +15,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 Everything framework-specific. One package per framework; see docs/frameworks.md.
 
 - [`frameworks/__init__.py`](../../src/harnest/frameworks/__init__.py): Framework adapters: one package per supported agent framework.
+- [`frameworks/__main__.py`](../../src/harnest/frameworks/__main__.py): Command-line entry the Go CLI runs inside an agent environment for framework facts.
 - [`frameworks/adk/__init__.py`](../../src/harnest/frameworks/adk/__init__.py): Google ADK adapter and the ADK-native types authors use directly.
 - [`frameworks/adk/_warnings.py`](../../src/harnest/frameworks/adk/_warnings.py): Narrow warning filters for ADK features owned by Harnest integrations.
 - [`frameworks/adk/adapter.py`](../../src/harnest/frameworks/adk/adapter.py): Google ADK adapter: how Harnest compiles, serves, and evaluates ADK agents.
@@ -55,7 +56,8 @@ Everything framework-specific. One package per framework; see docs/frameworks.md
 - [`frameworks/langgraph/storage.py`](../../src/harnest/frameworks/langgraph/storage.py): LangGraph-native storage types authors use in advanced mode.
 - [`frameworks/langgraph/tokens.py`](../../src/harnest/frameworks/langgraph/tokens.py): LangChain middleware for optional managed-agent token policies.
 - [`frameworks/lazy.py`](../../src/harnest/frameworks/lazy.py): Lazy public exports for framework packages, so importing one never imports its SDK.
-- [`frameworks/registry.py`](../../src/harnest/frameworks/registry.py): The in-tree registry of framework adapters.
+- [`frameworks/registry.py`](../../src/harnest/frameworks/registry.py): The registry of framework adapters: Harnest's defaults plus installed plugins.
+- [`frameworks/scaffold.py`](../../src/harnest/frameworks/scaffold.py): Read the ``harnest init`` starter files a framework adapter ships.
 
 ### Compiler
 
@@ -356,6 +358,7 @@ harnest test, the unified evaluation API and its engines (evaluators/), eval cap
 - [`testing.py`](../../src/harnest/testing.py): Pytest integration for import-free authored agent tests.
 - [`testing_channels.py`](../../src/harnest/testing_channels.py): Reusable conformance checks shipped for custom durable channel storage providers.
 - [`testing_durability.py`](../../src/harnest/testing_durability.py): Reusable conformance checks shipped for custom durability store providers.
+- [`testing_frameworks.py`](../../src/harnest/testing_frameworks.py): Contract check that framework adapter authors run in their own test suites.
 - [`testing_memory.py`](../../src/harnest/testing_memory.py): Reusable database conformance tests for custom explicit-memory providers.
 - [`testing_storage.py`](../../src/harnest/testing_storage.py): Reusable conformance checks shipped for custom durable storage providers.
 
@@ -497,6 +500,7 @@ Small helpers used across areas.
 - [`ci_changes.py`](../../scripts/ci_changes.py): Select core and extension checks within the single branch-validation workflow.
 - [`codebase_map.py`](../../scripts/codebase_map.py): Generate docs/codebase/files.md, the one-line map of every Harnest source file.
 - [`finalize_release_changelog.py`](../../scripts/finalize_release_changelog.py): Fold authored Unreleased notes into a Release Please version section.
+- [`framework_catalogue.py`](../../scripts/framework_catalogue.py): Generate the Go CLI's catalogue of default framework adapters.
 - [`live_test_dynamic_approval.py`](../../scripts/live_test_dynamic_approval.py): Live HTTP probe for dynamic approval in a compiled Harnest server.
 - [`live_test_telemetry_exporters.py`](../../scripts/live_test_telemetry_exporters.py): Live OTLP fan-out probe for one compiled Harnest agent.
 - [`package_windows_release.py`](../../scripts/package_windows_release.py): Build MSI assets from checksum-verified Windows binaries in an existing release.
@@ -615,6 +619,7 @@ Small helpers used across areas.
 - [`init.go`](../../cmd/harnest/init.go): `harnest init`: creates a new agent from a scaffold profile, a template, or a pack.
 - [`init_examples.go`](../../cmd/harnest/init_examples.go): Example files `harnest init` writes into a managed agent's optional folders.
 - [`init_guides.go`](../../cmd/harnest/init_guides.go): README guides `harnest init` writes into each optional agent folder.
+- [`init_plugin.go`](../../cmd/harnest/init_plugin.go): harnest init for plugin frameworks: shared scaffold, package install, then the plugin's own starter files.
 - [`local_package.go`](../../cmd/harnest/local_package.go): Copies a local package tree (plugin or extension) into an agent safely: no links, no paths outside the tree.
 - [`main.go`](../../cmd/harnest/main.go): Entry point of the `harnest` CLI.
 - [`mcp.go`](../../cmd/harnest/mcp.go): `harnest mcp`: forwards MCP operations to the Python runtime.
@@ -723,7 +728,7 @@ Small helpers used across areas.
 
 ### internal/frameworks/
 
-- [`frameworks.go`](../../internal/frameworks/frameworks.go): Package frameworks exposes the release-owned agent framework metadata shared with the Python compiler.
+- [`frameworks.go`](../../internal/frameworks/frameworks.go): Package frameworks exposes the catalogue of default agent framework adapters and validates framework selections, including plugin frameworks.
 
 ### internal/packbinary/
 

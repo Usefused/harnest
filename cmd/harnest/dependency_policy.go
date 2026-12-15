@@ -37,7 +37,7 @@ func validateAgentDependencyPolicyWithPack(bundle engine.Bundle, embedded *packb
 	if err := toml.Unmarshal(contents, &document); err != nil {
 		return fmt.Errorf("parse agent pyproject.toml: %w", err)
 	}
-	owned, err := compilerOwnedDistributions(bundle.Config.Spec.Framework.Name)
+	owned, err := compilerOwnedDistributions(bundle.Config.Spec.Framework)
 	if err != nil {
 		return err
 	}
@@ -126,11 +126,18 @@ func rejectCompilerOwnedRequirement(requirement, source string, owned map[string
 	)
 }
 
-func compilerOwnedDistributions(selectedFramework string) (map[string]struct{}, error) {
-	if _, err := compatibilityForFramework(selectedFramework); err != nil {
+// compilerOwnedDistributions lists packages the compiler installs for this
+// agent, which authored projects may not also declare. A plugin framework's
+// adapter package is owned by spec.framework.package.
+func compilerOwnedDistributions(selected engine.AgentFramework) (map[string]struct{}, error) {
+	if err := frameworks.ValidateSelection(selected.Name, selected.Package); err != nil {
 		return nil, err
 	}
-	return allCompilerOwnedDistributions(), nil
+	owned := allCompilerOwnedDistributions()
+	for _, requirement := range frameworkPackageRequirements(selected) {
+		owned[normalizedRequirementName(requirement)] = struct{}{}
+	}
+	return owned, nil
 }
 
 // allCompilerOwnedDistributions identifies packages supplied by Harnest runtime profiles.

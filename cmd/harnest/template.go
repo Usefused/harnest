@@ -571,7 +571,8 @@ func validateTemplateAgent(resources map[string][]byte) (string, error) {
 		Kind string `yaml:"kind"`
 		Spec struct {
 			Framework struct {
-				Name string `yaml:"name"`
+				Name    string `yaml:"name"`
+				Package string `yaml:"package"`
 			} `yaml:"framework"`
 			Runtime struct {
 				DependencyFile string `yaml:"dependencyFile"`
@@ -585,8 +586,8 @@ func validateTemplateAgent(resources map[string][]byte) (string, error) {
 		return "", fmt.Errorf("template config.yaml must declare kind: Agent")
 	}
 	framework := document.Spec.Framework.Name
-	if !frameworks.Known(framework) {
-		return "", fmt.Errorf("template config.yaml must select an %s framework", frameworks.Choices())
+	if err := frameworks.ValidateSelection(framework, document.Spec.Framework.Package); err != nil {
+		return "", fmt.Errorf("template config.yaml: %w", err)
 	}
 	if dependency := document.Spec.Runtime.DependencyFile; dependency != "" {
 		if _, ok := resources[dependency]; !ok {

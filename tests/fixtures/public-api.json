@@ -571,6 +571,7 @@
     "MemoryStoreConformanceMixin",
     "SmokeClient",
     "TaskStoreConformanceMixin",
+    "assert_framework_adapter",
     "run_agent_tests"
   ],
   "harnest.tokens": [

@@ -229,8 +229,8 @@ _FLAT_ROOT_IMPORTS = {
     for domain, names in _FLAT_ROOT_IMPORT_GROUPS.items()
     for name in names
 }
-# Framework packages are owned by the compiler and pinned per release in
-# frameworks.json, so upgrades never copy them into project requirements.
+# Framework packages are owned by the compiler and pinned in each adapter's
+# framework.json, so upgrades never copy them into project requirements.
 _FRAMEWORK_DEPENDENCIES = {
     name: metadata.requirements + metadata.mcp_requirements
     for name, metadata in framework_metadata().items()

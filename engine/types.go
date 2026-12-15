@@ -107,6 +107,10 @@ type AgentInterfaces struct {
 type AgentFramework struct {
 	Name string `yaml:"name" json:"name"`
 	Mode string `yaml:"mode,omitempty" json:"mode,omitempty"`
+	// Package is the Python requirement that installs a plugin framework's
+	// adapter (for example harnest-crewai>=0.1,<1). Default frameworks ship
+	// with Harnest and leave it empty.
+	Package string `yaml:"package,omitempty" json:"package,omitempty"`
 }
 
 func (f AgentFramework) EffectiveMode() string {

@@ -11,7 +11,7 @@ import hashlib
 import re
 from typing import Any, Iterator
 
-from .frameworks.registry import framework_names, require_framework
+from .frameworks.registry import iter_probe_adapters, require_framework
 from .frameworks.base import FrameworkName
 
 
@@ -164,14 +164,12 @@ def framework_durable_call(artifact: ResumeArtifact) -> Iterator[None]:
 
 
 def is_framework_suspension(error: BaseException) -> bool:
-    """Ask adapters whether an exception is framework control flow."""
-
-    from .frameworks.registry import get_framework
+    """Ask available adapters whether an exception is framework control flow."""
 
     from ._wake import Parked
 
     return isinstance(error, (FrameworkDurableSuspended, Parked)) or any(
-        get_framework(name).is_suspension(error) for name in framework_names()
+        adapter.is_suspension(error) for adapter in iter_probe_adapters()
     )
 
 

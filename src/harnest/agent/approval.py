@@ -698,13 +698,11 @@ def _bound_arguments(values: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _is_injected_framework_context(value: Any) -> bool:
-    """Report whether a framework injected this argument as its tool context."""
+    """Exclude an argument only when an available adapter recognizes its context."""
 
-    from ..frameworks.registry import framework_names, get_framework
+    from ..frameworks.registry import iter_probe_adapters
 
-    return any(
-        get_framework(name).is_injected_tool_context(value) for name in framework_names()
-    )
+    return any(adapter.is_injected_tool_context(value) for adapter in iter_probe_adapters())
 
 
 def _canonical(value: Any) -> Any:

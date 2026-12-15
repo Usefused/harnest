@@ -26,8 +26,11 @@ verification requirements.
 - Keep framework-specific behavior inside `src/harnest/frameworks/<name>/`
   adapters. Shared code calls adapter hooks or checks a declared capability;
   never compare framework names. Framework names, distributions, and version
-  ranges come only from `frameworks.json` (see
-  [docs/frameworks.md](docs/frameworks.md)).
+  ranges come only from each adapter's `framework.json`; the defaults are
+  listed in `src/harnest/frameworks/frameworks.json` and other adapters
+  register through the `harnest.frameworks` entry-point group (see
+  [docs/frameworks.md](docs/frameworks.md)). Regenerate the Go catalogue with
+  `python scripts/framework_catalogue.py` after changing a default.
 
 ## Documentation ownership
 

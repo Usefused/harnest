@@ -66,11 +66,18 @@ func (a *application) runDoctor(command *cobra.Command, arguments []string, fram
 	} else {
 		fmt.Fprintf(writer, "Checking %s framework dependencies.\n", framework)
 	}
-	result, err := a.probePython(command, python, framework)
+	modules, metadataErr := doctorFrameworkModules(arguments, framework)
+	result, err := a.probePython(command, python, modules)
 	if err != nil {
 		return err
 	}
 	problems := writeDoctorResult(writer, python, result)
+	// A plugin without recorded metadata still gets its core checks; the
+	// missing metadata is reported as one more problem to fix with env sync.
+	if metadataErr != nil {
+		problems++
+		fmt.Fprintf(writer, "[fail] Framework %s: %v\n", framework, metadataErr)
+	}
 	if problems != 0 {
 		fmt.Fprintln(writer, "For an agent, run harnest env sync AGENT_DIR, then harnest doctor AGENT_DIR.")
 		return fmt.Errorf("doctor found %d problem(s)", problems)
@@ -144,8 +151,8 @@ func publishedDoctorEnvironment(paths environmentPaths) (pythonSelection, bool) 
 }
 
 // probePython imports packages in the interpreter selected for this diagnostic.
-func (a *application) probePython(command *cobra.Command, python pythonSelection, framework string) (doctorResult, error) {
-	probe := a.system.commandContext(command.Context(), python.Executable, "-c", doctorProbe, doctorModulesArgument(framework))
+func (a *application) probePython(command *cobra.Command, python pythonSelection, modules []frameworks.DoctorModule) (doctorResult, error) {
+	probe := a.system.commandContext(command.Context(), python.Executable, "-c", doctorProbe, doctorModulesArgument(modules))
 	var stdout, stderr bytes.Buffer
 	probe.Stdout, probe.Stderr = &stdout, &stderr
 	if err := probe.Run(); err != nil {
@@ -185,11 +192,28 @@ func writeDoctorResult(writer io.Writer, python pythonSelection, result doctorRe
 	return problems
 }
 
-// doctorModulesArgument passes the selected framework's importable modules to
-// the probe as JSON; an empty framework checks only core dependencies.
-func doctorModulesArgument(framework string) string {
-	selected, _ := frameworks.Lookup(framework)
-	modules := selected.DoctorModules
+// doctorFrameworkModules returns the importable modules doctor checks for the
+// selected framework: catalogue modules for a default framework, or the modules
+// a plugin's adapter declared, read from the agent's harnest.lock.
+func doctorFrameworkModules(arguments []string, framework string) ([]frameworks.DoctorModule, error) {
+	if selected, known := frameworks.Lookup(framework); known || framework == "" {
+		return selected.DoctorModules, nil
+	}
+	directory, err := doctorProjectDirectory(arguments)
+	if err != nil {
+		return nil, err
+	}
+	bundle, err := loadAgentBundle(directory)
+	if err != nil {
+		return nil, err
+	}
+	selected, err := frameworkMetadataForBundle(bundle)
+	return selected.DoctorModules, err
+}
+
+// doctorModulesArgument passes the framework's importable modules to the probe
+// as JSON; no modules checks only core dependencies.
+func doctorModulesArgument(modules []frameworks.DoctorModule) string {
 	if modules == nil {
 		modules = []frameworks.DoctorModule{}
 	}

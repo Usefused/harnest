@@ -261,7 +261,6 @@ func validateAgentResourceCompatibility(
 	if err != nil {
 		return fmt.Errorf("load Harnest agent before adding %s: %w", scaffold.Kind, err)
 	}
-	framework := bundle.Config.Spec.Framework.Name
 	mode := bundle.Config.Spec.Framework.EffectiveMode()
 	if scaffold.ManagedOnly && mode != "managed" {
 		return fmt.Errorf(
@@ -269,10 +268,19 @@ func validateAgentResourceCompatibility(
 			scaffold.Kind,
 		)
 	}
-	if !scaffoldSupportedBy(scaffold, framework) {
+	if scaffold.RequiresCapability == "" {
+		return nil
+	}
+	// Resolve metadata only for capability-gated scaffolds: a plugin's comes
+	// from harnest.lock, which exists only after harnest env sync.
+	selected, err := frameworkMetadataForBundle(bundle)
+	if err != nil {
+		return err
+	}
+	if !scaffoldSupportedBy(scaffold, selected) {
 		return fmt.Errorf(
-			"harnest add %s currently requires the adk framework; LangGraph subagents must be explicit Graph nodes in agent.py",
-			scaffold.Kind,
+			"harnest add %s requires a framework that declares %s; %s does not (managed graphs wire subagents as explicit Graph nodes in agent.py)",
+			scaffold.Kind, scaffold.RequiresCapability, selected.Name,
 		)
 	}
 	return nil
@@ -335,10 +343,10 @@ func agentResourceScaffolds() []agentResourceScaffold {
 		},
 		{
 			Kind: "subagent", Directory: "subagents", ManagedOnly: true, RequiresCapability: frameworks.RootAgentSubagents,
-			Description: "Add a managed ADK subagent",
+			Description: "Add a managed subagent (frameworks that declare root-agent-subagents)",
 			Source:      subagentResourceSource,
 			Next: func(string) string {
-				return "customize its instruction; managed ADK discovers and attaches it automatically"
+				return "customize its instruction; the managed root agent discovers and attaches it automatically"
 			},
 		},
 		{
@@ -407,10 +415,6 @@ func mcpResourceSource(name string, options addMCPOptions) string {
 
 // scaffoldSupportedBy reports whether the selected framework declares the
 // capability a scaffold needs; scaffolds without a requirement fit every framework.
-func scaffoldSupportedBy(scaffold agentResourceScaffold, framework string) bool {
-	if scaffold.RequiresCapability == "" {
-		return true
-	}
-	selected, ok := frameworks.Lookup(framework)
-	return ok && selected.Supports(scaffold.RequiresCapability)
+func scaffoldSupportedBy(scaffold agentResourceScaffold, framework frameworks.Framework) bool {
+	return scaffold.RequiresCapability == "" || framework.Supports(scaffold.RequiresCapability)
 }

@@ -1,6 +1,7 @@
 """Invalid consumer calls that must fail static checking instead of becoming Any."""
 
 from harnest import context, eval_online, judges
+from harnest.testing import assert_framework_adapter
 
 
 class CompanyService:
@@ -18,3 +19,8 @@ def invalid_components() -> None:
     """Reject incorrectly typed component names and metric handles."""
     judges.Judge.configured(42)
     eval_online.Metric.from_judge("misspelled")
+
+
+def invalid_adapter_check() -> None:
+    """Reject an adapter reference that is neither a class nor a path."""
+    assert_framework_adapter(42)

@@ -44,6 +44,7 @@
       "test_extensions",
       "test_external_continuation",
       "test_framework_adapters",
+      "test_framework_scaffold",
       "test_fused_admin_client",
       "test_harnest_extensions",
       "test_http_routes",

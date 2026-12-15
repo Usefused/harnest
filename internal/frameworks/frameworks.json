@@ -19,7 +19,10 @@
         "google-adk[mcp]>=2.8,<3"
       ],
       "doctor_modules": [
-        {"module": "google.adk", "distribution": "google-adk"}
+        {
+          "module": "google.adk",
+          "distribution": "google-adk"
+        }
       ],
       "capabilities": [
         "graphs",
@@ -45,9 +48,18 @@
         "langchain-mcp-adapters>=0.3,<1"
       ],
       "doctor_modules": [
-        {"module": "langgraph", "distribution": "langgraph"},
-        {"module": "langchain", "distribution": "langchain"},
-        {"module": "langchain_litellm", "distribution": "langchain-litellm"}
+        {
+          "module": "langgraph",
+          "distribution": "langgraph"
+        },
+        {
+          "module": "langchain",
+          "distribution": "langchain"
+        },
+        {
+          "module": "langchain_litellm",
+          "distribution": "langchain-litellm"
+        }
       ],
       "capabilities": [
         "graphs",

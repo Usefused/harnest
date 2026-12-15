@@ -20,11 +20,19 @@ func TestFrameworkPinRequirement(t *testing.T) {
 	for _, bad := range []string{
 		"framework: {name: langgraph, distribution: other, version: 1.2.11}",
 		"framework: {name: langgraph, distribution: langgraph, version: '--index-url=other'}",
-		"framework: {name: unknown, distribution: unknown, version: 1.0}",
+		"framework: {name: Unknown, distribution: unknown, version: 1.0}",
+		"framework: {name: crewai, distribution: '--index-url=other', version: 1.0}",
 	} {
 		if _, err := parseFrameworkRequirement([]byte(bad), "langgraph"); err == nil {
 			t.Fatalf("accepted %s", bad)
 		}
+	}
+	// A plugin's distribution comes from its adapter, so Go accepts any
+	// well-formed one; Python checked it against the adapter when it wrote the lock.
+	plugin := []byte("framework: {name: crewai, distribution: crewai, version: 0.9.1}")
+	requirement, err = parseFrameworkRequirement(plugin, "crewai")
+	if err != nil || requirement != "crewai==0.9.1" {
+		t.Fatalf("plugin pin: %q %v", requirement, err)
 	}
 }
 

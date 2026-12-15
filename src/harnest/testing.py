@@ -22,6 +22,7 @@ from .testing_durability import DurabilityStoreConformanceMixin
 from .testing_storage import TaskStoreConformanceMixin
 from .testing_memory import MemoryStoreConformanceMixin
 from .testing_channels import ChannelStoreConformanceMixin
+from .testing_frameworks import assert_framework_adapter
 from .bundle import (
     _tool_name,
     compile_artifact,
@@ -422,4 +423,4 @@ def _pytest_args(selected: list[Path]) -> list[str]:
     ]
 
 
-__all__ = ["AgentTestError", "SmokeClient", "DurabilityStoreConformanceMixin", "TaskStoreConformanceMixin", "MemoryStoreConformanceMixin", "ChannelStoreConformanceMixin", "run_agent_tests"]
+__all__ = ["AgentTestError", "SmokeClient", "DurabilityStoreConformanceMixin", "TaskStoreConformanceMixin", "MemoryStoreConformanceMixin", "ChannelStoreConformanceMixin", "assert_framework_adapter", "run_agent_tests"]

@@ -78,13 +78,25 @@
         },
         "framework": {
           "type": "object",
-          "description": "Compiler backend and managed or advanced authoring mode.",
+          "description": "Agent framework and managed or advanced authoring mode. Default frameworks ship with Harnest; any other name is a plugin framework installed from package.",
           "additionalProperties": false,
           "required": ["name"],
           "properties": {
-            "name": { "enum": ["adk", "langgraph"] },
-            "mode": { "enum": ["managed", "advanced"], "default": "managed" }
-          }
+            "name": {
+              "type": "string",
+              "anyOf": [{ "enum": ["adk", "langgraph"] }, { "pattern": "^[a-z][a-z0-9_-]{0,62}$" }],
+              "description": "A default framework, or the entry-point name of a plugin framework."
+            },
+            "mode": { "enum": ["managed", "advanced"], "default": "managed" },
+            "package": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][^\\u0000-\\u001f\\u007f]{0,511}$",
+              "description": "Python requirement that installs a plugin framework's adapter, for example harnest-crewai>=0.1,<1. Only for plugin frameworks."
+            }
+          },
+          "if": { "properties": { "name": { "enum": ["adk", "langgraph"] } } },
+          "then": { "not": { "required": ["package"] } },
+          "else": { "required": ["package"] }
         },
         "durability": {
           "type": "object", "required": ["store"], "additionalProperties": false,

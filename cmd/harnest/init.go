@@ -33,6 +33,7 @@ const (
 // newInitCommand exposes guided, strict-minimal, example, and template scaffold profiles.
 func (a *application) newInitCommand() *cobra.Command {
 	var framework string
+	var frameworkPackage string
 	var mode string
 	var example bool
 	var minimal bool
@@ -51,6 +52,11 @@ func (a *application) newInitCommand() *cobra.Command {
 				effectivePacks = a.prependEmbeddedPack(packs, true)
 			}
 			if len(effectivePacks) > 0 {
+				// Pack planners scaffold with default frameworks only; a silently
+				// dropped plugin package would create an agent that cannot sync.
+				if command.Flags().Changed("framework-package") {
+					return fmt.Errorf("--framework-package cannot be combined with --pack")
+				}
 				return a.runPackInit(command, arguments, effectivePacks, options, dryRun, asJSON)
 			}
 			for _, flag := range []string{"option", "dry-run", "json"} {
@@ -59,7 +65,7 @@ func (a *application) newInitCommand() *cobra.Command {
 				}
 			}
 			return a.runInit(
-				command, arguments, framework, mode, example, minimal, templateRef, templateSHA256,
+				command, arguments, initSelection{framework, frameworkPackage, mode}, example, minimal, templateRef, templateSHA256,
 			)
 		},
 	}
@@ -67,7 +73,8 @@ func (a *application) newInitCommand() *cobra.Command {
 	command.Flags().StringArrayVar(&options, "option", nil, "pack option as key=value, or pack.key=value with several packs (repeatable)")
 	command.Flags().BoolVar(&dryRun, "dry-run", false, "with --pack: print the combined plan without creating the agent")
 	command.Flags().BoolVar(&asJSON, "json", false, "with --pack: print the plan as JSON")
-	command.Flags().StringVar(&framework, "framework", frameworks.Default(), "agent framework: "+frameworks.Choices())
+	command.Flags().StringVar(&framework, "framework", frameworks.Default(), "agent framework: "+frameworks.Choices()+", or a plugin framework with --framework-package")
+	command.Flags().StringVar(&frameworkPackage, "framework-package", "", "Python requirement that installs a plugin framework's adapter, e.g. harnest-crewai>=0.1,<1")
 	command.Flags().StringVar(&mode, "mode", "managed", "authoring mode: managed or advanced")
 	command.Flags().BoolVar(
 		&example,
@@ -145,10 +152,15 @@ func packInitScaffoldArguments(command *cobra.Command) []string {
 	return arguments
 }
 
+// initSelection is the framework and authoring mode requested on the command line.
+type initSelection struct {
+	framework, frameworkPackage, mode string
+}
+
 // runInit dispatches one init invocation to the template or built-in scaffold path.
 func (a *application) runInit(
 	command *cobra.Command, arguments []string,
-	framework, mode string, example, minimal bool, templateRef, templateSHA256 string,
+	selection initSelection, example, minimal bool, templateRef, templateSHA256 string,
 ) error {
 	target := "."
 	if len(arguments) == 1 {
@@ -165,7 +177,7 @@ func (a *application) runInit(
 	if templateRef != "" {
 		return a.initFromTemplate(command, absolute, name, templateRef, templateSHA256)
 	}
-	return a.initFromProfile(command, absolute, name, framework, mode, example, minimal)
+	return a.initFromProfile(command, absolute, name, selection, example, minimal)
 }
 
 func (a *application) initFromTemplate(
@@ -189,16 +201,18 @@ func (a *application) initFromTemplate(
 }
 
 func (a *application) initFromProfile(
-	command *cobra.Command, absolute, name, framework, mode string, example, minimal bool,
+	command *cobra.Command, absolute, name string, selection initSelection, example, minimal bool,
 ) error {
-	if !frameworks.Known(framework) {
-		return fmt.Errorf("--framework must be %s", frameworks.Choices())
-	}
-	if mode != "managed" && mode != "advanced" {
+	if selection.mode != "managed" && selection.mode != "advanced" {
 		return fmt.Errorf("--mode must be managed or advanced")
 	}
 	profile := scaffoldProfileForFlags(minimal, example)
-	if err := createScaffoldForProfile(absolute, name, framework, mode, profile); err != nil {
+	// A plugin framework's starter files ship in its package, so init must
+	// install it first; default frameworks keep the offline path below.
+	if selection.frameworkPackage != "" || frameworks.IsPlugin(selection.framework) {
+		return a.initPluginFramework(command, absolute, name, selection, profile)
+	}
+	if err := createScaffoldForProfile(absolute, name, selection.framework, selection.mode, profile); err != nil {
 		return err
 	}
 	fmt.Fprintf(
@@ -222,7 +236,7 @@ func scaffoldProfileForFlags(minimal, example bool) scaffoldProfile {
 
 // validateTemplateFlags keeps the template's own framework and mode authoritative.
 func validateTemplateFlags(command *cobra.Command) error {
-	for _, flag := range []string{"framework", "mode", "minimal", "example"} {
+	for _, flag := range []string{"framework", "framework-package", "mode", "minimal", "example"} {
 		if command.Flags().Changed(flag) {
 			return fmt.Errorf("--%s cannot be combined with --template", flag)
 		}
@@ -294,6 +308,13 @@ func createScaffoldForProfile(
 	if err != nil {
 		return err
 	}
+	files := scaffoldFilesForProfile(name, framework, mode, profile)
+	return writeNewScaffold(directory, files, profile != scaffoldMinimalProfile)
+}
+
+// writeNewScaffold writes files into an absent or empty directory, removing
+// everything it created when any step fails.
+func writeNewScaffold(directory string, files map[string]string, includeOptional bool) (returnErr error) {
 	createdRoot, err := prepareScaffoldDirectory(directory)
 	if err != nil {
 		return err
@@ -312,8 +333,6 @@ func createScaffoldForProfile(
 		}
 	}()
 
-	files := scaffoldFilesForProfile(name, framework, mode, profile)
-	includeOptional := profile != scaffoldMinimalProfile
 	if err := createScaffoldDirectories(
 		directory, files, &created, includeOptional,
 	); err != nil {
@@ -446,11 +465,23 @@ func scaffoldFilesForMode(
 	return scaffoldFilesForProfile(name, framework, mode, profile)
 }
 
-// scaffoldFilesForProfile selects required files, guides, or opt-in examples.
-// Resource and scaling policy is opt-in rather than boilerplate agent config.
+// scaffoldFilesForProfile selects required files, guides, or opt-in examples
+// for a default framework, whose starter files are embedded in the CLI.
 func scaffoldFilesForProfile(
 	name, framework, mode string,
 	profile scaffoldProfile,
+) map[string]string {
+	source := embeddedFrameworkScaffold(framework, agentscaffold.Identifier(name))
+	return scaffoldFilesFromSource(name, framework, mode, profile, source)
+}
+
+// scaffoldFilesFromSource builds the scaffold with one framework's starter and
+// advanced files. Resource and scaling policy is opt-in rather than
+// boilerplate agent config.
+func scaffoldFilesFromSource(
+	name, framework, mode string,
+	profile scaffoldProfile,
+	source frameworkScaffoldSource,
 ) map[string]string {
 	identifier := agentscaffold.Identifier(name)
 	files := agentscaffold.ManagedFiles(name, framework, 1907)
@@ -554,7 +585,7 @@ description: Apply the agent's core instructions when answering a general reques
 		// The two trailing tabs predate the move to pysource; kept so output is unchanged.
 		"tests/smoke/test_health.py": pysource.File("init/tests/smoke/test_health.py") + "\t\t",
 	})
-	applyFrameworkStarterFiles(files, framework, identifier)
+	applyFrameworkStarterFiles(files, source)
 	if mode == "advanced" {
 		files["config.yaml"] = strings.Replace(
 			files["config.yaml"], "    mode: managed", "    mode: advanced", 1,
@@ -575,7 +606,7 @@ description: Apply the agent's core instructions when answering a general reques
 			files[directory+"/_README.md"] = optionalFolderGuide(directory, mode)
 		}
 		files["tests/unit/test_agent.py"] = pysource.Render("init/advanced/tests/unit/test_agent.py.tmpl", map[string]any{"Name": identifier})
-		for path, content := range frameworkScaffoldFiles(framework, "advanced", identifier) {
+		for path, content := range source("advanced") {
 			files[path] = content
 		}
 	}

@@ -11,17 +11,22 @@ framework's own objects.
 Adding a framework
 ==================
 
-1. Describe it in ``frameworks.json`` (name, display name, packages, version
-   range, capabilities) and copy the file to ``internal/frameworks/`` for the
-   Go CLI.
-2. Create ``harnest/frameworks/<name>/adapter.py`` with a subclass of
-   :class:`FrameworkAdapter`. Implement every ``@abstractmethod`` hook, then
-   the optional hooks behind each :class:`Capability` you declare.
-3. Register the class in ``_ADAPTERS`` in ``registry.py``.
+Every adapter, default or plugin, is built and registered the same way:
 
-``docs/frameworks.md`` has the full checklist (CLI scaffold, storage schema,
-tests). The smallest working adapter is ``_EchoFramework`` in
-``tests/python/test_framework_adapters.py``.
+1. Write a subclass of :class:`FrameworkAdapter` in a package. Implement every
+   ``@abstractmethod`` hook, then the optional hooks behind each
+   :class:`Capability` you declare.
+2. Ship ``framework.json`` in that package beside the adapter module: name,
+   display name, SDK distribution, version range, requirements, capabilities.
+3. Register the adapter. A plugin declares an entry point in the
+   ``harnest.frameworks`` group of its own distribution
+   (``<name> = "<package>.adapter:<Class>"``); projects then select it with
+   ``spec.framework.name`` plus ``spec.framework.package``. A default that
+   ships with Harnest is one line in ``default_adapters`` in
+   ``frameworks.json``, followed by ``python scripts/framework_catalogue.py``.
+
+``docs/frameworks.md`` has the full checklist. The smallest working adapter is
+``_EchoFramework`` in ``tests/python/test_framework_adapters.py``.
 
 When Harnest calls each hook
 ============================
@@ -58,17 +63,21 @@ Rules every adapter follows
 - Optional hooks document their default: neutral behavior or an
   :class:`UnsupportedFrameworkFeature` error. Check the relevant capability
   before requesting optional features.
-- Declare a :class:`Capability` only after implementing its hooks;
-  ``test_framework_adapters.py`` checks the two match.
+- Declare a :class:`Capability` only after implementing its hooks
+  (:data:`CAPABILITY_HOOKS`); the registry rejects an adapter whose
+  capabilities and hooks do not match, and plugin authors can check this with
+  ``harnest.testing.assert_framework_adapter``.
 """
 
 from __future__ import annotations
 
 import enum
+import inspect
 from abc import ABC, abstractmethod
 from importlib import import_module
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar
 
 if TYPE_CHECKING:
@@ -81,7 +90,7 @@ FrameworkName = str
 
 
 class Capability(str, enum.Enum):
-    """Optional behavior a framework declares in ``frameworks.json``.
+    """Optional behavior a framework declares in its ``framework.json``.
 
     Callers check ``adapter.supports(capability)`` before using the matching
     hooks, and the Go CLI reads the same list (for example to offer
@@ -150,10 +159,11 @@ class DoctorModule:
 
 @dataclass(frozen=True, slots=True)
 class FrameworkMetadata:
-    """Release-owned facts shared with the Go CLI through ``frameworks.json``.
+    """Facts an adapter declares in the ``framework.json`` it ships.
 
     Adapters read it through :attr:`FrameworkAdapter.metadata`; nothing here is
-    set in Python code.
+    set in Python code. ``install_extra`` names the Harnest wheel extra for a
+    default framework and is empty for a plugin, whose own package installs it.
     """
 
     name: FrameworkName
@@ -738,6 +748,53 @@ class FrameworkAdapter(ABC):
         raise self._unsupported("playground evaluations")
 
 
+CAPABILITY_HOOKS: Mapping[Capability, tuple[str, ...]] = MappingProxyType(
+    {
+        Capability.GRAPHS: ("lower_graph",),
+        Capability.FRAMEWORK_API_SERVER: ("exposes_framework_server", "build_framework_server"),
+        Capability.FRAMEWORK_SESSION_SERVICE: ("host_sessions", "accepts_framework_session_store"),
+        Capability.EVALS: ("evaluator", "run_builtin_evals", "playground_eval_agent_module"),
+    }
+)
+"""Hooks an adapter must override before it may declare each capability.
+
+Capabilities absent here (``root-agent-subagents``, ``generate-content-config``)
+are read by the compiler and CLI, not through adapter hooks. This is the one
+copy of the rule: the registry enforces it when an adapter loads and
+``harnest.testing.assert_framework_adapter`` reports it to plugin authors.
+"""
+
+
+def _missing_capability_hooks(adapter_class: type, capability: Capability) -> list[str]:
+    """Return a capability's hooks that the class still inherits from the base contract."""
+
+    return [
+        hook
+        for hook in CAPABILITY_HOOKS.get(capability, ())
+        if getattr(adapter_class, hook, None) is getattr(FrameworkAdapter, hook)
+    ]
+
+
+def adapter_contract_gaps(adapter_class: object, capabilities: Iterable[Capability]) -> tuple[str, ...]:
+    """Describe how a class falls short of the adapter contract; empty when it is complete.
+
+    Only the class is inspected, so no framework SDK is imported. Without this,
+    a missing hook would surface only when a user first reached that feature.
+    """
+
+    if not (isinstance(adapter_class, type) and issubclass(adapter_class, FrameworkAdapter)):
+        return ("is not a FrameworkAdapter subclass",)
+    gaps: list[str] = []
+    if inspect.isabstract(adapter_class):
+        missing = ", ".join(sorted(adapter_class.__abstractmethods__))
+        gaps.append(f"does not implement required hooks: {missing}")
+    for capability in sorted(capabilities, key=lambda item: item.value):
+        missing_hooks = _missing_capability_hooks(adapter_class, capability)
+        if missing_hooks:
+            gaps.append(f"declares {capability.value!r} without overriding: {', '.join(missing_hooks)}")
+    return tuple(gaps)
+
+
 def sdk_isinstance(value: Any, module: str, name: str) -> bool:
     """Report whether ``value`` is a ``module.name`` instance; False without that SDK."""
 
@@ -751,6 +808,7 @@ def sdk_isinstance(value: Any, module: str, name: str) -> bool:
 __all__ = [
     "AdvancedTarget",
     "AdvancedTargetError",
+    "CAPABILITY_HOOKS",
     "Capability",
     "DoctorModule",
     "FrameworkAdapter",
@@ -761,5 +819,6 @@ __all__ = [
     "RuntimeSessions",
     "UnknownFrameworkError",
     "UnsupportedFrameworkFeature",
+    "adapter_contract_gaps",
     "sdk_isinstance",
 ]

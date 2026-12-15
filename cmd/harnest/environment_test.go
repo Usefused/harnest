@@ -728,7 +728,7 @@ if [ "$1" = "pip" ] && [ "$2" = "compile" ]; then
 		if [ "$1" = "--output-file" ]; then output="$2"; input="$3"; shift 2; continue; fi
 		shift
 	done
-	wheel_uri=$(sed -n 's/^harnest\[[^]]*\] @ //p' "$input")
+	wheel_uri=$(sed -n 's/^harnest\(\[[^]]*\]\)\{0,1\} @ //p' "$input")
 	printf 'INPUT ' >> "$HARNEST_ENV_TEST_CALLS"
 	tr '\n' ' ' < "$input" >> "$HARNEST_ENV_TEST_CALLS"
 	printf '\n' >> "$HARNEST_ENV_TEST_CALLS"

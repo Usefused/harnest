@@ -374,8 +374,8 @@ func validateDependencyProject(directory string, config AgentConfig) error {
 
 func validateFrameworkRuntime(directory string, config AgentConfig) error {
 	framework := config.Spec.Framework
-	if !frameworks.Known(framework.Name) {
-		return fmt.Errorf("%s/config.yaml: spec.framework.name must be %s", directory, frameworks.Choices())
+	if err := frameworks.ValidateSelection(framework.Name, framework.Package); err != nil {
+		return fmt.Errorf("%s/config.yaml: %w", directory, err)
 	}
 	if mode := framework.EffectiveMode(); mode != "managed" && mode != "advanced" {
 		return fmt.Errorf("%s/config.yaml: spec.framework.mode must be managed or advanced", directory)

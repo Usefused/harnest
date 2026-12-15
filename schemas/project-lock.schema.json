@@ -13,15 +13,36 @@
       "additionalProperties": false,
       "required": ["name", "distribution", "version"],
       "properties": {
-        "name": {"enum": ["adk", "langgraph"]},
-        "distribution": {"enum": ["google-adk", "langgraph"]},
-        "version": {"type": "string", "pattern": "^[0-9][A-Za-z0-9.!+_-]*$"}
+        "name": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,62}$"},
+        "distribution": {"type": "string", "pattern": "^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$"},
+        "version": {"type": "string", "pattern": "^[0-9][A-Za-z0-9.!+_-]*$"},
+        "plugin": {
+          "type": "object",
+          "description": "What a plugin framework's adapter declared, recorded by harnest env sync so the CLI can read it without Python.",
+          "additionalProperties": false,
+          "required": ["display_name", "capabilities", "doctor_modules"],
+          "properties": {
+            "display_name": {"type": "string", "pattern": "^[^\\u0000-\\u001f\\u007f]{1,200}$"},
+            "capabilities": {"type": "array", "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$"}},
+            "doctor_modules": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["module", "distribution"],
+                "properties": {
+                  "module": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*$"},
+                  "distribution": {"type": "string", "pattern": "^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$"}
+                }
+              }
+            }
+          }
+        }
       },
-      "allOf": [{
-        "if": {"properties": {"name": {"const": "adk"}}},
-        "then": {"properties": {"distribution": {"const": "google-adk"}}},
-        "else": {"properties": {"distribution": {"const": "langgraph"}}}
-      }]
+      "allOf": [
+        {"if": {"properties": {"name": {"const": "adk"}}}, "then": {"properties": {"distribution": {"const": "google-adk"}}, "not": {"required": ["plugin"]}}},
+        {"if": {"properties": {"name": {"const": "langgraph"}}}, "then": {"properties": {"distribution": {"const": "langgraph"}}, "not": {"required": ["plugin"]}}}
+      ]
     }
   }
 }

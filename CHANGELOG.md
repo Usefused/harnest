@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add agent frameworks from your own package. Register a `FrameworkAdapter` through the `harnest.frameworks` entry point, ship its `framework.json`, and select it in `config.yaml` with `spec.framework.name` and `spec.framework.package`. The CLI installs the package in the agent environment and pins the framework in `harnest.lock`. ADK and LangGraph now register the same way. Harnest warns and skips plugins that fail discovery or loading during shared runtime checks. Selecting a broken plugin still reports the cause. Harnest rejects an adapter that is missing required hooks or the hooks for a capability it declares, naming the hooks. Plugin authors can run the same checks with `harnest.testing.assert_framework_adapter`. `harnest init --framework NAME --framework-package REQUIREMENT` installs a plugin and writes its starter files, and `harnest add` and `harnest doctor` use the capabilities and modules `harnest env sync` records in `harnest.lock`.
 - Fixed `harnest test` rejecting compiled tools and generated `.unit` files. The read-only `tools` fixture now exposes the loaded agent's local Python and compiled tools together.
 
 ## [2.8.0](https://github.com/Usefused/harnest/compare/v2.7.0...v2.8.0) (2026-12-14)

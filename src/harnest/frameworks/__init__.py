@@ -1,6 +1,8 @@
 """Framework adapters: one package per supported agent framework.
 
-``frameworks.json`` holds release-owned metadata shared with the Go CLI, and
+Each adapter ships a ``framework.json`` with its metadata. Harnest's defaults
+are listed in ``frameworks.json``; other distributions add adapters through the
+``harnest.frameworks`` entry-point group (see ``registry.py``).
 :func:`get_framework` returns the adapter that implements
 :class:`FrameworkAdapter` for one framework. Shared Harnest code calls adapter
 hooks instead of branching on framework names.

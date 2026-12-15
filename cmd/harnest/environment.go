@@ -315,6 +315,10 @@ func environmentFingerprint(
 		digest.Write([]byte(value))
 		digest.Write([]byte{0})
 	}
+	// Only plugin selections add a value, so default-framework fingerprints are unchanged.
+	if pkg := bundle.Config.Spec.Framework.Package; pkg != "" {
+		digest.Write([]byte("\x00framework-package\x00" + pkg))
+	}
 	digest.Write(wheel.Contents)
 	if plan.CustomEvalOnly {
 		digest.Write([]byte("\x00eval-without-adk"))

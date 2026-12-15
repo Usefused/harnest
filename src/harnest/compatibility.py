@@ -1,7 +1,8 @@
 """Framework compatibility contract for this Harnest release.
 
-Framework distribution ranges come from ``harnest/frameworks/frameworks.json``,
-the single source of truth shared with the Go CLI.
+Framework distribution ranges come from the ``framework.json`` each registered
+adapter ships (see ``harnest/frameworks/registry.py``); the Go CLI embeds a
+generated catalogue of the defaults.
 Compilation validates the installed distribution before importing authored agent
 code, so managed and advanced agents share the same compatibility boundary.
 """
@@ -32,6 +33,17 @@ class FrameworkCompatibility:
     install_extra: str
 
 
+def _install_hint(contract: FrameworkCompatibility, harnest_version: str) -> str:
+    """Say how to install a framework: a Harnest extra for defaults, the SDK range for plugins."""
+
+    if contract.install_extra:
+        return (
+            "Install a compatible framework with "
+            f"`pip install 'harnest[{contract.install_extra}]=={harnest_version}'`."
+        )
+    return f"Install `{contract.distribution}{contract.versions}` alongside the framework's adapter package."
+
+
 @dataclass(frozen=True, slots=True)
 class ResolvedFrameworkCompatibility:
     """Versions resolved and validated for one compilation."""
@@ -47,8 +59,8 @@ class FrameworkCompatibilityError(RuntimeError):
     """An installed framework is absent or unsupported by this release."""
 
 
-# Each Harnest release updates frameworks.json together with its optional
-# dependency ranges. Do not infer compatibility from whichever packages import.
+# Each adapter's framework.json declares its supported range (defaults change it
+# together with Harnest's optional dependency ranges). Do not infer compatibility from whichever packages import.
 FRAMEWORK_COMPATIBILITY: Mapping[str, FrameworkCompatibility] = MappingProxyType(
     {
         name: FrameworkCompatibility(
@@ -95,8 +107,7 @@ def validate_framework_compatibility(
         raise FrameworkCompatibilityError(
             f"Harnest {harnest_version} requires {contract.distribution} "
             f"{contract.versions} for framework {framework!r}, but the distribution "
-            f"is not installed. Install a compatible framework with "
-            f"`pip install 'harnest[{contract.install_extra}]=={harnest_version}'`."
+            f"is not installed. {_install_hint(contract, harnest_version)}"
         ) from exc
 
     try:

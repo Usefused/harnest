@@ -53,8 +53,8 @@ by the agent.
      ([runtime_dependency_plan.go](../../cmd/harnest/runtime_dependency_plan.go))
      and append the extra in `wheelExtras`, the same way `HasMCP` selects the
      framework's MCP extra.
-   - Framework packages never go here. They live in `frameworks.json` (see
-     [../frameworks.md](../frameworks.md)).
+   - Framework packages never go here. They live in each adapter's
+     `framework.json` (see [../frameworks.md](../frameworks.md)).
 
 4. **Expose it, if authors import it.** Public names are a contract. List them
    in the module's `__all__`, and add the module to the public domains in

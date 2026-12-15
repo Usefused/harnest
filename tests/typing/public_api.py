@@ -11,6 +11,8 @@ from harnest.extensions import ExtensionContext
 from harnest.mcp import MCPContext
 from harnest.skills import SkillAccess
 from harnest.context_sandboxes import ScopedSandboxes
+from harnest.frameworks import FrameworkMetadata
+from harnest.testing import assert_framework_adapter
 
 
 @harnest.lifecycle.feedback.configure
@@ -232,3 +234,7 @@ async def reusable_components(exporter: harnest.evaluation.EvaluationExporter,
     result = harnest.evaluation.EvalRunnerResult("passed", outcomes=(outcome,))
     assert_type(result.outcomes, tuple[harnest.evaluation.EvalMetricOutcome, ...])
     assert_type(await exporter.export(event), None)
+
+
+# Plugin authors check their adapter by entry-point path and get its metadata back.
+assert_type(assert_framework_adapter("harnest_example.adapter:ExampleFramework"), FrameworkMetadata)
