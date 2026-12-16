@@ -29,7 +29,7 @@ class Contract(BaseModel):
 class Compatibility(Contract):
     """Accept supported compiler majors independently of the Studio API version."""
     studio: str = ">=0.1,<0.2"
-    harnest: str = ">=1.5,<3"
+    harnest: str = ">=1.5,<4"
 
 
 class Resource(Contract):

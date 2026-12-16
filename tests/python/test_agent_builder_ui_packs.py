@@ -95,10 +95,10 @@ class StudioUIPackTests(unittest.TestCase):
         client.headers.clear()
         self.assertEqual(client.get("/api/ui").status_code, 401)
 
-    def test_shipped_packs_support_harnest_one_and_two(self):
+    def test_shipped_packs_support_current_and_previous_harnest_majors(self):
         """Exercise real pack snapshots across supported majors before a release bump."""
         roots = [DEFAULT_ROOT, *(path.parent for path in sorted((ROOT / "examples/packs").glob("*/pack.yaml")))]
-        for version in ("1.5.0", "1.8.1", "2.0.0", "2.9.0"):
+        for version in ("1.5.0", "1.8.1", "2.0.0", "2.9.0", "3.0.0", "3.1.0"):
             with patch("harnest.authoring.packs.installed_version", return_value=version), \
                     patch("harnest_builder.pack_manifest.runtime_version", return_value=version):
                 for root in roots:
@@ -106,17 +106,21 @@ class StudioUIPackTests(unittest.TestCase):
                         self.assertTrue(load_pack(root)["manifest"]["name"])
 
     def test_pack_compatibility_keeps_bounds_and_publisher_overrides(self):
-        """Supporting 2.x must retain default bounds and explicit publisher restrictions."""
-        for version in ("1.4.0", "3.0.0"):
+        """Default bounds must never override a publisher's narrower compatibility range."""
+        for version in ("1.4.0", "4.0.0"):
             with self.subTest(version=version), \
                     patch("harnest_builder.pack_manifest.runtime_version", return_value=version), \
                     self.assertRaisesRegex(ValueError, "requires Harnest"):
                 load_pack(DEFAULT_ROOT)
-        self.manifest(lambda value: value.update(requires={"harnest": ">=1.5,<2"}))
-        with patch("harnest.authoring.packs.installed_version", return_value="2.0.0"), \
-                patch("harnest_builder.pack_manifest.runtime_version", return_value="2.0.0"), \
-                self.assertRaisesRegex(ProjectError, "requires Harnest >=1.5,<2"):
-            load_pack(self.pack)
+        for major in (2, 3):
+            required = f">=1.5,<{major}"
+            version = f"{major}.0.0"
+            self.manifest(lambda value: value.update(requires={"harnest": required}))
+            with self.subTest(required=required), \
+                    patch("harnest.authoring.packs.installed_version", return_value=version), \
+                    patch("harnest_builder.pack_manifest.runtime_version", return_value=version), \
+                    self.assertRaisesRegex(ProjectError, f"requires Harnest {required}"):
+                load_pack(self.pack)
 
     def test_example_replaces_a_view_and_themes_without_installing_project_files(self):
         """Frame authority stays separate from project installation and launch credentials."""

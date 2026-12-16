@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Studio and its example packs now start on Harnest 3.x while respecting each pack publisher's explicit version limits.
 - **Breaking change** — Offline evaluation sets and criteria now live in `tests/evals/`. Run `harnest upgrade AGENT_DIR` to preview the move from `evals/`, then add `--apply` to back up and move the directory.
 - Local tasks, timers, feedback deliveries and response streams now wake on internal notifications. Idle workers check storage less often and still recover missed or remote writes. Empty polls no longer log committed `durability.claim` events.
 - **Breaking change** — Move evaluation APIs to `harnest.evals`. Run `harnest upgrade` to convert older evaluation imports and lifecycle hooks. Decorate functions anywhere under `lifecycle/` with `@evals.online` or `@evals.on_tool_call`. Return `evals.evaluate(...)`, `evals.defer(...)`, `evals.capture(...)` or `None` to skip.
