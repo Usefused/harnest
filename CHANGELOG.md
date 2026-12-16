@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.3.1](https://github.com/Usefused/harnest/compare/3c8320e813553329c65686d78af49f84d43581de...v0.3.1) (2026-12-16)
 
 - Restart the development release line at 0.3.1. This release includes the work previously numbered through 2.9.0. Reinstall the CLI and managed runtime together. On Windows, uninstall an MSI with a higher version first. Check custom pack and extension requirements before upgrading.
 - Console logging follows the active error stream when a temporary capture stream closes.
@@ -8,6 +8,20 @@
 - Local tasks, timers, feedback deliveries and response streams now wake on internal notifications. Idle workers check storage less often and still recover missed or remote writes. Empty polls no longer log committed `durability.claim` events.
 - **Breaking change** — Move evaluation APIs to `harnest.evals`. Run `harnest upgrade` to convert older evaluation imports and lifecycle hooks. Decorate functions anywhere under `lifecycle/` with `@evals.online` or `@evals.on_tool_call`. Return `evals.evaluate(...)`, `evals.defer(...)`, `evals.capture(...)` or `None` to skip.
 - The serving worker queues a compact snapshot for each selected response or tool call. A separate process builds the evaluation event and runs admission, capture, scoring and storage. Policies can select managed MCP calls using a live registry, retain approved references in a named custom store and defer work for leased processing in SQLite or PostgreSQL. Bounded queues can drop observations under overload.
+
+### ⚠ BREAKING CHANGES
+
+* **evals:** use harnest.evals and tests/evals/. Run harnest upgrade to migrate existing agents.
+
+### Features
+
+* **evals:** unify evaluation APIs and wake workers on committed events ([854595f](https://github.com/Usefused/harnest/commit/854595f1dc5a1a66fb7f7e44bde1122d69db3769))
+* restart Harnest development releases at 0.3.1 ([8e20ae7](https://github.com/Usefused/harnest/commit/8e20ae7aeb922bcdc5f23535a7be796904231606))
+
+
+### Fixes
+
+* **studio:** align bundled and example pack compatibility with Harnest 0.3.1 ([3a16bae](https://github.com/Usefused/harnest/commit/3a16bae0a736f1fb41185992030d184eca0ebe15))
 
 ## [2.9.0](https://github.com/Usefused/harnest/compare/v2.8.0...v2.9.0) (2026-12-15)
 
