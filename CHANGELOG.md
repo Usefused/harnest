@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.3.1](https://github.com/Usefused/harnest/compare/v2.9.0...v0.3.1) (2026-12-16)
+## [0.3.1](https://github.com/Usefused/harnest/compare/3c8320e813553329c65686d78af49f84d43581de...v0.3.1) (2026-12-16)
 
 - Restart the development release line at 0.3.1. This release includes the work previously numbered through 2.9.0. Reinstall the CLI and managed runtime together. On Windows, uninstall an MSI with a higher version first. Check custom pack and extension requirements before upgrading.
 - Console logging follows the active error stream when a temporary capture stream closes.
@@ -21,7 +21,7 @@
 
 ### Fixes
 
-* **studio:** support Harnest 3.x in bundled and example packs ([3a16bae](https://github.com/Usefused/harnest/commit/3a16bae0a736f1fb41185992030d184eca0ebe15))
+* **studio:** align bundled and example pack compatibility with Harnest 0.3.1 ([3a16bae](https://github.com/Usefused/harnest/commit/3a16bae0a736f1fb41185992030d184eca0ebe15))
 
 ## [2.9.0](https://github.com/Usefused/harnest/compare/v2.8.0...v2.9.0) (2026-12-15)
 
