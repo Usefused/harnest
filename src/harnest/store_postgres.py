@@ -25,11 +25,16 @@ from ._durability_delegate import DurabilityDelegate
 from .durability_store_postgres import PostgresDurabilityStore
 from .logging import get_logger
 from .runtime_contract import SessionConflictError, SessionRecord
-from .session import SessionLease, _require_list_options
+from .session import SessionLease, _LeaseOwner, _SessionActivity, _require_list_options
 from .store_postgres_schema import SCHEMA_LOCK, SCHEMA_SQL, SCHEMA_VERSION
 
 
 _AUDIT = get_logger("store.audit")
+# LISTEN is database-wide. Separate schemas and recreated sessions must not
+# share a channel, and no tenant identifiers should appear in notifications.
+_DELETE_CHANNEL = """
+'harnest_delete_' || md5(tableoid::text || ':' || extract(epoch FROM created_at)::text || ':' || $3::text)
+"""
 _A2A_FILTER = """
 application_id=$1 AND user_id=$2
 AND ($3::text IS NULL OR context_id=$3)
@@ -65,7 +70,7 @@ LIMIT $8
 """
 
 
-class PostgresStore(HarnestStore, DurabilityDelegate):
+class PostgresStore(_SessionActivity, HarnestStore, DurabilityDelegate):
     """Durable combined store using asyncpg and one Harnest-owned schema.
 
     The driver is imported lazily by :meth:`start`, keeping module discovery
@@ -84,6 +89,7 @@ class PostgresStore(HarnestStore, DurabilityDelegate):
     ) -> None:
         """Configure schema ownership and optional session-lease isolation."""
 
+        super().__init__()
         _require_text(dsn, "dsn")
         self._dsn = dsn
         self._pool_options = dict(pool_options or {})
@@ -342,13 +348,26 @@ class PostgresStore(HarnestStore, DurabilityDelegate):
             return _session_from_row(row)
         return None
 
-    async def delete(self, *, session_id: str, user_id: str) -> bool:
-        """Delete one tenant-scoped session and report whether it existed."""
+    async def _delete_session(self, *, session_id: str, user_id: str) -> bool:
+        """Ask any remote owner to release execution before purging the locked session."""
 
         try:
             async with self._locked_session_connection(
-                user_id, session_id
+                user_id, session_id, deleting=True
             ) as connection:
+                from ._session_cleanup import purge_history
+
+                await self._purge_linked_history(user_id, session_id)
+
+                # Reuse the advisory-lock connection even for a one-slot pool.
+                durable = getattr(self, "_durability_records", None)
+                if durable is not None:
+                    with durable._borrow(connection):
+                        await purge_history(self, user_id, session_id)
+                await connection.execute(
+                    "DELETE FROM harnest_a2a_tasks WHERE user_id=$1 AND context_id=$2",
+                    user_id, session_id,
+                )
                 row = await connection.fetchrow(
                     """
                     DELETE FROM harnest_sessions
@@ -366,25 +385,35 @@ class PostgresStore(HarnestStore, DurabilityDelegate):
         return True
 
     @asynccontextmanager
-    async def acquire(
-        self, *, session_id: str, user_id: str
-    ) -> AsyncIterator[SessionLease]:
-        """Hold a cross-replica advisory lock for one session execution."""
-
-        async with self._locked_session_connection(
-            user_id, session_id
-        ) as connection:
+    async def _acquire_session(self, owner: _LeaseOwner) -> AsyncIterator[SessionLease]:
+        """Listen for deletion on the same connection that holds the advisory lock."""
+        user_id, session_id = owner.user_id, owner.session_id
+        async with self._locked_session_connection(user_id, session_id) as connection:
             row = await connection.fetchrow(
-                """
-                SELECT * FROM harnest_sessions
+                f"""
+                SELECT *, {_DELETE_CHANNEL} AS delete_channel FROM harnest_sessions
                 WHERE user_id=$1 AND session_id=$2
                 """,
                 user_id,
                 session_id,
+                str(_lock_key(user_id, session_id)),
             )
             if row is None:
                 raise KeyError("session not found")
-            yield _PostgresLease(connection, _session_from_row(row))
+            channel = row["delete_channel"]
+            listening = True
+
+            def requested(*_: Any) -> None:
+                """Ignore notifications queued before the listener was detached."""
+                if listening:
+                    owner.revoke()
+
+            await connection.add_listener(channel, requested)
+            try:
+                yield _PostgresLease(connection, _session_from_row(row))
+            finally:
+                listening = False
+                await connection.remove_listener(channel, requested)
 
     async def close(self) -> None:
         """Close only pools created and owned by this store."""
@@ -444,19 +473,39 @@ class PostgresStore(HarnestStore, DurabilityDelegate):
 
     @asynccontextmanager
     async def _locked_session_connection(
-        self, user_id: str, session_id: str
+        self, user_id: str, session_id: str, *, deleting: bool = False
     ) -> AsyncIterator[Any]:
-        """Keep the advisory lock and its owning connection at one boundary."""
+        """Only deletion can preempt a lease. Updates and runs still wait their turn."""
 
         key = _lock_key(user_id, session_id)
         async with self._lease_connection() as connection:
             # A dedicated connection keeps the advisory lock scoped to exactly
             # one invocation without holding a transaction open around a model.
-            await connection.execute("SELECT pg_advisory_lock($1)", key)
+            if deleting:
+                await _lock_for_delete(connection, key, user_id, session_id)
+            else:
+                await connection.execute("SELECT pg_advisory_lock($1)", key)
             try:
                 yield connection
             finally:
                 await connection.execute("SELECT pg_advisory_unlock($1)", key)
+
+
+async def _lock_for_delete(connection: Any, key: int, user: str, session: str) -> None:
+    """Retry the notification if deletion races LISTEN startup or a queued lease."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 30
+    while not await connection.fetchval("SELECT pg_try_advisory_lock($1)", key):
+        if loop.time() >= deadline:
+            raise SessionConflictError("session execution lease is busy")
+        # NOTIFY is delivered at commit. Never block on the lock in the same
+        # statement or transaction, and never take the lock away from its owner.
+        await connection.execute(
+            f"SELECT pg_notify({_DELETE_CHANNEL}, '') FROM harnest_sessions "
+            "WHERE user_id=$1 AND session_id=$2",
+            user, session, str(key),
+        )
+        await asyncio.sleep(0.05)
 
 
 class _PostgresLease:

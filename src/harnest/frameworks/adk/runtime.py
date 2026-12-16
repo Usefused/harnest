@@ -543,7 +543,13 @@ class ADKRuntimeDriver(RuntimeDriver):
         )
 
     async def delete_session(self, *, user_id: str, session_id: str) -> bool:
+        """Let a managed store cancel its lease before borrowing another connection."""
         self._ensure_open()
+        store = self.session_context_store
+        if store is not None:
+            # A parked lease might hold the pool's last connection. The
+            # portable delete already reports whether the session existed.
+            return await store.delete(user_id=user_id, session_id=session_id)
         existing = await self._runner.session_service.get_session(
             app_name=self.app_name,
             user_id=user_id,
@@ -616,8 +622,10 @@ class ADKRuntimeDriver(RuntimeDriver):
             )
             output = _ADKTurnOutput(self.application.output_schema)
             unresolved_tools: set[str] = set()
+            from .credentials import credential_cleanup
+
             try:
-                async with aclosing(native_events):
+                async with credential_cleanup(), aclosing(native_events):
                     async for event in native_events:
                         # Persist before advancing the generator: its next step
                         # may enter a long-running tool and suspend this request.

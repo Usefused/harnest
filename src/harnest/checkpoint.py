@@ -592,6 +592,20 @@ class MemoryStore(HarnestStore, InMemorySessionStore, DurabilityDelegate):
             raise RuntimeError("checkpoint store is closed")
         await InMemorySessionStore.start(self)
 
+    async def _purge_session(self, user_id: str, session_id: str) -> None:
+        """Remove the execution history and context tasks for one local session."""
+        from ._session_cleanup import purge_history
+
+        if self._durability_records is not None:
+            await purge_history(self, user_id, session_id)
+        async with self._lock:
+            keys = [key for key, task in self._state.a2a_tasks.items()
+                    if task.user_id == user_id and task.context_id == session_id]
+            for key in keys:
+                del self._state.a2a_tasks[key]
+        if keys:
+            _audit_a2a_task("deleted", "committed", "memory")
+
     async def put_a2a_task(self, record: A2ATaskRecord) -> A2ATaskRecord:
         """Upsert one owner-scoped snapshot without allowing context reassignment."""
 

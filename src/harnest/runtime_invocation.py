@@ -316,6 +316,7 @@ class InvocationCoordinator:
             self.driver,
             request,
             stream=False,
+            response_statuses=self.response_statuses,
             external_continuations=self.external_continuations,
         )
         try:

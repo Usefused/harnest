@@ -2,7 +2,12 @@
 
 ## Unreleased
 
+- ADK now resumes durable Go and Python tools after approval and returns their output instead of marking the response complete with an empty result.
+- Managed ADK client calls wait for sibling server tools before suspending the authenticated request. Cancelling a parked stream releases its credential bindings.
 - SubAgent tools and credential providers now see the child's private session while retaining the caller's identity.
+- Deleting a session now cancels unanswered client calls and clears pending responses even when a different replica handles deletion through PostgreSQL or Redis. The deleting replica also clears cached continuation results. Combined and separate stores revoke standalone durable tools and their signals across restarts and clear run history, checkpoints, waits and replay data. Combined stores also clear A2A tasks.
+
+- Self-contained agent executables omit the online evaluation worker, capture driver and review API when no response or tool policy has a positive sample rate. Agents using a shared runtime also skip loading those modules unless enabled.
 
 - LangGraph agents with a native checkpointer now receive a thread ID on their first request even when MCP tool discovery delays graph construction.
 

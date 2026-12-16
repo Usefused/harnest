@@ -6,6 +6,7 @@ import asyncio
 import base64
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
+from contextvars import Context
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 import hashlib
@@ -30,7 +31,7 @@ from ._durability_delegate import DurabilityDelegate
 from .durability_store_redis import RedisDurabilityStore
 from .logging import get_logger
 from .runtime_contract import SessionConflictError, SessionRecord
-from .session import SessionLease, _require_list_options
+from .session import SessionLease, _LeaseOwner, _SessionActivity, _require_list_options
 
 
 _SCHEMA_VERSION = "5"
@@ -40,7 +41,7 @@ _A2A_MISSING_TIMESTAMP_SCORE = -62_135_596_800_000_000
 _A2A_MUTATION_RETRIES = 8
 
 
-class RedisStore(HarnestStore, DurabilityDelegate):
+class RedisStore(_SessionActivity, HarnestStore, DurabilityDelegate):
     """Combined Redis store with atomic CAS and renewable execution leases.
 
     Production durability depends on Redis persistence, replication, and
@@ -61,6 +62,7 @@ class RedisStore(HarnestStore, DurabilityDelegate):
     ) -> None:
         """Configure bounded leases, data retention, and injected-client ownership."""
 
+        super().__init__()
         _require_text(url, "url")
         _require_text(prefix, "prefix")
         _require_positive(checkpoint_ttl_seconds, "checkpoint_ttl_seconds")
@@ -77,6 +79,8 @@ class RedisStore(HarnestStore, DurabilityDelegate):
         self._checkpoint_ttl = checkpoint_ttl_seconds
         self._lease_ms = lease_seconds * 1000
         self._lease_wait = lease_wait_seconds
+        self._executions: dict[str, tuple[str, _LeaseOwner]] = {}
+        self._watcher: asyncio.Task[None] | None = None
         self._client_options = dict(client_options or {})
         self._client = _client
         self._owns_client = _client is None
@@ -175,6 +179,10 @@ class RedisStore(HarnestStore, DurabilityDelegate):
     async def put_a2a_task(self, record: A2ATaskRecord) -> A2ATaskRecord:
         """Atomically update one A2A record and all of its query indexes."""
 
+        from ._session_cleanup import index_application
+
+        if getattr(self, "_durability_records", None) is not None:
+            await index_application(self, record.application_id, record.user_id, record.context_id)
         try:
             for _attempt in range(_A2A_MUTATION_RETRIES):
                 stored = await self._put_a2a_task_once(record)
@@ -358,19 +366,28 @@ class RedisStore(HarnestStore, DurabilityDelegate):
         _audit("session.update", "agent", "committed", "redis")
         return _session_load(raw)
 
-    async def delete(self, *, session_id: str, user_id: str) -> bool:
-        """Delete a session and its user index entry atomically."""
+    async def _delete_session(self, *, session_id: str, user_id: str) -> bool:
+        """Request cancellation before taking the lease and deleting session data."""
 
         try:
-            async with self._mutation_lock(user_id, session_id):
+            async with self._mutation_lock(user_id, session_id, deleting=True) as token:
+                from ._session_cleanup import purge_history
+
+                await self._purge_linked_history(user_id, session_id)
+
+                if getattr(self, "_durability_records", None) is not None:
+                    await purge_history(self, user_id, session_id, tasks=True)
                 deleted = await self._eval(
                     scripts.DELETE_SESSION,
                     (
                         self._session_key(user_id, session_id),
                         self._user_key(user_id),
+                        self._lease_key(user_id, session_id),
                     ),
-                    (session_id,),
+                    (session_id, token),
                 )
+                if deleted == -1:
+                    raise SessionConflictError("session deletion lease was lost")
         except Exception:
             _audit("session.delete", "user", "failed", "redis")
             raise
@@ -380,31 +397,66 @@ class RedisStore(HarnestStore, DurabilityDelegate):
         return True
 
     @asynccontextmanager
-    async def acquire(
-        self, *, session_id: str, user_id: str
-    ) -> AsyncIterator[SessionLease]:
-        """Hold and renew a token-bound distributed lease for one execution."""
-
+    async def _acquire_session(self, owner: _LeaseOwner) -> AsyncIterator[SessionLease]:
+        """Keep renewing through cancellation until the driver releases its lease."""
+        user_id, session_id = owner.user_id, owner.session_id
         lock_key = self._lease_key(user_id, session_id)
         token = secrets.token_hex(16)
         await self._acquire_lock(lock_key, token)
         stop = asyncio.Event()
         renewer = asyncio.create_task(self._renew_lock(lock_key, token, stop))
+        marker = lock_key + ":delete"
+        self._executions[marker] = (token, owner)
+        if self._watcher is None:
+            # One batched read per active store. Never retain a caller's credentials
+            # in a background task that can outlive its initiating request.
+            self._watcher = asyncio.create_task(self._watch_deletes(), context=Context())
         try:
             record = await self.get(session_id=session_id, user_id=user_id)
             if record is None:
                 raise KeyError("session not found")
             yield _RedisLease(self, record, lock_key, token)
         finally:
+            if self._executions.get(marker) == (token, owner):
+                del self._executions[marker]
+            if not self._executions:
+                await self._stop_watcher()
             stop.set()
             renewer.cancel()
             with suppress(asyncio.CancelledError):
                 await renewer
             await self._eval(scripts.COMPARE_DELETE, (lock_key,), (token,))
 
-    async def close(self) -> None:
-        """Close only clients created and owned by this store."""
+    async def _watch_deletes(self) -> None:
+        """Batch deletion checks only while this process holds execution leases."""
+        while self._executions:
+            await asyncio.sleep(0.15)
+            snapshot = self._executions.copy()
+            try:
+                requests = await self._require_client().mget(list(snapshot))
+            except Exception:
+                # The requesting replica refreshes its hint until it gets the lock.
+                # A failed read must never be interpreted as cancellation.
+                continue
+            for marker, requested in zip(snapshot, requests):
+                token, owner = snapshot[marker]
+                # A lease may have changed while MGET was in flight. Match both
+                # the server token and the exact local acquisition we queried.
+                if requested in (token, token.encode()) and self._executions.get(marker) is snapshot[marker]:
+                    owner.revoke()
 
+    async def _stop_watcher(self) -> None:
+        """Detach before awaiting so a concurrent lease starts a fresh watcher."""
+        watcher, self._watcher = self._watcher, None
+        if watcher is not None:
+            watcher.cancel()
+            with suppress(asyncio.CancelledError):
+                await watcher
+
+    async def close(self) -> None:
+        """Stop cancellation reads before closing owned clients."""
+
+        await self._stop_watcher()
         records = getattr(self, "_durability_records", None)
         if records is not None:
             await records.close()
@@ -416,14 +468,19 @@ class RedisStore(HarnestStore, DurabilityDelegate):
                 if hasattr(result, "__await__"):
                     await result
 
-    async def _acquire_lock(self, key: str, token: str) -> None:
-        """Wait only for the configured bound when acquiring a session lease."""
+    async def _acquire_lock(self, key: str, token: str, *, deleting: bool = False) -> None:
+        """Only a waiting delete may signal the current lease holder."""
 
         deadline = time.monotonic() + self._lease_wait
         while True:
-            acquired = await self._require_client().set(
-                key, token, nx=True, px=self._lease_ms
-            )
+            if deleting and time.monotonic() < deadline:
+                acquired = await self._eval(
+                    scripts.LOCK_FOR_DELETE, (key, key + ":delete"), (token, self._lease_ms)
+                )
+            else:
+                acquired = await self._require_client().set(
+                    key, token, nx=True, px=self._lease_ms
+                )
             if acquired:
                 return
             if time.monotonic() >= deadline:
@@ -448,16 +505,21 @@ class RedisStore(HarnestStore, DurabilityDelegate):
 
     @asynccontextmanager
     async def _mutation_lock(
-        self, user_id: str, session_id: str
-    ) -> AsyncIterator[None]:
-        """Serialize short session mutations without starting a renewer task."""
+        self, user_id: str, session_id: str, *, deleting: bool = False
+    ) -> AsyncIterator[str]:
+        """Keep deletion exclusive while a separate provider purges its history."""
 
         key = self._lease_key(user_id, session_id)
         token = secrets.token_hex(16)
-        await self._acquire_lock(key, token)
+        await self._acquire_lock(key, token, deleting=deleting)
+        stop = asyncio.Event()
+        renewer = asyncio.create_task(self._renew_lock(key, token, stop)) if deleting else None
         try:
-            yield
+            yield token
         finally:
+            stop.set()
+            if renewer is not None:
+                await asyncio.gather(renewer, return_exceptions=True)
             await self._eval(scripts.COMPARE_DELETE, (key,), (token,))
 
     async def _eval(

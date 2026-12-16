@@ -898,6 +898,7 @@ async def serve_live_frame(
         driver,
         run,
         stream=True,
+        response_statuses=response_statuses,
         external_continuations=external_continuations,
     )
     deadline = asyncio.get_running_loop().time() + request_timeout

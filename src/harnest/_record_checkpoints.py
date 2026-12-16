@@ -106,6 +106,7 @@ class RecordCheckpoints:
     _checkpoint_ttl: int | None = None
     _retention: int | None = None
     _timer_scope: str | None = None
+    _session_applications: frozenset[str] = frozenset()
 
     @property
     def _records_api(self) -> DurableRecords:
@@ -132,6 +133,11 @@ class RecordCheckpoints:
         key = session_key(run.scope)
         while True:
             current = await self._records_api.get_record("run_state", key)
+            if current is None and isinstance(self, cp.SessionStore):
+                # The session ID alone cannot be reversed into a checkpoint key.
+                from ._session_cleanup import index_application
+
+                await index_application(self, application_id, user_id, session_id)
             previous = await self._previous(current, run)
             if previous is not None:
                 return previous

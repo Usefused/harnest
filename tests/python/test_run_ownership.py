@@ -114,6 +114,56 @@ class RunOwnershipTests(unittest.IsolatedAsyncioTestCase):
         page = await self.store.list_records(RUN_KIND, "", limit=10)
         self.assertEqual(page.records, ())
 
+    async def test_delete_removes_an_abandoned_owner_before_checkpoint(self) -> None:
+        """An owner may already hold private request data when the worker dies."""
+        from harnest.runtime_run_ownership import _Lease, _run_value
+
+        await self.store.create(user_id="u-1", session_id="s-1", state={})
+        key = run_key("app", _request())
+        lease = _Lease(DurableRecords(self.store), key, 30, self.clock)
+        await lease.acquire(_run_value("app", _request()))
+        await lease.stop()
+        self.assertIsNotNone(await self.store.get_record(RUN_KIND, key))
+        await self.store.delete(user_id="u-1", session_id="s-1")
+        self.assertIsNone(await self.store.get_record(RUN_KIND, key))
+        self.assertFalse((await self.store.list_records("session_lease", "", limit=1)).records)
+
+    async def test_split_history_failure_preserves_session_for_retry(self) -> None:
+        """Retry an interrupted purge without affecting another app sharing the same keys."""
+        from harnest.checkpoint import RecordStore
+        from harnest.runtime_run_ownership import _Lease, _run_value
+
+        backend = MemoryDurabilityStore()
+        await backend.start()
+        self.addAsyncCleanup(backend.close)
+        records = DurableRecords(backend)
+        checkpoints = RecordStore(records)
+        app = _Application(
+            "app", checkpoints,
+            StorageRegistry(sessions=self.store, checkpoints=checkpoints, durability=backend),
+        )
+        app.session_store = self.store
+        RunOwnershipRuntimeDriver(_Inner(self.store), app)
+        await self.store.create(user_id="u-1", session_id="s-1", state={})
+        for name in ("app", "other"):
+            await checkpoints.begin_run(
+                application_id=name, user_id="u-1", session_id="s-1",
+                run_id="run-1", framework="langgraph",
+            )
+            lease = _Lease(records, run_key(name, _request()), 30, self.clock, linked=True)
+            await lease.acquire(_run_value(name, _request()))
+            await lease.stop()
+        with patch.object(backend, "delete_record", side_effect=ConnectionError):
+            with self.assertRaises(ConnectionError):
+                await self.store.delete(user_id="u-1", session_id="s-1")
+        self.assertIsNotNone(await self.store.get(user_id="u-1", session_id="s-1"))
+        self.assertTrue(await self.store.delete(user_id="u-1", session_id="s-1"))
+        for name in ("app", "other"):
+            scope = RunScope(name, "u-1", "s-1", "run-1")
+            self.assertEqual(await checkpoints.get_run(scope=scope) is None, name == "app")
+            owner = await records.get_record(RUN_KIND, run_key(name, _request()))
+            self.assertEqual(owner is None, name == "app")
+
     async def test_crashed_run_is_failed_and_its_session_released(self) -> None:
         scope = RunScope("app", "u-1", "s-1", "run-1")
         await self.store.begin_run(

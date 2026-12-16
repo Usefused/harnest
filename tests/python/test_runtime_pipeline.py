@@ -1,16 +1,23 @@
+"""Exercise the runtime pipeline with real session storage and transport boundaries."""
+
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager, contextmanager
+import os
 from pathlib import Path
 from types import ModuleType
 from typing import Any, AsyncIterator, Mapping, Sequence
 import unittest
+import uuid
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import httpx
 
 from harnest.application import RuntimeCapabilities
 from harnest import context
+from harnest.client_tool import client_tool
 from harnest.credentials import Credential, CredentialProvider
 from harnest.lifecycle import LifecycleListener
 from harnest.extension_runtime_manager import ExtensionRuntimeManager
@@ -26,7 +33,8 @@ from harnest.runtime_contract import (
 )
 from harnest.runtime_pipeline import build_runtime_pipeline, start_runtime_pipeline
 from harnest.extension_descriptors import ExtensionDescriptor
-from harnest.session import InMemorySessionStore
+from harnest.session import InMemorySessionStore, SessionStore
+from harnest.store import PostgresStore, RedisStore
 from harnest.neutral_runtime import create_neutral_app
 
 
@@ -90,7 +98,7 @@ class _HarnestExtension(Extension[_View]):
 class _Backend:
     """Minimal deterministic driver whose sessions use the configured store."""
 
-    def __init__(self, events: list[str], store: _Store) -> None:
+    def __init__(self, events: list[str], store: SessionStore) -> None:
         self.events = events
         self.store = store
         self.info = AgentInfo(
@@ -194,6 +202,95 @@ def _request(invocation_id: str) -> InvocationRequest:
         metadata={},
         state_delta={},
     )
+
+
+@client_tool
+def _ask_user() -> str:
+    """Request a reply that the test deliberately withholds."""
+    raise AssertionError("client tool bodies must not execute on the server")
+
+
+class _ParkedBackend(_Backend):
+    """Hold the execution lease until the client answers or deletes the session."""
+
+    async def invoke(self, request: InvocationRequest) -> InvocationResult:
+        """Park inside the lease as a managed driver does during a client call."""
+        async with self.store.acquire(session_id=request.session_id, user_id=request.user_id):
+            await _ask_user()
+            raise AssertionError("a deleted session must not resume")
+
+
+class SessionDeletionTests(unittest.IsolatedAsyncioTestCase):
+    async def _client(self, store: SessionStore) -> httpx.AsyncClient:
+        """Give each replica its own driver, application and in-process receipts."""
+        await store.start()
+        self.addAsyncCleanup(store.close)
+        app = create_neutral_app(_ParkedBackend([], store), playground_enabled=False)
+        await self.enterAsyncContext(app.router.lifespan_context(app))
+        return await self.enterAsyncContext(httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ))
+
+    async def _check_delete(self, owner: httpx.AsyncClient, deleter: httpx.AsyncClient) -> None:
+        """Verify cancellation and receipt invalidation before and after ID reuse."""
+        session_id = uuid.uuid4().hex
+        path = f"/sessions/{session_id}"
+        session = {"id": session_id}
+        self.assertEqual((await owner.post("/sessions", json=session)).status_code, 201)
+        response = await owner.post("/responses", json={"sessionId": session_id, "input": "ask"})
+        receipt = response.json()
+        self.assertEqual(receipt["status"], "requires_action")
+        poll = f"/responses/{receipt['id']}"
+        params = {"sessionId": session_id}
+        self.assertEqual((await owner.get(poll, params=params)).status_code, 200)
+        deleted = await asyncio.wait_for(deleter.delete(path), timeout=2)
+        self.assertEqual(deleted.status_code, 204)
+        self.assertEqual((await owner.get(path)).status_code, 404)
+        self.assertEqual((await owner.get(poll, params=params)).status_code, 404)
+
+        # Reusing the public ID must not restore the previous session's action.
+        self.assertEqual((await owner.post("/sessions", json=session)).status_code, 201)
+        try:
+            late = await owner.post(
+                f"/client-tools/{receipt['requiredAction']['id']}", json={"output": "late"}
+            )
+            self.assertEqual(late.status_code, 404)
+            self.assertEqual((await owner.get(poll, params=params)).status_code, 404)
+        finally:
+            await owner.delete(path)
+
+    async def test_delete_parked_session_revokes_action_and_receipt(self) -> None:
+        """The owning replica can delete a parked call directly."""
+        client = await self._client(_Store([]))
+        await self._check_delete(client, client)
+
+    async def test_redis_peer_invalidates_owners_receipt(self) -> None:
+        """Exercise the Redis cancellation protocol without a live service."""
+        from fakeredis.aioredis import FakeRedis
+
+        server = FakeRedis()
+        self.addAsyncCleanup(server.aclose)
+        owner = await self._client(RedisStore("redis://unused", _client=server))
+        peer = await self._client(RedisStore("redis://unused", _client=server))
+        await self._check_delete(owner, peer)
+
+    @unittest.skipUnless(os.getenv("HARNEST_TEST_POSTGRES_URL"), "requires live PostgreSQL")
+    async def test_postgres_replica_delete(self) -> None:
+        """Use independent one-connection pools to rule out a hidden listener pool."""
+        url = os.environ["HARNEST_TEST_POSTGRES_URL"]
+        options = {"min_size": 1, "max_size": 1}
+        owner = await self._client(PostgresStore(url, pool_options=options))
+        peer = await self._client(PostgresStore(url, pool_options=options))
+        await self._check_delete(owner, peer)
+
+    @unittest.skipUnless(os.getenv("HARNEST_TEST_REDIS_URL"), "requires live Redis")
+    async def test_redis_replica_delete(self) -> None:
+        """Check two clients sharing only a Redis namespace."""
+        url = os.environ["HARNEST_TEST_REDIS_URL"]
+        prefix = "delete-test-" + uuid.uuid4().hex
+        owner = await self._client(RedisStore(url, prefix=prefix))
+        peer = await self._client(RedisStore(url, prefix=prefix))
+        await self._check_delete(owner, peer)
 
 
 class HarnestExtensionPipelineTests(unittest.IsolatedAsyncioTestCase):

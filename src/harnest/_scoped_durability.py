@@ -13,10 +13,13 @@ import uuid
 from . import _wake
 from ._durability_records import DurableRecords
 from ._durability_types import Record
-from ._journal import Execution, execution, prefix, retain_results, tool_result
+from ._journal import Execution, execution, expire_prefix, prefix, retain_results, tool_result
 from ._json import json_value
 from ._record_checkpoints import digest
 from ._runtime_events import EXPIRY_TOPIC, Subscription
+from ._session_cleanup import link_history, session_prefix, tool_kinds
+from .session import InMemorySessionStore
+from .checkpoint import HarnestStore
 from .durability import DurabilityStore
 from ._tool_call import tool_call_scope
 from .durable import (
@@ -61,8 +64,17 @@ class ScopedDurability:
         self._followers: set[asyncio.Task[None]] = set()
         root = application.managed_definition
         self.tools = marked_tools(root if root is not None else application.target)
-        self.kind = "marked_tool." + digest(self.name)[:48]
-        self.timer_kind = "tool_wait." + digest(self.name)[:48]
+        self.kind, self.timer_kind = tool_kinds(self.name)
+        sessions = getattr(application, "session_store", None)
+        combined = isinstance(store, HarnestStore) and store is sessions
+        linked = link_history(application, self.records)
+        self._index_tools = combined or linked
+        self._index_app = self.name if linked else None
+        # Memory-only conversations may disappear on restart without explicit deletion.
+        self._requires_session = combined or (linked and not isinstance(sessions, InMemorySessionStore))
+        if combined:
+            # A plain root has no checkpoint adapter to bind the deletion codec.
+            store._checkpoint_gateway = self.records
         self._seconds = application.recovery_lease_seconds
         self._retries = application.recovery_max_attempts
         self._closing = False
@@ -154,6 +166,7 @@ class ScopedDurability:
             "kwargs": json_value(kwargs),
             "attempt": 0,
         }
+        await self._index(active)
         lease = _Lease(self.records, active.prefix, self._seconds, time.time, kind=self.kind)
         await lease.acquire(data)
         try:
@@ -164,10 +177,10 @@ class ScopedDurability:
             if self._closing:
                 await lease.abandon(data)
             else:
-                await self._discard(active.prefix)
+                await self._discard(active.prefix, active.user, active.session)
             raise
         except Exception:
-            await self._discard(active.prefix)
+            await self._discard(active.prefix, active.user, active.session)
             raise
         finally:
             await lease.release()
@@ -182,16 +195,37 @@ class ScopedDurability:
         if run and (run.user_id, run.call_id) == (active.user, active.identity):
             # The public caller owns step inspection and signal delivery.
             active.session = run.session_id
+        await self._index(active)
         try:
             return await self._execute(active, call, function, operation)
         except BaseException:
-            await self._discard(active.prefix)
+            await self._discard(active.prefix, active.user, active.session)
             raise
 
-    async def _discard(self, key: str) -> None:
+    async def _index(self, active: Execution) -> None:
+        """Publish the cleanup path before any lease, wait or step can survive a crash."""
+        if self._index_tools:
+            await self.records.put_record(
+                "session_tool", session_prefix(active.user, active.session, self._index_app) + active.prefix,
+                {"app": self.name}, if_absent=True,
+            )
+
+    async def _retain(self, key: str, user: str, session: str) -> None:
+        """Keep deletion possible for exactly as long as the completed call's results."""
+        deadline = time.time() + self.retention_seconds
+        await retain_results(self.records, key, deadline)
+        if self._index_tools:
+            await expire_prefix(self.records, "session_tool", session_prefix(user, session, self._index_app) + key, deadline)
+
+    async def _discard_recovery(self, row: Record) -> None:
+        """Retire an exhausted call even if its callable can no longer be resolved."""
+        scope = row.value["snapshot"] if self._index_tools else {}
+        await self._discard(row.key, scope.get("user_id", ""), scope.get("session_id", ""))
+
+    async def _discard(self, key: str, user: str, session: str) -> None:
         """Close signal aliases and bound the lifetime of partial step results."""
         await _wake.discard_timers(self.records, self.timer_kind, key)
-        await retain_results(self.records, key, time.time() + self.retention_seconds)
+        await self._retain(key, user, session)
 
     def _execution(self, scope: Mapping[str, Any], name: str, call: str) -> Execution:
         """Partition retention by call so a finished sibling cannot expire a live wait."""
@@ -211,7 +245,7 @@ class ScopedDurability:
         """Rebind the same native call ID and deterministic step positions on every attempt."""
         with execution(active), tool_call_scope(call):
             result = await tool_result(function, operation)
-        await retain_results(self.records, active.prefix, time.time() + self.retention_seconds)
+        await self._retain(active.prefix, active.user, active.session)
         return result
 
     async def _recover(self, driver: Any) -> None:
@@ -240,9 +274,9 @@ class ScopedDurability:
         try:
             await lease.acquire(data, version=row.version)
             if data["attempt"] <= self._retries:
-                await self._attempt(driver, row, data["attempt"])
+                await self._attempt(driver, row, data["attempt"], lease.token)
             else:
-                await self._discard(row.key)
+                await self._discard_recovery(row)
         except asyncio.CancelledError:
             await lease.abandon(row.value)
             raise
@@ -254,17 +288,17 @@ class ScopedDurability:
         else:
             await lease.release()
 
-    async def _attempt(self, driver: Any, row: Record, attempt: int) -> None:
+    async def _attempt(self, driver: Any, row: Record, attempt: int, token: str) -> None:
         """Discard partial results and waits only after the last failed attempt."""
         try:
-            await self._invoke(driver, row)
+            await self._invoke(driver, row, token)
         except Exception as error:
             if attempt < self._retries:
                 raise
-            await self._discard(row.key)
+            await self._discard_recovery(row)
             _LOG.warning("Marked tool recovery exhausted (%s)", type(error).__name__)
 
-    async def _invoke(self, driver: Any, row: Record) -> None:
+    async def _invoke(self, driver: Any, row: Record, owner: str) -> None:
         """Restore the caller's grants and lifecycle resources from the current deployment."""
         from .agent_principal import AgentRuntimePrincipal
         from .context import activate_agent_scope
@@ -288,15 +322,22 @@ class ScopedDurability:
         active = self._execution(scope, artifact.tool_name, artifact.tool_call_id)
         if active.prefix != row.key or artifact.framework != driver.info.framework:
             raise ValueError("marked tool identity changed")
-        # A persistent conversation can lend its session. Missing local history
-        # must not prevent independent work from completing after a restart.
+        # A missing persistent session cannot lend authority to a recovered call.
         store = driver._session_store
         if (
             store is not None
             and await store.get(user_id=request.user_id, session_id=request.session_id) is None
         ):
+            if self._requires_session:
+                await self._discard_recovery(row)
+                return
             store = None
         async with driver.framework_invocation_context(request, session_store=store):
+            # Deletion may have won the lock after this worker claimed the call.
+            # Recreating the same public session ID must not revive the old owner.
+            current = await self.records.get_record(self.kind, row.key)
+            if current is None or current.lease_token != owner:
+                return
             with (
                 activate_agent_scope(scope["agent_name"]),
                 framework_durable_call(artifact),
@@ -378,7 +419,13 @@ class LocalPending:
             else:
                 payload = {"status": "failed", "output": [], "outputText": "", "metadata": {}}
             if statuses is not None:
-                await statuses.publish(**scope, user_id=run.user_id, payload=payload)
+                try:
+                    await statuses.publish(
+                        **scope, user_id=run.user_id, payload=payload, require_existing=True
+                    )
+                except KeyError:
+                    # A deleted session has no consumer for late notifications.
+                    return
         except asyncio.CancelledError:
             if run.task is not None:
                 run.task.cancel()

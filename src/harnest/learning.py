@@ -5,15 +5,18 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Sequence
 from hashlib import sha256
 import json
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from ._durability_records import DurableRecords
 from ._learning_config import SkillPolicy
-from ._eval_capture import CaptureRecord
 from .skills import SkillDescriptor, SkillDocument
+
+
+if TYPE_CHECKING:
+    from ._eval_capture import CaptureRecord
 
 
 class SkillEvaluation(BaseModel):

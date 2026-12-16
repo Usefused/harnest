@@ -870,6 +870,23 @@ class ExternalContinuationRuntime:
                 self._responses.pop(response_id)
                 return
 
+    def discard_session(self, *, user_id: str, session_id: str) -> None:
+        """Remove local continuation receipts after their session is deleted."""
+        self._discard_responses(
+            lambda request: request.user_id == user_id and request.session_id == session_id
+        )
+
+    def _discard_responses(self, matches: Callable[[InvocationRequest], bool]) -> None:
+        """Detach matching receipts before waking any cancelled local waiters."""
+        with self._response_lock:
+            owned = tuple(
+                key for key, state in self._responses.items() if matches(state.request)
+            )
+            waiters = [self._responses.pop(key).local_waiter for key in owned]
+        for waiter in waiters:
+            if waiter is not None and not waiter.done():
+                waiter.cancel()
+
     async def close(self) -> None:
         """Release process-local response state without cancelling provider work."""
 
@@ -877,16 +894,7 @@ class ExternalContinuationRuntime:
             return
         self._closed = True
         self._cancel_handlers.clear()
-        with self._response_lock:
-            waiters = tuple(
-                state.local_waiter
-                for state in self._responses.values()
-                if state.local_waiter is not None
-            )
-            self._responses.clear()
-        for waiter in waiters:
-            if not waiter.done():
-                waiter.cancel()
+        self._discard_responses(lambda _: True)
 
     async def _record_for_external(
         self, provider: str, external_id: str

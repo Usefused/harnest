@@ -257,7 +257,7 @@ def _build_native_adk_app(
         sessions=sessions,
     )
     pipeline_driver = driver
-    from ..._eval_capture_runtime import production_driver
+    from ..._eval_components import production_driver
     from ..._learning_runtime import with_skill_learning
 
     # Capture wraps the request path only; evals and startup keep the raw

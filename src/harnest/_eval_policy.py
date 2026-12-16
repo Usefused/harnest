@@ -76,6 +76,14 @@ def online_registration(value: object) -> OnlineRegistration | None:
     return registration if isinstance(registration, OnlineRegistration) else None
 
 
+def registration(callback: Policy) -> OnlineRegistration:
+    """Reject stale or undecorated declarations before evaluating any turns."""
+    item = online_registration(callback)
+    if item is None:
+        raise ValueError("expected a registered online evaluation")
+    return item
+
+
 def _check_policy(policy: Policy) -> None:
     """Validate a single positional event parameter and exclusive lifecycle ownership."""
     if (

@@ -252,7 +252,7 @@ Sessions, checkpoints, memory, and the built-in Postgres and Redis backends.
 - [`memory_postgres.py`](../../src/harnest/memory_postgres.py): Explicit memory on existing PostgreSQL databases without vector extensions.
 - [`memory_provider.py`](../../src/harnest/memory_provider.py): Shared validation and privacy boundaries for bundled memory providers.
 - [`memory_redis.py`](../../src/harnest/memory_redis.py): Redis memory using atomic scripts and bounded, scope-local text scans.
-- [`session.py`](../../src/harnest/session.py): Framework-neutral lifecycle session storage contracts.
+- [`session.py`](../../src/harnest/session.py): Framework-neutral session storage, execution leases and owner cancellation.
 - [`storage_registry.py`](../../src/harnest/storage_registry.py): Typed storage capabilities assembled from distributed lifecycle factories.
 - [`store.py`](../../src/harnest/store.py): Built-in backends for sessions, checkpoints, and external continuations.
 - [`store_postgres.py`](../../src/harnest/store_postgres.py): PostgreSQL-backed Harnest session, checkpoint, and continuation storage.
@@ -330,7 +330,7 @@ harnest test, the unified evaluation API and its engines (evaluators/), eval cap
 
 - [`_eval_capture.py`](../../src/harnest/_eval_capture.py): Represent retained evaluation turns and the local capture store.
 - [`_eval_capture_runtime.py`](../../src/harnest/_eval_capture_runtime.py): Observe managed invocations and neutral tool events for registered evaluations.
-- [`_eval_components.py`](../../src/harnest/_eval_components.py): Resolve evaluation components once per app or suite and bind them during authored imports.
+- [`_eval_components.py`](../../src/harnest/_eval_components.py): Resolve evaluation components and select online policies for compilation and serving.
 - [`_eval_database.py`](../../src/harnest/_eval_database.py): Shared SQLite and PostgreSQL storage for captures, online scores and judge budgets.
 - [`_eval_delivery.py`](../../src/harnest/_eval_delivery.py): Bound each evaluation destination's queue, client, retries and shutdown independently.
 - [`_eval_export_api.py`](../../src/harnest/_eval_export_api.py): Public, evidence-free result contracts for evaluation packages and exporters.
@@ -463,8 +463,9 @@ Small helpers used across areas.
 - [`_run_recovery.py`](../../src/harnest/_run_recovery.py): Private request snapshots and invocation-local checkpoint recovery context.
 - [`_runtime_events.py`](../../src/harnest/_runtime_events.py): Broadcast process-local wake-ups for committed work without transporting its contents.
 - [`_scoped_durability.py`](../../src/harnest/_scoped_durability.py): Run standalone durable tools against the selected record store and follow live waits.
+- [`_session_cleanup.py`](../../src/harnest/_session_cleanup.py): Reclaim the execution records owned by a deleted session across session and durability providers.
 - [`_sql_transactions.py`](../../src/harnest/_sql_transactions.py): Async transaction adapters shared by SQL feedback and evaluation stores.
-- [`_tool_call.py`](../../src/harnest/_tool_call.py): The framework's id for the tool call in progress, bound by each adapter.
+- [`_tool_call.py`](../../src/harnest/_tool_call.py): Bind the framework tool call ID and optional observation context.
 - [`_wake.py`](../../src/harnest/_wake.py): Persisted timers, owner-scoped signal delivery and interactive action replay.
 - [`_work_validation.py`](../../src/harnest/_work_validation.py): Shared task lease, retry and cron handoff invariants.
 - [`compiled_units.py`](../../src/harnest/compiled_units.py): Discover non-Python units in an agent and register them like Python ones.
@@ -626,6 +627,7 @@ Small helpers used across areas.
 - [`environment_vscode.go`](../../cmd/harnest/environment_vscode.go): Points VS Code's Python interpreter setting at the agent's managed environment.
 - [`eval_progress.go`](../../cmd/harnest/eval_progress.go): Terminal progress display for `harnest test --evals`.
 - [`eval_selection.go`](../../cmd/harnest/eval_selection.go): Validates invocation-only evaluation choices and forwards them to compiler and runtime children.
+- [`executable_runtime.go`](../../cmd/harnest/executable_runtime.go): Selects optional serving modules for a self-contained agent executable.
 - [`extension_format.go`](../../cmd/harnest/extension_format.go): Naming rules for Harnest Extension distributions: the canonical package prefix and wheel format.
 - [`extension_pypi.go`](../../cmd/harnest/extension_pypi.go): Downloads and stages Harnest Extensions published on PyPI.
 - [`extension_verify.go`](../../cmd/harnest/extension_verify.go): Verifies a PyPI extension before installing it: release files, wheel names, hashes, and entry points.

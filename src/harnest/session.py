@@ -1,4 +1,4 @@
-"""Framework-neutral lifecycle session storage contracts."""
+"""Framework-neutral session storage, execution leases and owner cancellation."""
 
 from __future__ import annotations
 
@@ -7,10 +7,14 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, AsyncContextManager, AsyncIterator, Callable, Mapping, Protocol, Sequence, runtime_checkable
+from typing import TYPE_CHECKING, Any, AsyncContextManager, AsyncIterator, Callable, Mapping, Protocol, Sequence, runtime_checkable
 
 from ._json import json_value
 from .runtime_contract import SessionConflictError, SessionRecord
+
+
+if TYPE_CHECKING:
+    from ._durability_records import DurableRecords
 
 
 _DYNAMIC_AGENT_PLUGINS_APPLICATION_KEY = "_harnest_dynamic_agent_plugins"
@@ -190,6 +194,16 @@ class _SessionActivity:
         """Keep activity local to one store and one tenant/session pair."""
         self._holders: dict[tuple[str, str], dict[asyncio.Task[Any], _LeaseOwner]] = {}
         self._deleting: dict[tuple[str, str], asyncio.Event] = {}
+        self._linked_history: dict[str, DurableRecords] = {}
+
+    async def _purge_linked_history(self, user: str, session: str) -> None:
+        """Revoke separate recovery records under the session lock before deleting the row."""
+        if self._linked_history:
+            from ._session_cleanup import purge_linked_history
+
+            # A failed remote write must leave the session available for a retry.
+            for app, records in self._linked_history.items():
+                await purge_linked_history(records, app, user, session)
 
     def session_active(self, *, user_id: str, session_id: str) -> bool:
         """Report local leases, including queued executions, to idle-session policies."""
@@ -245,10 +259,11 @@ class _SessionActivity:
         raise NotImplementedError
 
 
-class InMemorySessionStore:
+class InMemorySessionStore(_SessionActivity):
     """Development store; inject a durable SessionStore in production."""
 
     def __init__(self) -> None:
+        super().__init__()
         self._sessions: dict[tuple[str, str], _StoredSession] = {}
         self._lock = asyncio.Lock()
 
@@ -322,33 +337,34 @@ class InMemorySessionStore:
             stored.updated_at = _timestamp()
             return _record(session_id, stored)
 
-    async def delete(self, *, session_id: str, user_id: str) -> bool:
+    async def _delete_session(self, *, session_id: str, user_id: str) -> bool:
         """Delete one process-local session after its active lease exits."""
 
         key = (user_id, session_id)
         stored = self._sessions.get(key)
         if stored is None:
             return False
-        # Deletion waits for an active execution lease so a completed graph
-        # cannot write into a session that has already disappeared publicly.
         async with stored.lock:
+            await self._purge_linked_history(user_id, session_id)
+            await self._purge_session(user_id, session_id)
             async with self._lock:
                 if self._sessions.get(key) is not stored:
                     return False
                 self._sessions.pop(key)
                 return True
 
+    async def _purge_session(self, user_id: str, session_id: str) -> None:
+        """Session-only stores have no associated execution state."""
+
     @asynccontextmanager
-    async def acquire(
-        self, *, session_id: str, user_id: str
-    ) -> AsyncIterator[SessionLease]:
+    async def _acquire_session(self, owner: _LeaseOwner) -> AsyncIterator[SessionLease]:
         """Hold exclusive access to one process-local session."""
 
-        stored = self._sessions.get((user_id, session_id))
+        stored = self._sessions.get((owner.user_id, owner.session_id))
         if stored is None:
             raise KeyError("session not found")
         async with stored.lock:
-            yield _InMemoryLease(session_id, stored)
+            yield _InMemoryLease(owner.session_id, stored)
 
     async def close(self) -> None:
         """Discard all process-local session state."""

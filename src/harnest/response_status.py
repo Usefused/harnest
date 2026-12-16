@@ -95,14 +95,16 @@ class InMemoryResponseStatusStore:
         )
 
     async def publish(
-        self, *, response_id: str, user_id: str, session_id: str, payload: Mapping[str, Any]
+        self, *, response_id: str, user_id: str, session_id: str, payload: Mapping[str, Any],
+        require_existing: bool = False,
     ) -> dict[str, Any]:
-        """Register only a real transition from an active receipt to completion."""
+        """Let background followers update only a receipt that still belongs to the run."""
         with self._lock:
             current = self._items.get(response_id)
             key = current.feedback_key if current and not current.terminal else None
         result = self.record(
-            response_id=response_id, user_id=user_id, session_id=session_id, payload=payload
+            response_id=response_id, user_id=user_id, session_id=session_id, payload=payload,
+            require_existing=require_existing,
         )
         if self._feedback and key and result["status"] == "completed":
             await self._feedback.complete(key)
@@ -126,6 +128,7 @@ class InMemoryResponseStatusStore:
         session_id: str,
         payload: Mapping[str, Any],
         initial: bool = False,
+        require_existing: bool = False,
         transport: str | None = None,
     ) -> dict[str, Any]:
         """Publish one detached snapshot without weakening its original ownership."""
@@ -141,6 +144,10 @@ class InMemoryResponseStatusStore:
             ):
                 raise KeyError("response not found")
             if current is None:
+                # A remote deletion can revoke the receipt while cancellation is
+                # still travelling through the framework's notification queue.
+                if require_existing:
+                    raise KeyError("response not found")
                 self._make_room_locked()
                 current = _ResponseReceipt(user_id, session_id, normalized, now)
                 if initial:
@@ -172,6 +179,20 @@ class InMemoryResponseStatusStore:
                 raise KeyError("response not found")
             self._items.move_to_end(response_id)
             return deepcopy(current.payload)
+
+    def discard_session(self, *, user_id: str, session_id: str) -> None:
+        """Release all local receipts after their owning session is deleted."""
+        with self._lock:
+            # Parked receipts never expire. Leaving them here both consumes
+            # capacity and exposes stale actions if the session ID is reused.
+            owned = [
+                identity for identity, receipt in self._items.items()
+                if receipt.user_id == user_id and receipt.session_id == session_id
+            ]
+            for identity in owned:
+                del self._items[identity]
+                if self._online:
+                    self._online.discard(identity)
 
     def _make_room_locked(self) -> None:
         """Evict an oldest terminal receipt but never hide active work."""

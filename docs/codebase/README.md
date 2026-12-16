@@ -100,6 +100,9 @@ the remaining responsibilities.
    launcher, `server.yaml`, and `harnest-manifest.json` (file hashes, framework,
    tasks, crons). The Go side checks the manifest
    ([engine/compile.go](../../engine/compile.go)).
+   For embedded executables, [executable_runtime.go](../../cmd/harnest/executable_runtime.go)
+   reads `onlineEvaluations` from the compile report and seals a smaller runtime
+   when no active policy was discovered. Attached packs retain their shared inventory.
 4. **Start.** The CLI runs `<artifact>/harnest-agent serve`. That calls
    [runtime.py](../../src/harnest/runtime.py) `main`, which recompiles from the
    artifact's `source/` and builds the web app with `create_fastapi_app`.
@@ -139,11 +142,12 @@ worth reading first.
 | Workers | `_local_work.py`, `_mixed_work.py`, `_record_work.py`, `_claim_controls.py`, `runtime_task_store.py` | Local queues for ordinary work. All marked jobs use the same record queue and leases, including in memory. Mixed queues route by job identity |
 | Compiled units | `compiled_units.py`, `compiled_units_bindings.py`, `sdk/` | Built-in and custom programs, protocol and recorded unit replies |
 | Storage | `session.py`, `store.py`, `durability.py`, `_record_checkpoints.py`, `_record_waits.py`, `_record_work.py` | Session providers and the shared record implementations for runs, checkpoints, continuations and workers |
+| Session deletion | `session.py`, `store_postgres.py`, `store_redis.py`, `_session_cleanup.py`, `response_status.py` | The lease owner revokes its pending receipts and cancels execution. PostgreSQL uses a session-specific notification and Redis checks token-bound requests in batches. The deleting replica acquires the lock before purging history. A per-call index locates standalone tool leases, signal waits and journals even without a deployed tool worker. Separate durability providers lend their application-scoped record gateway to the session store. Cleanup runs under the session lock before the session row is removed, so failures can be retried. |
 | Internal notifications | `_runtime_events.py`, `_record_work.py`, `_wake.py` | Store-scoped wake-ups for committed work, coalesced deadlines, and periodic rescans for missed or remote changes |
 | Run recovery | `runtime_run_ownership.py`, `_run_recovery.py`, framework adapters | Owner leases, request snapshots and native checkpoint resume |
 | Record expiry | `runtime_run_ownership.py`, `_durability_records.py`, `durability_store_memory.py` | Separate cleanup worker subscribed to store expiry notifications. Memory tracks the earliest deadline. Shared stores also reconcile missed writes at startup and once a minute. |
 | Testing and evals | `testing.py`, `judges.py`, `evals.py`, `evaluators/`, `_eval_components.py`, `_eval_exports.py` | Reusable judges, scoped package selection, CLI suites and result delivery |
-| Online evaluations | `_eval_policy.py`, `_eval_observations.py`, `_eval_online_runtime.py`, `_eval_handoff.py`, `_eval_process.py`, `_eval_worker.py`, `_eval_projection.py`, `_eval_jobs.py` | Function registration, managed tool observations, bounded handoff, isolated scoring, capture validation and deferred job leases |
+| Online evaluations | `_eval_components.py`, `_eval_policy.py`, `_tool_call.py`, `_eval_observations.py`, `_eval_online_runtime.py`, `_eval_handoff.py`, `_eval_process.py`, `_eval_worker.py`, `_eval_projection.py`, `_eval_jobs.py` | Policy selection at compile and serve time, function registration, managed tool observations, bounded handoff, isolated scoring, capture validation and deferred job leases |
 | Packs | `authoring/packs.py` | Harnest packs and branded CLIs; see [packs.md](packs.md) |
 
 Two rules hold everywhere. Modules whose names start with `_` are private.

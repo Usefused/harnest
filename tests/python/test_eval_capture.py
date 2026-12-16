@@ -6,6 +6,8 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -14,9 +16,9 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from harnest import evals
-from harnest._eval_capture_runtime import production_driver
+from harnest._eval_components import production_driver
 from harnest._eval_handoff import Frame, Origin, tool_events
-from harnest._eval_observations import active_observations
+from harnest._tool_call import active_observations
 from harnest._eval_worker import Turn, WorkerGroup, _tool_activity
 from harnest.evals import (
     CaptureRecord,
@@ -338,6 +340,26 @@ def fast(event):
 
 
 class PolicyTests(unittest.IsolatedAsyncioTestCase):
+    def test_plain_server_does_not_load_online_evaluation(self):
+        """A fresh server must handle traffic without online evaluation dependencies."""
+        probe = """
+import sys
+from fastapi.testclient import TestClient
+from test_neutral_runtime import FakeDriver, create_neutral_app
+
+with TestClient(create_neutral_app(FakeDriver(), playground_enabled=False)) as client:
+    assert client.post("/responses", json={"input": "hello"}).status_code == 200
+    assert "onlineEvaluations" not in client.get("/agent").json()["endpoints"]
+    assert client.get("/evaluations/online").status_code == 404
+loaded = {name for name in sys.modules if name.startswith("harnest._eval_")}
+assert not loaded - {"harnest._eval_components", "harnest._eval_runner_config"}, loaded
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", probe], cwd=Path(__file__).parent,
+            env={**os.environ, "HARNEST_EVAL_ONLINE": "on"}, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_absent_registration_and_off_switch(self):
         """Avoid constructing a dispatcher or replacing the driver while disabled."""
         from types import SimpleNamespace
@@ -355,6 +377,20 @@ class PolicyTests(unittest.IsolatedAsyncioTestCase):
                     (driver, None),
                 )
             dispatch.assert_not_called()
+
+    def test_policy_enabled_only_after_packaging(self):
+        """An environment-dependent opt-in needs a rebuild if the worker was omitted."""
+        from types import SimpleNamespace
+
+        @evals.online(name="review", store="db")
+        def review(event):
+            return None
+
+        listeners = [SimpleNamespace(phase="eval_online", callback=review)]
+        with patch.dict(sys.modules, {"harnest._eval_capture_runtime": None}):
+            with patch.dict(os.environ, HARNEST_EVAL_ONLINE="on"):
+                with self.assertRaisesRegex(RuntimeError, "Recompile with an active"):
+                    production_driver(FakeDriver(), listeners, {})
 
     def test_early_rejection_touches_no_trace_or_tool_facts(self):
         """A zero sample avoids projection, activation and handoff for both scopes."""
@@ -379,6 +415,33 @@ class PolicyTests(unittest.IsolatedAsyncioTestCase):
             runtime.finish("id", {"status": "completed"})
             dispatcher.return_value.offer.assert_not_called()
             trace.assert_not_called()
+
+    def test_session_deletion_releases_only_the_owners_pending_observation(self) -> None:
+        """Reuse receipt capacity without scoring deleted work or dropping another tenant."""
+        from harnest._eval_online_runtime import OnlineRuntime
+        from harnest.response_status import InMemoryResponseStatusStore
+
+        @evals.online(name="review", store="db")
+        def review(event):
+            """Select every eligible response for this test."""
+            return None
+
+        with patch("harnest._eval_online_runtime.ProcessDispatcher") as dispatcher:
+            online = OnlineRuntime("agent", [review], {"db": object()})
+            receipts = InMemoryResponseStatusStore(online=online, max_responses=2)
+            for user in ("alice", "bob"):
+                receipts.begin(response_id=user, user_id=user, session_id="shared", metadata={})
+            receipts.discard_session(user_id="alice", session_id="shared")
+            receipts.begin(response_id="new", user_id="alice", session_id="shared", metadata={})
+            # A delayed completion must have lost its original evaluation context.
+            online.finish("alice", {"status": "completed"})
+            dispatcher.return_value.offer.assert_not_called()
+            self.assertEqual(
+                receipts.get(response_id="bob", user_id="bob", session_id="shared")["status"],
+                "in_progress",
+            )
+            online.finish("bob", {"status": "completed"})
+            dispatcher.return_value.offer.assert_called_once()
 
     def test_shared_handoff_omits_unsampled_text(self):
         """A full-coverage peer does not increase a narrower policy's content access."""

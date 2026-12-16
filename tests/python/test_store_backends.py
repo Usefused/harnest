@@ -72,6 +72,15 @@ class _PostgresConnection:
     def transaction(self):
         return _Transaction()
 
+    async def add_listener(self, channel, callback):
+        """Track the notification binding until the lease releases its connection."""
+        self.listener = (channel, callback)
+
+    async def remove_listener(self, channel, callback):
+        """Require the exact listener to be removed before pool reuse."""
+        assert self.listener == (channel, callback)
+        self.listener = None
+
     async def execute(self, query, *arguments):
         self.executed.append((query, arguments))
         if "VALUES ('store', 6)" in query:
@@ -233,6 +242,7 @@ def _session_row(session_id="s-1"):
     now = datetime.now(timezone.utc)
     return {
         "session_id": session_id,
+        "delete_channel": "harnest_delete_test",
         "user_id": "u-1",
         "state": json.dumps({"count": 1}),
         "application_data": json.dumps({}),
@@ -302,6 +312,54 @@ def _scope():
 
 
 class BuiltInStoreContractTests(unittest.IsolatedAsyncioTestCase):
+    async def test_delete_cancels_only_the_target_lease_and_removes_its_history(self):
+        """Check private history and local cancellation with two owners sharing an ID."""
+        from harnest._journal import prefix
+        from harnest.runtime_run_ownership import run_key_for
+
+        store = MemoryStore()
+        await store.start()
+        self.addAsyncCleanup(store.close)
+        for user in ("u-1", "other"):
+            await store.create(session_id="s-1", user_id=user, state={})
+            await store.put_a2a_task(replace(_a2a_task(), user_id=user, context_id="s-1"))
+            for run in ("past", "active"):
+                scope = RunScope("support", user, "s-1", run)
+                await store.begin_run(application_id="support", user_id=user, session_id="s-1",
+                                      run_id=run, framework="adk")
+                await store.transition(scope=scope, expected_status="running", status="completed")
+                await store.put_record("tool", prefix("support", user, "s-1", run) + "0", {})
+                await store.put_record("event", run_key_for("support", user, "s-1", run) + "/0", {})
+        entered = asyncio.Event()
+
+        async def parked():
+            """Hold a session as an unanswered client call would."""
+            async with store.acquire(user_id="u-1", session_id="s-1"):
+                entered.set()
+                await asyncio.Future()
+
+        task = asyncio.create_task(parked())
+        await entered.wait()
+        try:
+            self.assertTrue(await asyncio.wait_for(store.delete(user_id="u-1", session_id="s-1"), 1))
+            self.assertTrue(task.cancelled())
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        for user in ("u-1", "other"):
+            deleted = user == "u-1"
+            self.assertEqual(await store.get(user_id=user, session_id="s-1") is None, deleted)
+            task_row = await store.get_a2a_task(application_id=_a2a_task().application_id,
+                                                user_id=user, task_id="task-1")
+            self.assertEqual(task_row is None, deleted)
+            for run in ("past", "active"):
+                saved = await store.get_run(scope=RunScope("support", user, "s-1", run))
+                self.assertEqual(saved is None, deleted)
+                tool = await store.get_record("tool", prefix("support", user, "s-1", run) + "0")
+                event = await store.get_record("event", run_key_for("support", user, "s-1", run) + "/0")
+                self.assertEqual(tool is None, deleted)
+                self.assertEqual(event is None, deleted)
+
     async def test_memory_store_implements_both_storage_contracts(self):
         store = MemoryStore()
         self.assertIsInstance(store, SessionStore)
@@ -628,6 +686,72 @@ class PostgresStoreTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RedisStoreTests(unittest.IsolatedAsyncioTestCase):
+    async def test_remote_delete_targets_only_the_current_tenant_and_lease(self) -> None:
+        """A stale delete hint must not cancel another tenant or a replacement lease."""
+        client = FakeRedis()
+        self.addAsyncCleanup(client.aclose)
+        first = RedisStore("redis://unused", _client=client)
+        second = RedisStore("redis://unused", _client=client)
+        for store in (first, second):
+            await store.start()
+            self.addAsyncCleanup(store.close)
+        target = dict(user_id="first", session_id="shared")
+        other = dict(user_id="second", session_id="shared")
+        for scope in (target, other):
+            await first.create(**scope, state={})
+        entered = asyncio.Event()
+
+        async def parked() -> None:
+            """Leave the first tenant waiting under a live lease."""
+            async with first.acquire(**target):
+                entered.set()
+                await asyncio.Future()
+
+        key = first._lease_key(**other)
+        async with first.acquire(**other):
+            old_token = await client.get(key)
+        async with first.acquire(**other) as replacement:
+            # The same batch sees a stale request for one tenant and a live
+            # request for the other. Only the latter should lose its lease.
+            await client.set(key + ":delete", old_token, px=5000)
+            task = asyncio.create_task(parked())
+            try:
+                await asyncio.wait_for(entered.wait(), 1)
+                self.assertTrue(await asyncio.wait_for(second.delete(**target), 2))
+                self.assertTrue(task.cancelled())
+                await replacement.patch_state({"alive": True})
+                self.assertTrue((await second.get(**other)).state["alive"])
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    async def test_slow_deletion_renews_and_checks_redis_ownership(self) -> None:
+        """An expired or replaced lock cannot authorize a delayed final delete."""
+        from harnest.runtime_contract import SessionConflictError
+
+        client = FakeRedis()
+        self.addAsyncCleanup(client.aclose)
+        store = RedisStore("redis://unused", _client=client, lease_seconds=1)
+        await store.start()
+        self.addAsyncCleanup(store.close)
+        scope = dict(user_id="u", session_id="s")
+        await store.create(**scope, state={})
+        key = store._lease_key(**scope)
+
+        async def slow_cleanup(user, session):
+            """Wait beyond the initial lease, then simulate losing the renewed lock."""
+            token = await client.get(key)
+            self.assertIsNotNone(token)
+            await asyncio.sleep(1.1)
+            self.assertEqual(await client.get(key), token)
+            await client.set(key, "new-owner")
+
+        with patch.object(store, "_purge_linked_history", slow_cleanup):
+            with self.assertRaises(SessionConflictError):
+                await store.delete(**scope)
+        self.assertIsNotNone(await store.get(**scope))
+        self.assertEqual(await client.get(key), b"new-owner")
+
     async def test_start_sets_and_validates_schema_version(self):
         client = _RedisClient()
         store = RedisStore("redis://example", _client=client)
@@ -780,6 +904,27 @@ class RedisStoreTests(unittest.IsolatedAsyncioTestCase):
         await store.cancel_continuation(scope=scope, provider="hatchet", continuation_id="continuation-1",
                                         expected_revision=0, failure=ContinuationFailure("cancelled"))
         self.assertEqual((await store.get_run(scope=scope)).status, "cancelled")
+
+    async def test_session_delete_after_reopening_redis(self):
+        """Use persisted session ownership to remove checkpoints and task indexes."""
+        client = FakeRedis()
+        first = RedisStore("redis://unused", _client=client)
+        await first.start()
+        await first.create(session_id="s-1", user_id="u-1", state={})
+        await first.begin_run(application_id="support", user_id="u-1", session_id="s-1",
+                              run_id="run-1", framework="langgraph")
+        await first.put(_checkpoint(), scope=_scope(), expected_revision=None)
+        await first.put_a2a_task(replace(_a2a_task(), application_id="other", context_id="s-1"))
+        await first.close()
+        second = RedisStore("redis://unused", _client=client)
+        await second.start()
+        self.addAsyncCleanup(second.close)
+        self.assertTrue(await second.delete(session_id="s-1", user_id="u-1"))
+        self.assertIsNone(await second.get_run(scope=_scope()))
+        page = await second.list_a2a_tasks(application_id="other", user_id="u-1", context_id="s-1")
+        self.assertFalse(page.records)
+        for kind in ("session_app", "checkpoint"):
+            self.assertFalse((await second.list_records(kind, "", limit=1)).records)
 
     async def test_redis_checkpoint_deadline_covers_history_and_waits(self):
         """A single Redis retention deadline covers the full invocation generation."""

@@ -167,12 +167,20 @@ class RunOwnershipRuntimeDriver:
         self._lease_seconds = float(lease_seconds)
         self._clock = clock
         self._records = _records_for(application)
+        self._linked_history = False
+        if self._records is not None and run_kind == RUN_KIND:
+            from ._session_cleanup import link_history
+
+            self._linked_history = link_history(application, self._records)
         registry = getattr(application, "storage_registry", None)
         self._journal = self._records
         if self._journal is None and getattr(registry, "durability", None) is not None:
             self._journal = DurableRecords(registry.durability, codec=registry.durability_codec)
         checkpoints = getattr(application, "checkpointer", None)
         self._checkpoints = checkpoints if isinstance(checkpoints, CheckpointStore) else None
+        if isinstance(checkpoints, RecordCheckpoints):
+            # Sessions created before the application index have only a hashed key.
+            checkpoints._session_applications = checkpoints._session_applications | {application.name}
         self._recovery: RunRecovery | None = None
         self._cleanup: asyncio.Task[None] | None = None
         self._expiries: Subscription | None = None
@@ -311,7 +319,8 @@ class RunOwnershipRuntimeDriver:
             yield
             return
         lease = _Lease(
-            self._records, run_key(self._application_id, request), self._lease_seconds, self._clock, kind=self._run_kind
+            self._records, run_key(self._application_id, request), self._lease_seconds, self._clock,
+            kind=self._run_kind, linked=self._linked_history,
         )
         await lease.acquire(_run_value(self._application_id, request, self._application))
         try:
@@ -400,7 +409,10 @@ class RunOwnershipRuntimeDriver:
                 self._run_kind, record.key, record.value, expected_version=record.version
             )
             return
-        lease = _Lease(self._records, record.key, self._lease_seconds, self._clock, kind=self._run_kind)
+        lease = _Lease(
+            self._records, record.key, self._lease_seconds, self._clock,
+            kind=self._run_kind, linked=self._linked_history,
+        )
         attempts = record.value.get("attempts", -1 if "wake" in record.value else 0)
         try:
             await lease.acquire({**record.value, "attempts": attempts + 1}, version=record.version)
@@ -546,16 +558,18 @@ class _Lease:
 
     def __init__(
         self, records: DurableRecords, key: str, seconds: float, clock: Callable[[], float],
-        *, kind: str = RUN_KIND,
+        *, kind: str = RUN_KIND, linked: bool = False,
     ) -> None:
-        """Prepare a lease with a fresh owner token."""
+        """Prepare a lease with a fresh owner token and the session's index scope."""
 
         self._records = records
         self._kind = kind
+        self._linked = linked
         self._key = key
         self._seconds = seconds
         self._clock = clock
         self._token = uuid.uuid4().hex
+        self._session_index: Record | None = None
         self._record: Record | None = None
         self._renewal: asyncio.Task[None] | None = None
 
@@ -583,6 +597,26 @@ class _Lease:
             # A duplicate invocation must never overwrite another owner's lease.
             raise CheckpointConflictError("run already has an owner")
         self._renewal = asyncio.create_task(self._renew_forever())
+        try:
+            if self._kind == RUN_KIND:
+                await self._index_session(value)
+        except BaseException:
+            await self.release()
+            raise
+
+    async def _index_session(self, value: Mapping[str, Any]) -> None:
+        """Make a crashed owner discoverable even before its first checkpoint."""
+        from ._session_cleanup import session_prefix
+        from .session import SessionStore
+
+        scope = _scope(value)
+        if scope is None or not (self._linked or isinstance(self._records.store, SessionStore)):
+            return
+        app = scope.application_id if self._linked else None
+        self._session_index = await self._records.put_record(
+            "session_lease", session_prefix(scope.user_id, scope.session_id, app) + self._key,
+            {"app": scope.application_id, "run": scope.run_id},
+        )
 
     async def stop(self) -> None:
         """Let unfinished attempts become claimable again after lease expiry."""
@@ -612,7 +646,10 @@ class _Lease:
         if record is None:
             return
         try:
-            await self._records.delete_record(self._kind, self._key, expected_version=record.version)
+            removed = await self._records.delete_record(self._kind, self._key, expected_version=record.version)
+            index = self._session_index
+            if removed and index is not None:
+                await self._records.delete_record(index.kind, index.key, expected_version=index.version)
         except Exception as error:
             # The lease expires on its own; recovery will find the run already finished.
             _AUDIT.warning(

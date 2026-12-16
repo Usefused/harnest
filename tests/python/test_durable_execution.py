@@ -3,6 +3,7 @@
 import asyncio
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import time
@@ -486,6 +487,134 @@ class OptInTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await driver.close()
 
+    def _signal_project(self, framework, provider, records=None):
+        """Run a standalone tool and expose every entry, including recovery before a signal."""
+        root = self.project(framework, "durable.")
+        storage = root / "lifecycle/storage.py"
+        storage.write_text(f'''import os
+from harnest import lifecycle, store, durability
+
+@lifecycle.storage.sessions
+{"" if records else "@lifecycle.storage.durability"}
+def sessions():
+    return store.{provider}
+''')
+        if records:
+            storage.write_text(storage.read_text() + f'''
+@lifecycle.storage.durability
+def records():
+    return durability.{records}
+''')
+        tool = root / "tools/charge.py"
+        tool.write_text(tool.read_text().split("    return")[0] + f'''
+    from pathlib import Path
+    with Path({str(root / "entries")!r}).open("a") as stream:
+        stream.write("entered")
+    await durable.step("stage", lambda: "started")
+    answer = await durable.wait_for_signal("ready")
+    Path({str(root / "finished")!r}).write_text(answer)
+    return answer
+''')
+        return root
+
+    def _park_tool(self, client):
+        """Require a real parked response and a visible completed step before deleting."""
+        body = client.post("/responses", json={"input": "charge"}).json()
+        self.assertEqual(body.get("status"), "in_progress", body)
+        path = "/responses/" + body["id"]
+        session = body["sessionId"]
+        steps = client.get(path + "/steps", params={"sessionId": session})
+        self.assertEqual([s["name"] for s in steps.json()["steps"]], ["stage"])
+        return path, session
+
+    def _assert_tool_gone(self, client, path, session):
+        """The old call must stay inaccessible even if the public session ID is reused."""
+        params = {"sessionId": session}
+        self.assertEqual(client.get("/sessions/" + session).status_code, 404)
+        self.assertEqual(client.get(path, params=params).status_code, 404)
+        self.assertEqual(client.get(path + "/steps", params=params).status_code, 404)
+        url = path + "/signals/ready"
+        self.assertEqual(client.post(url, json={"payload": "late"}).status_code, 404)
+        self.assertEqual(client.post("/sessions", json={"id": session}).status_code, 201)
+        try:
+            self.assertEqual(client.get(path + "/steps", params=params).status_code, 404)
+            late = client.post(url, params=params, json={"payload": "late"})
+            self.assertEqual(late.status_code, 404)
+        finally:
+            self.assertEqual(client.delete("/sessions/" + session).status_code, 204)
+
+    def test_delete_live_tool_and_retained_steps(self):
+        """Revoke one parked call without disturbing another session's results."""
+        for framework in FRAMEWORKS:
+            with self.subTest(framework=framework):
+                root = self._signal_project(framework, "MemoryStore()")
+                with _client(root, framework) as client:
+                    path, session = self._park_tool(client)
+                    other, kept = self._park_tool(client)
+                    self.assertEqual(client.delete("/sessions/" + session).status_code, 204)
+                    self._assert_tool_gone(client, path, session)
+                    answer = client.post(other + "/signals/ready", json={"payload": "accepted"})
+                    self.assertEqual(answer.status_code, 200)
+                    body = {"id": other.split("/")[-1], "sessionId": kept}
+                    self.assertEqual(_poll(client, body)["status"], "completed")
+                    self.assertEqual((root / "finished").read_text(), "accepted")
+                    self.assertEqual(client.delete("/sessions/" + kept).status_code, 204)
+                    self._assert_tool_gone(client, other, kept)
+
+    def _delete_before_recovery(self, provider, records=None):
+        """Delete through a replica without the tool worker, then restore the deployment."""
+        for framework in FRAMEWORKS:
+            with self.subTest(framework=framework):
+                root = self._signal_project(framework, provider, records)
+                with _client(root, framework) as owner:
+                    path, session = self._park_tool(owner)
+                # The deleting replica must discover the call from storage alone.
+                tool = root / "tools/charge.py"
+                source = tool.read_text()
+                tool.write_text(source.replace("@durable.tool", "@tool"))
+                with _client(root, framework) as deleter:
+                    self.assertEqual(deleter.delete("/sessions/" + session).status_code, 204)
+                tool.write_text(source)
+                with _client(root, framework) as restarted:
+                    self._assert_tool_gone(restarted, path, session)
+                self.assertEqual((root / "entries").read_text(), "entered")
+                self.assertFalse((root / "finished").exists())
+                # Keep the original follower alive while the other replica deletes.
+                with _client(root, framework) as owner, _client(root, framework) as deleter:
+                    path, session = self._park_tool(owner)
+                    self.assertEqual(deleter.delete("/sessions/" + session).status_code, 204)
+                    self._assert_tool_gone(owner, path, session)
+                self.assertFalse((root / "finished").exists())
+
+    @unittest.skipUnless(os.getenv("HARNEST_TEST_POSTGRES_URL"), "requires live PostgreSQL")
+    def test_postgres_delete_before_tool_recovery(self):
+        """A replacement PostgreSQL worker cannot re-enter a deleted call."""
+        self._delete_before_recovery('PostgresStore(os.environ["HARNEST_TEST_POSTGRES_URL"])')
+
+    @unittest.skipUnless(os.getenv("HARNEST_TEST_REDIS_URL"), "requires live Redis")
+    def test_redis_delete_before_tool_recovery(self):
+        """A replacement Redis worker cannot re-enter a deleted call."""
+        self._delete_before_recovery('RedisStore(os.environ["HARNEST_TEST_REDIS_URL"])')
+
+    def test_separate_store_delete_before_tool_recovery(self):
+        """Exercise both live and stopped owners across all configured provider pairs."""
+        stores = {
+            "Postgres": "HARNEST_TEST_POSTGRES_URL",
+            "Redis": "HARNEST_TEST_REDIS_URL",
+        }
+        available = {name: env for name, env in stores.items() if os.getenv(env)}
+        if not available:
+            self.skipTest("requires live PostgreSQL or Redis")
+        for session, url in available.items():
+            for backend, default in available.items():
+                # Local runs can use separate database servers for each role.
+                env = default.replace("_URL", "_DURABILITY_URL")
+                with self.subTest(sessions=session, durability=backend):
+                    self._delete_before_recovery(
+                        f'{session}Store(os.environ["{url}"])',
+                        f'{backend}DurabilityStore(os.getenv("{env}", os.environ["{default}"]))',
+                    )
+
     def test_only_marked_tool_resumes_after_restart(self):
         """Re-enter the interrupted tool and skip its saved step without a graph checkpoint."""
         for framework in FRAMEWORKS:
@@ -801,6 +930,91 @@ async def report():
                     self.assertEqual(body["outputText"], "root saw: sub turn 2: probe=ok")
                     steps = client.get("/responses/" + body["id"] + "/steps", params={"sessionId": body["sessionId"]})
                     self.assertEqual([v["name"] for v in steps.json()["steps"]], ["probe"])
+
+
+class DurableApprovalTests(unittest.TestCase):
+    """Verify actual tool execution after a journaled approval on both adapters."""
+
+    def test_python_approval(self):
+        """Replay the Python coroutine through the saved approval boundary."""
+        self._check_approval("py", '''from harnest import durable
+from harnest.agent.approval import request_human_approval
+
+@durable.tool
+async def charge(topic: str) -> str:
+    """Write a receipt only after approval."""
+    async with request_human_approval(
+        action="charge", message="Approve charge?", arguments={"topic": topic}
+    ):
+        with open("RECEIPT", "a") as stream:
+            print(topic, file=stream)
+        return "accepted-" + topic
+''')
+
+    @unittest.skipUnless(shutil.which("go"), "requires the Go toolchain")
+    def test_go_approval(self):
+        """Resume the compiled tool with its original state and call ID."""
+        self._check_approval("go", r'''// Package tools records approved charges.
+package tools
+
+import (
+    "fmt"
+    "os"
+
+    "github.com/usefused/harnest/sdk/go/unit"
+)
+
+type Input struct {
+    Topic string `json:"topic"`
+}
+
+// Charge passes the original call identity across the approval boundary.
+var Charge = unit.Tool(func(ctx *unit.Ctx, in Input) (any, error) {
+    return ctx.RequestApproval("Approve charge?", []string{ctx.CallID(), in.Topic})
+}).Durable().OnResume(func(ctx *unit.Ctx, decision unit.Resumption) (any, error) {
+    var state []string
+    if err := decision.State(&state); err != nil {
+        return nil, err
+    }
+    if !decision.Approved || state[0] != ctx.CallID() {
+        return nil, fmt.Errorf("missing approval for original call")
+    }
+    file, err := os.OpenFile("RECEIPT", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+    if err != nil {
+        return nil, err
+    }
+    defer file.Close()
+    _, err = fmt.Fprintln(file, state[1])
+    return "accepted-" + state[1], err
+})
+''')
+
+    def _check_approval(self, extension, source):
+        """A terminal response alone cannot establish that a tool resumed."""
+        for framework in FRAMEWORKS:
+            with self.subTest(framework=framework), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _fixture(root, framework)
+                (root / "tools/charge.py").unlink()
+                receipt = root / "receipt"
+                (root / f"tools/charge.{extension}").write_text(source.replace("RECEIPT", str(receipt)))
+                with _client(root, framework) as client:
+                    body = client.post("/responses", json={"input": "charge"}).json()
+                    self.assertEqual(body.get("status"), "requires_action", body)
+                    self.assertFalse(receipt.exists())
+                    url = "/approvals/" + body["requiredAction"]["id"]
+                    decision = {"decision": "approve"}
+                    reply = client.post(url, json=decision)
+                    self.assertEqual(reply.status_code, 200, reply.text)
+                    final = _poll(client, body)
+                    self.assertEqual(final.get("status"), "completed", final)
+                    self.assertEqual(final.get("outputText"), "root saw: accepted-ants", final)
+                    self.assertEqual(client.post(url, json=decision).status_code, 404)
+                    self.assertEqual(receipt.read_text(), "ants\n")
+                    session = body["sessionId"]
+                    self.assertEqual(client.delete("/sessions/" + session).status_code, 204)
+                    poll = client.get("/responses/" + body["id"], params={"sessionId": session})
+                    self.assertEqual(poll.status_code, 404, poll.text)
 
 
 class NativeWaitTests(unittest.TestCase):

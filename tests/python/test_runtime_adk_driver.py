@@ -738,6 +738,21 @@ class ADKRuntimeDriverTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("unknown input parameters: startedBefore", error)
         self.assertNotIn("private-value", error)
 
+    async def test_managed_delete_does_not_read_before_cancelling_the_lease(self):
+        """A preflight read can exhaust a single-connection session pool."""
+        from harnest.frameworks.adk.sessions import create_adk_session_service
+
+        store = MemoryStore()
+        await store.start()
+        self.addAsyncCleanup(store.close)
+        service = create_adk_session_service(store)
+        driver = ADKRuntimeDriver(_application(), session_service=service)
+        self.addAsyncCleanup(driver.close)
+        await driver.create_session(session_id="leased", user_id="user", state={})
+        with patch.object(store, "get", side_effect=AssertionError("unexpected preflight")):
+            self.assertTrue(await driver.delete_session(session_id="leased", user_id="user"))
+            self.assertFalse(await driver.delete_session(session_id="leased", user_id="user"))
+
     async def test_injected_adk_session_service_is_used_by_runner(self):
         service = InMemorySessionService()
         driver = ADKRuntimeDriver(_application(), session_service=service)

@@ -13,13 +13,17 @@ from dataclasses import dataclass, field
 import functools
 import inspect
 from types import MappingProxyType
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from .lifecycle import LifecycleListener
 from .lifecycle_transition import Finish, Next, TransitionContext, UNCHANGED
 from ._annotations import preserve_wrapped_annotations
-from ._eval_observations import _Attempt, active_observations
+from ._tool_call import active_observations
 from ._subagent_owner import tool_owner_scope
+
+
+if TYPE_CHECKING:
+    from ._eval_observations import _Attempt
 
 
 F = TypeVar("F", bound=Callable[..., Any])

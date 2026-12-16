@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from ..._journal import current
+from ..._run_recovery import recovery_id
 from ...durable import (
     FrameworkDurableSuspended,
     ResumeArtifact,
@@ -12,6 +14,35 @@ from ...durable import (
     is_durable_tool,
     framework_durable_call,
 )
+
+
+def prepare_tool_replay(invocation: Any) -> None:
+    """Let ADK re-dispatch an unfinished Harnest tool on checkpoint recovery."""
+    active = current()
+    if active is None or active.request is None:
+        return
+    native_id = recovery_id(active.request)
+    if native_id is None or native_id != invocation.invocation_id:
+        # External continuations supply a FunctionResponse and must never
+        # re-enter the tool that submitted the external work.
+        return
+    events = invocation.session.events
+    event = next((item for item in reversed(events) if item.invocation_id == native_id), None)
+    if event is None or not event.long_running_tool_ids or event.author != invocation.agent.name:
+        return
+    _replay_managed_calls(event, invocation.agent)
+
+
+def _replay_managed_calls(event: Any, agent: Any) -> None:
+    """Preserve native interrupts while releasing managed calls for journal replay."""
+    names = {
+        tool.name for tool in getattr(agent, "tools", ())
+        if is_durable_tool(getattr(tool, "func", None))
+    }
+    # ADK otherwise waits for an external result and emits no events. Keep the
+    # original call IDs and arguments so the tool reads its own recorded answer.
+    replay = {call.id for call in event.get_function_calls() if call.name in names}
+    event.long_running_tool_ids = event.long_running_tool_ids - replay or None
 
 
 def adk_durable_tool(value: Callable[..., Any]) -> Any:

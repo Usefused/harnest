@@ -944,7 +944,7 @@ def compile_artifact(
                 server_contents, encoding="utf-8"
             )
             _write_artifact_loader(staging, entrypoint, framework, mode, source_directory)
-            write_compile_report(staging, selection)
+            write_compile_report(staging, selection, built.lifecycle_extensions)
             file_records = _artifact_file_records(staging)
             extension_records = _compiled_extension_records(
                 built.extensions

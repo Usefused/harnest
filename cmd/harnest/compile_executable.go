@@ -72,18 +72,23 @@ func (a *application) compileExecutable(command *cobra.Command, source, output, 
 
 // publishExecutableWithReport exposes build accounting beside the completed native artifact.
 func (a *application) publishExecutableWithReport(command *cobra.Command, output, artifact, root string, options executableOptions, m agentpack.Manifest, environment map[string]string) error {
-	if err := a.publishExecutable(command, output, artifact, options, m, environment); err != nil {
+	payload := agentpack.RuntimePayload{Manifest: m, Pack: options.runtime, Embedded: options.embed}
+	reportRoot, err := selectExecutableRuntime(&payload, artifact, root)
+	if err != nil {
 		return err
 	}
-	if err := writeExecutableReport(output, artifact, root, m, options.embed); err != nil {
+	if err := a.publishExecutable(command, output, artifact, payload, environment); err != nil {
 		return err
 	}
-	fmt.Fprintf(command.OutOrStdout(), "Agent executable: %s\nRuntime: %s (embedded: %t)\nReport: %s.build-report.json\n", output, m.Digest, options.embed, output)
+	if err := writeExecutableReport(output, artifact, reportRoot, payload.Manifest, options.embed); err != nil {
+		return err
+	}
+	fmt.Fprintf(command.OutOrStdout(), "Agent executable: %s\nRuntime: %s (embedded: %t)\nReport: %s.build-report.json\n", output, payload.Digest, options.embed, output)
 	return nil
 }
 
 // publishExecutable signs a staged file before atomically replacing the requested executable.
-func (a *application) publishExecutable(command *cobra.Command, output, artifact string, options executableOptions, m agentpack.Manifest, environment map[string]string) error {
+func (a *application) publishExecutable(command *cobra.Command, output, artifact string, payload agentpack.RuntimePayload, environment map[string]string) error {
 	launcher, err := loadAgentLauncher(command)
 	if err != nil {
 		return err
@@ -97,7 +102,7 @@ func (a *application) publishExecutable(command *cobra.Command, output, artifact
 	}
 	defer os.RemoveAll(stage)
 	temporary := filepath.Join(stage, "agent")
-	if err = agentpack.WriteExecutable(temporary, launcher, artifact, options.runtime, m, options.embed, environment); err != nil {
+	if err = payload.WriteExecutable(temporary, launcher, artifact, environment); err != nil {
 		return err
 	}
 	if err = signAgentExecutable(command, a, temporary); err != nil {

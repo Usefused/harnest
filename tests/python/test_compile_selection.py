@@ -1,5 +1,6 @@
 """Compile manifests cross the authoring, artifact, and pack ownership boundaries."""
 import json
+import os
 from pathlib import Path
 import sys
 import shutil
@@ -61,8 +62,30 @@ class CompileSelectionTests(unittest.TestCase):
         for name in ("test_config.json", "quality.test_config.json"):
             (folder / name).write_text('{"criteria":{}}')
         self.compile()
+        report = json.loads((self.output / "harnest-build-report.json").read_text())
+        self.assertIs(report["onlineEvaluations"], False)
         for path in folder.iterdir():
             self.assertEqual((self.output / "source/tests/evals" / path.name).read_bytes(), path.read_bytes())
+
+    def test_online_packaging_follows_discovered_policies(self):
+        """Deployment overrides must not strip registered response or tool workers."""
+        policy = self.root / "lifecycle" / "review.py"
+        for decorator, rate in (("online", 0), ("online", 1.0), ("on_tool_call", 1)):
+            with self.subTest(decorator=decorator, rate=rate):
+                policy.write_text(f"""from harnest import evals, lifecycle
+
+@lifecycle.storage.custom("quality")
+def store():
+    return evals.SQLiteEvalStore({str(self.root / "db")!r}, namespace="prod")
+
+@evals.{decorator}(store="quality", sample_rate={rate})
+def review(event):
+    return None
+""")
+                with patch.dict(os.environ, HARNEST_EVAL_ONLINE="off"):
+                    self.compile()
+                report = json.loads((self.output / "harnest-build-report.json").read_text())
+                self.assertIs(report["onlineEvaluations"], rate > 0)
 
     def test_invalid_selection_fails_before_import_and_preserves_output(self):
         """Unsupported resource declarations fail before side effects or artifact replacement."""

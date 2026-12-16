@@ -130,6 +130,11 @@ class ChildRuns:
                     self.records = app._marked_calls(create=True).records
                 else:
                     self.records = DurableRecords(store, codec=app.durability_codec)
+                    if app.durability_store is None:
+                        # A deployment without marked tools may still delete older calls.
+                        from ._session_cleanup import link_history
+
+                        link_history(app, self.records)
             return self.records
 
     def _watch(self) -> None:

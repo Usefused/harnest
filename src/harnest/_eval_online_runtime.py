@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
-import os
 import time
 from typing import Any
 
@@ -13,10 +12,9 @@ from ._eval_exports import trace_ids
 from ._eval_handoff import Frame, Origin, ToolFact, input_text, tool_events
 from ._eval_observations import ToolObservation, ToolObservations
 from ._eval_online_types import EvaluationStore, Evidence
-from ._eval_policy import Policy, OnlineRegistration
+from ._eval_policy import Policy, OnlineRegistration, registration
 from ._eval_process import ProcessDispatcher
 from ._eval_scoring import fits
-from ._eval_worker import registration
 from .runtime_contract import InvocationRequest, RuntimeEvent
 
 
@@ -32,25 +30,6 @@ class _Observation:
     neutral: tuple[ToolFact, ...] = ()
     text: str | None = None
     excluded: bool = False
-
-
-def configure_online(
-    agent: str, listeners: Sequence[Any], stores: Mapping[str, Any]
-) -> OnlineRuntime | None:
-    """An empty or disabled registry creates neither a driver nor a worker."""
-    callbacks = [item.callback for item in listeners if item.phase == "eval_online"]
-    if not callbacks or os.getenv("HARNEST_EVAL_ONLINE", "").strip().lower() in {
-        "0",
-        "off",
-        "false",
-        "no",
-        "disabled",
-    }:
-        return None
-    active = [
-        callback for callback in callbacks if registration(callback).sample_rate > 0
-    ]
-    return OnlineRuntime(agent, active, stores) if active else None
 
 
 def _metadata(keys: frozenset[str], values: Mapping[str, Any]) -> dict[str, Any]:
@@ -245,6 +224,10 @@ class OnlineRuntime:
                 item.text = input_text(request.input)
         except Exception:
             item.excluded = True
+
+    def discard(self, identity: str) -> None:
+        """Forget a deleted session's pending observation without scheduling scoring."""
+        self._active.pop(identity, None)
 
     def finish(self, identity: str, payload: Mapping[str, Any]) -> None:
         """Release the receipt even on drop and never wait for a consumer."""

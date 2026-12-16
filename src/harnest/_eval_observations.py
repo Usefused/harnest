@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from contextvars import ContextVar, Token
+from contextvars import Token
 from dataclasses import dataclass, field, replace
 import re
 from threading import Lock
@@ -12,7 +12,7 @@ from time import monotonic_ns, time_ns
 from types import TracebackType
 from typing import Protocol, runtime_checkable
 
-from ._tool_call import current_tool_call_id
+from ._tool_call import _ACTIVE_OBSERVER, current_tool_call_id
 
 _MAX_CALLS = 256
 _IDENTIFIER = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.:~-]{0,255}")
@@ -114,7 +114,7 @@ class _Binding:
 
     def __enter__(self) -> None:
         """Use the revocable binding itself as the context manager for this call."""
-        self._token = _ACTIVE.set(self)
+        self._token = _ACTIVE_OBSERVER.set(self)
 
     def __exit__(
         self, exc_type: type[BaseException] | None, exc: BaseException | None,
@@ -123,22 +123,13 @@ class _Binding:
         """Revoke inherited access even if an async stream closes in another task."""
         self.owner = None
         try:
-            _ACTIVE.reset(self._token)
+            _ACTIVE_OBSERVER.reset(self._token)
         except ValueError:
             # A different context cannot reset the original task's token.
             pass
         finally:
             # A late tool attempt may keep this binding alive past the request.
             del self._token
-
-
-_ACTIVE: ContextVar[_Binding | None] = ContextVar("harnest_eval_observer", default=None)
-
-
-def active_observations() -> ToolObservations | None:
-    """Look up the optional observer without allocating for disabled evaluations."""
-    binding = _ACTIVE.get()
-    return binding.owner if binding is not None else None
 
 
 class ToolObservations:
@@ -171,7 +162,7 @@ class ToolObservations:
         binding_id: str | None = None, native: bool = True, framework_id: str | None = None,
     ) -> _Attempt | None:
         """Allocate a slot without waiting on parallel sync tools in executor threads."""
-        binding = _ACTIVE.get()
+        binding = _ACTIVE_OBSERVER.get()
         if binding is None or binding.owner is not self:
             return None
         if native and framework_id is None:

@@ -1,4 +1,4 @@
-"""The framework's id for the tool call in progress, bound by each adapter."""
+"""Bind the framework tool call ID and optional observation context."""
 
 from __future__ import annotations
 
@@ -6,9 +6,23 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 import hashlib
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ._eval_observations import ToolObservations, _Binding
 
 
 _TOOL_CALL_ID: ContextVar[str | None] = ContextVar("harnest_tool_call_id", default=None)
+
+
+# The hook belongs to the tool path so inactive calls never import the collector.
+_ACTIVE_OBSERVER: ContextVar[_Binding | None] = ContextVar("harnest_eval_observer", default=None)
+
+
+def active_observations() -> ToolObservations | None:
+    """Return only a still-live observer, including in inherited task contexts."""
+    binding = _ACTIVE_OBSERVER.get()
+    return binding.owner if binding is not None else None
 
 
 def current_tool_call_id() -> str | None:
