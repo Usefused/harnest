@@ -1,6 +1,10 @@
+"""Verify the agent console, tracing and telemetry provider lifecycle."""
+
 from __future__ import annotations
 
 import asyncio
+from contextlib import redirect_stderr
+from io import StringIO
 import json
 import logging
 import os
@@ -65,6 +69,17 @@ class TelemetryTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         _reset_for_testing()
+
+    def test_console_follows_stderr_after_capture_closes(self):
+        """A CLI capture may end while the process continues serving other tasks."""
+        with patch.dict(os.environ, {"HARNEST_LOG_CONSOLE": "true", "HARNEST_OTEL_ENABLED": "false"}):
+            with StringIO() as first, redirect_stderr(first):
+                configure_observability("demo", framework="langgraph")
+                get_logger("test").info("first")
+                self.assertEqual(json.loads(first.getvalue())["event"], "first")
+            with StringIO() as second, redirect_stderr(second):
+                get_logger("test").info("second")
+                self.assertEqual(json.loads(second.getvalue())["event"], "second")
 
     def test_structured_logger_binds_attributes_without_mutating_parent(self):
         capture = _Capture()

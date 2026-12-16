@@ -365,7 +365,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
             "threadify": {"lib/py.typed", "lib/telemetry.py", "lib/exporter.py", "lib/filtering.py"},
         }
         expected_requirements = {
-            "threadify": {"harnest": "<3,>=1.0.0", "threadify-sdk": "<0.7,>=0.6.0"},
+            "threadify": {"harnest": "<1,>=0.3.1", "threadify-sdk": "<0.7,>=0.6.0"},
         }
         for slug in OFFICIAL_EXTENSIONS:
             with (
@@ -442,14 +442,14 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 )
 
     def test_official_extension_harnest_version_bounds(self):
-        """Accept Harnest 1.x and 2.x while excluding pre-1.0 and the next major release."""
+        """Require the reset runtime and exclude the first stable major until reviewed."""
         projects = [ROOT / "official-extensions" / slug for slug in OFFICIAL_EXTENSIONS]
         for folder in projects:
             slug = folder.name
             project = tomllib.loads((folder / "pyproject.toml").read_text())
             requirements = [Requirement(value) for value in project["project"]["dependencies"]]
             bounds = next(item.specifier for item in requirements if item.name == "harnest")
-            for version, allowed in (("0.23.0", False), ("0.99.99", False), ("1.0.0", True), ("1.0.1", True), ("1.1.0", True), ("1.99.99", True), ("2.0.0", True), ("2.99.99", True), ("3.0.0", False), ("24.0.0", False)):
+            for version, allowed in (("0.3.0", False), ("0.3.1", True), ("0.4.0", True), ("1.0.0", False), ("2.9.0", False)):
                 with self.subTest(extension=slug, version=version):
                     self.assertEqual(bounds.contains(version), allowed)
 
@@ -512,9 +512,9 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertTrue(workflow["concurrency"]["cancel-in-progress"])
         self.assertIn("github.head_ref || github.ref_name", workflow["concurrency"]["group"])
         self.assertIn("head.repo.full_name", workflow["concurrency"]["group"])
-        # Only quality, Linux studio-release smoke, and conditional extension checks run per push/PR.
+        # All Python workers and the independent checks must use the same change filter.
         for name, output in (
-            ("quality", "core"), ("studio-release", "core"),
+            ("quality", "core"), ("python-tests", "core"), ("studio-release", "core"),
             ("extensions", "extensions"),
         ):
             job = workflow["jobs"][name]
@@ -527,10 +527,18 @@ class ReleaseWorkflowTests(unittest.TestCase):
         )
         self.assertNotIn("strategy", quality_job)
         self.assertEqual(python_step["with"]["python-version"], "3.14")
-        self.assertEqual(quality_step["run"], "make quality PYTHON=python")
+        self.assertEqual(quality_step["run"], "make quality-checks PYTHON=python")
+        workers = workflow["jobs"]["python-tests"]
+        self.assertEqual(workers["strategy"]["matrix"]["shard"], [1, 2, 3, 4])
+        self.assertEqual(set(workers["services"]), {"postgres", "redis"})
+        self.assertEqual(workers["steps"][-1]["run"],
+                         "python scripts/run_python_tests.py all --shard ${{ matrix.shard }} 4")
         self.assertNotIn("if", quality_step)
         makefile = (ROOT / "Makefile").read_text()
-        self.assertIn("studio-tests", makefile.partition("quality:")[2].splitlines()[0])
+        self.assertIn("quality: test-python quality-checks", makefile)
+        checks = makefile.partition("quality-checks:")[2].splitlines()[0].split()
+        self.assertIn("studio-tests", checks)
+        self.assertIn("test-go", checks)
         self.assertIn("node --test studio/tests/*.test.mjs", makefile)
         self.assertNotIn("release-tag", workflow["jobs"])
         self.assertEqual(workflow["permissions"]["contents"], "read")
@@ -647,13 +655,13 @@ class ReleaseWorkflowTests(unittest.TestCase):
         caller = load_yaml(".github/workflows/ci.yml")["jobs"]["prepare-release"]
         self.assertEqual(caller["uses"], "./.github/workflows/release-please.yml")
         self.assertEqual(set(caller["needs"]), {
-            "quality", "studio-release", "extensions",
+            "python-tests", "quality", "studio-release", "extensions",
         })
         self.assertIn("!cancelled()", caller["if"])
         self.assertIn("github.event_name == 'push'", caller["if"])
         self.assertIn("github.ref == 'refs/heads/main'", caller["if"])
         # Core quality and Linux native smoke gates must both succeed before Release Please runs.
-        for name in ("quality", "studio-release"):
+        for name in ("python-tests", "quality", "studio-release"):
             self.assertIn(f"needs.{name}.result == 'success'", caller["if"])
         self.assertIn("needs.extensions.result == 'success'", caller["if"])
         self.assertIn("needs.extensions.result == 'skipped'", caller["if"])
@@ -667,6 +675,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
         compatibility = (ROOT / "src/harnest/compatibility.py").read_text()
 
         self.assertEqual(package["release-type"], "python")
+        self.assertTrue(package["bump-minor-pre-major"])
+        self.assertTrue(package["bump-patch-for-minor-pre-major"])
         self.assertFalse(package["include-component-in-tag"])
         self.assertTrue(package["include-v-in-tag"])
         self.assertIn(

@@ -8,7 +8,11 @@ DEMO_SESSION_ID ?= demo-session
 
 .PHONY: test test-python test-unit test-integration test-e2e test-live quality complexity lint codebase-map typing-quality skill-quality format-check vet schemas plan dry-run validate-examples example-install compile-example serve-example demo-agent demo-session demo-response demo-stream example-test example-smoke example-eval example-all live-run live-test
 
-test: schemas test-python
+.PHONY: test-go quality-checks
+
+test: schemas test-python test-go
+
+test-go:
 	GOCACHE=$(GOCACHE) go test ./...
 
 test-python:
@@ -26,7 +30,9 @@ test-e2e:
 test-live:
 	$(PYTHON) scripts/run_python_tests.py live
 
-quality: test complexity lint typing-quality studio-types studio-tests skill-quality format-check vet validate-examples
+quality: test-python quality-checks
+
+quality-checks: schemas test-go complexity lint typing-quality studio-types studio-tests skill-quality format-check vet validate-examples
 
 complexity:
 	$(PYTHON) scripts/check_python_complexity.py --max 10 src scripts tests/python examples/self-serve examples/jev-triage examples/desktop-mcp-agent studio/src

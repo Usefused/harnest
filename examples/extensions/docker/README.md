@@ -34,7 +34,7 @@ reproducible deployments.
 
 ## Compatibility and capabilities
 
-Current source requires Python 3.11 or newer, Harnest `>=1.0.0,<3`, and the
+Current source requires Python 3.11 or newer, Harnest `>=0.3.1,<1`, and the
 Docker Python SDK `>=7.1,<8`. Install and start Docker on the host before running the example.
 
 The extension provides lazy container startup, fresh execution-scoped

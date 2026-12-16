@@ -1,3 +1,5 @@
+"""Test the quality gate's coverage, suite selection and fixture cleanup."""
+
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -7,7 +9,7 @@ import unittest
 
 from scripts.check_python_complexity import _violations
 from scripts.check_skill_quality import _violations as _skill_violations
-from scripts.run_python_tests import TestSuiteManifestError, load_manifest, validate_manifest
+from scripts.run_python_tests import TestSuiteManifestError, load_manifest, shard_tests, validate_manifest
 from _test_context import enter_context
 
 
@@ -160,6 +162,31 @@ class SkillQualityGateTests(unittest.TestCase):
 
 
 class TestSuiteManifestTests(unittest.TestCase):
+    def test_shards_partition_all_tiers_without_splitting_modules(self):
+        """Class fixtures and live overrides stay together without dropping any tests."""
+        from types import SimpleNamespace
+
+        modules = validate_manifest(load_manifest())
+
+        def module_cases(tier):
+            """Simulate a test override in each real module without loading the full suite."""
+            return [SimpleNamespace(id=lambda n=name: f"{n}.Tests.{tier}") for name in modules]
+
+        cases = {"unit": module_cases("unit"), "live": module_cases("live")}
+        groups = [shard_tests(cases, index, 4) for index in range(1, 5)]
+        for tier, tests in cases.items():
+            self.assertCountEqual([t.id() for group in groups for t in group[tier]], [t.id() for t in tests])
+        for group in groups:
+            self.assertTrue(group["unit"])
+            self.assertEqual([t.id().split(".")[0] for t in group["unit"]],
+                             [t.id().split(".")[0] for t in group["live"]])
+
+    def test_invalid_shards_fail_instead_of_skipping_tests(self):
+        """A bad matrix entry should fail CI even when no tests match it."""
+        for index, count in ((0, 4), (5, 4), (1, 0)):
+            with self.assertRaises(TestSuiteManifestError):
+                shard_tests({}, index, count)
+
     def test_repository_manifest_classifies_every_python_test_module(self):
         """Keep transport contracts below the compiled end-to-end serving journey."""
 

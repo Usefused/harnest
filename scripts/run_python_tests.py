@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -236,6 +237,24 @@ def classified_tests(
     return classified
 
 
+def shard_tests(
+    classified: dict[str, list[unittest.TestCase]], index: int, count: int
+) -> dict[str, list[unittest.TestCase]]:
+    """Keep each module and its fixtures on one stable, one-based CI worker."""
+    if not 1 <= index <= count:
+        raise TestSuiteManifestError("shard requires 1 <= INDEX <= COUNT")
+    # Partition after discovery so every worker still catches stale manifest overrides.
+    result: dict[str, list[unittest.TestCase]] = {}
+    for tier, tests in classified.items():
+        result[tier] = []
+        for test in tests:
+            module = test.id().split(".", 1)[0]
+            digest = hashlib.sha3_256(module.encode()).digest()
+            if int.from_bytes(digest, "big") % count == index - 1:
+                result[tier].append(test)
+    return result
+
+
 def _parser() -> argparse.ArgumentParser:
     """Build the small command surface used by Make and CI."""
 
@@ -245,6 +264,10 @@ def _parser() -> argparse.ArgumentParser:
         nargs="*",
         metavar="TIER",
         help="test tiers to run (default: all)",
+    )
+    parser.add_argument(
+        "--shard", type=int, nargs=2, metavar=("INDEX", "COUNT"),
+        help="run one of COUNT disjoint module groups, numbered from 1",
     )
     parser.add_argument(
         "--list",
@@ -265,20 +288,25 @@ def _install_import_paths() -> None:
     )
 
 
+def _selected_tiers(tiers: list[str]) -> tuple[str, ...]:
+    """Validate tier names before selecting any workers or importing test modules."""
+    requested = tiers or ["all"]
+    unknown = sorted(set(requested) - {*TIERS, "all"})
+    if unknown:
+        raise TestSuiteManifestError(f"unknown test tiers: {', '.join(unknown)}")
+    return TIERS if "all" in requested else tuple(dict.fromkeys(requested))
+
+
 def main(argv: list[str] | None = None) -> int:
-    """Run selected tiers once or report their concrete test counts."""
+    """Run selected tiers or a single CI shard, or report their test counts."""
 
     arguments = _parser().parse_args(argv)
     _install_import_paths()
     try:
-        requested = arguments.tiers or ["all"]
-        unknown = sorted(set(requested) - {*TIERS, "all"})
-        if unknown:
-            raise TestSuiteManifestError(
-                f"unknown test tiers: {', '.join(unknown)}"
-            )
-        selected = TIERS if "all" in requested else tuple(dict.fromkeys(requested))
+        selected = _selected_tiers(arguments.tiers)
         classified = classified_tests(load_manifest(), selected=selected)
+        if arguments.shard:
+            classified = shard_tests(classified, *arguments.shard)
     except (OSError, json.JSONDecodeError, TestSuiteManifestError) as error:
         print(f"invalid Python test suite manifest: {error}", file=sys.stderr)
         return 2

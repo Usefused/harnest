@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Studio and its example packs now start on Harnest 3.x while respecting each pack publisher's explicit version limits.
+- Restart the development release line at 0.3.1. This release includes the work previously numbered through 2.9.0. Reinstall the CLI and managed runtime together. On Windows, uninstall an MSI with a higher version first. Check custom pack and extension requirements before upgrading.
+- Console logging follows the active error stream when a temporary capture stream closes.
 - **Breaking change** — Offline evaluation sets and criteria now live in `tests/evals/`. Run `harnest upgrade AGENT_DIR` to preview the move from `evals/`, then add `--apply` to back up and move the directory.
 - Local tasks, timers, feedback deliveries and response streams now wake on internal notifications. Idle workers check storage less often and still recover missed or remote writes. Empty polls no longer log committed `durability.claim` events.
 - **Breaking change** — Move evaluation APIs to `harnest.evals`. Run `harnest upgrade` to convert older evaluation imports and lifecycle hooks. Decorate functions anywhere under `lifecycle/` with `@evals.online` or `@evals.on_tool_call`. Return `evals.evaluate(...)`, `evals.defer(...)`, `evals.capture(...)` or `None` to skip.

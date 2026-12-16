@@ -95,10 +95,10 @@ class StudioUIPackTests(unittest.TestCase):
         client.headers.clear()
         self.assertEqual(client.get("/api/ui").status_code, 401)
 
-    def test_shipped_packs_support_current_and_previous_harnest_majors(self):
-        """Exercise real pack snapshots across supported majors before a release bump."""
+    def test_shipped_packs_support_pre_stable_harnest(self):
+        """Exercise the first reset release and later pre-stable updates."""
         roots = [DEFAULT_ROOT, *(path.parent for path in sorted((ROOT / "examples/packs").glob("*/pack.yaml")))]
-        for version in ("1.5.0", "1.8.1", "2.0.0", "2.9.0", "3.0.0", "3.1.0"):
+        for version in ("0.3.1", "0.3.2", "0.4.0"):
             with patch("harnest.authoring.packs.installed_version", return_value=version), \
                     patch("harnest_builder.pack_manifest.runtime_version", return_value=version):
                 for root in roots:
@@ -107,14 +107,13 @@ class StudioUIPackTests(unittest.TestCase):
 
     def test_pack_compatibility_keeps_bounds_and_publisher_overrides(self):
         """Default bounds must never override a publisher's narrower compatibility range."""
-        for version in ("1.4.0", "4.0.0"):
+        for version in ("0.3.0", "1.0.0", "2.9.0"):
             with self.subTest(version=version), \
                     patch("harnest_builder.pack_manifest.runtime_version", return_value=version), \
                     self.assertRaisesRegex(ValueError, "requires Harnest"):
                 load_pack(DEFAULT_ROOT)
-        for major in (2, 3):
-            required = f">=1.5,<{major}"
-            version = f"{major}.0.0"
+        for version in ("0.4.0", "0.5.0"):
+            required = ">=0.3.1,<0.4"
             self.manifest(lambda value: value.update(requires={"harnest": required}))
             with self.subTest(required=required), \
                     patch("harnest.authoring.packs.installed_version", return_value=version), \

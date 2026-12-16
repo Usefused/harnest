@@ -55,7 +55,13 @@ class JevExampleTests(unittest.TestCase):
     def _serve_llm(self, framework: str) -> None:
         """Exercise the real LLM node with a fixture decision and mocked model transport."""
         import litellm
+        from google.adk.models import lite_llm
 
+        # Newer ADK versions bind acompletion lazily. Populate the cache before
+        # patching so cleanup restores the real callable even on first use.
+        initialize = getattr(lite_llm, "_ensure_litellm_imported", None)
+        if initialize is not None:
+            initialize()
         complete = litellm.acompletion
         calls = []
         reply = "Billing can review the duplicate charge. Please have your order reference ready."
@@ -79,7 +85,7 @@ class JevExampleTests(unittest.TestCase):
             )
             artifact = Path(directory) / "agent"
             compile_artifact(source, artifact, framework=framework)
-            with patch("litellm.acompletion", new=mock_completion), patch("google.adk.models.lite_llm.acompletion", new=mock_completion):
+            with patch.object(litellm, "acompletion", mock_completion), patch.object(lite_llm, "acompletion", mock_completion):
                 with TestClient(create_fastapi_app(artifact)) as client:
                     session = client.post("/sessions", json={}).json()["id"]
                     response = client.post("/responses", json={"sessionId": session, "input": "I was charged twice."})

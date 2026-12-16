@@ -33,7 +33,7 @@ deployed; stopping Harnest does not stop them.
 
 ## Compatibility and capabilities
 
-Current source requires Python 3.11 or newer, Harnest `>=1.0.0,<3`, and
+Current source requires Python 3.11 or newer, Harnest `>=0.3.1,<1`, and
 `hatchet-sdk>=1.38,<2`. It declares `context.credentials` and
 `context.continuations` so calls use invocation-scoped credentials and waits can
 survive process restarts. The deployment must supply a Hatchet service

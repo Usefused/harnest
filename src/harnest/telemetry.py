@@ -9,6 +9,7 @@ import inspect
 import json
 import logging
 import os
+import sys
 import threading
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -343,7 +344,24 @@ def _log_exporter(name: str) -> Any | None:
     return OTLPLogExporter()
 
 
+class _ConsoleHandler(logging.StreamHandler):
+    """Follow stderr across temporary captures instead of retaining a closed stream."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        """Resolve the stream under the handler lock for the entire write and flush."""
+        stream = sys.stderr
+        if stream is None or stream.closed:
+            return
+        self.stream = stream
+        try:
+            super().emit(record)
+        finally:
+            # The embedding process owns the stream and may close it after the call.
+            self.stream = None
+
+
 def _configure_agent_logger(logger_provider: Any | None) -> None:
+    """Replace only Harnest's handlers when installing console and OTLP logging."""
     agent_logger = logging.getLogger("harnest.agent")
     agent_logger.setLevel(_level())
     agent_logger.propagate = False
@@ -352,7 +370,7 @@ def _configure_agent_logger(logger_provider: Any | None) -> None:
             agent_logger.removeHandler(handler)
             handler.close()
     if _boolean("HARNEST_LOG_CONSOLE", True):
-        console = logging.StreamHandler()
+        console = _ConsoleHandler()
         console.__harnest_telemetry__ = True
         console.setFormatter(_JSONFormatter())
         agent_logger.addHandler(console)
