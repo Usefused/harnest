@@ -57,7 +57,11 @@ Use **managed mode** for portable agent behavior, or **advanced mode** to keep d
 harnest init migrated-agent --framework adk --mode advanced
 ```
 
-Follow the [migration guide](https://usefused.com/docs/harnest/get-started/migrate) to move your code. For an existing Harnest project, preview changes with `harnest upgrade .` before applying them with `harnest upgrade . --apply`. See the [framework migration checklist](https://usefused.com/docs/harnest/runtime/adk-and-langgraph#switch-frameworks) when changing frameworks.
+Follow the [migration guide](https://usefused.com/docs/harnest/get-started/migrate) to bring your code into Harnest. To change frameworks within a managed project, use the [framework switching checklist](https://usefused.com/docs/harnest/runtime/adk-and-langgraph#switch-frameworks).
+
+## Upgrade Harnest
+
+Run the installer again to update the CLI and managed runtime. Then run `harnest upgrade .` in each agent directory to preview project changes. [Review and apply the migration](https://usefused.com/docs/harnest/get-started/upgrade#run-the-project-migration) before testing your agent.
 
 ## Take it to production
 
