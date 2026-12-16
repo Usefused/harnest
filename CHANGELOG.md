@@ -1,15 +1,12 @@
 # Changelog
 
-## Unreleased
+## [3.0.0](https://github.com/Usefused/harnest/compare/v2.9.0...v3.0.0) (2026-12-16)
 
 - Studio and its example packs now start on Harnest 3.x while respecting each pack publisher's explicit version limits.
 - **Breaking change** — Offline evaluation sets and criteria now live in `tests/evals/`. Run `harnest upgrade AGENT_DIR` to preview the move from `evals/`, then add `--apply` to back up and move the directory.
 - Local tasks, timers, feedback deliveries and response streams now wake on internal notifications. Idle workers check storage less often and still recover missed or remote writes. Empty polls no longer log committed `durability.claim` events.
 - **Breaking change** — Move evaluation APIs to `harnest.evals`. Run `harnest upgrade` to convert older evaluation imports and lifecycle hooks. Decorate functions anywhere under `lifecycle/` with `@evals.online` or `@evals.on_tool_call`. Return `evals.evaluate(...)`, `evals.defer(...)`, `evals.capture(...)` or `None` to skip.
 - The serving worker queues a compact snapshot for each selected response or tool call. A separate process builds the evaluation event and runs admission, capture, scoring and storage. Policies can select managed MCP calls using a live registry, retain approved references in a named custom store and defer work for leased processing in SQLite or PostgreSQL. Bounded queues can drop observations under overload.
-
-## [3.0.0](https://github.com/Usefused/harnest/compare/v2.9.0...v3.0.0) (2026-12-16)
-
 
 ### ⚠ BREAKING CHANGES
 
