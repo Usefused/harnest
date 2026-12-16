@@ -2,12 +2,25 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from typing import Any
 
 from ._durability_types import Page, Record
 
 
 from ._claim_controls import ControlledClaims
+
+
+_SESSION_ONLY: ContextVar[object | None] = ContextVar("session_only_store", default=None)
+
+
+async def start_sessions_only(store: Any) -> None:
+    """Preserve custom start hooks while skipping built-in record schema setup."""
+    token = _SESSION_ONLY.set(store)
+    try:
+        await store.start()
+    finally:
+        _SESSION_ONLY.reset(token)
 
 
 class DurabilityDelegate(ControlledClaims):
@@ -20,6 +33,15 @@ class DurabilityDelegate(ControlledClaims):
     """
 
     _durability_records: Any
+
+    def _sessions_only(self) -> bool:
+        """Standalone start still opens both roles for direct store consumers."""
+        return _SESSION_ONLY.get() is self
+
+    @property
+    def _expiry_source(self) -> object:
+        """Share expiry notifications with writes made directly to the record store."""
+        return self._durable()
 
     def _durable(self) -> Any:
         """Return the record store, which hosts create when they start."""

@@ -29,6 +29,7 @@ class ContentRuntimeDriver(RuntimeDriver):
         asset_stores: Mapping[str, AssetStore] | None = None,
     ) -> None:
         self._inner = inner
+        self._marked_calls = getattr(inner, "_marked_calls", None)
         self._store = store
         self._stores = dict(asset_stores or {})
         self._stores.setdefault("default", store)

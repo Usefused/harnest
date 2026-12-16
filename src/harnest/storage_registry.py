@@ -11,6 +11,8 @@ from .assets import AssetStore
 from .checkpoint import CheckpointAuthority, FrameworkStorage, is_session_authority
 from .session import SessionStore
 from ._record_work import RecordWork
+from ._local_work import LocalWork
+from ._mixed_work import MixedWork
 from .memory import MemoryStore
 from .durability import DurabilityCodec, DurabilityStore
 
@@ -37,8 +39,8 @@ class StorageRegistry:
     checkpoints: CheckpointAuthority | None = None
     assets: Mapping[str, AssetStore] = field(default_factory=dict, repr=False)
     custom: Mapping[str, CustomStorage] = field(default_factory=dict, repr=False)
-    tasks: RecordWork | None = None
-    cron: RecordWork | None = None
+    tasks: RecordWork | LocalWork | MixedWork | None = None
+    cron: RecordWork | LocalWork | MixedWork | None = None
     memory: MemoryStore | None = None
     durability: DurabilityStore | None = None
     durability_codec: DurabilityCodec | None = field(default=None, repr=False)
@@ -49,8 +51,8 @@ class StorageRegistry:
         if self.sessions is not None and not is_session_authority(self.sessions):
             raise TypeError("sessions must implement SessionStore or own native sessions")
         _validate_optional(self.checkpoints, CheckpointAuthority, "checkpoints")
-        _validate_optional(self.tasks, RecordWork, "tasks")
-        _validate_optional(self.cron, RecordWork, "cron")
+        _validate_optional(self.tasks, (RecordWork, LocalWork, MixedWork), "tasks")
+        _validate_optional(self.cron, (RecordWork, LocalWork, MixedWork), "cron")
         _validate_optional(self.memory, MemoryStore, "memory")
         if self.cron is not None and self.cron is not self.tasks:
             raise ValueError("task and cron storage must share one provider instance")

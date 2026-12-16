@@ -119,6 +119,8 @@ class PostgresStore(HarnestStore, DurabilityDelegate):
             await self._bootstrap_schema()
         else:
             await self._validate_schema()
+        if self._sessions_only():
+            return
         # Durable records share the session pool and the same schema policy.
         self._durability_records = PostgresDurabilityStore(
             self._dsn, setup_schema=self._setup_schema, _pool=self._pool

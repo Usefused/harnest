@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from contextvars import Context
 from dataclasses import replace
 import hashlib
@@ -22,6 +23,7 @@ from .runtime_task import (
     _capture_invocation,
     _capture_agent_permissions,
     _native_idempotency_key,
+    _task_result,
     _validated_snapshot,
     _validated_agent_permissions,
 )
@@ -34,8 +36,10 @@ from .task import (
 )
 from ._task_storage import TaskRecord, TaskStoreConflictError
 from ._record_work import RecordWork, work_source
+from ._local_work import LocalWork
+from ._mixed_work import MixedWork, work_id
 from ._runtime_events import Subscription, publish
-from ._journal import Execution, execution
+from ._journal import Execution, current, execution
 from ._wake import Parked, announce, timer_kind
 
 
@@ -45,7 +49,7 @@ _MAX_ACTIVE_JOBS = 10
 
 
 class ProviderTaskRuntimeManager(TaskExecutionRuntime):
-    """Own Harnest workers over an explicitly registered task-storage provider."""
+    """Run the compiler-selected local or durable queue and its schedules."""
 
     def __init__(self, application: Any, *, manage_storage: bool = True, **options: Any) -> None:
         """Bind explicit storage and retain ownership of only the worker loop."""
@@ -54,9 +58,8 @@ class ProviderTaskRuntimeManager(TaskExecutionRuntime):
         self._store = application.runtime_capabilities.task_store
         if self._store is None:
             raise TaskRuntimeError(
-                "queued tasks require an explicit storage provider; register "
-                "@lifecycle.storage.durability in lifecycle/ using PostgreSQL, Redis, "
-                "or a leased durability store. See https://usefused.com/docs/harnest/runtime/task-storage"
+                "compiled tasks require a queue. Recompile the application to use the default "
+                "queue or configure @lifecycle.storage.durability for persistent storage"
             )
         self._manage_storage = manage_storage
         self._dynamic_cron = StoredCronRuntime(
@@ -66,10 +69,11 @@ class ProviderTaskRuntimeManager(TaskExecutionRuntime):
         )
         if self._crons and application.runtime_capabilities.cron_store is None:
             raise TaskRuntimeError(
-                "compiled cron declarations require lifecycle.storage.durability"
+                "compiled cron declarations require a task and cron queue"
             )
-        self._active_jobs: set[asyncio.Task[Any]] = set()
-        self._changes: Subscription | None = None
+        self._active_jobs: dict[asyncio.Task[Any], str] = {}
+        self._changes: list[tuple[Any, Subscription]] = []
+        self._borrowed: dict[str, Any] = {}
 
     async def _start_locked(self) -> None:
         """Start provider-owned workers only after managed resources are ready."""
@@ -78,9 +82,12 @@ class ProviderTaskRuntimeManager(TaskExecutionRuntime):
             await self._store.start()
         # Register before scheduling or accepting work, including delayed first jobs.
         app = self._application.name
-        self._changes = Subscription(
-            work_source(self._store), ("task", app), ("timer", timer_kind(app, True)), ("cron", app)
-        )
+        stores = self._store.targets if isinstance(self._store, MixedWork) else (self._store,)
+        for store in stores:
+            topics = [("task", app), ("cron", app)]
+            if isinstance(store, RecordWork):
+                topics.append(("timer", timer_kind(app, True)))
+            self._changes.append((store, Subscription(work_source(store), *topics)))
         if self._enable_cron:
             await self._register_static_schedules()
         for compiled in self._tasks:
@@ -155,7 +162,7 @@ class ProviderTaskRuntimeManager(TaskExecutionRuntime):
         )
         now = time.time()
         return TaskRecord(
-            job_id=identity,
+            job_id=work_id(self._store, compiled.name, identity),
             application_id=self._application.name,
             user_id=owner,
             task_name=compiled.name,
@@ -194,16 +201,79 @@ class ProviderTaskRuntimeManager(TaskExecutionRuntime):
             key=idempotency_key,
             scheduled_at=time.time() + (schedule_in or 0),
         )
+        store = self._queue(record.job_id)
         try:
-            stored = await _provider_call(self._store.enqueue_task(record))
+            stored = await _provider_call(store.enqueue_task(record))
         except Exception:
             _audit("defer", trigger, "failed")
             raise
-        # Structural providers have no RecordWork gateway to publish for them.
-        if not isinstance(self._store, RecordWork) and stored.status == "pending":
-            publish(self._store, ("task", self._application.name), due_at=stored.scheduled_at)
+        if isinstance(store, LocalWork):
+            self._hold_submission(store, stored)
+        elif not isinstance(store, RecordWork) and stored.status == "pending":
+            # Structural providers have no RecordWork gateway to publish for them.
+            publish(store, ("task", self._application.name), due_at=stored.scheduled_at)
         _audit("defer", trigger, "committed")
         return TaskHandle(stored.job_id, compiled.name, self, stored.job_id, trigger)
+
+    def _queue(self, identity: str) -> Any:
+        """Use the job's original queue even after the declaration changes."""
+        return self._store.queue(identity) if isinstance(self._store, MixedWork) else self._store
+
+    def _hold_submission(self, store: LocalWork, record: TaskRecord) -> None:
+        """Only scoped tools can await a job while owning the same session."""
+        active = current()
+        if active is None or active.scoped is None or active.task:
+            return
+        store.hold(record)
+        active.teardown.append(lambda: store.release(record))
+
+    async def result(self, handle: TaskHandle) -> Any:
+        """Let a marked tool await either queue without enabling run recovery."""
+        active = current()
+        if active is None or not active.scoped or active.task:
+            return await super().result(handle)
+        record = await self._handle_record(handle)
+        if _outcome(record)[0] == "pending":
+            await self._await_scoped(record, active)
+        return _task_result(await self._read_outcome(handle))
+
+    async def _await_scoped(self, record: TaskRecord, active: Execution) -> None:
+        """Lend an exclusive session only while its owning tool awaits this job."""
+        from .context_session import current_session_lease
+
+        snapshot = record.invocation or {}
+        if snapshot.get("invocation_id") == active.identity:
+            lease = current_session_lease(
+                store=self._session_store(), user_id=record.user_id,
+                session_id=snapshot["session_id"], invocation_id=active.identity,
+            )
+            if lease is not None:
+                self._borrowed[record.job_id] = lease
+        active.scoped.announce("task.result")
+        store = self._queue(record.job_id)
+        try:
+            if isinstance(store, LocalWork):
+                await store.wait_for_result(record)
+            else:
+                await self._wait_for_job(store, record)
+        except asyncio.CancelledError:
+            # No job can keep a borrowed session after the caller unwinds.
+            if isinstance(store, LocalWork) and record.job_id in self._borrowed:
+                await self._cancel_record(record)
+            raise
+        finally:
+            self._borrowed.pop(record.job_id, None)
+
+    async def _wait_for_job(self, store: Any, record: TaskRecord) -> None:
+        """Follow a persisted result even when another replica executes the task."""
+        with Subscription(work_source(store), ("result", record.job_id)) as changes:
+            while True:
+                found = await store.get_task(
+                    application_id=record.application_id, user_id=record.user_id, job_id=record.job_id
+                )
+                if found is None or _outcome(found)[0] != "pending":
+                    return
+                await changes.wait()
 
     async def status(self, handle: TaskHandle) -> str:
         """Keep released TaskHandle status names independent of provider states."""
@@ -273,6 +343,11 @@ class ProviderTaskRuntimeManager(TaskExecutionRuntime):
         except Exception:
             _audit("cancel", record.trigger, "failed")
             raise
+        if changed and isinstance(self._queue(record.job_id), LocalWork):
+            # Local attempts have no lease heartbeat to observe cancellation.
+            for worker, identity in self._active_jobs.items():
+                if identity == record.job_id:
+                    worker.cancel()
         _audit("cancel", record.trigger, "committed" if changed else "unchanged")
         return changed
 
@@ -289,72 +364,110 @@ class ProviderTaskRuntimeManager(TaskExecutionRuntime):
 
     async def _run_worker(self) -> None:
         """Drain local notifications, checking persisted work on startup and after idle time."""
-        assert self._changes is not None
-        queues = tuple(sorted({item.queue for item in self._tasks}))
+        if len(self._changes) == 1:
+            await self._drain(*self._changes[0])
+            return
+        # Local submissions must never wake the provider or perform a recovery scan.
+        async with asyncio.TaskGroup() as group:
+            for store, changes in self._changes:
+                group.create_task(self._drain(store, changes))
+
+    async def _drain(self, store: Any, changes: Subscription) -> None:
+        """Observe one queue's own notifications and share the process capacity bound."""
+        tasks, cron = self._task_by_name, self._dynamic_cron
+        if isinstance(self._store, MixedWork):
+            # A persisted schedule must stop if its target has become local.
+            tasks = self._store.targets[store]
+            cron = StoredCronRuntime(self, store, enabled=self._enable_cron, tasks=tasks)
+        queues = tuple(sorted({item.queue for item in tasks.values()}))
         reconcile_at = 0.0
         while True:
-            if isinstance(self._store, RecordWork):
-                await self._store.wake_tasks(self._application.name, time.time())
-            await self._dynamic_cron.dispatch(time.time())
+            if isinstance(store, RecordWork):
+                await store.wake_tasks(self._application.name, time.time())
+            await cron.dispatch(time.time())
+            now = time.time()
             capacity = _MAX_ACTIVE_JOBS - len(self._active_jobs)
             if capacity > 0:
-                records = await self._store.claim_tasks(
+                records = await store.claim_tasks(
                     application_id=self._application.name,
                     queues=queues,
-                    now=time.time(),
+                    now=now,
                     lease_seconds=_LEASE_SECONDS,
                     limit=capacity,
                 )
                 for record in records:
                     worker = asyncio.create_task(self._run_attempt(record))
-                    self._active_jobs.add(worker)
+                    self._active_jobs[worker] = record.job_id
                     worker.add_done_callback(self._attempt_done)
+            if isinstance(store, LocalWork):
+                # All writers share the loop. Only job and schedule deadlines need a wake.
+                delay = store.next_delay(now, self._enable_cron) if capacity > 0 else None
+                await changes.wait(delay)
+                continue
             # Completion callbacks handle the common case; this bounded recovery
             # sweep must not query every continuation on each queue poll.
             if time.monotonic() >= reconcile_at:
                 await self.reconcile_continuations()
                 reconcile_at = time.monotonic() + 5.0
-            await self._changes.wait()
+            await changes.wait()
 
     def _attempt_done(self, worker: asyncio.Task[Any]) -> None:
-        """Wake queued work when a local execution slot or admission permit opens."""
+        """Recompute deadlines when local jobs finish or a provider slot opens."""
         full = len(self._active_jobs) == _MAX_ACTIVE_JOBS
-        self._active_jobs.discard(worker)
-        if full or (isinstance(self._store, RecordWork) and self._store.controls):
-            publish(work_source(self._store), ("task", self._application.name))
+        identity = self._active_jobs.pop(worker, "")
+        self._notify_capacity(identity, full)
         if not worker.cancelled() and worker.exception() is not None:
             _audit("execute", "agent", "failed")
 
-    async def _run_attempt(self, record: TaskRecord) -> None:
-        """Execute one attempt while renewing its fenced provider lease."""
+    def _notify_capacity(self, identity: str, full: bool) -> None:
+        """Notify both admission loops when the shared capacity was exhausted."""
+        owner = self._queue(identity)
+        controlled = isinstance(owner, RecordWork) and owner.controls
+        for store, _ in self._changes:
+            if full or (store is owner and (isinstance(owner, LocalWork) or controlled)):
+                publish(work_source(store), ("task", self._application.name))
 
-        current = asyncio.current_task()
-        heartbeat = asyncio.create_task(self._renew(record, current))
+    async def _run_attempt(self, record: TaskRecord) -> None:
+        """Give every durable task the same record journal and lease renewal."""
+        store = self._queue(record.job_id)
+        if isinstance(store, LocalWork):
+            with self._session_binding(record):
+                await self._execute_record(record)
+            return
+        heartbeat = asyncio.create_task(self._renew(store, record, asyncio.current_task()))
         try:
             active = None
-            if isinstance(self._store, RecordWork):
-                session = (record.invocation or {}).get("session_id", "")
+            if isinstance(store, RecordWork):
                 active = Execution(
-                    self._application,
-                    self._store.records,
-                    record.user_id,
-                    session,
-                    record.job_id,
-                    task=True,
+                    self._application, store.records, record.user_id,
+                    (record.invocation or {}).get("session_id", ""), record.job_id, task=True,
                 )
-            with execution(active):
+            with execution(active), self._session_binding(record):
                 await self._execute_record(record)
         finally:
             heartbeat.cancel()
             await asyncio.gather(heartbeat, return_exceptions=True)
 
-    async def _renew(self, record: TaskRecord, worker: Any) -> None:
+    def _session_binding(self, record: TaskRecord) -> Any:
+        """Rebind only the waiting caller's lease, never its tool journal or grants."""
+        from .context_session import activate_session_context
+
+        lease = self._borrowed.get(record.job_id)
+        scope = nullcontext()
+        if lease is not None and record.invocation is not None:
+            scope = activate_session_context(
+                lease, store=self._session_store(), framework=record.invocation["framework"],
+                invocation_id=record.invocation["invocation_id"],
+            )
+        return scope
+
+    async def _renew(self, store: Any, record: TaskRecord, worker: Any) -> None:
         """Stop authored execution when its lease expires or cancellation wins."""
 
         try:
             while True:
                 await asyncio.sleep(_LEASE_SECONDS / 3)
-                owned = await self._store.renew_task_lease(
+                owned = await store.renew_task_lease(
                     application_id=record.application_id,
                     job_id=record.job_id,
                     lease_token=record.lease_token,
@@ -371,7 +484,10 @@ class ProviderTaskRuntimeManager(TaskExecutionRuntime):
     async def _execute_record(self, record: TaskRecord) -> None:
         """Restore invocation capabilities and publish only fenced terminal results."""
 
-        compiled = self._task_by_name.get(record.task_name)
+        store = self._queue(record.job_id)
+        # Persisted jobs may outlive a deployment that made their target local.
+        tasks = self._store.targets[store] if isinstance(self._store, MixedWork) else self._task_by_name
+        compiled = tasks.get(record.task_name)
         try:
             if compiled is None:
                 raise TaskRuntimeError("task target is unavailable")
@@ -388,8 +504,8 @@ class ProviderTaskRuntimeManager(TaskExecutionRuntime):
                 )
             result = safe_task_result(result)
         except Parked as parked:
-            await self._store.suspend_task(record)
-            announce(self._store.records, parked.wait)
+            await store.suspend_task(record)
+            announce(store.records, parked.wait)
             return
         except Exception:
             await self._failed_attempt(record)
@@ -435,15 +551,16 @@ class ProviderTaskRuntimeManager(TaskExecutionRuntime):
     async def _finish(self, record: TaskRecord, **outcome: Any) -> bool:
         """Accept outcome writes only while the exact claimed attempt owns its lease."""
 
-        committed = await self._store.finish_task(
+        store = self._queue(record.job_id)
+        committed = await store.finish_task(
             application_id=record.application_id,
             job_id=record.job_id,
             lease_token=record.lease_token,
             now=time.time(),
             **outcome,
         )
-        if committed and outcome.get("retry_at") is not None and not isinstance(self._store, RecordWork):
-            publish(self._store, ("task", self._application.name), due_at=outcome["retry_at"])
+        if committed and outcome.get("retry_at") is not None and not isinstance(store, (LocalWork, RecordWork)):
+            publish(store, ("task", self._application.name), due_at=outcome["retry_at"])
         return committed
 
     def _cron_task_record(self, compiled: Any, record: CronRecord) -> TaskRecord:
@@ -477,7 +594,7 @@ class ProviderTaskRuntimeManager(TaskExecutionRuntime):
         store = self._application.runtime_capabilities.cron_store
         if store is None:
             return
-        expected = {_static_schedule_id(compiled) for compiled in self._crons}
+        expected = {work_id(store, compiled.task_name, _static_schedule_id(compiled)) for compiled in self._crons}
         await self._retire_static_schedules(store, expected)
         for compiled in self._crons:
             await self._register_static_schedule(compiled)
@@ -513,7 +630,7 @@ class ProviderTaskRuntimeManager(TaskExecutionRuntime):
         store = self._application.runtime_capabilities.cron_store
         now = time.time()
         record = CronRecord(
-            schedule_id=_static_schedule_id(compiled),
+            schedule_id=work_id(store, compiled.task_name, _static_schedule_id(compiled)),
             application_id=self._application.name,
             user_id=self._automation_user_id,
             key=f"static:{hashlib.sha256(repr((compiled.name, compiled.task_name)).encode()).hexdigest()}",
@@ -562,9 +679,9 @@ class ProviderTaskRuntimeManager(TaskExecutionRuntime):
             worker.cancel()
         await asyncio.gather(*workers, return_exceptions=True)
         self._worker = None
-        if self._changes is not None:
-            self._changes.close()
-            self._changes = None
+        for _, changes in self._changes:
+            changes.close()
+        self._changes.clear()
         self._active_jobs.clear()
 
     async def _unwind_start(self) -> None:

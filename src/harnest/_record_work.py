@@ -15,6 +15,9 @@ from ._runtime_events import publish
 from ._record_checkpoints import digest
 from ._task_storage import TaskRecord, TaskStoreConflictError, task_fingerprint
 from ._work_validation import (
+    _advance_cron,
+    _cron_outcome,
+    validate_groups,
     _finish,
     _matches_occurrence,
     _owns_lease,
@@ -80,16 +83,7 @@ class RecordWork:
         }
         if self.controls:
             self.records.require_tier(3, "concurrency_key, rate_limit and priority")
-            self._validate_groups()
-
-    def _validate_groups(self) -> None:
-        """Reject incompatible policies for the same shared permit pool."""
-        groups: dict[str, tuple[int, int | None, float]] = {}
-        for _, control in self.controls.values():
-            if control.concurrency_key:
-                policy = (control.concurrency_limit, control.rate_limit, control.period_seconds)
-                if groups.setdefault(control.concurrency_key, policy) != policy:
-                    raise ValueError("tasks sharing a concurrency_key need identical limits")
+            validate_groups(control for _, control in self.controls.values())
 
     def _lanes(self, app: str, queues: tuple[str, ...]) -> list[tuple[str, ClaimControls]]:
         """Poll higher-priority lanes first without decrypting or scanning job payloads."""
@@ -204,6 +198,8 @@ class RecordWork:
         if saved is None:
             return False
         if deadline:
+            # Wake tools awaiting this job for all terminal writes, including cancellation.
+            publish(self.records.store, ("result", job.job_id))
             await self._expire_job(row, job, deadline)
         if not job.lease_token:
             await self._permit(row, job.updated_at, None)
@@ -643,16 +639,7 @@ class RecordWork:
         existing = await self._job_row(application_id, task.job_id)
         if existing and existing.value["fingerprint"] != task_fingerprint(task):
             raise TaskStoreConflictError("task identity has a different definition")
-        runs = record.run_count + 1
-        capped = record.max_runs is not None and runs >= record.max_runs
-        updated = replace(
-            record,
-            next_run_at=next_run_at,
-            revision=expected_revision + 1,
-            run_count=runs,
-            updated_at=task.created_at,
-            status="cancelled" if capped else "active",
-        )
+        updated = _advance_cron(record, task, next_run_at)
         value = {"schedule": json_value(updated), "occurrence": json_value(task)}
         if not await self.records.put_record("cron", key, value, expected_version=row.version):
             return None
@@ -664,19 +651,7 @@ class RecordWork:
 
         key = _owner(job.application_id, job.user_id) + str(job.cron_schedule_id)
         while row := await self._current(key):
-            record = _schedule(row)
-            failures = 0 if job.status == "completed" else record.consecutive_failures + 1
-            capped = (
-                record.max_consecutive_failures is not None
-                and failures >= record.max_consecutive_failures
-            )
-            updated = replace(
-                record,
-                consecutive_failures=failures,
-                updated_at=job.updated_at,
-                revision=record.revision + 1,
-                status="cancelled" if capped else record.status,
-            )
+            updated = _cron_outcome(_schedule(row), job)
             if await self.records.put_record(
                 "cron", key, {"schedule": json_value(updated)}, expected_version=row.version
             ):

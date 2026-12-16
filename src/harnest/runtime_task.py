@@ -29,6 +29,7 @@ from .context import (
 )
 from . import context
 from .context_session import invocation_session_context
+from ._journal import current as current_execution
 from ._context_agent import LocalAgentRuntime, activate_context_agent
 from ._subagent import SubAgentHost, close_owned_subagents
 from ._subagent_owner import SubAgentOwner
@@ -203,7 +204,7 @@ class TaskExecutionRuntime:
             return _task_result(outcome)
         if current_framework_durable_call() is None:
             raise TaskUnavailableError(
-                "unfinished task result requires an async @tool(durable=True)"
+                "unfinished task result requires an async @durable.tool"
             )
         if self._invocation_continuations is None:
             raise TaskUnavailableError(
@@ -321,8 +322,8 @@ class TaskExecutionRuntime:
                 with agent_scope:
                     return await _resolve_task_call(compiled.function, arguments)
             active = self._agent_context(snapshot)
-            session_store = self._session_store()
             try:
+                session_store = await self._attempt_sessions(active)
                 async with invocation_session_context(
                     session_store,
                     framework=active.framework,
@@ -343,6 +344,14 @@ class TaskExecutionRuntime:
                     await close_owned_subagents(active)
                 finally:
                     revoke_context(active)
+
+    async def _attempt_sessions(self, active: Any) -> Any:
+        """Do not require a lost in-memory conversation to recover a standalone job."""
+        store = self._session_store()
+        if store is not None and self._application.checkpointer is None and current_execution() is not None:
+            if await store.get(user_id=active.user_id, session_id=active.session_id) is None:
+                return None
+        return store
 
     def _agent_scope(
         self,

@@ -58,8 +58,8 @@ RETIRED_EVALUATION_MODULES = frozenset({
 REMOVED_SYMBOLS = {
     "harnest.evaluation.adk_eval_agent_module": "use Harnest's evaluation entrypoint",
     "harnest.evals.adk_eval_agent_module": "use Harnest's evaluation entrypoint",
-    "harnest.durable.adk_durable_tool": "declare @tool(durable=True) and let the compiler adapt it",
-    "harnest.durable.langgraph_durable_callable": "declare @tool(durable=True) and let the compiler adapt it",
+    "harnest.durable.adk_durable_tool": "declare @durable.tool and let the compiler adapt it",
+    "harnest.durable.langgraph_durable_callable": "declare @durable.tool and let the compiler adapt it",
     "harnest.backends.Backend": "implement the current FrameworkAdapter contract manually",
 }
 REMOVED_METHODS = {

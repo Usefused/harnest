@@ -69,6 +69,7 @@ from harnest.transient_media import (
     TransientMediaScope,
 )
 from harnest.agent import tool
+from harnest import durable
 
 
 _MODEL_PNG = (
@@ -340,9 +341,9 @@ def _durable_resume_application(
     """Build a fresh ADK application replica over shared durable state."""
 
     durable_tool = (
-        tool(durable=True)
+        durable.tool
         if continuation_port is None
-        else tool(durable=True, permission="hatchet.run")
+        else durable.tool(permission="hatchet.run")
     )
 
     @durable_tool

@@ -279,6 +279,7 @@ class PublicImportTests(unittest.TestCase):
         self.assertEqual([item["rule"] for item in errors], [
             "reportArgumentType", "reportArgumentType", "reportCallIssue",
             "reportArgumentType", "reportArgumentType", "reportArgumentType", "reportArgumentType",
+            "reportArgumentType", "reportArgumentType", "reportArgumentType",
         ], errors)
 
     def test_public_context_types_reject_invalid_calls(self):

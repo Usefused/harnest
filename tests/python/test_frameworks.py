@@ -785,7 +785,7 @@ class FrameworkArtifactTests(unittest.TestCase):
                 root / "agent.py",
                 """
                 from langgraph.graph import END, START, StateGraph
-                from harnest.agent import Agent
+                from harnest.durable import Agent
 
 
                 def reply(state):
@@ -856,7 +856,7 @@ class FrameworkArtifactTests(unittest.TestCase):
                 root / "agent.py",
                 """
                 from langgraph.graph import END, START, StateGraph
-                from harnest.agent import Agent
+                from harnest.durable import Agent
                 from harnest.agent.approval import request_human_approval
 
 

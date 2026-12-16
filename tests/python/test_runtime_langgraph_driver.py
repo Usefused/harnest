@@ -13,6 +13,7 @@ from harnest.agent import Agent, AgentDefinition
 from harnest.agent.approval import ApprovalPolicy
 from harnest.application import CompiledApplication
 from harnest.assets import AssetMediaMetadata, AssetScope, MemoryAssetStore
+from harnest.checkpoint import MemoryStore
 from harnest.frameworks.langgraph.lowering import ManagedAgentPlan, ManagedGraphPlan
 from harnest.content import ContentPart, Image, Text
 from harnest import context
@@ -550,7 +551,7 @@ class LangGraphRuntimeDriverTests(unittest.IsolatedAsyncioTestCase):
         self.langchain_modules.start()
         self.target = _Target()
         self.driver = LangGraphRuntimeDriver(
-            _application(self.target),
+            replace(_application(self.target), checkpointer=MemoryStore()),
             card={"name": "Portable agent", "description": "Deterministic"},
         )
 
@@ -860,6 +861,19 @@ class LangGraphRuntimeDriverTests(unittest.IsolatedAsyncioTestCase):
             await self.driver.create_session(
                 session_id="session-1", user_id="user-1", state={}
             )
+
+    async def test_no_checkpoint_thread_or_sync_option_without_storage(self):
+        """Skip native checkpoint setup on both plain execution paths."""
+        target = _Target()
+        driver = LangGraphRuntimeDriver(_application(target))
+        self.addAsyncCleanup(driver.close)
+        await driver.create_session(session_id="session-1", user_id="user-1", state={})
+        await driver.invoke(_request())
+        async for _ in driver.stream(_request(invocation_id="invocation-2")):
+            pass
+        self.assertEqual(target.durabilities, [None, None])
+        for config in target.configs:
+            self.assertNotIn("thread_id", config.get("configurable", {}))
 
     async def test_invoke_normalizes_events_and_persists_returned_state(self):
         await self.driver.create_session(

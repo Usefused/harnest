@@ -13,7 +13,7 @@ import asyncio
 import inspect
 import json
 import uuid
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -251,6 +251,13 @@ class _ADKTurnOutput:
         elif public.get("type") == "graph_output":
             self.has_structured_output = True
         return public
+
+    def public_items(self, items: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+        """Apply the same buffering policy to streamed items and final deltas."""
+        for item in items:
+            public = self.accept(item)
+            if public is not None:
+                yield public
 
     def complete(self) -> list[dict[str, Any]]:
         """Inject metadata into terminal output after every native event is known."""
@@ -590,7 +597,8 @@ class ADKRuntimeDriver(RuntimeDriver):
             session_id=request.session_id,
             invocation_id=request.invocation_id,
         ):
-            if not native_request.is_resume:
+            checkpoints = self.application.checkpointer is not None
+            if checkpoints and not native_request.is_resume:
                 # The continuation claimant already moved this exact run back to
                 # running. Re-beginning would confuse idempotency with a new turn.
                 await self._begin_checkpoint(request)
@@ -613,17 +621,15 @@ class ADKRuntimeDriver(RuntimeDriver):
                     async for event in native_events:
                         # Persist before advancing the generator: its next step
                         # may enter a long-running tool and suspend this request.
-                        await self._save_checkpoint_event(request, event)
+                        if checkpoints:
+                            await self._save_checkpoint_event(request, event)
                         _update_long_running_tools(unresolved_tools, event)
                         output.capture_native(event)
-                        for item in normalizer.feed(event):
-                            public = output.accept(item)
-                            if public is not None:
-                                yield public
-                for item in normalizer.finish(complete_agents=not unresolved_tools):
-                    public = output.accept(item)
-                    if public is not None:
-                        yield public
+                        for item in output.public_items(normalizer.feed(event)):
+                            yield item
+                remaining = normalizer.finish(complete_agents=not unresolved_tools)
+                for item in output.public_items(remaining):
+                    yield item
                 for item in output.complete():
                     yield item
             except BaseException:
@@ -812,6 +818,9 @@ class ADKRuntimeDriver(RuntimeDriver):
     ) -> None:
         """Release portable run ownership after ADK reaches a terminal outcome."""
 
+        store = self._portable_checkpoints()
+        if store is None:
+            return
         # A failed recovery attempt can still be retried by the lease owner.
         if status == "failed" and recovery_id(request) is not None:
             return
@@ -820,9 +829,6 @@ class ADKRuntimeDriver(RuntimeDriver):
         ):
             # The outer storage wrapper must first persist the lifecycle-final
             # public result, then make terminal completion visible atomically.
-            return
-        store = self._portable_checkpoints()
-        if store is None:
             return
         scope = self._run_scope(request)
         record = await store.get_run(scope=scope)

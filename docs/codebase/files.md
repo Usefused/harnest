@@ -166,7 +166,7 @@ Queued tasks, schedules, durable tools, and waits on external work.
 - [`continuation.py`](../../src/harnest/continuation.py): Provider-neutral durable waits for work owned by external runtimes.
 - [`cron.py`](../../src/harnest/cron.py): Declarative UTC schedules for compiler-discovered Harnest tasks.
 - [`cron_storage.py`](../../src/harnest/cron_storage.py): Compatibility imports for cron storage; prefer the public harnest.cron API.
-- [`durable.py`](../../src/harnest/durable.py): Durable steps, waits and framework suspension metadata for managed tools and tasks.
+- [`durable.py`](../../src/harnest/durable.py): Opt agents, graphs, tools, tasks and schedules into durable execution.
 - [`external_continuation.py`](../../src/harnest/external_continuation.py): Exact-coroutine waits backed by provider-neutral durable continuations.
 - [`external_continuation_driver.py`](../../src/harnest/external_continuation_driver.py): Runtime-driver attachment for application-owned external continuations.
 - [`runtime_continuation.py`](../../src/harnest/runtime_continuation.py): Shared approval, client-tool, and response continuation primitives.
@@ -200,7 +200,7 @@ The framework-neutral runtime: driver contract, HTTP/SSE/WebSocket, A2A, AG-UI, 
 - [`runtime_live.py`](../../src/harnest/runtime_live.py): WebSocket framing and continuation handling for the neutral live API.
 - [`runtime_openapi.py`](../../src/harnest/runtime_openapi.py): Discoverable request examples without changing runtime validation or limits.
 - [`runtime_pipeline.py`](../../src/harnest/runtime_pipeline.py): Explicit construction order for framework-neutral runtime capabilities.
-- [`runtime_run_ownership.py`](../../src/harnest/runtime_run_ownership.py): Run owner leases and bounded checkpoint recovery for abandoned invocations.
+- [`runtime_run_ownership.py`](../../src/harnest/runtime_run_ownership.py): Run owner leases, abandoned invocation recovery and notification-driven record cleanup.
 - [`runtime_session.py`](../../src/harnest/runtime_session.py): Runtime ownership for lifecycle-created storage resources.
 - [`runtime_session_wire.py`](../../src/harnest/runtime_session_wire.py): Privacy-safe session payloads and opaque pagination cursors.
 - [`runtime_sse.py`](../../src/harnest/runtime_sse.py): Shared response streaming with pluggable wire encoding and SSE adapters.
@@ -439,8 +439,12 @@ Logging and OpenTelemetry.
 Small helpers used across areas.
 
 - [`_annotations.py`](../../src/harnest/_annotations.py): PEP 649-safe annotation helpers for Harnest tool and runtime wrappers.
+- [`_child_config.py`](../../src/harnest/_child_config.py): Save runtime agent settings and resolve capabilities from the current compilation.
+- [`_child_definitions.py`](../../src/harnest/_child_definitions.py): Bind nested durable declarations to stable paths in the deployed definition tree.
+- [`_child_runs.py`](../../src/harnest/_child_runs.py): Own private framework runs for nested durable agents and graphs at any depth.
+- [`_child_sessions.py`](../../src/harnest/_child_sessions.py): Keep private child transcripts beside their checkpoints in the borrowed record store.
 - [`_claim_controls.py`](../../src/harnest/_claim_controls.py): Distributed admission for prioritized task lanes using versioned, expiring permits.
-- [`_durability_config.py`](../../src/harnest/_durability_config.py): Read ``spec.durability`` from config.yaml and build the store it selects at startup.
+- [`_durability_config.py`](../../src/harnest/_durability_config.py): Define the run recovery options shared by durable agents and graphs.
 - [`_durability_delegate.py`](../../src/harnest/_durability_delegate.py): Lets the built-in session/checkpoint stores also serve as durability stores.
 - [`_durability_records.py`](../../src/harnest/_durability_records.py): Harnest's single gateway to a durability store: codec, tier checks and audit signals.
 - [`_durability_types.py`](../../src/harnest/_durability_types.py): Record, page and error types shared by the durability contract and its stores.
@@ -451,11 +455,14 @@ Small helpers used across areas.
 - [`_json.py`](../../src/harnest/_json.py): One JSON normalization boundary for public results and durable state.
 - [`_learning_config.py`](../../src/harnest/_learning_config.py): Validate opt-in skill learning policy for agents and authoring packs.
 - [`_learning_runtime.py`](../../src/harnest/_learning_runtime.py): Collect completed managed tool traces and serve authorized learned skills.
+- [`_local_work.py`](../../src/harnest/_local_work.py): Local task and cron scheduling without durable records, leases or replay.
+- [`_mixed_work.py`](../../src/harnest/_mixed_work.py): Route mixed task and schedule collections without probing storage for local IDs.
 - [`_record_checkpoints.py`](../../src/harnest/_record_checkpoints.py): Run ownership, checkpoint history and pending writes over tier-two records.
 - [`_record_waits.py`](../../src/harnest/_record_waits.py): Provider continuation indexes and atomic run/wait transitions on durability records.
 - [`_record_work.py`](../../src/harnest/_record_work.py): Harnest worker persistence using leased records and versioned schedule dispatch.
 - [`_run_recovery.py`](../../src/harnest/_run_recovery.py): Private request snapshots and invocation-local checkpoint recovery context.
 - [`_runtime_events.py`](../../src/harnest/_runtime_events.py): Broadcast process-local wake-ups for committed work without transporting its contents.
+- [`_scoped_durability.py`](../../src/harnest/_scoped_durability.py): Run standalone durable tools against the selected record store and follow live waits.
 - [`_sql_transactions.py`](../../src/harnest/_sql_transactions.py): Async transaction adapters shared by SQL feedback and evaluation stores.
 - [`_tool_call.py`](../../src/harnest/_tool_call.py): The framework's id for the tool call in progress, bound by each adapter.
 - [`_wake.py`](../../src/harnest/_wake.py): Persisted timers, owner-scoped signal delivery and interactive action replay.
@@ -678,7 +685,6 @@ Small helpers used across areas.
 - [`deploy.go`](../../engine/deploy.go): Compiles and deploys many bundles concurrently and records each result.
 - [`digest.go`](../../engine/digest.go): Content digest of an agent bundle, used to detect source changes.
 - [`discover.go`](../../engine/discover.go): Finds agent directories in a project and loads their bundles.
-- [`durability.go`](../../engine/durability.go): Agent durability settings (spec.durability) and their validation.
 - [`evaluation.go`](../../engine/evaluation.go): Agent evaluation settings and package validation before any Python code runs.
 - [`learning.go`](../../engine/learning.go): Validates opt-in skill learning policy before compiling an agent.
 - [`load.go`](../../engine/load.go): Loads and validates an agent bundle's config.yaml and deployment plans.

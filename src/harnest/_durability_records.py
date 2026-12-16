@@ -7,7 +7,10 @@ from dataclasses import replace
 from typing import Any, TypeVar
 
 from ._durability_types import DurabilityCodecError, DurabilityTierError, Page, Record
-from .durability import DurabilityCodec, DurabilityStore, LeasedDurabilityStore, durability_tier
+from ._runtime_events import EXPIRY_TOPIC, publish
+from .durability import (
+    DurabilityCodec, DurabilityStore, LeasedDurabilityStore, durability_tier,
+)
 from .logging import get_logger
 
 
@@ -40,6 +43,11 @@ class DurableRecords:
         """Return the wrapped store for lifecycle ownership."""
 
         return self._store
+
+    @property
+    def expiry_source(self) -> object:
+        """Scope retention to the underlying store, shared across all record kinds."""
+        return getattr(self._store, "_expiry_source", self._store)
 
     @property
     def tier(self) -> int:
@@ -79,13 +87,20 @@ class DurableRecords:
         return result
 
     async def put_record(self, kind: str, key: str, value: Any, **options: Any) -> Record | None:
-        """Encode, write and audit one record; returns it with the original value."""
+        """Notify cleanup only after committing an expiring record and return its original value."""
 
         stored = await self._encode(kind, key, value)
         written = await self._audited(
             "durability.put", kind, lambda: self._store.put_record(kind, key, stored, **options)
         )
-        return None if written is None else replace(written, value=value)
+        if written is None:
+            return None
+        if written.expires_at is not None:
+            source = self.expiry_source
+            # Stores that track their earliest deadline publish directly on change.
+            if getattr(source, "_expiry_delay", None) is None:
+                publish(source, EXPIRY_TOPIC, due_at=written.expires_at)
+        return replace(written, value=value)
 
     async def delete_record(self, kind: str, key: str, *, expected_version: int | None = None) -> bool:
         """Delete one record through a tier 2 store."""
@@ -174,15 +189,15 @@ class DurableRecords:
         return replace(record, value=value)
 
     async def _audited(self, operation: str, kind: str, call: Callable[[], Awaitable[_T]]) -> _T:
-        """Audit mutations and failures while keeping idle worker polls quiet."""
+        """Audit mutations and failures while keeping empty claims and purges quiet."""
 
         try:
             result = await call()
         except Exception:
             _audit(operation, kind, "failed", self._backend)
             raise
-        # Empty polls acquire no leases, including when task controls are active.
-        if operation == "durability.claim" and not result:
+        # Empty batches change no records. Failed conditional writes still signal conflicts.
+        if operation in ("durability.claim", "durability.purge") and not result:
             return result
         outcome = "conflict" if result is None or result is False else "committed"
         _audit(operation, kind, outcome, self._backend)

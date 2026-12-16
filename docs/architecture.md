@@ -813,8 +813,9 @@ middleware authenticates advanced ADK native routes, but deployment policy must
 still authorize their native user fields. Health and discovery remain public.
 
 The managed scaffold declares one required `@lifecycle.storage.sessions`
-factory. Its optional `@lifecycle.storage.durability` factory takes precedence
-over `spec.durability`. Without either, execution records use memory. Duplicate
+factory. Its optional `@lifecycle.storage.durability` factory supplies the
+provider for declarations from `harnest.durable`. These default to memory.
+Only durable entrypoints enable whole-run recovery. Duplicate
 factories fail compilation. Production and advanced ownership rules are detailed in
 [checkpoints.md](checkpoints.md).
 Other database, vector, embedding, and HTTP clients belong in optional

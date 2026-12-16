@@ -37,7 +37,7 @@ def _write_project(
     if mismatch:
         checkpointer = "MemoryStore().framework_checkpointer()"
     source = (
-        "from harnest.agent import Agent\n"
+        "from harnest.durable import Agent\n"
         "from harnest.store import MemoryStore\n"
         "from harnest.lib.storage import store\n"
         "from langgraph.graph import StateGraph\n"
@@ -67,6 +67,24 @@ class CheckpointCompilerTests(unittest.TestCase):
 
         self.assertIs(application.target.checkpointer.store, application.checkpointer)
         self.assertEqual(application.checkpoint_metadata["owner"], "harnest")
+
+    def test_advanced_graph_only_gets_a_saver_when_enabled(self):
+        """Only a durable root can bind an absent saver on a private graph copy."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _write_project(root)
+            source = root / "agent.py"
+            source.write_text(source.read_text().replace("checkpointer=store.framework_checkpointer()", ""))
+            authored = source.read_text()
+            source.write_text(authored.replace("harnest.durable import Agent", "harnest.agent import Agent"))
+            options = dict(entrypoint="agent:root_agent", framework="langgraph", mode="advanced")
+            plain = compile_application(root, **options)
+            self.assertIsNone(plain.checkpointer)
+            self.assertIsNone(plain.target.checkpointer)
+            source.write_text(authored)
+            durable = compile_application(root, **options)
+            self.assertIs(durable.target.checkpointer.store, durable.checkpointer)
+            self.assertIsNone(durable.bridge.target.checkpointer)
 
     def test_advanced_langgraph_rejects_hidden_mismatched_checkpointer(self):
         with tempfile.TemporaryDirectory() as directory:

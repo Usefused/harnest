@@ -65,7 +65,9 @@ class ToolLifecycleContext(TransitionContext):
 class ToolLifecyclePipeline:
     """Apply explicit portable interceptors around one managed tool call."""
 
-    def __init__(self, listeners: Sequence[LifecycleListener]) -> None:
+    def __init__(self, listeners: Sequence[LifecycleListener], *, marked_calls: Any = None) -> None:
+        """Share the marker journal only with tools in this runtime."""
+        self.marked_calls = marked_calls
         selected = (item for item in listeners if item.phase in _PHASES)
         self._listeners = tuple(sorted(selected, key=_listener_order))
 
@@ -220,6 +222,9 @@ def _wrap_lifecycle_tool(function: F, *, local: bool) -> F:
 
 def _wrap_async_tool(function: F, local: bool) -> F:
     """Route managed calls through the journal before observing real executions."""
+    from .durable import is_durable_tool
+
+    marked = is_durable_tool(function)
 
     @functools.wraps(function)
     async def invoke(*args: Any, **kwargs: Any) -> Any:
@@ -229,9 +234,22 @@ def _wrap_async_tool(function: F, local: bool) -> F:
         require_capability(invoke, name=function.__name__)
         # SubAgents this call starts, including in its hooks, end with the call.
         async with tool_owner_scope():
-            from ._journal import tool_result
+            from ._journal import current, execution, tool_result
 
-            return await tool_result(function, lambda: execute(args, kwargs))
+            active = current()
+            # A marked tool called by a durable job replays with that job's lease.
+            if active is not None and active.scoped is None and (marked or not active.task):
+                return await tool_result(function, lambda: execute(args, kwargs))
+            if marked:
+                pipeline = _ACTIVE_TOOL_PIPELINE.get()
+                lookup = pipeline.marked_calls if pipeline else None
+                if lookup and (scoped := lookup(create=True)) is not None:
+                    return await scoped.tool(function, lambda: execute(args, kwargs), args, kwargs)
+            if active is None:
+                return await execute(args, kwargs)
+            # A plain tool called inside a marked function does not inherit its journal.
+            with execution(None):
+                return await execute(args, kwargs)
 
     async def execute(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
         """Observe local execution without suppressing nested calls to other tools."""

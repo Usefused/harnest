@@ -11,6 +11,7 @@ from typing import Any
 import uuid
 
 from ._durability_types import Page, Record
+from ._runtime_events import EXPIRY_TOPIC, publish
 from ._durability_validation import (
     decode_json,
     encode_json,
@@ -37,11 +38,12 @@ class MemoryDurabilityStore(ControlledClaims):
     """
 
     def __init__(self, *, clock: Callable[[], float] = time.time) -> None:
-        """Create an empty store; ``clock`` decides when records expire."""
+        """Start with no pending expirations and use the supplied clock for live reads."""
 
         self._clock = clock
         self._lock = asyncio.Lock()
         self._rows: dict[str, dict[str, Record]] = {}
+        self._next_expiry = float("inf")
 
     async def start(self) -> None:
         """Satisfy lifecycle ownership without opening external resources."""
@@ -70,7 +72,7 @@ class MemoryDurabilityStore(ControlledClaims):
         lease_token: str | None = None,
         lease_expires_at: float | None = None,
     ) -> Record | None:
-        """Write the whole record when its condition holds."""
+        """Commit the record and its earliest possible cleanup time under the same lock."""
 
         require_kind(kind)
         require_key(key)
@@ -89,7 +91,14 @@ class MemoryDurabilityStore(ControlledClaims):
                 lease_token=lease_token, lease_expires_at=lease_expires_at, expires_at=expires_at,
             )
             self._rows.setdefault(kind, {})[key] = row
-            return _public(row)
+            # Replacing or deleting the earliest record can only cause one early scan.
+            earlier = False
+            if expires_at is not None and expires_at < self._next_expiry:
+                self._next_expiry = expires_at
+                earlier = True
+        if earlier:
+            publish(self, EXPIRY_TOPIC)
+        return _public(row)
 
     async def delete_record(self, kind: str, key: str, *, expected_version: int | None = None) -> bool:
         """Delete the live record when the optional version matches."""
@@ -157,19 +166,34 @@ class MemoryDurabilityStore(ControlledClaims):
             self._rows[kind][key] = row
             return _public(row)
 
+    def _expiry_delay(self, now: float) -> float | None:
+        """Sleep indefinitely without deadlines. Earlier commits wake the subscriber."""
+        deadline = self._next_expiry
+        return None if deadline == float("inf") else max(0.0, deadline - now)
+
     async def purge_expired_records(self, *, now: float, limit: int) -> int:
-        """Remove at most limit records whose retention time has passed."""
+        """Skip idle scans and track the earliest expiry remaining after a bounded purge."""
 
         moment = require_time(now, "now")
         require_limit(limit)
         assert moment is not None
         async with self._lock:
-            expired = [
-                (kind, key) for kind, rows in self._rows.items()
-                for key, row in rows.items() if not _alive(row, moment)
-            ][:limit]
+            if moment < self._next_expiry:
+                return 0
+            expired: list[tuple[str, str]] = []
+            next_expiry = float("inf")
+            for kind, rows in self._rows.items():
+                for key, row in rows.items():
+                    if row.expires_at is None:
+                        continue
+                    if row.expires_at <= moment and len(expired) < limit:
+                        expired.append((kind, key))
+                    else:
+                        # Include overdue rows beyond the batch limit so the next sweep runs.
+                        next_expiry = min(next_expiry, row.expires_at)
             for kind, key in expired:
                 del self._rows[kind][key]
+            self._next_expiry = next_expiry
         return len(expired)
 
     def _live(self, kind: str, key: str, now: float) -> Record | None:

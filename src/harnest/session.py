@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, AsyncContextManager, AsyncIterator, Mapping, Protocol, Sequence, runtime_checkable
+from typing import Any, AsyncContextManager, AsyncIterator, Callable, Mapping, Protocol, Sequence, runtime_checkable
 
 from ._json import json_value
 from .runtime_contract import SessionConflictError, SessionRecord
@@ -153,6 +154,97 @@ class _InMemoryLease:
         return self.record
 
 
+_SESSION_DISCARD: ContextVar[Callable[..., None] | None] = ContextVar(
+    "session_discard", default=None
+)
+
+
+class _LeaseOwner:
+    """Tie cancellation to a single acquisition, even when its task is reused."""
+
+    def __init__(self, task: asyncio.Task[Any], user_id: str, session_id: str) -> None:
+        """Capture the owner's receipt callback before crossing into a database listener."""
+        self.task = task
+        self.user_id = user_id
+        self.session_id = session_id
+        self.discard = _SESSION_DISCARD.get()
+        self.released = asyncio.Event()
+        self.revoked = False
+
+    def revoke(self) -> None:
+        """Invalidate local polling before waking the deleter through lock release."""
+        # A repeated notification must never interrupt the driver's cancellation cleanup.
+        if self.revoked or self.released.is_set():
+            return
+        self.revoked = True
+        if self.discard is not None:
+            self.discard(user_id=self.user_id, session_id=self.session_id)
+        if not self.task.cancelling():
+            self.task.cancel("session deleted")
+
+
+class _SessionActivity:
+    """Coordinate local execution with deletion before taking the backend lock."""
+
+    def __init__(self) -> None:
+        """Keep activity local to one store and one tenant/session pair."""
+        self._holders: dict[tuple[str, str], dict[asyncio.Task[Any], _LeaseOwner]] = {}
+        self._deleting: dict[tuple[str, str], asyncio.Event] = {}
+
+    def session_active(self, *, user_id: str, session_id: str) -> bool:
+        """Report local leases, including queued executions, to idle-session policies."""
+        return (user_id, session_id) in self._holders
+
+    @asynccontextmanager
+    async def acquire(self, *, session_id: str, user_id: str) -> AsyncIterator[SessionLease]:
+        """Track queued and parked work through release of the underlying lock."""
+        key = (user_id, session_id)
+        if key in self._deleting:
+            raise KeyError("session not found")
+        task = asyncio.current_task()
+        assert task is not None
+        holders = self._holders.setdefault(key, {})
+        if task in holders:
+            raise RuntimeError("session lease is not reentrant")
+        owner = holders[task] = _LeaseOwner(task, user_id, session_id)
+        try:
+            async with self._acquire_session(owner) as lease:
+                yield lease
+        finally:
+            del holders[task]
+            if not holders:
+                del self._holders[key]
+            owner.released.set()
+
+    async def delete(self, *, session_id: str, user_id: str) -> bool:
+        """Cancel only this session's local work, then serialize deletion at the backend."""
+        key = (user_id, session_id)
+        if asyncio.current_task() in self._holders.get(key, {}):
+            raise RuntimeError("cannot delete a session from its active lease")
+        while key in self._deleting:
+            await self._deleting[key].wait()
+        done = self._deleting[key] = asyncio.Event()
+        try:
+            # A task can outlive the lease. Wait only for its store cleanup.
+            owners = tuple(self._holders.get(key, {}).values())
+            for owner in owners:
+                owner.revoke()
+            for owner in owners:
+                await owner.released.wait()
+            return await self._delete_session(session_id=session_id, user_id=user_id)
+        finally:
+            del self._deleting[key]
+            done.set()
+
+    def _acquire_session(self, owner: _LeaseOwner) -> AsyncContextManager[SessionLease]:
+        """Acquire the backend's process-local or distributed execution lock."""
+        raise NotImplementedError
+
+    async def _delete_session(self, *, session_id: str, user_id: str) -> bool:
+        """Purge owned records and remove the session under the backend lock."""
+        raise NotImplementedError
+
+
 class InMemorySessionStore:
     """Development store; inject a durable SessionStore in production."""
 
@@ -186,8 +278,9 @@ class InMemorySessionStore:
         stored = self._sessions.get((user_id, session_id))
         if stored is None:
             return None
-        async with stored.lock:
-            return _record(session_id, stored)
+        # A detached snapshot is synchronous, like list(). Waiting on a parked
+        # execution here would prevent the transport's pre-delete lookup.
+        return _record(session_id, stored)
 
     async def list(
         self,

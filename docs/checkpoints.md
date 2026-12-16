@@ -1,8 +1,13 @@
 # Checkpoints and storage ownership
 
-A synchronous, zero-argument `@lifecycle.storage.durability` factory takes
-precedence over `spec.durability`. With neither present the compiler selects
-memory. Compilation rejects duplicate and framework-mismatched providers.
+Each `durable.Agent`, `durable.Graph` or `durable.Agent.advanced` owns its
+framework checkpoints. Managed bundles index nested declarations by deployment
+path. Each has an isolated lease queue, private session and native saver.
+A plain caller owns no checkpoint and is never re-entered during recovery.
+A durable caller can rejoin its child by replaying the same call position. The optional
+synchronous `@lifecycle.storage.durability` factory selects a provider.
+Without it, durable declarations use memory.
+Compilation rejects duplicate and framework-mismatched providers.
 Managed checkpoints use a tier 2 durability store. With a tier 1 store,
 compilation warns and uses process-local checkpoints. Workers require tier 2.
 
@@ -103,23 +108,26 @@ custom store owns its own schema and migration policy.
 ## Advanced ownership
 
 Keep the provider in `lib/` and return it from the lifecycle. Advanced
-LangGraph with Harnest storage must compile with the exact adapter:
+LangGraph can leave the saver unset or compile with the same adapter.
 
 ```python
+from harnest import durable
 from harnest.lib.storage import store
 
 graph = builder.compile(checkpointer=store.framework_checkpointer())
-root_agent = Agent.advanced(graph)
+root_agent = durable.Agent.advanced(graph)
 ```
 
 To hand checkpoint ownership to LangGraph, wrap its native saver and use that
 exact wrapper for both native graph compilation and the checkpoint lifecycle:
 
 ```python
+from harnest import durable
 from harnest.frameworks.langgraph import LangGraphStore
 
 checkpoints = LangGraphStore(native_saver)
 graph = builder.compile(checkpointer=checkpoints)
+root_agent = durable.Agent.advanced(graph)
 ```
 
 Return `checkpoints` from `@lifecycle.storage.durability`, and keep a separate

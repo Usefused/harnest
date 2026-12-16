@@ -234,7 +234,7 @@ def response_events_for(application: Any) -> ResponseEventLog | None:
 
     registry = getattr(application, "storage_registry", None)
     store = getattr(registry, "durability", None)
-    if store is None or durability_tier(store) < 2:
+    if getattr(application, "checkpointer", None) is None or store is None or durability_tier(store) < 2:
         return None
     return ResponseEventLog(DurableRecords(store, codec=registry.durability_codec), application.name,
                             retention_seconds=getattr(application, "retention_seconds", 604800))

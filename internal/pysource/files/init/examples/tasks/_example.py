@@ -1,7 +1,7 @@
 """Copy to prepare_report.py to register application-owned queue work.
 
 Direct calls run inline. Await prepare_report.defer(subject="daily") only from
-an active Harnest runtime with the required task-storage configuration.
+an active Harnest runtime. Queued work runs locally unless you enable durability.
 Tasks are not automatically exposed as model tools.
 """
 

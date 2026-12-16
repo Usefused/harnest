@@ -111,6 +111,33 @@ def sync_lookup(key: str) -> int:
     return len(key)
 
 
+@harnest.durable.task(max_retries=1)
+async def durable_lookup(key: str) -> str:
+    return key
+
+
+@harnest.durable.tool
+async def durable_search(query: str) -> str:
+    """Search a durable index."""
+    return query
+
+
+@harnest.durable.cron("0 9 * * *")
+def durable_daily(limit: int = 5) -> int:
+    return limit
+
+
+async def durable_declarations() -> None:
+    """Keep signatures visible across all five durable declarations."""
+    assert_type(await durable_lookup("key"), str)
+    assert_type(await durable_search("query"), str)
+    assert_type(durable_daily(), int)
+    agent = harnest.durable.Agent("a", "model", tools=[durable_search])
+    graph = harnest.durable.Graph("g", {"a": agent}, [harnest.graph.Edge(harnest.graph.START, "a")])
+    assert_type(agent, harnest.durable.Agent)
+    assert_type(graph, harnest.durable.Graph)
+
+
 @context.provider("company")
 def company_provider() -> CompanyService:
     return CompanyService()

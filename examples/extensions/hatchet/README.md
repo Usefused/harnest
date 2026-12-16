@@ -12,14 +12,15 @@ harnest env sync ./my-agent
 ```
 
 Harnest validates and copies the package without importing its code. A
-consumer-owned asynchronous tool can use the installed public API:
+consumer-owned asynchronous tool can use the installed public API. Use
+`durable.Agent` or `durable.Graph` to resume the run after Hatchet completes.
 
 ```python
 from harnest.extensions.hatchet import hatchet
-from harnest.agent import tool
+from harnest import durable
 
 
-@tool(durable=True)
+@durable.tool
 async def build_report(account_id: str) -> dict:
     """Build one account report in the external workflow system."""
     return await hatchet.run_and_wait(

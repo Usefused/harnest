@@ -4,16 +4,32 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, replace
+from pathlib import Path
+import tempfile
+import time
+from types import SimpleNamespace
 import unittest
 from typing import Any
+from unittest.mock import patch
 
+from starlette.exceptions import HTTPException
+
+from _crash_recovery import write_nested
+from harnest.bundle import compile_application
+from harnest.runtime import _runtime_driver
+from harnest.runtime_durable_actions import signal
+from harnest.durability import MemoryDurabilityStore, SQLiteDurabilityStore
+from harnest._durability_records import DurableRecords
+from harnest._child_sessions import ChildSessions
 from harnest.checkpoint import CheckpointConflictError, MemoryStore, PendingAction, RunScope
 from harnest.runtime_contract import InvocationRequest
 from harnest.agent_principal import AgentRuntimePrincipal
 from harnest._run_recovery import recovery_id
 from harnest.runtime_event_log import response_events_for
 from harnest.checkpoint import CheckpointRecord, DurableRunResult, put_durable_run_result
-from harnest.runtime_run_ownership import RUN_KIND, RunOwnershipRuntimeDriver, run_key
+from harnest.runtime_run_ownership import (
+    RUN_KIND, RunOwnershipRuntimeDriver, RunRecovery, run_key, run_ownership_enabled,
+)
 from harnest.store import StorageRegistry
 
 
@@ -332,10 +348,141 @@ class RunOwnershipTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await other.recover_once(), 0)
         self.assertEqual(await run, "done")
 
+    async def test_children_share_claims_without_enabling_root_ownership(self) -> None:
+        """Ten deployed children should take one lease scan and one timer scan."""
+        self.assertFalse(run_ownership_enabled(replace(self.application, checkpointer=None)))
+        owners = []
+        for i in range(10):
+            app = replace(self.application, name=f"child_{i}")
+            owner = RunOwnershipRuntimeDriver(_Inner(self.store), app, run_kind="child.group")
+            owners.append(owner)
+            await owner.start()
+            self.addAsyncCleanup(owner.close)
+        claims = self.enterContext(
+            patch.object(self.store, "claim_due_records", wraps=self.store.claim_due_records)
+        )
+        queue = RunRecovery(owners)
+        queue.start()
+        self.addAsyncCleanup(queue.close)
+        async with asyncio.timeout(2):
+            while claims.await_count < 2:
+                await asyncio.sleep(0.01)
+        self.assertCountEqual(
+            [call.args[0] for call in claims.await_args_list], [queue.timer_kind, "child.group"]
+        )
+
+    async def test_child_signal_uses_private_identity_and_public_app(self) -> None:
+        """Address a nested wait through the plain root's authenticated signal route."""
+        for persistent in (False, True):
+            with self.subTest(persistent=persistent), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                write_nested(root, "langgraph", "both", persistent=persistent)
+                agent = root / "agent.py"
+                agent.write_text(agent.read_text().replace(
+                    '    record("done")',
+                    '    assert await durable.wait_for_signal("ready", timeout=20) == 42',
+                ))
+                app = compile_application(root, entrypoint="agent:root_agent", framework="langgraph")
+                driver = _runtime_driver(app)
+                await driver.start()
+                try:
+                    await self._signal_child(driver, DurableRecords(app.durability_store))
+                finally:
+                    await driver.close()
+
+    async def test_inline_agent_uses_application_memory_store(self) -> None:
+        """A live factory shares the selected provider even when first called at runtime."""
+        for configured in (False, True):
+            with self.subTest(configured=configured), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                write_nested(root, "langgraph", "runtime", persistent=False)
+                team = root / "lib/team.py"
+                team.write_text(team.read_text().replace(
+                    "child = durable.Agent", "def child(): return durable.Agent"
+                ))
+                (root / "agent.py").write_text("""from harnest.agent import SubAgent
+from harnest.lib.team import child, Graph, Edge, Event, START
+
+async def delegate(value):
+    async with SubAgent(child()) as assistant:
+        await assistant.run(value)
+        return Event(message=(await assistant.run("follow up")).output_text)
+
+root_agent = Graph("root", {"delegate": delegate}, [Edge(START, "delegate")])
+""")
+                if configured:
+                    with (root / "lifecycle/storage.py").open("a") as storage:
+                        storage.write("""
+from harnest.durability import MemoryDurabilityStore
+@lifecycle.storage.durability
+def durable_storage():
+    return MemoryDurabilityStore()
+""")
+                app = compile_application(root, entrypoint="agent:root_agent", framework="langgraph")
+                self.assertFalse(app._child_definitions)
+                driver = _runtime_driver(app)
+                await driver.start()
+                try:
+                    await driver.create_session(user_id="u-1", session_id="s-1", state={})
+                    await driver.invoke(_request())
+                    records = app._marked_calls().records
+                    if configured:
+                        self.assertIs(records.store, app._configured_durability)
+                    # The second child turn archives the first within the same private session.
+                    for kind in ("run_state", "run_archive"):
+                        page = await records.list_records(kind, "", limit=10)
+                        self.assertEqual([r.value["run"]["status"] for r in page.records], ["completed"])
+                finally:
+                    await driver.close()
+
+    async def _signal_child(self, driver: Any, records: DurableRecords) -> None:
+        """Wait for the child to park, then supply exactly one authorized answer."""
+        await driver.create_session(user_id="u-1", session_id="s-1", state={})
+        coordinator = SimpleNamespace(driver=driver, external_continuations=None)
+        async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+            turn = group.create_task(driver.invoke(_request()))
+            while True:
+                page = await records.list_records("run_state", "", limit=10)
+                runs = [row.value["run"] for row in page.records]
+                if waiting := [run for run in runs if run["status"] == "waiting"]:
+                    break
+                if turn.done():
+                    self.fail("child returned before receiving its signal")
+                await asyncio.sleep(0.01)
+            session, run = waiting[0]["session_id"], waiting[0]["run_id"]
+            for user, target in (("other", session), ("u-1", "s-1")):
+                with self.assertRaises(HTTPException) as denied:
+                    await signal(coordinator, user, target, run, "ready", 42)
+                self.assertEqual(denied.exception.status_code, 404)
+            accepted = await signal(coordinator, "u-1", session, run, "ready", 42)
+            self.assertEqual(accepted["status"], "accepted")
+            self.assertEqual((await turn).text, "reply good")
+
+    async def test_child_transcript_operations_share_storage(self) -> None:
+        """Update and delete the versioned transcript, respecting private tenant identity."""
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        for store in (MemoryDurabilityStore(), SQLiteDurabilityStore(f"{directory}/app.db")):
+            with self.subTest(backend=type(store).__name__):
+                await store.start()
+                self.addAsyncCleanup(store.close)
+                sessions = ChildSessions(DurableRecords(store), retention=60)
+                args = {"session_id": "private", "user_id": "owner"}
+                await sessions.create(**args, state={"a": 1})
+                async with sessions.acquire(**args) as lease:
+                    await lease.patch_state({"b": 2})
+                restored = ChildSessions(DurableRecords(store), retention=60)
+                updated = await restored.update(**args, state_delta={"c": 3})
+                self.assertEqual(updated.state, {"a": 1, "b": 2, "c": 3})
+                self.assertEqual(await sessions.get(**args), updated)
+                self.assertEqual(await restored.list(user_id="owner"), ())
+                self.assertFalse(await restored.delete(session_id="private", user_id="other"))
+                self.assertTrue(await restored.delete(**args))
+                self.assertIsNone(await sessions.get(**args))
+                self.assertIsNone(await sessions.update(**args, state_delta={"a": 2}))
+
     async def test_idle_timer_checks_are_bounded_and_independent_of_recovery(self) -> None:
         """Run checks should follow their lease deadline even when no timer fires."""
-        from unittest.mock import patch
-
+        purges = self._watch_purges(self.store)
         driver = RunOwnershipRuntimeDriver(_Inner(self.store), self.application, lease_seconds=0.8)
         with patch.object(self.store, "claim_due_records", wraps=self.store.claim_due_records) as claims:
             await driver.start()
@@ -345,8 +492,83 @@ class RunOwnershipTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.23)
                 kinds = [call.args[0] for call in claims.await_args_list]
                 self.assertEqual(kinds.count(RUN_KIND), 2)
+                self.assertTrue(purges.empty())
             finally:
                 await driver.close()
+
+    def _watch_purges(self, store: Any) -> asyncio.Queue[int]:
+        """Observe physical removals since reads already hide expired records."""
+        batches: asyncio.Queue[int] = asyncio.Queue()
+        purge = store.purge_expired_records
+
+        async def observe(*, now: float, limit: int) -> int:
+            """Report the real provider result after each completed cleanup pass."""
+            count = await purge(now=now, limit=limit)
+            batches.put_nowait(count)
+            return count
+
+        self.enterContext(patch.object(store, "purge_expired_records", observe))
+        return batches
+
+    async def test_earlier_expiry_wakes_memory_cleanup_without_recovering_runs(self) -> None:
+        """A committed deadline interrupts sleep even when the lease is long."""
+        purges = self._watch_purges(self.store)
+        await self.store.put_record("event", "later", 1, expires_at=time.time() + 600)
+        driver = RunOwnershipRuntimeDriver(_Inner(self.store), self.application)
+        claims = self.enterContext(
+            patch.object(self.store, "claim_due_records", wraps=self.store.claim_due_records)
+        )
+        await driver.start()
+        self.addAsyncCleanup(driver.close)
+        await asyncio.sleep(0)
+        records = DurableRecords(self.store)
+        deadline = time.time() + 0.05
+        for index in range(20):
+            await records.put_record("event", str(index), index, expires_at=deadline + index * 0.002)
+        self.assertEqual(await asyncio.wait_for(purges.get(), 2), 20)
+        self.assertEqual(sum(call.args[0] == RUN_KIND for call in claims.await_args_list), 1)
+        self.assertIsNotNone(await self.store.get_record("event", "later"))
+
+    async def test_configured_memory_drains_preexisting_expirations_and_rearms(self) -> None:
+        """A single deadline can cover more records than the cleanup batch limit."""
+        store = MemoryDurabilityStore()
+        await store.start()
+        self.addAsyncCleanup(store.close)
+        purges = self._watch_purges(store)
+        self.enterContext(patch("harnest.runtime_run_ownership._PURGE_LIMIT", 2))
+        for key in ("a", "b", "c"):
+            await store.put_record("event", key, 1, expires_at=time.time() - 1)
+        app = replace(self.application, storage_registry=StorageRegistry(durability=store))
+        driver = RunOwnershipRuntimeDriver(_Inner(self.store), app)
+        await driver.start()
+        self.addAsyncCleanup(driver.close)
+        self.assertEqual(await asyncio.wait_for(purges.get(), 2), 2)
+        self.assertEqual(await asyncio.wait_for(purges.get(), 2), 1)
+        await store.put_record("event", "d", 1, expires_at=time.time() - 1)
+        self.assertEqual(await asyncio.wait_for(purges.get(), 2), 1)
+
+    async def test_shared_expiry_follows_commits_and_recovers_unannounced_writes(self) -> None:
+        """SQLite cleans local commits promptly and also finds writes without a notification."""
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        store = SQLiteDurabilityStore(f"{directory}/app.db")
+        await store.start()
+        self.addAsyncCleanup(store.close)
+        purges = self._watch_purges(store)
+        app = replace(self.application, storage_registry=StorageRegistry(durability=store))
+        driver = RunOwnershipRuntimeDriver(_Inner(self.store), app)
+        await driver.start()
+        self.addAsyncCleanup(driver.close)
+        self.assertEqual(await asyncio.wait_for(purges.get(), 2), 0)
+        records = DurableRecords(store)
+        await records.put_record("event", "key", 1, expires_at=time.time() + 600)
+        rejected = await records.put_record("event", "key", 2, if_absent=True, expires_at=time.time() - 1)
+        self.assertIsNone(rejected)
+        # The next local expiry wakes the worker well before its normal reconciliation.
+        self.enterContext(patch("harnest.runtime_run_ownership._SHARED_PURGE_RECHECK", 0.2))
+        await records.put_record("event", "local", 3, expires_at=time.time() + 0.05)
+        self.assertEqual(await asyncio.wait_for(purges.get(), 2), 1)
+        await store.put_record("event", "external", 4, expires_at=time.time() - 1)
+        self.assertEqual(await asyncio.wait_for(purges.get(), 2), 1)
 
     async def test_start_runs_recovery_and_close_stops_it(self) -> None:
         inner = _Inner(self.store)

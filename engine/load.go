@@ -264,7 +264,7 @@ func decodeBundleYAMLValue(decoder *yaml.Decoder, target any) error {
 		}
 		delete(spec, "resources")
 		delete(spec, "scaling")
-		if err := checkEvaluationYAML(spec["evaluation"]); err != nil {
+		if err := checkAgentPolicies(spec); err != nil {
 			return err
 		}
 		if err := node.Encode(spec); err != nil {
@@ -282,6 +282,14 @@ func decodeBundleYAMLValue(decoder *yaml.Decoder, target any) error {
 	filtered := yaml.NewDecoder(bytes.NewReader(contents))
 	filtered.KnownFields(true)
 	return filtered.Decode(config)
+}
+
+// checkAgentPolicies rejects retired execution settings before strict decoding.
+func checkAgentPolicies(spec map[string]yaml.Node) error {
+	if _, present := spec["durability"]; present {
+		return fmt.Errorf("remove spec.durability from config.yaml. Return the provider from @lifecycle.storage.durability and declare recoverable work with harnest.durable")
+	}
+	return checkEvaluationYAML(spec["evaluation"])
 }
 
 func validateBundle(directory string, config AgentConfig, card AgentCard) error {
@@ -309,9 +317,6 @@ func validateAgentConfig(directory string, config AgentConfig) error {
 	}
 	if err := config.Spec.Evaluation.validate(); err != nil {
 		return err
-	}
-	if err := config.Spec.Durability.validate(); err != nil {
-		return fmt.Errorf("%s/config.yaml: %w", directory, err)
 	}
 	if err := config.Spec.Learning.validate(); err != nil {
 		return fmt.Errorf("%s: %w", directory, err)

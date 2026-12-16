@@ -124,8 +124,8 @@ class LangGraphRuntimeDriver(RuntimeDriver):
     """Adapt one compiled LangGraph application to the neutral runtime.
 
     The driver owns the development store or uses one injected production
-    store. Every graph execution receives a fresh internal ``thread_id`` so an
-    optional LangGraph checkpointer cannot become a second session authority.
+    store. Checkpointed runs receive a fresh internal ``thread_id`` so the
+    LangGraph checkpointer cannot become a second session authority.
     """
 
     def __init__(
@@ -483,11 +483,15 @@ class LangGraphRuntimeDriver(RuntimeDriver):
                 self._asset_stores,
                 structured_input=self._application.input_schema is not None,
             )
-            self._target = (
-                materialize_agent(runtime_plan, tool_groups[0])
-                if isinstance(plan, ManagedAgentPlan)
-                else materialize_graph(runtime_plan, tool_groups)
-            )
+            from ..._journal import lowering_policy
+
+            # MCP discovery postpones lowering until after compiler scope exits.
+            with lowering_policy(self._application.checkpointer is not None):
+                self._target = (
+                    materialize_agent(runtime_plan, tool_groups[0])
+                    if isinstance(plan, ManagedAgentPlan)
+                    else materialize_graph(runtime_plan, tool_groups)
+                )
         except BaseException as error:
             try:
                 await self._close_mcp_resources(reset_lifecycles=True)
@@ -754,6 +758,9 @@ class LangGraphRuntimeDriver(RuntimeDriver):
     ) -> None:
         """Release portable run ownership after the graph becomes terminal."""
 
+        store = self._portable_checkpoints()
+        if store is None:
+            return
         # A failed recovery attempt can still be retried by the lease owner.
         if status == "failed" and recovery_id(request) is not None:
             return
@@ -762,9 +769,6 @@ class LangGraphRuntimeDriver(RuntimeDriver):
         ):
             # The outer storage wrapper persists lifecycle-final metadata before
             # publishing terminal completion to another replica.
-            return
-        store = self._portable_checkpoints()
-        if store is None:
             return
         scope = self._run_scope(request, session_id)
         record = await store.get_run(scope=scope)
@@ -796,6 +800,10 @@ class LangGraphRuntimeDriver(RuntimeDriver):
     ) -> dict[str, Any]:
         """Isolate native checkpoint threads while SessionStore carries history."""
 
+        # The first MCP invocation builds its config before materializing the
+        # graph. The authored target carries the saver even while it is a plan.
+        if self._application.checkpointer is None and not getattr(self._application.target, "checkpointer", None):
+            return {"recursion_limit": self._recursion_limit}
         # A thread represents one invocation. SessionStore remains the
         # committed multi-turn authority across these isolated runs.
         return {
@@ -1354,9 +1362,12 @@ def _resume_command(
     return Command(resume=resume.value)
 
 
-def _durability_options(method: Any) -> dict[str, str]:
+def _durability_options(method: Any, config: Mapping[str, Any]) -> dict[str, str]:
     """Request synchronous checkpoints when the target supports that contract."""
 
+    # Only a checkpoint owner supplies a thread. Skip signature inspection otherwise.
+    if "thread_id" not in config.get("configurable", {}):
+        return {}
     try:
         parameters = inspect.signature(method).parameters.values()
     except (TypeError, ValueError):
@@ -1395,7 +1406,7 @@ async def _target_invoke(
     return await target.ainvoke(
         graph_input,
         config=config,
-        **_durability_options(target.ainvoke),
+        **_durability_options(target.ainvoke, config),
     )
 
 
@@ -1421,7 +1432,7 @@ async def _target_stream(
         graph_input,
         config=config,
         stream_mode=["messages", "tasks", "values"],
-        **_durability_options(target.astream),
+        **_durability_options(target.astream, config),
     )
     async with aclosing(stream):
         async for item in stream:

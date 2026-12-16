@@ -19,6 +19,22 @@ from ._record_checkpoints import digest
 from ._tool_call import current_tool_call_id
 
 _MISSING = object()
+_LOWERING: ContextVar[bool] = ContextVar("durable_lowering", default=True)
+
+
+@contextmanager
+def lowering_policy(enabled: bool) -> Iterator[None]:
+    """Avoid installing replay adapters on targets compiled without durability."""
+    token = _LOWERING.set(enabled)
+    try:
+        yield
+    finally:
+        _LOWERING.reset(token)
+
+
+def durable_lowering() -> bool:
+    """Expose the current compilation policy to framework adapters."""
+    return _LOWERING.get()
 
 
 @dataclass
@@ -33,6 +49,8 @@ class Execution:
     task: bool = False
     request: Any = None
     parked: Any = None
+    scoped: Any = None
+    partition: str = ""
     positions: dict[tuple[str, ...], int] = field(default_factory=dict)
     locks: dict[str, asyncio.Lock] = field(default_factory=dict)
     teardown: list[Callable[[], None]] = field(default_factory=list)
@@ -40,7 +58,7 @@ class Execution:
     @property
     def prefix(self) -> str:
         """Separate jobs from invocations even when their supplied IDs coincide."""
-        return prefix(self.application.name, self.user, self.session, self.identity, self.task)
+        return prefix(self.application.name, self.user, self.session, self.identity, self.task) + self.partition
 
     @property
     def retention(self) -> int:
@@ -125,9 +143,13 @@ def child_scope(name: str) -> Iterator[None]:
 def execution(active: Execution | None) -> Iterator[None]:
     """Restore any parent scope when a nested invocation exits."""
     token = _ACTIVE.set(active)
+    # Independently recoverable runs must address their journal identically
+    # with or without the caller's live delegation stack.
+    branch_token = _BRANCH.set("")
     try:
         yield
     finally:
+        _BRANCH.reset(branch_token)
         _ACTIVE.reset(token)
         if active:
             for close in reversed(active.teardown):
@@ -139,6 +161,10 @@ async def tool_result(function: Callable[..., Any], operation: Callable[[], Any]
     from ._tool_call import tool_call_scope
 
     active = current()
+    if active and active.task and not current_tool_call_id():
+        # A direct Python call has no framework ID. Its position is stable on job replay.
+        with tool_call_scope(digest(active.position("task_tool", function.__name__))):
+            return await _invoke_tool(active, function, operation)
     # Child sessions are ephemeral. Rebind generated IDs to the parent call's
     # ordinal before computing nested tool, step, or wait keys on replay.
     if active and branch():
@@ -153,11 +179,13 @@ async def _invoke_tool(
     active: Execution | None, function: Callable[..., Any], operation: Callable[[], Any]
 ) -> Any:
     """Respect both the application and individual tool recording settings."""
+    from .durable import is_durable_tool
+
     call_id = current_tool_call_id()
     if (
         active
         and call_id
-        and getattr(active.application, "journal_tools", True)
+        and (getattr(active.application, "journal_tools", True) or is_durable_tool(function))
         and getattr(function, "__harnest_journal__", True)
     ):
         key = active.prefix + digest(branch(), call_id, function.__name__)
@@ -168,7 +196,7 @@ async def _invoke_tool(
 
 def async_boundary(function: Any) -> Any:
     """Let synchronous tools access async persistence without blocking on the event loop."""
-    if inspect.iscoroutinefunction(function) or not getattr(function, "__harnest_tool__", False):
+    if not durable_lowering() or inspect.iscoroutinefunction(function) or not getattr(function, "__harnest_tool__", False):
         return function
 
     @functools.wraps(function)
@@ -226,7 +254,10 @@ async def expire_prefix(records: DurableRecords, kind: str, key: str, deadline: 
             return
 
 
+RESULT_KINDS = ("tool", "model", "step", "unit", "wait_result")
+
+
 async def retain_results(records: DurableRecords, key: str, deadline: float) -> None:
     """Expire journal entries even if a different worker finalized the execution."""
-    for kind in ("tool", "model", "step", "unit", "wait_result"):
+    for kind in RESULT_KINDS:
         await expire_prefix(records, kind, key, deadline)

@@ -105,6 +105,7 @@ class RecordCheckpoints:
     _checkpoint_gateway: DurableRecords | None = None
     _checkpoint_ttl: int | None = None
     _retention: int | None = None
+    _timer_scope: str | None = None
 
     @property
     def _records_api(self) -> DurableRecords:
@@ -251,7 +252,7 @@ class RecordCheckpoints:
         if run.status in {"cancelled", "failed"}:
             from ._wake import discard_waits
 
-            await discard_waits(self._records_api, run.application_id, key, task=False)
+            await discard_waits(self._records_api, self._timer_scope or run.application_id, key, task=False)
         await retain_results(self._records_api, key, deadline)
 
     async def get_run(self, *, scope: cp.RunScope) -> cp.RunRecord | None:

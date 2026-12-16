@@ -1,3 +1,5 @@
+"""Exercise built-in session, lease and durable record contracts."""
+
 from __future__ import annotations
 
 import asyncio
@@ -404,6 +406,20 @@ class BuiltInStoreContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cancelled.status, "failed")
         self.assertEqual(cancelled.failure.code, "task_cancelled")
         self.assertEqual((await store.get_run(scope=_scope())).status, "cancelled")
+
+    async def test_session_only_start_skips_durability_schema(self):
+        """Combined providers must not require permission to set up unused records."""
+        from harnest.runtime_session import StorageRuntimeDriver
+        from harnest.storage_registry import StorageRegistry
+
+        connection, client = _PostgresConnection(), _RedisClient()
+        for store in (PostgresStore("postgres://example", _pool=_Pool(connection)),
+                      RedisStore("redis://example", _client=client)):
+            driver = StorageRuntimeDriver(object(), storage_registry=StorageRegistry(sessions=store))
+            await driver.start_owned_resources()
+            self.addAsyncCleanup(store.close)
+        self.assertFalse(any("harnest_durable_records" in sql for sql, _ in connection.executed))
+        self.assertEqual(len(client.values), 1)
 
     async def test_production_stores_implement_both_contracts(self):
         postgres = PostgresStore("postgres://example", _pool=_Pool(_PostgresConnection()))

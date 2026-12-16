@@ -39,7 +39,12 @@ def _researcher_step(user_texts: list[str], tool_result: str | None) -> tuple[st
     return "text", f"sub turn {turns}: {user_texts[-1]}"
 
 
-_PLANS = {"lead": _lead_step, "researcher": _researcher_step}
+def _transfer_step(user_texts: list[str], tool_result: str | None) -> tuple[str, Any]:
+    """Route one native ADK request into the named child."""
+    return "call", ("transfer_to_agent", {"agent_name": "researcher"})
+
+
+_PLANS = {"lead": _lead_step, "researcher": _researcher_step, "transfer": _transfer_step}
 
 
 def adk_model(plan: str) -> Any:

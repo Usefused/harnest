@@ -162,6 +162,7 @@ class ApprovalRun:
     activation: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     task: asyncio.Task[Any] | None = field(default=None, repr=False)
     _authority: _PrincipalHandoff | None = field(default=None, repr=False)
+    _allow_local_pending: bool = field(default=False, init=False, repr=False)
 
     def _validate_resume_authority(self) -> None:
         """Reject invalid callers before async preparation can perform work."""

@@ -12,7 +12,7 @@ How ADK differs from the default contract, and why:
 
 - Plugins attach to the ``App``, not the agent. ``lower_agent`` ignores
   ``framework_extensions``; ``wrap_managed`` builds the ``App`` with them and
-  with resumability on, which approvals and checkpoints need.
+  enables resumability for durable execution.
 - ADK persists through its session service, so ``managed_checkpointer`` keeps
   the default ``None`` and ``host_sessions``/``create_runtime_driver`` choose
   exactly one session service (``sessions.py`` bridges a Harnest
@@ -109,6 +109,10 @@ class ADKFramework(FrameworkAdapter):
             raise FrameworkDependencyError("ADK compilation requires google-adk") from exc
         from ._warnings import suppress_adk_warnings
 
+        from ..._journal import durable_lowering
+
+        if not durable_lowering():
+            return App(name=target.name, root_agent=target, plugins=list(framework_extensions))
         # Resumability is required by Harnest's approval/checkpoint contract; its
         # experimental status is an implementation choice, not an authoring issue.
         with suppress_adk_warnings("resumability"):
@@ -153,7 +157,9 @@ class ADKFramework(FrameworkAdapter):
     def prepare_advanced(self, advanced: AdvancedTarget) -> AdvancedTarget:
         """Enable the ADK resumability the checkpoint contract requires."""
 
-        if advanced.framework_app is None:
+        from ..._journal import durable_lowering
+
+        if advanced.framework_app is None or not durable_lowering():
             return advanced
         config = getattr(advanced.framework_app, "resumability_config", None)
         if bool(getattr(config, "is_resumable", False)):
@@ -214,6 +220,8 @@ class ADKFramework(FrameworkAdapter):
         from ...checkpoint import HarnestStore
         from .storage import ADKStore
 
+        if provider is None:
+            return
         if not isinstance(provider, (HarnestStore, ADKStore)):
             raise FrameworkConventionError(
                 "advanced ADK agents require HarnestStore or ADKStore checkpoint ownership"

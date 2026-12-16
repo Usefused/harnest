@@ -322,6 +322,8 @@ class InvocationCoordinator:
             async with self.semaphore:
                 # Activation happens inside the concurrency boundary so queued
                 # work cannot consume driver or downstream capacity early.
+                # HTTP can follow a live tool after publishing a polling receipt.
+                run._allow_local_pending = True
                 run.activation.set()
                 kind, value = await next_run_boundary(
                     run,
@@ -329,7 +331,13 @@ class InvocationCoordinator:
                 )
                 response = self._boundary_response(kind, value, request=request)
                 if response is not None:
-                    return await self.record_response(response, request=request)
+                    receipt = await self.record_response(response, request=request)
+                    if kind == "external_continuation":
+                        from ._scoped_durability import LocalPending
+
+                        if isinstance(value, LocalPending):
+                            value.follow(run, self.response_statuses)
+                    return receipt
                 result = value
                 require_customer_facing_output(result.text, result.result)
         except asyncio.TimeoutError as exc:

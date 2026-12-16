@@ -97,6 +97,8 @@ class RedisStore(HarnestStore, DurabilityDelegate):
             raise RuntimeError(
                 f"unsupported Harnest Redis schema {version!r}; expected {_SCHEMA_VERSION}"
             )
+        if self._sessions_only():
+            return
         # Durable records share this client and live under the same prefix.
         self._durability_records = RedisDurabilityStore(
             self._url, prefix=self._prefix, _client=self._client

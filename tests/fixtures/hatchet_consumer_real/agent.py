@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 
-from harnest.agent import Agent
+from harnest.durable import Agent
 from harnest.model import LiteLLMModel
 
 

@@ -417,6 +417,10 @@ class FrameworkAdapter(ABC):
             "discovered framework extensions; apply them before Agent.advanced(...)"
         )
 
+    def child_output(self, definition: Any, result: Any) -> tuple[Any, Any]:
+        """Project the child result back to a portable graph node's output and route."""
+        return (result.result if result.result is not None else result.text), None
+
     def managed_checkpointer(self, provider: Any) -> Any | None:
         """Adapt Harnest's checkpoint store to the framework's checkpoint interface.
 
@@ -437,10 +441,11 @@ class FrameworkAdapter(ABC):
 
     def validate_advanced_checkpointer(
         self, advanced: AdvancedTarget, provider: Any
-    ) -> None:
-        """Check an advanced target uses the checkpoint store the lifecycle declared.
+    ) -> AdvancedTarget | None:
+        """Check an advanced target uses the selected checkpoint store.
 
-        ``provider`` is what ``@lifecycle.storage.durability`` returned. Raise
+        The provider is None when checkpointing is off. An adapter may return
+        a copy with a saver attached if the target has none. Raise
         ``FrameworkConventionError`` if the target persists somewhere else, so
         there is only ever one checkpoint authority. The default accepts any.
         """

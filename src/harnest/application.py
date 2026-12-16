@@ -23,6 +23,8 @@ from .skills import SkillRegistry
 from .learning import SkillLearning
 from .storage_registry import CustomStorage, StorageRegistry
 from ._record_work import RecordWork
+from ._local_work import LocalWork
+from ._mixed_work import MixedWork
 from .memory import MemoryStore
 from .durability import DurabilityCodec, DurabilityStore
 from .structured import PydanticModel, validate_output_schema
@@ -45,8 +47,8 @@ class RuntimeCapabilities:
     telemetry_exporters: Sequence[LifecycleListener] = field(default=(), repr=False)
     context_values: Sequence[ContextValue] = ()
     custom_stores: Mapping[str, CustomStorage] = field(default_factory=dict, repr=False)
-    task_store: RecordWork | None = field(default=None, repr=False)
-    cron_store: RecordWork | None = field(default=None, repr=False)
+    task_store: RecordWork | LocalWork | MixedWork | None = field(default=None, repr=False)
+    cron_store: RecordWork | LocalWork | MixedWork | None = field(default=None, repr=False)
     memory_store: MemoryStore | None = field(default=None, repr=False)
     durability_store: DurabilityStore | None = field(default=None, repr=False)
     durability_codec: DurabilityCodec | None = field(default=None, repr=False)
@@ -141,14 +143,23 @@ class CompiledApplication:
     framework_distribution: str | None = None
     framework_version: str | None = None
     custom_stores: Mapping[str, CustomStorage] = field(default_factory=dict, repr=False)
-    task_store: RecordWork | None = field(default=None, repr=False)
-    cron_store: RecordWork | None = field(default=None, repr=False)
+    task_store: RecordWork | LocalWork | MixedWork | None = field(default=None, repr=False)
+    cron_store: RecordWork | LocalWork | MixedWork | None = field(default=None, repr=False)
     memory_store: MemoryStore | None = field(default=None, repr=False)
     durability_store: DurabilityStore | None = field(default=None, repr=False)
     durability_codec: DurabilityCodec | None = field(default=None, repr=False)
     skill_registry: SkillRegistry = field(default_factory=SkillRegistry, repr=False)
     sandbox_registry: SandboxRegistry = field(default_factory=SandboxRegistry, repr=False)
     skill_learning: SkillLearning | None = field(default=None, repr=False)
+    _child_definitions: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False, kw_only=True)
+    _child_bindings: Any = field(default=None, repr=False, compare=False, kw_only=True)
+    _child_config: Any = field(default=None, repr=False, compare=False, kw_only=True)
+    _child_group: str = field(default="", repr=False, compare=False, kw_only=True)
+    _parent_application_id: str = field(default="", repr=False, compare=False, kw_only=True)
+    # Keep an unused lifecycle provider dormant until an eligible declaration exists.
+    _configured_durability: DurabilityStore | None = field(default=None, repr=False, compare=False, kw_only=True)
+    _child_runs: Any = field(init=False, default=None, repr=False, compare=False)
+    _scoped_durability: Any = field(init=False, default=None, repr=False, compare=False)
     runtime_capabilities: RuntimeCapabilities = field(
         init=False, repr=False, compare=False
     )
@@ -156,6 +167,33 @@ class CompiledApplication:
     lifecycle_coverage: LifecycleCoverage = field(
         init=False, repr=False, compare=False
     )
+
+    @property
+    def _restart_storage(self) -> bool:
+        """Only stores that outlive the process need a reconstructable child configuration."""
+        from .checkpoint import MemoryStore as MemoryCheckpointStore
+        from .durability import MemoryDurabilityStore
+
+        store = self._configured_durability
+        return store is not None and not isinstance(store, (MemoryCheckpointStore, MemoryDurabilityStore))
+
+    def _marked_calls(self, *, create: bool = False) -> Any:
+        """Share one tool runtime, including tools first encountered at invocation."""
+        if create and self._scoped_durability is None and self.checkpointer is None:
+            from ._scoped_durability import ScopedDurability
+            from .durability import MemoryDurabilityStore
+
+            store = self.durability_store
+            if store is None and (not self._restart_storage or getattr(self._child_runs, "records", None) is not None):
+                store = self._configured_durability
+            if store is None:
+                store = MemoryDurabilityStore()
+            calls = ScopedDurability(self, store)
+            # An inline declaration can arrive after lifecycle startup.
+            if self.durability_store is None:
+                calls.start()
+            object.__setattr__(self, "_scoped_durability", calls)
+        return self._scoped_durability
 
     def __post_init__(self) -> None:
         """Freeze normalized metadata at the compiled framework boundary."""
@@ -186,6 +224,12 @@ class CompiledApplication:
             sandbox_registry=self.sandbox_registry,
         )
         object.__setattr__(self, "runtime_capabilities", capabilities)
+        if self._child_definitions or (self._configured_durability is not None and not self._child_group):
+            from ._child_runs import ChildRuns
+
+            object.__setattr__(self, "_child_runs", ChildRuns(self))
+        if self.durability_store is not None and self.checkpointer is None:
+            self._marked_calls(create=True)
         _publish_compatibility_attributes(self, capabilities)
         object.__setattr__(
             self,

@@ -251,6 +251,7 @@ class PlaygroundTraceRuntimeDriver(RuntimeDriver):
 
     def __init__(self, driver: RuntimeDriver, store: PlaygroundTraceStore) -> None:
         self._driver = driver
+        self._marked_calls = getattr(driver, "_marked_calls", None)
         self.store = store
         self._handler = _TraceLogHandler(store)
         logging.getLogger("harnest.agent").addHandler(self._handler)

@@ -316,9 +316,10 @@ def _callable(
 def tool_callable(descriptor: UnitDescriptor, invoker: UnitInvoker) -> Callable[..., Any]:
     """Register a compiled tool through @tool, adding approval when declared."""
 
-    governed = tool(
-        description=descriptor.description, durable=descriptor.options.get("durable", False)
-    )(_callable(descriptor, invoker, approvals=True))
+    from . import durable
+
+    register = durable.tool if descriptor.options.get("durable") else tool
+    governed = register(description=descriptor.description)(_callable(descriptor, invoker, approvals=True))
     approval = descriptor.options.get("approval")
     if isinstance(approval, str) and approval.strip():
         return require_human_approval(message=approval)(governed)
@@ -372,10 +373,13 @@ def cron_records(
 def _queued(descriptor: UnitDescriptor, invoker: UnitInvoker) -> Any:
     """Wrap a unit with @task using the queue policy it declared."""
 
+    from . import durable
+
+    register = durable.task if descriptor.options.get("durable") else task
     queue = descriptor.options.get("queue", "default")
     retries = descriptor.options.get("max_retries", 3)
     try:
-        return task(queue=queue, max_retries=retries)(
+        return register(queue=queue, max_retries=retries)(
             _callable(descriptor, invoker, approvals=False)
         )
     except (TypeError, ValueError) as exc:

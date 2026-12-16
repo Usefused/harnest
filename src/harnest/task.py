@@ -36,6 +36,7 @@ class TaskDefinition:
     max_retries: int
     timeout: float | None = None
     controls: ClaimControls = ClaimControls()
+    durable: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,14 +166,30 @@ def task(
     rate_limit: int | tuple[int, float] | None = None,
     priority: int = 0,
 ) -> Any:
-    """Mark a callable for queue, scheduling, and retry execution.
+    """Register a local queued task. Direct calls stay inline.
 
-    Deferred execution uses Harnest workers and the application's configured
-    ``lifecycle.storage.durability`` provider. Durable storage makes queued work
-    recoverable across restarts; importing this API requires no queue library.
-    Direct calls remain ordinary Python calls; ``defer`` is queue execution and
-    never promises restoration of a suspended Python frame.
+    Use ``@durable.task`` to replay completed steps on queued retries.
     """
+    return _register_task(
+        function, replay=False, queue=queue, max_retries=max_retries, timeout=timeout,
+        concurrency_key=concurrency_key, concurrency_limit=concurrency_limit,
+        rate_limit=rate_limit, priority=priority,
+    )
+
+
+def _register_task(
+    function: F | None = None,
+    *,
+    replay: bool,
+    queue: str = "default",
+    max_retries: int = 3,
+    timeout: float | timedelta | None = None,
+    concurrency_key: str | None = None,
+    concurrency_limit: int = 1,
+    rate_limit: int | tuple[int, float] | None = None,
+    priority: int = 0,
+) -> Any:
+    """Apply the shared task contract before recording replay eligibility."""
 
     from ._wake import delay
 
@@ -182,8 +199,9 @@ def task(
     controls = ClaimControls(concurrency_key, concurrency_limit, rate, period, priority)
 
     def decorate(value: F) -> TaskCallable[F]:
+        """Keep the opt-in on the definition the compiler actually registers."""
         _validate_function(value)
-        return TaskCallable(TaskDefinition(value, queue, max_retries, seconds, controls))
+        return TaskCallable(TaskDefinition(value, queue, max_retries, seconds, controls, replay))
 
     return decorate(function) if function is not None else decorate
 

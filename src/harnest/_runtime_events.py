@@ -12,6 +12,7 @@ from typing import Self
 
 # A second process, a restart or a missed notification can leave ready work in storage.
 RECHECK_SECONDS = 1.0
+EXPIRY_TOPIC = ("durability", "expiry")
 _MAX_DEADLINES = 512
 Topic = tuple[str, str]
 _lock = Lock()

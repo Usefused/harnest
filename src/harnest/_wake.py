@@ -72,24 +72,15 @@ def _active() -> Execution:
     """Fail closed outside a leased invocation or job."""
     active = current()
     if active is None:
-        raise RuntimeError("durable waits require a Harnest run or task")
+        raise RuntimeError("durable waits require a Harnest run or task with durability enabled. Use harnest.durable to declare a tool, task, cron, agent or graph.")
     active.records.require_tier(2, "durable waits")
     return active
 
 
 def interactive() -> bool:
-    """Preserve live interactive behavior for local development and transient media."""
-    from .checkpoint import MemoryStore
-    from .durability import MemoryDurabilityStore
-
+    """Park interactive requests only when a framework run owns the checkpoint."""
     active = current()
-    if not active or active.task or active.records.tier < 2:
-        return False
-    store = active.records.store
-    return (
-        not isinstance(store, (MemoryStore, MemoryDurabilityStore))
-        and getattr(getattr(store, "spec", None), "store", None) != "memory"
-    )
+    return bool(active and not active.task and not active.scoped and active.records.tier >= 2)
 
 
 async def wait(
@@ -109,6 +100,8 @@ async def wait(
     stored = await active.records.get_record("wait_result", key)
     if stored is not None:
         return _result(stored.value, binding)
+    if active.scoped is not None:
+        return await active.scoped.wait(active, key, kind, name, seconds)
     if active.parked is not None:
         raise Parked(active.parked)
     data = await _prepare(active, key, kind, name, seconds, public, binding, schema)
@@ -123,7 +116,7 @@ async def wait(
 def announce(records: DurableRecords, data: dict[str, Any]) -> None:
     """Arm a deadline once a parked run or task has released its execution slot."""
     if data["deadline"] is not None:
-        kind = timer_kind(data["app"], data["task"])
+        kind = timer_kind(data.get("timer_group", data["app"]), data["task"])
         publish(records.store, ("timer", kind), due_at=data["deadline"])
 
 
@@ -168,13 +161,7 @@ async def _prepare(
         "deadline": due,
         "schema": schema,
     }
-    if not active.task:
-        from .runtime_run_ownership import _run_value
-
-        data["owner"] = _run_value(app, active.request)
-        if data["owner"]["request"] is None:
-            raise ValueError("durable waits require a replayable request")
-    timer = timer_kind(app, active.task)
+    timer = _timer_owner(active, data)
     row = await active.records.put_record(timer, key, data, due_at=due, if_absent=True)
     if row is None:
         row = await active.records.get_record(timer, key)
@@ -184,17 +171,49 @@ async def _prepare(
     return row.value
 
 
+def _timer_owner(active: Execution, data: dict[str, Any]) -> str:
+    """Give each wait one dispatch queue and retain the private replay identity."""
+    if active.scoped is not None:
+        return active.scoped.timer_kind
+    if active.task:
+        return timer_kind(data["app"], True)
+    from .runtime_run_ownership import _run_value
+
+    data["owner"] = _run_value(data["app"], active.request, active.application)
+    if data["owner"]["request"] is None:
+        raise ValueError("durable waits require a replayable request")
+    # Children share a worker and a public signal address, but own private checkpoints.
+    if group := getattr(active.application, "_child_group", ""):
+        data["timer_group"] = group
+        data["public_app"] = active.application._parent_application_id
+    return timer_kind(data.get("timer_group", data["app"]), False)
+
+
+def _lookup_key(data: dict[str, Any]) -> str:
+    """Address a child signal through the public application on both create and delete."""
+    parts = (data["run"], data["name"]) if data["type"] == "signal" else (data["id"],)
+    return digest(data.get("public_app", data["app"]), data["user"], *parts)
+
+
 async def _index(active: Execution, row: Record) -> None:
-    """Make signal names and random action IDs addressable without scanning payloads."""
+    """Reserve one signal name per public invocation, allowing exact replay."""
     value = row.value
     if value["type"] == "sleep":
         return
-    if value["type"] == "signal":
-        lookup = digest(value["app"], value["user"], value["run"], value["name"])
-    else:
-        lookup = digest(value["app"], value["user"], value["id"])
+    lookup = _lookup_key(value)
     ref = {"kind": row.kind, "key": row.key}
-    await active.records.put_record("wait_lookup", lookup, ref, expires_at=value["deadline"])
+    saved = await active.records.put_record(
+        "wait_lookup", lookup, ref, expires_at=value["deadline"], if_absent=True
+    )
+    if saved is not None:
+        return
+    owner = await active.records.get_record("wait_lookup", lookup)
+    if owner is not None and owner.value == ref:
+        return
+    # A concurrent call cannot displace the first waiter. Only remove the
+    # losing timer version, leaving the original alias and any answer intact.
+    await active.records.delete_record(row.kind, row.key, expected_version=row.version)
+    raise RuntimeError("duplicate signal wait")
 
 
 async def _suspend_run(active: Execution, data: dict[str, Any]) -> None:
@@ -276,7 +295,7 @@ def _matches(
     action: str | None,
 ) -> bool:
     """Never allow a plain signal to authorize an approval or provide client output."""
-    if (data["app"], data["user"], data["type"]) != (app, user, action or "signal"):
+    if (data.get("public_app", data["app"]), data["user"], data["type"]) != (app, user, action or "signal"):
         return False
     if action:
         return data["id"] == name
@@ -307,7 +326,11 @@ async def record_answer(records: DurableRecords, row: Record) -> None:
 
 async def discard_waits(records: DurableRecords, app: str, key: str, *, task: bool) -> None:
     """Remove outstanding timers and unbounded signal aliases after cancellation."""
-    kind = timer_kind(app, task)
+    await discard_timers(records, timer_kind(app, task), key)
+
+
+async def discard_timers(records: DurableRecords, kind: str, key: str) -> None:
+    """Clean only the cancelled owner’s timer partition and matching aliases."""
     cursor = None
     while True:
         page = await records.list_records(kind, key, limit=100, cursor=cursor)
@@ -322,8 +345,7 @@ async def consume(records: DurableRecords, row: Record) -> None:
     """Remove only the timer and alias that still point at this exact position."""
     data = row.value
     if data["type"] != "sleep":
-        parts = (data["run"], data["name"]) if data["type"] == "signal" else (data["id"],)
-        lookup = digest(data["app"], data["user"], *parts)
+        lookup = _lookup_key(data)
         alias = await records.get_record("wait_lookup", lookup)
         if alias and alias.value["key"] == row.key:
             await records.delete_record(alias.kind, alias.key, expected_version=alias.version)
@@ -351,7 +373,5 @@ async def signal(run_id: str, name: str, payload: Any = None) -> bool:
     if scope is not None and current() is None:
         return await deliver(*scope, run_id, name, payload) is not None
     active = _active()
-    return (
-        await deliver(active.records, active.application.name, active.user, run_id, name, payload)
-        is not None
-    )
+    app = getattr(active.application, "_parent_application_id", "") or active.application.name
+    return await deliver(active.records, app, active.user, run_id, name, payload) is not None

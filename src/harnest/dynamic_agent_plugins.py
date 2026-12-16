@@ -560,17 +560,20 @@ def _plugin_application(
         tools=tools,
         mcp=(*definition.mcp, *clients),
     )
+    from ._child_definitions import bind_children
     from .frameworks.registry import get_framework
+    from ._journal import lowering_policy
 
     backend = get_framework(application.framework)
-    target = backend.lower_managed(
-        dynamic,
-        framework_extensions=application.framework_extensions,
-        checkpointer=application.framework_checkpointer,
-    )
-    framework_app = backend.wrap_managed(
-        target, framework_extensions=application.framework_extensions
-    )
+    with lowering_policy(application.checkpointer is not None):
+        target = backend.lower_managed(
+            bind_children(dynamic, {}),
+            framework_extensions=application.framework_extensions,
+            checkpointer=application.framework_checkpointer,
+        )
+        framework_app = backend.wrap_managed(
+            target, framework_extensions=application.framework_extensions
+        )
     return replace(
         application,
         target=target,

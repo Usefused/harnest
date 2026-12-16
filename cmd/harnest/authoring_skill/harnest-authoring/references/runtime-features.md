@@ -8,7 +8,7 @@ wiring in advanced mode.
 
 Scaffold a fixed schedule with `harnest add cron daily-report --schedule "0 9 * * 1-5"`,
 or a dynamic target with `harnest add cron reminder --dynamic`. Both create only
-`cron/<name>.py`; configure shared task/cron storage before serving.
+`cron/<name>.py`. Configure persistent storage for schedules that must survive a restart.
 
 For new work, put one same-named function in `cron/daily_report.py`:
 
@@ -18,7 +18,7 @@ from harnest.cron import cron
 
 @cron("0 9 * * 1-5", arguments={"account_id": "acct_123"}, queue="reports", max_retries=3)
 async def daily_report(account_id: str):
-    """Run idempotent report work through the durable queue."""
+    """Generate an idempotent report for this account."""
     # Replace with the application's real report operation.
     raise NotImplementedError("Implement report generation")
 ```
@@ -32,10 +32,11 @@ Named targets must be deployed cron functions. `get(id)`, `list(after=..., limit
 are async APIs scoped to the active user. They require a serving runtime, not a
 compiler import or Studio process. Static schedules remain application-owned.
 
-Expressions have five numeric UTC fields. Tasks and cron use the same tier 2
-durability store. Choose SQLite, PostgreSQL or Redis with `spec.durability`
-or register a provider under `@lifecycle.storage.durability`. The default
-memory store loses jobs on restart. Read URLs from environment variables
+Expressions have five numeric UTC fields. Tasks and cron run locally by default.
+Import `durable` from `harnest` and use `@durable.task`, `@durable.tool` or
+`@durable.cron` for independent replay. For restart recovery, return a
+persistent provider from `@lifecycle.storage.durability`. Use `durable.Agent`
+or `durable.Graph` for whole-run recovery. Read URLs from environment variables
 and ensure task side effects are idempotent because delivery can retry.
 
 Existing `Cron(...)` declarations targeting `@task` remain valid. Do not migrate

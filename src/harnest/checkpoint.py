@@ -577,7 +577,13 @@ class MemoryStore(HarnestStore, InMemorySessionStore, DurabilityDelegate):
         self._state = _MemoryState()
         self._lock = asyncio.Lock()
         self._closed = False
-        self._durability_records = MemoryDurabilityStore()
+        self._durability_records = None
+
+    def _durable(self) -> MemoryDurabilityStore:
+        """Allocate record state only if this session store also serves durability."""
+        if self._durability_records is None:
+            self._durability_records = MemoryDurabilityStore()
+        return self._durability_records
 
     async def start(self) -> None:
         """Reject reopening because closed development state is intentionally lost."""
@@ -682,9 +688,12 @@ class MemoryStore(HarnestStore, InMemorySessionStore, DurabilityDelegate):
         self._closed = True
 
 
-def checkpoint_metadata(authority: CheckpointAuthority) -> dict[str, str]:
+def checkpoint_metadata(authority: CheckpointAuthority | None) -> dict[str, str]:
     """Return immutable, non-secret ownership metadata for an artifact."""
 
+    if authority is None:
+        # Distinguish intentional opt-out from incomplete artifact metadata.
+        return {"owner": "none", "framework": "none", "schema": "none"}
     return {
         "owner": authority.owner,
         "framework": authority.framework or "portable",

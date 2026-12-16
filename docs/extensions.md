@@ -49,8 +49,9 @@ never executes or imports extension code and refuses replacement unless
 `--force` is explicit. Use `harnest extensions search QUERY` to discover
 compatible PyPI distributions.
 
-Every agent declares one session-store factory. An optional durability
-factory can share the same built-in provider from `lib/storage.py`.
+Every agent declares one session-store factory. Stack the durability role
+on it to share a compatible provider. Only declarations from `harnest.durable`
+opt into replay. A durable entrypoint leaves ordinary tasks and schedules local.
 
 ```python
 from harnest import lifecycle
@@ -58,12 +59,8 @@ from harnest.lib.storage import store
 
 
 @lifecycle.storage.sessions
-def session_store():
-    return store
-
-
 @lifecycle.storage.durability
-def checkpointer():
+def storage():
     return store
 ```
 

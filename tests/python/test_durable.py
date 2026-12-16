@@ -1,7 +1,15 @@
+"""Exercise standalone durable tool declarations, signal ownership and recovery."""
+
 import inspect
+import time
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
+from harnest import _wake, durable
+from harnest._journal import Execution
+from harnest._scoped_durability import ScopedDurability
+from harnest.durability import MemoryDurabilityStore
 from harnest.durable import (
     FrameworkDurableSuspended,
     FrameworkResumeInput,
@@ -10,21 +18,20 @@ from harnest.durable import (
 )
 from harnest.frameworks.adk.durable import adk_durable_tool
 from harnest.frameworks.langgraph.durable import langgraph_durable_callable
-from harnest.agent import tool
 
 
 class DurableToolTests(unittest.IsolatedAsyncioTestCase):
     def test_durable_marker_requires_an_async_tool(self):
         with self.assertRaisesRegex(TypeError, "durable tools must be async"):
 
-            @tool(durable=True)
+            @durable.tool
             def invalid(value: str) -> str:
                 """Return one value."""
 
                 return value
 
     async def test_adk_wrapper_binds_native_call_identity(self):
-        @tool(durable=True)
+        @durable.tool
         async def inspect_call(value: str) -> dict[str, str]:
             """Return the native identity visible inside a durable call."""
 
@@ -61,7 +68,7 @@ class DurableToolTests(unittest.IsolatedAsyncioTestCase):
 
         observed = []
 
-        @tool(durable=True)
+        @durable.tool
         async def inspect_call(value: str) -> dict[str, str]:
             """Return the native identity visible inside a durable call."""
 
@@ -106,7 +113,7 @@ class DurableToolTests(unittest.IsolatedAsyncioTestCase):
 
         observed = []
 
-        @tool(durable=True)
+        @durable.tool
         async def pause(value: str) -> dict[str, bool]:
             """Pause at a framework-owned continuation boundary."""
 
@@ -170,7 +177,7 @@ class DurableToolTests(unittest.IsolatedAsyncioTestCase):
 
         observed = []
 
-        @tool(durable=True)
+        @durable.tool
         async def pause(value: str) -> dict[str, bool]:
             """Suspend once and return the value supplied by native replay."""
 
@@ -336,7 +343,7 @@ class DurableToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(artifact.public_dict(), persisted)
 
     def test_langgraph_wrapper_retains_authored_signature_fields(self):
-        @tool(durable=True)
+        @durable.tool
         async def lookup(query: str, *, limit: int = 5) -> str:
             """Look up one query."""
 
@@ -344,6 +351,57 @@ class DurableToolTests(unittest.IsolatedAsyncioTestCase):
 
         parameters = inspect.signature(langgraph_durable_callable(lookup)).parameters
         self.assertEqual(tuple(parameters)[:2], ("query", "limit"))
+
+
+class StandaloneToolTests(unittest.IsolatedAsyncioTestCase):
+    """Check the record-backed lease and signal protocol without a running worker."""
+
+    async def asyncSetUp(self) -> None:
+        """Open the default provider without starting the periodic scanner."""
+        store = MemoryDurabilityStore()
+        await store.start()
+        self.addAsyncCleanup(store.close)
+        app = SimpleNamespace(
+            name="app",
+            durability_codec=None,
+            retention_seconds=3600,
+            managed_definition=SimpleNamespace(tools=()),
+            recovery_lease_seconds=30,
+            recovery_max_attempts=2,
+        )
+        self.calls = ScopedDurability(app, store)
+
+    async def test_duplicate_signal_does_not_displace_the_first_tool(self) -> None:
+        """Two calls in one response cannot both register the same public signal."""
+        calls = self.calls
+        active = Execution(calls, calls.records, "u", "s", "r", scoped=calls)
+        await _wake._prepare(active, "first", "signal", "go", 5, None, "", None)
+        with self.assertRaisesRegex(RuntimeError, "duplicate signal"):
+            await calls.wait(active, "second", "signal", "go", 5)
+        self.assertIsNone(await calls.records.get_record(calls.timer_kind, "second"))
+        self.assertTrue(await calls.signal("u", "r", "go", 42, "s"))
+        # Re-entering the original position on recovery must keep the early answer.
+        self.assertEqual(await calls.wait(active, "first", "signal", "go", 5), 42)
+        self.assertFalse(await calls.signal("u", "r", "go", 43, "s"))
+
+    async def test_failed_recovery_is_claimable_until_attempt_budget_is_spent(self) -> None:
+        """Stop heartbeats on transient failure and retire completed or exhausted calls."""
+        calls = self.calls
+        records = calls.records
+        for outcome in (None, TimeoutError()):
+            with self.subTest(outcome=outcome), patch.object(
+                calls, "_invoke", side_effect=[TimeoutError(), outcome]
+            ) as invoke, self.assertLogs("harnest._scoped_durability", level="WARNING"):
+                row = await records.put_record(calls.kind, "call", {"attempt": 0}, due_at=time.time())
+                await calls._resume(None, row)
+                failed = await records.get_record(calls.kind, row.key)
+                self.assertEqual(failed.value["attempt"], 1)
+                (retry,) = await records.claim_due_records(
+                    calls.kind, now=failed.lease_expires_at + 1, lease_seconds=30, limit=1
+                )
+                await calls._resume(None, retry)
+                self.assertEqual(invoke.await_count, 2)
+                self.assertIsNone(await records.get_record(calls.kind, row.key))
 
 
 if __name__ == "__main__":

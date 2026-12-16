@@ -107,20 +107,49 @@ async def answer(
     )
 
 
+def _standalone_calls(coordinator: Any) -> Any:
+    """A probe for an unknown response cannot start a journal."""
+    lookup = getattr(coordinator.driver, "_marked_calls", None)
+    return lookup() if lookup else None
+
+
+async def signal(
+    coordinator: Any, user: str, session: str | None, identity: str, name: str, value: Any
+) -> dict[str, str]:
+    """Route an authenticated signal to the one authority that owns the wait."""
+    runtime = owner(coordinator)
+    if runtime is not None and runtime._records is not None:
+        row = await deliver(
+            runtime._records, runtime._application_id, user, identity, name, value, session=session
+        )
+        accepted = row is not None
+    else:
+        scoped = _standalone_calls(coordinator)
+        accepted = scoped is not None and await scoped.signal(user, identity, name, value, session)
+    if not accepted:
+        raise HTTPException(404, "Signal not found")
+    return {"id": identity, "status": "accepted"}
+
+
 async def steps(
     coordinator: Any, user: str, session: str, identity: str, cursor: str | None
 ) -> dict[str, Any]:
     """Only expose completed step names and timestamps within an owned invocation."""
     runtime = owner(coordinator)
     if runtime is None or runtime._records is None:
-        raise HTTPException(404, "Response not found")
-    scope = RunScope(runtime._application_id, user, session, identity)
-    if not await runtime._checkpoints.get_run(scope=scope):
-        raise HTTPException(404, "Response not found")
-    key = prefix(runtime._application_id, user, session, identity)
+        scoped = _standalone_calls(coordinator)
+        records = scoped.records if scoped else None
+        if records is None or not await scoped.owns_response(user, session, identity):
+            raise HTTPException(404, "Response not found")
+        app = scoped.name
+    else:
+        app, records = runtime._application_id, runtime._records
+        if not await runtime._checkpoints.get_run(scope=RunScope(app, user, session, identity)):
+            raise HTTPException(404, "Response not found")
+    key = prefix(app, user, session, identity)
     if cursor and not cursor.startswith(key):
         raise HTTPException(400, "Invalid step cursor")
-    page = await runtime._records.list_records("step", key, limit=100, cursor=cursor)
+    page = await records.list_records("step", key, limit=100, cursor=cursor)
     return {
         "steps": [
             {"name": r.value["name"], "completedAt": r.value["completedAt"]} for r in page.records

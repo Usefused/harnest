@@ -347,7 +347,7 @@ class ExternalContinuationRuntime:
         self._require_open()
         if current_framework_durable_call() is None:
             raise ExternalContinuationUnavailableError(
-                "unfinished external work requires @tool(durable=True)"
+                "unfinished external work requires @durable.tool"
             )
 
     async def suspend(

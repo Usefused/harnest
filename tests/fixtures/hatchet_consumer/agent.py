@@ -9,7 +9,7 @@ from pathlib import Path
 from google.adk.models import BaseLlm, LlmResponse
 from google.genai import types
 
-from harnest.agent import Agent
+from harnest.durable import Agent
 
 
 def _record(phase: str) -> None:

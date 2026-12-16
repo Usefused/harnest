@@ -134,12 +134,14 @@ worth reading first.
 | Framework adapters | `frameworks/base.py` | All framework-specific code. Shared code never names a framework |
 | Runtime | `runtime.py`, `runtime_contract.py`, `runtime_pipeline.py` | Driver wrappers, invocation flow, sessions, transports |
 | Lifecycle and extensions | `lifecycle.py`, `extension_loader.py` | Decorator hooks and Harnest Extensions, discovered at compile time |
-| Replay and waits | `_journal.py`, `_wake.py`, `runtime_durable_actions.py` | Execution positions, timer and signal delivery, interactive actions and journal inspection |
-| Workers | `_record_work.py`, `_claim_controls.py`, `runtime_task_store.py` | Leased task and channel records, schedule handoff, concurrency and rate permits |
+| Nested recovery | `_child_definitions.py`, `_child_config.py`, `_child_runs.py`, `_child_sessions.py` | Bind static child paths and collect tool and model references during compilation. One worker recovers static and runtime children from their private leases and timers |
+| Replay and waits | `durable.py`, `_durability_config.py`, `_journal.py`, `_scoped_durability.py`, `_wake.py`, `runtime_durable_actions.py` | One record-backed tool runtime for every store, per-call journals, timers, signal delivery and inspection |
+| Workers | `_local_work.py`, `_mixed_work.py`, `_record_work.py`, `_claim_controls.py`, `runtime_task_store.py` | Local queues for ordinary work. All marked jobs use the same record queue and leases, including in memory. Mixed queues route by job identity |
 | Compiled units | `compiled_units.py`, `compiled_units_bindings.py`, `sdk/` | Built-in and custom programs, protocol and recorded unit replies |
 | Storage | `session.py`, `store.py`, `durability.py`, `_record_checkpoints.py`, `_record_waits.py`, `_record_work.py` | Session providers and the shared record implementations for runs, checkpoints, continuations and workers |
 | Internal notifications | `_runtime_events.py`, `_record_work.py`, `_wake.py` | Store-scoped wake-ups for committed work, coalesced deadlines, and periodic rescans for missed or remote changes |
 | Run recovery | `runtime_run_ownership.py`, `_run_recovery.py`, framework adapters | Owner leases, request snapshots and native checkpoint resume |
+| Record expiry | `runtime_run_ownership.py`, `_durability_records.py`, `durability_store_memory.py` | Separate cleanup worker subscribed to store expiry notifications. Memory tracks the earliest deadline. Shared stores also reconcile missed writes at startup and once a minute. |
 | Testing and evals | `testing.py`, `judges.py`, `evals.py`, `evaluators/`, `_eval_components.py`, `_eval_exports.py` | Reusable judges, scoped package selection, CLI suites and result delivery |
 | Online evaluations | `_eval_policy.py`, `_eval_observations.py`, `_eval_online_runtime.py`, `_eval_handoff.py`, `_eval_process.py`, `_eval_worker.py`, `_eval_projection.py`, `_eval_jobs.py` | Function registration, managed tool observations, bounded handoff, isolated scoring, capture validation and deferred job leases |
 | Packs | `authoring/packs.py` | Harnest packs and branded CLIs; see [packs.md](packs.md) |

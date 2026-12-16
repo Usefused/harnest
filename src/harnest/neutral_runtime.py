@@ -788,17 +788,11 @@ def create_neutral_router(
     async def signal_response(response_id: str,name: str,request: Request,
                               session_id: str | None = Query(default=None,alias="sessionId")) -> Any:
         """Queue one signal for a waiting invocation owned by the authenticated user."""
-        from ._wake import deliver
-
-        runtime=actions.owner(coordinator)
-        payload=await read_json(request)
-        if runtime is None or runtime._records is None:
-            raise HTTPException(404,"Signal not found")
-        row=await deliver(runtime._records,runtime._application_id,principal_for(request).user_id,
-                          response_id,name,payload.get("payload") if set(payload)=={"payload"} else payload,session=session_id)
-        if row is None:
-            raise HTTPException(404,"Signal not found")
-        return {"id":response_id,"status":"accepted"}
+        payload = await read_json(request)
+        value = payload["payload"] if set(payload) == {"payload"} else payload
+        return await actions.signal(
+            coordinator, principal_for(request).user_id, session_id, response_id, name, value
+        )
 
     @router.get("/responses/{response_id}/steps",tags=["Responses"])
     async def response_steps(response_id: str,request: Request,session_id: str=Query(alias="sessionId"),

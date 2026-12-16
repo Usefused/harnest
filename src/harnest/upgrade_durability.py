@@ -148,6 +148,14 @@ def _provider_edits(source: str) -> list[tuple[int, int, str]]:
     return edits
 
 
+def _retained_role(factory: _Factory) -> ast.expr:
+    """Preserve explicit storage registration order regardless of the legacy decorator order."""
+    return next(
+        (node for node, _, role in factory.roles if role == "storage.durability"),
+        factory.roles[0][0],
+    )
+
+
 def _rewrite(source: str, factories: list[_Factory], chosen: _Factory | None) -> str:
     """Collapse stacked roles while retaining unrelated decorators and factory bodies."""
 
@@ -155,8 +163,9 @@ def _rewrite(source: str, factories: list[_Factory], chosen: _Factory | None) ->
 
     edits = []
     for item in factories:
-        for index, (node, prefix, _) in enumerate(item.roles):
-            if item == chosen and index == 0:
+        retained = _retained_role(item) if item == chosen else None
+        for node, prefix, _ in item.roles:
+            if node is retained:
                 target = node.func if isinstance(node, ast.Call) else node
                 edits.append(_node_edit(source, target, f"{prefix}.storage.durability"))
             else:
@@ -195,21 +204,25 @@ def plan_durability(
 ) -> tuple[str, ...]:
     """Plan one digest-bound rewrite per affected file and warn before cutover."""
 
+    if configured:
+        # Never substitute an unrelated legacy memory store for a configured database.
+        from ._durability_config import YAML_MIGRATION
+
+        blockers.append(YAML_MIGRATION)
+        return ()
     found = _discover(root, actions)
     if not any(_matches(item, _LEGACY) for item in found):
         return ()
-    # An old managed checkpoint factory was lower priority than config.
-    # Promoting it to an explicit durability factory would reverse that order.
-    use_config = configured and not any(_matches(item, {"storage.durability"}) for item in found)
-    chosen = None if use_config else _choose(found)
-    if chosen is None and not use_config:
+    chosen = _choose(found)
+    if chosen is None:
         blockers.append(
             "Multiple storage providers found. Select one @lifecycle.storage.durability factory before upgrading."
         )
         return ()
     _plan_files(root, actions, found, chosen)
     return (
-        "Finish all in-flight runs, waits and queued tasks before upgrading. Legacy execution records are not migrated.",
+        "Finish all in-flight runs, waits and queued tasks before upgrading. Legacy execution records are not migrated. "
+        "Use durable.Agent or durable.Graph for run recovery and durable.task or durable.cron for queued work.",
     )
 
 

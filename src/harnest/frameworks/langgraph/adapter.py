@@ -124,6 +124,15 @@ class LangGraphFramework(FrameworkAdapter):
             "after graph compilation; apply it before Agent.advanced(...)"
         )
 
+    def child_output(self, definition: Any, result: Any) -> tuple[Any, Any]:
+        """Unwrap graph state while preserving an agent's structured result verbatim."""
+        from ...graph import Graph
+
+        output = result.result
+        if isinstance(definition, Graph) and definition.output_schema is None and isinstance(output, dict):
+            return output.get("value", result.text), output.get("route")
+        return super().child_output(definition, result)
+
     def managed_checkpointer(self, provider: Any) -> Any | None:
         """Install Harnest storage through LangGraph's checkpoint protocol."""
 
@@ -139,13 +148,15 @@ class LangGraphFramework(FrameworkAdapter):
 
     def validate_advanced_checkpointer(
         self, advanced: AdvancedTarget, provider: Any
-    ) -> None:
-        """Match lifecycle ownership to the checkpointer compiled into the graph."""
+    ) -> AdvancedTarget | None:
+        """Bind an absent saver on a private copy and reject competing owners."""
 
         from ...checkpoint import HarnestStore
         from .storage import LangGraphStore
 
         native = getattr(advanced.target, "checkpointer", None)
+        if provider is None and native is None:
+            return
         if isinstance(provider, LangGraphStore):
             if native is not provider:
                 raise FrameworkConventionError(
@@ -155,8 +166,17 @@ class LangGraphFramework(FrameworkAdapter):
             return
         if not isinstance(provider, HarnestStore):
             raise FrameworkConventionError(
-                "advanced LangGraph agents require HarnestStore or LangGraphStore"
+                "advanced LangGraph agents require HarnestStore or LangGraphStore with durable.Agent.advanced and @lifecycle.storage.durability"
             )
+        if native is None:
+            from copy import copy
+            from dataclasses import replace
+
+            # Recovery policy becomes known after the native graph
+            # was authored. Never change an object shared by other compilations.
+            target = copy(advanced.target)
+            target.checkpointer = self.managed_checkpointer(provider)
+            return replace(advanced, target=target)
         if getattr(native, "store", None) is not provider:
             raise FrameworkConventionError(
                 "advanced LangGraph target must compile with "

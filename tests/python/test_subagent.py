@@ -69,6 +69,7 @@ def _write_agent(root: Path, framework: str) -> None:
 
             active = context.current()
             record("probe", {{
+                "session": active.session_id,
                 "agent": active.agent_name,
                 "parent": active.parent_agent_name,
                 "user": active.user_id,
@@ -347,6 +348,8 @@ class SubAgentRuntimeTests(unittest.TestCase):
                 self.assertIn(("researcher", "probe"), hooked)
                 # The SubAgent's private session never reaches the app's store.
                 (private,) = fixture.entries("session")
+                self.assertEqual(probe["session"], private)
+                self.assertNotEqual(private, body["sessionId"])
                 listed = sessions if isinstance(sessions, list) else sessions.get("sessions", sessions.get("items", []))
                 self.assertNotIn(private, [item.get("id") for item in listed])
                 self.assertEqual(len(listed), 1)
