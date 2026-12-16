@@ -16,6 +16,7 @@ import time
 from typing import Any
 
 from ._durability_records import DurableRecords
+from ._runtime_events import Subscription, publish
 from .checkpoint import CheckpointStore, RunScope, get_durable_run_result
 from .durability import durability_tier
 from .runtime_contract import InvocationRequest
@@ -74,14 +75,16 @@ class ResponseEventLog:
         prefix = self._prefix(user_id, session_id, response_id)
         lease = run_key_for(self._application_id, user_id, session_id, response_id)
         state = _Follow(after, asyncio.get_running_loop().time() + timeout)
-        while not state.done:
-            new = 0
-            async for name, payload in self._read_from(prefix, state):
-                new += 1
-                yield name, payload
-            if state.done or not await self._keep_following(lease, state, new):
-                return
-            await asyncio.sleep(self._poll)
+        # Subscribe before reading so a write between the last page and sleep is retained.
+        with Subscription(self._records.store, ("response", prefix)) as changes:
+            while not state.done:
+                new = 0
+                async for name, payload in self._read_from(prefix, state):
+                    new += 1
+                    yield name, payload
+                if state.done or not await self._keep_following(lease, state, new):
+                    return
+                await changes.wait(min(self._poll, state.deadline - asyncio.get_running_loop().time()))
 
     async def finish_recovery(self, scope: RunScope, store: CheckpointStore) -> None:
         """Append the terminal frame only to a stream that stopped mid-response."""
@@ -108,10 +111,12 @@ class ResponseEventLog:
         """Save one batch under its first sequence number."""
 
         first = int(frames[0][1].get("sequence", 0))
-        await self._records.put_record(
+        saved = await self._records.put_record(
             EVENT_KIND, f"{prefix}{first:010d}", {"frames": [list(frame) for frame in frames]},
             expires_at=self._clock() + self._retention,
         )
+        if saved is not None:
+            publish(self._records.store, ("response", prefix))
 
     async def _read_from(
         self, prefix: str, state: _Follow

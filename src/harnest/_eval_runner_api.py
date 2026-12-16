@@ -1,4 +1,4 @@
-"""Public contracts for evaluation packages, re-exported from harnest.evaluation."""
+"""Public contracts for evaluation packages, re-exported from harnest.evals."""
 from __future__ import annotations
 
 from collections.abc import Mapping

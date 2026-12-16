@@ -22,10 +22,10 @@ class EvaluationRunnerTests(unittest.TestCase):
             agent = work / "agent"
             _write_agent(agent)
             (agent / "lib/metrics.py").write_text(
-                "from harnest.evaluation import metric\nfrom harnest.judges import Judge\n"
+                "from harnest.evals import metric\nfrom harnest.judges import Judge\n"
                 'check = metric(Judge.configured("required_term"))\n'
             )
-            (agent / "evals/test_config.json").write_text(json.dumps({
+            (agent / "tests/evals/test_config.json").write_text(json.dumps({
                 "criteria": {"required_term": 1},
                 "customMetrics": {"required_term": {"codeConfig": {"name": "harnest.lib.metrics.check"}}},
             }))
@@ -45,7 +45,7 @@ class EvaluationRunnerTests(unittest.TestCase):
             agent = work / "agent"
             _write_agent(agent)
             # Company-only runs must work without an ADK dataset or ADK metric configuration.
-            (agent / "evals").rename(agent / "saved-adk-suite")
+            (agent / "tests/evals").rename(agent / "saved-adk-suite")
             (agent / "company-case.json").write_text('{"question":"hello"}')
             company = {"name": "company", "entrypoint": "company_evals:run", "options": {"expected": "answer"}}
             code, report = self._run(work, agent, [company])
@@ -55,8 +55,8 @@ class EvaluationRunnerTests(unittest.TestCase):
             native = work / report["runners"][0]["artifacts"][0]
             self.assertEqual(native.read_text(), "answer")
 
-            (agent / "saved-adk-suite").rename(agent / "evals")
-            (agent / "evals/test_config.json").write_text('{"criteria":{"response_match_score":0.5}}')
+            (agent / "saved-adk-suite").rename(agent / "tests/evals")
+            (agent / "tests/evals/test_config.json").write_text('{"criteria":{"response_match_score":0.5}}')
             company["options"].update(expected="different answer", outcomes=True)
             code, report = self._run(work, agent, [company, {"name": "adk"}])
             self.assertEqual((code, report["status"]), (1, "failed"))

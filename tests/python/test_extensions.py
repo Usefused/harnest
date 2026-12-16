@@ -68,6 +68,149 @@ class ExtensionDiscoveryTests(unittest.TestCase):
         self.assertEqual(result.framework_extensions, ())
         self.assertIsInstance(result.session_store, InMemorySessionStore)
 
+    def test_discover_multiple_online_evaluations_alongside_ordinary_hooks(self):
+        """Load local functions in the same pass and bind factories from later files."""
+        from harnest._eval_policy import online_registration
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._session_store(root)
+            provider = """
+from harnest import lifecycle
+class Company:
+    async def start(self): pass
+    async def close(self): pass
+    def resolve(self, call): return None
+    def save_evaluation(self, record): pass
+
+@lifecycle.storage.custom("archive")
+@lifecycle.storage.custom("registry")
+def archive(): return Company()
+"""
+            hook = """
+from harnest import lifecycle, evals
+@lifecycle.agent.before
+def before(ctx, request): return ctx.next()
+
+@evals.online(store="archive", registry="registry")
+async def review(event):
+    raise AssertionError("worker only")
+"""
+            self._write(root / "z_store.py", provider)
+            self._write(root / "_ignored.py", hook)
+            self.assertFalse(discover_extensions(root, framework="adk").listeners)
+            self._write(root / "billing.py", hook)
+            nested = root / "quality" / "tools.py"
+            self._write(nested, hook.replace('evals.online(', 'evals.on_tool_call(name="tools", '))
+            found = discover_extensions(root, framework="adk")
+            self.assertEqual([h.phase for h in found.listeners].count("before_invoke"), 2)
+            policies = [online_registration(h.callback) for h in found.listeners if h.phase == "eval_online"]
+            self.assertEqual([p.name for p in policies], ["review", "tools"])
+            self.assertEqual([p.scope for p in policies], ["invocation", "tool_call"])
+            self.assertEqual(policies[1].source, nested.resolve())
+            self.assertEqual(policies[1].project, root.resolve().parent)
+            self.assertIs(policies[0].store_factory, policies[1].registry_factory)
+            self.assertIsNot(policies[0].store_factory(), found.storage_registry.custom["archive"])
+
+            self._write(nested, hook)
+            with self.assertRaisesRegex(ExtensionDiscoveryError, "duplicate online evaluation.*billing.py.*tools.py"):
+                discover_extensions(root, framework="adk")
+            self._write(nested, "")
+            self._write(root / "billing.py", "")
+            self.assertFalse(discover_extensions(root, framework="adk").listeners)
+
+    def test_failed_worker_store_start_unwinds_other_resources_once(self):
+        """Reconstruct only referenced factories and release their successfully started resources."""
+        import asyncio
+        import io
+        from unittest.mock import patch
+
+        from harnest._eval_process import _main, _manifest
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "lifecycle"
+            self._session_store(root)
+            journal = root / "startup.txt"
+            source = """
+from pathlib import Path
+from harnest import evals, lifecycle
+
+class Store:
+    def __init__(self, name): self.name = name
+    def log(self, action):
+        with (Path(__file__).parent.parent / "startup.txt").open("a") as journal:
+            print(action, self.name, file=journal)
+    async def start(self):
+        self.log("start")
+        if self.name == "broken":
+            raise RuntimeError("startup failed")
+    async def close(self): self.log("close")
+    def resolve(self, call): return None
+    async def save_evaluation(self, record): pass
+
+@lifecycle.storage.custom("db")
+@lifecycle.storage.custom("resolver")
+def database(): return Store("shared")
+
+@lifecycle.storage.custom("broken")
+def broken(): return Store("broken")
+
+@lifecycle.storage.custom("unrelated")
+def unrelated(): return Store("unused")
+
+@evals.online(store="db", registry="resolver")
+def first(event): return None
+
+@evals.on_tool_call(store="broken")
+async def second(call): return None
+"""
+            self._write(root / "nested" / "policy.py", source)
+            found = discover_extensions(root, framework="adk")
+            self.assertFalse(journal.exists())
+            manifest = _manifest([item.callback for item in found.listeners])
+            with patch("sys.stdin", io.TextIOWrapper(io.BytesIO(manifest))):
+                with self.assertRaisesRegex(RuntimeError, "startup failed"):
+                    asyncio.run(_main())
+            self.assertEqual(journal.read_text().splitlines(), ["start shared", "start broken", "close shared"])
+
+    def test_online_store_capability_and_retired_hook_diagnostics(self):
+        """Identify absent or inappropriate custom providers before any request."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._session_store(root)
+            policy = """
+from harnest import evals, lifecycle
+class Store:
+    async def start(self): pass
+    async def close(self): pass
+
+@lifecycle.storage.custom("db")
+def storage(): return Store()
+
+@evals.online(store="db")
+def review(event): return None
+"""
+            custom = policy.replace("class Store:", "class Store:\n    def save_evaluation(self, record): pass")
+            metered = custom.replace(
+                'store="db"',
+                'store="db", max_calls_per_day=1, project=lambda e: e, '
+                'metrics=[evals.Metric.from_judge(evals.Judge.llm("quality", rubric="ok"))]',
+            )
+            cases = (
+                (policy, "save_evaluation"),
+                (custom.replace("save_evaluation(self, record)", "save_evaluation(self)"), "save_evaluation"),
+                (custom + "alias = review\n", "module-level"),
+                (metered, "reserve_call"),
+                (custom.replace('store="db"', 'store="db", registry="db"'), "EvaluationRegistry"),
+                (policy.replace('store="db"', 'store="missing"'), "missing"),
+                ("from harnest import lifecycle\nlifecycle.evals", "harnest upgrade"),
+                ("from harnest.eval_online import Metric", "harnest upgrade"),
+            )
+            for text, message in cases:
+                self._write(root / "billing.py", text)
+                with self.subTest(message=message), self.assertRaisesRegex(ExtensionDiscoveryError, message):
+                    discover_extensions(root, framework="adk")
+
     def test_multi_root_discovery_preserves_source_order_and_public_identity(self):
         """Use dependency-ranked roots while retaining artifact-relative diagnostics."""
 

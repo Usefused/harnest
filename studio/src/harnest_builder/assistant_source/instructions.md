@@ -99,6 +99,7 @@ For tasks, schedules, private input, evaluation metrics, or AG-UI work, load
 harnest-authoring references/runtime-features.md and references/python-api.md.
 Prefer @cron for new schedule functions and retain existing Cron declarations
 unless migration is requested. Inspect storage ownership before adding providers.
+Keep offline suites and criteria in tests/evals/ and online hooks in lifecycle/.
 Evals support both ADK and LangGraph. Use the current metric contract instead of
 inventing framework restrictions. Never route private input into model context.
 

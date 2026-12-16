@@ -15,7 +15,7 @@ from _session_store_fixture import write_session_store
 from harnest.application import CompiledApplication
 from harnest.bundle import compile_artifact
 from harnest import context
-from harnest.eval_online import SQLiteEvalStore
+from harnest.evals import SQLiteEvalStore
 from harnest.credentials import Credential, CredentialProvider
 from harnest.lifecycle import LifecycleListener
 from harnest.neutral_runtime import (
@@ -93,18 +93,18 @@ def _write_contract_extensions(root: Path) -> None:
     _write(
         root / "lifecycle" / "evals_improvement.py",
         f"""
-        from harnest import lifecycle
-        from harnest.eval_online import EvaluationDecision, SQLiteEvalStore
+        from harnest import evals, lifecycle
+        from harnest.evals import SQLiteEvalStore
 
         @lifecycle.storage.custom("quality")
         def quality():
             return SQLiteEvalStore({str(root.parent / "quality.db")!r}, namespace="contract")
 
-        @lifecycle.evals.online(store="quality", metadata_keys=("source",), conversation_secret=b"x" * 32)
-        def select(event):
+        @evals.online(name="mixed", store="quality", metadata_keys=("source",), conversation_secret=b"x" * 32)
+        def mixed(event):
             if event.transport == "custom_http" and event.metadata.get("source") == "custom":
-                return EvaluationDecision.defer(metrics={{"external": "2"}})
-            return EvaluationDecision.evaluate(metrics=["completed"])
+                return evals.defer(metrics={{"external": "2"}})
+            return evals.evaluate(metrics=["completed"])
         """,
     )
     _write(

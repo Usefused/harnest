@@ -228,7 +228,7 @@ def _quality_endpoints(
     value: dict[str, Any], online: OnlineRuntime | None, feedback: FeedbackRuntime | None
 ) -> None:
     """Advertise configured capabilities without exposing access claims or store names."""
-    if online is not None:
+    if online is not None and online.stores:
         value["endpoints"]["onlineEvaluations"] = "/evaluations/online"
     if feedback is not None:
         value["endpoints"]["feedback"] = "/responses/{responseId}/feedback"
@@ -1103,6 +1103,8 @@ def create_neutral_app(
             # Host startup surfaces configuration failures before the process
             # accepts traffic, while direct invocation retains safe lazy start.
             await start_runtime_pipeline(driver)
+            if online:
+                online.start()
             async with feedback_workers(_app):
                 yield
         finally:

@@ -1,4 +1,4 @@
-"""Backed-up, collision-checked migration to lifecycle and extension packages."""
+"""Plan backed-up moves for lifecycle, extension packages and offline evaluations."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ import symtable
 import yaml
 
 from .application_layout import ApplicationLayoutError, lifecycle_directory
+from .compile_source import agent_scopes
 from .extension_descriptors import (
     ExtensionConventionError,
     discover_upgrade_application_extensions,
@@ -25,8 +26,10 @@ from .upgrade import UpgradeAction, _file_digest, _relative, _tree_digest, _rewr
 
 
 def plan_application_layout(root: Path, actions: list, blockers: list[str]) -> None:
-    """Stage child renames before vacating the legacy root and relocating packages."""
+    """Stage agent folder moves and vacate legacy locations before relocating packages."""
 
+    for scope in sorted(agent_scopes(root)):
+        _plan_offline_evals(root, scope, actions, blockers)
     try:
         directory = lifecycle_directory(root)
         canonical = discover_upgrade_application_extensions(root)
@@ -49,6 +52,25 @@ def plan_application_layout(root: Path, actions: list, blockers: list[str]) -> N
         _plan_package(root, descriptor, actions, blockers, moving_root)
     # Migrate or clean up the retired plugins/ directory after extension packages relocate.
     _plan_agent_plugins_directory(root, legacy, actions, blockers)
+
+
+def _plan_offline_evals(
+    root: Path, scope: Path, actions: list[UpgradeAction], blockers: list[str]
+) -> None:
+    """Move each whole suite so shared settings and ignored examples stay together."""
+    source = scope / "evals"
+    if not source.is_symlink() and not source.exists():
+        return
+    tests = scope / "tests"
+    if source.is_symlink() or not source.is_dir():
+        blockers.append(f"cannot migrate {source}: expected a regular directory")
+        return
+    # Reject linked parents before even inspecting a destination outside the agent.
+    if tests.is_symlink() or (tests.exists() and not tests.is_dir()):
+        blockers.append(f"cannot migrate {source}: {tests} must be a regular directory")
+        return
+    _move(root, source, tests / "evals", actions, blockers,
+          detail="move offline evaluation sets and criteria under tests/")
 
 
 def _validate_plugins_migration_root(plugins_root: Path) -> str | None:
@@ -274,7 +296,8 @@ def _offset(source: str, line: int, column: int) -> int:
 
 
 def _move(root: Path, source: Path, destination: Path, actions: list,
-          blockers: list[str], *, kind: str = "move") -> None:
+          blockers: list[str], *, kind: str = "move",
+          detail: str = "adopt the lifecycle/ and extensions/ folder contract") -> None:
     """Reject collisions and links before recording a digest-bound move."""
 
     if destination.exists() or destination.is_symlink():
@@ -284,6 +307,5 @@ def _move(root: Path, source: Path, destination: Path, actions: list,
         blockers.append(f"cannot migrate symlinked tree: {source}")
         return
     digest = _tree_digest(source) if source.is_dir() else _file_digest(source)
-    actions.append(UpgradeAction(kind, _relative(root, source),
-                                 "adopt the lifecycle/ and extensions/ folder contract",
+    actions.append(UpgradeAction(kind, _relative(root, source), detail,
                                  destination=_relative(root, destination), digest=digest))

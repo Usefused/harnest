@@ -258,7 +258,7 @@ marked root-only:
 | `lifecycle/**/*.py` (root-only) | Arbitrary public modules containing explicit `@lifecycle.*` listeners/factories and `@context.provider` providers. |
 | `sandbox/<name>.py` | One matching framework-neutral `Sandbox` variable per file; each agent explicitly grants authored-tool access with `sandboxes=[...]`, then tools call `context.sandboxes["<name>"].execute(code)` or `aexecute(code)`. No automatic model tool is added. Discovery alone grants no access. |
 | `skills/<kebab-name>/SKILL.md` | A progressive skill whose frontmatter `name` matches its directory. |
-| `evals/<id>.evalset.json` (root test lane) | A test-only ADK `EvalSet`, executable against ADK or LangGraph, whose `eval_set_id` matches its filename. |
+| `tests/evals/<id>.evalset.json` (root test lane) | A test-only ADK `EvalSet`, executable against ADK or LangGraph, whose `eval_set_id` matches its filename. |
 | `tests/unit/test_*.py` | Offline agent/tool tests run by `harnest test`. |
 | `tests/smoke/test_*.py` | Explicitly enabled live-runtime tests. |
 
@@ -457,7 +457,7 @@ pinned for the active invocation. A skill may contain Agent-Skills-style
 `references/`, `assets/`, and `scripts/` content. Public entries directly under
 `skills/` must be skill directories; symlinks are rejected.
 
-The optional `evals/test_config.json` is an ADK `EvalConfig` shared by both
+The optional `tests/evals/test_config.json` is an ADK `EvalConfig` shared by both
 framework lanes. Eval sets are
 sorted and validated during compilation, including unique case IDs, but remain
 test-only and never become instructions or runtime tools. `discover_evals()`
@@ -492,7 +492,7 @@ thresholds and other metrics remain intact. CI can run both commands as
 separate lanes when both behavioral intent and exact orchestration matter.
 
 The test runner discovers and executes eval assets only from the root bundle's
-`evals/`. Nested eval files can be reached by composition validation, but they
+`tests/evals/`. Nested eval files can be reached by composition validation, but they
 are not a nested-agent test lane and are never selected by `harnest test
 --evals`.
 
@@ -548,10 +548,10 @@ Compiling the unit lane materializes MCP descriptors but does not start an
 in the smoke lane. One compiled server lifecycle spans that smoke suite, while
 adapter-owned MCP session clients may be created and closed more than once.
 
-Both `tests/` subtrees are test-only compiler input. They never become prompts,
-tools, subagents, skill content, evaluation cases, Agent Card capabilities, or
-serving routes. A test failure stops the command with a nonzero exit status but
-does not mutate the authored agent.
+All three `tests/` subtrees are test-only compiler inputs. They never become prompts,
+tools, subagents, skill content, Agent Card capabilities, or serving routes.
+The built-in evaluator reads cases from `tests/evals/`. A test failure stops
+the command with a nonzero exit status and leaves the authored agent intact.
 
 For a recursively composed subagent, use `subagents/<name>/agent.py`, exporting
 an `AgentDefinition` named `<name>`. That `agent.py` owns the supported sibling
@@ -876,7 +876,7 @@ platform components and do not need one registration branch per agent.
 | source `root_agent` | Agent owner in explicitly imported `agent.py` | Harnest compiler | Managed `Agent`/`Graph`, or `Agent.advanced(...)`, selected by config. |
 | generated `application` | Harnest compiler adapter | Standalone runtime and engine | `CompiledApplication` containing framework, mode, target, and optional advanced app/bridge. |
 | generated `app` / `root_agent` | Harnest compiler adapter | Provider tools and compatibility consumers | Selected provider application and target aliases. |
-| `evals/*.evalset.json` | Agent owner | Shared ADK/LangGraph eval CLI and CI | Test conversations and expected behavior; never deployed as capabilities. |
+| `tests/evals/*.evalset.json` | Agent owner | Shared ADK/LangGraph eval CLI and CI | Test conversations and expected behavior; never deployed as capabilities. |
 
 The schemas in `schemas/` are the editor and CI contract. The Go loader also
 uses strict YAML decoding and runtime checks. Schema defaults are documentation;

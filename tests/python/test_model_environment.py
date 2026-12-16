@@ -13,7 +13,7 @@ from unittest.mock import patch
 import httpx
 
 from harnest.bundle import EvalSuite
-from harnest.evaluation import eval_config
+from harnest.evals import eval_config
 from harnest.evaluators.adk.model_transport import eval_model_transports
 from harnest.model import LiteLLMModel
 from harnest.judges import Judge

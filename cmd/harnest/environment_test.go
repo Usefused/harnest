@@ -623,7 +623,7 @@ func TestServeSelectsProfileForActiveSuites(t *testing.T) {
 	app := &application{system: environmentTestSystem(t, root), version: "test-version"}
 	command := &cobra.Command{}
 	command.SetContext(context.Background())
-	mustWriteEnvironmentFixture(t, filepath.Join(agent, "evals", "_example.evalset.json"), "{}")
+	mustWriteEnvironmentFixture(t, filepath.Join(agent, "tests", "evals", "_example.evalset.json"), "{}")
 	bundle, python, err := app.reloadBundleAndPython(command, agent)
 	if err != nil {
 		t.Fatal(err)
@@ -639,7 +639,7 @@ func TestServeSelectsProfileForActiveSuites(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(agent, developmentEnvironmentProfile.requirementsLockFile())); !os.IsNotExist(err) {
 		t.Fatalf("serve unexpectedly selected the test profile: %v", err)
 	}
-	mustWriteEnvironmentFixture(t, filepath.Join(agent, "evals", "chat.evalset.json"), "{}")
+	mustWriteEnvironmentFixture(t, filepath.Join(agent, "tests", "evals", "chat.evalset.json"), "{}")
 	_, python, err = app.reloadBundleAndPython(command, agent)
 	if err != nil {
 		t.Fatal(err)

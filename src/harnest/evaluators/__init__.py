@@ -1,6 +1,6 @@
 """Evaluation engines behind Harnest's unified evaluation API.
 
-Authors write one set of evaluation inputs whatever their framework: ``evals/``
+Authors write one set of evaluation inputs whatever their framework: ``tests/evals/``
 files, ``harnest test --evals``, Playground evals, ``@metric`` scorers and
 custom runners. An engine executes them. Each framework adapter names its
 engine with ``FrameworkAdapter.evaluator()``, so a framework can bring its own
@@ -48,7 +48,7 @@ class Evaluator(ABC):
 
     @abstractmethod
     def file_schemas(self) -> tuple[type[Any], type[Any]]:
-        """Return the eval-set and test-config models that validate ``evals/`` files."""
+        """Return the eval-set and test-config models that validate ``tests/evals/`` files."""
 
     @abstractmethod
     def supported_metric_names(self) -> tuple[str, ...]:

@@ -1,6 +1,6 @@
 """Verify the agent endpoint without calling a model or importing any judges."""
 
-from harnest.evaluation import EvalMetricOutcome, EvalRunnerContext, EvalRunnerResult
+from harnest.evals import EvalMetricOutcome, EvalRunnerContext, EvalRunnerResult
 
 
 def run(context: EvalRunnerContext) -> EvalRunnerResult:

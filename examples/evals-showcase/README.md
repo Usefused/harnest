@@ -30,7 +30,7 @@ so check the playground catalog after an ADK upgrade for newly added metrics.
 
 The split is required by the ADK format: one eval case contains either a static
 golden `conversation` or a `conversationScenario`, and each Harnest agent has
-one shared `evals/test_config.json`.
+one shared `tests/evals/test_config.json`.
 
 The reference case is a two-turn context test in one evaluator-owned session.
 Its first turn verifies Paris through `get_city_fact`; its follow-up checks the
@@ -69,7 +69,7 @@ export OPENAI_API_KEY="..."
 export GOOGLE_API_KEY="..."  # Reference lane's Google services; ADC is an alternative.
 ```
 
-See the canonical [model configuration guide](https://usefused.com/docs/harnest/build/models-and-libraries/configure-a-model). Never put credential values in `spec.environment`, agent source, or `evals/test_config.json`.
+See the canonical [model configuration guide](https://usefused.com/docs/harnest/build/models-and-libraries/configure-a-model). Never put credential values in `spec.environment`, agent source, or `tests/evals/test_config.json`.
 
 ## Run every metric
 
@@ -91,7 +91,7 @@ judge stability matters more than cost.
 
 ## Author a golden result
 
-The expected result belongs inside an `evals/*.evalset.json` invocation:
+The expected result belongs inside a `tests/evals/*.evalset.json` invocation:
 
 ```json
 {

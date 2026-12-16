@@ -710,7 +710,7 @@ def _validate_session_storage_choice(
 
 
 def _attach_driver_lifecycle(
-    app: Any, driver: Any, *, startup_driver: Any | None = None
+    app: Any, driver: Any, *, startup_driver: Any | None = None, online: Any | None = None
 ) -> None:
     """Run the final pipeline inside ADK's active custom lifespan."""
     from .feedback_hooks import feedback_workers
@@ -726,6 +726,8 @@ def _attach_driver_lifecycle(
         try:
             selected = driver if startup_driver is None else startup_driver
             await start_runtime_pipeline(selected)
+            if online:
+                online.start()
             async with original_lifespan(application):
                 try:
                     async with feedback_workers(application):

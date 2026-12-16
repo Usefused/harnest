@@ -65,7 +65,7 @@ The same imports work during compilation, tests, evals, and standalone serving.
 | `lifecycle/**/*.py` | Other arbitrary public root modules; explicit `@lifecycle.*` listeners and `@context.provider` providers are discovered. Multiple listeners may share an invocation phase. |
 | `sandbox/<name>.py` | Exports a framework-neutral `Sandbox` variable matching `<name>`; each agent explicitly assigns allowed names with `sandboxes=[...]` for authored tools to access through `context.sandboxes`. No automatic model tools. Root names are available to same-project subagents; child-local names cannot duplicate ancestors. |
 | `skills/<skill>/SKILL.md` | Progressive internal instructions. Frontmatter `name` matches `<skill>`; references, assets, and scripts may live below it. |
-| root `evals/<id>.evalset.json` | ADK `EvalSet` whose ID matches the filename. Optional root `evals/test_config.json` configures evaluation. |
+| root `tests/evals/<id>.evalset.json` | ADK `EvalSet` whose ID matches the filename. Optional root `tests/evals/test_config.json` configures evaluation. |
 | `tests/unit/test_*.py` | Offline authored tests. |
 | `tests/smoke/test_*.py` | Explicitly enabled live model, MCP, or HTTP tests. |
 

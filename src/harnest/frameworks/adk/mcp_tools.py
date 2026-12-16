@@ -211,8 +211,9 @@ def _native_marker_operation(
     """Adapt ADK's native signature to the exact marker used by context.mcp."""
 
     async def invoke(*, args: dict[str, Any], tool_context: Any) -> Any:
+        """Keep ADK's call identity even when the native tool runs outside the plugin."""
         with _native_tool_context(tool_context):
-            return await marker.invoke(args)
+            return await marker.invoke(args, framework_id=getattr(tool_context, "function_call_id", None))
 
     # ADK may return the same cached tool object on the next invocation. Keeping
     # its approval-wrapped original avoids nesting a fresh marker around a

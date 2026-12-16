@@ -4,18 +4,22 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from hashlib import sha256
+import json
 import math
+import os
 import re
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing_extensions import Self
 
-from .eval_capture import ToolActivity
+from ._eval_capture import ToolActivity
+from ._eval_observations import ToolObservation
 from .eval_metrics import MetricScore
 from .judges import BoundJudge, ScoringJudge, is_judge, require_scorable
 
-SelectionMode = Literal["rule", "sample", "skip", "defer"]
+SelectionMode = Literal["rule", "sample", "skip", "defer", "capture"]
 
 
 def _code(value: str) -> None:
@@ -32,6 +36,24 @@ def _probability(value: float) -> None:
         raise ValueError("expected a finite number between 0 and 1")
 
 
+def _sampled(agent: str, identity: str, rate: float) -> bool:
+    """Make retries and replicas select the same cohort, including at the endpoints."""
+    _probability(rate)
+    digest = sha256(json.dumps([agent, identity]).encode()).digest()
+    return int.from_bytes(digest[:8], "big") < rate * (1 << 64)
+
+
+def _capture_enabled() -> bool:
+    """Honor the retention switch across capture and deferred evidence."""
+    return os.getenv("HARNEST_EVAL_CAPTURE", "").strip().lower() not in {
+        "0",
+        "off",
+        "false",
+        "no",
+        "disabled",
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class Evidence:
     """Text explicitly approved for evaluating a single turn."""
@@ -42,7 +64,7 @@ class Evidence:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class EvaluationEvent:
-    """Bounded response facts shared by selectors and metrics, without owner data."""
+    """Bounded response facts with per-policy access to optional ownership references."""
 
     agent_name: str
     invocation_id: str
@@ -53,6 +75,42 @@ class EvaluationEvent:
     total_tokens: int | None = None
     metadata: Mapping[str, Any] = field(default_factory=dict)
     evidence: Evidence | None = field(default=None, repr=False)
+
+    trace_id: str | None = None
+    span_id: str | None = None
+    conversation_id: str | None = None
+    observations: tuple[ToolObservation, ...] = ()
+    mcp_calls: tuple[ToolObservation, ...] = ()
+    model: str | None = None
+    session_id: str | None = field(default=None, repr=False)
+    user_id: str | None = field(default=None, repr=False)
+
+    @property
+    def duration_ms(self) -> int | None:
+        """Return elapsed response time in the same units as managed calls."""
+        return self.elapsed_ms
+
+    def sample(self, rate: float) -> bool:
+        """Select a stable fraction of invocations independently of early sampling."""
+        return _sampled(self.agent_name, self.invocation_id, rate)
+
+    @property
+    def capture_enabled(self) -> bool:
+        """Expose the retention switch so migrated rules can skip work early."""
+        return _capture_enabled()
+
+    def capture_sample(self, rate: float | None = None) -> bool:
+        """Sample missed capture rules at the authored or environment fallback rate."""
+        if not self.capture_enabled:
+            return False
+        if rate is not None:
+            return self.sample(rate)
+        try:
+            return self.sample(
+                float(os.getenv("HARNEST_EVAL_CAPTURE_SAMPLE_RATE", "0"))
+            )
+        except ValueError:
+            return False
 
     @property
     def failed(self) -> bool:
@@ -69,6 +127,27 @@ class EvaluationEvent:
         return any(tool.name == name for tool in self.tool_calls)
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ToolCall(ToolObservation):
+    """One managed execution with its authorized parent references and registry labels."""
+
+    agent_name: str
+    invocation_id: str
+    transport: str | None = None
+    trace_id: str | None = None
+    span_id: str | None = None
+    conversation_id: str | None = None
+    session_id: str | None = field(default=None, repr=False)
+    user_id: str | None = field(default=None, repr=False)
+    metadata: Mapping[str, Any] = field(default_factory=dict, repr=False)
+
+    def sample(self, rate: float) -> bool:
+        """Sample each occurrence independently, including repeated calls to a tool."""
+        return _sampled(
+            self.agent_name, json.dumps([self.invocation_id, self.id]), rate
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class EvaluationDecision:
     """Score, sample, defer to a customer evaluator, or skip a response."""
@@ -79,14 +158,15 @@ class EvaluationDecision:
     rate: float = 1.0
     versions: tuple[str, ...] = ()
     retain_evidence: bool = False
+    capture: Mapping[str, Any] = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
         """Keep skip terminal and require a nonempty, unique set of metric names."""
         _code(self.reason)
         _probability(self.rate)
-        if self.mode not in ("rule", "sample", "skip", "defer") or (self.mode == "skip") != (
-            not self.metrics
-        ):
+        if self.mode not in ("rule", "sample", "skip", "defer", "capture"):
+            raise ValueError("invalid selection mode")
+        if (self.mode in ("capture", "skip")) != (not self.metrics):
             raise ValueError("invalid metric selection")
         if not isinstance(self.metrics, tuple) or len(set(self.metrics)) != len(
             self.metrics
@@ -100,7 +180,9 @@ class EvaluationDecision:
 
     def _validate_assignment(self) -> None:
         """Bound external work and prevent unrelated modes from persisting evidence."""
-        if type(self.retain_evidence) is not bool or not isinstance(self.versions, tuple):
+        if type(self.retain_evidence) is not bool or not isinstance(
+            self.versions, tuple
+        ):
             raise TypeError("invalid assignment options")
         if self.mode != "defer" and (self.versions or self.retain_evidence):
             raise ValueError("assignment options require defer")
@@ -121,11 +203,14 @@ class EvaluationDecision:
         cls, *, metrics: Sequence[str], reason: str = "selected"
     ) -> EvaluationDecision:
         """Run every named metric on this turn."""
-        return cls("rule", _names(metrics), reason)
+        return evaluate(metrics=metrics, reason=reason)
 
     @classmethod
     def defer(
-        cls, *, metrics: Sequence[str] | Mapping[str, str], reason: str = "deferred",
+        cls,
+        *,
+        metrics: Sequence[str] | Mapping[str, str],
+        reason: str = "deferred",
         retain_evidence: bool = False,
     ) -> EvaluationDecision:
         """Save pending metric names or a name-to-version mapping without running checks.
@@ -133,10 +218,7 @@ class EvaluationDecision:
         Names inherit registered versions and otherwise default to "1". Retaining
         text also requires an explicit projection on the online selector.
         """
-        if isinstance(metrics, Mapping):
-            return cls("defer", tuple(metrics), reason, versions=tuple(metrics.values()),
-                       retain_evidence=retain_evidence)
-        return cls("defer", _names(metrics), reason, retain_evidence=retain_evidence)
+        return defer(metrics=metrics, reason=reason, retain_evidence=retain_evidence)
 
     @classmethod
     def sample(
@@ -144,6 +226,55 @@ class EvaluationDecision:
     ) -> EvaluationDecision:
         """Choose this turn by a stable hash of agent and response ID."""
         return cls("sample", _names(metrics), reason, rate)
+
+
+def evaluate(
+    *,
+    metrics: Sequence[str],
+    reason: str = "selected",
+    capture: Mapping[str, Any] | None = None,
+) -> EvaluationDecision:
+    """Score the turn now and optionally retain selected fields with the result."""
+    return EvaluationDecision(
+        "rule", _names(metrics), reason, capture=_capture_fields(capture)
+    )
+
+
+def defer(
+    *,
+    metrics: Sequence[str] | Mapping[str, str],
+    reason: str = "deferred",
+    capture: Mapping[str, Any] | None = None,
+    retain_evidence: bool = False,
+) -> EvaluationDecision:
+    """Assign versioned checks for later processing without running a scorer."""
+    versions = tuple(metrics.values()) if isinstance(metrics, Mapping) else ()
+    names = tuple(metrics) if isinstance(metrics, Mapping) else _names(metrics)
+    return EvaluationDecision(
+        "defer",
+        names,
+        reason,
+        versions=versions,
+        retain_evidence=retain_evidence,
+        capture=_capture_fields(capture),
+    )
+
+
+def capture(*, reason: str = "capture", **fields: Any) -> EvaluationDecision:
+    """Save only the specified fields and structural envelope without assigning metrics."""
+    return EvaluationDecision("capture", (), reason, capture=_capture_fields(fields))
+
+
+def _capture_fields(value: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Snapshot the field names now and validate references against the worker's event."""
+    if value is None:
+        return {}
+    if not isinstance(value, Mapping):
+        raise TypeError("capture requires a mapping")
+    bounded(len(value), 0, 32)
+    for name in value:
+        _code(name)
+    return dict(value)
 
 
 def _names(metrics: Sequence[str]) -> tuple[str, ...]:
@@ -179,7 +310,9 @@ class Metric:
             _probability(self.threshold)
 
     @classmethod
-    def from_judge(cls, judge: BoundJudge[Any], *, threshold: float | None = None) -> Metric:
+    def from_judge(
+        cls, judge: BoundJudge[Any], *, threshold: float | None = None
+    ) -> Metric:
         """Use a reusable judge's authored name and version without wrapping its scorer."""
         if not isinstance(judge, BoundJudge):
             raise TypeError("from_judge requires a named bound judge")
@@ -306,6 +439,24 @@ class EvaluationResult(BaseModel):
     selected: bool
     scores: tuple[Score, ...] = ()
     assignment: EvaluationAssignment | None = None
+    configuration: str | None = None
+    policy_version: str | None = None
+    occurrence_id: str | None = None
+    capture: dict[str, Any] | None = Field(default=None, repr=False)
+
+    @property
+    def record_id(self) -> str:
+        """Keep existing rows readable while separating policy and call occurrences."""
+        if self.configuration is None:
+            return self.response_id
+        identity = (
+            self.agent,
+            self.configuration,
+            self.policy_version,
+            self.response_id,
+            self.occurrence_id,
+        )
+        return sha256(json.dumps(identity).encode()).hexdigest()
 
     @model_validator(mode="after")
     def _validate_assignment(self) -> Self:
@@ -315,6 +466,19 @@ class EvaluationResult(BaseModel):
         if self.assignment is not None and (not self.selected or self.scores):
             raise ValueError("pending assignments must be selected and unscored")
         return self
+
+    @property
+    def id(self) -> str:
+        """Return the stable write key for a connector, including on retry."""
+        return self.record_id
+
+    def to_json(self) -> dict[str, Any]:
+        """Return a detached JSON representation for a custom storage connector."""
+        return {
+            "schemaVersion": 1,
+            "id": self.id,
+            **self.model_dump(mode="json", exclude_none=True),
+        }
 
 
 class EvaluationPage(BaseModel):
@@ -326,6 +490,8 @@ class EvaluationPage(BaseModel):
     scored: int
     errors: int
     pending: int = 0
+    configurations: tuple[str, ...] = ()
+    responses: int | None = None
     next_cursor: str | None = None
 
 
@@ -353,6 +519,8 @@ class EvaluationStore(Protocol):
         self,
         agent: str,
         *,
+        configuration: str | None = None,
+        policy_version: str | None = None,
         revision: str | None = None,
         reason: str | None = None,
         mode: str | None = None,

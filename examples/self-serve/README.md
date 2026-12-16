@@ -18,7 +18,7 @@ then change at least:
 8. `mcp/<name>.py` → an `MCPClient` or `None` exported as `<name>`;
 9. `lifecycle/storage.py` and `lib/storage.py` → shared session and checkpoint ownership;
 10. `skills/<name>/SKILL.md` → optional progressive Agent Skills; and
-11. `evals/<id>.evalset.json` → optional official ADK eval sets; and
+11. `tests/evals/<id>.evalset.json` → optional official ADK eval sets; and
 12. `tests/unit/test_*.py` and `tests/smoke/test_*.py` → offline and opt-in
     live-model tests.
 
@@ -82,7 +82,7 @@ The `--smoke` command always runs the unit suite first.
 
 Run `make example-eval` to execute the offline unit suite and then every
 validated checked-in ADK eval set. Harnest automatically applies
-`evals/test_config.json`; the example's in-order tool-trajectory criterion
+`tests/evals/test_config.json`; the example's in-order tool-trajectory criterion
 allows extra skill-loading calls but requires the expected `triage_request`
 call. Like `live-run`, evals require the configured model endpoint and its
 credentials. `make example-all` selects unit tests, live smoke tests, and evals in one
@@ -262,7 +262,7 @@ These internal skills are distinct from the public capabilities advertised by
 the Agent Card's `skills` field. They do not need matching IDs, but the card
 must remain a truthful summary of the composed agent.
 
-The test-only `evals/` directory accepts sorted
+The test-only `tests/evals/` directory accepts sorted
 `<eval-set-id>.evalset.json` files and optional `test_config.json`. Files must
 validate as ADK `EvalSet`/`EvalConfig`, each `eval_set_id` must match its
 filename, and case IDs must be unique. Evals are validated during compilation but

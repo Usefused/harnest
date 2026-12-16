@@ -313,7 +313,7 @@ def _build_native_adk_app(
     )
     # ADK owns a flat public route table, so preserve it when adding neutral APIs.
     app.router.routes.extend(neutral.routes)
-    _runtime._attach_driver_lifecycle(app, driver, startup_driver=pipeline_driver)
+    _runtime._attach_driver_lifecycle(app, driver, startup_driver=pipeline_driver, online=online)
     install_http_lifecycle(app, application.lifecycle_extensions)
     install_authentication(app, authenticator)
     install_request_size_limit(app, max_request_bytes)

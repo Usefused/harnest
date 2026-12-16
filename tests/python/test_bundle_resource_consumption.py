@@ -419,7 +419,7 @@ class BundleResourceConsumptionTests(unittest.TestCase):
                 "lifecycle",
                 "sandbox",
                 "skills",
-                "evals",
+                "tests/evals",
             ):
                 self._write(root / name / "_README.md", "Optional.\n")
                 (root / name / "empty").mkdir()
@@ -462,6 +462,18 @@ class BundleResourceConsumptionTests(unittest.TestCase):
                     compile_application(
                         root, entrypoint="agent:root_agent", framework="adk"
                     )
+
+    def test_legacy_evals_require_upgrade_before_agent_import(self):
+        """Neither authoring mode may ignore a suite in the retired location."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._write(root / "agent.py", "raise AssertionError('unexpected import')")
+            self._write(root / "evals/example.evalset.json", "{}")
+            for mode in ("managed", "advanced"):
+                with self.subTest(mode=mode), self.assertRaisesRegex(
+                    BundleConventionError, "tests/evals/.*harnest upgrade"
+                ):
+                    compile_application(root, entrypoint="agent:root_agent", framework="adk", mode=mode)
 
     def test_legacy_plugins_directory_is_rejected_with_upgrade_guidance(self):
         """Reject retired plugins/ folders in both managed and advanced modes."""
@@ -603,7 +615,7 @@ class BundleResourceConsumptionTests(unittest.TestCase):
             )
             self._write(root / "instructions.md", "Help clearly.\n")
             self._write(
-                root / "evals" / "smoke.evalset.json",
+                root / "tests/evals" / "smoke.evalset.json",
                 json.dumps(
                     {
                         "eval_set_id": "smoke",

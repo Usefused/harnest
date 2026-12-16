@@ -9,7 +9,7 @@ import time
 from typing import Any
 
 from .bundle import EvalSuite, discover_evals
-from .evaluation import require_eval_trajectory
+from ._evaluation import require_eval_trajectory
 from .evaluators import EvalResultRow
 from .logging import get_logger
 

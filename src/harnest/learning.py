@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ._durability_records import DurableRecords
 from ._learning_config import SkillPolicy
-from .eval_capture import CaptureRecord
+from ._eval_capture import CaptureRecord
 from .skills import SkillDescriptor, SkillDocument
 
 

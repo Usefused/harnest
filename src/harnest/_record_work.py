@@ -11,6 +11,7 @@ from ._cron_storage import CronRecord, CronStoreConflictError, cron_fingerprint
 from ._durability_records import DurableRecords
 from ._durability_types import Record
 from ._json import json_value
+from ._runtime_events import publish
 from ._record_checkpoints import digest
 from ._task_storage import TaskRecord, TaskStoreConflictError, task_fingerprint
 from ._work_validation import (
@@ -33,6 +34,11 @@ def _job(row: Record) -> TaskRecord:
     if fields["agent_permissions"] is not None:
         fields["agent_permissions"] = tuple(fields["agent_permissions"])
     return TaskRecord(**fields)
+
+
+def work_source(store: object) -> object:
+    """Use provider identity across independent task, cron and signal gateways."""
+    return store.records.store if isinstance(store, RecordWork) else store
 
 
 def _queue(application: str, queue: str) -> str:
@@ -148,6 +154,7 @@ class RecordWork:
             if_absent=True,
             due_at=record.scheduled_at,
         )
+        created = row is not None
         if not row:
             row = await self.records.get_record(kind, key)
         if not row or row.value["fingerprint"] != fingerprint or _job(row).user_id != user:
@@ -158,6 +165,8 @@ class RecordWork:
             {"kind": kind, "key": key},
             if_absent=True,
         )
+        if created:
+            publish(self.records.store, ("task", app), due_at=record.scheduled_at)
         return _job(row)
 
     async def _job_row(self, app: str, identity: str) -> Record | None:
@@ -192,13 +201,17 @@ class RecordWork:
             lease_expires_at=job.lease_expires_at,
             expires_at=deadline,
         )
-        if saved and deadline:
+        if saved is None:
+            return False
+        if deadline:
             await self._expire_job(row, job, deadline)
-        if saved and not job.lease_token:
+        if not job.lease_token:
             await self._permit(row, job.updated_at, None)
-        if saved and job.cron_schedule_id and job.status in {"completed", "failed"}:
+        if job.cron_schedule_id and job.status in {"completed", "failed"}:
             await self._outcome(job)
-        return saved is not None
+        if job.status == "pending":
+            publish(self.records.store, ("task", job.application_id), due_at=due)
+        return True
 
     async def _expire_job(self, row: Record, job: TaskRecord, deadline: float) -> None:
         """Age out owner and idempotency indexes together with private job results."""
@@ -253,7 +266,7 @@ class RecordWork:
 
     async def wake_tasks(self, application: str, now: float) -> None:
         """Publish the answer before requeueing a suspended job."""
-        from ._wake import timer_kind, record_answer, consume
+        from ._wake import timer_kind, record_answer, consume, retry_timer
 
         timers = await self.records.claim_due_records(
             timer_kind(application, True), now=now, lease_seconds=5, limit=100
@@ -261,6 +274,7 @@ class RecordWork:
         for timer in timers:
             row = await self._job_row(application, timer.value["run"])
             if row and _job(row).status == "running":
+                await retry_timer(self.records, timer, now)
                 continue
             if row and _job(row).status == "waiting":
                 await record_answer(self.records, timer)
@@ -463,14 +477,16 @@ class RecordWork:
         await self._index(_schedule(row))
         return _schedule(row)
 
-    async def _index(self, record: CronRecord) -> None:
-        """Index an active cursor under an application-scoped ordered prefix."""
+    async def _index(self, record: CronRecord, *, committed: bool = True) -> None:
+        """Index an active cursor and announce it only after the schedule commits."""
 
         if record.status == "active":
             key = _due_key(record.application_id, record.next_run_at, record.schedule_id)
             await self.records.put_record(
                 "cron_due", key, _owner(record.application_id, record.user_id) + record.schedule_id
             )
+            if committed:
+                publish(self.records.store, ("cron", record.application_id), due_at=record.next_run_at)
 
     async def _current(self, key: str) -> Record | None:
         """Drain a committed occurrence before allowing another schedule mutation."""
@@ -536,7 +552,7 @@ class RecordWork:
         if _schedule(row).status == "cancelled":
             return _schedule(row)
         updated = replace(record, revision=expected_revision + 1)
-        await self._index(updated)
+        await self._index(updated, committed=False)
         if not await self.records.put_record(
             "cron", row.key, {"schedule": json_value(updated)}, expected_version=row.version
         ):

@@ -291,7 +291,7 @@ def _eval_config(suite: EvalSuite, trajectory: str) -> Any:
 def _eval_dependencies() -> tuple[Any, Any]:
     """Load the single evaluator dependency used by both framework adapters."""
 
-    from ...evaluation import EvaluationError
+    from ..._evaluation import EvaluationError
     from .config import eval_dependencies
 
     try:

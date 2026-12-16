@@ -61,14 +61,14 @@ through the existing client-tool result transport. Schema metadata itself is pub
 ## Evaluation metrics
 
 `harnest add eval NAME --metric ID` scaffolds an EvalSet and merges the selected
-criterion into `evals/test_config.json`, preserving existing criteria. Use
+criterion into `tests/evals/test_config.json`, preserving existing criteria. Use
 `--list-metrics` for the current preset catalog or `--i` for interactive selection.
 Presets are authoring shortcuts, not a runtime metric allowlist. They work with
 ADK and LangGraph. Judge/simulator presets need a model; Vertex presets need the
 Vertex evaluation service. Scoring does not remove the agent's own model calls.
 
 `--metric custom` creates a bare scorer in `lib/NAME.py`. Import `MetricContext`,
-`MetricScore`, and `metric` from `harnest.evaluation`. A sync or async `@metric`
+`MetricScore`, and `metric` from `harnest.evals`. A sync or async `@metric`
 function accepts `MetricContext` (`actual`, `expected`, `scenario`, `metric`,
 `threshold`) and returns `MetricScore(score, evidence)`, one score per actual
 invocation, or a native ADK EvaluationResult. `score=None` means unscored.

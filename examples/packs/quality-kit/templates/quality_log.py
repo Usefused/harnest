@@ -3,7 +3,7 @@
 import os
 from pathlib import Path
 
-from harnest.evaluation import ExportEvent
+from harnest.evals import ExportEvent
 
 
 class Log:

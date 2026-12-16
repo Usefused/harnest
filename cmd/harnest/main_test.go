@@ -19,7 +19,7 @@ func TestRootHelpTeachesStandaloneFilesystemWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, expected := range []string{"harnest skills install", "harnest agent-plugins install", "harnest extensions init", "harnest extensions install", "harnest extensions search", "harnest init", "--minimal", "--example", "harnest add mcp", "harnest add subagent", "harnest add tool", "harnest env sync", "harnest mode advanced", "harnest upgrade", "--apply", "harnest test", "--eval-trajectory strict", "--eval-output eval-result.json", "harnest compile", "harnest run", "harnest serve", "harnest serve my-agent --reload", "config.yaml", "pyproject.toml", "lib/", "models/", "tools/", "tasks/", "cron/", "evals/"} {
+	for _, expected := range []string{"harnest skills install", "harnest agent-plugins install", "harnest extensions init", "harnest extensions install", "harnest extensions search", "harnest init", "--minimal", "--example", "harnest add mcp", "harnest add subagent", "harnest add tool", "harnest env sync", "harnest mode advanced", "harnest upgrade", "--apply", "harnest test", "--eval-trajectory strict", "--eval-output eval-result.json", "harnest compile", "harnest run", "harnest serve", "harnest serve my-agent --reload", "config.yaml", "pyproject.toml", "lib/", "models/", "tools/", "tasks/", "cron/", "tests/evals/"} {
 		if !strings.Contains(stdout, expected) {
 			t.Fatalf("help is missing %q:\n%s", expected, stdout)
 		}
@@ -100,7 +100,7 @@ func TestInitCreatesMinimalLoadableKebabNamedCompatibleAgent(t *testing.T) {
 		t.Fatalf("minimal scaffold unexpectedly contains a graph example:\n%s", agentSource)
 	}
 	assertDirectories(t, target, []string{
-		"lib", "models", "tools", "tasks", "cron", "subagents", "mcp", "extensions", "agent-plugins", "sandbox", "skills", "evals",
+		"lib", "models", "tools", "tasks", "cron", "subagents", "mcp", "extensions", "agent-plugins", "sandbox", "skills", "tests/evals",
 		"tests/unit", "tests/smoke",
 	})
 	assertFilesContain(t, target, map[string]string{
@@ -209,7 +209,7 @@ func assertManagedFolderExamples(t *testing.T, target string) {
 		"agent-plugins/_example_agent/skills/starter-guidance/SKILL.md": "name: starter-guidance",
 		"skills/_example/SKILL.md":                                      "name: getting-started",
 		"sandbox/_example.py":                                           "SandboxNetworkPolicy.none()",
-		"evals/_example.evalset.json":                                   "answers_greeting",
+		"tests/evals/_example.evalset.json":                             "answers_greeting",
 		"tests/unit/_example.py":                                        "tools[\"echo\"]",
 		"tests/smoke/_example.py":                                       "def test_health(client)",
 	})
@@ -402,7 +402,7 @@ func assertManagedLangGraphScaffold(t *testing.T, directory string) {
 	if _, err := os.Stat(filepath.Join(directory, "subagents", "helper.py")); !os.IsNotExist(err) {
 		t.Fatalf("managed LangGraph scaffold must not create an implicit subagent: %v", err)
 	}
-	assertFilesExist(t, directory, []string{"subagents/_README.md", "evals/_README.md"})
+	assertFilesExist(t, directory, []string{"subagents/_README.md", "tests/evals/_README.md"})
 	assertOnlyPlaceholderResources(t, directory)
 }
 

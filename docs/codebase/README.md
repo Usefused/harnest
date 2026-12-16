@@ -118,7 +118,8 @@ the remaining responsibilities.
 
 `harnest run` takes the same path to step 3 and then invokes the agent once in
 the terminal ([runtime_cli.py](../../src/harnest/runtime_cli.py)). `harnest
-test` compiles the same way and then runs pytest and evals
+test` compiles the same way and runs pytest, followed by offline suites from
+`tests/evals/` when `--evals` is selected
 ([testing.py](../../src/harnest/testing.py)).
 
 ## Where each Python area starts
@@ -137,13 +138,22 @@ worth reading first.
 | Workers | `_record_work.py`, `_claim_controls.py`, `runtime_task_store.py` | Leased task and channel records, schedule handoff, concurrency and rate permits |
 | Compiled units | `compiled_units.py`, `compiled_units_bindings.py`, `sdk/` | Built-in and custom programs, protocol and recorded unit replies |
 | Storage | `session.py`, `store.py`, `durability.py`, `_record_checkpoints.py`, `_record_waits.py`, `_record_work.py` | Session providers and the shared record implementations for runs, checkpoints, continuations and workers |
+| Internal notifications | `_runtime_events.py`, `_record_work.py`, `_wake.py` | Store-scoped wake-ups for committed work, coalesced deadlines, and periodic rescans for missed or remote changes |
 | Run recovery | `runtime_run_ownership.py`, `_run_recovery.py`, framework adapters | Owner leases, request snapshots and native checkpoint resume |
-| Testing and evals | `testing.py`, `judges.py`, `evaluation.py`, `evaluators/`, `_eval_components.py`, `_eval_exports.py` | Reusable judges, scoped package selection, CLI suites, live scoring and result delivery |
+| Testing and evals | `testing.py`, `judges.py`, `evals.py`, `evaluators/`, `_eval_components.py`, `_eval_exports.py` | Reusable judges, scoped package selection, CLI suites and result delivery |
+| Online evaluations | `_eval_policy.py`, `_eval_observations.py`, `_eval_online_runtime.py`, `_eval_handoff.py`, `_eval_process.py`, `_eval_worker.py`, `_eval_projection.py`, `_eval_jobs.py` | Function registration, managed tool observations, bounded handoff, isolated scoring, capture validation and deferred job leases |
 | Packs | `authoring/packs.py` | Harnest packs and branded CLIs; see [packs.md](packs.md) |
 
 Two rules hold everywhere. Modules whose names start with `_` are private.
 Public modules load their heavy dependencies lazily, so importing `harnest`
 never imports a framework SDK.
+
+Internal workers use `_runtime_events.Subscription` to listen for changes on
+the same store object and topic. Subscribe before the first scan, publish after
+a successful write, and close the subscription on shutdown. Each subscriber
+gets a wake-up that can cover many writes. Drain ready records from storage
+and keep a bounded rescan for restarts and writes from other processes. The
+notification carries no agent input, result or credentials.
 
 ## How files connect
 

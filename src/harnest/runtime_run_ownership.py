@@ -12,6 +12,7 @@ import uuid
 from ._record_checkpoints import OWNER, RecordCheckpoints, digest
 from ._durability_records import DurableRecords
 from ._journal import Execution, execution
+from ._runtime_events import RECHECK_SECONDS, Subscription
 from . import _wake
 from ._durability_types import Record
 from .checkpoint import CheckpointConflictError, CheckpointStore, RunScope, get_durable_run_result
@@ -72,6 +73,7 @@ class RunOwnershipRuntimeDriver:
         checkpoints = getattr(application, "checkpointer", None)
         self._checkpoints = checkpoints if isinstance(checkpoints, CheckpointStore) else None
         self._recovery: asyncio.Task[None] | None = None
+        self._timers: Subscription | None = None
 
     @property
     def info(self) -> AgentInfo:
@@ -99,6 +101,7 @@ class RunOwnershipRuntimeDriver:
                 _AUDIT.info(
                     "Durability uses memory. Use SQLite or PostgreSQL to keep runs and queued work across restarts."
                 )
+            self._timers = Subscription(store, ("timer", _wake.timer_kind(self._application_id, False)))
             self._recovery = asyncio.create_task(self._recover_forever())
 
     async def close(self) -> None:
@@ -108,6 +111,9 @@ class RunOwnershipRuntimeDriver:
         if recovery is not None:
             recovery.cancel()
             await asyncio.gather(recovery, return_exceptions=True)
+        if self._timers is not None:
+            self._timers.close()
+            self._timers = None
         await self._driver.close()
 
     async def create_session(
@@ -225,29 +231,24 @@ class RunOwnershipRuntimeDriver:
             await lease.release()
 
     async def _recover_forever(self) -> None:
-        """Sweep for expired leases until the runtime closes."""
-
+        """Wake on signals and timers without delaying independent lease recovery."""
+        assert self._records is not None and self._timers is not None
         next_recovery = 0.0
         while True:
             try:
                 await self.wake_due()
-                if self._clock() < next_recovery:
-                    await asyncio.sleep(0.2)
-                    continue
-                next_recovery = self._clock() + self._lease_seconds / 2
-                await self.recover_once()
-                # Logical expiry hides old frames and checkpoints immediately.
-                # Reclaim only a bounded batch after active work has priority.
-                assert self._records is not None
-                await self._records.purge_expired_records(now=self._clock(), limit=500)
-            except asyncio.CancelledError:
-                raise
+                if self._clock() >= next_recovery:
+                    next_recovery = self._clock() + self._lease_seconds / 2
+                    await self.recover_once()
+                    await self._records.purge_expired_records(now=self._clock(), limit=500)
             except Exception as error:
-                # A store outage must not stop recovery; the next sweep retries.
+                # Avoid a hot retry loop during a store outage.
                 _AUDIT.warning(
                     "durability.recovery", outcome="failed", error_type=type(error).__name__
                 )
-            await asyncio.sleep(min(0.2, self._lease_seconds / 2))
+                await asyncio.sleep(min(RECHECK_SECONDS, self._lease_seconds / 2))
+                continue
+            await self._timers.wait(min(RECHECK_SECONDS, next_recovery - self._clock()))
 
     async def wake_due(self) -> None:
         """Claim ready signals and timers independently of expired invocation leases."""
@@ -261,6 +262,9 @@ class RunOwnershipRuntimeDriver:
         async with asyncio.TaskGroup() as group:
             for timer in timers:
                 group.create_task(self._wake_one(timer))
+        # One coalesced notification may represent several pages of ready timers.
+        if len(timers) == _CLAIM_LIMIT and self._timers is not None:
+            self._timers.wake()
 
     async def _wake_one(self, timer: Record) -> None:
         """Publish a recoverable owner before making the waiting checkpoint runnable."""
@@ -274,6 +278,7 @@ class RunOwnershipRuntimeDriver:
             await _wake.consume(self._records, timer)
             return
         if not run.pending_action or run.pending_action.action_id != data["id"]:
+            await self._early_timer(timer, run.status)
             return
         if _wake.rejected(data):
             await self._checkpoints.transition(scope=scope, expected_status="waiting", status="cancelled")
@@ -291,16 +296,16 @@ class RunOwnershipRuntimeDriver:
             if_absent=True,
         )
         if row is None:
-            await self._records.put_record(
-                timer.kind,
-                timer.key,
-                data,
-                due_at=self._clock() + 0.2,
-                expected_version=timer.version,
-            )
+            await _wake.retry_timer(self._records, timer, self._clock())
             return
         await _wake.consume(self._records, timer)
         await self._recover(row)
+
+    async def _early_timer(self, timer: Record, status: str) -> None:
+        """Keep an answer deliverable when it arrives before checkpoint suspension."""
+        assert self._records is not None
+        if status == "running":
+            await _wake.retry_timer(self._records, timer, self._clock())
 
     async def recover_once(self) -> int:
         """Recover every run whose owner stopped renewing; returns how many were handled."""

@@ -12,6 +12,14 @@ const project = {
   graph:{available:true,nodes:[{id:'search',reference:'search',expression:'"search"'}],edges:[{source:'START',target:'search'}]},
 };
 
+test('offline suites expand directly under Evaluations and stay separate from pytest files',()=>{
+  const suite='tests/evals/answers.evalset.json';
+  const nodes=architectureNodes({...project,files:[...project.files,suite]},new Set(['category:eval']));
+  assert.deepEqual(nodes.find(node=>node.id==='category:test').files,['tests/unit/test_agent.py']);
+  assert.equal(nodes.find(node=>node.id==='category:eval').path,'tests/evals/');
+  assert.equal(nodes.find(node=>node.id===suite).parent,'category:eval');
+});
+
 test('collapsed architecture shows one node per capability, never individual package files',()=>{
   const nodes=architectureNodes(project);
   assert.deepEqual(nodes.filter(n=>n.group).map(n=>n.title),['Tools','MCP connections','Extensions','Tests']);

@@ -10,7 +10,7 @@ from typing import Any, Callable, Mapping
 from packaging.version import Version
 
 from ...bundle import EvalSuite
-from ...evaluation import EvaluationError, require_eval_trajectory
+from ..._evaluation import EvaluationError, require_eval_trajectory
 from ...model import LiteLLMModel
 from ...model_transport import attach_model_transport_binding
 

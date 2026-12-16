@@ -1,6 +1,8 @@
 """Verify repository upgrade planning, rewrites and ownership checks."""
 
+import asyncio
 import os
+import runpy
 import tempfile
 import tomllib
 import unittest
@@ -15,6 +17,211 @@ from harnest.upgrade import UpgradeError, apply_upgrade, plan_upgrade
 
 
 class RepositoryUpgradeTests(unittest.TestCase):
+    def test_offline_evals_move_with_backups_and_scoped_settings(self):
+        """Preserve suite contents in every agent scope and leave sibling tests intact."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.legacy_agent(root)
+            self.write(root / "tests/unit/test_agent.py", "# keep\n")
+            self.write(root / "subagents/helper/agent.py", "# helper\n")
+            suites = {
+                "evals/quality.evalset.json": '{"eval_set_id":"quality","eval_cases":[]}',
+                "evals/test_config.json": "{}",
+                "evals/quality.test_config.json": '{"criteria":{}}',
+                "subagents/helper/evals/_README.md": "Guide",
+            }
+            for path, contents in suites.items():
+                self.write(root / path, contents)
+            plan = plan_upgrade(root)
+            self.assertFalse((root / "tests/evals").exists())
+            self.assertIn(("evals", "tests/evals"), [(a.path, a.destination) for a in plan.actions])
+            backup = apply_upgrade(plan)
+            for path, contents in suites.items():
+                self.assertEqual((backup / path).read_text(), contents)
+                self.assertEqual((root / path.replace("evals/", "tests/evals/")).read_text(), contents)
+                self.assertFalse((root / path).exists())
+            self.assertEqual((root / "tests/unit/test_agent.py").read_text(), "# keep\n")
+            self.assertFalse(plan_upgrade(root).actions)
+
+    def test_offline_eval_upgrade_blocks_unsafe_moves(self):
+        """An existing destination, linked parent or changed suite blocks the whole plan."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.legacy_agent(root)
+            source = root / "evals/test_config.json"
+            self.write(source, "{}")
+            plan = plan_upgrade(root)
+            self.write(source, "{}\n")
+            with self.assertRaisesRegex(UpgradeError, "changed after planning"):
+                apply_upgrade(plan)
+            (root / "tests").symlink_to(root / "lib", target_is_directory=True)
+            self.assertTrue(plan_upgrade(root).blockers)
+            (root / "tests").unlink()
+            self.write(root / "tests/evals/test_config.json", "preserve")
+            blocked = plan_upgrade(root)
+            self.assertIn("destination", " ".join(blocked.blockers))
+            with self.assertRaises(UpgradeError):
+                apply_upgrade(blocked)
+            self.assertEqual(source.read_text(), "{}\n")
+            self.assertEqual((root / "tests/evals/test_config.json").read_text(), "preserve")
+
+    def test_evaluation_domains_upgrade_without_rebinding_authored_names(self):
+        """Retain aliases, locals, comments and literals while composing API migrations."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.legacy_agent(root)
+            path = root / "lib" / "metrics.py"
+            source = (
+                "from harnest import Agent, eval_online, eval_capture as capture\n"
+                "from harnest.evaluation import (\n    metric as score,  # custom metric\n)\n"
+                "import harnest.eval_capture as records\n"
+                "import harnest.eval_online\n"
+                "import harnest as h\n"
+                "from importlib import import_module as load\n"
+                "loaded = load('harnest.eval_online')\n"
+                "decision = harnest.eval_online.EvaluationDecision\n"
+                "custom = h.evaluation.metric\n"
+                "def unrelated(h): return h.evaluation\n"
+                "raise RuntimeError('harnest.evaluation is plain text')\n"
+            )
+            self.write(path, source)
+            plan = plan_upgrade(root)
+            self.assertEqual(plan.blockers, ())
+            self.assertEqual(path.read_text(), source)
+            self.assertEqual(sum(item.path == "lib/metrics.py" for item in plan.actions), 1)
+            backup = apply_upgrade(plan)
+            self.assertEqual((backup / "lib" / "metrics.py").read_text(), source)
+            migrated = path.read_text()
+            self.assertIn("from harnest import evals as eval_online, evals as capture", migrated)
+            self.assertIn("from harnest.evals import (\n    metric as score,  # custom metric", migrated)
+            self.assertIn("import harnest.evals as records", migrated)
+            self.assertIn("decision = harnest.evals.EvaluationDecision", migrated)
+            self.assertIn("custom = h.evals.metric", migrated)
+            self.assertIn('loaded = load("harnest.evals")', migrated)
+            self.assertIn("def unrelated(h): return h.evaluation", migrated)
+            self.assertIn("'harnest.evaluation is plain text'", migrated)
+            self.assertEqual(plan_upgrade(root).actions, ())
+
+    def test_evaluation_hooks_become_independent_in_place_functions(self):
+        """Load upgraded hooks on each adapter and preserve rule-first fallback sampling."""
+        from harnest.evals import EvaluationEvent
+        from harnest.extension_loader import discover_extensions
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.legacy_agent(root)
+            apply_upgrade(plan_upgrade(root))
+            folder = root / "lifecycle" / "quality"
+            path = folder / "billing.py"
+            source = (
+                "from harnest import lifecycle as hooks\n"
+                "from harnest.eval_online import EvaluationDecision as Decision, SQLiteEvalStore\n"
+                "from harnest.eval_capture import LocalCaptureStore\n"
+                "@hooks.storage.custom('archive')\n"
+                "def archive(): return LocalCaptureStore('captures')\n"
+                "@hooks.storage.custom('live')\n"
+                "def live(): return SQLiteEvalStore('scores.db', namespace='agent')\n"
+                "@hooks.evals.online(\n    store='live', revision='support-1', # keep this\n"
+                "    metadata_keys=('tier',), queue_size=12,\n)\n"
+                "async def choose(event):\n"
+                "    return Decision.defer(metrics={'helpful': '3'})\n"
+                "@hooks.evals.capture(sample_rate=1.0, store='archive')\n"
+                "def retain(event): return event.failed\n"
+            )
+            self.write(path, source)
+            plan = plan_upgrade(root)
+            self.assertEqual(plan.blockers, ())
+            apply_upgrade(plan)
+            migrated = path.read_text()
+            self.assertEqual(migrated.count("@evals.online("), 2)
+            self.assertIn('name="migrated-online"', migrated)
+            self.assertIn(")\nasync def choose(event):", migrated)
+            self.assertIn('name="migrated-capture"', migrated)
+            self.assertIn("elif event.capture_sample(1.0):", migrated)
+            self.assertNotIn("class ", migrated)
+            self.assertNotIn("hooks.evals", migrated)
+            self.assertIn("revision='support-1', # keep this", migrated)
+            self.assertIn("queue_size=12", migrated)
+            self.assertEqual(plan_upgrade(root).actions, ())
+            # Isolate these portable policies from the legacy agent's backend-specific plugins.
+            self.write(folder / "storage.py",
+                       "from harnest import lifecycle\nfrom harnest.store import MemoryStore\n"
+                       "@lifecycle.storage.sessions\n@lifecycle.storage.durability\n"
+                       "def state(): return MemoryStore()\n")
+            for framework in ("adk", "langgraph"):
+                discovered = discover_extensions(folder, framework=framework)
+                policies = {item.registration_name: item.callback for item in discovered.listeners
+                            if item.phase == "eval_online"}
+                self.assertEqual(set(policies), {"live", "archive"})
+                event = EvaluationEvent(agent_name="a", invocation_id="i", status="completed")
+                failed = EvaluationEvent(agent_name="a", invocation_id="j", status="failed")
+                cancelled = EvaluationEvent(agent_name="a", invocation_id="k", status="cancelled")
+                capture = policies["archive"]
+                with patch.dict(os.environ, HARNEST_EVAL_CAPTURE="true"):
+                    self.assertEqual((capture(event).reason, capture(failed).reason), ("sample", "rule"))
+                    self.assertIsNone(capture(cancelled))
+                with patch.dict(os.environ, HARNEST_EVAL_CAPTURE="off"):
+                    self.assertIsNone(capture(failed))
+                self.assertEqual(policies["live"].__name__, "choose")
+                self.assertEqual(asyncio.run(policies["live"](event)).versions, ("3",))
+
+    def test_async_capture_upgrade_uses_environment_fallback_and_structural_projection(self):
+        """Keep aliased imports and callback names independent of generated locals."""
+        from harnest.evals import EvaluationEvent, ToolActivity
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.legacy_agent(root)
+            apply_upgrade(plan_upgrade(root))
+            path = root / "lifecycle" / "custom.py"
+            self.write(path, (
+                "from harnest.lifecycle import evals as reason\n"
+                "@reason.capture(store='archive')\n"
+                "async def event(turn): return turn.failed\n"
+            ))
+            apply_upgrade(plan_upgrade(root))
+            migrated = path.read_text()
+            self.assertIn("from harnest import evals as reason", migrated)
+            self.assertIn("@reason.online(", migrated)
+            self.assertEqual(plan_upgrade(root).actions, ())
+            capture = runpy.run_path(str(path))["capture_event"]
+            event = EvaluationEvent(agent_name="a", invocation_id="i", status="completed",
+                                    conversation_id="conversation", tool_calls=(ToolActivity("lookup"),))
+            with patch.dict(os.environ, HARNEST_EVAL_CAPTURE="true", HARNEST_EVAL_CAPTURE_SAMPLE_RATE="0"):
+                self.assertIsNone(asyncio.run(capture(event)))
+            with patch.dict(os.environ, HARNEST_EVAL_CAPTURE="true", HARNEST_EVAL_CAPTURE_SAMPLE_RATE="1"):
+                decision = asyncio.run(capture(event))
+            self.assertEqual((decision.mode, decision.reason), ("capture", "sample"))
+            self.assertEqual(decision.capture, {"tool_calls": event.tool_calls, "conversation_id": "conversation"})
+
+    def test_unsafe_evaluation_hooks_block_application(self):
+        """Never infer authorization for retained content or convert dynamic hook references."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.legacy_agent(root)
+            path = root / "lifecycle" / "evals_improvement.py"
+            for declaration in (
+                "@rules.capture(store='archive')\ndef save(e): return bool(e.input_text)",
+                "@rules.redact\ndef retain(record): return record",
+                "@rules.online(**options)\ndef choose(e): return check(e)",
+                "@rules.online(store='live')\ndef choose(e): yield check(e)",
+                "@rules.online(store='live')\ndef choose(e): return check(e)\nchoose = another",
+                "from harnest import evals\n"
+                "@evals.on_tool_call(name='migrated-online', store='live')\n"
+                "def test(event): return None\n"
+                "@rules.online(store='live')\ndef choose(e): return check(e)",
+                "decorator = rules.online",
+            ):
+                with self.subTest(declaration=declaration):
+                    source = "from harnest.lifecycle import evals as rules\n" + declaration + "\n"
+                    self.write(path, source)
+                    plan = plan_upgrade(root)
+                    self.assertTrue(any("evals_improvement.py:" in error and "@harnest.evals.online" in error
+                                        for error in plan.blockers), plan.blockers)
+                    with self.assertRaises(UpgradeError):
+                        apply_upgrade(plan)
+                    self.assertEqual(path.read_text(), source)
+
     def test_task_storage_imports_upgrade_to_public_task_domain(self):
         """Move retired provider imports while preserving aliases and source text."""
 

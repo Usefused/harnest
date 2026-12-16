@@ -29,6 +29,22 @@ class ChannelWorkerTests(unittest.IsolatedAsyncioTestCase):
         options.update(changes)
         return ChannelWorker(**options)
 
+    async def test_cross_worker_notification_and_idle_stop(self):
+        """Another gateway can enqueue a message and stop wakes a sleeping worker."""
+        stop = asyncio.Event()
+        sent = asyncio.Event()
+        self.send.side_effect = lambda *args: sent.set()
+        worker = asyncio.create_task(self.worker.run(stop))
+        try:
+            await asyncio.sleep(0.03)
+            await self.make_worker().admit(self.event)
+            await asyncio.wait_for(sent.wait(), 0.5)
+            await asyncio.sleep(0.03)
+        finally:
+            stop.set()
+            await asyncio.wait_for(worker, 0.5)
+        self.invoke.assert_awaited_once()
+
     async def test_duplicate_admission_invokes_once_and_queues_threaded_reply(self):
         """Broker redelivery and concurrent workers cannot duplicate a claimed effect."""
         jobs = await asyncio.gather(*(self.worker.admit(replace(self.event, delivery_id=str(i))) for i in range(8)))
@@ -40,6 +56,23 @@ class ChannelWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.send.call_args.args[0].reply_to, {"thread_id": "1.0"})
         await self.worker.admit(self.event)
         self.assertEqual(await self.worker.step(), 0)
+
+    async def test_shutdown_preserves_in_flight_delivery(self):
+        """A local stop during a send still lets the worker commit its receipt."""
+        stop = asyncio.Event()
+
+        async def send(reply):
+            """Request shutdown while the provider still owns the send."""
+            stop.set()
+            await asyncio.sleep(0.02)
+            return {"ok": True}
+
+        self.send.side_effect = send
+        identity = await self.worker.admit(self.event)
+        await asyncio.wait_for(self.worker.run(stop), 1)
+        record = await self.store.get_task(application_id=self.worker.scope, job_id="reply:" + identity)
+        self.assertEqual(record.status, "completed")
+        self.assertEqual(record.result["receipt"], {"ok": True})
 
     async def test_restart_recovers_pending_reply_without_invoking_again(self):
         """Persisted output remains sendable after the original worker disappears."""

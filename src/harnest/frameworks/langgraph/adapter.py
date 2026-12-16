@@ -321,7 +321,7 @@ class LangGraphFramework(FrameworkAdapter):
     def playground_eval_agent_module(self, application: Any, driver: Any) -> Any:
         """Evaluate the active neutral LangGraph driver."""
 
-        from ...evaluation import EvaluationError
+        from ..._evaluation import EvaluationError
         from .evaluation import runtime_eval_agent_module
 
         if driver is None:

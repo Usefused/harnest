@@ -16,6 +16,7 @@ from ._durability_records import DurableRecords
 from ._durability_types import Record
 from ._journal import current, Execution
 from ._json import json_value
+from ._runtime_events import publish
 from ._record_checkpoints import digest
 from .checkpoint import PendingAction, RunScope
 
@@ -113,8 +114,17 @@ async def wait(
     data = await _prepare(active, key, kind, name, seconds, public, binding, schema)
     if not active.task:
         await _suspend_run(active, data)
+        # A local worker must see the waiting checkpoint before it claims the timer.
+        announce(active.records, data)
     active.parked = data
     raise Parked(data)
+
+
+def announce(records: DurableRecords, data: dict[str, Any]) -> None:
+    """Arm a deadline once a parked run or task has released its execution slot."""
+    if data["deadline"] is not None:
+        kind = timer_kind(data["app"], data["task"])
+        publish(records.store, ("timer", kind), due_at=data["deadline"])
 
 
 def _result(value: dict[str, Any], binding: str) -> Any:
@@ -230,13 +240,30 @@ async def deliver(
             jsonschema.validate(payload, row.value["schema"])
         except jsonschema.ValidationError:
             raise ValueError("invalid client tool result") from None
-    return await records.put_record(
+    return await _answer(records, row, payload, now)
+
+
+async def _answer(records: DurableRecords, row: Record, payload: Any, now: float) -> Record | None:
+    """Notify only the winner of a racing signal or approval write."""
+    saved = await records.put_record(
         row.kind,
         row.key,
         {**row.value, "payload": json_value(payload)},
         expected_version=row.version,
         due_at=now,
     )
+    if saved is not None:
+        publish(records.store, ("timer", row.kind))
+    return saved
+
+
+async def retry_timer(records: DurableRecords, timer: Record, now: float) -> None:
+    """Release an early signal for a short retry while its owner finishes parking."""
+    retry = await records.put_record(
+        timer.kind, timer.key, timer.value, due_at=now + 0.2, expected_version=timer.version
+    )
+    if retry is not None:
+        publish(records.store, ("timer", timer.kind), due_at=retry.due_at)
 
 
 def _matches(

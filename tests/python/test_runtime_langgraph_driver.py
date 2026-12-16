@@ -1826,6 +1826,9 @@ class LangGraphRuntimeDriverTests(unittest.IsolatedAsyncioTestCase):
             await driver.close()
 
     async def test_native_mcp_error_uses_safe_error_hook_and_keeps_call_identity(self):
+        from harnest._eval_observations import ToolObservations
+
+        observations = ToolObservations()
         observed = []
 
         def recover(call_context, error):
@@ -1875,8 +1878,14 @@ class LangGraphRuntimeDriverTests(unittest.IsolatedAsyncioTestCase):
                 side_effect=materialize,
             ), self.assertLogs(
                 "harnest.agent.mcp.audit", level="INFO"
-            ) as captured:
+            ) as captured, observations.activate():
                 await driver.invoke(_request())
+
+            call, = observations.snapshot()
+            self.assertEqual((call.client, call.name), ("legacy", "echo"))
+            self.assertEqual(call.framework_id, "native-error-1")
+            self.assertEqual(call.outcome, "recovered")
+            self.assertTrue(call.error)
 
             self.assertEqual(
                 observed,

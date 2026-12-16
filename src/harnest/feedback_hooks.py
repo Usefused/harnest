@@ -22,6 +22,7 @@ from .feedback_types import (
 )
 from .lifecycle import LifecycleListener
 from .logging import get_logger
+from ._runtime_events import Subscription, publish
 
 _AUDIT = get_logger("feedback.audit")
 
@@ -69,7 +70,6 @@ class FeedbackHooks:
         self.outbox = store if isinstance(store, FeedbackOutbox) else None
         if self.after and self.outbox is None:
             raise ValueError("feedback.after requires a FeedbackOutbox store")
-        self.wake = asyncio.Event()
 
     async def _notify(self, ctx: FeedbackContext, failure: FeedbackFailure) -> None:
         """Prevent error handlers from replacing the failure or recursively firing."""
@@ -136,7 +136,7 @@ class FeedbackHooks:
         except Exception as exc:
             await self._notify(ctx, FeedbackFailure("store", type(exc).__name__))
             raise
-        self.wake.set()
+        publish(self.store, ("feedback", self.agent))
         return state
 
     async def _deliver(self, job: FeedbackDelivery) -> bool:
@@ -156,9 +156,13 @@ class FeedbackHooks:
             return False
 
     async def run(self, outbox: FeedbackOutbox) -> None:
-        """Poll for due retries and other replicas' writes even without local activity."""
+        """Listen for committed changes across all hooks sharing the agent's outbox."""
+        with Subscription(outbox, ("feedback", self.agent)) as changes:
+            await self._drain(outbox, changes)
+
+    async def _drain(self, outbox: FeedbackOutbox, changes: Subscription) -> None:
+        """Drain ready items and periodically check for retries and other replicas."""
         while True:
-            self.wake.clear()
             operation = "claim"
             try:
                 job = await outbox.claim(self.agent, tuple(self.after))
@@ -186,8 +190,7 @@ class FeedbackHooks:
                     trigger="hook",
                     outcome="failed",
                 )
-            with suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(self.wake.wait(), 1)
+            await changes.wait()
 
 
 @asynccontextmanager

@@ -328,25 +328,32 @@ Code-first forms, response ownership, HTTP and feedback persistence.
 
 harnest test, the unified evaluation API and its engines (evaluators/), eval capture, and provider conformance suites.
 
-- [`_eval_capture_runtime.py`](../../src/harnest/_eval_capture_runtime.py): Run the authored eval capture rule after invocations, off the response path.
+- [`_eval_capture.py`](../../src/harnest/_eval_capture.py): Represent retained evaluation turns and the local capture store.
+- [`_eval_capture_runtime.py`](../../src/harnest/_eval_capture_runtime.py): Observe managed invocations and neutral tool events for registered evaluations.
 - [`_eval_components.py`](../../src/harnest/_eval_components.py): Resolve evaluation components once per app or suite and bind them during authored imports.
 - [`_eval_database.py`](../../src/harnest/_eval_database.py): Shared SQLite and PostgreSQL storage for captures, online scores and judge budgets.
 - [`_eval_delivery.py`](../../src/harnest/_eval_delivery.py): Bound each evaluation destination's queue, client, retries and shutdown independently.
 - [`_eval_export_api.py`](../../src/harnest/_eval_export_api.py): Public, evidence-free result contracts for evaluation packages and exporters.
 - [`_eval_exports.py`](../../src/harnest/_eval_exports.py): Project committed online scores and finalized offline runs into independent deliveries.
+- [`_eval_handoff.py`](../../src/harnest/_eval_handoff.py): Define the bounded facts sent from a serving request to the evaluation process.
+- [`_eval_jobs.py`](../../src/harnest/_eval_jobs.py): Lease deferred evaluations and commit their metric outcomes in the owning SQL store.
+- [`_eval_observations.py`](../../src/harnest/_eval_observations.py): Collect bounded, payload-free execution facts and resolve MCP origins in the worker.
 - [`_eval_online_http.py`](../../src/harnest/_eval_online_http.py): Serve payload-free online evaluation summaries to authorized reviewers.
-- [`_eval_online_runtime.py`](../../src/harnest/_eval_online_runtime.py): Join capture-driver facts with terminal receipts and run bounded evaluation workers.
+- [`_eval_online_runtime.py`](../../src/harnest/_eval_online_runtime.py): Collect bounded response facts once and hand them to isolated online policies.
 - [`_eval_online_types.py`](../../src/harnest/_eval_online_types.py): Typed selection, scoring and persistence contracts for production responses.
+- [`_eval_policy.py`](../../src/harnest/_eval_policy.py): Function decorators and immutable lifecycle registrations for online evaluations.
+- [`_eval_process.py`](../../src/harnest/_eval_process.py): Supervise a private evaluation subprocess and a bounded, nonblocking serving handoff.
+- [`_eval_projection.py`](../../src/harnest/_eval_projection.py): Validate policy-selected JSON fields against a single authorized online event.
 - [`_eval_runner.py`](../../src/harnest/_eval_runner.py): Execute a team's evaluation packages and retain their independent reports.
-- [`_eval_runner_api.py`](../../src/harnest/_eval_runner_api.py): Public contracts for evaluation packages, re-exported from harnest.evaluation.
+- [`_eval_runner_api.py`](../../src/harnest/_eval_runner_api.py): Public contracts for evaluation packages, re-exported from harnest.evals.
 - [`_eval_runner_config.py`](../../src/harnest/_eval_runner_config.py): Validate independent judge, runner and exporter declarations without importing user code.
 - [`_eval_scoring.py`](../../src/harnest/_eval_scoring.py): Evaluate projected online and retained turns without executing the agent.
+- [`_eval_worker.py`](../../src/harnest/_eval_worker.py): Run admitted policies against isolated views and deliver only authorized records.
+- [`_evaluation.py`](../../src/harnest/_evaluation.py): Harnest's unified evaluation API: trajectories, errors, metrics, and runner contracts.
 - [`_judge_core.py`](../../src/harnest/_judge_core.py): Execute reusable Python checks and normalize their public judgments.
-- [`eval_capture.py`](../../src/harnest/eval_capture.py): Production eval capture contracts: what a capture rule sees and what a store keeps.
 - [`eval_errors.py`](../../src/harnest/eval_errors.py): Privacy-safe distinction between native execution errors and scored failures.
 - [`eval_metrics.py`](../../src/harnest/eval_metrics.py): Small authored metric contracts adapted to the ADK evaluation engine's custom-metric hook.
-- [`eval_online.py`](../../src/harnest/eval_online.py): Public production selection, database stores and retrospective evaluation API.
-- [`evaluation.py`](../../src/harnest/evaluation.py): Harnest's unified evaluation API: trajectories, errors, metrics, and runner contracts.
+- [`evals.py`](../../src/harnest/evals.py): Public production selection, database stores and retrospective evaluation API.
 - [`evaluators/__init__.py`](../../src/harnest/evaluators/__init__.py): Evaluation engines behind Harnest's unified evaluation API.
 - [`evaluators/adk/__init__.py`](../../src/harnest/evaluators/adk/__init__.py): The ADK evaluation engine: Harnest's eval files scored by Google ADK's evaluation library.
 - [`evaluators/adk/config.py`](../../src/harnest/evaluators/adk/config.py): ADK evaluation engine: criteria, judge and simulator model defaults, and eval file schemas.
@@ -397,11 +404,12 @@ Docker Compose and Kubernetes deployment.
 - [`upgrade.py`](../../src/harnest/upgrade.py): Plan and apply explicit filesystem-contract upgrades for Harnest agents.
 - [`upgrade_cron.py`](../../src/harnest/upgrade_cron.py): Explain optional cron migrations without changing durable schedule identities.
 - [`upgrade_durability.py`](../../src/harnest/upgrade_durability.py): Migrate legacy storage factories without importing authored modules.
+- [`upgrade_evals.py`](../../src/harnest/upgrade_evals.py): Convert retired evaluation imports and lifecycle hooks into online evaluation functions.
 - [`upgrade_framework_names.py`](../../src/harnest/upgrade_framework_names.py): Reviewed compatibility inventory for the framework-adapter project migration.
 - [`upgrade_framework_review.py`](../../src/harnest/upgrade_framework_review.py): Point out retired framework API names that harnest upgrade could not trace and left in place.
 - [`upgrade_framework_source.py`](../../src/harnest/upgrade_framework_source.py): Rewrite reviewed framework APIs without importing or reformatting authored code.
 - [`upgrade_frameworks.py`](../../src/harnest/upgrade_frameworks.py): Plan framework API and manifest migrations in the existing backup transaction.
-- [`upgrade_layout.py`](../../src/harnest/upgrade_layout.py): Backed-up, collision-checked migration to lifecycle and extension packages.
+- [`upgrade_layout.py`](../../src/harnest/upgrade_layout.py): Plan backed-up moves for lifecycle, extension packages and offline evaluations.
 - [`upgrade_python.py`](../../src/harnest/upgrade_python.py): Migrate retired Python declarations through the normal backed-up upgrade plan.
 
 ### Packs
@@ -447,6 +455,7 @@ Small helpers used across areas.
 - [`_record_waits.py`](../../src/harnest/_record_waits.py): Provider continuation indexes and atomic run/wait transitions on durability records.
 - [`_record_work.py`](../../src/harnest/_record_work.py): Harnest worker persistence using leased records and versioned schedule dispatch.
 - [`_run_recovery.py`](../../src/harnest/_run_recovery.py): Private request snapshots and invocation-local checkpoint recovery context.
+- [`_runtime_events.py`](../../src/harnest/_runtime_events.py): Broadcast process-local wake-ups for committed work without transporting its contents.
 - [`_sql_transactions.py`](../../src/harnest/_sql_transactions.py): Async transaction adapters shared by SQL feedback and evaluation stores.
 - [`_tool_call.py`](../../src/harnest/_tool_call.py): The framework's id for the tool call in progress, bound by each adapter.
 - [`_wake.py`](../../src/harnest/_wake.py): Persisted timers, owner-scoped signal delivery and interactive action replay.
@@ -491,6 +500,7 @@ Small helpers used across areas.
 
 ### scripts/
 
+- [`benchmark_online_evals.py`](../../scripts/benchmark_online_evals.py): Measure serving CPU and latency with online evaluations disabled and at full coverage.
 - [`build_runtime_wheel.py`](../../scripts/build_runtime_wheel.py): Build the release-matched runtime wheel with Studio and its compiled assistant.
 - [`build_windows_installer.py`](../../scripts/build_windows_installer.py): Package a release CLI as a per-user MSI using the pinned WiX build tool.
 - [`bundle_studio.py`](../../scripts/bundle_studio.py): Stage Studio's server, browser assets, and compiled assistant into the release wheel.

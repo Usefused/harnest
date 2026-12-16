@@ -74,6 +74,31 @@ class ProviderIsolationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(raised.exception.__cause__)
                 self.assertTrue(raised.exception.__suppress_context__)
 
+    async def test_worker_sleeps_until_local_work_or_recovery(self):
+        """Local deadlines beat the fallback, which still finds unannounced remote work."""
+        received = asyncio.Queue()
+
+        async def deliver(value):
+            """Record arrival without needing an external provider."""
+            await received.put(value)
+
+        store = ObservingTaskStore()
+        authored, application = application_for(deliver, store)
+        manager = ProviderTaskRuntimeManager(application)
+        await manager.start()
+        self.addAsyncCleanup(manager.close)
+        await asyncio.sleep(0.28)
+        self.assertEqual(len(store.worker_identities), 1)
+        await authored.defer(value="later", schedule_in=0.15)
+        await authored.defer(value="now")
+        self.assertEqual(await asyncio.wait_for(received.get(), 0.5), "now")
+        self.assertEqual(await asyncio.wait_for(received.get(), 0.5), "later")
+        # Simulate a separate process sharing the database but not the event bus.
+        with patch("harnest._record_work.publish"):
+            await authored.defer(value="remote")
+        self.assertEqual(await asyncio.wait_for(received.get(), 2), "remote")
+        self.assertTrue(received.empty())
+
     async def test_worker_lazy_start_does_not_inherit_caller_or_principal(self):
         """A worker born in a tool cannot lend its caller identity to later jobs."""
 

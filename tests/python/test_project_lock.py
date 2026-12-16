@@ -162,7 +162,7 @@ class ProjectLockTests(unittest.TestCase):
 
     def test_shared_evaluator_rejects_an_unsupported_adk_version(self):
         """LangGraph evaluation cannot bypass the shared evaluator compatibility gate."""
-        from harnest.evaluation import EvaluationError, eval_dependencies
+        from harnest.evals import EvaluationError, eval_dependencies
 
         with patch("harnest.compatibility.validate_framework_compatibility", side_effect=FrameworkCompatibilityError("unsupported evaluator")):
             with self.assertRaisesRegex(EvaluationError, "unsupported evaluator"):

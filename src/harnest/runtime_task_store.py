@@ -33,13 +33,15 @@ from .task import (
     safe_task_result,
 )
 from ._task_storage import TaskRecord, TaskStoreConflictError
-from ._record_work import RecordWork
+from ._record_work import RecordWork, work_source
+from ._runtime_events import Subscription, publish
 from ._journal import Execution, execution
-from ._wake import Parked
+from ._wake import Parked, announce, timer_kind
 
 
 _AUDIT = get_logger("task.audit")
 _LEASE_SECONDS = 30.0
+_MAX_ACTIVE_JOBS = 10
 
 
 class ProviderTaskRuntimeManager(TaskExecutionRuntime):
@@ -67,12 +69,18 @@ class ProviderTaskRuntimeManager(TaskExecutionRuntime):
                 "compiled cron declarations require lifecycle.storage.durability"
             )
         self._active_jobs: set[asyncio.Task[Any]] = set()
+        self._changes: Subscription | None = None
 
     async def _start_locked(self) -> None:
         """Start provider-owned workers only after managed resources are ready."""
 
         if self._manage_storage:
             await self._store.start()
+        # Register before scheduling or accepting work, including delayed first jobs.
+        app = self._application.name
+        self._changes = Subscription(
+            work_source(self._store), ("task", app), ("timer", timer_kind(app, True)), ("cron", app)
+        )
         if self._enable_cron:
             await self._register_static_schedules()
         for compiled in self._tasks:
@@ -191,6 +199,9 @@ class ProviderTaskRuntimeManager(TaskExecutionRuntime):
         except Exception:
             _audit("defer", trigger, "failed")
             raise
+        # Structural providers have no RecordWork gateway to publish for them.
+        if not isinstance(self._store, RecordWork) and stored.status == "pending":
+            publish(self._store, ("task", self._application.name), due_at=stored.scheduled_at)
         _audit("defer", trigger, "committed")
         return TaskHandle(stored.job_id, compiled.name, self, stored.job_id, trigger)
 
@@ -277,15 +288,15 @@ class ProviderTaskRuntimeManager(TaskExecutionRuntime):
         return record.status == "cancelled" or await self._cancel_record(record)
 
     async def _run_worker(self) -> None:
-        """Bound concurrent execution and reconcile missed completion callbacks."""
-
+        """Drain local notifications, checking persisted work on startup and after idle time."""
+        assert self._changes is not None
         queues = tuple(sorted({item.queue for item in self._tasks}))
         reconcile_at = 0.0
         while True:
             if isinstance(self._store, RecordWork):
                 await self._store.wake_tasks(self._application.name, time.time())
             await self._dynamic_cron.dispatch(time.time())
-            capacity = 10 - len(self._active_jobs)
+            capacity = _MAX_ACTIVE_JOBS - len(self._active_jobs)
             if capacity > 0:
                 records = await self._store.claim_tasks(
                     application_id=self._application.name,
@@ -303,12 +314,14 @@ class ProviderTaskRuntimeManager(TaskExecutionRuntime):
             if time.monotonic() >= reconcile_at:
                 await self.reconcile_continuations()
                 reconcile_at = time.monotonic() + 5.0
-            await asyncio.sleep(0.1)
+            await self._changes.wait()
 
     def _attempt_done(self, worker: asyncio.Task[Any]) -> None:
-        """Consume background failures while durable leases allow later recovery."""
-
+        """Wake queued work when a local execution slot or admission permit opens."""
+        full = len(self._active_jobs) == _MAX_ACTIVE_JOBS
         self._active_jobs.discard(worker)
+        if full or (isinstance(self._store, RecordWork) and self._store.controls):
+            publish(work_source(self._store), ("task", self._application.name))
         if not worker.cancelled() and worker.exception() is not None:
             _audit("execute", "agent", "failed")
 
@@ -374,8 +387,9 @@ class ProviderTaskRuntimeManager(TaskExecutionRuntime):
                     trigger=record.trigger,
                 )
             result = safe_task_result(result)
-        except Parked:
+        except Parked as parked:
             await self._store.suspend_task(record)
+            announce(self._store.records, parked.wait)
             return
         except Exception:
             await self._failed_attempt(record)
@@ -428,6 +442,8 @@ class ProviderTaskRuntimeManager(TaskExecutionRuntime):
             now=time.time(),
             **outcome,
         )
+        if committed and outcome.get("retry_at") is not None and not isinstance(self._store, RecordWork):
+            publish(self._store, ("task", self._application.name), due_at=outcome["retry_at"])
         return committed
 
     def _cron_task_record(self, compiled: Any, record: CronRecord) -> TaskRecord:
@@ -546,6 +562,9 @@ class ProviderTaskRuntimeManager(TaskExecutionRuntime):
             worker.cancel()
         await asyncio.gather(*workers, return_exceptions=True)
         self._worker = None
+        if self._changes is not None:
+            self._changes.close()
+            self._changes = None
         self._active_jobs.clear()
 
     async def _unwind_start(self) -> None:

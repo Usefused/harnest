@@ -8,7 +8,7 @@ import inspect
 from pathlib import Path
 import re
 import sys
-from typing import Any, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
 import uuid
 
 from .assets import AssetStore
@@ -36,6 +36,7 @@ from .http_routes import (
 from .lifecycle import (
     FrameworkExtensionContext,
     LifecycleListener,
+    _ONLINE_EVAL_ATTRIBUTE,
     _decorator_path_for_phase,
     registrations_for,
 )
@@ -46,6 +47,9 @@ from .storage_registry import CustomStorage, StorageRegistry
 from .memory import MemoryStore
 from .durability import DurabilityCodec, DurabilityStore
 
+if TYPE_CHECKING:
+    from ._eval_policy import OnlineRegistration, Policy
+
 
 _IGNORED_NAMES = frozenset({"__init__.py", ".DS_Store", "__pycache__"})
 _STORAGE_PHASES = frozenset(
@@ -55,8 +59,6 @@ _STORAGE_PHASES = frozenset(
     }
 )
 _DURABILITY_ROLES = {"durability_store": "durability", "durability_codec": "durability_codec"}
-_EVAL_IMPROVEMENT_PHASES = frozenset({"eval_capture", "eval_redact", "eval_online"})
-_EVAL_IMPROVEMENT_FILE = re.compile(r"^root/[^/]+/evals_improvement\.py$")
 _ROOT_EXTENSION_ORIGIN = "root/extensions"
 _PLUGIN_EXTENSION_ORIGIN = re.compile(
     r"^plugins/[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?/extensions$"
@@ -143,7 +145,7 @@ def discover_extension_sources(
         ordered, framework
     )
     remaining = _configure_feedback(remaining, storage)
-    _validate_eval_improvement(remaining, storage)
+    _bind_online_evaluations(remaining, storage, storage_listeners)
     credential_provider, remaining = _create_credential_provider(remaining)
     skill_sources, remaining = _create_skill_sources(remaining)
     http_routes, remaining = _create_http_routes(remaining)
@@ -628,17 +630,54 @@ def _extension_files(root: Path) -> tuple[Path, ...]:
 def _load_listeners(
     path: Path, root: Path, origin: str
 ) -> tuple[LifecycleListener, ...]:
-    """Load only decorated functions and reject aliased listener identities."""
+    """Collect evaluation functions and ordinary hooks in the same lifecycle traversal."""
 
     module = _load_module(path)
     relative = f"{origin}/{path.relative_to(root).as_posix()}"
     found: list[LifecycleListener] = []
     seen: set[int] = set()
     for name, value in vars(module).items():
+        # Keep the evaluation stack unloaded for ordinary lifecycle modules.
+        if inspect.isfunction(value) and _ONLINE_EVAL_ATTRIBUTE in vars(value):
+            if value.__module__ == module.__name__:
+                found.append(_online_listener(value, name, path, root, relative, origin))
+            continue
         found.extend(
             _listeners_from_export(module.__name__, relative, name, value, seen)
         )
     return tuple(found)
+
+
+def _online_listener(
+    policy: Policy, name: str, path: Path, root: Path, relative: str, origin: str
+) -> LifecycleListener:
+    """Require a module-level function the worker can resolve by its original name."""
+    from ._eval_policy import online_registration
+
+    registration = online_registration(policy)
+    if registration is None or origin not in {"root/lifecycle", _ROOT_EXTENSION_ORIGIN}:
+        raise ExtensionDiscoveryError(
+            f"online evaluation {relative}:{name} must be registered in the agent's lifecycle/ tree"
+        )
+    if name != policy.__name__ or name != policy.__qualname__:
+        raise ExtensionDiscoveryError(
+            f"online evaluation {relative}:{name} must be a module-level function exported under its own name"
+        )
+    if registrations_for(policy) or context_registration_for(policy) is not None:
+        raise ExtensionDiscoveryError(f"online evaluation {relative}:{name} cannot also be a lifecycle hook")
+    # Nested folders may have the same name as the actual lifecycle root.
+    # Preserve the directory selected by discovery for worker library imports.
+    bound = replace(registration, source=path.resolve(), project=root.resolve().parent)
+    setattr(policy, _ONLINE_EVAL_ATTRIBUTE, bound)
+    return LifecycleListener(
+        phase="eval_online",
+        callback=policy,
+        order=0,
+        relative_path=relative,
+        line=registration.line,
+        function_name=name,
+        registration_name=registration.store,
+    )
 
 
 def _listeners_from_export(
@@ -774,9 +813,6 @@ def _validate_listener_signature(
     if phase == "framework_extension":
         _validate_framework_extension_factory_signature(relative, name, function)
         return
-    if phase in _EVAL_IMPROVEMENT_PHASES:
-        _validate_single_argument(relative, name, function)
-        return
     if phase in factory_phases:
         _validate_factory_signature(relative, name, function, phase)
         return
@@ -788,20 +824,6 @@ def _validate_listener_signature(
     if len(parameters) != 2 or any(item.kind not in positional for item in parameters):
         raise ExtensionDiscoveryError(
             f"lifecycle listener {relative}:{name} must accept exactly two arguments"
-        )
-
-
-def _validate_single_argument(relative: str, name: str, function: Any) -> None:
-    """Capture rules and redactors receive exactly one value to judge or rewrite."""
-
-    parameters = tuple(inspect.signature(function).parameters.values())
-    positional = {
-        inspect.Parameter.POSITIONAL_ONLY,
-        inspect.Parameter.POSITIONAL_OR_KEYWORD,
-    }
-    if len(parameters) != 1 or parameters[0].kind not in positional:
-        raise ExtensionDiscoveryError(
-            f"eval improvement hook {relative}:{name} must accept exactly one argument"
         )
 
 
@@ -828,25 +850,92 @@ def _configure_feedback(
     return tuple(replace(item, callback=resolved) if item is factory else item for item in listeners)
 
 
-def _validate_eval_improvement(
-    listeners: tuple[LifecycleListener, ...], storage: StorageRegistry
+def _bind_online_evaluations(
+    listeners: tuple[LifecycleListener, ...],
+    storage: StorageRegistry,
+    providers: tuple[LifecycleListener, ...],
 ) -> None:
-    """Bind eval hooks to their reserved file and check the named capture store."""
+    """Link evaluations to factory declarations after all named resources are known."""
+    selected = [item for item in listeners if item.phase == "eval_online"]
+    if not selected:
+        return
+    from ._eval_policy import online_registration
 
-    selected = tuple(item for item in listeners if item.phase in _EVAL_IMPROVEMENT_PHASES)
-    for listener in selected:
-        _require_eval_improvement_file(listener)
-    for phase in sorted(_EVAL_IMPROVEMENT_PHASES):
-        _require_single_hook(phase, selected)
-    for listener in selected:
-        if listener.phase == "eval_capture":
-            _require_capture_store(listener, storage)
-        if listener.phase == "eval_online":
-            from ._eval_online_types import EvaluationStore
-            if not isinstance(storage.custom.get(listener.registration_name or ""), EvaluationStore):
-                raise ExtensionDiscoveryError(
-                    "@lifecycle.evals.online requires a registered EvaluationStore"
-                )
+    if len(selected) > 64:
+        raise ExtensionDiscoveryError("at most 64 online evaluations may be registered")
+    factories = {
+        item.registration_name: item.callback for item in providers if item.phase == "custom_store"
+    }
+    owners: dict[str, str] = {}
+    for item in selected:
+        registration = online_registration(item.callback)
+        if registration is None:
+            raise ExtensionDiscoveryError(f"invalid online evaluation {item.identity}")
+        if registration.name in owners:
+            raise ExtensionDiscoveryError(
+                f"duplicate online evaluation {registration.name!r}: "
+                f"{owners[registration.name]} and {item.identity}"
+            )
+        owners[registration.name] = item.identity
+        _validate_online_store(item, storage, registration)
+        # Only factory declarations cross the discovery boundary. Never bind a
+        # live agent connection to a worker running on another event loop.
+        bound = replace(
+            registration,
+            store_factory=factories[registration.store],
+            registry_factory=factories.get(registration.registry),
+        )
+        setattr(item.callback, _ONLINE_EVAL_ATTRIBUTE, bound)
+
+
+def _validate_online_store(
+    listener: LifecycleListener, storage: StorageRegistry, registration: OnlineRegistration
+) -> None:
+    """Require a compatible save method or a structural capture destination."""
+    from ._eval_capture import CaptureStore
+
+    name = registration.store
+    value = storage.custom.get(name)
+    if value is None:
+        raise ExtensionDiscoveryError(
+            f"{listener.identity} requires @lifecycle.storage.custom({name!r})"
+        )
+    if not isinstance(value, CaptureStore) and not _accepts_evaluation_record(value):
+        raise ExtensionDiscoveryError(
+            f"{listener.identity} requires a CaptureStore or a custom store {name!r} implementing save_evaluation(record)"
+        )
+    if any(metric.metered for metric in registration.options.metrics):
+        if not callable(getattr(value, "reserve_call", None)):
+            raise ExtensionDiscoveryError(
+                f"{listener.identity} requires a store implementing reserve_call for metered evaluation"
+            )
+    if registration.registry is not None:
+        _validate_online_registry(listener, storage, registration.registry)
+
+
+def _accepts_evaluation_record(store: CustomStorage) -> bool:
+    """Check synchronous and asynchronous writers without exercising customer storage."""
+    save = getattr(store, "save_evaluation", None)
+    if not callable(save) or inspect.isgeneratorfunction(save) or inspect.isasyncgenfunction(save):
+        return False
+    try:
+        inspect.signature(save).bind(object())
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _validate_online_registry(
+    listener: LifecycleListener, storage: StorageRegistry, name: str
+) -> None:
+    """Reject missing or asynchronous registry bindings before launching a worker."""
+    from ._eval_observations import EvaluationRegistry
+
+    resolver = storage.custom.get(name)
+    if not isinstance(resolver, EvaluationRegistry) or inspect.iscoroutinefunction(resolver.resolve):
+        raise ExtensionDiscoveryError(
+            f"{listener.identity} requires a custom EvaluationRegistry {name!r} with synchronous resolve"
+        )
 
 
 def _require_single_hook(
@@ -859,43 +948,6 @@ def _require_single_hook(
         raise ExtensionDiscoveryError(
             f"@lifecycle.{_decorator_path_for_phase(phase)} may be declared once; "
             f"found {', '.join(item.identity for item in matches)}"
-        )
-
-
-def _require_eval_improvement_file(listener: LifecycleListener) -> None:
-    """Keep deletion of lifecycle/evals_improvement.py a guaranteed off switch."""
-
-    # Only the application's own lifecycle root may own production capture;
-    # extension packages are refused earlier as an unsupported phase.
-    if _EVAL_IMPROVEMENT_FILE.fullmatch(listener.relative_path):
-        return
-    raise ExtensionDiscoveryError(
-        authoring_guidance(
-            f"@lifecycle.{_decorator_path_for_phase(listener.phase)} in "
-            f"{listener.identity} must live in lifecycle/evals_improvement.py",
-            expected="eval improvement hooks only in lifecycle/evals_improvement.py",
-            fix="Move the function into lifecycle/evals_improvement.py; deleting "
-            "that file then switches eval improvement off.",
-        )
-    )
-
-
-def _require_capture_store(listener: LifecycleListener, storage: StorageRegistry) -> None:
-    """Fail at compile time when the rule names a missing or unsuitable store."""
-
-    from .eval_capture import CaptureStore
-
-    name = listener.registration_name or ""
-    value = storage.custom.get(name)
-    if value is None:
-        raise ExtensionDiscoveryError(
-            f"@lifecycle.evals.capture in {listener.identity} names store {name!r}, "
-            f"but no @lifecycle.storage.custom({name!r}) provider is registered"
-        )
-    if not isinstance(value, CaptureStore):
-        raise ExtensionDiscoveryError(
-            f"custom storage {name!r} used by {listener.identity} must implement "
-            "harnest.eval_capture.CaptureStore (append and list)"
         )
 
 
@@ -968,6 +1020,21 @@ def _validate_factory_signature(
         )
 
 
+def _retired_evaluation_api(error: Exception) -> bool:
+    """Give actionable upgrade guidance without echoing authored exception text."""
+    modules = ("harnest.eval_online", "harnest.eval_capture", "harnest.evaluation")
+    if isinstance(error, AttributeError):
+        return error.name == "evals" and error.obj is sys.modules.get("harnest.lifecycle")
+    if not isinstance(error, ImportError):
+        return False
+    if error.name in modules:
+        return True
+    # Python gives the package name for a failed from-import.
+    if error.name == "harnest.lifecycle":
+        return "'evals'" in str(error)
+    return error.name == "harnest" and any(repr(name.split(".")[-1]) in str(error) for name in modules)
+
+
 def _load_module(path: Path) -> Any:
     """Load one lifecycle module, binding extension-owned files inside their extension package namespace."""
     extension_module_name = _resolve_extension_submodule(path)
@@ -982,6 +1049,11 @@ def _load_module(path: Path) -> Any:
         spec.loader.exec_module(module)
     except Exception as exc:
         sys.modules.pop(module_name, None)
+        if _retired_evaluation_api(exc):
+            raise ExtensionDiscoveryError(
+                f"{path} uses a retired evaluation API. Run harnest upgrade AGENT_DIR "
+                "to preview conversion to @evals.online."
+            ) from exc
         failure = _format_extension_import_failure(exc, in_entrypoint=False)
         raise ExtensionDiscoveryError(
             f"failed to import extension {path} with {failure}"

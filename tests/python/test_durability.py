@@ -10,6 +10,7 @@ from typing import Any
 from harnest._durability_records import DurableRecords
 from harnest._durability_validation import prefix_upper_bound
 from harnest.durability import (
+    ClaimControls,
     DurabilityCodecError,
     DurabilityTierError,
     MemoryDurabilityStore,
@@ -76,6 +77,24 @@ class _TierOneStore:
 
 class DurableRecordsTests(unittest.IsolatedAsyncioTestCase):
     """The gateway encrypts values, enforces tiers and keeps payloads out of errors."""
+
+    async def test_idle_polls_stay_quiet_but_claims_and_failures_are_audited(self) -> None:
+        """Only a real lease acquisition counts as a committed claim."""
+        records = DurableRecords(MemoryDurabilityStore())
+        logger = "harnest.agent.durability.audit"
+        await records.put_record("tool", "private-key", 1, due_at=2.0)
+        with self.assertNoLogs(logger, level="DEBUG"):
+            self.assertEqual(await records.claim_due_records("tool", now=1, lease_seconds=5, limit=1), ())
+            limited = await records.controlled(
+                "task.example", ClaimControls(concurrency_key="queue"), now=1, lease_seconds=5, limit=1
+            )
+            self.assertEqual(limited, ())
+        with self.assertLogs(logger, level="INFO") as logs:
+            await records.claim_due_records("tool", now=2, lease_seconds=5, limit=1)
+            with self.assertRaises(ValueError):
+                await records.claim_due_records("tool", now=3, lease_seconds=0, limit=1)
+        self.assertEqual([(r.operation, r.outcome) for r in logs.records],
+                         [("durability.claim", "committed"), ("durability.claim", "failed")])
 
     async def test_codec_keeps_plaintext_out_of_the_store(self) -> None:
         store = MemoryDurabilityStore()

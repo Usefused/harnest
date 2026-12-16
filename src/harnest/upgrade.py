@@ -2523,6 +2523,8 @@ def _verify_action_destination(root: Path, action: UpgradeAction) -> None:
     if action.destination is not None:
         destination = root / action.destination
         _verify_contained_target(root, destination)
+        if destination.parent.exists() and not destination.parent.is_dir():
+            raise UpgradeError(f"upgrade destination parent changed after planning: {action.destination}")
         # Package destinations can currently be children of the legacy lifecycle
         # tree, which is moved away first. All other destinations must stay absent.
         vacated = action.kind == "relocate_extension" and lifecycle_directory(root) == root / "extensions"

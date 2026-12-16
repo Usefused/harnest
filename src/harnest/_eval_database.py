@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 import json
 from pathlib import Path
 import re
+import sqlite3
 import time
 from typing import Any
 
 from ._eval_online_types import EvaluationPage, EvaluationResult, bounded, _code
-from ._sql_transactions import PostgresTransactions, Query, SQLiteTransactions
-from .eval_capture import CaptureRecord, _utc
+from ._sql_transactions import PostgresTransactions, SQLiteTransactions
+from ._eval_jobs import _EvaluationJobs, _flags, _where
+from ._eval_capture import CaptureRecord, _utc
 from .logging import get_logger
 
 _AUDIT = get_logger("eval.online.audit")
@@ -43,6 +43,32 @@ CREATE TABLE IF NOT EXISTS harnest_judge_budget (
 """
 
 
+# Existing deployments already have harnest_online. Add nullable provenance and
+# initially due job state without rewriting stored payloads or changing row IDs.
+_ONLINE_COLUMNS = {
+    "response_id": "TEXT",
+    "configuration": "TEXT",
+    "policy_version": "TEXT",
+    "available_at": "BIGINT NOT NULL DEFAULT 0",
+    "lease_token": "TEXT",
+    "attempts": "BIGINT NOT NULL DEFAULT 0",
+}
+_ONLINE_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS harnest_online_config ON harnest_online"
+    "(space,agent,configuration,policy_version,completed DESC,response DESC)",
+    "CREATE INDEX IF NOT EXISTS harnest_online_due ON harnest_online"
+    "(space,agent,available_at,completed,response) WHERE mode='defer'",
+)
+_POSTGRES_UPGRADE = (
+    "".join(
+        f"ALTER TABLE harnest_online ADD COLUMN IF NOT EXISTS {column} {kind};"
+        for column, kind in _ONLINE_COLUMNS.items()
+    )
+    + ";".join(_ONLINE_INDEXES)
+    + ";"
+)
+
+
 def _page_boundary(cursor: str) -> tuple[int, str]:
     """Validate a keyset marker before binding it as SQL parameters."""
     if not re.fullmatch(r"[0-9]{1,18}:[A-Za-z0-9_.~-]{1,256}", cursor):
@@ -51,13 +77,8 @@ def _page_boundary(cursor: str) -> tuple[int, str]:
     return int(timestamp), identity
 
 
-class _EvaluationDatabase(ABC):
+class _EvaluationDatabase(_EvaluationJobs):
     """Keep every operation within one explicitly named deployment namespace."""
-
-    @abstractmethod
-    def _transaction(self, *, write: bool) -> AbstractAsyncContextManager[Query]:
-        """Obtain an atomic set of parameterized SQL operations."""
-        ...
 
     def _configure(self, namespace: str, retention_days: int) -> None:
         """Require a deployment scope even for a shared database."""
@@ -162,11 +183,8 @@ class _EvaluationDatabase(ABC):
         return bool(rows)
 
     async def save_evaluation(self, result: EvaluationResult) -> bool:
-        """Commit a pending assignment or scored outcome once per response."""
-        scored = any(item.score is not None for item in result.scores)
-        errors = result.reason in {"policy_error", "projection_error"} or any(
-            item.status in {"error", "timeout"} for item in result.scores
-        )
+        """Commit each new result and its indexed policy identity atomically."""
+        scored, errors = _flags(result)
         async with self._transaction(write=True) as db:
             await db(
                 "DELETE FROM harnest_online WHERE space=? AND (agent,response) IN "
@@ -177,20 +195,24 @@ class _EvaluationDatabase(ABC):
             )
             rows = await db(
                 "INSERT INTO harnest_online(space,agent,response,completed,revision,reason,mode,"
-                "selected,scored,errors,expires,payload) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
+                "selected,scored,errors,expires,payload,configuration,policy_version,response_id) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(space,agent,response) DO NOTHING RETURNING 1",
                 self._space,
                 result.agent,
-                result.response_id,
+                result.record_id,
                 result.completed_at,
                 result.revision,
                 result.reason,
                 result.mode,
                 int(result.selected),
-                int(scored),
-                int(errors),
+                scored,
+                errors,
                 result.completed_at // 1000 + self._ttl,
                 result.model_dump_json(),
+                result.configuration,
+                result.policy_version,
+                result.response_id,
             )
         return bool(rows)
 
@@ -198,24 +220,30 @@ class _EvaluationDatabase(ABC):
         self,
         agent: str,
         *,
+        configuration: str | None = None,
+        policy_version: str | None = None,
         revision: str | None = None,
         reason: str | None = None,
         mode: str | None = None,
         cursor: str | None = None,
         limit: int = 25,
     ) -> EvaluationPage:
-        """Compute totals and fetch one page from a single consistent snapshot."""
+        """Filter both coverage and keyset pages by the same store-side predicates."""
         bounded(limit, 1, 100)
-        where = "space=? AND agent=? AND expires>?"
-        values: list[Any] = [self._space, agent, int(time.time())]
-        for key, value in (("revision", revision), ("reason", reason), ("mode", mode)):
-            if value is not None:
-                where += f" AND {key}=?"
-                values.append(value)
+        extra, filters = _where(
+            configuration=configuration,
+            policy_version=policy_version,
+            revision=revision,
+            reason=reason,
+            mode=mode,
+        )
+        where = "space=? AND agent=? AND expires>?" + extra
+        values: list[Any] = [self._space, agent, int(time.time()), *filters]
         async with self._transaction(write=False) as db:
             totals = await db(
                 "SELECT COUNT(*),COALESCE(SUM(selected),0),COALESCE(SUM(scored),0),"
-                "COALESCE(SUM(errors),0),COUNT(CASE WHEN mode='defer' THEN 1 END) "
+                "COALESCE(SUM(errors),0),COUNT(CASE WHEN mode='defer' THEN 1 END),"
+                "COUNT(DISTINCT COALESCE(response_id,response)) "
                 "FROM harnest_online WHERE " + where,
                 *values,
             )
@@ -231,11 +259,11 @@ class _EvaluationDatabase(ABC):
             )
         items = tuple(EvaluationResult.model_validate_json(r[0]) for r in rows[:limit])
         boundary = (
-            f"{items[-1].completed_at}:{items[-1].response_id}"
+            f"{items[-1].completed_at}:{items[-1].record_id}"
             if len(rows) > limit
             else None
         )
-        eligible, selected, scored, errors, pending = totals[0]
+        eligible, selected, scored, errors, pending, responses = totals[0]
         return EvaluationPage(
             items=items,
             eligible=eligible,
@@ -243,6 +271,7 @@ class _EvaluationDatabase(ABC):
             scored=scored,
             errors=errors,
             pending=pending,
+            responses=responses,
             next_cursor=boundary,
         )
 
@@ -251,6 +280,16 @@ class SQLiteEvalStore(SQLiteTransactions, _EvaluationDatabase):
     """Keep captures and evaluation results on one persistent host."""
 
     _schema = _SCHEMA
+
+    @staticmethod
+    def _migrate(db: sqlite3.Connection) -> None:
+        """Install new columns and indexes under the existing immediate setup transaction."""
+        existing = {row[1] for row in db.execute("PRAGMA table_info(harnest_online)")}
+        for name, definition in _ONLINE_COLUMNS.items():
+            if name not in existing:
+                db.execute(f"ALTER TABLE harnest_online ADD COLUMN {name} {definition}")
+        for statement in _ONLINE_INDEXES:
+            db.execute(statement)
 
     def __init__(
         self, path: str | Path, *, namespace: str, retention_days: int = 30
@@ -263,11 +302,14 @@ class SQLiteEvalStore(SQLiteTransactions, _EvaluationDatabase):
 class PostgresEvalStore(PostgresTransactions, _EvaluationDatabase):
     """Share captures, scores and judge budgets across application replicas."""
 
-    _schema = _SCHEMA
+    _schema = _SCHEMA + _POSTGRES_UPGRADE
+    _claim_lock = " FOR UPDATE SKIP LOCKED"
+    _fresh_token = "gen_random_uuid()::text"
     _schema_lock = 489867841435466311
     _checks = (
         "SELECT space,id,conversation,captured,expires,payload FROM harnest_captures LIMIT 0",
-        "SELECT space,agent,response,completed,revision,reason,mode,selected,scored,errors,expires,payload FROM harnest_online LIMIT 0",
+        "SELECT space,agent,response,completed,revision,reason,mode,selected,scored,errors,expires,payload,"
+        "response_id,configuration,policy_version,available_at,lease_token,attempts FROM harnest_online LIMIT 0",
         "SELECT space,agent,day,used FROM harnest_judge_budget LIMIT 0",
     )
 

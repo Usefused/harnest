@@ -14,10 +14,11 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-from harnest import lifecycle
+from harnest import evals
+from harnest._eval_worker import WorkerGroup
 from harnest._eval_scoring import selected
-from harnest.eval_capture import CaptureRecord, ToolActivity
-from harnest.eval_online import (
+from harnest.evals import CaptureRecord, ToolActivity
+from harnest.evals import (
     AssignedMetric,
     EvaluationAssignment,
     EvaluationDecision as Decision,
@@ -269,55 +270,55 @@ class OnlineTests(unittest.TestCase):
         """Serve the test driver with independent evaluation and request deadlines."""
         listeners = []
         if selector:
-            rule = lifecycle.evals.online(store="quality", **policy)(selector)
-            listeners.append(
-                SimpleNamespace(
-                    phase="eval_online", callback=rule, registration_name="quality"
-                )
-            )
+            @evals.online(name="online", store="quality", **policy)
+            def choose(event):
+                return selector(event)
+
+            listeners.append(SimpleNamespace(phase="eval_online", callback=choose))
         if capture:
-            save = lifecycle.evals.capture(
-                store="quality", conversation_secret=b"a" * 32
-            )(lambda event: True)
-            listeners.append(
-                SimpleNamespace(
-                    phase="eval_capture", callback=save, registration_name="quality"
-                )
+            @evals.online(name="captures", store="quality", conversation_secret=b"a" * 32)
+            def retain(event):
+                return evals.capture(tool_calls=event.tool_calls, conversation_id=event.conversation_id)
+
+            listeners.append(SimpleNamespace(phase="eval_online", callback=retain))
+
+        # Local selector probes close over test state. Exercise the real IPC path in DiscoveryTests.
+        self.group = WorkerGroup([listener.callback for listener in listeners], {"quality": self.store})
+        self.group.start = lambda: None
+        with patch("harnest._eval_online_runtime.ProcessDispatcher", return_value=self.group):
+            return create_neutral_app(
+                self.driver,
+                request_timeout=request_timeout,
+                lifecycle_extensions=listeners,
+                custom_stores={"quality": self.store},
+                authenticator=Auth(),
+                playground_enabled=False,
             )
-        return create_neutral_app(
-            self.driver,
-            request_timeout=request_timeout,
-            lifecycle_extensions=listeners,
-            custom_stores={"quality": self.store},
-            authenticator=Auth(),
-            playground_enabled=False,
-        )
 
     def test_discovery_and_invalid_settings(self):
         write_session_store(self.root)
         tree = self.root / "lifecycle"
-        code = """from harnest import lifecycle
-from harnest.eval_online import EvaluationDecision
-@lifecycle.evals.online(store="quality")
-def select(event): return EvaluationDecision.skip()
+        code = """from harnest import evals
+@evals.online(name="test", store="quality")
+def first(event): return None
 """
         file = tree / "evals_improvement.py"
         file.write_text(code)
-        with self.assertRaisesRegex(ExtensionDiscoveryError, "EvaluationStore"):
+        with self.assertRaisesRegex(ExtensionDiscoveryError, "storage.custom"):
             discover_extensions(tree, framework="adk")
         (tree / "quality.py").write_text(f"""from harnest import lifecycle
-from harnest.eval_online import SQLiteEvalStore
+from harnest.evals import SQLiteEvalStore
 @lifecycle.storage.custom("quality")
 def database(): return SQLiteEvalStore({str(self.root / "db")!r},namespace="prod")
 """)
         config = discover_extensions(tree, framework="adk")
         self.assertIn("eval_online", [item.phase for item in config.listeners])
-        file.write_text(code + code.replace("def select", "def again"))
-        with self.assertRaisesRegex(ExtensionDiscoveryError, "declared once"):
+        file.write_text(code + code.replace("def first", "def second"))
+        with self.assertRaisesRegex(ExtensionDiscoveryError, "duplicate online evaluation"):
             discover_extensions(tree, framework="adk")
-        file.rename(tree / "bad.py")
-        with self.assertRaisesRegex(ExtensionDiscoveryError, "evals_improvement"):
-            discover_extensions(tree, framework="adk")
+        file.write_text(code)
+        file.rename(tree / "quality_checks.py")
+        self.assertIn("eval_online", [item.phase for item in discover_extensions(tree, framework="adk").listeners])
         with patch.dict(os.environ, OPENAI_BASE_URL="https://gateway.invalid/v1"):
             judge = Judge("model", "rubric")
         for kw in (
@@ -326,7 +327,7 @@ def database(): return SQLiteEvalStore({str(self.root / "db")!r},namespace="prod
             dict(metrics=[Metric("completed", lambda e: 0)]),
         ):
             with self.assertRaises(ValueError):
-                lifecycle.evals.online(store="quality", **kw)
+                evals.online(name="test", store="quality", **kw)
 
     def test_deterministic_selection(self):
         for rate in (True, -0.1, 1.1, float("nan")):
@@ -346,7 +347,7 @@ def database(): return SQLiteEvalStore({str(self.root / "db")!r},namespace="prod
             with self.subTest(metrics=metrics), self.assertRaises((TypeError, ValueError)):
                 Decision.defer(metrics=metrics)
         with self.assertRaises(ValueError):
-            lifecycle.evals.online(store="quality", conversation_secret=b"short")
+            evals.online(name="test", store="quality", conversation_secret=b"short")
         with self.assertRaises(ValueError):
             Decision("rule", ("completed",), "test", retain_evidence=True)
         with self.assertRaises(TypeError):
@@ -363,7 +364,7 @@ def database(): return SQLiteEvalStore({str(self.root / "db")!r},namespace="prod
         )
         with (
             patch.object(self.store, "reserve_call", new_callable=AsyncMock) as reserve,
-            patch("harnest._eval_online_runtime.scores", new_callable=AsyncMock) as score,
+            patch("harnest._eval_worker.scores", new_callable=AsyncMock) as score,
             patch("harnest._eval_exports.OnlineExports.publish") as publish,
             TestClient(app) as client,
         ):
@@ -428,7 +429,7 @@ def database(): return SQLiteEvalStore({str(self.root / "db")!r},namespace="prod
             for action in decisions:
                 client.post("/responses", json={"input": "question", "metadata": {"action": action}}).raise_for_status()
         page = asyncio.run(self.store.evaluations("fake-agent"))
-        self.assertEqual((page.eligible, page.selected, page.pending, page.scored, page.errors), (3, 2, 1, 1, 1))
+        self.assertEqual((page.eligible, page.selected, page.pending, page.scored, page.errors), (2, 2, 1, 1, 0))
         pending = next(row for row in page.items if row.mode == "defer")
         self.assertIsNone(pending.assignment.evidence)
 
@@ -462,7 +463,7 @@ def database(): return SQLiteEvalStore({str(self.root / "db")!r},namespace="prod
 
     def test_capture_only_and_grouped_conversations(self):
         with TestClient(self.app(capture=True)) as client:
-            self.assertNotIn(
+            self.assertIn(
                 "onlineEvaluations", client.get("/agent").json()["endpoints"]
             )
             first = client.post("/responses", json={"input": "question"}).json()
@@ -567,7 +568,7 @@ def database(): return SQLiteEvalStore({str(self.root / "db")!r},namespace="prod
                     pass
                 socket.send_json({"type": "session.close"})
         result = asyncio.run(self.store.evaluations("fake-agent"))
-        self.assertEqual((result.eligible, result.selected), (2, 0))
+        self.assertEqual((result.eligible, result.selected), (0, 0))
         self.assertCountEqual(transports, ["stream", "live"])
         self.assertEqual(asyncio.run(self.store.list()), [])
 
@@ -585,7 +586,8 @@ def database(): return SQLiteEvalStore({str(self.root / "db")!r},namespace="prod
                 "hello",
             )
         result = asyncio.run(self.store.evaluations("fake-agent"))
-        self.assertEqual(result.items[0].reason, "projection_error")
+        self.assertEqual(self.group.workers[0].failed, 1)
+        self.assertFalse(result.items)
         self.assertEqual(result.selected, 0)
 
     def test_selection_is_independent_of_capture_and_survives_bad_rules(self):
@@ -603,10 +605,9 @@ def database(): return SQLiteEvalStore({str(self.root / "db")!r},namespace="prod
                     json={"input": "prompt", "metadata": {"sensitive": flag}},
                 ).raise_for_status()
         page = asyncio.run(self.store.evaluations("fake-agent"))
-        self.assertEqual(
-            {item.reason for item in page.items}, {"policy_error", "sensitive"}
-        )
-        self.assertEqual((page.selected, page.errors), (0, 1))
+        worker = self.group.workers[0]
+        self.assertEqual((worker.failed, worker.skipped), (1, 1))
+        self.assertEqual((page.selected, page.eligible), (0, 0))
         self.assertEqual(len(asyncio.run(self.store.list())), 2)
 
     def test_saturation_never_waits_for_judge_or_replays_agent(self):

@@ -53,7 +53,7 @@ class InitExampleTests(unittest.TestCase):
     def test_added_eval_presets_validate_with_native_adk(self):
         """Real CLI output must satisfy both Harnest discovery and ADK's metric contracts."""
         from google.adk.evaluation.eval_metrics import PrebuiltMetrics
-        from harnest.evaluation import eval_config
+        from harnest.evals import eval_config
 
         catalog = json.loads((_ROOT / "cmd/harnest/eval_scaffolds.json").read_text())
         builtins = {item["id"] for item in catalog if item["id"] != "custom"}
@@ -85,7 +85,7 @@ class InitExampleTests(unittest.TestCase):
 
     def _check_custom_eval_stub(self, root):
         """A custom scaffold is importable but cannot silently pass an unimplemented score."""
-        from harnest.evaluation import MetricContext, MetricScore
+        from harnest.evals import MetricContext, MetricScore
 
         path = root / "lib" / "company_quality.py"
         exported = runpy.run_path(str(path))
@@ -94,7 +94,7 @@ class InitExampleTests(unittest.TestCase):
         with self.assertRaises(NotImplementedError):
             asyncio.run(exported["company_quality"](None, [], None, None))
         self.assertEqual(discover_evals(root / "agent.py").eval_sets, ())
-        self.assertFalse((root / "evals" / "test_config.json").exists())
+        self.assertFalse((root / "tests/evals" / "test_config.json").exists())
 
     def _compile_scaffold(self, root, framework):
         """Apply generated non-secret settings as the CLI does before compiling."""
@@ -125,7 +125,7 @@ class InitExampleTests(unittest.TestCase):
             # Native-format extension directories are ignored as a whole, too.
             if any(part.startswith("_") for part in path.relative_to(root).parts):
                 path.write_text(source + '\nraise AssertionError("ignored sample imported")\n', encoding="utf-8")
-        sample = json.loads((root / "evals" / "_example.evalset.json").read_text())
+        sample = json.loads((root / "tests/evals" / "_example.evalset.json").read_text())
         self.assertEqual(sample["eval_set_id"], "starter")
 
     def test_renamed_samples_satisfy_the_managed_contract(self):
@@ -211,7 +211,7 @@ class InitExampleTests(unittest.TestCase):
             "cron/_example.py": "cron/daily_report.py",
             "extensions/_example": "extensions/starter_runtime",
             "skills/_example": "skills/getting-started",
-            "evals/_example.evalset.json": "evals/starter.evalset.json",
+            "tests/evals/_example.evalset.json": "tests/evals/starter.evalset.json",
             "sandbox/_example.py": "sandbox/calculations.py",
         }
         for source, destination in paths.items():

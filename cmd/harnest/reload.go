@@ -163,7 +163,7 @@ func (a *application) reloadBundleAndPython(
 // servePython includes the scorer when the Playground has a runnable suite.
 // Ignore scaffold placeholders so agents without suites use the runtime environment.
 func (a *application) servePython(command *cobra.Command, bundle engine.Bundle) (pythonSelection, error) {
-	entries, err := optionalRegularDirectoryEntries(filepath.Join(bundle.Directory, "evals"))
+	entries, err := optionalRegularDirectoryEntries(filepath.Join(bundle.Directory, "tests", "evals"))
 	if err != nil {
 		return pythonSelection{}, err
 	}

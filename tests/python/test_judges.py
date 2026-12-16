@@ -13,9 +13,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from harnest import decisions as d, eval_online, judges
-from harnest.eval_capture import CaptureRecord
-from harnest.evaluation import metric
+from harnest import decisions as d, evals, judges
+from harnest.evals import CaptureRecord
+from harnest.evals import metric
 
 
 TRIAGE = d.DecisionDefinition(
@@ -79,13 +79,13 @@ class BoundJudgeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await steps.score(state), 1)
             turn = CaptureRecord("row", datetime.now(timezone.utc).isoformat(), "agent", "turn", ("rule",),
                                  "completed", "private", "private", content="redacted")
-            metrics = [eval_online.Metric.from_judge(steps), eval_online.Metric("alias", steps)]
-            results = await eval_online.evaluate_capture(
-                turn, metrics=metrics, project=lambda e: eval_online.Evidence("invoice", "billing")
+            metrics = [evals.Metric.from_judge(steps), evals.Metric("alias", steps)]
+            results = await evals.evaluate_capture(
+                turn, metrics=metrics, project=lambda e: evals.Evidence("invoice", "billing")
             )
             self.assertEqual([result.score for result in results], [1, 1])
             self.assertEqual(results[0].version, "v2")
-            hidden = await eval_online.evaluate_capture(turn, metrics=metrics, project=lambda e: None)
+            hidden = await evals.evaluate_capture(turn, metrics=metrics, project=lambda e: None)
             self.assertEqual(hidden[0].status, "missing_evidence")
         self.assertEqual(seen, [state] * 4)
 
@@ -106,9 +106,9 @@ class BoundJudgeTests(unittest.IsolatedAsyncioTestCase):
         local = judges.Judge.function("steps", lambda state: 0.4, metered=False)
         remote = AsyncMock(return_value=1)
         store = SimpleNamespace(reserve_call=AsyncMock(return_value=False))
-        metrics = [eval_online.Metric("remote", judges.Judge.function("service", remote)),
-                   eval_online.Metric.from_judge(local)]
-        blocked, scored = await eval_online.evaluate_capture(
+        metrics = [evals.Metric("remote", judges.Judge.function("service", remote)),
+                   evals.Metric.from_judge(local)]
+        blocked, scored = await evals.evaluate_capture(
             turn, metrics=metrics, project=lambda text: text, store=store, max_calls_per_day=1
         )
         self.assertEqual((blocked.status, scored.score), ("budget", 0.4))
@@ -144,7 +144,7 @@ class BoundJudgeTests(unittest.IsolatedAsyncioTestCase):
         options = {"billing": "Billing", "other": "Other"}
         route = judges.Judge.choice("team", options=options, **args)
         self.assertEqual(await route.evaluate({}), judges.Judgment("billing", None, 0.7))
-        for register in (metric, eval_online.Metric.from_judge):
+        for register in (metric, evals.Metric.from_judge):
             with self.assertRaisesRegex(ValueError, "expected"):
                 register(route)
         scored = judges.Judge.choice("team", options=options, expected="other", **args)
@@ -156,7 +156,7 @@ class BoundJudgeTests(unittest.IsolatedAsyncioTestCase):
 
 class JudgeTests(unittest.IsolatedAsyncioTestCase):
     def test_openai_configuration_is_required_and_model_override_keeps_endpoint(self):
-        self.assertIs(eval_online.Judge, judges.Judge)
+        self.assertIs(evals.Judge, judges.Judge)
         with patch.dict(os.environ, {}, clear=True):
             with self.assertRaisesRegex(ValueError, "OPENAI_MODEL"):
                 judges.Judge(rubric="Rate")
@@ -168,7 +168,7 @@ class JudgeTests(unittest.IsolatedAsyncioTestCase):
                 judges.Judge("openai/team/large", "Rate").model, "openai/team/large"
             )
             with self.assertRaisesRegex(ValueError, "rubric"):
-                eval_online.Metric("quality", judges.Judge())
+                evals.Metric("quality", judges.Judge())
 
     async def test_one_shared_provider_supports_typed_routing_and_rubric_scoring(self):
         with patch.dict(os.environ, ENV, clear=True):
@@ -290,7 +290,7 @@ class JudgeTests(unittest.IsolatedAsyncioTestCase):
     async def test_decision_metrics_only_see_projected_evidence_and_share_budget(self):
         with patch.dict(os.environ, ENV):
             judge = judges.Judge()
-        metric = eval_online.Metric(
+        metric = evals.Metric(
             "quality", judges.DecisionJudge(registry(judge), "triage", "quality")
         )
         turn = CaptureRecord(
@@ -305,20 +305,20 @@ class JudgeTests(unittest.IsolatedAsyncioTestCase):
             content="redacted",
         )
         with tempfile.TemporaryDirectory() as tmp:
-            store = eval_online.SQLiteEvalStore(Path(tmp) / "test.db", namespace="test")
+            store = evals.SQLiteEvalStore(Path(tmp) / "test.db", namespace="test")
             await store.start()
             try:
                 options = dict(store=store, max_calls_per_day=1, metrics=[metric])
                 with self.assertRaises(ValueError):
-                    await eval_online.evaluate_capture(turn, **options)
-                options["project"] = lambda e: eval_online.Evidence("safe", "approved")
+                    await evals.evaluate_capture(turn, **options)
+                options["project"] = lambda e: evals.Evidence("safe", "approved")
                 with patch.object(
                     judge,
                     "_request",
                     return_value='{"team":"billing","quality":1,"ready":0.5}',
                 ) as send:
-                    (first,) = await eval_online.evaluate_capture(turn, **options)
-                    (second,) = await eval_online.evaluate_capture(turn, **options)
+                    (first,) = await evals.evaluate_capture(turn, **options)
+                    (second,) = await evals.evaluate_capture(turn, **options)
                     self.assertEqual(first.score, 0.5)
                     self.assertEqual(second.status, "budget")
                     send.assert_awaited_once()

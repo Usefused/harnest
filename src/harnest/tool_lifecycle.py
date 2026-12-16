@@ -18,6 +18,7 @@ from typing import Any, TypeVar
 from .lifecycle import LifecycleListener
 from .lifecycle_transition import Finish, Next, TransitionContext, UNCHANGED
 from ._annotations import preserve_wrapped_annotations
+from ._eval_observations import _Attempt, active_observations
 from ._subagent_owner import tool_owner_scope
 
 
@@ -202,20 +203,27 @@ def _tool_lifecycle_pipeline_scope(pipeline: ToolLifecyclePipeline) -> Iterator[
 
 
 def wrap_lifecycle_tool(function: F) -> F:
-    """Wrap an authored tool without changing its inspected public signature."""
+    """Apply local tool policy and optional observation once per call."""
+
+    return _wrap_lifecycle_tool(function, local=True)
+
+
+def _wrap_lifecycle_tool(function: F, *, local: bool) -> F:
+    """The outer MCP boundary owns remote observations, including early finishes."""
 
     if getattr(function, "__harnest_tool_lifecycle_wrapped__", False):
         return function
-    wrapped = _wrap_async_tool(function) if inspect.iscoroutinefunction(function) else _wrap_sync_tool(function)
+    wrapped = _wrap_async_tool(function, local) if inspect.iscoroutinefunction(function) else _wrap_sync_tool(function)
     setattr(wrapped, "__harnest_tool_lifecycle_wrapped__", True)
     return wrapped
 
 
-def _wrap_async_tool(function: F) -> F:
-    """Route an asynchronous managed call through the active pipeline."""
+def _wrap_async_tool(function: F, local: bool) -> F:
+    """Route managed calls through the journal before observing real executions."""
 
     @functools.wraps(function)
     async def invoke(*args: Any, **kwargs: Any) -> Any:
+        """Place observation inside journal replay so cached results cannot count twice."""
         from .agent_principal import require_capability
 
         require_capability(invoke, name=function.__name__)
@@ -223,15 +231,37 @@ def _wrap_async_tool(function: F) -> F:
         async with tool_owner_scope():
             from ._journal import tool_result
 
-            pipeline = _ACTIVE_TOOL_PIPELINE.get()
-            if pipeline is None:
-                return await tool_result(function, lambda: function(*args, **kwargs))
-            request = ToolCallRequest(function.__name__, tuple(args), kwargs)
+            return await tool_result(function, lambda: execute(args, kwargs))
 
-            async def handler(updated: ToolCallRequest) -> Any:
-                return await function(*updated.args, **dict(updated.kwargs))
+    async def execute(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+        """Observe local execution without suppressing nested calls to other tools."""
+        observations = active_observations() if local else None
+        attempt = observations.begin(function.__name__) if observations else None
+        try:
+            result = await dispatch(args, kwargs, attempt)
+        except BaseException as error:
+            if attempt:
+                attempt.exception(error, attempt.dispatched)
+            raise
+        if attempt:
+            attempt.returned(result, attempt.dispatched)
+        return result
 
-            return await tool_result(function, lambda: pipeline.run(request, handler, _tool_context(request.name)))
+    async def dispatch(args: tuple[Any, ...], kwargs: dict[str, Any], attempt: _Attempt | None) -> Any:
+        """Mark the handler boundary separately from a short circuit in a hook."""
+        pipeline = _ACTIVE_TOOL_PIPELINE.get()
+        if pipeline is None:
+            if attempt:
+                attempt.dispatched = True
+            return await function(*args, **kwargs)
+        request = ToolCallRequest(function.__name__, args, kwargs)
+
+        async def handler(updated: ToolCallRequest) -> Any:
+            if attempt:
+                attempt.dispatched = True
+            return await function(*updated.args, **dict(updated.kwargs))
+
+        return await pipeline.run(request, handler, _tool_context(request.name))
 
     preserve_wrapped_annotations(invoke, function)
     return invoke  # type: ignore[return-value]
@@ -242,14 +272,36 @@ def _wrap_sync_tool(function: F) -> F:
 
     @functools.wraps(function)
     def invoke(*args: Any, **kwargs: Any) -> Any:
+        """Keep call observation scoped to actual managed tool invocation."""
         from .agent_principal import require_capability
 
         require_capability(invoke, name=function.__name__)
+        observations = active_observations()
+        attempt = observations.begin(function.__name__) if observations else None
+        try:
+            result = dispatch(args, kwargs, attempt)
+        except BaseException as error:
+            if attempt:
+                attempt.exception(error, attempt.dispatched)
+            raise
+        if attempt:
+            attempt.returned(result, attempt.dispatched)
+        return result
+
+    def dispatch(args: tuple[Any, ...], kwargs: dict[str, Any], attempt: _Attempt | None) -> Any:
+        """Distinguish a locally executed function from a cached hook response."""
         pipeline = _ACTIVE_TOOL_PIPELINE.get()
         if pipeline is None:
+            if attempt:
+                attempt.dispatched = True
             return function(*args, **kwargs)
-        request = ToolCallRequest(function.__name__, tuple(args), kwargs)
-        handler = lambda updated: function(*updated.args, **dict(updated.kwargs))
+        request = ToolCallRequest(function.__name__, args, kwargs)
+
+        def handler(updated: ToolCallRequest) -> Any:
+            if attempt:
+                attempt.dispatched = True
+            return function(*updated.args, **dict(updated.kwargs))
+
         return pipeline.run_sync(request, handler, _tool_context(request.name))
 
     preserve_wrapped_annotations(invoke, function)

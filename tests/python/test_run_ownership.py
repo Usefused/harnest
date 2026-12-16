@@ -332,6 +332,22 @@ class RunOwnershipTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await other.recover_once(), 0)
         self.assertEqual(await run, "done")
 
+    async def test_idle_timer_checks_are_bounded_and_independent_of_recovery(self) -> None:
+        """Run checks should follow their lease deadline even when no timer fires."""
+        from unittest.mock import patch
+
+        driver = RunOwnershipRuntimeDriver(_Inner(self.store), self.application, lease_seconds=0.8)
+        with patch.object(self.store, "claim_due_records", wraps=self.store.claim_due_records) as claims:
+            await driver.start()
+            try:
+                await asyncio.sleep(0.3)
+                self.assertEqual(claims.await_count, 2)
+                await asyncio.sleep(0.23)
+                kinds = [call.args[0] for call in claims.await_args_list]
+                self.assertEqual(kinds.count(RUN_KIND), 2)
+            finally:
+                await driver.close()
+
     async def test_start_runs_recovery_and_close_stops_it(self) -> None:
         inner = _Inner(self.store)
         driver = self.driver(inner, lease_seconds=0.05)

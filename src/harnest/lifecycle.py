@@ -1,7 +1,7 @@
 """Decorator-driven application lifecycle hooks.
 
 Filesystem placement makes an extension module discoverable; these decorators
-are the explicit opt-in that makes one of its functions executable by Harnest.
+are the explicit opt-in that makes a listener executable by Harnest.
 """
 
 from __future__ import annotations
@@ -9,15 +9,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 import re
-from typing import TYPE_CHECKING, Any, Callable, Mapping, MutableMapping, Sequence, TypeVar, overload
+from typing import Any, Callable, Mapping, MutableMapping, Sequence, TypeVar, overload
 
 from .frameworks.registry import framework_names
 from .lifecycle_transition import Finish, Next, TransitionContext
 from .lifecycle_coverage import CoverageLevel, LifecycleCoverage, lifecycle_coverage
-
-
-if TYPE_CHECKING:
-    from ._eval_online_types import Metric, Projector
 
 
 _Hook = TypeVar("_Hook", bound=Callable[..., Any])
@@ -68,9 +64,7 @@ _FACTORY_PHASES = frozenset(
         "skill_source",
     }
 )
-# Improvement hooks take one argument and are bound to one reserved lifecycle
-# file each, so deleting that file is guaranteed to switch the feature off.
-_IMPROVEMENT_PHASES = frozenset({"eval_capture", "eval_redact", "eval_online"})
+_ONLINE_EVAL_ATTRIBUTE = "__harnest_online_eval__"
 _REGISTRATION_ATTRIBUTE = "__harnest_lifecycle_registration__"
 _STORAGE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9._~-]{0,63}$")
 _STORAGE_PHASES = frozenset(
@@ -108,9 +102,6 @@ _DECORATOR_PATHS = {
     "feedback_before": "feedback.before",
     "feedback_after": "feedback.after",
     "feedback_on_error": "feedback.on_error",
-    "eval_online": "evals.online",
-    "eval_capture": "evals.capture",
-    "eval_redact": "evals.redact",
 }
 
 
@@ -341,108 +332,6 @@ class _SkillDecorators:
         return _registration_decorator("skill_source", order=order, name=name)
 
 
-_EVAL_CAPTURE_OPTIONS_ATTRIBUTE = "__harnest_eval_capture_options__"
-
-
-@dataclass(frozen=True, slots=True)
-class EvalCaptureOptions:
-    """Authored capture settings; ``None`` defers to the environment, then defaults."""
-
-    store: str
-    sample_rate: float | None = None
-    conversation_secret: bytes | None = field(default=None, repr=False)
-
-
-def _validate_conversation_secret(secret: bytes | None) -> None:
-    """Apply the same minimum key length to capture and assignment grouping."""
-    if secret is not None and (not isinstance(secret, bytes) or len(secret) < 32):
-        raise ValueError("conversation_secret requires at least 32 bytes")
-
-
-class _EvalDecorators:
-    """Production eval improvement hooks, valid only in ``lifecycle/evals_improvement.py``."""
-
-    def capture(
-        self, *, store: str, sample_rate: float | None = None, conversation_secret: bytes | None = None
-    ) -> Callable[[_Hook], _Hook]:
-        """Select finished invocations for structure-only or team-redacted capture.
-
-        ``store`` names a ``@lifecycle.storage.custom`` provider implementing
-        ``harnest.eval_capture.CaptureStore``. ``sample_rate`` additionally
-        captures that fraction of invocations the rule rejects.
-        Content is omitted unless ``@lifecycle.evals.redact`` is registered.
-        That hook takes and returns one ``CaptureRecord``; any other return
-        value drops the capture. Harnest does not detect personal data.
-        """
-
-        _validate_storage_name(store, kind="eval capture store")
-        _validate_conversation_secret(conversation_secret)
-        options = EvalCaptureOptions(store, _validated_sample_rate(sample_rate), conversation_secret)
-        decorator = _registration_decorator("eval_capture", order=0, name=store)
-
-        def decorate(function: _Hook) -> _Hook:
-            """Attach options separately so registrations keep their public shape."""
-
-            registered = decorator(function)
-            setattr(registered, _EVAL_CAPTURE_OPTIONS_ATTRIBUTE, options)
-            return registered
-
-        return decorate
-
-    def online(
-        self, *, store: str, revision: str = "default", metrics: Sequence[Metric] = (),
-        project: Projector | None = None, metadata_keys: Sequence[str] = (),
-        max_calls_per_day: int = 0, concurrency: int = 2,
-        queue_size: int = 128, timeout_seconds: float = 10,
-        conversation_secret: bytes | None = None,
-    ) -> Callable[[_Hook], _Hook]:
-        """Select terminal responses for scoring or deferred customer evaluation.
-
-        Set conversation_secret to group deferred turns by a keyed reference.
-        Use the same key as capture to correlate assignments and retained turns.
-        """
-        from ._eval_online_types import OnlineOptions
-
-        _validate_storage_name(store, kind="online evaluation store")
-        _validate_conversation_secret(conversation_secret)
-        if isinstance(metadata_keys, str):
-            raise TypeError("metadata_keys requires a sequence of keys")
-        options = OnlineOptions(
-            revision, tuple(metrics), project, tuple(metadata_keys), max_calls_per_day,
-            concurrency, queue_size, timeout_seconds, conversation_secret,
-        )
-        decorator = _registration_decorator("eval_online", order=0, name=store)
-
-        def decorate(function: _Hook) -> _Hook:
-            """Keep selection callable and retain immutable policy beside registration."""
-            registered = decorator(function)
-            setattr(registered, "__harnest_online_options__", options)
-            return registered
-
-        return decorate
-
-    redact = _PhaseDecorator("eval_redact")
-
-
-def eval_capture_options(function: Any) -> EvalCaptureOptions | None:
-    """Return capture options attached by ``@lifecycle.evals.capture``."""
-
-    value = getattr(function, _EVAL_CAPTURE_OPTIONS_ATTRIBUTE, None)
-    return value if isinstance(value, EvalCaptureOptions) else None
-
-
-def _validated_sample_rate(value: float | None) -> float | None:
-    """Accept an omitted rate or a probability in the closed unit interval."""
-
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise TypeError("eval capture sample_rate must be a number")
-    if not 0 <= value <= 1:
-        raise ValueError("eval capture sample_rate must be between 0 and 1")
-    return float(value)
-
-
 # Public lifecycle authoring is the module namespace itself. Keeping the
 # decorator families here prevents ``harnest.lifecycle.lifecycle`` from becoming
 # a second, import-style-dependent public surface.
@@ -455,7 +344,6 @@ http = _HTTPDecorators()
 session = _SessionDecorators()
 mcp = _MCPDecorators()
 skills = _SkillDecorators()
-evals = _EvalDecorators()
 feedback = _FeedbackDecorators()
 
 credential_provider = _PhaseDecorator("credential_provider")
@@ -565,7 +453,7 @@ def _registration_decorator(
     frameworks: tuple[str, ...] | None = None,
 ) -> Callable[[_Hook], _Hook]:
     """Attach validated discovery metadata and preserve the original callable."""
-    if phase not in _PHASES | _FACTORY_PHASES | _IMPROVEMENT_PHASES:
+    if phase not in _PHASES | _FACTORY_PHASES:
         raise ValueError(f"unsupported lifecycle phase {phase!r}")
     if not isinstance(order, int) or isinstance(order, bool):
         raise TypeError("lifecycle order must be an integer")
@@ -576,6 +464,8 @@ def _registration_decorator(
             raise TypeError("lifecycle decorators require a callable")
         if getattr(function, "__harnest_tool__", False):
             raise TypeError("tools cannot also be lifecycle extensions")
+        if getattr(function, _ONLINE_EVAL_ATTRIBUTE, None) is not None:
+            raise TypeError("online evaluation decorators cannot be stacked")
         existing = registrations_for(function)
         if existing and not _can_stack_storage(existing, phase):
             raise TypeError("a function may have only one lifecycle decorator")
@@ -640,7 +530,6 @@ def _decorator_path_for_phase(phase: str) -> str:
 __all__ = [
     "CoverageLevel", "LifecycleCoverage", "lifecycle_coverage", "TransitionContext",
     "DROP_EVENT",
-    "EvalCaptureOptions",
     "Finish",
     "FrameworkExtensionContext",
     "LifecycleContext",
@@ -655,8 +544,6 @@ __all__ = [
     "authenticate",
     "coverage",
     "credential_provider",
-    "eval_capture_options",
-    "evals",
     "feedback",
     "http",
     "session",

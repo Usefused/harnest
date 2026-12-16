@@ -65,6 +65,7 @@
       "test_release_changelog",
       "test_release_workflows",
       "test_runtime_content",
+      "test_runtime_events",
       "test_runtime_pipeline",
       "test_runtime_session",
       "test_sandbox",
@@ -137,6 +138,7 @@
       "test_eval_custom_service",
       "test_eval_exports",
       "test_eval_model_transport",
+      "test_eval_jobs",
       "test_eval_online",
       "test_eval_progress",
       "test_eval_runner_packages",
@@ -236,6 +238,7 @@
       "test_release_workflows.CISelectionTests"
     ],
     "live": [
+      "test_eval_jobs.PostgresJobs",
       "test_eval_online.PostgresTests",
       "test_feedback_backends.PostgresFeedbackTests",
       "test_hatchet_extension_consumer.HatchetConsumerDockerLiveTests",

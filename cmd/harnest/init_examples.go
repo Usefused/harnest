@@ -13,7 +13,7 @@ func managedExampleScaffoldFiles(files map[string]string, agentName string) map[
 		"skills/_example/SKILL.md":                                      files["skills/getting-started/SKILL.md"],
 		"agent-plugins/_example_agent/plugin.json":                      files["agent-plugins/starter/plugin.json"],
 		"agent-plugins/_example_agent/skills/starter-guidance/SKILL.md": files["agent-plugins/starter/skills/starter-guidance/SKILL.md"],
-		"evals/_example.evalset.json":                                   files["evals/starter.evalset.json"],
+		"tests/evals/_example.evalset.json":                             files["tests/evals/starter.evalset.json"],
 		"tests/unit/_example.py":                                        pysource.Render("init/examples/tests/unit/_example.py.tmpl", map[string]any{"Source": files["tests/unit/test_agent.py"]}),
 		"tests/smoke/_example.py":                                       pysource.Render("init/examples/tests/smoke/_example.py.tmpl", map[string]any{"Source": files["tests/smoke/test_health.py"]}),
 	}
@@ -98,7 +98,7 @@ description: Apply the agent's core instructions to general requests.
 ---
 ` + "```" + `
 `,
-		"evals/_README.md": `# Evaluation sample
+		"tests/evals/_README.md": `# Evaluation sample
 
 Optional: Yes. Delete this folder if the agent has no shared evaluation suites.
 

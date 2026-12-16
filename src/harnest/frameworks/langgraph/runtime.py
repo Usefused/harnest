@@ -1812,6 +1812,7 @@ def _langgraph_mcp_marker(
         config: Any = None,
         **kwargs: Any,
     ) -> Any:
+        """Carry only LangGraph's native ToolCall id into managed evaluation."""
         if not _has_agent_context():
             # Direct/advanced framework ownership has no managed context to
             # revoke. Preserve its native execution and adapter approval path.
@@ -1822,7 +1823,9 @@ def _langgraph_mcp_marker(
         )
         try:
             try:
-                result = await marker.invoke(arguments)
+                # A plain arguments mapping may itself contain an unrelated id.
+                call_id = tool_input.get("id") if _is_native_tool_call(tool_input) else None
+                result = await marker.invoke(arguments, framework_id=call_id)
             except MCPToolCallError:
                 if not _is_native_tool_call(tool_input):
                     raise

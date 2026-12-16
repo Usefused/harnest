@@ -45,7 +45,7 @@ export function runtimeFields(kind, form, files) {
 /** Display backend prerequisites alongside CLI-owned metric IDs, including custom scorers. */
 export function evaluationFields(form, metrics) {
   const metric=select(form,"Evaluation metric",metrics.map(item=>[item.id,`${item.label} · ${item.backend}`]),"response_match_score");
-  form.append(el("p","Works with ADK and LangGraph. Criteria apply to all evaluation sets and existing settings are preserved. Judge, simulator, and Vertex presets need provider configuration. Custom creates a Python scorer stub to implement and register in test_config.json. Live evaluations call the agent's model and tools.","empty-note"));
+  form.append(el("p","Works with ADK and LangGraph. Criteria apply to all evaluation sets and existing settings are preserved. Judge, simulator, and Vertex presets need provider configuration. Custom creates a Python scorer stub to implement and register in tests/evals/test_config.json. Live evaluations call the agent's model and tools.","empty-note"));
   return metric;
 }
 

@@ -117,18 +117,18 @@ root_agent = Graph(name="root", nodes={"check": check, "send": send, "revise": r
     edges=(Edge(START, "check"), Edge("check", "send", route="send"), Edge("check", "revise", route="revise")))
 '''
 
-_ONLINE = '''from harnest import lifecycle
-from harnest.eval_online import EvaluationDecision, Metric, SQLiteEvalStore
+_ONLINE = '''from harnest import evals, lifecycle
+from harnest.evals import Metric, SQLiteEvalStore
 from harnest.lib.judges import steps
 
 @lifecycle.storage.custom("quality")
 def database():
     return SQLiteEvalStore(DB, namespace="tests")
 
-@lifecycle.evals.online(store="quality", revision="v1", metrics=(Metric.from_judge(steps),),
+@evals.online(name="steps", store="quality", revision="v1", metrics=(Metric.from_judge(steps),),
     project=lambda text: text if text.input_text == "invoice" else None)
-def select(event):
-    return EvaluationDecision.evaluate(metrics=[steps.name])
+def score_steps(event):
+    return evals.evaluate(metrics=[steps.name])
 '''
 
 
@@ -159,12 +159,12 @@ class PackTests(unittest.TestCase):
             'from harnest.judges import Judge\nsteps = Judge.configured("invoice_steps")\n'
         )
         (self.project / "lib/metrics.py").write_text(
-            "from harnest.evaluation import metric\nfrom harnest.lib.judges import steps\ninvoice = metric(steps)\n"
+            "from harnest.evals import metric\nfrom harnest.lib.judges import steps\ninvoice = metric(steps)\n"
         )
         (self.project / "lifecycle/evals_improvement.py").write_text(
             f"DB = {str(self.root / 'scores.db')!r}\n" + _ONLINE
         )
-        (self.project / "evals/test_config.json").write_text(json.dumps({
+        (self.project / "tests/evals/test_config.json").write_text(json.dumps({
             "criteria": {"invoice_steps": 1.0},
             "customMetrics": {"invoice_steps": {"codeConfig": {"name": "harnest.lib.metrics.invoice"}}},
         }))

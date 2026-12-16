@@ -376,11 +376,13 @@ func TestLoadBundleUsesAdvancedModeAndRejectsRemovedNativeMode(t *testing.T) {
 	}
 }
 
+// TestBundleDigestIncludesSkillsAndEvals ensures reload notices changed suites and skills.
 func TestBundleDigestIncludesSkillsAndEvals(t *testing.T) {
 	project := t.TempDir()
 	directory := writeAgent(t, project, "resources", true)
 	mustWrite(t, filepath.Join(directory, "skills", "support", "SKILL.md"), "First skill version.\n")
-	mustWrite(t, filepath.Join(directory, "evals", "cases.jsonl"), "{\"input\":\"hello\"}\n")
+	suite := filepath.Join(directory, "tests", "evals", "cases.evalset.json")
+	mustWrite(t, suite, `{"eval_set_id":"cases","eval_cases":[]}`)
 	first, err := LoadBundle(directory)
 	if err != nil {
 		t.Fatal(err)
@@ -395,6 +397,11 @@ func TestBundleDigestIncludesSkillsAndEvals(t *testing.T) {
 	}
 	if first.Digest == second.Digest {
 		t.Fatal("skill content change did not alter bundle digest")
+	}
+	mustWrite(t, suite, `{"eval_set_id":"cases","name":"edited","eval_cases":[]}`)
+	third, err := LoadBundle(directory)
+	if err != nil || second.Digest == third.Digest {
+		t.Fatalf("expected suite edit to change the bundle digest: %v", err)
 	}
 }
 

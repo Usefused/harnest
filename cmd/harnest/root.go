@@ -40,7 +40,7 @@ definition, discovered tools and subagents, evaluations, and authored tests:
     mcp/                 MCPClient connections to external MCP servers
     sandbox/             optional ADK isolated code-execution backend
     skills/              progressively loaded agent skills
-    evals/               ADK eval sets or authored pytest evals
+    tests/evals/          offline eval sets and scoring criteria
     tests/{unit,smoke}/   authored pytest suites
 
 Typical workflow:

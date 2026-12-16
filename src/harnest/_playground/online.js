@@ -38,19 +38,25 @@ const harnestOnline = (() => {
     } catch (_) { /* Ordinary users retain the offline suite view. */ }
   }
 
+  /** Keep the selected policy separate from the deployed agent revision. */
   function controls() {
     const form = node("form", "", "inbox-filters");
+    const configuration = document.createElement("select");
+    configuration.name = "configuration";
+    configuration.setAttribute("aria-label", "Configuration");
+    configuration.add(new Option("Default store", ""));
+    form.append(configuration);
     const mode = document.createElement("select");
     mode.name = "mode";
     mode.setAttribute("aria-label", "Selection");
     for (const [value, label] of [["", "All decisions"], ["defer", "Pending evaluation"],
-      ["sample", "Baseline sample"], ["rule", "Targeted"], ["skip", "Excluded"]]) {
+      ["capture", "Capture only"], ["sample", "Baseline sample"], ["rule", "Targeted"], ["skip", "Excluded"]]) {
       mode.add(new Option(label, value));
     }
     form.append(mode);
-    for (const name of ["revision", "reason"]) {
+    for (const [name, label] of [["policy_version", "Policy version"], ["revision", "Agent revision"], ["reason", "Reason code"]]) {
       const input = document.createElement("input");
-      input.placeholder = name === "revision" ? "Revision" : "Reason code";
+      input.placeholder = label;
       input.name = name;
       input.setAttribute("aria-label", input.placeholder);
       input.maxLength = 96;
@@ -59,16 +65,28 @@ const harnestOnline = (() => {
     const apply = node("button", "Apply filters", "secondary-button");
     apply.type = "submit";
     form.append(apply);
-    return form;
+    return {form, configuration};
   }
 
+  /** Use the authorized list across all pages, even when no rows match. */
+  function configurations(select, names) {
+    const chosen = select.value;
+    select.replaceChildren(new Option("Default store", ""));
+    for (const name of names) select.add(new Option(name, name));
+    if (names.includes(chosen)) select.value = chosen;
+    select.disabled = !names.length;
+  }
+
+  /** Coverage counts assignments. Several policies may evaluate the same response. */
   function summary(page) {
     const box = node("div", "", "inbox-summary");
     const coverage = page.eligible ? Math.round(100 * page.scored / page.eligible) + "%" : "—";
-    for (const [label, value] of [["Responses", page.eligible], ["Selected", page.selected],
+    for (const [label, value] of [["Responses", page.responses], ["Assignments", page.eligible], ["Selected", page.selected],
       ["Scored", page.scored], ["Errors", page.errors]]) {
       const metric = node("div", label);
-      metric.append(node("strong", value));
+      metric.append(node("strong", value ?? "—"));
+      if (label === "Responses") metric.title = value == null ? "Distinct response count unavailable" : "Distinct responses";
+      if (label === "Scored") metric.title = "Share of matching assignments scored";
       if (label === "Selected" && page.pending) metric.lastChild.append(node("span", page.pending + " pending"));
       if (label === "Scored" && page.eligible) metric.lastChild.append(node("span", "(" + coverage + ")"));
       box.append(metric);
@@ -105,17 +123,21 @@ const harnestOnline = (() => {
     return list;
   }
 
+  /** Identify each assignment while keeping rows from earlier releases readable. */
   function card(row) {
     const item = node("article", "", "inbox-card");
-    const labels = {rule: "Targeted", skip: "Skipped", defer: "Pending evaluation"};
+    const labels = {rule: "Targeted", skip: "Skipped", defer: "Pending evaluation", capture: "Capture only"};
     const decision = labels[row.mode] || (row.selected ? "Sampled" : "Outside sample");
     const header = node("header", "", "inbox-heading");
     const date = new Date(row.completed_at);
     const time = node("time", date.toLocaleString(undefined, {dateStyle: "medium", timeStyle: "short"}));
     time.dateTime = date.toISOString();
-    header.append(node("strong", row.reason || row.revision), node("span", decision, "inbox-tag"), time);
+    header.append(node("strong", row.configuration || row.reason || row.revision));
+    if (row.policy_version) header.append(node("span", "Policy " + row.policy_version, "inbox-tag"));
+    header.append(node("span", decision, "inbox-tag"), time);
     const facts = [row.outcome];
-    if (row.reason) facts.push(row.revision);
+    if (row.configuration && row.reason) facts.push(row.reason);
+    if (row.configuration || row.reason) facts.push("Revision " + row.revision);
     if (row.elapsed_ms != null) facts.push(row.elapsed_ms + " ms");
     facts.push(row.tool_count + (row.tool_count === 1 ? " tool call" : " tool calls"));
     if (row.total_tokens != null) facts.push(row.total_tokens + " tokens");
@@ -136,7 +158,7 @@ const harnestOnline = (() => {
     const heading = node("div", "", "eval-header");
     const refresh = node("button", "Refresh", "secondary-button compact-button");
     heading.append(node("h2", "Online evaluations"), refresh);
-    const form = controls(), stats = node("div", ""), rows = node("div", "");
+    const {form, configuration} = controls(), stats = node("div", ""), rows = node("div", "");
     const notice = node("p", "", "inbox-note");
     notice.setAttribute("role", "status");
     panel.replaceChildren(heading, stats, form, notice, rows);
@@ -152,9 +174,10 @@ const harnestOnline = (() => {
         const response = await api(path + "?" + params);
         const page = await response.json();
         if (current !== generation) return;
+        if (!cursor) configurations(configuration, page.configurations || []);
         stats.replaceChildren(summary(page));
         const dropped = response.headers.get("X-Harnest-Online-Dropped") || "0";
-        const count = page.eligible ? "Matching responses" : "No responses match these filters.";
+        const count = page.eligible ? "Matching assignments" : "No assignments match these filters.";
         notice.textContent = count + (dropped === "0" ? "" : " · Dropped by this worker since startup: " + dropped);
         rows.querySelector(".online-more")?.remove();
         for (const row of page.items) rows.append(card(row));
@@ -176,7 +199,7 @@ const harnestOnline = (() => {
       event.preventDefault();
       filters = new URLSearchParams();
       for (const [key, value] of new FormData(form)) if (value) filters.set(key, value);
-      load();
+      return load();
     });
     await load();
   }

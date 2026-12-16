@@ -13,7 +13,7 @@ _FOLDER_CONTENTS = {
     "skills": "one subfolder per skill, each containing an uppercase SKILL.md file",
     "agent-plugins": "one subfolder per Agent Plugin, rather than loose files",
     "extensions": "one subfolder per Harnest Extension, rather than loose files",
-    "evals": "evaluation files ending in .evalset.json and optional test_config.json or <set>.test_config.json settings, directly in this folder",
+    "tests/evals": "evaluation files ending in .evalset.json and optional test_config.json or <set>.test_config.json settings, directly in this folder",
 }
 
 

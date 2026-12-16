@@ -66,11 +66,16 @@ class PlaygroundBuilderTests(unittest.TestCase):
     def test_new_suite_validates_ids_and_preserves_advanced_case_fields(self):
         """New files can be created, while duplicate IDs and invalid schemas cannot be saved."""
 
-        document = self.read("evals/quality.evalset.json")
+        document = self.read("tests/evals/quality.evalset.json")
         payload = {"eval_set_id": "quality", "name": "Quality", "eval_cases": [{"evalId": "hello", "conversation": [{"userContent": {"role": "user", "parts": [{"text": "hi"}]}, "finalResponse": {"role": "model", "parts": [{"text": "hello"}]}, "intermediateData": {"toolUses": [{"name": "lookup", "args": {"query": "hi"}}]}}]}]}
         response = self.write(document, json.dumps(payload))
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(json.loads((self.root / document["path"]).read_text()), payload)
+        (self.root / "tests/evals/_example.evalset.json").write_text("{}")
+        catalog = self.client.get("/_harnest/authoring").json()
+        self.assertEqual([item["path"] for item in catalog["suites"]], [document["path"]])
+        config = self.read("tests/evals/test_config.json")
+        self.assertEqual(self.write(config, '{"criteria":{}}').status_code, 200)
         stale = response.json()
         payload["eval_cases"].append(payload["eval_cases"][0])
         self.assertEqual(self.write(stale, json.dumps(payload)).status_code, 422)
@@ -81,7 +86,7 @@ class PlaygroundBuilderTests(unittest.TestCase):
 
         client = self.make_client(False, capture=True)
         url = "/_harnest/authoring/document"
-        body = {"path": "evals/chat.evalset.json", "revision": "", "text": '{"eval_set_id":"chat","eval_cases":[]}'}
+        body = {"path": "tests/evals/chat.evalset.json", "revision": "", "text": '{"eval_set_id":"chat","eval_cases":[]}'}
         self.assertEqual(client.put(url, json=body, headers={"Origin": "https://elsewhere.test"}).status_code, 403)
         self.assertEqual(client.put(url, json={**body, "text": "{}"}).status_code, 422)
         self.assertEqual(client.put(url, json=body).status_code, 200)
@@ -92,10 +97,10 @@ class PlaygroundBuilderTests(unittest.TestCase):
         self.assertFalse(catalog["available"])
         self.assertEqual(catalog["suites"][0]["path"], body["path"])
         self.assertEqual(client.put(url, json=body).status_code, 409)
-        for path in ("agent.py", "mcp/tool.py", "evals/test_config.json", "evals/../x.evalset.json", "child/evals/x.evalset.json"):
+        for path in ("agent.py", "mcp/tool.py", "evals/x.evalset.json", "tests/evals/test_config.json", "tests/evals/../x.evalset.json", "child/tests/evals/x.evalset.json"):
             self.assertEqual(client.put(url, json={**body, "path": path}).status_code, 404, path)
-        (self.root / "evals" / "link.evalset.json").symlink_to(self.compiled / "agent.py")
-        self.assertEqual(client.get(url, params={"path": "evals/link.evalset.json"}).status_code, 404)
+        (self.root / "tests/evals" / "link.evalset.json").symlink_to(self.compiled / "agent.py")
+        self.assertEqual(client.get(url, params={"path": "tests/evals/link.evalset.json"}).status_code, 404)
         self.assertEqual(client.post("/_harnest/authoring/mcp", json={"name": "x", "endpoint": "http://localhost"}).status_code, 403)
 
     def test_invalid_source_never_replaces_previous_file(self):
@@ -108,11 +113,11 @@ class PlaygroundBuilderTests(unittest.TestCase):
     def test_source_routes_reject_escape_hidden_files_and_linked_parents(self):
         """Read/create share path constraints even when the target does not exist."""
 
-        for path in ("../outside.py", "/tmp/outside.py", ".env", "evals/../../outside.py", "other.py"):
+        for path in ("../outside.py", "/tmp/outside.py", ".env", "tests/evals/../../outside.py", "other.py"):
             response = self.client.get("/_harnest/authoring/document", params={"path": path})
             self.assertEqual(response.status_code, 404, path)
-        (self.root / "evals").symlink_to(self.compiled, target_is_directory=True)
-        self.assertEqual(self.client.get("/_harnest/authoring/document", params={"path": "evals/new.evalset.json"}).status_code, 404)
+        (self.root / "tests").symlink_to(self.compiled, target_is_directory=True)
+        self.assertEqual(self.client.get("/_harnest/authoring/document", params={"path": "tests/evals/new.evalset.json"}).status_code, 404)
 
     def test_read_only_launchers_and_remote_origins_cannot_edit(self):
         """Assets alone grant no write authority, and all routes enforce local origin checks."""

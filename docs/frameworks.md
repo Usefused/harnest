@@ -29,7 +29,7 @@ if it needs the framework's own types, the adapter owns it.
 | Tasks, cron, durable tools, continuations | The native suspend primitive (`suspend_durable`) |
 | Token policy, MCP governance, output policy, telemetry, audit | Message shapes for token policy; MCP tool objects |
 | Compile, bundle, manifest, lock, env sync, CLI, packaging | Model objects for `LiteLLMModel` (`build_litellm_model`) |
-| The unified evaluation API: `evals/` files, `harnest test --evals`, Playground evals, `@metric`, custom runners, result files | Choosing the evaluation engine (`evaluator`) and exposing the agent to it (`run_builtin_evals`, `evaluation_runtime`) |
+| The unified evaluation API: `tests/evals/` files, `harnest test --evals`, Playground evals, `@metric`, custom runners, result files | Choosing the evaluation engine (`evaluator`) and exposing the agent to it (`run_builtin_evals`, `evaluation_runtime`) |
 
 Managed mode keeps Harnest's ownership `FULL` almost everywhere. Advanced mode
 hands model, tool, and MCP calls inside the user's native code to the
@@ -296,7 +296,7 @@ compilation still succeeds.
 
 ## Evaluation engines
 
-Authors use one evaluation API whatever their framework: `evals/*.evalset.json`
+Authors use one evaluation API whatever their framework: `tests/evals/*.evalset.json`
 and `test_config.json` files, `harnest test --evals`, Playground evals,
 `@metric` scorers, custom runners in `spec.evaluation.runners`, and the result
 file. An evaluation engine in `src/harnest/evaluators/` runs it, behind the

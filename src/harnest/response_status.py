@@ -132,6 +132,7 @@ class InMemoryResponseStatusStore:
 
         normalized = _status_payload(payload, response_id, session_id)
         now = self._clock()
+        finished = False
         with self._lock:
             self._prune_locked(now)
             current = self._items.get(response_id)
@@ -150,9 +151,11 @@ class InMemoryResponseStatusStore:
                 current.updated_at = now
                 # Only an admitted turn can consume its terminal transition. Polling
                 # and approval resubmission cannot schedule duplicate scoring.
-                if current.terminal and self._online:
-                    self._online.finish(response_id, normalized)
+                finished = current.terminal
             self._items.move_to_end(response_id)
+        # Never hold the receipt lock across the evaluation handoff.
+        if finished and self._online:
+            self._online.finish(response_id, normalized)
         return deepcopy(normalized)
 
     def get(

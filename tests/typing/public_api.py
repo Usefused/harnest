@@ -172,21 +172,35 @@ async def runtime_subagent(model: str) -> str:
     return reply.output_text
 
 
-@harnest.lifecycle.evals.online(
+@harnest.evals.online(
     store="quality",
-    metrics=(harnest.eval_online.Metric("quick", lambda event: float(not event.tool_error)),),
+    metrics=(harnest.evals.Metric("quick", lambda event: float(not event.tool_error)),),
 )
-def select_online(event: harnest.eval_online.EvaluationEvent) -> harnest.eval_online.EvaluationDecision:
-    """Keep rule inputs and selection decisions statically discoverable."""
+def review(event: harnest.evals.Event) -> harnest.evals.EvaluationDecision | None:
+    """Keep sync parameters, optional decisions and metric handles visible."""
     assert_type(event.total_tokens, int | None)
     if event.tool_error:
-        return harnest.eval_online.EvaluationDecision.defer(metrics={"accuracy": "2"}, reason="tool_error")
+        return harnest.evals.defer(metrics={"accuracy": "2"}, reason="tool_error")
     if event.used_tool("refund"):
-        return harnest.eval_online.EvaluationDecision.evaluate(metrics=["quick"])
-    return harnest.eval_online.EvaluationDecision.sample(rate=0.1, metrics=["completed"])
+        return harnest.evals.evaluate(metrics=["quick"], capture={"trace_id": event.trace_id})
+    return None
 
 
-online_store: harnest.eval_online.EvaluationStore = harnest.eval_online.SQLiteEvalStore(
+@harnest.evals.on_tool_call(store="quality", name="refunds")
+async def review_tool(call: harnest.evals.ToolCall) -> harnest.evals.EvaluationDecision:
+    """Retain the specific return type of an async tool evaluation."""
+    assert_type(call.duration_ms, int)
+    assert_type(call.client, str | None)
+    return harnest.evals.capture(trace_id=call.trace_id)
+
+
+async def typed_online_hooks(event: harnest.evals.Event, call: harnest.evals.ToolCall) -> None:
+    """Ensure decorators preserve authored return types through both execution models."""
+    assert_type(review(event), harnest.evals.EvaluationDecision | None)
+    assert_type(await review_tool(call), harnest.evals.EvaluationDecision)
+
+
+online_store: harnest.evals.EvaluationStore = harnest.evals.SQLiteEvalStore(
     "quality.db", namespace="support"
 )
 
@@ -197,9 +211,9 @@ async def pending_work() -> None:
     assert_type(page.pending, int)
     for result in page.items:
         if result.assignment is not None:
-            assert_type(result.assignment, harnest.eval_online.EvaluationAssignment)
-            assert_type(result.assignment.metrics[0], harnest.eval_online.AssignedMetric)
-            assert_type(result.assignment.evidence, harnest.eval_online.Evidence | None)
+            assert_type(result.assignment, harnest.evals.EvaluationAssignment)
+            assert_type(result.assignment.metrics[0], harnest.evals.AssignedMetric)
+            assert_type(result.assignment.evidence, harnest.evals.Evidence | None)
 
 
 async def shared_judges(registry: harnest.decisions.Decisions) -> None:
@@ -210,8 +224,8 @@ async def shared_judges(registry: harnest.decisions.Decisions) -> None:
     check = harnest.judges.DecisionJudge(registry, "triage", "team", expected="billing")
     assert_type(await check.evaluate({"input": "Invoice"}), harnest.decisions.DecisionEvaluation)
     assert_type(await check.score({"input": "Invoice"}), float)
-    harnest.eval_online.Metric("department", check)
-    harnest.eval_online.Metric("quality", judge)
+    harnest.evals.Metric("department", check)
+    harnest.evals.Metric("quality", judge)
     assert_type(harnest.model.LiteLLMModel.from_openai_environment(model="judge"), harnest.model.LiteLLMModel)
 
 
@@ -221,18 +235,18 @@ def has_steps(state: Mapping[str, str]) -> bool:
     return "download" in state["answer"]
 
 
-async def reusable_components(exporter: harnest.evaluation.EvaluationExporter,
-                              event: harnest.evaluation.ExportEvent) -> None:
+async def reusable_components(exporter: harnest.evals.EvaluationExporter,
+                              event: harnest.evals.ExportEvent) -> None:
     """The same check can be used by a graph, online scoring and a suite."""
     assert_type(has_steps, harnest.judges.BoundJudge[bool])
     assert_type(await has_steps.evaluate({}), harnest.judges.Judgment[bool])
     assert_type(await has_steps.score({}), float | None)
     assert_type(harnest.judges.Judge.configured("steps"), harnest.judges.BoundJudge[Any])
-    assert_type(harnest.eval_online.Metric.from_judge(has_steps), harnest.eval_online.Metric)
-    harnest.evaluation.metric(has_steps)
-    outcome = harnest.evaluation.EvalMetricOutcome(metric="steps", score=1.0, status="scored")
-    result = harnest.evaluation.EvalRunnerResult("passed", outcomes=(outcome,))
-    assert_type(result.outcomes, tuple[harnest.evaluation.EvalMetricOutcome, ...])
+    assert_type(harnest.evals.Metric.from_judge(has_steps), harnest.evals.Metric)
+    harnest.evals.metric(has_steps)
+    outcome = harnest.evals.EvalMetricOutcome(metric="steps", score=1.0, status="scored")
+    result = harnest.evals.EvalRunnerResult("passed", outcomes=(outcome,))
+    assert_type(result.outcomes, tuple[harnest.evals.EvalMetricOutcome, ...])
     assert_type(await exporter.export(event), None)
 
 

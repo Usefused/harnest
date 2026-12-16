@@ -9,7 +9,7 @@ from google.adk.evaluation.eval_metrics import BaseCriterion, EvalMetric, EvalSt
 from google.adk.evaluation.evaluator import EvaluationResult
 from google.genai import types
 
-from harnest.evaluation import MetricContext, MetricScore, metric
+from harnest.evals import MetricContext, MetricScore, metric
 from harnest.judges import Judge, JudgeError
 
 

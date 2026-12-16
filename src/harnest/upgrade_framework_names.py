@@ -51,8 +51,13 @@ CAPABILITY_VALUE_RENAMES = {
     "native-api-server": "framework-api-server",
     "native-session-service": "framework-session-service",
 }
+# The public domains have a direct replacement. Older private helpers below do not.
+RETIRED_EVALUATION_MODULES = frozenset({
+    "harnest.eval_online", "harnest.eval_capture", "harnest.evaluation",
+})
 REMOVED_SYMBOLS = {
     "harnest.evaluation.adk_eval_agent_module": "use Harnest's evaluation entrypoint",
+    "harnest.evals.adk_eval_agent_module": "use Harnest's evaluation entrypoint",
     "harnest.durable.adk_durable_tool": "declare @tool(durable=True) and let the compiler adapt it",
     "harnest.durable.langgraph_durable_callable": "declare @tool(durable=True) and let the compiler adapt it",
     "harnest.backends.Backend": "implement the current FrameworkAdapter contract manually",

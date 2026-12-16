@@ -249,7 +249,7 @@ class HostedVertexTests(unittest.TestCase):
         from google.genai.types import Content, Part
         from google.oauth2.credentials import Credentials
         from packaging.version import Version
-        from harnest.evaluation import EvaluationError
+        from harnest.evals import EvaluationError
         from harnest.evaluators.adk.config import _check_vertex_metrics
 
         if Version(version("google-adk")) < Version("2.13"):

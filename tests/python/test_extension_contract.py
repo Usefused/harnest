@@ -101,6 +101,68 @@ class ExtensionContractTests(unittest.TestCase):
             def duplicated(_context, _value):
                 return None
 
+    def test_online_policy_preserves_function_identity_and_rejects_stacking(self):
+        """Retain callable signatures and a single explicit trigger per function."""
+        from harnest import evals
+        from harnest._eval_policy import online_registration
+
+        def review(event):
+            return None
+
+        async def tools(call):
+            return None
+
+        register = evals.online(store="db")
+        self.assertIs(register(review), review)
+        self.assertEqual(online_registration(review).name, "review")
+        self.assertEqual(online_registration(review).scope, "invocation")
+        self.assertIs(evals.on_tool_call(name="refunds", store="db")(tools), tools)
+        self.assertEqual(online_registration(tools).name, "refunds")
+        self.assertEqual(online_registration(tools).scope, "tool_call")
+        for policy in (review, tools, lifecycle.agent.after(lambda event: None)):
+            with self.assertRaisesRegex(TypeError, "stacked"):
+                register(policy)
+        with self.assertRaisesRegex(TypeError, "stacked"):
+            lifecycle.agent.before(review)
+
+        def _private(event):
+            return None
+
+        with self.assertRaisesRegex(ValueError, "name="):
+            register(_private)
+        self.assertIs(evals.online(name="private", store="db")(_private), _private)
+
+    def test_online_declaration_requires_one_positional_argument(self):
+        """Fail at declaration for classes, generators and unsupported signatures."""
+        from harnest import evals
+
+        class Invalid:
+            def __init__(self, event): pass
+            def review(event): return None
+
+        def generator(event):
+            yield event
+
+        async def stream(event):
+            yield event
+
+        register = evals.online(store="db")
+        for policy in (Invalid, Invalid.review, generator, stream, lambda: None, lambda a, b: None,
+                       lambda *args: None, lambda *, event: None, lambda **kwargs: None):
+            with self.subTest(policy=policy), self.assertRaises(TypeError):
+                register(policy)
+
+    def test_online_declaration_requires_bounded_limits(self):
+        """Reject unsafe owner, sample and trigger settings for both scopes."""
+        from harnest import evals
+
+        for register in (evals.online, evals.on_tool_call):
+            for kwargs in ({"queue_size": 0}, {"sample_rate": True}, {"sample_rate": float("nan")},
+                           {"capture_user_id": 1}, {"metadata_keys": "key"}, {"name": ""},
+                           {"scope": "invocation"}, {"conversation_secret": b"short"}):
+                with self.subTest(kwargs=kwargs), self.assertRaises((TypeError, ValueError)):
+                    register(store="db", **kwargs)
+
     def test_context_validation_is_strict(self):
         with self.assertRaisesRegex(ValueError, "unsupported lifecycle framework"):
             LifecycleContext(

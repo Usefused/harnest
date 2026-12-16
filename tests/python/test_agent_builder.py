@@ -318,7 +318,7 @@ class AgentBuilderTests(_BuilderFixture):
         self.assertIn("updated Harnest CLI", response.json()["detail"])
         response = self.client.post("/api/component", json={"project": "sample", "kind": "eval", "name": "old"})
         self.assertEqual(response.status_code, 422)
-        self.assertFalse((self.project / "evals").exists())
+        self.assertFalse((self.project / "tests/evals").exists())
 
     def test_graph_node_creation_and_wiring_changes_real_source(self):
         """A visual graph node creates its module, import, and Graph.nodes entry together."""
@@ -804,7 +804,7 @@ class AgentBuilderCLIIntegrationTests(_BuilderFixture):
         self.assertEqual(scheduled.status_code, 200, scheduled.text)
         self._successful_command(action="add", project=project, kind="eval", name="quality", metric="response_match_score")
         root = self.root / project
-        config = root / "evals/test_config.json"
+        config = root / "tests/evals/test_config.json"
         payload = json.loads(config.read_text())
         payload["criteria"]["response_match_score"] = 0.93
         config.write_text(json.dumps(payload))

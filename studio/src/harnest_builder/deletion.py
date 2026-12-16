@@ -15,7 +15,7 @@ from .files import inventory, read, source_path
 from .ownership_paths import directory_path, entries, fingerprint, validate_directory
 
 CAPABILITY_DIRECTORIES = {"tools", "subagents", "mcp", "skills", "agent-plugins", "extensions", "sandbox",
-                          "channels", "tasks", "cron", "lifecycle", "models", "lib", "evals", "tests"}
+                          "channels", "tasks", "cron", "lifecycle", "models", "lib", "tests"}
 PACKAGE_ANCHORS = {"skills": "SKILL.md", "agent-plugins": "plugin.json", "extensions": "extension.yaml", "subagents": "agent.py"}
 
 
@@ -43,7 +43,7 @@ def target(root, relative: str):
     # Deleting an entrypoint removes its complete package, including supporting assets.
     if len(parts) >= 3 and PACKAGE_ANCHORS.get(parts[-3]) == parts[-1]:
         relative = str(PurePosixPath(relative).parent)
-    if PurePosixPath(relative).name in CAPABILITY_DIRECTORIES:
+    if PurePosixPath(relative).name in CAPABILITY_DIRECTORIES or parts[-2:] == ("tests", "evals"):
         raise HTTPException(422, "Choose an individual capability within this category.")
     path = root / relative
     resolve = directory_path if path.is_dir() else source_path

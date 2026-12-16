@@ -5,8 +5,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Sequence
 from dataclasses import replace
-from hashlib import sha256
-import json
 import time
 from typing import Any
 
@@ -21,9 +19,10 @@ from ._eval_online_types import (
     Projector,
     Score,
     _probability,
+    _sampled,
 )
 from .decision_types import DecisionTimeoutError
-from .eval_capture import CaptureRecord, ToolActivity
+from ._eval_capture import CaptureRecord, ToolActivity
 from ._judge_core import call
 from .judges import Judge, ScoringJudge, is_judge
 from .eval_metrics import MetricScore
@@ -36,16 +35,17 @@ MAX_TEXT = 32768
 def selected(agent: str, identity: str, decision: EvaluationDecision) -> bool:
     """Make retries and replicas select the same sample without affecting other rules."""
     if decision.mode != "sample":
-        return decision.mode in ("rule", "defer")
-    digest = sha256(json.dumps([agent, identity]).encode()).digest()
-    return int.from_bytes(digest[:8], "big") < decision.rate * (1 << 64)
+        return decision.mode in ("rule", "defer", "capture")
+    return _sampled(agent, identity, decision.rate)
 
 
 async def projected(
     event: EvaluationEvent, project: Projector | None, timeout: float
 ) -> EvaluationEvent:
     """Pass text on only after explicit projection, including on retrospective runs."""
-    if event.evidence is None or project is None:
+    if event.evidence is None:
+        return event
+    if project is None:
         return replace(event, evidence=None)
     value = await asyncio.wait_for(call(project, event.evidence), timeout)
     if value is not None and (not isinstance(value, Evidence) or not fits(value)):

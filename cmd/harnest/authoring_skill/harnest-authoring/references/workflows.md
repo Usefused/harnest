@@ -163,7 +163,7 @@ harnest test support-agent --smoke --evals
 - `--evals` runs validated ADK EvalSet assets against either ADK or LangGraph
   after Python tests. The optional `test_config.json` can select any installed
   ADK metric, judge/user-simulator configuration, or `customMetrics` function.
-  Only root `evals/` assets are selected; nested eval files are not an executable
+  Only root `tests/evals/` assets are selected; nested eval files are not an executable
   lane. ADK scoring receives visible response parts and tool trajectory, never
   parts marked as hidden model thoughts. LangGraph scoring adapts neutral final
   responses and tool events to the same evaluator and preserves multi-turn
@@ -265,7 +265,7 @@ Open `/` to test any compiled ADK or LangGraph agent in Harnest's neutral
 playground. Create or select a session, inspect state, choose JSON response, SSE
 streaming, or WebSocket live mode, approve or deny protected actions, and verify
 visible output plus tool activity.
-Select **Evals** to discover and run root `evals/*.evalset.json` suites locally,
+Select **Evals** to discover and run root `tests/evals/*.evalset.json` suites locally,
 choose business or strict tool trajectories, and inspect case, metric, response,
 and tool-call evidence in the browser.
 The UI never calls framework-specific endpoints. Bearer tokens stay in page memory

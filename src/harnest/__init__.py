@@ -31,8 +31,7 @@ if TYPE_CHECKING:
     from . import decisions as decisions
     from . import durability as durability
     from . import durable as durable
-    from . import eval_online as eval_online
-    from . import evaluation as evaluation
+    from . import evals as evals
     from . import extensions as extensions
     from . import feedback as feedback
     from . import graph as graph
@@ -81,8 +80,7 @@ __all__ = [
     "decisions",
     "durability",
     "durable",
-    "eval_online",
-    "evaluation",
+    "evals",
     "extensions",
     "feedback",
     "graph",

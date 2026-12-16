@@ -9,6 +9,7 @@ from google.adk.sessions.in_memory_session_service import InMemorySessionService
 from google.adk.tools.tool_context import ToolContext
 
 from harnest import context
+from harnest._eval_observations import ToolObservations
 from harnest.context import (
     activate_context,
     create_agent_context,
@@ -103,12 +104,13 @@ class ADKMCPContextAdapterTests(unittest.IsolatedAsyncioTestCase):
         mcp_listeners = (_listener("before_mcp", before_mcp),)
         tool_listeners = (_listener("before_tool", before_tool),)
 
-        with activate_context(active):
+        observations = ToolObservations()
+        with activate_context(active), observations.activate():
             clients = await _discover_adk_mcp_clients(target, invocation)
             with _activate_mcp_context(
                 clients, mcp_listeners
             ), tool_lifecycle_scope(tool_listeners):
-                native_context = SimpleNamespace(agent_name="root")
+                native_context = SimpleNamespace(agent_name="root", function_call_id="native-1")
                 native = await remote.run_async(
                     args={"value": 1}, tool_context=native_context
                 )
@@ -117,6 +119,10 @@ class ADKMCPContextAdapterTests(unittest.IsolatedAsyncioTestCase):
                 )
 
         revoke_context(active)
+        first, second = observations.snapshot()
+        self.assertEqual((first.client, first.name, first.framework_id), ("billing", "echo", "native-1"))
+        self.assertIsNone(second.framework_id)
+        self.assertNotEqual(first.id, second.id)
         self.assertEqual(native, {"value": 2})
         self.assertEqual(facade, {"value": 4})
         self.assertEqual([item[0] for item in calls], [{"value": 2}, {"value": 4}])

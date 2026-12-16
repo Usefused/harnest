@@ -693,7 +693,7 @@ class FrameworkAdapter(ABC):
         raise self._unsupported("durable tool suspension")
 
     # -- Evaluations -------------------------------------------------------
-    # Authors use one evaluation API (evals/ files, harnest test --evals,
+    # Authors use one evaluation API (tests/evals/ files, harnest test --evals,
     # Playground evals, @metric). The engine in harnest.evaluators that runs it
     # is the adapter's choice; ADK and LangGraph both use the ADK engine today.
 

@@ -20,7 +20,7 @@ _UNIT_FOLDERS = frozenset({"tools", "tasks", "cron", "lib"})
 
 def compile_source_paths(root: Path) -> frozenset[Path]:
     """Keep runtime code and conventional capabilities without copying project documentation."""
-    scopes = _agent_scopes(root)
+    scopes = agent_scopes(root)
     trees = []
     for scope in scopes:
         # Installed capabilities are package boundaries: preserve their assets and
@@ -46,8 +46,8 @@ def _capability_trees(scope: Path) -> list[Path]:
     return result
 
 
-def _agent_scopes(root: Path) -> frozenset[Path]:
-    """Follow only the nested-subagent convention when retaining implicit instructions."""
+def agent_scopes(root: Path) -> frozenset[Path]:
+    """Identify the root and nested agent folders that own conventional resources."""
     scopes = {root}
     pending = [root]
     while pending:
@@ -87,7 +87,7 @@ def _unit_script(path: Path, root: Path) -> bool:
 def _evaluation_file(path: Path, scopes: frozenset[Path]) -> bool:
     """Keep conventional evaluation declarations available to compiled-agent tooling."""
     return (
-        path.parent.name == "evals" and path.parent.parent in scopes
+        path.parts[-3:-1] == ("tests", "evals") and path.parents[2] in scopes
         and (path.name == "test_config.json" or path.name.endswith((".evalset.json", ".test_config.json")))
     )
 

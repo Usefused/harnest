@@ -564,7 +564,7 @@ description: Apply the agent's core instructions when answering a general reques
 3. State uncertainty plainly and never invent tool results or external facts.
 4. Return a concise answer with the most useful result first.
 `,
-		"evals/starter.evalset.json": fmt.Sprintf(`{
+		"tests/evals/starter.evalset.json": fmt.Sprintf(`{
   "eval_set_id": "starter",
   "name": "Starter evaluation",
   "eval_cases": [
@@ -653,7 +653,7 @@ func guidedScaffoldFiles(
 		"sandbox/_README.md",
 		"sandbox/_example.py",
 		"skills/getting-started/SKILL.md",
-		"evals/starter.evalset.json",
+		"tests/evals/starter.evalset.json",
 		"tests/unit/test_agent.py",
 		"tests/smoke/test_health.py",
 	} {

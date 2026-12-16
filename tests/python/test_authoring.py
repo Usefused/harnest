@@ -725,20 +725,20 @@ class AuthoringTests(unittest.TestCase):
                 "agent-plugins",
                 "sandbox",
                 "skills",
-                "evals",
+                "tests/evals",
             ):
-                (root / relative).mkdir(exist_ok=True)
+                (root / relative).mkdir(parents=True, exist_ok=True)
 
             with patch.dict(sys.modules, _fake_adk_modules()):
                 built = compile_agent(root)
                 suite = discover_evals(root / "agent.py")
 
             self._write(root / "skills" / "_README.md", "Optional skills.\n")
-            self._write(root / "evals" / "_README.md", "Optional evals.\n")
+            self._write(root / "tests/evals" / "_README.md", "Optional evals.\n")
             with patch.dict(sys.modules, _fake_adk_modules()):
                 ignored_only = compile_agent(root)
 
-            self._write(root / "evals" / "test_config.json", "{}\n")
+            self._write(root / "tests/evals" / "test_config.json", "{}\n")
             with self.assertRaisesRegex(
                 BundleConventionError,
                 "at least one .*evalset.json",
@@ -1508,11 +1508,11 @@ raise SystemExit(main(sys.argv[1:]))
                 "    assert agent.name == 'root'\n",
             )
             self._write(
-                root / "evals" / "quality.evalset.json",
+                root / "tests/evals" / "quality.evalset.json",
                 json.dumps({"eval_set_id": "quality", "eval_cases": []}),
             )
             self._write(
-                root / "evals" / "test_config.json",
+                root / "tests/evals" / "test_config.json",
                 json.dumps({"criteria": {}}),
             )
 
@@ -1556,7 +1556,7 @@ raise SystemExit(main(sys.argv[1:]))
             self._write(root / "instructions.md", "Answer clearly.\n")
             self._write(root / "tests" / "unit" / "_README.md", "Optional.\n")
             self._write(
-                root / "evals" / "quality.evalset.json",
+                root / "tests/evals" / "quality.evalset.json",
                 json.dumps({"eval_set_id": "quality", "eval_cases": []}),
             )
 
@@ -1601,7 +1601,7 @@ raise SystemExit(main(sys.argv[1:]))
                 "    assert agent.name == 'root'\n",
             )
             self._write(
-                root / "evals" / "quality.evalset.json",
+                root / "tests/evals" / "quality.evalset.json",
                 json.dumps({"eval_set_id": "quality", "eval_cases": []}),
             )
 
@@ -1946,19 +1946,19 @@ raise SystemExit(main(sys.argv[1:]))
             root = Path(directory)
             self._write(root / "agent.py", "")
             for name in ("answer", "tools"):
-                self._write(root / "evals" / f"{name}.evalset.json", json.dumps({
+                self._write(root / "tests/evals" / f"{name}.evalset.json", json.dumps({
                     "eval_set_id": name, "eval_cases": [],
                 }))
             for file, metric in (("test_config.json", "response_match_score"),
                                  ("tools.test_config.json", "tool_trajectory_avg_score")):
-                self._write(root / "evals" / file, json.dumps({"criteria": {metric: 1.0}}))
+                self._write(root / "tests/evals" / file, json.dumps({"criteria": {metric: 1.0}}))
             suite = discover_evals(root / "agent.py")
             from google.adk.evaluation.eval_set import EvalSet
             with patch("harnest.evaluators.adk.suite._eval_dependencies", return_value=(
                 types.SimpleNamespace(evaluate_eval_set=evaluate), EvalSet,
             )), patch("harnest.frameworks.adk.evaluation._adk_eval_output_filter"):
                 self.assertEqual(_run_adk_evals(root, suite, print_results=False), 0)
-            (root / "evals" / "tools.evalset.json").unlink()
+            (root / "tests/evals" / "tools.evalset.json").unlink()
             with self.assertRaisesRegex(BundleConventionError, "matching"):
                 discover_evals(root / "agent.py")
         self.assertEqual(observed, {"answer": {"response_match_score"}, "tools": {"tool_trajectory_avg_score"}})
@@ -2252,7 +2252,7 @@ raise SystemExit(main(sys.argv[1:]))
             )
             self._write(root / "instructions.md", "Answer clearly.\n")
             self._write(
-                root / "evals" / "visible.evalset.json",
+                root / "tests/evals" / "visible.evalset.json",
                 json.dumps(
                     {
                         "eval_set_id": "visible",
@@ -2282,7 +2282,7 @@ raise SystemExit(main(sys.argv[1:]))
                 ),
             )
             self._write(
-                root / "evals" / "test_config.json",
+                root / "tests/evals" / "test_config.json",
                 json.dumps({"criteria": {"response_match_score": 1.0}}),
             )
             compile_artifact(root, artifact)
@@ -2394,7 +2394,7 @@ raise SystemExit(main(sys.argv[1:]))
             )
             self._write(root / "instructions.md", "Remember conversation context.\n")
             self._write(
-                root / "evals" / "history.evalset.json",
+                root / "tests/evals" / "history.evalset.json",
                 json.dumps(
                     {
                         "eval_set_id": "history",
@@ -2464,7 +2464,7 @@ raise SystemExit(main(sys.argv[1:]))
                 ),
             )
             self._write(
-                root / "evals" / "test_config.json",
+                root / "tests/evals" / "test_config.json",
                 json.dumps({"criteria": {"response_match_score": 1.0}}),
             )
             compile_artifact(root, artifact)
@@ -2561,7 +2561,7 @@ raise SystemExit(main(sys.argv[1:]))
                 "    )\n",
             )
             self._write(
-                root / "evals" / "portable.evalset.json",
+                root / "tests/evals" / "portable.evalset.json",
                 json.dumps(
                     {
                         "eval_set_id": "portable",
@@ -2605,7 +2605,7 @@ raise SystemExit(main(sys.argv[1:]))
                 ),
             )
             self._write(
-                root / "evals" / "test_config.json",
+                root / "tests/evals" / "test_config.json",
                 json.dumps(
                     {
                         "criteria": {"custom_quality": 1.0},
@@ -2835,7 +2835,7 @@ raise SystemExit(main(sys.argv[1:]))
             self._write(root / "instructions.md", "Answer clearly.\n")
             for name in ("zeta", "alpha"):
                 self._write(
-                    root / "evals" / f"{name}.evalset.json",
+                    root / "tests/evals" / f"{name}.evalset.json",
                     json.dumps(
                         {
                             "eval_set_id": name,
@@ -2844,7 +2844,7 @@ raise SystemExit(main(sys.argv[1:]))
                     ),
                 )
             self._write(
-                root / "evals" / "test_config.json",
+                root / "tests/evals" / "test_config.json",
                 json.dumps({"criteria": {}}),
             )
 
@@ -2868,7 +2868,7 @@ raise SystemExit(main(sys.argv[1:]))
             root = Path(directory)
             anchor = root / "agent.py"
             self._write(anchor, "# bundle anchor\n")
-            eval_path = root / "evals" / "quality.evalset.json"
+            eval_path = root / "tests/evals" / "quality.evalset.json"
             self._write(
                 eval_path,
                 json.dumps({"eval_set_id": "different", "eval_cases": []}),

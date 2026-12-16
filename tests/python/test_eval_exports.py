@@ -7,11 +7,12 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from harnest._eval_delivery import ExportDispatcher
-from harnest._eval_online_runtime import OnlineRuntime
-from harnest._eval_online_types import OnlineOptions
+from harnest import evals
+from harnest._eval_handoff import Frame, Origin
+from harnest._eval_worker import WorkerGroup
 from harnest._eval_runner_config import ExporterSpec
-from harnest.eval_online import EvaluationDecision
-from harnest.evaluation import EvalMetricOutcome, EvalRunnerResult, ExportEvent, TransientExportError
+from harnest.evals import EvaluationDecision
+from harnest.evals import EvalMetricOutcome, EvalRunnerResult, ExportEvent, TransientExportError
 
 
 def _spec(name):
@@ -65,13 +66,16 @@ class ExportTests(unittest.IsolatedAsyncioTestCase):
     async def test_only_successful_new_inserts_publish(self):
         """A failed commit or idempotent save never triggers publication."""
         store = SimpleNamespace(save_evaluation=AsyncMock(side_effect=[RuntimeError("secret"), False, True]))
-        options = OnlineOptions("v1", (), None, (), 0, 1, 8, 1)
         select = Mock(return_value=EvaluationDecision.evaluate(metrics=["completed"]))
+
+        @evals.online(name="publish", store="db", concurrency=1, queue_size=8)
+        def publish(event):
+            return select(event)
+
         with patch("harnest._eval_exports.selected_exporters", return_value=self.specs):
-            runtime = OnlineRuntime("agent", select, options, store)
+            runtime = WorkerGroup([publish], {"db": store})
         for name in ("failed", "duplicate", "saved"):
-            runtime.begin(name, user_id="user", session_id="session", metadata={}, transport="response")
-            runtime.finish(name, {"status": "completed", "outputText": "private"})
+            runtime.offer(Frame(Origin("agent", name), "completed", 123))
         await runtime.close()
         self.assertEqual(select.call_count, 3)
         for client in self.clients.values():

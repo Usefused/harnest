@@ -506,7 +506,7 @@ _SDK_IMPORT_DEBT = {
 # Shared modules that may import an evaluation engine directly. Everything else
 # reaches the engine through FrameworkAdapter.evaluator().
 _ENGINE_IMPORT_EXCEPTIONS = {
-    "evaluation.py": "keeps the public eval_config/eval_dependencies/supported_metric_names helpers",
+    "_evaluation.py": "keeps the public eval_config/eval_dependencies/supported_metric_names helpers",
 }
 
 

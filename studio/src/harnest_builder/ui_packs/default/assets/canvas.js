@@ -15,7 +15,8 @@ function svg(tag, attributes = {}, text = "") {
 /** Classify authored paths without pretending every folder defines execution order. */
 export function kindOf(path) {
   const core = {"agent.py":"agent", "instructions.md":"instructions", "config.yaml":"config", "agent-card.yaml":"card", "pyproject.toml":"dependencies"};
-  const groups = {tools:"tool", subagents:"subagent", tasks:"task", mcp:"mcp", skills:"skill", "agent-plugins":"plugin", extensions:"extension", sandbox:"sandbox", cron:"cron", lifecycle:"lifecycle", models:"model", lib:"library", evals:"eval", tests:"test", channels:"channel"};
+  const groups = {tools:"tool", subagents:"subagent", tasks:"task", mcp:"mcp", skills:"skill", "agent-plugins":"plugin", extensions:"extension", sandbox:"sandbox", cron:"cron", lifecycle:"lifecycle", models:"model", lib:"library", tests:"test", channels:"channel"};
+  if (path.startsWith("tests/evals/")) return "eval";
   return core[path] || groups[path.split("/")[0]] || "source";
 }
 
@@ -47,7 +48,9 @@ function scopeCategories(project, owner) {
   const categories=[];
   for(const [kind,title] of Object.entries(CATEGORIES)) {
     const paths=files.filter(path=>kindOf(path.slice(owner.folder.length))===kind);
-    const prefix=kind==="source"?owner.folder:owner.folder+(paths[0]?.slice(owner.folder.length).split("/")[0]||"subagents")+"/";
+    // Offline suites have a dedicated category one level below the tests folder.
+    const directory=kind==="eval"?"tests/evals":paths[0]?.slice(owner.folder.length).split("/")[0]||"subagents";
+    const prefix=kind==="source"?owner.folder:owner.folder+directory+"/";
     const items=members(paths,prefix,kind);
     if(kind==="subagent") for(const agent of children) {
       const nested=agent.flat?[]:scopeCategories(project,agent);

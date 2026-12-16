@@ -24,7 +24,7 @@ from harnest.evaluators.adk.model_transport import (
     restore_eval_model_names,
 )
 from harnest.bundle import EvalSuite
-from harnest.evaluation import EvaluationError
+from harnest.evals import EvaluationError
 from harnest.model_lifecycle import _attach_lifecycle_resource
 from harnest.model_transport import (
     ModelTransportBinding,

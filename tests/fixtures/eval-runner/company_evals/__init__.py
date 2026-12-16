@@ -1,7 +1,7 @@
 """An evaluation package that owns a dataset, its scoring rules, and its report."""
 import json
 
-from harnest.evaluation import EvalMetricOutcome, EvalRunnerContext, EvalRunnerResult
+from harnest.evals import EvalMetricOutcome, EvalRunnerContext, EvalRunnerResult
 
 
 async def run(context: EvalRunnerContext) -> EvalRunnerResult:

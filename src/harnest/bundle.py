@@ -302,9 +302,9 @@ def compile_application(
         verify_framework_lock(anchor.parent, compatibility)
     except FrameworkCompatibilityError as exc:
         raise BundleImportError(str(exc)) from exc
-    # Reject the retired plugins/ root before mode-specific checks so every compilation path
-    # directs authors to harnest upgrade.
+    # Both modes must report retired layouts before importing authored code.
     _reject_legacy_plugins_directory(anchor.parent)
+    _reject_legacy_evals(anchor.parent)
     if mode == "advanced":
         _reject_advanced_plugin_files(anchor.parent, framework)
     extension_descriptors = _discover_extensions(anchor.parent)
@@ -1277,7 +1277,7 @@ def discover_evals(anchor: str | Path, *, framework: str = DEFAULT_FRAMEWORK) ->
     ``framework`` selects the evaluation engine whose schemas validate the files.
     """
 
-    return _discover_evals(_validate_anchor(anchor).parent / "evals", framework)
+    return _discover_evals(_validate_anchor(anchor).parent, framework)
 
 
 def _resolve_compile_anchor(source: str | Path, entrypoint: str) -> Path:
@@ -1415,6 +1415,16 @@ def _reject_advanced_plugin_files(bundle_root: Path, framework: str) -> None:
         raise BundleConventionError(
             f"advanced {framework} mode does not compose filesystem resources from: "
             "agent-plugins/; wire them into Agent.advanced(...) in agent.py or remove them"
+        )
+
+
+def _reject_legacy_evals(root: Path) -> None:
+    """Direct both compiler and standalone discovery callers to the backed-up move."""
+    legacy = root / "evals"
+    if legacy.exists() or legacy.is_symlink():
+        raise BundleConventionError(
+            f"unsupported legacy evals directory {legacy}; "
+            "use tests/evals/ (run 'harnest upgrade' from the agent root)"
         )
 
 
@@ -1789,7 +1799,7 @@ def _discover_folder_resources(
         _bundle_skill_directories(bundle_root, plugins),
         *_extension_skill_directories(extension_descriptors),
     )
-    _validate_framework_evals(bundle_root / "evals", framework)
+    _validate_framework_evals(bundle_root, framework)
     return _DiscoveredResources(
         tools=tools,
         subagents=subagents,
@@ -2907,13 +2917,19 @@ def _skill_directories(directory: Path) -> tuple[Path, ...]:
     return tuple(skill_directories)
 
 
-def _discover_evals(directory: Path, framework: str) -> EvalSuite:
+def _discover_evals(root: Path, framework: str) -> EvalSuite:
     """Load evaluation files with actionable guidance for incomplete suites."""
     from ._eval_runner_config import BUILTIN_RUNNER, read_runners
 
-    if directory.is_symlink():
-        raise BundleConventionError(f"evals directory cannot be a symlink: {directory}")
-    if any(runner.name == BUILTIN_RUNNER for runner in read_runners(directory.parent)):
+    _reject_legacy_evals(root)
+    tests = root / "tests"
+    directory = tests / "evals"
+    if tests.is_symlink() or directory.is_symlink():
+        raise BundleConventionError(f"tests/evals cannot contain linked directories: {directory}")
+    if tests.exists() and not tests.is_dir():
+        raise BundleConventionError(f"tests path must be a directory: {tests}")
+    # Runner selection belongs to the agent even when its datasets live under tests/.
+    if any(runner.name == BUILTIN_RUNNER for runner in read_runners(root)):
         return _discover_eval_files(directory, framework)
     # A custom-only runner owns its dataset format and needs no evaluation engine.
     return EvalSuite(())
@@ -2965,7 +2981,7 @@ def _eval_file_kind(path: Path) -> str:
         raise BundleConventionError(
             folder_entry_error(
                 f"unexpected resource in evals directory: {path}; evals must use a flat file layout",
-                path, kind="evals",
+                path, kind="tests/evals",
             )
         )
     if path.name == "test_config.json" or path.name.endswith(".test_config.json"):
@@ -2974,7 +2990,7 @@ def _eval_file_kind(path: Path) -> str:
         return "eval"
     raise BundleConventionError(
         folder_entry_error(
-            f"unexpected eval file {path}; expected *.evalset.json or test_config.json (shared or <set>.test_config.json)", path, kind="evals"
+            f"unexpected eval file {path}; expected *.evalset.json or test_config.json (shared or <set>.test_config.json)", path, kind="tests/evals"
         )
     )
 

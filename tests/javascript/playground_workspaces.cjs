@@ -341,7 +341,7 @@ function inputByLabel(page, label) {
 test("case form separates sections and preserves native fields across failed-save retry", async () => {
   const page = builderPage(), writes = [];
   const original = {eval_set_id: "quality", name: "Quality", eval_cases: [{evalId: "first", conversation: [{userContent: {role: "user", parts: [{text: "original"}, {inlineData: {mimeType: "image/png", data: "abc"}}]}, finalResponse: {role: "model", parts: [{text: "expected"}]}, intermediateData: {toolUses: [{name: "lookup", args: {query: "original"}}]}}]}]};
-  page.context.documentValue = {path: "evals/quality.evalset.json", revision: "reviewed", text: JSON.stringify(original)};
+  page.context.documentValue = {path: "tests/evals/quality.evalset.json", revision: "reviewed", text: JSON.stringify(original)};
   page.context.api = async (_, options) => {
     if (options.method === "PUT") { writes.push(JSON.parse(options.body)); if (writes.length === 1) throw new Error("temporary failure"); }
     return {json: async () => page.context.documentValue};
@@ -388,9 +388,9 @@ test("plain serve offers a workspace save and reports when the suite can run", a
   await submit();
   const [[url, body]] = writes;
   assert.equal(url, "/_harnest/authoring/document");
-  assert.equal(body.path, "evals/plain.evalset.json");
+  assert.equal(body.path, "tests/evals/plain.evalset.json");
   assert.equal(JSON.parse(body.text).eval_cases[0].conversation[0].userContent.parts[0].text, "Hello");
-  assert.match(page.get("eval-authoring-status").textContent, /Saved to evals\/plain\.evalset\.json.*Restart/);
+  assert.match(page.get("eval-authoring-status").textContent, /Saved to tests\/evals\/plain\.evalset\.json.*Restart/);
 });
 
 test("read-only chat capture downloads a reviewed eval suite without a workspace write", async () => {
@@ -572,7 +572,15 @@ test("reviewer drafts require fresh input and a verified expectation before savi
 function reviewerPage(asset) {
   const page = workspacePage();
   vm.runInContext(fs.readFileSync(path.join(assets, asset), "utf8"), page.context);
-  page.context.Option = class extends Element {};
+  page.context.Option = class extends Element {
+    constructor(text, value) { super("option"); this.textContent = text; this.value = value; }
+  };
+  page.context.FormData = class {
+    constructor(form) { this.form = form; }
+    *[Symbol.iterator]() {
+      for (const field of descendants(this.form)) if (field.name && !field.disabled) yield [field.name, field.value];
+    }
+  };
   const create = page.context.document.createElement;
   page.context.document.createElement = tag => {
     const node = create(tag);
@@ -618,6 +626,7 @@ test("reviewer access changes discard in-flight votes and hide the inbox", async
 test("online review separates targets from scores and clears results on access change", async () => {
   const page = reviewerPage("online.js");
   const row = {
+    configuration: "support", policy_version: "4",
     response_id: "resp_1", revision: "r1", reason: "tool_use", mode: "rule", selected: true,
     outcome: "completed", completed_at: 1000, tool_count: 1, elapsed_ms: 10,
     scores: [
@@ -630,8 +639,8 @@ test("online review separates targets from scores and clears results on access c
     assert.ok(url.startsWith("/evaluations/online"));
     if (options.method === "HEAD") return {ok: true};
     return {ok: true, headers: {get: () => "0"}, json: async () => ({
-      eligible: 2, selected: 2, scored: 1, pending: 1, errors: 0,
-      items: [row, {...row, response_id: "resp_2", mode: "defer", scores: [],
+      configurations: ["support", "review"], responses: 1, eligible: 2, selected: 2, scored: 1, pending: 1, errors: 0,
+      items: [row, {...row, configuration: "review", policy_version: "2", mode: "defer", scores: [],
         assignment: {status: "pending", metrics: [{metric: "customer_check", version: "3"}]}}],
     })};
   };
@@ -639,13 +648,53 @@ test("online review separates targets from scores and clears results on access c
   await page.get("online-toggle").listeners.click();
   const results = page.get("online-results");
   const visible = descendants(results).map(node => node.textContent);
+  const summary = descendants(results).find(node => node.className === "inbox-summary");
+  assert.deepEqual(summary.children.slice(0, 2).map(metric => [metric.textContent, metric.lastChild.textContent]),
+    [["Responses", 1], ["Assignments", 2]]);
   for (const text of ["(50%)", "0.65", "Target 0.8", "Below threshold", "Passed", "No evidence",
-    "1 pending", "Pending evaluation", "customer_check", "v3", "Pending"]) {
+    "1 pending", "Pending evaluation", "customer_check", "v3", "Pending", "Policy 4", "Policy 2",
+    "completed · tool_use · Revision r1 · 10 ms · 1 tool call"]) {
     assert.ok(visible.includes(text), text);
   }
   page.run("harnestOnline.clear()");
   assert.equal(page.get("eval-switch").hidden, true);
   assert.equal(results.children.length, 0);
+});
+
+test("online review filters by configuration and policy version across pages", async () => {
+  const page = reviewerPage("online.js"), requests = [];
+  page.context.fetch = async url => {
+    const params = new URL(url, page.location.href).searchParams;
+    requests.push(Object.fromEntries(params));
+    return {ok: true, headers: {get: () => "0"}, json: async () => ({
+      configurations: ["billing", "safety"], responses: null, eligible: 8, selected: 8, scored: 0, errors: 0,
+      next_cursor: params.has("cursor") ? null : "next page",
+      items: [{response_id: "resp_1", revision: "r1", reason: "retained", mode: "capture", selected: true,
+        configuration: "safety", policy_version: "2", outcome: "completed", completed_at: 1000, tool_count: 0, scores: []}],
+    })};
+  };
+  await page.get("online-toggle").listeners.click();
+  const results = page.get("online-results");
+  const form = descendants(results).find(node => node.tag === "form");
+  const field = name => descendants(form).find(node => node.name === name);
+  const submit = () => form.listeners.submit({preventDefault() {}});
+  const responses = descendants(results).find(node => node.textContent === "Responses");
+  assert.equal(responses.lastChild.textContent, "—");
+  assert.deepEqual(field("configuration").children.map(option => option.textContent), ["Default store", "billing", "safety"]);
+  assert.ok(descendants(results).some(node => node.className === "inbox-tag" && node.textContent === "Capture only"));
+  field("configuration").value = "safety";
+  field("policy_version").value = "2";
+  field("revision").value = "r1";
+  field("mode").value = "capture";
+  await submit();
+  assert.equal(field("configuration").value, "safety");
+  const more = descendants(results).find(node => node.textContent === "Load more");
+  await more.listeners.click();
+  field("configuration").value = "";
+  field("policy_version").value = "";
+  await submit();
+  const filters = {configuration: "safety", policy_version: "2", revision: "r1", mode: "capture"};
+  assert.deepEqual(requests, [{}, filters, {...filters, cursor: "next page"}, {revision: "r1", mode: "capture"}]);
 });
 
 test("Playground text respects the reader's font scale across workspaces", () => {

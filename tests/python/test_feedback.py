@@ -402,6 +402,42 @@ def failed(ctx, failure):
 
 
 class FeedbackStoreTests(unittest.IsolatedAsyncioTestCase):
+    async def test_committed_vote_wakes_a_separate_listener(self):
+        """Separate hook instances sharing the same store wake before the retry scan."""
+        from types import SimpleNamespace
+        from harnest.feedback_hooks import FeedbackHooks, feedback_workers
+        from harnest.lifecycle import LifecycleListener
+
+        idle = asyncio.Event()
+        delivered = asyncio.Event()
+
+        class Outbox(SQLiteFeedbackStore):
+            async def claim(self, *args):
+                """Let the writer wait until the listener has drained the initial page."""
+                job = await super().claim(*args)
+                if job is None:
+                    idle.set()
+                return job
+
+        async def after(ctx, event):
+            """Observe the durable delivery without inspecting the vote."""
+            delivered.set()
+
+        store = Outbox(Path(self.enterContext(tempfile.TemporaryDirectory())) / "votes.sqlite3")
+        await store.start()
+        self.addAsyncCleanup(store.close)
+        key = FeedbackKey("agent", "id", "owner")
+        await store.register(key, int(time.time()) + 100)
+        listeners = [LifecycleListener("feedback_after", after, 0, "hooks.py", 1, "after")]
+        reader = FeedbackHooks("agent", store, listeners)
+        writer = FeedbackHooks("agent", store, listeners)
+        async with feedback_workers(SimpleNamespace(state=SimpleNamespace(feedback_hooks=reader))):
+            await asyncio.wait_for(idle.wait(), 1)
+            idle.clear()
+            await writer.mutate(key, Vote(rating="positive"), 0)
+            await asyncio.wait_for(idle.wait(), 0.5)
+            self.assertTrue(delivered.is_set())
+
     async def test_atomic_edits_scoped_queries_and_expiry(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "votes.sqlite3"
         store = SQLiteFeedbackStore(path)

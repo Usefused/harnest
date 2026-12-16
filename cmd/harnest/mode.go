@@ -25,7 +25,7 @@ var managedResourceDirectories = []string{
 	"agent-plugins",
 	"sandbox",
 	"skills",
-	"evals",
+	"tests/evals",
 }
 
 var advancedExplicitResourceDirectories = []string{

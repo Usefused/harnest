@@ -366,12 +366,12 @@ description: Apply the refund policy when a user asks to reverse a charge.
 Keep SKILL.md at 400 words or fewer and move detailed references into a linked
 ` + "`references/`" + ` folder.
 `,
-		"evals": `# Evaluations
+		"tests/evals": `# Evaluations
 
 Optional: Yes. Delete this folder if the agent has no shared evaluation suites.
 
 Add ` + "`*.evalset.json`" + ` files and optional test_config.json metrics. For example,
-` + "`evals/starter.evalset.json`" + ` begins with:
+` + "`tests/evals/starter.evalset.json`" + ` begins with:
 
 ` + "```json" + `
 {

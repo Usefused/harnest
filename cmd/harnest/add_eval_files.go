@@ -31,13 +31,26 @@ func addEvalResource(project, requested string, choice evalScaffold, scoped bool
 	if err := validateAgentResourceCompatibility(root, agentResourceScaffold{Kind: "eval"}); err != nil {
 		return "", err
 	}
-	return createEvalFiles(root, name, choice, scoped)
+	return createEvalFiles(filepath.Join(root, "tests"), name, choice, scoped)
 }
 
 // createEvalFiles validates configuration before writing and rolls back a failed paired update.
-func createEvalFiles(root, name string, choice evalScaffold, scoped bool) (path string, returnErr error) {
-	directory := filepath.Join(root, "evals")
-	madeDirectory, err := prepareAgentResourceDirectory(directory, "evals")
+func createEvalFiles(tests, name string, choice evalScaffold, scoped bool) (string, error) {
+	// Minimal agents have no tests directory. Only roll back folders created here.
+	created, err := prepareAgentResourceDirectory(tests, "tests")
+	if err != nil {
+		return "", err
+	}
+	path, err := writeEvalFiles(filepath.Join(tests, "evals"), name, choice, scoped)
+	if err != nil && created {
+		_ = os.Remove(tests)
+	}
+	return path, err
+}
+
+// writeEvalFiles publishes the suite and its criteria together without replacing a suite.
+func writeEvalFiles(directory, name string, choice evalScaffold, scoped bool) (path string, returnErr error) {
+	madeDirectory, err := prepareAgentResourceDirectory(directory, "tests/evals")
 	if err != nil {
 		return "", err
 	}
@@ -48,7 +61,7 @@ func createEvalFiles(root, name string, choice evalScaffold, scoped bool) (path 
 	}()
 	configName := "test_config.json"
 	// Scoped eval sets write a dedicated <set>.test_config.json sidecar so their
-	// criteria stay isolated from unrelated eval sets sharing evals/test_config.json.
+	// criteria stay isolated from unrelated eval sets sharing tests/evals/test_config.json.
 	if scoped {
 		configName = name + ".test_config.json"
 	}

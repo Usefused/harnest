@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from .channels import ChannelBinding
 from ._task_storage import TaskRecord
 from ._record_work import RecordWork
+from ._runtime_events import Subscription
 from ._durability_records import DurableRecords
 from .durability import LeasedDurabilityStore, DurabilityCodec
 
@@ -97,13 +98,20 @@ class ChannelWorker:
         return count
 
     async def run(self, stop: asyncio.Event) -> None:
-        """Drain bounded work until shutdown; the receiver must stop before this worker."""
-        while not stop.is_set():
-            if not await self.step():
-                try:
-                    await asyncio.wait_for(stop.wait(), timeout=.25)
-                except asyncio.TimeoutError:
-                    pass
+        """Wake on committed inbox or outbox entries and promptly honor shutdown."""
+        source = self.store.records.store
+        topic = ("task", self.scope)
+        with Subscription(source, topic) as changes:
+            # Waiting for stop separately avoids cancelling an in-flight provider send.
+            watcher = asyncio.create_task(stop.wait())
+            watcher.add_done_callback(lambda _: changes.wake())
+            try:
+                while not stop.is_set():
+                    if not await self.step():
+                        await changes.wait()
+            finally:
+                watcher.cancel()
+                await asyncio.gather(watcher, return_exceptions=True)
 
     async def _execute(self, job: TaskRecord) -> None:
         """Record a safe outcome without logging input, output, credentials, or exceptions."""

@@ -245,17 +245,17 @@ const harnestBuilder = (() => {
       const text = pretty(output) + "\n";
       if (download) {
         downloadSuite(filename, text);
-        byId("eval-authoring-status").textContent = `Download requested. Place ${filename} in your agent’s evals/ folder, then restart the server to run it.`;
+        byId("eval-authoring-status").textContent = `Download requested. Place ${filename} in your agent’s tests/evals/ folder, then restart the server to run it.`;
         return;
       }
-      const path = document?.path || `evals/${filename}`;
+      const path = document?.path || `tests/evals/${filename}`;
       await json("/_harnest/authoring/document", "PUT", {path, revision: document?.revision || "", text});
       selectedSuite = path;
       if (authoring.available) await saved();
       else byId("eval-authoring-status").textContent = `Saved to ${path}. Restart harnest serve to run the updated suite.`;
     });
     if (review) form.append(el("p", "Write a sanitized example and a verified response. No user text is copied into this draft.", "builder-note"));
-    else if (download) form.append(el("p", "Review your conversation and download the suite for your agent’s evals/ folder. To save directly to the workspace, run harnest serve locally from the agent folder.", "builder-note"));
+    else if (download) form.append(el("p", "Review your conversation and download the suite for your agent’s tests/evals/ folder. To save directly to the workspace, run harnest serve locally from the agent folder.", "builder-note"));
     if (!document) {
       const suiteDetails = section(form, "Suite details", "Group related checks into a reusable suite.");
       suiteID = field(suiteDetails, "Suite ID", "quality"); suiteID.required = true; suiteID.pattern = "[A-Za-z][A-Za-z0-9_]*";
@@ -298,7 +298,7 @@ const harnestBuilder = (() => {
     form.append(el("p", "Remove this case from the suite's source file.", "builder-note"));
   }
   async function editMetrics(scope) {
-    const path = scoped(scope, "evals/test_config.json");
+    const path = scoped(scope, "tests/evals/test_config.json");
     const document = await json(`/_harnest/authoring/document?path=${encodeURIComponent(path)}`);
     const config = document.text ? JSON.parse(document.text) : {criteria: {response_match_score: 0.8}};
     let input;

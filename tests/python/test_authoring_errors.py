@@ -64,7 +64,7 @@ class AuthoringErrorTests(unittest.TestCase):
             ("skills", lambda path: _skill_directories(path.parent)),
             ("agent-plugins", lambda path: _discover_agent_plugin(path)),
             ("extensions", lambda path: _extension_directories(path.parent)),
-            ("evals", lambda path: _eval_file_kind(path)),
+            ("tests/evals", lambda path: _eval_file_kind(path)),
             ("lifecycle", lambda path: _extension_files(path.parent)),
         )
         for folder, operation in operations:
@@ -124,8 +124,8 @@ class AuthoringErrorTests(unittest.TestCase):
                 self.assertIn(repair, message)
 
     def test_eval_config_without_cases_explains_next_step(self):
-        path = self.write("evals/test_config.json", "{}")
-        message = self.diagnostic(_discover_evals, path.parent, "adk")
+        self.write("tests/evals/test_config.json", "{}")
+        message = self.diagnostic(_discover_evals, self.root, "adk")
         self.assertIn("not a set of test cases", message)
         self.assertIn("quality.evalset.json", message)
         self.assertIn("_test_config.json", message)

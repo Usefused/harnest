@@ -126,8 +126,11 @@ class ResponseEventLogTests(unittest.IsolatedAsyncioTestCase):
             await recorder.record("response.completed", {"sequence": 2})
 
         task = asyncio.create_task(finish_later())
-        seen = [name async for name, _ in self.log.replay(
-            user_id="u", session_id="s", response_id="r", after=-1, timeout=5)]
+        # A different log wrapper sharing the store must wake before its long polling interval.
+        reader = ResponseEventLog(DurableRecords(self.store), "app", poll_seconds=30)
+        async with asyncio.timeout(1):
+            seen = [name async for name, _ in reader.replay(
+                user_id="u", session_id="s", response_id="r", after=-1, timeout=5)]
         await task
         self.assertEqual(seen, ["response.created", "response.tool_call", "response.completed"])
 

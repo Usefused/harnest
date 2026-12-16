@@ -174,13 +174,16 @@ class DurableRecords:
         return replace(record, value=value)
 
     async def _audited(self, operation: str, kind: str, call: Callable[[], Awaitable[_T]]) -> _T:
-        """Emit committed, conflict or failed after the store answers."""
+        """Audit mutations and failures while keeping idle worker polls quiet."""
 
         try:
             result = await call()
         except Exception:
             _audit(operation, kind, "failed", self._backend)
             raise
+        # Empty polls acquire no leases, including when task controls are active.
+        if operation == "durability.claim" and not result:
+            return result
         outcome = "conflict" if result is None or result is False else "committed"
         _audit(operation, kind, outcome, self._backend)
         return result

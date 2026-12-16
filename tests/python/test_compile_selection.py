@@ -53,6 +53,17 @@ class CompileSelectionTests(unittest.TestCase):
         (self.root / 'instructions.md').write_text('changed instructions')
         self.assertNotEqual(first['digest'], self.compile()['digest'])
 
+    def test_compiled_suite_keeps_offline_cases_and_both_config_scopes(self):
+        """An explicit compile selection still includes the complete evaluation suite."""
+        folder = self.root / "tests/evals"
+        folder.mkdir(parents=True)
+        (folder / "quality.evalset.json").write_text('{"eval_set_id":"quality","eval_cases":[]}')
+        for name in ("test_config.json", "quality.test_config.json"):
+            (folder / name).write_text('{"criteria":{}}')
+        self.compile()
+        for path in folder.iterdir():
+            self.assertEqual((self.output / "source/tests/evals" / path.name).read_bytes(), path.read_bytes())
+
     def test_invalid_selection_fails_before_import_and_preserves_output(self):
         """Unsupported resource declarations fail before side effects or artifact replacement."""
         self.compile()

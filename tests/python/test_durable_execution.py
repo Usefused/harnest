@@ -304,6 +304,35 @@ class WorkerReplayTests(unittest.IsolatedAsyncioTestCase):
         with execution(Execution(app, store.records, job.user_id, "other", "caller", task=True)):
             self.assertFalse(await harnest.signal(handle.id, "account", "late"))
 
+    async def test_signal_claimed_before_task_suspends(self):
+        """An early answer survives the running-to-waiting transition without a lease delay."""
+        from harnest._wake import deliver
+
+        async def respond(value):
+            """Return the first signal received by this job."""
+            return await durable.wait_for_signal(value)
+
+        store = MemoryTaskStore()
+        authored, app = application_for(respond, store, max_retries=0)
+        suspend = store.suspend_task
+
+        async def signal_first(job):
+            """Force a competing worker to see the answer before the task is parked."""
+            saved = await deliver(store.records, app.name, job.user_id, job.job_id, "ready", 42)
+            self.assertIsNotNone(saved)
+            await store.wake_tasks(app.name, time.time())
+            await suspend(job)
+
+        store.suspend_task = signal_first
+        manager = ProviderTaskRuntimeManager(app)
+        await manager.start()
+        self.addAsyncCleanup(manager.close)
+        handle = await authored.defer(value="ready")
+        async with asyncio.timeout(0.85):
+            while await handle.status() != "succeeded":
+                await asyncio.sleep(0.01)
+        self.assertEqual(await handle.result(), 42)
+
     async def test_wait_releases_attempt(self):
         seen = []
 

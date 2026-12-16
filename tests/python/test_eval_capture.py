@@ -1,484 +1,649 @@
+"""Exercise production policy isolation, dynamic registry attribution and capture storage."""
+
 import asyncio
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import tempfile
-import textwrap
+import time
 import unittest
 from unittest.mock import patch
 
-from harnest import lifecycle
-from harnest._eval_capture_runtime import (
-    EvalCaptureRuntimeDriver,
-    eval_capture_policy,
-)
-from harnest.eval_capture import (
+from fastapi.testclient import TestClient
+
+from harnest import evals
+from harnest._eval_capture_runtime import production_driver
+from harnest._eval_handoff import Frame, Origin, tool_events
+from harnest._eval_observations import active_observations
+from harnest._eval_worker import Turn, WorkerGroup, _tool_activity
+from harnest.evals import (
     CaptureRecord,
     LocalCaptureStore,
     ToolActivity,
     default_redactor,
     redact_text,
 )
-from harnest.extension_loader import ExtensionDiscoveryError, discover_extensions
-from harnest.lifecycle import LifecycleListener, eval_capture_options
-from harnest.runtime_contract import InvocationRequest, InvocationResult
+from harnest.extension_loader import discover_extensions
+from harnest.neutral_runtime import create_neutral_app
+from test_neutral_runtime import FakeDriver
+from test_eval_online import Auth
+from _session_store_fixture import write_session_store
 
 
-STORAGE = textwrap.dedent(
-    """
-    from harnest import lifecycle
-    from harnest.eval_capture import LocalCaptureStore
-    from harnest.store import MemoryStore
+STORAGE = """
+import json
+import os
+from pathlib import Path
+from harnest import evals, lifecycle
 
-    @lifecycle.storage.sessions
-    @lifecycle.storage.durability
-    def state_store():
-        return MemoryStore()
+root = Path(__file__).parents[2]
 
-    @lifecycle.storage.custom("captures")
-    def captures():
-        return LocalCaptureStore({directory!r})
-    """
-)
-CAPTURE = textwrap.dedent(
-    """
-    from harnest import lifecycle
+class Connector:
+    async def start(self): pass
+    async def close(self): pass
+    def save_evaluation(self, record):
+        (root / record.id).write_text(json.dumps(dict(record.to_json(), pid=os.getpid())))
+    def resolve(self, call):
+        if not (root / 'registry').exists():
+            return None
+        if call.client == (root / 'registry').read_text():
+            return evals.RegistryEntry("billing", "refund", ("payments.refund",), revision="v2")
 
-    @lifecycle.evals.capture(store="captures")
-    def should_capture(event):
-        return event.tool_error
-    """
-)
+@lifecycle.storage.custom("archive")
+def connector(): return Connector()
 
+@lifecycle.storage.custom("quality")
+def database(): return evals.SQLiteEvalStore(root / 'quality.sqlite', namespace='tests')
 
-class MemoryStore:
-    """In-memory CaptureStore for runtime tests."""
+"""
 
-    def __init__(self):
-        self.records = []
-
-    async def start(self):
+POLICIES = (
+    STORAGE
+    + """
+@evals.online(store="archive", registry="archive", capture_session_id=True, metadata_keys=("tier",))
+def archive(event: evals.Event):
+    matches = [call for call in event.mcp_calls if "payments.refund" in call.labels]
+    if not matches:
+        (root / 'skipped').touch()
         return None
+    return evals.defer(metrics=["review"], capture={
+        "trace_id": event.trace_id, "session_id": event.session_id, "user_id": event.user_id,
+        "refunds": matches, "metadata": event.metadata,
+    })
 
-    async def close(self):
-        return None
+@evals.online(store="quality")
+async def quality(event):
+    return evals.evaluate(metrics=["tool_success"])
 
-    async def append(self, record):
-        self.records.append(record)
+@evals.on_tool_call(store="quality", capture_session_id=True)
+async def calls(call: evals.ToolCall):
+    if call.client:
+        return evals.capture(call=call, tool=call.name, duration=call.duration_ms, trace_id=call.trace_id)
 
-    async def list(self, *, since=None, limit=100):
-        return list(reversed(self.records))[:limit]
+@evals.online(store="quality")
+def broken(event):
+    raise RuntimeError("sensitive")
+"""
+)
 
 
-class FakeDriver:
-    """Runtime driver returning fixed events, or raising when told to."""
-
-    info = type("Info", (), {"name": "refunds"})()
-
-    def __init__(self, events=(), text="", error=None):
-        self.events = list(events)
-        self.text = text
-        self.error = error
-        self.closed = False
-        self.started = False
-
-    async def start(self):
-        self.started = True
-
+class MixedDriver(FakeDriver):
     async def invoke(self, request):
-        if self.error is not None:
-            raise self.error
-        return InvocationResult(self.text, self.events, None, request.session_id, {})
-
-    async def stream(self, request):
-        for event in self.events:
-            yield event
-
-    async def close(self):
-        self.closed = True
-
-
-def request(text="Refund order 42 for ana@example.com"):
-    return InvocationRequest(
-        input=text,
-        user_id="user-7",
-        session_id="session-1",
-        invocation_id="inv-1",
-        metadata={"tier": "enterprise"},
-        state_delta={},
-        transport="response",
-    )
-
-
-TOOL_ERROR_EVENTS = (
-    {"type": "tool_call", "id": "c1", "name": "refund", "arguments": {"order": 42}},
-    {"type": "tool_result", "id": "c1", "name": "refund", "result": {"error": "declined"}},
-    {"type": "message", "text": "Sorry, call +44 20 7946 0958."},
-)
-
-
-def listener(phase, callback, name=None):
-    return LifecycleListener(
-        phase=phase,
-        callback=callback,
-        order=0,
-        relative_path="root/lifecycle/evals_improvement.py",
-        line=1,
-        function_name=callback.__name__,
-        registration_name=name,
-    )
-
-
-def policy_for(rule, store, *, sample_rate=None, redact=None, environ=None):
-    decorated = lifecycle.evals.capture(store="captures", sample_rate=sample_rate)(rule)
-    listeners = [listener("eval_capture", decorated, "captures")]
-    if redact is not None:
-        listeners.append(listener("eval_redact", lifecycle.evals.redact(redact)))
-    return eval_capture_policy(listeners, {"captures": store}, environ or {})
-
-
-async def run_invoke(driver):
-    await driver.invoke(request())
-    await driver.close()
-
-
-class DecoratorTests(unittest.TestCase):
-    def test_capture_records_store_and_rate(self):
-        def rule(event):
-            return True
-
-        decorated = lifecycle.evals.capture(store="captures", sample_rate=0.25)(rule)
-
-        options = eval_capture_options(decorated)
-        self.assertEqual((options.store, options.sample_rate), ("captures", 0.25))
-
-    def test_rejects_invalid_rates_and_store_names(self):
-        for rate in (-0.1, 1.5, True, "0.1"):
-            with self.subTest(rate=rate), self.assertRaises((TypeError, ValueError)):
-                lifecycle.evals.capture(store="captures", sample_rate=rate)
-        with self.assertRaises(ValueError):
-            lifecycle.evals.capture(store="bad name")
+        """Exercise the same observer as the portable managed tool boundary."""
+        observer = active_observations()
+        for client in (None, "gateway", "unrelated"):
+            observer.begin("refund", client=client).finish("committed", True)
+        return await super().invoke(request)
 
 
 class DiscoveryTests(unittest.TestCase):
-    def discover(self, files):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "lifecycle"
-            root.mkdir()
-            for name, source in files.items():
-                (root / name).write_text(
-                    source.format(directory=str(Path(directory) / "captures")),
-                    encoding="utf-8",
+    def test_full_forwarding_drains_each_response_once(self) -> None:
+        """Preserve correlation and structural tool facts through the real pipe."""
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        write_session_store(root)
+        tree = root / "lifecycle"
+        (tree / "quality").mkdir()
+        (tree / "quality" / "check.py").write_text(
+            STORAGE
+            + """
+@evals.online(store="archive", sample_rate=1, metadata_keys=("index",), concurrency=1)
+def check(event):
+    (tool,) = event.tool_calls
+    assert tool.arguments is None and tool.result is None and event.evidence is None
+    return evals.capture(metadata=event.metadata, tool=tool.name)
+"""
+        )
+        config = discover_extensions(tree, framework="adk")
+        app = create_neutral_app(
+            FakeDriver(),
+            lifecycle_extensions=config.listeners,
+            custom_stores=config.storage_registry.custom,
+            playground_enabled=False,
+        )
+        expected = {}
+        with TestClient(app) as client:
+            for index in range(32):
+                response = client.post(
+                    "/responses",
+                    json={"input": "private", "metadata": {"index": index, "omit": "secret"}},
                 )
-            return discover_extensions(root, framework="adk")
+                response.raise_for_status()
+                expected[response.json()["id"]] = {"metadata": {"index": index}, "tool": "echo"}
+        # The lifespan drain must deliver the last pending frames without a sleep.
+        records = [
+            json.loads(path.read_text()) for path in root.iterdir() if len(path.name) == 64
+        ]
+        self.assertEqual(len(records), 32)
+        self.assertEqual({r["response_id"]: r["capture"] for r in records}, expected)
 
-    def test_capture_in_reserved_file_is_discovered(self):
-        found = self.discover(
-            {"storage.py": STORAGE, "evals_improvement.py": CAPTURE}
+    def test_dynamic_registry_and_isolated_delivery(self):
+        """An updated registry can select a call on the same running agent and process."""
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        write_session_store(root)
+        tree = root / "lifecycle"
+        (tree / "quality").mkdir()
+        (tree / "quality" / "review.py").write_text(POLICIES)
+        config = discover_extensions(tree, framework="adk")
+        stores = config.storage_registry.custom
+        driver = MixedDriver()
+        app = create_neutral_app(
+            driver,
+            lifecycle_extensions=config.listeners,
+            custom_stores=stores,
+            authenticator=Auth(),
+            playground_enabled=False,
         )
-
-        phases = [item.phase for item in found.listeners]
-        self.assertIn("eval_capture", phases)
-
-    def test_no_file_means_no_capture_and_no_error(self):
-        found = self.discover({"storage.py": STORAGE})
-
-        self.assertNotIn("eval_capture", [item.phase for item in found.listeners])
-
-    def test_capture_outside_reserved_file_is_refused(self):
-        with self.assertRaisesRegex(ExtensionDiscoveryError, "evals_improvement.py"):
-            self.discover({"storage.py": STORAGE, "hooks.py": CAPTURE})
-
-    def test_missing_or_unsuitable_store_is_refused(self):
-        no_store = STORAGE.split('@lifecycle.storage.custom("captures")')[0]
-        with self.assertRaisesRegex(ExtensionDiscoveryError, "no @lifecycle.storage.custom"):
-            self.discover({"storage.py": no_store, "evals_improvement.py": CAPTURE})
-        plain = STORAGE.replace(
-            "return LocalCaptureStore({directory!r})", "return Plain()"
-        ) + textwrap.dedent(
-            """
-            class Plain:
-                async def start(self):
-                    return None
-
-                async def close(self):
-                    return None
-            """
+        with (
+            patch(
+                "harnest._eval_online_runtime.trace_ids",
+                return_value=("a" * 32, "b" * 16),
+            ),
+            TestClient(app) as client,
+        ):
+            for index in range(2):
+                if index:
+                    (root / "registry").write_text("gateway")
+                response = client.post(
+                    "/responses",
+                    json={"input": "private", "metadata": {"tier": 1, "x": "secret"}},
+                )
+                self.assertEqual(response.json()["outputText"], "hello")
+                for _ in range(150):
+                    page = asyncio.run(stores["quality"].evaluations("fake-agent"))
+                    if page.eligible == (index + 1) * 3 and (root / "skipped").exists():
+                        break
+                    time.sleep(0.025)
+                self.assertTrue((root / "skipped").exists())
+                self.assertEqual(page.eligible, (index + 1) * 3)
+                self.assertEqual((page.responses, page.scored), (index + 1, index + 1))
+            page = client.get(
+                "/evaluations/online?configuration=calls&policy_version=1",
+                headers={"x-user": "reviewer"},
+            )
+            self.assertEqual(page.status_code, 200)
+            self.assertEqual(page.json()["responses"], 2)
+            self.assertEqual(len(page.json()["items"]), 4)
+            self.assertNotIn("capture", page.json()["items"][0])
+            self.assertNotIn("gateway", page.text)
+            self.assertEqual(
+                set(page.json()["configurations"]), {"quality", "calls", "broken"}
+            )
+        for row in asyncio.run(
+            stores["quality"].evaluations("fake-agent", configuration="calls")
+        ).items:
+            self.assertEqual(row.capture["tool"], "refund")
+            self.assertEqual(row.capture["trace_id"], "a" * 32)
+            self.assertNotIn("session_id", row.capture["call"])
+        archives = [
+            json.loads(file.read_text())
+            for file in root.iterdir()
+            if len(file.name) == 64
+        ]
+        (record,) = archives
+        self.assertNotEqual(record["pid"], os.getpid())
+        self.assertEqual(record["response_id"], response.json()["id"])
+        self.assertEqual(record["tool_count"], 1)
+        data = record["capture"]
+        self.assertEqual(data["session_id"], response.json()["sessionId"])
+        self.assertEqual(data["trace_id"], "a" * 32)
+        self.assertEqual(data["metadata"], {"tier": 1})
+        self.assertNotIn("user_id", data)
+        (call,) = data["refunds"]
+        self.assertEqual(call["labels"], ["payments.refund"])
+        self.assertEqual(
+            (call["client"], call["server_id"], call["registry_revision"]),
+            ("gateway", "billing", "v2"),
         )
-        with self.assertRaisesRegex(ExtensionDiscoveryError, "CaptureStore"):
-            self.discover({"storage.py": plain, "evals_improvement.py": CAPTURE})
+        for private in ("private", "secret", "unrelated"):
+            self.assertNotIn(private, str(record))
+        self.assertEqual(len(driver.invocations), 2)
 
-    def test_rule_must_take_one_argument_and_appear_once(self):
-        two_args = CAPTURE.replace("def should_capture(event):", "def should_capture(event, other):")
-        with self.assertRaisesRegex(ExtensionDiscoveryError, "exactly one argument"):
-            self.discover({"storage.py": STORAGE, "evals_improvement.py": two_args})
-        twice = CAPTURE + CAPTURE.replace("should_capture", "again").replace(
-            "from harnest import lifecycle", ""
+    def test_worker_restart(self):
+        """Recover on the same server after a child failure without replaying a response."""
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        write_session_store(root)
+        tree = root / "lifecycle"
+        (tree / "quality").mkdir()
+        (tree / "quality" / "restart.py").write_text(
+            STORAGE
+            + """
+@evals.online(store="quality")
+def restart(event):
+    if not (root / 'crashed').exists():
+        (root / 'crashed').touch()
+        os._exit(2)
+    return evals.evaluate(metrics=["completed"])
+
+class Journal(Connector):
+    async def start(self):
+        with (root / 'starts').open('a') as file:
+            print(os.getpid(), file=file)
+
+@lifecycle.storage.custom("journal")
+def tracker(): return Journal()
+
+@evals.online(store="journal")
+def witness(event): pass
+"""
         )
-        with self.assertRaisesRegex(ExtensionDiscoveryError, "declared once"):
-            self.discover({"storage.py": STORAGE, "evals_improvement.py": twice})
-
-
-class RuntimeCaptureTests(unittest.TestCase):
-    def test_capture_timestamps_follow_turn_completion_even_when_selection_is_slow(self):
-        """A slower first decision should not invert a retained conversation."""
-        store = MemoryStore()
-
-        async def scenario():
-            release = asyncio.Event()
-
-            async def select(event):
-                if event.input_text == "first":
-                    await release.wait()
-                else:
-                    release.set()
-                return True
-
-            driver = EvalCaptureRuntimeDriver(FakeDriver(), policy_for(select, store))
-            await driver.invoke(request("first"))
-            await driver.invoke(replace(request("second"), invocation_id="inv-2"))
-            await driver.close()
-
-        asyncio.run(scenario())
-        second, first = store.records
-        self.assertEqual(second.invocation_id, "inv-2")
-        self.assertLess(first.captured_at, second.captured_at)
-
-    def test_rule_sees_content_but_store_gets_only_structure(self):
-        """Selection can inspect private facts without copying them into storage."""
-        store = MemoryStore()
-        seen = []
-
-        def rule(event):
-            """Retain the event to verify the rule's view independently of storage."""
-            seen.append(event)
-            return event.tool_error
-
-        policy = policy_for(rule, store)
-        driver = EvalCaptureRuntimeDriver(FakeDriver(TOOL_ERROR_EVENTS, "Sorry"), policy)
-
-        with patch("harnest._eval_capture_runtime._AUDIT") as audit:
-            asyncio.run(run_invoke(driver))
-
-        self.assertEqual(seen[0].input_text, request().input)
-        self.assertEqual(seen[0].output_text, "Sorry")
-        self.assertEqual(seen[0].user_id, "user-7")
-        self.assertEqual(seen[0].session_id, "session-1")
-        self.assertEqual(seen[0].metadata, {"tier": "enterprise"})
-        self.assertEqual(seen[0].tool_calls[0].arguments, {"order": 42})
-        self.assertEqual(seen[0].tool_calls[0].result, {"error": "declined"})
-        (record,) = store.records
-        self.assertEqual(record.reasons, ("rule",))
-        self.assertEqual(record.content, "omitted")
-        self.assertEqual((record.input_text, record.output_text), ("", ""))
-        self.assertEqual(record.tool_calls, (ToolActivity("refund", error=True),))
-        self.assertEqual(record.to_json(), {
-            "schemaVersion": 1, "id": record.id, "capturedAt": record.captured_at,
-            "agentName": "refunds", "invocationId": "inv-1", "reasons": ["rule"],
-            "status": "completed", "errorType": None, "inputText": "", "outputText": "",
-            "toolCalls": [{"name": "refund", "arguments": None, "result": None, "error": True}],
-            "content": "omitted",
-        })
-        audit.info.assert_called_once_with(
-            "eval.capture.stored", trigger="runtime", outcome="stored",
-            agent="refunds", reason="rule",
+        config = discover_extensions(tree, framework="adk")
+        driver = FakeDriver()
+        stores = config.storage_registry.custom
+        app = create_neutral_app(
+            driver,
+            lifecycle_extensions=config.listeners,
+            custom_stores=stores,
+            playground_enabled=False,
         )
+        with TestClient(app) as client:
+            client.post("/responses", json={"input": "first"}).raise_for_status()
+            starts = root / "starts"
+            for _ in range(250):
+                if starts.exists() and len(starts.read_text().splitlines()) >= 2:
+                    break
+                time.sleep(0.025)
+            self.assertEqual(len(set(starts.read_text().splitlines())), 2)
+            response = client.post("/responses", json={"input": "second"}).json()
+        page = asyncio.run(stores["quality"].evaluations("fake-agent"))
+        self.assertEqual([item.response_id for item in page.items], [response["id"]])
+        self.assertEqual(len(driver.invocations), 2)
 
-    def test_unprojectable_input_cannot_break_a_successful_response(self):
-        """An input that cannot be JSON encoded drops only the capture."""
-        cyclic = {}
-        cyclic["self"] = cyclic
-        store = MemoryStore()
-        driver = EvalCaptureRuntimeDriver(FakeDriver(text="ok"), policy_for(lambda _: True, store))
+    def test_stalled_writer_does_not_block_serving_or_live_scoring(self):
+        """A real child drops excess work while responses and another policy complete."""
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        write_session_store(root)
+        tree = root / "lifecycle"
+        (tree / "quality").mkdir()
+        (tree / "quality" / "slow.py").write_text(
+            STORAGE
+            + """
+import time
 
-        async def scenario():
-            result = await driver.invoke(request(cyclic))
-            await driver.close()
-            return result.text
+class SlowConnector(Connector):
+    def save_evaluation(self, record):
+        (root / 'entered').touch()
+        for _ in range(500):
+            if (root / 'release').exists():
+                return
+            time.sleep(0.01)
+        (root / 'expired').touch()
 
-        self.assertEqual(asyncio.run(scenario()), "ok")
-        self.assertEqual(store.records, [])
+@lifecycle.storage.custom("stalled")
+def slow_store(): return SlowConnector()
 
-    def test_langgraph_orphan_tool_error_keeps_its_own_identity(self):
-        """A native text error with a different ID must not mark a pending call failed."""
-        from langchain_core.messages import ToolMessage
-        from harnest.frameworks.langgraph.runtime import _message_tool_events
+@evals.online(store="stalled", queue_size=1, concurrency=1)
+def slow(event):
+    return evals.capture()
 
-        events = (TOOL_ERROR_EVENTS[0], *_message_tool_events(ToolMessage(
-            content="declined", name="lookup", tool_call_id="other", status="error",
-        )))
-        store = MemoryStore()
-        driver = EvalCaptureRuntimeDriver(FakeDriver(events), policy_for(lambda event: event.tool_error, store))
-        asyncio.run(run_invoke(driver))
-        self.assertEqual(store.records[0].tool_calls, (ToolActivity("refund"), ToolActivity("lookup", error=True)))
-
-    def test_response_is_unchanged_when_rule_or_store_fails(self):
-        def broken(event):
-            raise RuntimeError("bug in rule")
-
-        store = MemoryStore()
-        inner = FakeDriver(TOOL_ERROR_EVENTS, "Sorry")
-        driver = EvalCaptureRuntimeDriver(inner, policy_for(broken, store))
-
-        async def scenario():
-            result = await driver.invoke(request())
-            await driver.close()
-            return result
-
-        result = asyncio.run(scenario())
-
-        self.assertEqual(result.text, "Sorry")
-        self.assertEqual(store.records, [])
-        self.assertTrue(inner.closed)
-
-    def test_failed_invocation_is_captured_and_still_raises(self):
-        """Failure diagnostics survive omission while the caller sees the same error."""
-        store = MemoryStore()
-        driver = EvalCaptureRuntimeDriver(
-            FakeDriver(error=ValueError("model down")), policy_for(lambda e: e.failed, store)
+@evals.online(store="quality")
+def fast(event):
+    return evals.evaluate(metrics=["completed"])
+"""
         )
+        config = discover_extensions(tree, framework="adk")
+        driver = FakeDriver()
+        app = create_neutral_app(
+            driver,
+            lifecycle_extensions=config.listeners,
+            authenticator=Auth(),
+            custom_stores=config.storage_registry.custom,
+            playground_enabled=False,
+        )
+        with TestClient(app) as client:
+            try:
+                client.post("/responses", json={"input": "first"}).raise_for_status()
+                for _ in range(150):
+                    if (root / "entered").exists():
+                        break
+                    time.sleep(0.02)
+                self.assertTrue((root / "entered").exists())
+                for index in range(4):
+                    response = client.post("/responses", json={"input": str(index)})
+                    self.assertEqual(response.json()["outputText"], "hello")
+                for _ in range(100):
+                    page = client.get(
+                        "/evaluations/online", headers={"x-user": "reviewer"}
+                    )
+                    if page.headers["X-Harnest-Online-Persisted"] == "5":
+                        break
+                    time.sleep(0.02)
+                self.assertEqual(page.json()["scored"], 5)
+                self.assertEqual(page.headers["X-Harnest-Online-Dropped"], "3")
+                self.assertEqual(len(driver.invocations), 5)
+                self.assertFalse((root / "expired").exists())
+            finally:
+                (root / "release").touch()
 
-        async def scenario():
-            """Drain capture work after the original invocation error reaches the caller."""
-            with self.assertRaises(ValueError):
-                await driver.invoke(request())
-            await driver.close()
 
-        asyncio.run(scenario())
+class PolicyTests(unittest.IsolatedAsyncioTestCase):
+    def test_absent_registration_and_off_switch(self):
+        """Avoid constructing a dispatcher or replacing the driver while disabled."""
+        from types import SimpleNamespace
 
-        self.assertEqual(store.records[0].error_type, "ValueError")
-        self.assertEqual(store.records[0].status, "failed")
-        self.assertEqual(store.records[0].content, "omitted")
-        self.assertEqual(store.records[0].input_text, "")
+        driver = FakeDriver()
+        with patch("harnest._eval_online_runtime.ProcessDispatcher") as dispatch:
+            self.assertEqual(production_driver(driver, [], {}), (driver, None))
+            with patch.dict(os.environ, HARNEST_EVAL_ONLINE="off"):
+                self.assertEqual(
+                    production_driver(
+                        driver,
+                        [SimpleNamespace(phase="eval_online", callback=None)],
+                        {},
+                    ),
+                    (driver, None),
+                )
+            dispatch.assert_not_called()
 
-    def test_stream_text_is_joined_and_custom_redactor_runs(self):
-        """Sync and async policies receive complete content and own the retained values."""
-        store = MemoryStore()
-        seen = []
+    def test_early_rejection_touches_no_trace_or_tool_facts(self):
+        """A zero sample avoids projection, activation and handoff for both scopes."""
+        from harnest._eval_online_runtime import OnlineRuntime
 
-        def redact(record):
-            """Apply a deterministic team policy without setting the runtime marker."""
-            seen.append(record)
-            return replace(
-                record, input_text="approved input", output_text="approved output",
-                tool_calls=(ToolActivity("refund", {"approved": True}, "reviewed", True),),
+        @evals.online(name="zero", store="db", sample_rate=0)
+        def reject(event):
+            raise AssertionError()
+
+        with (
+            patch("harnest._eval_online_runtime.ProcessDispatcher") as dispatcher,
+            patch("harnest._eval_online_runtime.trace_ids") as trace,
+        ):
+            runtime = OnlineRuntime("agent", [reject], {"db": object()})
+            runtime.begin(
+                "id",
+                user_id="user",
+                session_id="session",
+                metadata={},
+                transport="response",
+            )
+            runtime.finish("id", {"status": "completed"})
+            dispatcher.return_value.offer.assert_not_called()
+            trace.assert_not_called()
+
+    def test_shared_handoff_omits_unsampled_text(self):
+        """A full-coverage peer does not increase a narrower policy's content access."""
+        from types import SimpleNamespace
+        from harnest._eval_online_runtime import OnlineRuntime
+
+        @evals.online(name="full", store="db")
+        def structural(event):
+            return None
+
+        @evals.online(
+            name="sample", store="db", sample_rate=0.01, project=lambda value: value
+        )
+        def text(event):
+            return None
+
+        with (
+            patch("harnest._eval_online_runtime.ProcessDispatcher") as dispatcher,
+            patch("harnest._eval_online_runtime._sample", return_value=0.9),
+        ):
+            runtime = OnlineRuntime("agent", [structural, text], {"db": object()})
+            runtime.begin(
+                "id",
+                user_id="user",
+                session_id="session",
+                metadata={},
+                transport="response",
+            )
+            runtime.observe(SimpleNamespace(invocation_id="id", input="secret"), ())
+            runtime.finish("id", {"status": "completed", "outputText": "secret"})
+            dispatcher.return_value.offer.assert_called_once()
+            self.assertIsNone(
+                dispatcher.return_value.offer.call_args.args[0].evidence
             )
 
-        async def redact_async(record):
-            """Exercise awaiting a team policy before its result is stored."""
-            await asyncio.sleep(0)
-            return redact(record)
+    def test_rule_sampling_and_disable(self):
+        """Authored sampling overrides the environment while the off switch wins globally."""
+        event = evals.Event(agent_name="agent", invocation_id="id", status="completed")
+        with patch.dict(os.environ, HARNEST_EVAL_CAPTURE_SAMPLE_RATE="1"):
+            self.assertTrue(event.capture_sample())
+            self.assertFalse(event.capture_sample(0))
+        with patch.dict(os.environ, HARNEST_EVAL_CAPTURE="off"):
+            self.assertFalse(event.capture_enabled)
+            self.assertFalse(event.capture_sample(1))
 
-        async def scenario():
-            """Consume streamed responses unchanged and drain background capture."""
-            events = []
-            async for _ in driver.stream(request()):
-                events.append(_)
-            await driver.close()
-            return events
+    def test_return_decisions_are_plain_callable_results(self):
+        """Unit-test a customer's policy with no discovery, store, or running worker."""
 
-        for redactor in (redact, redact_async):
-            with self.subTest(redactor=redactor.__name__):
-                policy = policy_for(lambda e: True, store, redact=redactor)
-                driver = EvalCaptureRuntimeDriver(FakeDriver(TOOL_ERROR_EVENTS), policy)
-                self.assertEqual(asyncio.run(scenario()), list(TOOL_ERROR_EVENTS))
-                self.assertEqual(seen[-1].input_text, request().input)
-                self.assertEqual(seen[-1].output_text, "Sorry, call +44 20 7946 0958.")
-                self.assertEqual(seen[-1].tool_calls[0].arguments, {"order": 42})
-                record = store.records[-1]
-                self.assertEqual(record.content, "redacted")
-                self.assertEqual(record.input_text, "approved input")
-                self.assertEqual(record.output_text, "approved output")
-                self.assertEqual(record.tool_calls[0].result, "reviewed")
-                self.assertEqual(CaptureRecord.from_json(record.to_json()), record)
-
-    def test_redactor_failure_drops_capture_without_logging_content(self):
-        """A policy failure cannot leak its payload through responses or audit logs."""
-        store = MemoryStore()
-
-        def redact(record):
-            """Include private content in an error to exercise the logging boundary."""
-            raise ValueError(record.input_text)
-
-        driver = EvalCaptureRuntimeDriver(
-            FakeDriver(text="original response"), policy_for(lambda e: True, store, redact=redact)
-        )
-
-        async def scenario():
-            """Observe the response before waiting for a failing background redactor."""
-            result = await driver.invoke(request())
-            await driver.close()
-            return result
-
-        with patch("harnest._eval_capture_runtime._AUDIT") as audit:
-            result = asyncio.run(scenario())
-        self.assertEqual(result.text, "original response")
-        self.assertEqual(store.records, [])
-        audit.warning.assert_called_once_with(
-            "eval.capture.failed", trigger="runtime", outcome="failed",
-            agent="refunds", error="ValueError",
-        )
-        audit.info.assert_not_called()
-
-    def test_redactor_must_return_a_record(self):
-        """Invalid sync and async redactor returns are dropped, not serialized."""
-        store = MemoryStore()
-
-        async def invalid_async(record):
-            """Return an invalid payload after the async policy boundary."""
-            return {"raw": record}
-
-        for redactor in (lambda record: {"raw": record}, invalid_async):
-            with self.subTest(redactor=redactor):
-                policy = policy_for(lambda e: True, store, redact=redactor)
-                with patch("harnest._eval_capture_runtime._AUDIT") as audit:
-                    asyncio.run(run_invoke(EvalCaptureRuntimeDriver(FakeDriver(), policy)))
-                self.assertEqual(store.records, [])
-                audit.warning.assert_called_once_with(
-                    "eval.capture.failed", trigger="runtime", outcome="failed",
-                    agent="refunds", error="TypeError",
+        @evals.online(store="quality")
+        def check(event: evals.Event):
+            if event.failed:
+                return evals.evaluate(
+                    metrics=["completed"], capture={"trace_id": event.trace_id}
                 )
-                audit.info.assert_not_called()
+            if (event.total_tokens or 0) > 10000:
+                return evals.capture(model=event.model, tokens=event.total_tokens)
+            if event.duration_ms and event.duration_ms > 5000:
+                return evals.defer(metrics={"accuracy": "v2"})
+            return None
 
-    def test_code_rate_wins_over_environment_and_switch_turns_off(self):
-        store = MemoryStore()
-        environ = {"HARNEST_EVAL_CAPTURE_SAMPLE_RATE": "0.5"}
+        event = evals.Event(
+            agent_name="agent", invocation_id="response", status="completed"
+        )
+        self.assertIsNone(check(event))
+        failed = check(replace(event, status="failed", trace_id="abc"))
+        self.assertEqual(
+            (failed.metrics, failed.capture), (("completed",), {"trace_id": "abc"})
+        )
+        expensive = check(replace(event, model="model", total_tokens=15000))
+        self.assertEqual(expensive.capture, {"model": "model", "tokens": 15000})
+        self.assertEqual(check(replace(event, elapsed_ms=5600)).versions, ("v2",))
+        self.assertTrue(event.sample(1))
+        self.assertFalse(event.sample(0))
+        self.assertEqual(event.sample(0.3), replace(event, elapsed_ms=300).sample(0.3))
+        with self.assertRaises(ValueError):
+            event.sample(1.1)
 
-        authored = policy_for(lambda e: False, store, sample_rate=0.1, environ=environ)
-        from_env = policy_for(lambda e: False, store, environ=environ)
-        switched = policy_for(
-            lambda e: True, store, environ={"HARNEST_EVAL_CAPTURE": "off"}
+    def test_model_uses_reported_output_only(self):
+        """An input metadata key cannot overwrite the last reported model."""
+        from harnest._eval_online_runtime import _reported_model
+
+        payload = {
+            "metadata": {"model": "caller"},
+            "output": [{"type": "message", "model": "other"}],
+        }
+        self.assertIsNone(_reported_model(payload))
+        payload["output"].extend(
+            [{"type": "agent_metadata", "model": name} for name in ("first", "last")]
+        )
+        self.assertEqual(_reported_model(payload), "last")
+
+    def test_unapproved_capture_data_is_rejected(self):
+        """A policy can only select authorized records, projected text and bounded JSON."""
+        from harnest._eval_projection import project_capture
+
+        event = evals.Event(
+            agent_name="agent",
+            invocation_id="response",
+            status="completed",
+            evidence=evals.Evidence("safe", "approved"),
+            metadata={"tier": "gold"},
+        )
+        cyclic = []
+        cyclic.append(cyclic)
+        for fields in (
+            {"session_id": "owner"},
+            {"metadata": {"private": True}},
+            {"evidence": evals.Evidence("other", "text")},
+            {"unserializable": object()},
+            {"tokens": float("nan")},
+            {"tool_calls": [evals.ToolActivity("other")]},
+            {"details": cyclic},
+            {"long": "x" * 513},
+            {"large": ["x" * 512] * 300},
+        ):
+            with (
+                self.subTest(key=next(iter(fields))),
+                self.assertRaises((ValueError, TypeError)),
+            ):
+                project_capture(fields, event, event)
+        data, calls = project_capture(
+            {"evidence": event.evidence, "details": {"tier": "gold"}}, event, event
+        )
+        self.assertEqual(calls, ())
+        self.assertEqual(data["evidence"]["output_text"], "approved")
+
+    async def test_captured_call_subset_gates_scoring_with_or_without_retention(self):
+        """A failed unrelated tool does not affect the chosen tool's success metric."""
+        first = evals.ToolObservation(
+            "call.1", "refund", "committed", False, 10, True, 1, client="payments"
+        )
+        second = replace(
+            first, id="call.2", outcome="failed", error=True, client="other"
+        )
+        seen = []
+
+        def metric(event):
+            seen.append((event.session_id, event.mcp_calls, event.tool_error))
+            return 1.0
+
+        @evals.online(
+            store="db", capture_session_id=True, metrics=[evals.Metric("check", metric)]
+        )
+        async def refunds(event):
+            return evals.evaluate(
+                metrics=["check"],
+                capture={
+                    "session_id": event.session_id,
+                    "refunds": [
+                        call for call in event.mcp_calls if call.client == "payments"
+                    ],
+                },
+            )
+
+        turn = Turn(
+            evals.Event(agent_name="a", invocation_id="turn", status="completed"),
+            10,
+            observations=(first, second),
+            session="owner",
+        )
+        (worker,) = WorkerGroup([refunds], {"db": object()}).workers
+        result = await worker.evaluate(turn)
+        self.assertEqual(result.capture["session_id"], "owner")
+        self.assertEqual(result.tool_count, 1)
+        self.assertNotIn("other", result.model_dump_json())
+        with patch.dict(os.environ, HARNEST_EVAL_CAPTURE="off"):
+            unretained = await worker.evaluate(turn)
+        self.assertIsNone(unretained.capture)
+        self.assertEqual(seen, [(None, (first,), False)] * 2)
+        await worker.close()
+
+    def test_orphan_and_idless_tool_results(self):
+        """An unrelated explicit ID cannot hide another call's error."""
+        tools = _tool_activity(
+            tool_events(
+                [
+                    {"type": "tool_call", "name": "echo", "id": "one"},
+                    {
+                        "type": "tool_result",
+                        "name": "echo",
+                        "id": "two",
+                        "status": "error",
+                    },
+                    {"type": "tool_result", "name": "echo", "output": {"value": 3}},
+                ]
+            )
+        )
+        self.assertEqual(
+            [(item.name, item.error) for item in tools],
+            [("echo", False), ("echo", True)],
         )
 
-        self.assertEqual(authored.sample_rate, 0.1)
-        self.assertEqual(from_env.sample_rate, 0.5)
-        self.assertIsNone(switched)
+    async def test_tool_callback_receives_one_resolved_attempt(self):
+        """Call policies see a single enriched call and can sample repeated occurrences."""
 
-    def test_sampling_captures_rejected_invocations(self):
-        """Sampling follows the same structure-only default as rule acceptance."""
-        store = MemoryStore()
-        policy = policy_for(lambda e: False, store, sample_rate=1.0)
+        class Catalog:
+            def resolve(self, call):
+                return evals.RegistryEntry("billing", "refund", ("payments.refund",))
 
-        asyncio.run(run_invoke(EvalCaptureRuntimeDriver(FakeDriver(), policy)))
+        observed = []
 
-        self.assertEqual(store.records[0].reasons, ("sample",))
-        self.assertEqual(store.records[0].content, "omitted")
-        self.assertEqual(store.records[0].input_text, "")
+        @evals.on_tool_call(store="db", registry="catalog", capture_user_id=True)
+        def failures(call: evals.ToolCall):
+            observed.append(call)
+            if call.failed and "payments.refund" in call.labels:
+                return evals.capture(
+                    tool=call.name, duration=call.duration_ms, server=call.server_id
+                )
 
-    def test_wrapper_delegates_start_and_other_attributes(self):
-        inner = FakeDriver()
-        inner.external_continuations = "continuations"
-        driver = EvalCaptureRuntimeDriver(inner, policy_for(lambda e: True, MemoryStore()))
+        (worker,) = WorkerGroup(
+            [failures], {"db": object(), "catalog": Catalog()}
+        ).workers
+        call = evals.ToolObservation(
+            "call.1", "refund", "failed", True, 15, True, 10, client="gateway"
+        )
+        turn = Turn(
+            evals.Event(agent_name="a", invocation_id="turn", status="failed"),
+            completed=10,
+            observations=(call,),
+            occurrence=call.id,
+            user="owner",
+            session="secret",
+        )
+        result = await worker.evaluate(turn)
+        self.assertEqual(
+            result.capture, {"tool": "refund", "duration": 15, "server": "billing"}
+        )
+        self.assertEqual(result.occurrence_id, call.id)
+        self.assertNotIn("owner", result.model_dump_json())
+        (view,) = observed
+        self.assertIsInstance(view, evals.ToolCall)
+        self.assertEqual(view.user_id, "owner")
+        self.assertIsNone(view.session_id)
+        cohort = [replace(view, id=f"call.{n}").sample(0.5) for n in range(100)]
+        self.assertEqual(set(cohort), {True, False})
+        self.assertEqual(cohort[1], view.sample(0.5))
+        await worker.close()
 
-        asyncio.run(driver.start())
+    async def test_forged_identity_rejected_and_custom_write_retried(self):
+        """Reject unauthorized owner capture and preserve a write ID across transient retries."""
+        attempts = []
+        callbacks = []
 
-        self.assertTrue(inner.started)
-        self.assertEqual(driver.external_continuations, "continuations")
-        self.assertEqual(driver.info.name, "refunds")
+        class Archive:
+            async def save_evaluation(self, record):
+                attempts.append(record.id)
+                if len(attempts) == 1:
+                    raise OSError()
 
-    def test_absent_capture_listener_means_no_policy(self):
-        self.assertIsNone(eval_capture_policy([], {"captures": MemoryStore()}, {}))
+        @evals.online(store="archive")
+        def safe(event):
+            callbacks.append(event.invocation_id)
+            return evals.capture()
+
+        @evals.online(store="archive")
+        def invalid(event):
+            return evals.capture(session_id="forged")
+
+        group = WorkerGroup([safe, invalid], {"archive": Archive()})
+        group.offer(Frame(Origin("agent", "one"), "completed", 10))
+        await group.close()
+        self.assertEqual(callbacks, ["one"])
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(len(set(attempts)), 1)
+        self.assertEqual(group.workers[1].failed, 1)
 
 
 class LocalCaptureStoreTests(unittest.TestCase):

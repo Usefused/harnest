@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Breaking change** — Offline evaluation sets and criteria now live in `tests/evals/`. Run `harnest upgrade AGENT_DIR` to preview the move from `evals/`, then add `--apply` to back up and move the directory.
+- Local tasks, timers, feedback deliveries and response streams now wake on internal notifications. Idle workers check storage less often and still recover missed or remote writes. Empty polls no longer log committed `durability.claim` events.
+- **Breaking change** — Move evaluation APIs to `harnest.evals`. Run `harnest upgrade` to convert older evaluation imports and lifecycle hooks. Decorate functions anywhere under `lifecycle/` with `@evals.online` or `@evals.on_tool_call`. Return `evals.evaluate(...)`, `evals.defer(...)`, `evals.capture(...)` or `None` to skip.
+- The serving worker queues a compact snapshot for each selected response or tool call. A separate process builds the evaluation event and runs admission, capture, scoring and storage. Policies can select managed MCP calls using a live registry, retain approved references in a named custom store and defer work for leased processing in SQLite or PostgreSQL. Bounded queues can drop observations under overload.
+
 ## [2.9.0](https://github.com/Usefused/harnest/compare/v2.8.0...v2.9.0) (2026-12-15)
 
 - Add agent frameworks from your own package. Register a `FrameworkAdapter` through the `harnest.frameworks` entry point, ship its `framework.json`, and select it in `config.yaml` with `spec.framework.name` and `spec.framework.package`. The CLI installs the package in the agent environment and pins the framework in `harnest.lock`. ADK and LangGraph now register the same way. Harnest warns and skips plugins that fail discovery or loading during shared runtime checks. Selecting a broken plugin still reports the cause. Harnest rejects an adapter that is missing required hooks or the hooks for a capability it declares, naming the hooks. Plugin authors can run the same checks with `harnest.testing.assert_framework_adapter`. `harnest init --framework NAME --framework-package REQUIREMENT` installs a plugin and writes its starter files, and `harnest add` and `harnest doctor` use the capabilities and modules `harnest env sync` records in `harnest.lock`.

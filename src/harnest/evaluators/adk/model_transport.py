@@ -14,7 +14,7 @@ from functools import lru_cache
 from typing import Any, Iterator
 import uuid
 
-from ...evaluation import EvaluationError
+from ..._evaluation import EvaluationError
 from ...model_transport import model_transport_bindings
 
 

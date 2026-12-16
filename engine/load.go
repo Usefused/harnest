@@ -201,17 +201,27 @@ func validateBundleResourceDirectories(directory string) error {
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("inspect legacy MCP directory %s: %w", legacy, err)
 	}
-	legacyPlugins := filepath.Join(directory, "plugins")
-	// Reject the retired plugins/ directory so un-upgraded agents run harnest upgrade explicitly.
-	if _, err := os.Lstat(legacyPlugins); err == nil {
-		return fmt.Errorf("unsupported legacy plugins directory %s; use agent-plugins/ (run 'harnest upgrade')", legacyPlugins)
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("inspect legacy plugins directory %s: %w", legacyPlugins, err)
+	if err := rejectLegacyDirectory(directory, "plugins", "agent-plugins/"); err != nil {
+		return err
 	}
-	for _, name := range []string{"lib", "tools", "tasks", "cron", "subagents", "mcp", "extensions", "lifecycle", "agent-plugins", "sandbox", "skills", "evals"} {
+	if err := rejectLegacyDirectory(directory, "evals", "tests/evals/"); err != nil {
+		return err
+	}
+	for _, name := range []string{"lib", "tools", "tasks", "cron", "subagents", "mcp", "extensions", "lifecycle", "agent-plugins", "sandbox", "skills", "tests/evals"} {
 		if err := validateOptionalBundleDirectory(directory, name); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// rejectLegacyDirectory prevents silently dropping resources or creating competing layouts.
+func rejectLegacyDirectory(root, name, replacement string) error {
+	path := filepath.Join(root, name)
+	if _, err := os.Lstat(path); err == nil {
+		return fmt.Errorf("unsupported legacy %s directory %s; use %s (run 'harnest upgrade')", name, path, replacement)
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("inspect legacy %s directory %s: %w", name, path, err)
 	}
 	return nil
 }
@@ -485,23 +495,28 @@ func containedRegularFile(root, candidate string) (string, error) {
 	return resolved, nil
 }
 
+// validateOptionalBundleDirectory checks each parent before walking the resource tree.
 func validateOptionalBundleDirectory(root, name string) error {
-	directory := filepath.Join(root, name)
-	info, err := os.Lstat(directory)
-	if err != nil {
+	directory := root
+	// A linked tests/ parent could redirect eval discovery outside the agent.
+	for _, part := range strings.Split(name, "/") {
+		directory = filepath.Join(directory, part)
+		info, err := os.Lstat(directory)
 		if os.IsNotExist(err) {
 			return nil
 		}
-		return fmt.Errorf("inspect optional bundle directory %s: %w", directory, err)
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("optional bundle path %s must be a directory, not a symlink or file", directory)
+		if err != nil {
+			return fmt.Errorf("inspect optional bundle directory %s: %w", directory, err)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("optional bundle path %s must be a directory, not a symlink or file", directory)
+		}
 	}
 	return filepath.WalkDir(directory, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return fmt.Errorf("inspect bundle resource %s: %w", path, walkErr)
 		}
-		if path == directory || entry.IsDir() {
+		if entry.IsDir() {
 			return nil
 		}
 		if entry.Type()&os.ModeSymlink != 0 {

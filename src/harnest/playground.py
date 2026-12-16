@@ -186,7 +186,7 @@ def create_playground_router(
         @router.post("/_harnest/evals/run", include_in_schema=False)
         async def playground_eval_run(request: _EvalRunRequest) -> dict[str, Any]:
             """Separate runtime failures from invalid requests and scored outcomes."""
-            from .evaluation import EvaluationError
+            from ._evaluation import EvaluationError
             from .eval_errors import EvaluationExecutionError
 
             try:

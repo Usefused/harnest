@@ -260,7 +260,7 @@ class _HarnestPytestPlugin:
 
 
 def _require_eval_trajectory(trajectory: str) -> None:
-    from .evaluation import EvaluationError, require_eval_trajectory
+    from ._evaluation import EvaluationError, require_eval_trajectory
 
     try:
         require_eval_trajectory(trajectory)
@@ -290,7 +290,7 @@ def _selected_evaluations(
         """Discover eval files only when the built-in evaluator is selected."""
         suite = discover_evals(artifact / "source" / "agent.py", framework=framework)
         if not suite.eval_sets:
-            raise AgentTestError("--evals requires evals/ with at least one *.evalset.json")
+            raise AgentTestError("--evals requires tests/evals/ with at least one *.evalset.json")
         from .frameworks.context import framework_scope
 
         with framework_scope(framework) as adapter:

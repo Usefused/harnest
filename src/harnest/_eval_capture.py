@@ -1,11 +1,4 @@
-"""Production eval capture contracts: what a capture rule sees and what a store keeps.
-
-A capture rule registered with ``@lifecycle.evals.capture`` in
-``lifecycle/evals_improvement.py`` receives a :class:`CaptureEvent` after each
-finished invocation. Accepted invocations become :class:`CaptureRecord` values.
-Without an authored redactor, only structure is retained. Harnest does not
-detect personal data; teams own any policy that retains content.
-"""
+"""Represent retained evaluation turns and the local capture store."""
 
 from __future__ import annotations
 
@@ -185,8 +178,7 @@ class CaptureStore(Protocol):
 def default_redactor(record: CaptureRecord) -> CaptureRecord:
     """Omit all input, output and tool payloads, preserving only structure.
 
-    Register ``@lifecycle.evals.redact`` with a team-owned policy to retain
-    selected content.
+    Only an explicit team projection may retain selected content.
     """
 
     return replace(

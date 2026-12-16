@@ -288,7 +288,7 @@ class PublicImportTests(unittest.TestCase):
         self.assertEqual(
             [item["rule"] for item in errors],
             ["reportArgumentType", "reportAttributeAccessIssue", "reportAttributeAccessIssue",
-             "reportArgumentType", "reportArgumentType", "reportArgumentType"],
+             "reportArgumentType", "reportArgumentType", "reportArgumentType", "reportArgumentType"],
             errors,
         )
 

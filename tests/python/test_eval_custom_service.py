@@ -12,7 +12,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 
-SCORERS = '''from harnest.evaluation import MetricContext, MetricScore, metric
+SCORERS = '''from harnest.evals import MetricContext, MetricScore, metric
 import httpx
 import os
 from google.adk.evaluation.eval_metrics import EvalStatus
@@ -162,7 +162,7 @@ def checkpoints():
     """Use the same owner for native checkpoints."""
     return store
 ''',
-        "evals/test_config.json": json.dumps(
+        "tests/evals/test_config.json": json.dumps(
             {
                 "criteria": {"hosted": 0.8, "native": 1.0},
                 "customMetrics": {
@@ -171,7 +171,7 @@ def checkpoints():
                 },
             }
         ),
-        "evals/service.evalset.json": json.dumps(
+        "tests/evals/service.evalset.json": json.dumps(
             {
                 "eval_set_id": "service",
                 "eval_cases": [

@@ -61,7 +61,7 @@ class OnlineExports:
             return
         for index, score in enumerate(result.scores):
             _emit(
-                self.dispatcher, self.scope, index, source="online", kind="metric",
+                self.dispatcher, self.scope + result.record_id, index, source="online", kind="metric",
                 agent=result.agent, revision=result.revision, response_id=result.response_id,
                 completed_at=result.completed_at, trace_id=ids[0], span_id=ids[1],
                 metric=score.metric, version=score.version, status=score.status,

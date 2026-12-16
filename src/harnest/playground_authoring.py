@@ -28,7 +28,7 @@ from .playground_studio import _SOURCE_LIMIT, _SOURCE_SUFFIXES
 _authoring_root: ContextVar[Path | None] = ContextVar("playground_authoring_root", default=None)
 _eval_root: ContextVar[Path | None] = ContextVar("playground_eval_root", default=None)
 _AUDIT = get_logger("playground.authoring.audit")
-_ROOT_EVAL = re.compile(r"evals/[^./_\\:][^/\\:]*\.evalset\.json\Z")
+_ROOT_EVAL = re.compile(r"tests/evals/[^./_\\:][^/\\:]*\.evalset\.json\Z")
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*\Z")
 
 
@@ -125,12 +125,11 @@ class AuthoringStore:
     def _generated_path(self, path: PurePosixPath) -> bool:
         """Allow only conventional MCP and eval documents in existing agent scopes."""
 
-        scope = str(path.parent.parent)
-        if scope not in self.scopes:
-            return False
         if path.parent.name == "mcp":
-            return path.suffix == ".py" and bool(_NAME.fullmatch(path.stem))
-        return path.parent.name == "evals" and (path.name.endswith((".evalset.json", ".test_config.json")) or path.name == "test_config.json")
+            return str(path.parents[1]) in self.scopes and path.suffix == ".py" and bool(_NAME.fullmatch(path.stem))
+        if path.parts[-3:-1] != ("tests", "evals") or str(path.parents[2]) not in self.scopes:
+            return False
+        return (path.name.endswith((".evalset.json", ".test_config.json")) or path.name == "test_config.json")
 
     def read(self, relative: str) -> dict[str, str]:
         """Read bounded current source, using an empty revision for an absent document."""
@@ -194,12 +193,15 @@ class AuthoringStore:
     def _suite_documents(self, scope: str) -> Iterator[dict[str, str]]:
         """Read only regular suite files visible to this workspace capability."""
 
-        folder = self.root / scope / "evals"
-        if folder.is_symlink() or not folder.is_dir():
+        folder = self.root / scope / "tests/evals"
+        if not self._contained_path(folder) or not folder.is_dir():
             return
         for path in sorted(folder.glob("*.evalset.json")):
             relative = path.relative_to(self.root).as_posix()
             if path.is_symlink() or not path.is_file():
+                continue
+            # Scaffolds include inert examples that cannot be opened by the editor.
+            if path.name.startswith((".", "_")):
                 continue
             if self.eval_only and not _ROOT_EVAL.fullmatch(relative):
                 continue

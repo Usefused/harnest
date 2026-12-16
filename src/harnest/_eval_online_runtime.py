@@ -1,54 +1,45 @@
-"""Join capture-driver facts with terminal receipts and run bounded evaluation workers."""
+"""Collect bounded response facts once and hand them to isolated online policies."""
 
 from __future__ import annotations
 
-import asyncio
-from collections.abc import Callable, Mapping, Sequence
-from contextvars import Context
-from dataclasses import dataclass, replace
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from hashlib import sha256
 import os
 import time
-from types import MappingProxyType
 from typing import Any
 
-from ._eval_exports import OnlineExports, trace_ids
-from ._eval_online_types import (
-    BUILTINS,
-    AssignedMetric,
-    EvaluationAssignment,
-    EvaluationDecision,
-    EvaluationEvent,
-    EvaluationResult,
-    EvaluationStore,
-    Evidence,
-    OnlineOptions,
-)
-from ._eval_scoring import MAX_TEXT, call, fits, projected, scores, selected, structural_tools
-from .eval_capture import ToolActivity
-from .logging import get_logger
+from ._eval_exports import trace_ids
+from ._eval_handoff import Frame, Origin, ToolFact, input_text, tool_events
+from ._eval_observations import ToolObservation, ToolObservations
+from ._eval_online_types import EvaluationStore, Evidence
+from ._eval_policy import Policy, OnlineRegistration
+from ._eval_process import ProcessDispatcher
+from ._eval_scoring import fits
+from ._eval_worker import registration
 from .runtime_contract import InvocationRequest, RuntimeEvent
-
-_AUDIT = get_logger("eval.online.audit")
-MAX_TOOL_EVENTS = 512
 
 
 @dataclass(slots=True)
 class _Observation:
-    """Keep no reference to the invocation or its principal across waits."""
+    """Collect only selected facts across waits, never a request or principal."""
 
     started: float
-    event: EvaluationEvent
-    trace: tuple[str | None, str | None]
-    exclusion: str | None = None
-    conversation_id: str | None = None
+    origin: Origin
+    tools: ToolObservations
+    sample: float
+    collect_turn: bool
+    neutral: tuple[ToolFact, ...] = ()
+    text: str | None = None
+    excluded: bool = False
 
 
 def configure_online(
     agent: str, listeners: Sequence[Any], stores: Mapping[str, Any]
 ) -> OnlineRuntime | None:
-    """Resolve the online selector independently from capture and offline runners."""
-    listener = next((item for item in listeners if item.phase == "eval_online"), None)
-    if listener is None or os.getenv("HARNEST_EVAL_ONLINE", "").lower() in {
+    """An empty or disabled registry creates neither a driver nor a worker."""
+    callbacks = [item.callback for item in listeners if item.phase == "eval_online"]
+    if not callbacks or os.getenv("HARNEST_EVAL_ONLINE", "").strip().lower() in {
         "0",
         "off",
         "false",
@@ -56,17 +47,14 @@ def configure_online(
         "disabled",
     }:
         return None
-    store = stores.get(listener.registration_name)
-    options = getattr(listener.callback, "__harnest_online_options__", None)
-    if not isinstance(options, OnlineOptions) or not isinstance(store, EvaluationStore):
-        raise ValueError(
-            "online evaluation requires a named EvaluationStore and an online selector"
-        )
-    return OnlineRuntime(agent, listener.callback, options, store)
+    active = [
+        callback for callback in callbacks if registration(callback).sample_rate > 0
+    ]
+    return OnlineRuntime(agent, active, stores) if active else None
 
 
-def _metadata(keys: tuple[str, ...], values: Mapping[str, Any]) -> Mapping[str, Any]:
-    """Copy only explicitly allowed, bounded scalar facts into detached work."""
+def _metadata(keys: frozenset[str], values: Mapping[str, Any]) -> dict[str, Any]:
+    """Snapshot requested bounded scalars without passing request objects to IPC."""
     result = {}
     for key in keys:
         if key not in values:
@@ -78,242 +66,214 @@ def _metadata(keys: tuple[str, ...], values: Mapping[str, Any]) -> Mapping[str, 
         ):
             raise ValueError("invalid selection metadata")
         result[key] = value
-    return MappingProxyType(result)
+    return result
 
 
-def _observed_tools(events: Sequence[RuntimeEvent]) -> tuple[ToolActivity, ...] | None:
-    """Reject oversized traces before pairing calls or admitting partial evidence."""
-    from ._eval_capture_runtime import _tool_activity
+def _sample(identity: str) -> float:
+    """Use one hash for all configured early thresholds."""
+    return int.from_bytes(sha256(identity.encode()).digest()[:8], "big") / (1 << 64)
 
-    if len(events) > 10000:
+
+def _projection_rate(configs: Sequence[OnlineRegistration]) -> float:
+    """A broader structural policy cannot authorize text for an unsampled peer."""
+    return max(
+        (
+            c.sample_rate
+            for c in configs
+            if c.scope == "invocation" and c.options.project
+        ),
+        default=0,
+    )
+
+
+def _completed_evidence(
+    text: str | None, payload: Mapping[str, Any]
+) -> Evidence | None:
+    """Forward only bounded text for explicitly enabled projections on a completed response."""
+    if text is None or payload["status"] != "completed":
         return None
-    tool_events = [e for e in events if e.get("type") in ("tool_call", "tool_result")]
-    if len(tool_events) > MAX_TOOL_EVENTS:
+    evidence = Evidence(text, payload.get("outputText") or "")
+    if not fits(evidence):
+        raise ValueError("oversized evidence")
+    return evidence
+
+
+def _reported_model(payload: Mapping[str, Any]) -> str | None:
+    """Read a bounded tail of normalized output, ignoring caller-provided metadata."""
+    output = payload.get("output")
+    if not isinstance(output, (list, tuple)):
         return None
-    tools = _tool_activity(tool_events)
-    if len(tools) > 256 or any(len(item.name) > 256 for item in tools):
-        return None
-    return structural_tools(tools)
+    for item in reversed(output[-32:]):
+        if type(item) is dict and item.get("type") == "agent_metadata":
+            model = item.get("model")
+            if type(model) is str and 0 < len(model) <= 256:
+                return model
+    return None
 
 
 class OnlineRuntime:
-    """Admit only real response turns and detach evaluation from serving capacity."""
+    """Bind the original receipt to one terminal handoff with optional call observations."""
 
     def __init__(
-        self,
-        agent: str,
-        selector: Callable[..., Any],
-        options: OnlineOptions,
-        store: EvaluationStore,
+        self, agent: str, callbacks: Sequence[Policy], stores: Mapping[str, Any]
     ) -> None:
-        """Bound observations by the host's active response receipts."""
+        """Precompute the union of all bounds outside the serving path."""
         self.agent = agent
-        self.store = store
-        self._exports = OnlineExports(store)
-        self.options = options
-        self._selector = selector
-        self._metrics = {
-            metric.name: metric for metric in (*BUILTINS, *options.metrics)
+        configs = [registration(callback) for callback in callbacks]
+        self.stores = {
+            c.name: stores[c.store]
+            for c in configs
+            if isinstance(stores[c.store], EvaluationStore)
         }
+        self._configure_projection(configs)
+        self._configure_sampling(configs)
         self._active: dict[str, _Observation] = {}
-        self._queue: asyncio.Queue[tuple[_Observation, int]] = asyncio.Queue(
-            options.queue_size
+        self.dispatch = ProcessDispatcher(callbacks)
+        self._lost = 0
+
+    def _configure_projection(self, configs: Sequence[OnlineRegistration]) -> None:
+        """Only copy content and identifiers requested by at least one registration."""
+        self._keys = frozenset(k for c in configs for k in c.options.metadata_keys)
+        if len(self._keys) > 128:
+            raise ValueError("online evaluations may share up to 128 metadata keys")
+        self._project_rate = _projection_rate(configs)
+        self._user = any(
+            c.capture_user_id or c.options.conversation_secret for c in configs
         )
-        self._workers: set[asyncio.Task[None]] = set()
-        self.dropped = 0
+        self._session = any(
+            c.capture_session_id or c.options.conversation_secret for c in configs
+        )
+
+    def _configure_sampling(self, configs: Sequence[OnlineRegistration]) -> None:
+        """A full-coverage registration must not be sampled out by a narrower peer."""
+        turn_rates = [c.sample_rate for c in configs if c.scope == "invocation"]
+        call_rates = [c.sample_rate for c in configs if c.scope == "tool_call"]
+        self._turn_rate = max(turn_rates, default=0)
+        self._call_rate = max(call_rates, default=0)
+        self._hash_turns = any(rate < 1 for rate in turn_rates)
+        self._hash_calls = any(rate < 1 for rate in call_rates)
+
+    @property
+    def dropped(self) -> int:
+        return self.dispatch.dropped + self._lost
+
+    def start(self) -> None:
+        """Start the process dispatcher at the host's lifespan boundary."""
+        self.dispatch.start()
 
     def begin(
-        self, identity: str, *, user_id: str, session_id: str,
-        metadata: Mapping[str, Any], transport: str | None,
+        self,
+        identity: str,
+        *,
+        user_id: str,
+        session_id: str,
+        metadata: Mapping[str, Any],
+        transport: str | None,
     ) -> None:
-        """Snapshot selection facts before a timeout can bypass driver observation."""
-        from ._eval_capture_runtime import conversation_reference
-
-        event = EvaluationEvent(
-            agent_name=self.agent, invocation_id=identity, status="in_progress", transport=transport
-        )
-        turn = _Observation(time.monotonic(), event, trace_ids())
+        """Snapshot trace and metadata before a timeout can bypass driver observation."""
         try:
-            # Ownership stays with the receipt. Keep only its optional keyed reference.
-            if self.options.conversation_secret:
-                turn.conversation_id = conversation_reference(
-                    self.options.conversation_secret, self.agent, user_id, session_id
-                )
-            turn.event = replace(event, metadata=_metadata(self.options.metadata_keys, metadata))
+            sample = _sample(self.agent + "/" + identity) if self._hash_turns else 0.0
+            collect_turn = sample < self._turn_rate
+            if not collect_turn and not self._call_rate:
+                return
+            trace, span = trace_ids()
+            origin = Origin(
+                self.agent,
+                identity,
+                transport,
+                _metadata(self._keys, metadata) if self._keys else None,
+                trace,
+                span,
+                user_id if self._user else None,
+                session_id if self._session else None,
+            )
+            tools = ToolObservations(
+                (lambda item: self._tool(origin, item)) if self._call_rate else None
+            )
+            self._active[identity] = _Observation(
+                time.monotonic(), origin, tools, sample, collect_turn
+            )
         except Exception:
-            turn.exclusion = "projection_error"
-        self._active[identity] = turn
+            self._lost += 1
+
+    def _tool(self, origin: Origin, item: ToolObservation) -> None:
+        """Send a terminal call independently, without waiting for a final answer."""
+        if origin.invocation_id not in self._active:
+            return
+        sample = (
+            _sample(f"{self.agent}/{origin.invocation_id}/{item.id}")
+            if self._hash_calls
+            else 0.0
+        )
+        if sample >= self._call_rate:
+            return
+        self.dispatch.offer(
+            Frame(
+                origin,
+                item.outcome,
+                time.time_ns() // 1_000_000,
+                item.duration_ms,
+                sample,
+                observations=(item,),
+                occurrence=item.id,
+            )
+        )
+
+    def observer(self, request: InvocationRequest) -> ToolObservations | None:
+        """Bypass the driver instrumentation for turns excluded at the receipt boundary."""
+        item = self._active.get(request.invocation_id)
+        return item.tools if item else None
 
     def observe(
-        self, request: InvocationRequest, events: Sequence[RuntimeEvent]
+        self,
+        request: InvocationRequest,
+        events: Sequence[RuntimeEvent],
+        *,
+        stream: tuple[ToolFact, ...] | None = None,
     ) -> None:
-        """Add observed tool facts and optional text to the original selection facts."""
-        from ._eval_capture_runtime import _input_text
-
-        turn = self._active.get(request.invocation_id)
-        if turn is None or turn.exclusion:
+        """Use neutral tool events for drivers without managed execution observations."""
+        item = self._active.get(request.invocation_id)
+        if item is None or not item.collect_turn:
             return
         try:
-            tools = _observed_tools(events)
-            if tools is None:
-                turn.exclusion = "oversized"
-                return
-            text = _input_text(request.input) if self.options.project else ""
-            if len(text) > MAX_TEXT:
-                turn.exclusion = "oversized"
-                return
-            turn.event = replace(
-                turn.event,
-                tool_calls=tools,
-                evidence=Evidence(text, "") if self.options.project else None,
-            )
+            if item.tools.total:
+                # A managed execution on resume supersedes earlier neutral facts.
+                item.neutral = ()
+            else:
+                item.neutral = stream if stream is not None else tool_events(events)
+            if item.sample < self._project_rate:
+                item.text = input_text(request.input)
         except Exception:
-            turn.exclusion = "projection_error"
+            item.excluded = True
 
     def finish(self, identity: str, payload: Mapping[str, Any]) -> None:
-        """Consume admission once. Never let telemetry change a response or block a stream."""
-        turn = self._active.pop(identity, None)
-        if turn is None:
+        """Release the receipt even on drop and never wait for a consumer."""
+        item = self._active.pop(identity, None)
+        if item is None or not item.collect_turn:
             return
         try:
-            self._finalize(turn, payload)
-            self._queue.put_nowait((turn, int(time.time() * 1000)))
-            self._workers = {task for task in self._workers if not task.done()}
-            if len(self._workers) < self.options.concurrency:
-                # Do not inherit the request principal, headers or framework context.
-                task = asyncio.create_task(self._drain(), context=Context())
-                self._workers.add(task)
-        except Exception:
-            self.dropped += 1
-            _AUDIT.warning(
-                "eval.online.drop",
-                operation="enqueue",
-                trigger="runtime",
-                outcome="dropped",
-            )
-
-    @staticmethod
-    def _finalize(turn: _Observation, payload: Mapping[str, Any]) -> None:
-        """Use the actual delivered answer, excluding partial and rejected output."""
-        evidence = turn.event.evidence if payload["status"] == "completed" else None
-        if evidence:
-            text = payload.get("outputText") or ""
-            evidence = replace(evidence, output_text=text)
-            if not fits(evidence):
-                turn.exclusion = "oversized"
-                evidence = None
-        usage = payload.get("usage") or {}
-        turn.event = replace(
-            turn.event,
-            status=payload["status"],
-            evidence=evidence,
-            elapsed_ms=int((time.monotonic() - turn.started) * 1000),
-            total_tokens=usage.get("totalTokens"),
-        )
-
-    async def _drain(self) -> None:
-        """Drain without waiting on idle workers or spawning one task per turn."""
-        while not self._queue.empty():
-            turn, completed = self._queue.get_nowait()
-            try:
-                result = await self._evaluate(turn, completed)
-                if await asyncio.wait_for(
-                    self.store.save_evaluation(result), self.options.timeout_seconds
-                ):
-                    _AUDIT.info(
-                        "eval.online.saved",
-                        operation="save",
-                        trigger="runtime",
-                        outcome="committed",
-                    )
-                    # Pending work belongs to the store, outside result delivery.
-                    if result.assignment is None:
-                        self._exports.publish(result, turn.trace)
-            except Exception:
-                _AUDIT.warning(
-                    "eval.online.failed",
-                    operation="save",
-                    trigger="runtime",
-                    outcome="failed",
+            if item.excluded or item.tools.truncated:
+                raise ValueError("incomplete observation")
+            # Only detached facts cross the queue. Tool callbacks share the origin
+            # but never receive invocation text or the mutable accumulator.
+            self.dispatch.offer(
+                Frame(
+                    item.origin,
+                    payload["status"],
+                    time.time_ns() // 1_000_000,
+                    int((time.monotonic() - item.started) * 1000),
+                    item.sample,
+                    item.tools.snapshot(),
+                    neutral=item.neutral,
+                    total_tokens=(payload.get("usage") or {}).get("totalTokens"),
+                    model=_reported_model(payload),
+                    evidence=_completed_evidence(item.text, payload),
                 )
-            finally:
-                self._queue.task_done()
-
-    async def _decide(self, turn: _Observation) -> EvaluationDecision:
-        """Only locally executed checks require a registered scorer."""
-        if turn.exclusion:
-            return EvaluationDecision.skip(reason=turn.exclusion)
-        try:
-            turn.event = await projected(
-                turn.event, self.options.project, self.options.timeout_seconds
             )
         except Exception:
-            return EvaluationDecision.skip(reason="projection_error")
-        try:
-            decision = await asyncio.wait_for(
-                call(self._selector, turn.event), self.options.timeout_seconds
-            )
-            if isinstance(decision, EvaluationDecision) and (
-                decision.mode == "defer" or set(decision.metrics) <= self._metrics.keys()
-            ):
-                return decision
-        except Exception:
-            pass
-        return EvaluationDecision.skip(reason="policy_error")
-
-    def _assignment(self, turn: _Observation, decision: EvaluationDecision) -> EvaluationAssignment:
-        """Resolve metadata only. External metric versions need no local package."""
-        metrics = []
-        for index, name in enumerate(decision.metrics):
-            local = self._metrics.get(name)
-            version = local.version if local else "1"
-            if decision.versions:
-                version = decision.versions[index]
-            threshold = local.threshold if local and local.version == version else None
-            metrics.append(AssignedMetric(metric=name, version=version, threshold=threshold))
-        return EvaluationAssignment(
-            metrics=tuple(metrics), conversation_id=turn.conversation_id,
-            evidence=turn.event.evidence if decision.retain_evidence else None,
-        )
-
-    async def _evaluate(self, turn: _Observation, completed: int) -> EvaluationResult:
-        """Keep pending assignments out of the scoring and budget paths entirely."""
-        decision = await self._decide(turn)
-        event = turn.event
-        chosen = selected(self.agent, event.invocation_id, decision)
-        assignment = None
-        results = ()
-        if decision.mode == "defer":
-            assignment = self._assignment(turn, decision)
-        elif chosen:
-            metrics = [self._metrics[name] for name in decision.metrics]
-            results = await scores(metrics, event, self.store, self.agent, self.options)
-        return EvaluationResult(
-            agent=self.agent,
-            response_id=event.invocation_id,
-            revision=self.options.revision,
-            completed_at=completed,
-            outcome=event.status,
-            elapsed_ms=event.elapsed_ms,
-            total_tokens=event.total_tokens,
-            tool_count=len(event.tool_calls),
-            tool_error=event.tool_error,
-            mode=decision.mode,
-            reason=decision.reason,
-            selected=chosen,
-            scores=results,
-            assignment=assignment,
-        )
+            self._lost += 1
 
     async def close(self) -> None:
-        """Drain and cancel within a grace period before the store owner shuts down."""
+        """Revoke incomplete observations before draining the handoff."""
         self._active.clear()
-        if self._workers:
-            _, pending = await asyncio.wait(self._workers, timeout=5)
-            for task in pending:
-                task.cancel()
-            if pending:
-                await asyncio.gather(*pending, return_exceptions=True)
-        self._workers.clear()
-        if self._exports.dispatcher.destinations:
-            await asyncio.to_thread(self._exports.dispatcher.close)
+        await self.dispatch.close()

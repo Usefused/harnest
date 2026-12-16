@@ -17,7 +17,7 @@ from harnest.agent_principal import (
 )
 from harnest.bundle import BundleConventionError, compile_application
 from harnest.context import activate_context, create_agent_context, revoke_context
-from harnest.eval_capture import CaptureRecord, ToolActivity
+from harnest.evals import CaptureRecord, ToolActivity
 from harnest.lifecycle_runtime import LifecycleRuntimeDriver
 from harnest.runtime_auth import AuthPrincipal, _activate_authenticated_principal
 from harnest.runtime_contract import AgentInfo, InvocationRequest, InvocationResult

@@ -56,7 +56,7 @@ func (a *application) newAddEvalCommand() *cobra.Command {
 			}
 			// Custom metrics are Python modules registered in a config file, not eval sets.
 			if scoped && choice.ID == "custom" {
-				return fmt.Errorf("--scoped applies to built-in eval sets; register custom metrics in evals/test_config.json or <set>.test_config.json")
+				return fmt.Errorf("--scoped applies to built-in eval sets; register custom metrics in tests/evals/test_config.json or <set>.test_config.json")
 			}
 			path, err := addEvalResource(project, arguments[0], choice, scoped)
 			if err != nil {
@@ -69,7 +69,7 @@ func (a *application) newAddEvalCommand() *cobra.Command {
 	flags := command.Flags()
 	flags.StringVar(&project, "project", ".", "Harnest agent root containing config.yaml")
 	flags.StringVar(&metric, "metric", "response_match_score", "built-in metric ID or custom; use --i to see choices")
-	flags.BoolVar(&scoped, "scoped", false, "write criteria to <set>.test_config.json instead of shared evals/test_config.json")
+	flags.BoolVar(&scoped, "scoped", false, "write criteria to <set>.test_config.json instead of shared tests/evals/test_config.json")
 	flags.BoolVarP(&interactive, "interactive", "i", false, "choose an evaluation interactively")
 	flags.BoolVar(&interactive, "i", false, "alias for --interactive")
 	flags.BoolVar(&listMetrics, "list-metrics", false, "print evaluation presets as JSON without creating files")
@@ -80,15 +80,15 @@ func (a *application) newAddEvalCommand() *cobra.Command {
 func writeAddEvalSummary(command *cobra.Command, requested, path string, choice evalScaffold, scoped bool) {
 	fmt.Fprintf(command.OutOrStdout(), "Added eval %q at %s\n", requested, path)
 	if choice.ID == "custom" {
-		fmt.Fprintln(command.OutOrStdout(), "Next: implement the scorer, then register its harnest.lib import in evals/test_config.json customMetrics and criteria.")
+		fmt.Fprintln(command.OutOrStdout(), "Next: implement the scorer, then register its harnest.lib import in tests/evals/test_config.json customMetrics and criteria.")
 		return
 	}
 	// Report scoped vs shared config clearly so authors know which sets share criteria.
 	if scoped {
 		name, _ := normalizedAgentResourceName(requested)
-		fmt.Fprintf(command.OutOrStdout(), "Scoring: %s (%s) scoped to evals/%s.test_config.json.\n", choice.ID, choice.Backend, name)
+		fmt.Fprintf(command.OutOrStdout(), "Scoring: %s (%s) scoped to tests/evals/%s.test_config.json.\n", choice.ID, choice.Backend, name)
 	} else {
-		fmt.Fprintf(command.OutOrStdout(), "Scoring: %s (%s). Shared criteria in evals/test_config.json apply unless a set has its own <set>.test_config.json (use --scoped to create one).\n", choice.ID, choice.Backend)
+		fmt.Fprintf(command.OutOrStdout(), "Scoring: %s (%s). Shared criteria in tests/evals/test_config.json apply unless a set has its own <set>.test_config.json (use --scoped to create one).\n", choice.ID, choice.Backend)
 	}
 	fmt.Fprintln(command.OutOrStdout(), "Next: edit the sample cases and criteria, configure the scoring backend, then run `harnest test . --evals` from the agent folder.")
 }

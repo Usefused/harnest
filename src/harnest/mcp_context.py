@@ -14,12 +14,14 @@ import inspect
 import re
 from types import MappingProxyType
 from typing import Any
+from uuid import uuid4
 
 from .agent.approval import ApprovalError, ApprovalPolicy, ApprovalRequired
 from .lifecycle import LifecycleListener
 from .lifecycle_transition import Finish, Next, TransitionContext, UNCHANGED
 from .logging import get_logger
-from .tool_lifecycle import wrap_lifecycle_tool
+from ._eval_observations import active_observations
+from .tool_lifecycle import _wrap_lifecycle_tool
 
 
 _NAME = re.compile(r"^[A-Za-z][A-Za-z0-9._~-]{0,127}$")
@@ -202,8 +204,10 @@ class _GovernedMCPTool:
         for permission in self.required_permissions:
             validate_permission(permission)
 
-    async def invoke(self, arguments: Mapping[str, Any]) -> Any:
-        """Run the single path shared by framework and context-originated calls."""
+    async def invoke(
+        self, arguments: Mapping[str, Any], *, native: bool = True, framework_id: str | None = None,
+    ) -> Any:
+        """Share policy and observed execution between model and context calls."""
 
         from .agent_principal import (
             AgentRuntimePermissionError,
@@ -224,6 +228,11 @@ class _GovernedMCPTool:
             )
         request = MCPToolCallRequest(arguments)
         lifecycle_context = _call_context(public_name, self.name)
+        observations = active_observations()
+        attempt = observations.begin(
+            self.name, client=public_name, capability_id=self.client_name,
+            binding_id=binding.generation, native=native, framework_id=framework_id,
+        ) if observations else None
         dispatch_token = _NATIVE_DISPATCHED.set(False)
         try:
             execution = await binding.pipeline.run(
@@ -231,20 +240,18 @@ class _GovernedMCPTool:
                 lambda current: self._operation(current.arguments),
                 lifecycle_context,
             )
-        except ApprovalRequired:
-            _audit(self.client_name, self.name, "suspended")
-            raise
-        except asyncio.CancelledError:
-            _audit(self.client_name, self.name, "cancelled")
-            raise
-        except BaseException:
-            _audit(self.client_name, self.name, "failed")
+        except BaseException as error:
+            _audit(self.client_name, self.name, _audit_failure(error))
+            if attempt:
+                attempt.exception(error, _NATIVE_DISPATCHED.get())
             raise
         else:
             outcome = execution.outcome
             if outcome == "committed" and not _NATIVE_DISPATCHED.get():
                 outcome = "finished"
             _audit(self.client_name, self.name, outcome)
+            if attempt:
+                attempt.finish(outcome, _NATIVE_DISPATCHED.get())
             return execution.result
         finally:
             _NATIVE_DISPATCHED.reset(dispatch_token)
@@ -311,7 +318,9 @@ class ManagedMCPClient:
         tool = self._tools.get(name)
         if tool is None:
             raise MCPToolUnavailableError("managed MCP tool is not available")
-        return await tool.invoke(_immutable_arguments(arguments))
+        # A managed context call may run inside a model tool. The surrounding
+        # framework ID belongs to the outer tool, never its nested MCP call.
+        return await tool.invoke(_immutable_arguments(arguments), native=False)
 
     def _require_active(self) -> None:
         """Require both the binding lifetime and its exact invocation identity."""
@@ -336,6 +345,7 @@ class _MCPBinding:
     public_names: Mapping[int, str] = field(repr=False)
     pipeline: MCPLifecyclePipeline = field(repr=False)
     lifetime: _MCPContextLifetime = field(repr=False)
+    generation: str | None = field(repr=False)
 
 
 _ACTIVE_MCP: ContextVar[_MCPBinding | None] = ContextVar(
@@ -398,7 +408,7 @@ def _managed_mcp_tool(
     # ToolLifecycle derives the public tool identity from __name__. Assigning the
     # discovered stable name prevents an internal helper name entering policy.
     approved.__name__ = name
-    governed = wrap_lifecycle_tool(approved)
+    governed = _wrap_lifecycle_tool(approved, local=False)
     if required_permissions:
         from .agent_principal import attach_required_permissions
 
@@ -462,6 +472,9 @@ def _activate_mcp_context(
         MappingProxyType(public_names),
         MCPLifecyclePipeline(listeners),
         lifetime,
+        # This binding generation distinguishes reattachments of a client whose
+        # name has been reused. It carries no session or transport identifier.
+        uuid4().hex if active_observations() is not None else None,
     )
     token = _ACTIVE_MCP.set(binding)
     try:
@@ -675,6 +688,15 @@ def _require_identity(value: Any, label: str) -> None:
 
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{label} must be a non-empty string")
+
+
+def _audit_failure(error: BaseException) -> str:
+    """Keep the existing audit codes separate from more specific evaluation facts."""
+    if isinstance(error, ApprovalRequired):
+        return "suspended"
+    if isinstance(error, asyncio.CancelledError):
+        return "cancelled"
+    return "failed"
 
 
 def _audit(client: str, tool: str, outcome: str) -> None:
