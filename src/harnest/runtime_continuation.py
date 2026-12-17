@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import aclosing, contextmanager, nullcontext
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from typing import Any
 
 from .agent.approval import (
@@ -16,6 +16,8 @@ from .agent.approval import (
     approval_execution,
 )
 from .runtime_auth import _principal_handoff
+from .response_status import InMemoryResponseStatusStore
+from .session import _SESSION_DISCARD
 from .client_tool import (
     ClientToolExecution,
     InMemoryClientToolStore,
@@ -332,10 +334,11 @@ def start_approval_run(
     request: InvocationRequest,
     *,
     stream: bool,
+    response_statuses: InMemoryResponseStatusStore | None = None,
     external_continuations: Any | None = None,
     inherit_waits: bool = False,
 ) -> ApprovalRun:
-    """Start a run, optionally routing SubAgent waits through its live caller."""
+    """Start a run with its transport's receipt cleanup bound to the execution task."""
 
     run = store.create_run(
         user_id=request.user_id,
@@ -389,7 +392,12 @@ def start_approval_run(
         else:
             run.notifications.put_nowait(("result", result))
 
-    run.task = asyncio.create_task(execute())
+    # Acquired leases capture this callback so a peer can revoke parked
+    # receipts after the original HTTP request has returned.
+    context = copy_context()
+    if response_statuses is not None:
+        context.run(_SESSION_DISCARD.set, response_statuses.discard_session)
+    run.task = asyncio.create_task(execute(), context=context)
     return run
 
 

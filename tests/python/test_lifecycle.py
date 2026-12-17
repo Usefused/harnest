@@ -22,7 +22,7 @@ class ExtensionCompilerTests(unittest.TestCase):
     @staticmethod
     def _agent(root: Path) -> None:
         (root / "agent.py").write_text(
-            "from harnest.agent import Agent\n"
+            "from harnest.durable import Agent\n"
             "root_agent = Agent(name='root', model='unused/model')\n",
             encoding="utf-8",
         )
@@ -183,7 +183,7 @@ class ExtensionCompilerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "agent.py").write_text(
-                "from harnest.agent import Agent\n"
+                "from harnest.durable import Agent\n"
                 "root_agent = Agent.advanced(object())\n",
                 encoding="utf-8",
             )

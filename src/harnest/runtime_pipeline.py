@@ -21,6 +21,7 @@ def build_runtime_pipeline(
     manage_credential_provider: bool = True,
     extension_manager: ExtensionRuntimeManager | None = None,
     subagent_host: Any | None = None,
+    marked_calls: Any = None,
 ) -> RuntimeDriver:
     """Wrap one backend in the single supported capability ownership order."""
 
@@ -54,6 +55,7 @@ def build_runtime_pipeline(
             else extension_manager.invocation_bindings
         ),
         subagent_host=subagent_host,
+        marked_calls=marked_calls,
     )
     if extension_manager is not None:
         current = ExtensionHostRuntimeDriver(current, extension_manager)
@@ -84,6 +86,7 @@ def _with_storage(
         or capabilities.task_store is not None
         or capabilities.cron_store is not None
         or capabilities.memory_store is not None
+        or capabilities.durability_store is not None
     ):
         return driver
     return StorageRuntimeDriver(

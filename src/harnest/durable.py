@@ -1,4 +1,4 @@
-"""Durable steps, waits and framework suspension metadata for managed tools and tasks."""
+"""Opt agents, graphs, tools, tasks and schedules into durable execution."""
 
 from __future__ import annotations
 
@@ -9,10 +9,162 @@ from dataclasses import dataclass
 from datetime import timedelta
 import hashlib
 import re
-from typing import Any, Iterator
+from typing import Any, Iterator, TypeVar, overload
 
-from .frameworks.registry import iter_probe_adapters, require_framework
+from ._agent_tool import _register_tool
+from ._durability_config import RunPolicy
+from .agent import AgentDefinition, _AdvancedAgentDefinition
+from .cron import _register_cron
 from .frameworks.base import FrameworkName
+from .frameworks.registry import iter_probe_adapters, require_framework
+from .graph import Graph as _Graph
+from .structured import PydanticModel
+from .task import TaskCallable, _register_task
+
+
+F = TypeVar("F", bound=Callable[..., Any])
+
+
+@dataclass(frozen=True, slots=True)
+class Agent(AgentDefinition, RunPolicy):
+    """Declare a managed agent whose runs checkpoint in memory or in lifecycle storage."""
+
+    def __post_init__(self) -> None:
+        """Keep the managed definition contract and validate replay options."""
+        AgentDefinition.__post_init__(self)
+        self._validate_recovery()
+
+    @classmethod
+    def advanced(
+        cls,
+        target: Any,
+        *,
+        name: str | None = None,
+        input_adapter: Callable[[str, Mapping[str, Any]], Any] | None = None,
+        output_adapter: Callable[[Any], Any] | None = None,
+        journal_tools: bool = True,
+        journal_models: bool = False,
+        retention: str = "7d",
+        max_attempts: int = 3,
+        lease_seconds: int = 30,
+    ) -> _AdvancedAgentDefinition:
+        """Opt a native entrypoint into recovery without mutating its framework object."""
+        return _AdvancedRoot(
+            target, name, input_adapter, output_adapter,
+            journal_tools=journal_tools, journal_models=journal_models,
+            retention=retention, max_attempts=max_attempts, lease_seconds=lease_seconds,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _AdvancedRoot(_AdvancedAgentDefinition, RunPolicy):
+    """Preserve native target validation and recovery options through adapter selection."""
+
+    def __post_init__(self) -> None:
+        """Validate both the framework bridge and its declared policy."""
+        _AdvancedAgentDefinition.__post_init__(self)
+        self._validate_recovery()
+
+
+@dataclass(frozen=True, slots=True)
+class Graph(_Graph, RunPolicy):
+    """Declare a workflow whose runs checkpoint in memory or in lifecycle storage."""
+
+    def __post_init__(self) -> None:
+        """Apply graph validation before opting the workflow into recovery."""
+        _Graph.__post_init__(self)
+        self._validate_recovery()
+
+
+@overload
+def tool(function: F) -> F: ...
+
+
+@overload
+def tool(
+    *,
+    description: str | None = None,
+    output_schema: PydanticModel | None = None,
+    journal: bool = True,
+    permission: str | None = None,
+) -> Callable[[F], F]: ...
+
+
+def tool(
+    function: F | None = None,
+    *,
+    description: str | None = None,
+    output_schema: PydanticModel | None = None,
+    journal: bool = True,
+    permission: str | None = None,
+) -> F | Callable[[F], F]:
+    """Register an async tool with replayable steps, waits and results.
+
+    A persistent provider lets Harnest resume this call after a restart.
+    The caller needs its own durable entrypoint for whole-run recovery.
+    """
+    return _register_tool(
+        function, replay=True, description=description, output_schema=output_schema,
+        journal=journal, permission=permission,
+    )
+
+
+@overload
+def task(function: F) -> TaskCallable[F]: ...
+
+
+@overload
+def task(
+    *,
+    queue: str = "default",
+    max_retries: int = 3,
+    timeout: float | timedelta | None = None,
+    concurrency_key: str | None = None,
+    concurrency_limit: int = 1,
+    rate_limit: int | tuple[int, float] | None = None,
+    priority: int = 0,
+) -> Callable[[F], TaskCallable[F]]: ...
+
+
+def task(
+    function: F | None = None,
+    *,
+    queue: str = "default",
+    max_retries: int = 3,
+    timeout: float | timedelta | None = None,
+    concurrency_key: str | None = None,
+    concurrency_limit: int = 1,
+    rate_limit: int | tuple[int, float] | None = None,
+    priority: int = 0,
+) -> Any:
+    """Queue work with replay of completed steps across retries.
+
+    Direct calls stay inline. A persistent provider allows queued jobs to
+    survive restarts. The queue options match ``harnest.task.task``.
+    """
+    return _register_task(
+        function, replay=True, queue=queue, max_retries=max_retries, timeout=timeout,
+        concurrency_key=concurrency_key, concurrency_limit=concurrency_limit,
+        rate_limit=rate_limit, priority=priority,
+    )
+
+
+def cron(
+    schedule: str | None = None,
+    *,
+    arguments: Mapping[str, Any] | None = None,
+    timezone: str = "UTC",
+    queue: str = "default",
+    max_retries: int = 3,
+) -> Callable[[F], TaskCallable[F]]:
+    """Register a replayable UTC schedule in cron/ with a durable queued task.
+
+    Omit the expression for dynamic schedules. Direct calls stay inline.
+    """
+    return _register_cron(
+        schedule, replay=True, arguments=arguments, timezone=timezone, queue=queue,
+        max_retries=max_retries,
+    )
 
 
 _ARTIFACT_VERSION = "harnest-continuation/v1"
@@ -197,6 +349,11 @@ def _tool_name(value: Callable[..., Any]) -> str:
 
 
 __all__ = [
+    "Agent",
+    "Graph",
+    "tool",
+    "task",
+    "cron",
     "step",
     "signal",
     "sleep",
@@ -218,7 +375,7 @@ async def step(name: str, function: Callable[..., Any], /, *args: Any, **kwargs:
 
     active = current()
     if active is None:
-        raise RuntimeError("durable.step requires a running Harnest invocation or task")
+        raise RuntimeError("durable.step requires a running Harnest invocation or task with durability enabled. Use harnest.durable to declare a tool, task, cron, agent or graph.")
     if not isinstance(name, str) or not name.strip() or len(name) > 256 or not callable(function):
         raise ValueError("durable.step needs a short nonempty name and callable")
     return await active.call(

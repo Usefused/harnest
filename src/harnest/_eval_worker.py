@@ -29,7 +29,7 @@ from ._eval_online_types import (
 from ._eval_policy import (
     Policy,
     OnlineRegistration,
-    online_registration,
+    registration,
 )
 from ._eval_projection import project_capture
 from ._eval_scoring import call, projected, scores, selected
@@ -127,14 +127,6 @@ def _attach_result(
         target = {"name": event.name}
         calls.append(target)
     target["error"] = event.error
-
-
-def registration(callback: Policy) -> OnlineRegistration:
-    """Reject stale or undecorated declarations before evaluating any turns."""
-    item = online_registration(callback)
-    if item is None:
-        raise ValueError("expected a registered online evaluation")
-    return item
 
 
 def _conversation(turn: Turn, config: OnlineRegistration) -> str | None:

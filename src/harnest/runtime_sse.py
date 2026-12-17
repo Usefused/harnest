@@ -278,6 +278,7 @@ async def stream_response(
         driver,
         request,
         stream=True,
+        response_statuses=response_statuses,
         external_continuations=external_continuations,
     )
     deadline = asyncio.get_running_loop().time() + request_timeout
@@ -289,6 +290,7 @@ async def stream_response(
                 # rejected duplicate must not cancel the accepted consumer.
                 await continuation[1]()
                 activated = True
+            run._allow_local_pending = response_statuses is not None
             run.activation.set()
             async for frame in _sse_run_frames(
                 run,
@@ -461,6 +463,10 @@ async def _sse_run_frames(
                 user_id=user_id,
                 session_id=session_id,
             )
+            from ._scoped_durability import LocalPending
+
+            if isinstance(value, LocalPending):
+                value.follow(run, response_statuses)
             yield encode(
                 "response.in_progress",
                 status,

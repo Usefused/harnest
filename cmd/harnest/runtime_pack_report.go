@@ -15,7 +15,7 @@ import (
 	"harnest.dev/harnest/internal/agentpack"
 )
 
-const buildReportFile = "harnest-build-report.json"
+const buildReportFile = agentpack.BuildReportFile
 
 type packRequirementReason struct {
 	Requirement string `json:"requirement"`
@@ -70,7 +70,7 @@ func appendRequirementReasons(result []packRequirementReason, values []string, o
 
 // makeRuntimeBuildReport distinguishes logical file bytes from unique stored object bytes.
 func makeRuntimeBuildReport(staging string, plan runtimePackPlan, files []agentpack.File) (runtimeBuildReport, error) {
-	result := runtimeBuildReport{Version: 1, Kind: "runtime", Files: files}
+	result := runtimeBuildReport{Version: 1, Kind: "runtime"}
 	roots, err := packRequirementReasons(plan)
 	if err != nil {
 		return result, err
@@ -80,6 +80,14 @@ func makeRuntimeBuildReport(staging string, plan runtimePackPlan, files []agentp
 	if err != nil {
 		return result, err
 	}
+	result.setFiles(files)
+	return result, nil
+}
+
+// setFiles recomputes both inventory totals after selecting an executable's runtime.
+func (result *runtimeBuildReport) setFiles(files []agentpack.File) {
+	result.Files = files
+	result.LogicalBytes, result.UniqueObjectBytes = 0, 0
 	seen := map[string]bool{}
 	for _, file := range files {
 		result.LogicalBytes += file.Size
@@ -88,7 +96,6 @@ func makeRuntimeBuildReport(staging string, plan runtimePackPlan, files []agentp
 			seen[file.Object] = true
 		}
 	}
-	return result, nil
 }
 
 // installedPackDistributions reads installed wheel metadata without importing package code.
@@ -208,17 +215,23 @@ func storeRuntimeBuildReport(staging, store string, plan runtimePackPlan, manife
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(staging, buildReportFile)
-	if err = writeBuildReport(path, report); err != nil {
-		return err
-	}
-	object, err := agentpack.StoreFile(path, store)
+	object, err := storeReportObject(staging, store, report)
 	if err != nil {
 		return err
 	}
-	object.Path = buildReportFile
 	manifest.Files = append(manifest.Files, object)
 	return nil
+}
+
+// storeReportObject keeps the reviewable file identical to its immutable runtime object.
+func storeReportObject(staging, store string, report runtimeBuildReport) (agentpack.File, error) {
+	path := filepath.Join(staging, buildReportFile)
+	if err := writeBuildReport(path, report); err != nil {
+		return agentpack.File{}, err
+	}
+	object, err := agentpack.StoreFile(path, store)
+	object.Path = buildReportFile
+	return object, err
 }
 
 // copyRuntimeBuildReport makes the bound report reviewable without materializing the runtime.

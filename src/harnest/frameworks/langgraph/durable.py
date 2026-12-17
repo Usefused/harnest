@@ -78,6 +78,14 @@ def _langgraph_thread_id(config: Any) -> str:
     """Read the checkpoint thread used by LangGraph's Command(resume=...)."""
 
     configurable = config.get("configurable") if isinstance(config, Mapping) else None
+    if not isinstance(configurable, Mapping) or not configurable.get("thread_id"):
+        # A scoped tool needs an invocation identity only when actually called.
+        # Its live continuation never asks Pregel to restore a graph checkpoint.
+        from ...context import optional_active_context
+
+        active = optional_active_context()
+        if active is not None:
+            return active.invocation_id
     if not isinstance(configurable, Mapping):
         raise RuntimeError("durable LangGraph tool requires configurable thread_id")
     return _required_identity(configurable.get("thread_id"), "thread_id")

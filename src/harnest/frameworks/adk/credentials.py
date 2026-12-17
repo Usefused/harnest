@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import warnings
-from contextlib import ExitStack
+from collections.abc import AsyncIterator
+from contextlib import ExitStack, asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from threading import Lock
 from typing import TYPE_CHECKING
@@ -60,6 +62,20 @@ class _InvocationScope:
     owns_agent_context: bool = field(default=True, repr=False)
 
 
+_CLEANUP: ContextVar[ExitStack | None] = ContextVar("adk_credential_cleanup", default=None)
+
+
+@asynccontextmanager
+async def credential_cleanup() -> AsyncIterator[None]:
+    """Unwind credentials in the runner task even when cancellation skips ADK callbacks."""
+    with ExitStack() as stack:
+        token = _CLEANUP.set(stack)
+        try:
+            yield
+        finally:
+            _CLEANUP.reset(token)
+
+
 class AdkCredentialPlugin(BasePlugin):
     """Expose an application provider only during native ADK execution."""
 
@@ -90,6 +106,9 @@ class AdkCredentialPlugin(BasePlugin):
             raise failure
         assert scope is not None
         if self._remember_scope(scope):
+            cleanup = _CLEANUP.get()
+            if cleanup is not None:
+                cleanup.callback(self._release_abandoned, scope)
             return
 
         # A duplicate identifier must not replace a live invocation's
@@ -127,6 +146,16 @@ class AdkCredentialPlugin(BasePlugin):
         scope = self._take_scope(invocation_id)
         if scope is None:
             return
+        failure = _close_scope_safely(scope)
+        if failure is not None:
+            raise failure
+
+    def _release_abandoned(self, scope: _InvocationScope) -> None:
+        """Close only this run's binding, even if ADK already reused its identifier."""
+        with self._scope_lock:
+            if self._scopes.get(scope.invocation_id) is not scope:
+                return
+            del self._scopes[scope.invocation_id]
         failure = _close_scope_safely(scope)
         if failure is not None:
             raise failure

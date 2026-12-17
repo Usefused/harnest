@@ -96,6 +96,38 @@ class DurableRecordsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(r.operation, r.outcome) for r in logs.records],
                          [("durability.claim", "committed"), ("durability.claim", "failed")])
 
+    async def test_empty_purges_stay_quiet_but_removals_and_failures_are_audited(self) -> None:
+        """Exercise the built-in agent store across idle recovery intervals and expiry."""
+        from harnest.store import MemoryStore
+
+        records = DurableRecords(MemoryStore())
+        logger = "harnest.agent.durability.audit"
+        await records.put_record("event", "private-key", 1, expires_at=45)
+        with self.assertNoLogs(logger, level="DEBUG"):
+            for now in (15, 30):
+                self.assertEqual(await records.purge_expired_records(now=now, limit=500), 0)
+        with self.assertLogs(logger, level="INFO") as logs:
+            self.assertEqual(await records.purge_expired_records(now=45, limit=500), 1)
+            self.assertEqual(await records.purge_expired_records(now=60, limit=500), 0)
+            with self.assertRaises(ValueError):
+                await records.purge_expired_records(now=75, limit=0)
+        self.assertEqual([(r.operation, r.outcome) for r in logs.records],
+                         [("durability.purge", "committed"), ("durability.purge", "failed")])
+
+    async def test_memory_purge_tracks_changed_deadlines_and_partial_batches(self) -> None:
+        """Earlier writes and an unfinished batch must never be skipped on the next sweep."""
+        store = MemoryDurabilityStore(clock=lambda: 0)
+        await store.put_record("event", "a", 1, expires_at=60)
+        await store.put_record("event", "b", 2, expires_at=15)
+        await store.put_record("event", "b", 3, expires_at=45)
+        self.assertEqual(await store.purge_expired_records(now=15, limit=1), 0)
+        await store.put_record("event", "a", 4, expires_at=30)
+        await store.put_record("run", "c", 5, expires_at=30)
+        self.assertEqual(await store.purge_expired_records(now=30, limit=1), 1)
+        self.assertEqual(await store.purge_expired_records(now=30, limit=2), 1)
+        self.assertEqual(await store.purge_expired_records(now=44, limit=2), 0)
+        self.assertEqual(await store.purge_expired_records(now=45, limit=2), 1)
+
     async def test_codec_keeps_plaintext_out_of_the_store(self) -> None:
         store = MemoryDurabilityStore()
         records = DurableRecords(store, codec=_Base64Codec())

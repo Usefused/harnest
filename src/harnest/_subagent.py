@@ -2,8 +2,8 @@
 
 Public names are exported from ``harnest.agent``. A SubAgent lowers an ordinary
 ``Agent`` definition through the running application's framework adapter and
-runs it on a private runtime driver with in-memory sessions, so its transcript
-never enters the application's session store. It inherits the owner's user,
+runs it on a private runtime driver. Durable agents keep private transcripts
+beside their checkpoints. Ordinary sessions remain in memory. It inherits the owner's user,
 agent principal, credentials, and the root's model and tool lifecycle hooks;
 tools, MCP servers, and model come only from the definition it was given.
 """
@@ -54,7 +54,13 @@ class SubAgentHost:
         """Retain the compiled application; nothing is built until a SubAgent starts."""
 
         self._application = application
+        self.lifecycle: Any = None
         self._tool_pipeline: Any | None = None
+
+    @property
+    def children(self) -> Any:
+        """Share lazy child ownership with tasks and the application shutdown hook."""
+        return getattr(self._application, "_child_runs", None)
 
     @property
     def framework(self) -> str:
@@ -67,7 +73,8 @@ class SubAgentHost:
             from .tool_lifecycle import ToolLifecyclePipeline
 
             self._tool_pipeline = ToolLifecyclePipeline(
-                tuple(self._application.lifecycle_extensions)
+                tuple(self._application.lifecycle_extensions),
+                marked_calls=self._application._marked_calls,
             )
         return self._tool_pipeline
 
@@ -96,25 +103,33 @@ class SubAgentHost:
     async def open_driver(self, definition: "AgentDefinition") -> Any:
         """Lower one definition and start a driver that owns private sessions."""
 
-        from .checkpoint import MemoryStore
         from .frameworks.base import RuntimeSessions
         from .frameworks.registry import get_framework
 
+        from ._durability_config import RunPolicy
+
+        if isinstance(definition, RunPolicy):
+            from ._child_runs import open_child
+
+            return await open_child(self, definition)
         application = self._application
+        if definition.subagents:
+            from ._child_definitions import runtime_parent
+
+            definition = runtime_parent(definition)
         adapter = get_framework(application.framework)
         # Credential binders, framework extensions, and the model-lifecycle
         # extension apply to SubAgents exactly as they do to the root.
         extensions = tuple(application.framework_extensions)
-        # Managed agents always run with a Harnest checkpoint store; a SubAgent
-        # gets a private in-memory one that is discarded when it closes.
-        checkpoints = MemoryStore()
-        framework_checkpointer = adapter.managed_checkpointer(checkpoints)
-        target = adapter.lower_managed(
-            definition,
-            framework_extensions=extensions,
-            checkpointer=framework_checkpointer,
-        )
-        framework_app = adapter.wrap_managed(target, framework_extensions=extensions)
+        from ._journal import lowering_policy
+
+        with lowering_policy(False):
+            target = adapter.lower_managed(
+                definition,
+                framework_extensions=extensions,
+                checkpointer=None,
+            )
+            framework_app = adapter.wrap_managed(target, framework_extensions=extensions)
         variant = replace(
             application,
             name=definition.name,
@@ -128,8 +143,10 @@ class SubAgentHost:
             # No shared storage, tasks, routes, or extensions: the driver falls
             # back to in-memory sessions that disappear when the SubAgent closes.
             session_store=None,
-            checkpointer=checkpoints,
-            framework_checkpointer=framework_checkpointer,
+            _child_definitions={},
+            durability_store=None,
+            checkpointer=None,
+            framework_checkpointer=None,
             task_store=None,
             cron_store=None,
             tasks=(),
@@ -249,7 +266,7 @@ class SubAgent:
             )
             runtime._audit_action = "subagent"
             runtime._inherit_waits = True
-            session = await runtime.create_session()
+            session = await _private_session(runtime, driver)
             owner.adopt(self)
         except BaseException:
             await _close_quietly(driver)
@@ -270,7 +287,9 @@ class SubAgent:
 
         Turns run one at a time. Human approvals and client tools use the
         calling run's continuation channel. Without a caller that can service
-        these waits, they raise ``SubAgentError``. Durable waits resume under the parent run or task.
+        these waits, they raise ``SubAgentError``. A ``durable.Agent`` owns its
+        checkpoint and waits independently. With persistent storage, Harnest
+        saves its configuration to resume the child after a restart.
         The request timeout includes time spent awaiting approvals and clients.
         """
 
@@ -304,10 +323,12 @@ class SubAgent:
                         scopes.enter_context(
                             _tool_lifecycle_pipeline_scope(self._host.tool_pipeline())
                         )
+                    # Native credential checks and tool contexts must agree on the
+                    # private session. Keep the parent's revocable authority and
+                    # continuation channel, and restore its context on every exit.
+                    child = _context.derive_agent_context(active, agent_name=self.name)
                     scopes.enter_context(
-                        _context.activate_context(
-                            _context.derive_agent_context(active, agent_name=self.name)
-                        )
+                        _context.activate_context(replace(child, session_id=self._session.id))
                     )
                     response = await self._session.invoke(
                         message, request_timeout=request_timeout
@@ -401,6 +422,13 @@ def _unsupported_wait(name: str, kind: str) -> SubAgentError:
     return SubAgentError(
         f"SubAgent {name!r} stopped at {label} wait; {reason}"
     )
+
+
+async def _private_session(runtime: Any, driver: Any) -> Any:
+    """Only durable replays can reopen a previous conversation."""
+    if session_id := getattr(driver, "_replay_session", None):
+        return await runtime.create_session(session_id=session_id, reuse_existing=True)
+    return await runtime.create_session()
 
 
 def _validate_definition(agent: Any) -> None:

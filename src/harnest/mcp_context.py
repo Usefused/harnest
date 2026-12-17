@@ -20,7 +20,7 @@ from .agent.approval import ApprovalError, ApprovalPolicy, ApprovalRequired
 from .lifecycle import LifecycleListener
 from .lifecycle_transition import Finish, Next, TransitionContext, UNCHANGED
 from .logging import get_logger
-from ._eval_observations import active_observations
+from ._tool_call import active_observations
 from .tool_lifecycle import _wrap_lifecycle_tool
 
 

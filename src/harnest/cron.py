@@ -17,13 +17,13 @@ from .task import (
     TaskCallable,
     registration_for as task_registration_for,
     safe_task_arguments,
-    task as task_decorator,
+    _register_task,
 )
 
 
 _CRON_LIMITS = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
 _SCHEDULE_KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:~-]{0,127}$")
-_SCHEDULE_ID = re.compile(r"^cron_[a-f0-9]{32}$")
+_SCHEDULE_ID = re.compile(r"^(?:local_)?cron_[a-f0-9]{32}$")
 _ACTIVE_RUNTIME: ContextVar[Any | None] = ContextVar(
     "harnest_cron_runtime", default=None
 )
@@ -89,11 +89,27 @@ def cron(
     queue: str = "default",
     max_retries: int = 3,
 ) -> Callable[[_F], TaskCallable[_F]]:
-    """Declare a cron function in ``cron/`` with an implicit queued task.
+    """Register a local UTC schedule in cron/ or omit the schedule for dynamic use.
 
-    Omit the schedule for dynamic scheduling only. The filename and function
-    name must match. Direct calls remain inline; serving registers the task.
+    The filename and function name must match. Use ``@durable.cron`` for
+    replay of each scheduled occurrence.
     """
+    return _register_cron(
+        schedule, replay=False, arguments=arguments, timezone=timezone, queue=queue,
+        max_retries=max_retries,
+    )
+
+
+def _register_cron(
+    schedule: str | None = None,
+    *,
+    replay: bool,
+    arguments: Mapping[str, Any] | None = None,
+    timezone: str = "UTC",
+    queue: str = "default",
+    max_retries: int = 3,
+) -> Callable[[_F], TaskCallable[_F]]:
+    """Apply the shared cron contract before recording replay eligibility."""
 
     def decorate(function: _F) -> TaskCallable[_F]:
         """Keep schedule metadata on the exact callable the compiler registers."""
@@ -102,7 +118,7 @@ def cron(
         # callable identities; the cron declaration owns both here.
         if task_registration_for(function) is not None:
             raise TypeError("@cron creates its own task; decorate an undecorated function")
-        authored = task_decorator(queue=queue, max_retries=max_retries)(function)
+        authored = _register_task(queue=queue, max_retries=max_retries, replay=replay)(function)
         # Dynamic calls supply their own arguments; do not silently discard
         # static options when no application-owned schedule will be registered.
         if schedule is None and (arguments is not None or timezone != "UTC"):

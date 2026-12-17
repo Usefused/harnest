@@ -216,7 +216,7 @@ func TestExecutableAttachmentDoesNotCopyDependencies(t *testing.T) {
 	writeFixture(t, artifact, "agent.py", []byte("agent"), 0644)
 	for _, embedded := range []bool{false, true} {
 		output := filepath.Join(root, "executable")
-		if err := WriteExecutable(output, []byte("native launcher"), artifact, pack, m, embedded, nil); err != nil {
+		if err := (RuntimePayload{Manifest: m, Pack: pack, Embedded: embedded}).WriteExecutable(output, []byte("native launcher"), artifact, nil); err != nil {
 			t.Fatal(err)
 		}
 		archive, metadata, err := ReadExecutable(output)

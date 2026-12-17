@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import replace
 from types import SimpleNamespace
 import unittest
@@ -32,6 +33,47 @@ def _context():
 
 
 class ADKPortableToolLifecycleTests(unittest.IsolatedAsyncioTestCase):
+    async def test_client_suspension_waits_for_server_tasks_in_either_order(self):
+        """Keep the request live through slow, failed and short-circuited siblings."""
+        from harnest.client_tool import client_tool
+
+        @client_tool
+        async def ask() -> str:
+            """Ask the client for more information."""
+
+        plugin = ADKPortableToolLifecyclePlugin(())
+        active = _context()
+        events = []
+
+        async def dispatch(tool, invocation, gate=None):
+            """Simulate ADK's separate task per function call, including cancellation."""
+            await plugin.before_tool_callback(
+                tool=tool, tool_args={},
+                tool_context=SimpleNamespace(agent_name="root", invocation_id=invocation),
+            )
+            if gate:
+                await gate.wait()
+            events.append(tool.name)
+
+        with activate_context(active):
+            gate = asyncio.Event()
+            server = SimpleNamespace(name="server", run_async=object())
+            tasks = [asyncio.create_task(dispatch(FunctionTool(ask), "batch")),
+                     asyncio.create_task(dispatch(server, "batch", gate)),
+                     asyncio.create_task(dispatch(FunctionTool(ask), "batch")),
+                     asyncio.create_task(dispatch(server, "batch", gate))]
+            try:
+                await asyncio.wait_for(dispatch(FunctionTool(ask), "other"), 1)
+                self.assertEqual(events, ["ask"])
+                tasks[-1].cancel()
+                gate.set()
+                await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 1)
+                self.assertEqual(events, ["ask", "server", "ask", "ask"])
+            finally:
+                gate.set()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                revoke_context(active)
+
     async def test_unknown_function_arguments_are_rejected_before_adk_filters_them(self):
         async def search_threads(limit: int = 50):
             """Return a bounded page of threads."""

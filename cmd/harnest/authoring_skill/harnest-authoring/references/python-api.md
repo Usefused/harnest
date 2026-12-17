@@ -236,7 +236,7 @@ tests. Do not put tokens in context resources, metadata, sessions, or tasks.
 
 Root `lifecycle/**/*.py` are discovered independently, so storage connections
 need not share one file. Declare roles with `@lifecycle.storage.sessions`,
-`.checkpoints`, `.assets("media")`, and `.custom("users")`. Decorators may be
+`.durability`, `.assets("media")`, and `.custom("users")`. Decorators may be
 stacked when one connection safely fulfils multiple roles; otherwise keep each
 factory beside its responsibility. Sessions and checkpoints are framework
 authorities and are never returned by `context.storage`.
@@ -577,10 +577,8 @@ replica. Harnest shutdown never owns or cancels the external job. A
 `HarnestStore` checkpoint provider is required; opaque native advanced
 checkpointers cannot provide this portable ownership boundary.
 
-`@tool(durable=True)` opts an asynchronous managed tool into Harnest's native
-durability boundary. ADK receives a long-running function tool and LangGraph
-receives checkpointed interrupt identity; a Harnest Extension adapter can use the
-active native correlation for replay-safe suspension. The framework may restart
+`@durable.tool` journals just that async tool in the selected store or
+in memory. Use `durable.Agent` or `durable.Graph` for native checkpoints and replay-safe external continuation adapters. The framework may restart
 the logical tool/node, so external submissions must remain idempotent. This
 does not serialize local variables or a Python stack. Awaiting unfinished
 plugin or task work from a non-durable tool fails before a wait is persisted.
@@ -614,15 +612,15 @@ Put queue work in root `tasks/<name>.py` and export exactly one same-named
 `@task` callable. Calling it directly stays local; `await task.defer(...)`
 commits JSON-safe keyword arguments and returns a handle with `status()` and
 `cancel()`. `await handle.result()` returns a persisted result immediately or,
-inside `@tool(durable=True)`, suspends through the native framework checkpoint.
+inside `@durable.tool`, waits locally or through a configured checkpoint.
 Use `schedule_in=` for delayed work and `idempotency_key=` for deduplicated
 submission. Harnest derives a replay-stable key when a durable tool omits one.
 Tasks are services, not model-visible tools.
 
-Tasks and cron share the agent's tier 2 durability store. Select a persistent
-provider with `spec.durability` in `config.yaml` or return a shared provider
-from a synchronous `@lifecycle.storage.durability` factory. The factory takes
-precedence. The default memory store loses queued jobs and results on restart.
+Tasks and cron run locally by default. Import `durable` from `harnest` and
+use `@durable.task`, `@durable.tool` or `@durable.cron` for replay. Durable
+runs leave ordinary queued work local. Return a persistent provider from
+`@lifecycle.storage.durability` to recover after restart.
 Use SQLite for a local file or PostgreSQL or Redis for multiple replicas.
 Read credentials from the runtime environment.
 
@@ -867,28 +865,28 @@ stores must persist durably, list with set-based queries, coordinate leases
 across replicas, and emit privacy-safe OTEL audit signals after committed
 mutations. The generated `MemoryStore` declaration is development-only.
 
-The synchronous `@lifecycle.storage.durability` factory is optional. Without
-a factory, Harnest uses `spec.durability` or defaults to memory. To share a
-built-in store, keep it in root `lib/` and return it from both factories.
+The optional synchronous `@lifecycle.storage.durability` factory selects storage.
+Without it, durable declarations use memory. Put run recovery options on
+`durable.Agent`, `durable.Graph` or `durable.Agent.advanced`. They default to
+`journal_tools=True`, `journal_models=False`, `retention="7d"`, `max_attempts=3`
+and `lease_seconds=30`.
+To share one provider, stack the roles on the same factory.
 
 ```python
-from harnest.lib.storage import store
+import os
 from harnest import lifecycle
+from harnest.store import PostgresStore
 
 @lifecycle.storage.sessions
-def session_store():
-    return store
-
 @lifecycle.storage.durability
-def checkpointer():
-    return store
+def database():
+    return PostgresStore(os.environ["DATABASE_URL"])
 ```
 
 `MemoryStore`, `PostgresStore`, and `RedisStore` implement both contracts and
 are imported from `harnest.store`. The compiled environment includes the
 release-bounded `asyncpg` and `redis` drivers. Managed Harnest creates native
-framework adapters. Advanced LangGraph
-compiles with `store.framework_checkpointer()`, or uses the exact lifecycle-owned
+framework adapters. Advanced LangGraph can omit the saver, compile with `store.framework_checkpointer()`, or uses the exact lifecycle-owned
 `LangGraphStore(saver)` from `harnest.frameworks.langgraph`. Harnest selects
 the checkpointer adapter from the compilation context.
 Advanced ADK native ownership uses one `ADKStore(session_service)` from

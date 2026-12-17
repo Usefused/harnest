@@ -240,11 +240,19 @@ def _runtime_driver(
         # Bind the final wrapper so callback-driven resumes receive the same
         # context, extension, storage, and task capabilities as user invocations.
         continuations.bind_driver(pipeline)
+    return _bind_marked_calls(application, pipeline)
+
+
+def _bind_marked_calls(application: Any, pipeline: Any) -> Any:
+    """Expose local signal and inspection endpoints without a run owner."""
+    scoped = getattr(application, "_marked_calls", None)
+    if scoped is not None:
+        pipeline._marked_calls = scoped
     return pipeline
 
 
 def _task_runtime_manager(application: Any, **options: Any) -> Any:
-    """Require registered storage; workers never select an implicit backend."""
+    """Share the compiler-selected queue between task and schedule workers."""
 
     from .runtime_task_store import ProviderTaskRuntimeManager
 
@@ -293,7 +301,7 @@ def _external_continuation_runtime(application: Any) -> Any | None:
         # waiting state, so advanced mode fails closed for this capability.
         raise AgentRuntimeError(
             "extensions declaring context.continuations require a "
-            "HarnestStore checkpoint provider"
+            "HarnestStore checkpoint provider and a durable.Agent or durable.Graph entrypoint"
         )
     return None
 
@@ -334,6 +342,7 @@ def _wrap_runtime_driver(
         manage_credential_provider=manage_credential_provider,
         extension_manager=extension_manager,
         subagent_host=_subagent_host(application),
+        marked_calls=getattr(application, "_marked_calls", None),
     )
 
 

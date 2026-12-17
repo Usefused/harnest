@@ -589,7 +589,7 @@ class ExternalContinuationRuntimeTests(unittest.IsolatedAsyncioTestCase):
         request = _request("run-plain")
         await _begin(self.store, request)
         with self.runtime.execution(_run(request), request), self.assertRaisesRegex(
-            ExternalContinuationUnavailableError, "durable=True"
+            ExternalContinuationUnavailableError, "durable.tool"
         ):
             await self.port.suspend(
                 "provider-run-plain",
@@ -674,7 +674,7 @@ class ExternalContinuationRuntimeTests(unittest.IsolatedAsyncioTestCase):
         from harnest.frameworks.langgraph.checkpoint import HarnestCheckpointSaver
         from harnest.frameworks.langgraph.durable import langgraph_durable_callable
         from harnest.frameworks.langgraph.runtime import LangGraphRuntimeDriver
-        from harnest.agent import tool
+        from harnest import durable
 
         store = self.store
         request = _request(
@@ -689,7 +689,7 @@ class ExternalContinuationRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
             port = runtime.invocation_port("hatchet")
 
-            @tool(durable=True)
+            @durable.tool
             async def wait_for_report() -> object:
                 """Enter the plugin-style persisted wait from a durable tool."""
 

@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- ADK now resumes durable Go and Python tools after approval and returns their output instead of marking the response complete with an empty result.
+- Managed ADK client calls wait for sibling server tools before suspending the authenticated request. Cancelling a parked stream releases its credential bindings.
+- SubAgent tools and credential providers now see the child's private session while retaining the caller's identity.
+- Deleting a session now cancels unanswered client calls and clears pending responses even when a different replica handles deletion through PostgreSQL or Redis. The deleting replica also clears cached continuation results. Combined and separate stores revoke standalone durable tools and their signals across restarts and clear run history, checkpoints, waits and replay data. Combined stores also clear A2A tasks.
+
+- Self-contained agent executables omit the online evaluation worker, capture driver and review API when no response or tool policy has a positive sample rate. Agents using a shared runtime also skip loading those modules unless enabled.
+
+- LangGraph agents with a native checkpointer now receive a thread ID on their first request even when MCP tool discovery delays graph construction.
+
+- **Breaking change.** Use `@durable.tool`, `@durable.task` and `@durable.cron` from `harnest.durable` instead of `durable=True`. Use `durable.Agent` or `durable.Graph` at any depth. Nested declarations recover independently without checkpointing a plain parent or sibling. Runtime SubAgents can resume from saved configuration without a module-level agent definition. Ordinary queued work stays local. The optional `@lifecycle.storage.durability` factory selects storage only. Durable work uses the same replay and scheduling logic on every store. The default memory store loses state on restart. Remove `scope` and any `spec.durability` YAML, and move run options to each durable declaration.
+
+- Expiring records now notify cleanup independently of run recovery. In-memory stores sleep until the next expiry, and shared stores also check for missed writes once a minute. Empty cleanup passes no longer log `durability.purge`.
+
 ## [0.3.1](https://github.com/Usefused/harnest/compare/3c8320e813553329c65686d78af49f84d43581de...v0.3.1) (2026-12-16)
 
 - Restart the development release line at 0.3.1. This release includes the work previously numbered through 2.9.0. Reinstall the CLI and managed runtime together. On Windows, uninstall an MSI with a higher version first. Check custom pack and extension requirements before upgrading.

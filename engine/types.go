@@ -66,7 +66,6 @@ type AgentMetadata struct {
 
 type AgentConfigSpec struct {
 	Evaluation  *AgentEvaluation  `yaml:"evaluation,omitempty" json:"evaluation,omitempty"`
-	Durability  *AgentDurability  `yaml:"durability,omitempty" json:"durability,omitempty"`
 	Enabled     *bool             `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 	Entrypoint  string            `yaml:"entrypoint" json:"entrypoint"`
 	Framework   AgentFramework    `yaml:"framework" json:"framework"`

@@ -427,8 +427,13 @@ def _adk_tool_result(value: Any) -> Any:
 def _build_adk_subagent(value: Any, *, managed: bool = False) -> Any:
     """Build or unwrap one value for ADK's native subagent collection."""
 
-    if isinstance(value, AgentDefinition):
-        return build_agent(value, managed=managed)
+    if isinstance(value, AgentDefinition) or getattr(value, "_child_path", ""):
+        return _managed_delegate(value, managed)
+    return _native_subagent(value)
+
+
+def _native_subagent(value: Any) -> Any:
+    """Validate advanced and native children before exposing ADK delegation."""
     from .agent_scope import scope_native_adk_agent
 
     if not isinstance(value, _AdvancedAgentDefinition):
@@ -464,3 +469,31 @@ def _build_adk_subagent(value: Any, *, managed: bool = False) -> Any:
             f"agent name {target.name!r}; got {value.name!r}"
         )
     return scope_native_adk_agent(target)
+
+
+def _managed_delegate(value: Any, managed: bool) -> Any:
+    """Keep the native delegation interface for both local and recoverable agents."""
+    if path := getattr(value, "_child_path", ""):
+        return _durable_delegate(value, path)
+    return build_agent(value, managed=managed)
+
+
+def _durable_delegate(definition: Any, path: str) -> Any:
+    """Expose a native transfer target while the child runs on its own ADK session."""
+    from google.adk.agents import BaseAgent
+    from ..._child_definitions import invoke_child
+
+    class Delegate(BaseAgent):
+        """Forward ADK transfers without borrowing the parent's checkpoint."""
+
+        async def _run_async_impl(self, ctx: Any) -> AsyncGenerator[Any, None]:
+            """Emit the completed child reply as this delegation's terminal event."""
+            message = _neutral_callable_input(ctx.user_content)
+            result = await invoke_child(path, message, {}, definition)
+            event = _adk_event(Event(message=result.text, output=result.result))
+            event.author = self.name
+            event.invocation_id = ctx.invocation_id
+            yield event
+
+    target = _native_subagent(definition) if isinstance(definition, _AdvancedAgentDefinition) else definition
+    return Delegate(name=target.name, description=target.description)

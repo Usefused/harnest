@@ -59,7 +59,7 @@ The same imports work during compilation, tests, evals, and standalone serving.
 | `extensions/<name>/mcp/<client>.py` | Harnest Extension MCP client, requiring the `content.mcp` capability. |
 | `agent-plugins/<name>/skills/<skill>/SKILL.md` | Optional portable Agent Plugin guidance; no MCP server is required. |
 | `extensions/<name>/skills/<skill>/SKILL.md` | Harnest Extension guidance, requiring the `content.skills` capability. |
-| `lifecycle/storage.py` | Generated home for required session/checkpoint factories. Stack `@lifecycle.storage.sessions` and `.checkpoints` when one store owns both roles, or split them across arbitrary lifecycle files. Import a root `harnest.lib.*` helper only when reuse warrants it. |
+| `lifecycle/storage.py` | Generated home for the required session factory and optional durability factory. Stack `@lifecycle.storage.sessions` and `.durability` when one store owns both roles, or split them across arbitrary lifecycle files. Import a root `harnest.lib.*` helper only when reuse warrants it. |
 | `lifecycle/credentials.py` | Optional root `@lifecycle.credential_provider` factory returning one private `CredentialProvider`; never publish it with `@context.provider`. |
 | `lifecycle/telemetry.py` | Optional repeatable root `@lifecycle.telemetry_exporter` factories, one uniquely named trace/log destination per factory; factories run only at runtime. |
 | `lifecycle/**/*.py` | Other arbitrary public root modules; explicit `@lifecycle.*` listeners and `@context.provider` providers are discovered. Multiple listeners may share an invocation phase. |

@@ -126,8 +126,11 @@ class AgentDefinition:
 
     def __post_init__(self) -> None:
         """Validate declarations and snapshot sandbox grants before lowering."""
+        from .._child_config import register_model
+
         self._validate_identity()
         self._validate_history()
+        register_model(self)
         if self.token_policy is not None and not isinstance(self.token_policy, TokenPolicy):
             raise TypeError("token_policy must be TokenPolicy or None")
         if self.skill_selection is not None and not isinstance(self.skill_selection, DecisionSkillSelector):

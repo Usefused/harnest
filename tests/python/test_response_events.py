@@ -49,7 +49,7 @@ class ResponseEventsRouteTests(unittest.TestCase):
     def client(self, framework: str, tmp: str) -> TestClient:
         root = Path(tmp) / "source"
         _write(root / "agent.py", f"""
-            from harnest.agent import Agent
+            from harnest.durable import Agent
             from _subagent_fixture import model
 
             root_agent = Agent(name="lead", model=model({framework!r}, "lead"), instruction="Call tools.")

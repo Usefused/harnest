@@ -20,8 +20,8 @@ from pydantic import TypeAdapter
 
 from ._eval_components import _selection, evaluation_scope
 from ._eval_handoff import Frame
-from ._eval_policy import Policy
-from ._eval_worker import WorkerGroup, registration
+from ._eval_policy import Policy, registration
+from ._eval_worker import WorkerGroup
 from ._library import authored_library
 from .logging import get_logger
 from ._runtime_events import Subscription

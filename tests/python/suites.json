@@ -238,11 +238,16 @@
       "test_release_workflows.CISelectionTests"
     ],
     "live": [
+      "test_durable_execution.OptInTests.test_postgres_delete_before_tool_recovery",
+      "test_durable_execution.OptInTests.test_redis_delete_before_tool_recovery",
+      "test_durable_execution.OptInTests.test_separate_store_delete_before_tool_recovery",
       "test_eval_jobs.PostgresJobs",
       "test_eval_online.PostgresTests",
       "test_feedback_backends.PostgresFeedbackTests",
       "test_hatchet_extension_consumer.HatchetConsumerDockerLiveTests",
       "test_hatchet_extension_consumer.HatchetConsumerRealModelPostgresLiveTests",
+      "test_runtime_pipeline.SessionDeletionTests.test_postgres_replica_delete",
+      "test_runtime_pipeline.SessionDeletionTests.test_redis_replica_delete",
       "test_task_runtime_integration.A2ADurableTaskIntegrationTests",
       "test_task_runtime_integration.ProviderTaskIntegrationTests",
       "test_task_store_cron_sessions.CronSessionTests.test_postgres_cron_creates_session_before_real_lease",

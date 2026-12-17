@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping, Sequence, Ty
 if TYPE_CHECKING:
     from ._learning_config import SkillPolicy
     from .durability import DurabilityStore
+    from ._durability_config import RunPolicy
     from .learning import SkillLearning
     from .lifecycle import LifecycleListener
 
@@ -297,6 +298,7 @@ def compile_application(
         raise BundleImportError(str(exc)) from exc
     anchor = _resolve_compile_anchor(source, entrypoint)
     from .project_lock import verify_framework_lock
+    from ._child_config import collect_bindings
 
     try:
         verify_framework_lock(anchor.parent, compatibility)
@@ -305,6 +307,7 @@ def compile_application(
     # Both modes must report retired layouts before importing authored code.
     _reject_legacy_plugins_directory(anchor.parent)
     _reject_legacy_evals(anchor.parent)
+    _reject_durability_yaml(anchor.parent)
     if mode == "advanced":
         _reject_advanced_plugin_files(anchor.parent, framework)
     extension_descriptors = _discover_extensions(anchor.parent)
@@ -313,7 +316,12 @@ def compile_application(
     export_name = entrypoint.partition(":")[2]
     activated_extensions: tuple[ActivatedExtension, ...] = ()
     try:
-        with framework_scope(framework), _bundle_library(anchor.parent), independent_sandbox_catalog():
+        with (
+            framework_scope(framework),
+            collect_bindings(anchor.parent) as bindings,
+            _bundle_library(anchor.parent),
+            independent_sandbox_catalog(),
+        ):
             # Extensions share the agent interpreter and may import application
             # helpers, so the authored namespace must exist before extension.py.
             activated_extensions = _activate_bundle_extensions(extension_descriptors)
@@ -341,6 +349,7 @@ def compile_application(
                 compatibility,
                 extension_descriptors,
                 activated_extensions,
+                bindings,
             )
     except Exception:
         # A successful compilation transfers this acquisition to the runtime
@@ -433,17 +442,18 @@ def _compile_advanced_application(
         framework=framework,
         prepend_extensions=credential_extensions,
     )
-    advanced = _prepare_advanced(advanced, framework=framework)
-    durable, provider, recovery = _execution_storage(
-        discovered_extensions.storage_registry, anchor.parent, advanced.name
-    )
-    _validate_advanced_checkpointer(advanced, provider, framework=framework)
+    store, provider, recovery = _execution_storage(discovered_extensions, value)
     _learning_policy(anchor.parent, managed_root=False)
     skill_registry = _advanced_skill_registry(
         advanced.name, discovered_extensions.skill_sources
     )
     tasks, crons = _discover_tasks_and_crons(anchor.parent, advanced.name)
-    work = _work_store(tasks, durable, discovered_extensions.storage_registry.durability_codec,recovery.seconds)
+    advanced = _prepare_advanced(advanced, framework=framework, provider=provider)
+    store = _selected_store(store, provider, tasks, advanced.target)
+    work = _work_store(
+        tasks, store, discovered_extensions.storage_registry.durability_codec,
+        recovery.seconds,
+    )
     return CompiledApplication(
         name=advanced.name,
         framework=framework,
@@ -461,9 +471,9 @@ def _compile_advanced_application(
         task_store=work,
         cron_store=work,
         memory_store=discovered_extensions.storage_registry.memory,
-        durability_store=durable,
-        journal_tools=recovery.tools,
-        journal_models=recovery.models,
+        durability_store=store,
+        journal_tools=recovery.journal_tools,
+        journal_models=recovery.journal_models,
         retention_seconds=recovery.seconds,
         recovery_max_attempts=recovery.max_attempts,
         recovery_lease_seconds=recovery.lease_seconds,
@@ -484,6 +494,25 @@ def _compile_advanced_application(
     )
 
 
+def _validate_managed_export(anchor: Path, module: ModuleType, export_name: str, value: Any) -> None:
+    """Permit named descendants but reject independent competing roots."""
+    if not isinstance(value, (AgentDefinition, Graph)):
+        raise BundleExportError(
+            f"managed agent module {anchor} must export Agent or Graph "
+            f"{export_name!r}; got {type(value).__name__}"
+        )
+    from ._child_definitions import descendants
+
+    nested = descendants(value)
+    _reject_extra_exports(
+        module,
+        anchor,
+        export_name,
+        kind="managed application",
+        predicate=lambda item: isinstance(item, (AgentDefinition, Graph)) and id(item) not in nested,
+    )
+
+
 def _compile_managed_application(
     anchor: Path,
     module: ModuleType,
@@ -495,21 +524,13 @@ def _compile_managed_application(
     compatibility: Any,
     extension_descriptors: Sequence[ExtensionDescriptor],
     activated_extensions: Sequence[ActivatedExtension],
+    bindings: Any,
 ) -> CompiledApplication:
     """Compose portable resources before lowering once to the selected framework."""
 
-    if not isinstance(value, (AgentDefinition, Graph)):
-        raise BundleExportError(
-            f"managed agent module {anchor} must export Agent or Graph "
-            f"{export_name!r}; got {type(value).__name__}"
-        )
-    _reject_extra_exports(
-        module,
-        anchor,
-        export_name,
-        kind="managed application",
-        predicate=lambda item: isinstance(item, (AgentDefinition, Graph)),
-    )
+    from ._child_definitions import bind_children
+
+    _validate_managed_export(anchor, module, export_name, value)
     discovered_extensions = _load_extensions(
         anchor.parent,
         framework,
@@ -520,14 +541,12 @@ def _compile_managed_application(
     _validate_extension_capabilities(
         extension_descriptors, discovered_extensions.declared_listeners
     )
-    durable, provider, recovery = _execution_storage(
-        discovered_extensions.storage_registry, anchor.parent, value.name
-    )
+    store, provider, recovery = _execution_storage(discovered_extensions, value)
     learning, sources, portable_extensions = _learning_sources(
-        anchor.parent, value, discovered_extensions, durable
+        anchor.parent, value, discovered_extensions, store if provider is not None else None
     )
     model_extension = portable_model_extension(
-        portable_extensions, framework=framework, journal=recovery.models
+        portable_extensions, framework=framework, journal=recovery.journal_models
     )
     authored_framework_extensions = discovered_extensions.framework_extensions + (
         (model_extension,) if model_extension is not None else ()
@@ -540,14 +559,6 @@ def _compile_managed_application(
     # Credentials bind first so every authored native callback observes the
     # same private invocation authority as tools and subagents.
     framework_extensions = credential_extensions + authored_framework_extensions
-    # Managed compilation owns framework adaptation. Native wrappers would
-    # create a second authority outside that portable ownership boundary.
-    if not isinstance(provider, HarnestStore):
-        raise BundleConventionError(
-            "managed agents require a Harnest checkpoint store; framework-specific "
-            "storage is an advanced-mode ownership wrapper"
-        )
-    framework_checkpointer = _managed_checkpointer(provider, framework)
     skill_scopes: dict[str, SkillScope] = {}
     if isinstance(value, AgentDefinition):
         definition = _compose_definition(
@@ -559,11 +570,6 @@ def _compile_managed_application(
             skill_scopes=skill_scopes,
         )
         sandbox_definition = definition
-        target = backend.lower_managed(
-            definition,
-            framework_extensions=framework_extensions,
-            checkpointer=framework_checkpointer,
-        )
     else:
         graph = _resolve_graph_resources(
             anchor,
@@ -574,8 +580,15 @@ def _compile_managed_application(
             skill_scopes=skill_scopes,
         )
         sandbox_definition = graph
+
+    child_definitions: dict[str, Any] = {}
+    lowered = bind_children(sandbox_definition, child_definitions)
+    framework_checkpointer = _managed_checkpointer(provider, framework)
+    from ._journal import lowering_policy
+
+    with lowering_policy(provider is not None):
         target = backend.lower_managed(
-            graph,
+            lowered,
             framework_extensions=framework_extensions,
             checkpointer=framework_checkpointer,
         )
@@ -583,16 +596,24 @@ def _compile_managed_application(
     # Extensions wrap the completed target because capability composition must
     # finish first and remain independent of runtime lifecycle behavior.
     try:
-        framework_app = backend.wrap_managed(
-            target, framework_extensions=framework_extensions
-        )
+        with lowering_policy(provider is not None):
+            framework_app = backend.wrap_managed(
+                target, framework_extensions=framework_extensions
+            )
     except FrameworkDependencyError as exc:
         raise BundleImportError(str(exc)) from exc
     except AdvancedTargetError as exc:
         raise BundleConventionError(str(exc)) from exc
     application_name = getattr(target, "name", value.name)
     tasks, crons = _discover_tasks_and_crons(anchor.parent, application_name)
-    work = _work_store(tasks, durable, discovered_extensions.storage_registry.durability_codec,recovery.seconds)
+    store = _selected_store(
+        store, provider, tasks, sandbox_definition, children=bool(child_definitions),
+        sessions=discovered_extensions.session_store,
+    )
+    work = _work_store(
+        tasks, store, discovered_extensions.storage_registry.durability_codec,
+        recovery.seconds,
+    )
     from .context_sandboxes import SandboxRegistry
 
     # Named sandboxes are runtime capabilities, not additions to model schemas.
@@ -604,6 +625,9 @@ def _compile_managed_application(
         target=target,
         framework_app=framework_app,
         managed_definition=sandbox_definition,
+        _child_definitions=child_definitions,
+        _child_bindings=bindings,
+        _configured_durability=discovered_extensions.storage_registry.durability,
         framework_extensions=framework_extensions,
         framework_checkpointer=framework_checkpointer,
         kind="agent" if isinstance(value, AgentDefinition) else "graph",
@@ -616,9 +640,9 @@ def _compile_managed_application(
         task_store=work,
         cron_store=work,
         memory_store=discovered_extensions.storage_registry.memory,
-        durability_store=durable,
-        journal_tools=recovery.tools,
-        journal_models=recovery.models,
+        durability_store=store,
+        journal_tools=recovery.journal_tools,
+        journal_models=recovery.journal_models,
         retention_seconds=recovery.seconds,
         recovery_max_attempts=recovery.max_attempts,
         recovery_lease_seconds=recovery.lease_seconds,
@@ -667,7 +691,7 @@ def _learning_sources(
     root: Path,
     value: AgentDefinition | Graph,
     extensions: DiscoveredExtensions,
-    durable: DurabilityStore,
+    durable: DurabilityStore | None,
 ) -> tuple[SkillLearning | None, Mapping[str, SkillSource], Sequence[LifecycleListener]]:
     """Register one learned catalog beside existing sources only on explicit opt-in."""
 
@@ -681,6 +705,11 @@ def _learning_sources(
 
     if "learned" in sources:
         raise BundleDuplicateError("skill source 'learned' conflicts with spec.learning.skills")
+    if durable is None:
+        # The learned catalog has its own opt-in and does not enable run replay.
+        from .durability import MemoryDurabilityStore
+
+        durable = MemoryDurabilityStore()
     records = DurableRecords(durable, codec=extensions.storage_registry.durability_codec)
     learning = SkillLearning(value.name, policy, records)
     listeners = (*extensions.listeners, *learning_listeners())
@@ -745,29 +774,32 @@ def _framework_rule(call: Callable[..., _T], *args: Any) -> _T:
         raise BundleConventionError(str(exc)) from exc
 
 
-def _managed_checkpointer(provider: HarnestStore, framework: str) -> Any:
+def _managed_checkpointer(provider: CheckpointAuthority | None, framework: str) -> Any:
     """Adapt Harnest storage only when the framework owns checkpoint calls."""
 
+    if provider is None:
+        return None
+    # Native wrappers would create a second authority outside managed lowering.
+    if not isinstance(provider, HarnestStore):
+        raise BundleConventionError(
+            "managed agents require a Harnest checkpoint store; framework-specific "
+            "storage is an advanced-mode ownership wrapper"
+        )
     return get_framework(framework).managed_checkpointer(provider)
 
 
-def _validate_advanced_checkpointer(
-    advanced: Any,
-    provider: CheckpointAuthority,
-    *,
-    framework: str,
-) -> None:
-    """Enforce one visible checkpoint authority for each advanced framework."""
+def _prepare_advanced(
+    advanced: Any, *, framework: str, provider: CheckpointAuthority | None
+) -> Any:
+    """Prepare the native application and validate its optional checkpoint owner."""
+    from ._journal import lowering_policy
 
-    _framework_rule(
-        get_framework(framework).validate_advanced_checkpointer, advanced, provider
-    )
-
-
-def _prepare_advanced(advanced: Any, *, framework: str) -> Any:
-    """Enable framework features the checkpoint contract requires."""
-
-    return get_framework(framework).prepare_advanced(advanced)
+    adapter = get_framework(framework)
+    with lowering_policy(provider is not None):
+        advanced = adapter.prepare_advanced(advanced)
+    bound = _framework_rule(adapter.validate_advanced_checkpointer, advanced, provider)
+    # Existing adapters validate in place and return None.
+    return advanced if bound is None else bound
 
 
 def _attach_advanced_framework_extensions(
@@ -912,7 +944,7 @@ def compile_artifact(
                 server_contents, encoding="utf-8"
             )
             _write_artifact_loader(staging, entrypoint, framework, mode, source_directory)
-            write_compile_report(staging, selection)
+            write_compile_report(staging, selection, built.lifecycle_extensions)
             file_records = _artifact_file_records(staging)
             extension_records = _compiled_extension_records(
                 built.extensions
@@ -2085,34 +2117,83 @@ def _discover_tasks(directory: Path, application_name: str) -> tuple[CompiledTas
     return tuple(tasks)
 
 
-def _execution_storage(registry: Any, project: Path, agent_name: str) -> tuple[Any, CheckpointAuthority, Any]:
-    """Bind native checkpoint ownership or adapt the selected record provider once."""
+def _reject_durability_yaml(project: Path) -> None:
+    """Report retired configuration before a Python-only compile can lose recovery."""
+    from .server_config import _mapping, _read_yaml
 
-    from ._durability_config import ConfiguredDurabilityStore, RuntimePolicy, read_durability_spec
+    config = project / "config.yaml"
+    if not (config.exists() or config.is_symlink()):
+        return
+    try:
+        document = _mapping(_read_yaml(config, max_bytes=None), str(config))
+        spec = _mapping(document.get("spec", {}), "spec")
+    except ValueError as exc:
+        raise BundleConventionError(f"invalid config.yaml: {exc}") from None
+    if "durability" in spec:
+        from ._durability_config import YAML_MIGRATION
+
+        raise BundleConventionError(YAML_MIGRATION)
+
+
+def _execution_storage(
+    extensions: DiscoveredExtensions, root: Any
+) -> tuple[Any, CheckpointAuthority | None, RunPolicy]:
+    """Select run recovery from the entrypoint and storage from lifecycle only."""
+    from ._durability_config import DEFAULT_POLICY, RunPolicy
+
+    registry = extensions.storage_registry
+    store = registry.durability
+    if not isinstance(root, RunPolicy):
+        return store, None, DEFAULT_POLICY
+    if store is None and registry.checkpoints is None:
+        from .durability import MemoryDurabilityStore
+
+        store = MemoryDurabilityStore()
+    return store, _checkpoint_provider(registry, store, root.seconds), root
+
+
+def _shared_record_pool(store: Any, sessions: Any) -> bool:
+    """Initialize shared pools once, including the tables used to find interrupted children."""
+    from ._durability_delegate import DurabilityDelegate
+    from .checkpoint import MemoryStore
+
+    return store is sessions and isinstance(store, DurabilityDelegate) and not isinstance(store, MemoryStore)
+
+
+def _selected_store(
+    store: Any, provider: Any, tasks: Sequence[CompiledTask], root: Any, *, children: bool = False, sessions: Any = None
+) -> Any:
+    """Activate one store for declared work only. A store alone never opts in."""
+    if provider is not None and store is not None:
+        return store
+    if _shared_record_pool(store, sessions):
+        return store
+    from ._scoped_durability import marked_tools
+
+    if not children and not any(t.definition.durable for t in tasks) and not marked_tools(root):
+        return None
+    from .durability import MemoryDurabilityStore, durability_tier
+
+    if store is None:
+        return MemoryDurabilityStore()
+    if durability_tier(store) < 2:
+        raise BundleConventionError("Marked recovery requires a tier 2 durability store")
+    return store
+
+
+def _checkpoint_provider(registry: Any, store: Any, retention: int) -> CheckpointAuthority | None:
+    """Keep native ownership independent from portable storage and session factories."""
     from ._durability_records import DurableRecords
     from .checkpoint import FrameworkStorage, MemoryStore, RecordStore
     from .durability import durability_tier
 
-    try:
-        spec = read_durability_spec(project)
-    except ValueError as exc:
-        raise BundleConventionError(f"invalid spec.durability in config.yaml: {exc}") from None
-    recovery = RuntimePolicy(
-        tools=spec.tools, models=spec.models, retention=spec.retention,
-        max_attempts=spec.recovery.max_attempts, lease_seconds=spec.recovery.lease_seconds,
-    ) if spec else RuntimePolicy()
-    store = registry.durability
-    if store is None and spec is not None:
-        safe_name = re.sub(r"[^A-Za-z0-9._-]", "-", agent_name) or "agent"
-        store = ConfiguredDurabilityStore(spec, agent_name=safe_name)
-    if store is None:
-        store = MemoryStore()
     if isinstance(registry.checkpoints, FrameworkStorage):
-        return store, registry.checkpoints, recovery
+        return registry.checkpoints
+    if store is None:
+        return None
     if durability_tier(store) < 2:
-        import warnings
         warnings.warn("Tier 1 durability cannot recover runs. Checkpoints use memory.", stacklevel=2)
-        return store, MemoryStore(), recovery
+        return MemoryStore()
     records = DurableRecords(store, codec=registry.durability_codec)
     if isinstance(store, HarnestStore):
         # Advanced graphs already hold this exact saver. Keep its identity.
@@ -2120,25 +2201,42 @@ def _execution_storage(registry: Any, project: Path, agent_name: str) -> tuple[A
         adapter = store
     else:
         adapter = RecordStore(records)
-    adapter._retention = recovery.seconds
+    adapter._retention = retention
     adapter._checkpoint_ttl = None
-    return store, adapter, recovery
+    return adapter
 
 
-def _work_store(tasks: Sequence[CompiledTask], store: Any, codec: Any, retention: int=604800) -> Any:
-    """Share one provider between schedules and jobs when workers are required."""
+def _work_store(
+    tasks: Sequence[CompiledTask], store: Any, codec: Any, retention: int = 604800,
+) -> Any:
+    """Route jobs by their declarations independently of run checkpointing."""
 
     if not tasks:
         return None
     from ._durability_records import DurableRecords
+
+    marked = [t for t in tasks if t.definition.durable]
+    if not marked:
+        from ._local_work import LocalWork
+
+        return LocalWork(tasks, retention)
+    work = _leased_work(DurableRecords(store, codec=codec), marked, retention)
+    if len(marked) == len(tasks):
+        return work
+    from ._mixed_work import MixedWork
+
+    return MixedWork(work, tasks, retention)
+
+
+def _leased_work(records: Any, marked: Sequence[CompiledTask], retention: int) -> Any:
+    """Check provider capabilities only for jobs that will actually use them."""
     from ._record_work import RecordWork
 
-    records = DurableRecords(store, codec=codec)
     if records.tier < 2:
         raise BundleConventionError("Tasks and cron require a tier 2 durability store")
-    if records.tier<3 and any(task.definition.controls.required for task in tasks):
+    if records.tier < 3 and any(task.definition.controls.required for task in marked):
         raise BundleConventionError("Task concurrency, rate limits and priority require a tier 3 durability store")
-    return RecordWork(records,tasks,retention)
+    return RecordWork(records, marked, retention)
 
 
 def _discover_tasks_and_crons(
@@ -2455,6 +2553,9 @@ def _load_subagent_entries(
                 f"subagent exported by {path} must have name {export_name!r}; "
                 f"got {_subagent_name(value)!r}"
             )
+        from ._child_definitions import descendants
+
+        nested_ids = descendants(value)
         _reject_extra_exports(
             module,
             path,
@@ -2462,7 +2563,7 @@ def _load_subagent_entries(
             kind="subagent",
             predicate=lambda item: isinstance(
                 item, (AgentDefinition, _AdvancedAgentDefinition)
-            ),
+            ) and id(item) not in nested_ids,
         )
         if (
             isinstance(value, AgentDefinition)

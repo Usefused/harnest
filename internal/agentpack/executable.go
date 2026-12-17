@@ -15,6 +15,9 @@ import (
 // CompilerDir holds the pack's SDK sources outside the runtime object inventory.
 const CompilerDir = "compiler"
 
+// BuildReportFile is also exposed at the pack root for inspection before materialization.
+const BuildReportFile = "harnest-build-report.json"
+
 const executableFormat = "harnest.executable/v1"
 const executableManifest = "executable.json"
 
@@ -36,9 +39,18 @@ type Reference struct {
 // CheckHost rejects incompatible payloads before extraction.
 func (r Reference) CheckHost() error { return (Manifest{OS: r.OS, Arch: r.Arch}).CheckHost() }
 
+// RuntimePayload selects the sealed files to embed without modifying a shared pack.
+type RuntimePayload struct {
+	Manifest
+	Pack     string
+	Embedded bool
+	// Generated objects (such as a revised inventory) live outside the source pack.
+	Generated map[string]string
+}
+
 // WriteExecutable appends only agent files unless embedding is explicitly requested.
-func WriteExecutable(output string, launcher []byte, artifact, pack string, m Manifest, embed bool, environment map[string]string) error {
-	if err := m.Validate(); err != nil {
+func (r RuntimePayload) WriteExecutable(output string, launcher []byte, artifact string, environment map[string]string) error {
+	if err := r.Validate(); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(output), 0755); err != nil {
@@ -53,7 +65,7 @@ func WriteExecutable(output string, launcher []byte, artifact, pack string, m Ma
 	if _, err = file.Write(launcher); err != nil {
 		return err
 	}
-	if err = appendPayload(file, artifact, pack, m, embed, environment); err != nil {
+	if err = r.appendPayload(file, artifact, environment); err != nil {
 		return err
 	}
 	if err = ExtendMachO(file); err != nil {
@@ -69,18 +81,18 @@ func WriteExecutable(output string, launcher []byte, artifact, pack string, m Ma
 }
 
 // appendPayload uses one archive layout for attached and embedded executables.
-func appendPayload(file *os.File, artifact, pack string, m Manifest, embed bool, environment map[string]string) error {
+func (r RuntimePayload) appendPayload(file *os.File, artifact string, environment map[string]string) error {
 	var err error
 	archive := zip.NewWriter(file)
-	metadata, _ := json.Marshal(Executable{Format: executableFormat, Runtime: Reference{m.Digest, m.OS, m.Arch}, Embedded: embed, Environment: environment})
+	metadata, _ := json.Marshal(Executable{Format: executableFormat, Runtime: Reference{r.Digest, r.OS, r.Arch}, Embedded: r.Embedded, Environment: environment})
 	if err = writeZipBytes(archive, executableManifest, metadata); err != nil {
 		return err
 	}
 	if err = writeZipTree(archive, artifact, "agent"); err != nil {
 		return err
 	}
-	if embed {
-		if err = writeZipTree(archive, pack, "runtime"); err != nil {
+	if r.Embedded {
+		if err = r.writeRuntime(archive); err != nil {
 			return err
 		}
 	}
@@ -100,6 +112,41 @@ func writeZipBytes(archive *zip.Writer, name string, data []byte) error {
 	return err
 }
 
+// writeRuntime copies each referenced object once. Walking the source pack would
+// also embed excluded objects, even if the executable's manifest omitted them.
+func (r RuntimePayload) writeRuntime(archive *zip.Writer) error {
+	data, err := json.Marshal(r.Manifest)
+	if err != nil {
+		return err
+	}
+	if err = writeZipBytes(archive, "runtime/"+ManifestFile, data); err != nil {
+		return err
+	}
+	seen := make(map[string]bool)
+	for _, file := range r.Files {
+		if file.Object == "" {
+			continue
+		}
+		source := r.Generated[file.Object]
+		if source == "" {
+			source = filepath.Join(r.Pack, "objects", file.Object)
+		}
+		if file.Path == BuildReportFile {
+			if err = writeZipFile(archive, source, "runtime/"+BuildReportFile); err != nil {
+				return err
+			}
+		}
+		if seen[file.Object] {
+			continue
+		}
+		seen[file.Object] = true
+		if err = writeZipFile(archive, source, "runtime/objects/"+file.Object); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // writeZipTree preserves executable tools without allowing symlinks in agent archives.
 func writeZipTree(archive *zip.Writer, root, prefix string) error {
 	return filepath.WalkDir(root, func(filename string, entry os.DirEntry, walkErr error) error {
@@ -107,37 +154,38 @@ func writeZipTree(archive *zip.Writer, root, prefix string) error {
 			return walkErr
 		}
 		if entry.IsDir() {
-			// A pack can compile future agents. Launchers only need its runtime.
-			if prefix == "runtime" && filename == filepath.Join(root, CompilerDir) {
-				return filepath.SkipDir
-			}
 			return nil
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("executable payload must contain regular files: %s", filename)
 		}
 		relative, err := filepath.Rel(root, filename)
 		if err != nil {
 			return err
 		}
-		header := &zip.FileHeader{Name: prefix + "/" + filepath.ToSlash(relative), Method: zip.Deflate}
-		header.SetMode(info.Mode().Perm())
-		writer, err := archive.CreateHeader(header)
-		if err != nil {
-			return err
-		}
-		input, err := os.Open(filename)
-		if err != nil {
-			return err
-		}
-		defer input.Close()
-		_, err = io.Copy(writer, input)
-		return err
+		return writeZipFile(archive, filename, prefix+"/"+filepath.ToSlash(relative))
 	})
+}
+
+// writeZipFile preserves object permissions for verification after extraction.
+func writeZipFile(archive *zip.Writer, filename, name string) error {
+	info, err := os.Lstat(filename)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("executable payload must contain regular files: %s", filename)
+	}
+	header := &zip.FileHeader{Name: name, Method: zip.Deflate}
+	header.SetMode(info.Mode().Perm())
+	writer, err := archive.CreateHeader(header)
+	if err != nil {
+		return err
+	}
+	input, err := os.Open(filename)
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	_, err = io.Copy(writer, input)
+	return err
 }
 
 // Archive owns the native file while exposing its appended ZIP payload.

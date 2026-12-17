@@ -3,7 +3,6 @@ from harnest.lib.storage import store
 
 
 @lifecycle.storage.sessions
-@lifecycle.storage.durability
 def state_store():
-    """Share the store passed to the native LangGraph checkpointer."""
+    """Keep session history separate from optional durable execution."""
     return store

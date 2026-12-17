@@ -432,11 +432,10 @@ func assertAdvancedLangGraphScaffold(t *testing.T, directory string) {
 		"from harnest.agent import Agent",
 		"root_agent = Agent.advanced(",
 		"from langchain.agents import create_agent",
-		"from harnest.lib.storage import store",
 		"model=LiteLLMModel.from_openai_environment().build(),",
 	})
-	if strings.Contains(string(source), "NativeApp") {
-		t.Fatalf("advanced scaffold still exposes NativeApp:\n%s", source)
+	if strings.Contains(string(source), "NativeApp") || strings.Contains(string(source), "checkpointer=") {
+		t.Fatalf("unexpected advanced scaffold wiring:\n%s", source)
 	}
 	assertFilesExist(t, directory, []string{"tools/_README.md", "lib/storage.py"})
 	assertFilesContain(t, directory, map[string]string{

@@ -2,27 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator
 from typing import Any
 
 from ._eval_handoff import MAX_TOOL_EVENTS, ToolFact, tool_fact
 from ._eval_observations import ToolObservations
-from ._eval_online_runtime import OnlineRuntime, configure_online
+from ._eval_online_runtime import OnlineRuntime
+from ._eval_components import production_driver
 from .runtime_contract import AgentInfo, InvocationRequest, InvocationResult, RuntimeEvent
-
-
-def production_driver(
-    driver: Any, listeners: Sequence[Any], stores: Mapping[str, Any]
-) -> tuple[Any, OnlineRuntime | None]:
-    """Keep offline runs and agents with no registrations free of observers."""
-    from ._eval_exports import offline_active
-
-    if not listeners or offline_active():
-        return driver, None
-    online = configure_online(driver.info.id, listeners, stores)
-    if online is None:
-        return driver, None
-    return EvalCaptureRuntimeDriver(driver, online), online
 
 
 def with_eval_capture(driver: Any, application: Any) -> Any:

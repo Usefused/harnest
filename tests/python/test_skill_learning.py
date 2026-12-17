@@ -95,7 +95,7 @@ class LearningTests(unittest.IsolatedAsyncioTestCase):
     def _start(self, **settings):
         """Share one catalog between observed runs and a fresh consumer invocation."""
         app = self._compile({"minSuccessfulRuns": 2, **settings})
-        self.store = app.durability_store
+        self.store = app.skill_learning._records.store
         raw = LifecycleRuntimeDriver(_Driver(), app.lifecycle_extensions, skill_registry=app.skill_registry)
         self.driver = with_eval_capture(raw, app)
         self.addAsyncCleanup(self.driver.close)

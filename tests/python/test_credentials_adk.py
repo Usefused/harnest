@@ -253,6 +253,22 @@ class AdkCredentialPluginTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ContextUnavailableError):
             await late
 
+    async def test_cancelled_stream_releases_credentials_without_adk_callbacks(self):
+        """A parked stream can be cancelled without a native after-run callback."""
+        from harnest.frameworks.adk.credentials import credential_cleanup
+
+        plugin = AdkCredentialPlugin(_RecordingProvider())
+        invocation = _invocation()
+        with self.assertRaises(asyncio.CancelledError):
+            async with credential_cleanup():
+                await plugin.before_run_callback(invocation_context=invocation)
+                raise asyncio.CancelledError
+        with self.assertRaises(ContextUnavailableError):
+            context.current()
+        async with credential_cleanup():
+            await plugin.before_run_callback(invocation_context=invocation)
+            await plugin.after_run_callback(invocation_context=invocation)
+
     async def test_overlapping_invocations_keep_independent_bindings(self):
         provider = _RecordingProvider()
         plugin = AdkCredentialPlugin(provider)

@@ -20,10 +20,8 @@ def _authorize(request: Request) -> None:
         raise HTTPException(403, "Evaluation reviewer permission required")
 
 
-def mount_online(router: Any, online: OnlineRuntime | None) -> None:
+def mount_online(router: Any, online: OnlineRuntime) -> None:
     """Expose aggregate coverage and bounded keyset pages, never capture records."""
-    if online is None or not online.stores:
-        return
     path = "/evaluations/online"
 
     @router.head(path, tags=["Evaluations"], status_code=204)

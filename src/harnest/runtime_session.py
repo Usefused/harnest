@@ -50,6 +50,7 @@ class StorageRuntimeDriver(RuntimeDriver):
         legacy = (store, checkpoint_provider, asset_store, *asset_stores)
         if storage_registry is not None and any(item is not None for item in legacy):
             raise ValueError("storage_registry cannot be combined with legacy resources")
+        self._registry = storage_registry
         self._resources = (
             storage_registry.owned_resources()
             if storage_registry is not None
@@ -85,7 +86,7 @@ class StorageRuntimeDriver(RuntimeDriver):
                     # Enter ownership before awaiting so partial initialization
                     # receives exactly one matching close attempt.
                     self._entered_resources.append(resource)
-                    await resource.start()
+                    await self._start_resource(resource)
             except BaseException as failure:
                 self._start_failed = True
                 resources = self._take_entered_resources()
@@ -95,6 +96,20 @@ class StorageRuntimeDriver(RuntimeDriver):
                 )
                 raise
             self._started = True
+
+    async def _start_resource(self, resource: Any) -> None:
+        """Only open record storage when the same provider owns an execution role."""
+        from ._durability_delegate import DurabilityDelegate, start_sessions_only
+
+        registry = self._registry
+        if (
+            registry is not None and resource is registry.sessions
+            and resource is not registry.checkpoints and resource is not registry.durability
+            and isinstance(resource, DurabilityDelegate)
+        ):
+            await start_sessions_only(resource)
+        else:
+            await resource.start()
 
     def _require_startable(self) -> None:
         """Reject reuse after close or a transactionally unwound startup."""

@@ -653,6 +653,18 @@ func TestCompiledArtifactRejectsOtherUnmanifestedFiles(t *testing.T) {
 	}
 }
 
+// TestDisabledCheckpoints requires an explicit opt-out in place of checkpoint ownership.
+func TestDisabledCheckpoints(t *testing.T) {
+	manifest := CompiledManifest{Checkpoint: CompiledCheckpoint{Owner: "none", Framework: "none", Schema: "none"}}
+	if err := validateCompiledCheckpoint(manifest); err != nil {
+		t.Fatal(err)
+	}
+	manifest.Checkpoint.Schema = ""
+	if validateCompiledCheckpoint(manifest) == nil {
+		t.Fatal("incomplete checkpoint metadata passed validation")
+	}
+}
+
 func TestCompiledArtifactRejectsMismatchedCheckpointOwnership(t *testing.T) {
 	source, directory := compiledServerArtifactFixture(t)
 	path := filepath.Join(directory, compiledManifestFilename)

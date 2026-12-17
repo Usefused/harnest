@@ -301,16 +301,21 @@
     "durability_tier"
   ],
   "harnest.durable": [
+    "Agent",
     "FrameworkDurableCall",
     "FrameworkDurableSuspended",
     "FrameworkResumeInput",
+    "Graph",
     "ResumeArtifact",
+    "cron",
     "current_framework_durable_call",
     "framework_durable_call",
     "is_durable_tool",
     "signal",
     "sleep",
     "step",
+    "task",
+    "tool",
     "wait_for_signal"
   ],
   "harnest.extensions": [

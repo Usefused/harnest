@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path, PurePosixPath
 import re
-from typing import Any
+from typing import Any, Sequence
 
 import yaml
 
@@ -62,10 +62,14 @@ def _project_relative_path(value: str) -> Path:
     return Path(value)
 
 
-def write_compile_report(directory: Path, selection: dict[str, Any] | None) -> None:
-    """Record actual artifact bytes and inclusion reasons without inspecting runtime imports."""
+def write_compile_report(
+    directory: Path, selection: dict[str, Any] | None, listeners: Sequence[Any],
+) -> None:
+    """Record artifact bytes and discovered policies for executable packaging."""
     if selection is None:
         return
+    from ._eval_components import online_policies
+
     files = []
     for path in sorted(directory.rglob("*")):
         if not path.is_file():
@@ -74,6 +78,7 @@ def write_compile_report(directory: Path, selection: dict[str, Any] | None) -> N
         files.append({"path": relative, "size": path.stat().st_size,
                       "reasons": ["authored source" if relative.startswith("source/") else "generated artifact"]})
     report = {"version": 1, "kind": "agent", "selection": selection,
+              "onlineEvaluations": bool(online_policies(listeners)),
               "logicalBytes": sum(item["size"] for item in files), "files": files,
               "selectedRequirements": _selected_requirements(directory / "source", selection["extras"])}
     (directory / REPORT).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")

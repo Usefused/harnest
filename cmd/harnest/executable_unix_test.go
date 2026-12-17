@@ -1,5 +1,6 @@
 //go:build !windows
 
+// Tests termination forwarding across the native Unix launcher.
 package main
 
 import (
@@ -28,7 +29,7 @@ func TestNativeExecutableForwardsTermination(t *testing.T) {
 	script := "#!/bin/sh\ntrap 'exit 17' TERM\nprintf 'ready\\n'\nwhile :; do /bin/sleep 1; done\n"
 	pack, artifact, m := executableFixture(t, script)
 	output := filepath.Join(t.TempDir(), "agent")
-	if err := agentpack.WriteExecutable(output, launcher, artifact, pack, m, false, nil); err != nil {
+	if err := (agentpack.RuntimePayload{Manifest: m, Pack: pack, Embedded: false}).WriteExecutable(output, launcher, artifact, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := signAgentExecutable(command, &application{system: defaultSystem()}, output); err != nil {

@@ -294,6 +294,7 @@ class LifecycleRuntimeDriver(RuntimeDriver):
         manage_credential_provider: bool = True,
         extension_bindings: Callable[[], Mapping[str, Any]] | None = None,
         subagent_host: Any | None = None,
+        marked_calls: Any = None,
     ) -> None:
         """Validate application resources without acquiring runtime ownership."""
 
@@ -307,7 +308,7 @@ class LifecycleRuntimeDriver(RuntimeDriver):
         self._driver = driver
         self._extensions = normalized
         self._extensions_by_phase = _extensions_by_phase(normalized)
-        self._tool_lifecycle_pipeline = ToolLifecyclePipeline(normalized)
+        self._tool_lifecycle_pipeline = ToolLifecyclePipeline(normalized, marked_calls=marked_calls)
         self._context_values = values
         self._asset_stores = dict(asset_stores or {})
         self._custom_stores = dict(custom_stores or {})
@@ -346,14 +347,29 @@ class LifecycleRuntimeDriver(RuntimeDriver):
         """Start application resources before backend listeners, unwinding on failure."""
 
         await self._start_resources()
+        try:
+            await self._start_drivers()
+        except BaseException as error:
+            cleanup = await _cleanup_failure(self.close)
+            _merge_cleanup_failure(error, cleanup, label="runtime startup")
+            raise
+
+    async def _start_drivers(self) -> None:
+        """Start recovery workers and listeners under one cleanup boundary."""
+        # Declare child recovery before the first request, including on a
+        # replacement process where the original caller no longer exists.
+        if self._subagent_host is not None:
+            self._subagent_host.lifecycle = self
+            if self._subagent_host.children is not None:
+                await self._subagent_host.children.start(self)
+        # Only the owning runtime may resume calls, after storage and credentials start.
+        lookup = self._tool_lifecycle_pipeline.marked_calls
+        calls = lookup() if lookup else None
+        if calls is not None:
+            calls.start(self)
         starter = getattr(self._driver, "start", None)
         if callable(starter):
-            try:
-                await starter()
-            except BaseException as error:
-                cleanup = await _cleanup_failure(self.close)
-                _merge_cleanup_failure(error, cleanup, label="runtime startup")
-                raise
+            await starter()
 
     async def _start_resources(self) -> None:
         """Enter resources once without calling their factories at compile time."""
@@ -902,6 +918,13 @@ class LifecycleRuntimeDriver(RuntimeDriver):
             self._application_resources = {}
             provider_started = self._credential_provider_started
             self._credential_provider_started = False
+        lookup = self._tool_lifecycle_pipeline.marked_calls
+        scoped = lookup() if lookup else None
+        children = getattr(self._subagent_host, "children", None)
+        if children is not None:
+            await children.close()
+        if scoped is not None:
+            await scoped.close()
         failure = await _cleanup_failure(self._driver.close)
         cleanup = await _cleanup_failure(self._sandbox_registry.aclose)
         failure = _merge_cleanup_failure(failure, cleanup, label="sandbox provider")

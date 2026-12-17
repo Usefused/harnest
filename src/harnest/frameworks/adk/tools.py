@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Any
@@ -19,14 +20,53 @@ from ...tool_lifecycle import (
     ToolLifecycleContext,
     ToolLifecyclePipeline,
 )
+from .durable import prepare_tool_replay
 
 
 class ADKPortableToolLifecyclePlugin(BasePlugin):
     """Intercept native tools not already wrapped by managed Harnest policy."""
 
     def __init__(self, listeners: Sequence[LifecycleListener]) -> None:
+        """Track only executing tools on this runner, never request credentials."""
         super().__init__(name="_harnest_portable_tool_lifecycle")
         self._pipeline = ToolLifecyclePipeline(listeners)
+        self._servers: dict[tuple[str, str, int], set[asyncio.Task[Any]]] = {}
+
+    async def before_run_callback(self, *, invocation_context: Any) -> None:
+        """Prepare journal recovery before ADK decides whether to pause the flow."""
+        prepare_tool_replay(invocation_context)
+
+    async def _schedule_tool(self, tool: Any, tool_context: Any) -> None:
+        """Keep sibling server work inside the authenticated request until it finishes."""
+        invocation = getattr(tool_context, "invocation_id", None)
+        task = asyncio.current_task()
+        if not invocation or task is None:
+            return
+        key = (invocation, getattr(tool_context, "agent_name", ""), id(getattr(tool_context, "session", None)))
+        function = getattr(tool, "func", None)
+        if getattr(function, "__harnest_client_tool__", False) or getattr(
+            function, "__harnest_client_input__", False
+        ):
+            # ADK schedules one task per call before awaiting the batch. Yield
+            # to the other ready callbacks even when the client was listed first.
+            await asyncio.sleep(0)
+            siblings = self._servers.get(key, set()) - {task}
+            if siblings:
+                # ADK owns exception propagation and cancellation of the batch.
+                await asyncio.wait(siblings)
+            return
+
+        servers = self._servers.setdefault(key, set())
+        servers.add(task)
+
+        def finished(completed: asyncio.Task[Any]) -> None:
+            """Release on actual task exit, including plugin overrides and cancellation."""
+            servers.discard(completed)
+            if not servers and self._servers.get(key) is servers:
+                del self._servers[key]
+
+        task.add_done_callback(finished)
+
 
     async def before_model_callback(
         self, *, callback_context: Any, llm_request: Any
@@ -46,6 +86,7 @@ class ADKPortableToolLifecyclePlugin(BasePlugin):
         # Bound before any early return so every call, governed or not, sees it.
         set_tool_call_id(getattr(tool_context, "function_call_id", None))
         require_capability(tool, name=_tool_name(tool))
+        await self._schedule_tool(tool, tool_context)
 
         argument_error = unknown_argument_error(
             _tool_name(tool), tool_args, _declared_argument_names(tool)

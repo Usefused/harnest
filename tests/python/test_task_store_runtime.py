@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from harnest import context, cron
 from harnest.application import CompiledApplication
-from harnest.bundle import compile_artifact
+from harnest.bundle import compile_application, compile_artifact
 from harnest.context import activate_context, create_agent_context, revoke_context
 from harnest.extension_loader import discover_extensions
 from harnest.runtime import _runtime_driver, _task_runtime_manager
@@ -109,6 +109,88 @@ class ProviderRuntimeTests(unittest.IsolatedAsyncioTestCase):
             await driver.close()
             await driver.close()
         self.assertEqual(events, ["start", "close"])
+
+    async def test_mixed_jobs_use_the_same_wait_records_in_memory_and_sqlite(self):
+        """Default memory must release leases and resume signals just like a configured store."""
+        from _crash_recovery import write_agent
+        from harnest._durability_records import DurableRecords
+        from harnest._record_work import RecordWork
+        from harnest._wake import deliver
+
+        for persistent in (False, True):
+            with self.subTest(sqlite=persistent), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                write_agent(root, "langgraph", recover=False)
+                storage = (
+                    "from harnest import lifecycle\nfrom harnest.store import MemoryStore\n"
+                    "@lifecycle.storage.sessions\ndef sessions(): return MemoryStore()\n"
+                )
+                if persistent:
+                    storage += (
+                        "from harnest.durability import SQLiteDurabilityStore\n"
+                        "@lifecycle.storage.durability\n"
+                        f"def records(): return SQLiteDurabilityStore({str(root / 'work.db')!r})\n"
+                    )
+                (root / "lifecycle/storage.py").write_text(storage)
+                (root / "tasks").mkdir()
+                (root / "tasks/plain.py").write_text(
+                    "from harnest.task import task\n@task\nasync def plain():\n"
+                    "    'Remain local.'\n    return 1\n"
+                )
+                (root / "tasks/report.py").write_text(
+                    "from harnest import durable\n@durable.task(max_retries=0)\nasync def report():\n"
+                    "    'Wait for an answer.'\n    return await durable.wait_for_signal('ready')\n"
+                )
+                app = compile_application(root, entrypoint="agent:root_agent", framework="langgraph")
+                driver = _runtime_driver(app)
+                try:
+                    await driver.start()
+                    jobs = {t.function.__name__: t.authored for t in app.tasks}
+                    records = DurableRecords(app.durability_store)
+                    reader = RecordWork(records)
+                    async with asyncio.timeout(4):
+                        report = await jobs["report"].defer()
+                        while await report.status() != "waiting":
+                            await asyncio.sleep(0.01)
+                        row = await reader.get_task(application_id=app.name, job_id=report.id)
+                        self.assertEqual(row.status, "waiting")
+                        self.assertIsNone(row.lease_token)
+                        plain = await jobs["plain"].defer()
+                        while await plain.status() != "succeeded":
+                            await asyncio.sleep(0.01)
+                        self.assertIsNone(await reader.get_task(application_id=app.name, job_id=plain.id))
+                        await deliver(records, app.name, row.user_id, report.id, "ready", 42)
+                        while await report.status() != "succeeded":
+                            await asyncio.sleep(0.01)
+                        self.assertEqual(await report.result(), 42)
+                finally:
+                    await driver.close()
+
+    async def test_local_cancellation_stops_an_active_job_without_a_heartbeat(self):
+        """A cancelled job must release its local execution slot immediately."""
+        from harnest._local_work import LocalWork
+
+        started, stopped = asyncio.Event(), asyncio.Event()
+
+        async def deliver():
+            """Signal both entry and cancellation of the task body."""
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+        authored, app = application_for(deliver, None)
+        queue = LocalWork(app.tasks, 60)
+        manager = ProviderTaskRuntimeManager(replace(app, task_store=queue, cron_store=queue))
+        await manager.start()
+        self.addAsyncCleanup(manager.close)
+        async with asyncio.timeout(2):
+            handle = await authored.defer()
+            await started.wait()
+            self.assertTrue(await handle.cancel())
+            await stopped.wait()
+            self.assertEqual(await handle.status(), "aborted")
 
     async def test_custom_provider_runs_and_scrubs_private_payload_without_procrastinate(self):
         """Execute an authored task and persist its result via structural storage."""
@@ -317,6 +399,13 @@ class RecordWorkTests(TaskStoreConformanceMixin, unittest.IsolatedAsyncioTestCas
         """Exercise the same worker capabilities selected during compilation."""
         from harnest.bundle import _work_store
         from types import SimpleNamespace
-        from harnest.durability import MemoryDurabilityStore, ClaimControls
+        from harnest.durability import MemoryDurabilityStore
 
-        return _work_store([SimpleNamespace(name="dummy", definition=SimpleNamespace(controls=ClaimControls()))], MemoryDurabilityStore(), None)
+        from harnest import durable
+
+        @durable.task
+        def dummy():
+            """Create a real durable definition for the queue contract."""
+
+        compiled = SimpleNamespace(name="dummy", definition=registration_for(dummy))
+        return _work_store([compiled], MemoryDurabilityStore(), None)

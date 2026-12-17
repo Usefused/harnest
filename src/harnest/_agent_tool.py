@@ -31,7 +31,6 @@ def tool(
     *,
     description: str | None = None,
     output_schema: PydanticModel | None = None,
-    durable: bool = False,
     journal: bool = True,
     permission: str | None = None,
 ) -> Callable[[F], F]: ...
@@ -42,23 +41,34 @@ def tool(
     *,
     description: str | None = None,
     output_schema: PydanticModel | None = None,
-    durable: bool = False,
     journal: bool = True,
     permission: str | None = None,
 ) -> F | Callable[[F], F]:
     """Mark a typed Python function as a managed Harnest agent tool.
 
-    Both managed backends wrap callables natively. This decorator preserves the
-    function's typed signature, checks that the model receives a description,
-    validates an optional Pydantic result, and installs declared execution
-    policy before backend lowering. Durable tools cross a framework-specific
-    suspension boundary and therefore must be asynchronous.
+    The decorator preserves the typed signature, validates the description
+    and optional output schema, and applies permissions before dispatch.
+    Use ``@durable.tool`` for independent replay of an async tool.
     """
+    return _register_tool(
+        function, replay=False, description=description, output_schema=output_schema,
+        journal=journal, permission=permission,
+    )
+
+
+def _register_tool(
+    function: F | None = None,
+    *,
+    replay: bool,
+    description: str | None = None,
+    output_schema: PydanticModel | None = None,
+    journal: bool = True,
+    permission: str | None = None,
+) -> F | Callable[[F], F]:
+    """Apply the shared tool contract before recording replay eligibility."""
 
     if type(journal) is not bool:
         raise TypeError("tool journal must be a boolean")
-    if type(durable) is not bool:
-        raise TypeError("tool durable must be a boolean")
     if permission is not None:
         from .agent_principal import validate_permission
 
@@ -67,14 +77,14 @@ def tool(
 
     def decorate(fn: F) -> F:
         _validate_tool_authoring(fn, description)
-        if durable and not inspect.iscoroutinefunction(fn):
+        if replay and not inspect.iscoroutinefunction(fn):
             raise TypeError("durable tools must be async functions")
         schema = configured_schema or callable_output_schema(fn)
         _validate_stored_tool(fn, schema)
         wrapped = _validated_tool(fn, schema) if schema is not None else fn
         setattr(wrapped, "__harnest_journal__", journal)
         setattr(wrapped, "__harnest_tool__", True)
-        setattr(wrapped, "__harnest_durable_tool__", durable)
+        setattr(wrapped, "__harnest_durable_tool__", replay)
         if schema is not None:
             setattr(wrapped, "__harnest_output_schema__", schema)
         # Approval may be written above or below @tool. Delaying the wrapper
@@ -89,6 +99,9 @@ def tool(
             from .agent_principal import attach_required_permissions
 
             attach_required_permissions(governed, (permission,))
+        from ._child_config import register_tool
+
+        register_tool(governed)
         return governed
 
     return decorate(function) if function is not None else decorate

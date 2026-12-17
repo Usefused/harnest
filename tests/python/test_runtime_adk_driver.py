@@ -69,6 +69,7 @@ from harnest.transient_media import (
     TransientMediaScope,
 )
 from harnest.agent import tool
+from harnest import durable
 
 
 _MODEL_PNG = (
@@ -340,9 +341,9 @@ def _durable_resume_application(
     """Build a fresh ADK application replica over shared durable state."""
 
     durable_tool = (
-        tool(durable=True)
+        durable.tool
         if continuation_port is None
-        else tool(durable=True, permission="hatchet.run")
+        else durable.tool(permission="hatchet.run")
     )
 
     @durable_tool
@@ -736,6 +737,21 @@ class ADKRuntimeDriverTests(unittest.IsolatedAsyncioTestCase):
         error = UnknownArgumentLlm.responses[0]["error"]
         self.assertIn("unknown input parameters: startedBefore", error)
         self.assertNotIn("private-value", error)
+
+    async def test_managed_delete_does_not_read_before_cancelling_the_lease(self):
+        """A preflight read can exhaust a single-connection session pool."""
+        from harnest.frameworks.adk.sessions import create_adk_session_service
+
+        store = MemoryStore()
+        await store.start()
+        self.addAsyncCleanup(store.close)
+        service = create_adk_session_service(store)
+        driver = ADKRuntimeDriver(_application(), session_service=service)
+        self.addAsyncCleanup(driver.close)
+        await driver.create_session(session_id="leased", user_id="user", state={})
+        with patch.object(store, "get", side_effect=AssertionError("unexpected preflight")):
+            self.assertTrue(await driver.delete_session(session_id="leased", user_id="user"))
+            self.assertFalse(await driver.delete_session(session_id="leased", user_id="user"))
 
     async def test_injected_adk_session_service_is_used_by_runner(self):
         service = InMemorySessionService()

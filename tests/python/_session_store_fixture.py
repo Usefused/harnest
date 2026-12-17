@@ -2,6 +2,7 @@ from pathlib import Path
 
 
 def write_session_store(root: Path) -> None:
+    """Supply memory providers without changing the entrypoint's recovery policy."""
     lifecycle = root / "lifecycle"
     lifecycle.mkdir(parents=True, exist_ok=True)
     (lifecycle / "sessions.py").write_text(

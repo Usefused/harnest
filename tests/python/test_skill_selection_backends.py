@@ -238,7 +238,8 @@ class SkillLearningBackendTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(framework=framework), tempfile.TemporaryDirectory() as directory:
                 root, artifact = Path(directory) / "agent", Path(directory) / "compiled"
                 write(root / "agent.py", f'''
-                    from harnest.agent import Agent, tool
+                    from harnest.agent import tool
+                    from harnest.durable import Agent
                     from test_skill_selection_backends import TwoPassADK, RecordingLangGraph
                     from langchain_core.messages import AIMessage
 
@@ -248,13 +249,18 @@ class SkillLearningBackendTests(unittest.IsolatedAsyncioTestCase):
 
                     root_agent = Agent(name="root", model={model}, tools=[lookup])
                 ''')
-                write(root / "config.yaml", f'''
+                write(root / "config.yaml", '''
                     spec:
                       learning:
-                        skills: {{minSuccessfulRuns: 2}}
-                      durability:
-                        store: sqlite
-                        path: "{Path(directory) / 'catalog.db'}"
+                        skills: {minSuccessfulRuns: 2}
+                ''')
+                write(root / "lifecycle/durability.py", f'''
+                    from harnest import lifecycle
+                    from harnest.durability import SQLiteDurabilityStore
+
+                    @lifecycle.storage.durability
+                    def durability():
+                        return SQLiteDurabilityStore("{Path(directory) / 'catalog.db'}")
                 ''')
                 write(root / "lifecycle/sessions.py", '''
                     from harnest import lifecycle

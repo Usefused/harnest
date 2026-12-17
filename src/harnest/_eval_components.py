@@ -1,9 +1,9 @@
-"""Resolve evaluation components once per app or suite and bind them during authored imports."""
+"""Resolve evaluation components and select online policies for compilation and serving."""
 
 from __future__ import annotations
 
 from argparse import ArgumentParser, Namespace
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -23,6 +23,8 @@ from ._eval_runner_config import (
 if TYPE_CHECKING:
     from starlette.types import ASGIApp, Receive, Scope, Send
 
+    from ._eval_online_runtime import OnlineRuntime
+    from ._eval_policy import Policy
     from .judges import BoundJudge
 
 
@@ -194,6 +196,47 @@ def command_selection(args: Namespace) -> Iterator[None]:
         yield
     finally:
         _override.reset(token)
+
+
+def online_policies(listeners: Sequence[Any]) -> list[Policy]:
+    """Select registered policies at compile and serve time, independently of host overrides."""
+    callbacks = [item.callback for item in listeners if item.phase == "eval_online"]
+    if not callbacks:
+        return []
+    from ._eval_policy import registration
+
+    return [callback for callback in callbacks if registration(callback).sample_rate > 0]
+
+
+def production_driver(
+    driver: Any, listeners: Sequence[Any], stores: Mapping[str, Any]
+) -> tuple[Any, OnlineRuntime | None]:
+    """Load the online serving modules only for a live, opted-in application."""
+    if os.getenv("HARNEST_EVAL_ONLINE", "").strip().lower() in {
+        "0", "off", "false", "no", "disabled",
+    }:
+        return driver, None
+    policies = online_policies(listeners)
+    if not policies:
+        return driver, None
+    from ._eval_exports import offline_active
+
+    if offline_active():
+        return driver, None
+    # Authored Python can select a different policy when the deployment environment changes.
+    try:
+        from ._eval_capture_runtime import EvalCaptureRuntimeDriver
+        from ._eval_online_runtime import OnlineRuntime
+    except ModuleNotFoundError as exc:
+        if exc.name != "harnest._eval_capture_runtime":
+            raise
+        raise RuntimeError(
+            "Online evaluation was omitted from this executable. Recompile with an active "
+            "evaluation policy or set HARNEST_EVAL_ONLINE=off."
+        ) from exc
+
+    online = OnlineRuntime(driver.info.id, policies, stores)
+    return EvalCaptureRuntimeDriver(driver, online), online
 
 
 class EvaluationMiddleware:

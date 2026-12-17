@@ -1,7 +1,9 @@
+// Tests native launchers and the runtime files embedded in agent executables.
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -55,7 +57,7 @@ func TestNativeExecutableRunsAttachedAndEmbedded(t *testing.T) {
 	for _, embedded := range []bool{false, true} {
 		output := filepath.Join(t.TempDir(), "agent.exe")
 		defaults := map[string]string{"PACK_DEFAULT": "configured", "PACK_OVERRIDE": "source"}
-		if err := agentpack.WriteExecutable(output, launcher, artifact, pack, m, embedded, defaults); err != nil {
+		if err := (agentpack.RuntimePayload{Manifest: m, Pack: pack, Embedded: embedded}).WriteExecutable(output, launcher, artifact, defaults); err != nil {
 			t.Fatal(err)
 		}
 		if err := signAgentExecutable(command, &application{system: defaultSystem()}, output); err != nil {
@@ -86,7 +88,7 @@ func TestNativeExecutableRejectsMissingOrWrongRuntime(t *testing.T) {
 	}
 	pack, artifact, m := executableFixture(t, "#!/bin/sh\necho should-not-execute\n")
 	output := filepath.Join(t.TempDir(), "agent.exe")
-	if err := agentpack.WriteExecutable(output, launcher, artifact, pack, m, false, nil); err != nil {
+	if err := (agentpack.RuntimePayload{Manifest: m, Pack: pack, Embedded: false}).WriteExecutable(output, launcher, artifact, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := signAgentExecutable(command, &application{system: defaultSystem()}, output); err != nil {
@@ -138,4 +140,124 @@ func fixtureInterpreter(t *testing.T, root, script string) string {
 		t.Fatal(err)
 	}
 	return source
+}
+
+// TestOnlineEvaluationPayload verifies archive bytes, not just the advertised file list.
+func TestOnlineEvaluationPayload(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		embedded bool
+		report   string
+		trimmed  bool
+	}{
+		{"plain", true, `{"onlineEvaluations":false}`, true},
+		{"registered", true, `{"onlineEvaluations":true}`, false},
+		{"older compiler", true, `{}`, false},
+		{"shared", false, `{"onlineEvaluations":false}`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			pack, artifact, m, worker := evaluationPackFixture(t)
+			if err := os.WriteFile(filepath.Join(artifact, buildReportFile), []byte(test.report), 0600); err != nil {
+				t.Fatal(err)
+			}
+			payload := agentpack.RuntimePayload{Manifest: m, Pack: pack, Embedded: test.embedded}
+			if _, err := selectExecutableRuntime(&payload, artifact, pack); err != nil {
+				t.Fatal(err)
+			}
+			if (payload.Digest != m.Digest) != test.trimmed {
+				t.Fatal("unexpected change to runtime identity")
+			}
+			if !test.embedded {
+				return
+			}
+			checkEvaluationArchive(t, payload, artifact, worker, test.trimmed)
+			original, err := agentpack.ReadManifest(pack)
+			if err != nil || original.Digest != m.Digest {
+				t.Fatal("shared pack changed", err)
+			}
+		})
+	}
+}
+
+// evaluationPackFixture supplies one private worker and one shared offline evaluation module.
+func evaluationPackFixture(t *testing.T) (string, string, agentpack.Manifest, agentpack.File) {
+	t.Helper()
+	pack, artifact, m := executableFixture(t, "#!/bin/sh\nexit 0\n")
+	store := filepath.Join(pack, "objects")
+	var worker agentpack.File
+	for _, name := range []string{"_eval_worker.py", "_eval_components.py"} {
+		path := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(path, []byte(name), 0644); err != nil {
+			t.Fatal(err)
+		}
+		file, err := agentpack.StoreFile(path, store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file.Path = "packages/harnest/" + name
+		m.Files = append(m.Files, file)
+		if name == "_eval_worker.py" {
+			worker = file
+		}
+	}
+	if err := storeRuntimeBuildReport(pack, store, runtimePackPlan{}, &m); err != nil {
+		t.Fatal(err)
+	}
+	m.Seal()
+	if err := agentpack.WriteManifest(pack, m); err != nil {
+		t.Fatal(err)
+	}
+	return pack, artifact, m, worker
+}
+
+// checkEvaluationArchive proves the selected runtime can be extracted and verified independently.
+func checkEvaluationArchive(t *testing.T, payload agentpack.RuntimePayload, artifact string, worker agentpack.File, trimmed bool) {
+	t.Helper()
+	output := filepath.Join(t.TempDir(), "agent")
+	if err := payload.WriteExecutable(output, []byte("launcher"), artifact, nil); err != nil {
+		t.Fatal(err)
+	}
+	archive, meta, err := agentpack.ReadExecutable(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.Close()
+	pack := t.TempDir()
+	if err := agentpack.ExtractPrefix(archive, "runtime", pack); err != nil {
+		t.Fatal(err)
+	}
+	m, err := agentpack.ReadManifest(pack)
+	if err != nil || m.Digest != meta.Runtime.Digest {
+		t.Fatal("invalid embedded manifest", err)
+	}
+	root, err := agentpack.Materialize(pack, t.TempDir(), m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(filepath.Join(pack, "objects", worker.Object)); os.IsNotExist(err) != trimmed {
+		t.Fatal("incorrect worker object inclusion")
+	}
+	data, err := os.ReadFile(filepath.Join(root, buildReportFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report runtimeBuildReport
+	if err = json.Unmarshal(data, &report); err != nil {
+		t.Fatal(err)
+	}
+	checkEvaluationReport(t, report, trimmed)
+}
+
+// checkEvaluationReport keeps the file accounting in sync with the actual embedded payload.
+func checkEvaluationReport(t *testing.T, report runtimeBuildReport, trimmed bool) {
+	t.Helper()
+	paths := map[string]bool{}
+	var total int64
+	for _, file := range report.Files {
+		paths[file.Path] = true
+		total += file.Size
+	}
+	if paths["packages/harnest/_eval_worker.py"] == trimmed || !paths["packages/harnest/_eval_components.py"] || total != report.LogicalBytes {
+		t.Fatal("incorrect embedded runtime inventory", report)
+	}
 }

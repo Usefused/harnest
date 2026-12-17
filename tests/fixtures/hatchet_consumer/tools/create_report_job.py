@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from harnest.extensions.hatchet import hatchet
-from harnest.agent import tool
+from harnest import durable
 
 
 def _record(phase: str) -> None:
@@ -21,7 +21,7 @@ def _record(phase: str) -> None:
         stream.write(json.dumps({"component": "tool", "phase": phase}) + "\n")
 
 
-@tool(durable=True)
+@durable.tool
 async def create_report_job(topic: str) -> Any:
     """Create a durable external report job and return its completed result."""
 

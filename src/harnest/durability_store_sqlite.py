@@ -90,6 +90,10 @@ class SQLiteDurabilityStore(ControlledClaims):
         self._executor: ThreadPoolExecutor | None = None
         self._connection: sqlite3.Connection | None = None
 
+    def _may_have_records(self) -> bool:
+        """Avoid creating an empty database just to check for interrupted children."""
+        return os.path.isfile(self._path)
+
     async def start(self) -> None:
         """Open the file, enable WAL and create the schema."""
 

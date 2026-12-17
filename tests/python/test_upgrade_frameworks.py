@@ -110,6 +110,11 @@ root_agent = Agent.advanced(
             plan = plan_upgrade(root)
             self.assertEqual(plan.blockers, ())
             apply_upgrade(plan)
+            # This graph explicitly owns a native saver. Opt in after migrating
+            # its legacy decorator instead of enabling all upgraded apps.
+            agent.write_text(agent.read_text().replace(
+                "from harnest.agent import Agent", "from harnest.durable import Agent"
+            ))
             self.assertIn("store.framework_checkpointer()", agent.read_text())
             self.assertIn("model.build()", model_user.read_text())
             self.assertEqual(plan_upgrade(root).actions, ())

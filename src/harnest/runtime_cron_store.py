@@ -15,6 +15,7 @@ from .cron import (
 )
 from ._cron_storage import CronRecord, CronStoreConflictError
 from .logging import get_logger
+from ._mixed_work import work_id
 from .task import CompiledTask, safe_task_arguments
 
 
@@ -35,8 +36,11 @@ def next_occurrence(expression: str, after: float) -> float:
 class StoredCronRuntime:
     """Enforce authoring policy while providers own atomic durable transitions."""
 
-    def __init__(self, manager: Any, store: Any, *, enabled: bool, owner: str | None = None, trigger: str = "agent") -> None:
-        """Bind one shared task/cron provider without opening resources."""
+    def __init__(
+        self, manager: Any, store: Any, *, enabled: bool, owner: str | None = None,
+        trigger: str = "agent", tasks: Mapping[str, CompiledTask] | None = None,
+    ) -> None:
+        """Limit a dispatch worker to its queue while administration spans all tasks."""
 
         self._user_id = owner
         self._trigger = trigger
@@ -44,14 +48,14 @@ class StoredCronRuntime:
         self._store = store
         self._enabled = enabled
         self._application = manager.application
-        self._tasks = {item.name: item for item in self._application.tasks}
+        self._tasks = tasks if tasks is not None else {t.name: t for t in self._application.tasks}
 
     def _owner(self) -> str:
         """Require a serving runtime and current user before any authored query."""
 
         self._manager._require_ready()
         if not self._enabled or self._store is None:
-            raise CronUnavailableError("configure lifecycle.storage.durability and use harnest serve")
+            raise CronUnavailableError("use harnest serve with cron scheduling enabled")
         return self._user_id if self._user_id is not None else context.current().user_id
 
     def _audit(self, operation: str, outcome: str) -> None:
@@ -101,7 +105,7 @@ class StoredCronRuntime:
         _validate_task_call(compiled.authored, arguments)
         now = time.time()
         record = CronRecord(
-            schedule_id=f"cron_{uuid.uuid4().hex}", application_id=self._application.name,
+            schedule_id=work_id(self._store, compiled.name, f"cron_{uuid.uuid4().hex}"), application_id=self._application.name,
             user_id=owner, key=key, expression=expression, task_name=compiled.name,
             arguments=safe_task_arguments(arguments), next_run_at=next_occurrence(expression, now),
             created_at=now, updated_at=now,

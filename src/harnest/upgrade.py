@@ -40,13 +40,6 @@ from harnest.lib.storage import store
 def session_store():
     """Return the store for completed conversation and business state."""
     return store
-
-
-'''
-_STORAGE_DURABILITY = '''@lifecycle.storage.durability
-def checkpointer():
-    """Return the same store for private in-progress execution state."""
-    return store
 '''
 
 # Schema 5 removes the package-level object facade. Keep this reviewed map in
@@ -353,7 +346,7 @@ def plan_upgrade(directory: str | Path) -> UpgradePlan:
     plan_python_minimum(root, actions, blockers)
     _plan_mcp(root, actions, blockers)
     _plan_extensions(root, framework, actions, blockers)
-    _plan_storage(root, actions, blockers, configured=configured)
+    _plan_storage(root, actions, blockers)
     from .upgrade_layout import plan_application_layout
 
     plan_application_layout(root, actions, blockers)
@@ -582,7 +575,7 @@ def _agent_root(directory: str | Path) -> Path:
 
 
 def _framework(path: Path) -> tuple[str, str, bool]:
-    """Read framework and managed durability selection from one digest-bound snapshot."""
+    """Detect retired durability configuration for both modes from the checked snapshot."""
 
     try:
         raw = path.read_bytes()
@@ -593,7 +586,7 @@ def _framework(path: Path) -> tuple[str, str, bool]:
     if framework not in framework_names():
         raise UpgradeError(f"unsupported framework in {path}: {framework!r}")
     spec = value["spec"]
-    configured = "durability" in spec and spec["framework"].get("mode", "managed") == "managed"
+    configured = "durability" in spec
     return framework, hashlib.sha256(raw).hexdigest(), configured
 
 
@@ -961,9 +954,9 @@ def _plan_extensions(
 
 
 def _plan_storage(
-    root: Path, actions: list[UpgradeAction], blockers: list[str], *, configured: bool
+    root: Path, actions: list[UpgradeAction], blockers: list[str]
 ) -> None:
-    """Add the minimal shared store only when no authored authority exists."""
+    """Add sessions without opting an unconfigured project into durability."""
 
     factories = _storage_factories(root, blockers)
     if factories is None or _block_duplicate_storage(factories, blockers):
@@ -984,14 +977,14 @@ def _plan_storage(
             UpgradeAction(
                 "create",
                 "lib/storage.py",
-                "add one shared development store for session and checkpoint state",
+                "add a development session store",
                 content=_STORAGE_LIBRARY,
             ),
             UpgradeAction(
                 "create",
                 f"{lifecycle_directory(root).name}/storage.py",
-                "declare shared sessions and durability storage",
-                content=_STORAGE_EXTENSION + ("" if configured else _STORAGE_DURABILITY),
+                "declare session storage",
+                content=_STORAGE_EXTENSION,
             ),
         )
     )

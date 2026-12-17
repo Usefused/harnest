@@ -623,7 +623,9 @@ class RepositoryUpgradeTests(unittest.TestCase):
                 [listener.phase for listener in application.lifecycle_extensions],
                 ["before_invoke", "on_event"],
             )
-            self.assertIs(application.session_store, application.checkpointer)
+            self.assertIsNotNone(application.session_store)
+            self.assertIsNone(application.checkpointer)
+            self.assertIsNone(application.durability_store)
 
     def test_manual_blocker_prevents_every_write(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -638,7 +640,7 @@ class RepositoryUpgradeTests(unittest.TestCase):
             self.assertFalse((root / "server.yaml").exists())
             self.assertTrue((root / "mcp_servers").is_dir())
 
-    def test_session_only_storage_uses_default_durability(self):
+    def test_session_only_storage_needs_no_durability(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self.legacy_agent(root)
@@ -670,7 +672,7 @@ class RepositoryUpgradeTests(unittest.TestCase):
             self.assertEqual(text.count("@lifecycle.storage."), 2)
             self.assertEqual(plan_upgrade(root).actions, ())
 
-    def test_upgrade_preserves_configured_managed_durability(self):
+    def test_upgrade_requires_migration_of_durability_yaml(self):
         """An old memory checkpoint decorator must not override configured SQLite."""
 
         with tempfile.TemporaryDirectory() as directory:
@@ -682,12 +684,27 @@ class RepositoryUpgradeTests(unittest.TestCase):
                        "from harnest import lifecycle\nfrom harnest.store import MemoryStore\n"
                        "@lifecycle.storage.sessions\n@lifecycle.storage.checkpoints\n"
                        "def state(): return MemoryStore()\n")
+            plan = plan_upgrade(root)
+            self.assertIn("@lifecycle.storage.durability", " ".join(plan.blockers))
+            self.assertIn("store: sqlite", config.read_text())
+
+    def test_upgrade_preserves_explicit_order_below_legacy_role(self) -> None:
+        """Collapsing decorators must preserve registration order."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.legacy_agent(root)
+            policy = '@lifecycle.storage.durability(order=45)'
+            self.write(
+                root / "extensions" / "storage.py",
+                "from harnest import lifecycle\nfrom harnest.store import MemoryStore\n"
+                "@lifecycle.storage.sessions\n@lifecycle.storage.checkpoints\n"
+                f"{policy}\ndef state(): return MemoryStore()\n",
+            )
             apply_upgrade(plan_upgrade(root))
             text = (root / "lifecycle" / "storage.py").read_text()
-            self.assertIn("@lifecycle.storage.sessions", text)
-            self.assertNotIn("@lifecycle.storage.durability", text)
+            self.assertIn(policy, text)
             self.assertNotIn("@lifecycle.storage.checkpoints", text)
-            self.assertEqual(plan_upgrade(root).actions, ())
+            self.assertEqual(text.count("@lifecycle.storage.durability"), 1)
 
     def test_durability_upgrade_collapses_worker_roles_and_warns_before_cutover(self):
         """Migrate the generated session and queue factories without importing them."""

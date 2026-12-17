@@ -26,6 +26,8 @@ return encoded
 """
 
 DELETE_SESSION = """
+-- A delayed cleanup must not remove a session after losing its lock.
+if redis.call('GET', KEYS[3]) ~= ARGV[2] then return -1 end
 if redis.call('DEL', KEYS[1]) == 0 then return 0 end
 redis.call('ZREM', KEYS[2], ARGV[1])
 return 1
@@ -60,6 +62,19 @@ redis.call('SET', KEYS[1], ARGV[2])
 if tonumber(ARGV[3]) > 0 then redis.call('EXPIRE', KEYS[1], ARGV[3]) end
 if tonumber(ARGV[3]) > 0 then redis.call('EXPIRE', KEYS[3], ARGV[3]) end
 return ARGV[2]
+"""
+
+# The delete request names only the token observed in this atomic attempt.
+# Expire abandoned requests and clear the hint when the deleter gets the lock.
+LOCK_FOR_DELETE = """
+local holder = redis.call('GET', KEYS[1])
+if holder then
+  redis.call('SET', KEYS[2], holder, 'PX', 1000)
+  return 0
+end
+redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
+redis.call('DEL', KEYS[2])
+return 1
 """
 
 COMPARE_EXPIRE = """

@@ -675,6 +675,10 @@ func unknownCompiledExtensionCapability(values []string) string {
 // requiring the Go engine to import either Python framework.
 func validateCompiledCheckpoint(manifest CompiledManifest) error {
 	checkpoint := manifest.Checkpoint
+	// Require an explicit disabled marker so missing metadata still fails validation.
+	if checkpoint == (CompiledCheckpoint{Owner: "none", Framework: "none", Schema: "none"}) {
+		return nil
+	}
 	if strings.TrimSpace(checkpoint.Schema) == "" {
 		return fmt.Errorf("compiled manifest checkpoint schema cannot be empty")
 	}

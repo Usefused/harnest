@@ -11,7 +11,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from functools import partial
 import json
-from typing import Any, AsyncIterator, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, AsyncIterator, Mapping, Sequence
 import uuid
 
 from pydantic import BaseModel, ValidationError
@@ -20,8 +20,7 @@ from starlette.responses import Response
 from starlette.exceptions import HTTPException
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from ._eval_capture_runtime import production_driver
-from ._eval_online_runtime import OnlineRuntime
+from ._eval_components import production_driver
 from .feedback_hooks import feedback_workers
 from .feedback_types import FeedbackInbox
 from .feedback_runtime import FeedbackRuntime, configure_feedback
@@ -105,6 +104,10 @@ from .runtime_sse import (
     resume_approval_run as _resume_approval_run,
     resumed_action_payload as _resumed_action_payload,
 )
+
+
+if TYPE_CHECKING:
+    from ._eval_online_runtime import OnlineRuntime
 
 
 MAX_REQUEST_BYTES = 1024 * 1024
@@ -237,6 +240,14 @@ def _quality_endpoints(
         value["feedback"] = {"playground": feedback.policy.playground}
 
 
+def _mount_online(router: Any, online: OnlineRuntime | None) -> None:
+    """Keep the optional review API out of servers without a queryable store."""
+    if online is not None and online.stores:
+        from ._eval_online_http import mount_online
+
+        mount_online(router, online)
+
+
 def create_neutral_router(
     driver: RuntimeDriver,
     *,
@@ -257,7 +268,7 @@ def create_neutral_router(
     feedback: FeedbackRuntime | None = None,
     online: OnlineRuntime | None = None,
 ) -> Any:
-    """Create shared routes, mounting live and AG-UI transports only when enabled."""
+    """Mount shared routes and load optional transports and review routes on demand."""
 
     # Embedders must make the same explicit boolean choice as the server config.
     if not isinstance(live_enabled, bool):
@@ -327,8 +338,7 @@ def create_neutral_router(
 
     from .feedback_http import mount_feedback
     mount_feedback(router, feedback, read_json)
-    from ._eval_online_http import mount_online
-    mount_online(router, online)
+    _mount_online(router, online)
 
     def parse_response(payload: Mapping[str, Any]) -> BaseModel:
         """Validate the public envelope without changing established HTTP errors."""
@@ -701,15 +711,20 @@ def create_neutral_router(
 
     @router.delete("/sessions/{session_id}", status_code=204)
     async def delete_session(session_id: str, request: Request) -> Response:
-        """Delete a caller-owned session and its scoped assets together."""
+        """Delete a caller-owned session, its local receipts and scoped assets."""
 
         user_id = principal_for(request).user_id
-        deleted = await driver.delete_session(
-            session_id=session_id,
-            user_id=user_id,
-        )
+        try:
+            deleted = await driver.delete_session(session_id=session_id, user_id=user_id)
+        except SessionConflictError as exc:
+            raise HTTPException(status_code=409, detail="Session is busy") from exc
         if not deleted:
             raise HTTPException(status_code=404, detail="Session not found")
+        coordinator.response_statuses.discard_session(user_id=user_id, session_id=session_id)
+        # A poll can otherwise repopulate the local receipt from a cached
+        # continuation result even after its durable checkpoint is gone.
+        if external_continuations is not None:
+            external_continuations.discard_session(user_id=user_id, session_id=session_id)
         await assets.delete_scope(scope=AssetScope(user_id, session_id))
         return Response(status_code=204)
 
@@ -788,17 +803,11 @@ def create_neutral_router(
     async def signal_response(response_id: str,name: str,request: Request,
                               session_id: str | None = Query(default=None,alias="sessionId")) -> Any:
         """Queue one signal for a waiting invocation owned by the authenticated user."""
-        from ._wake import deliver
-
-        runtime=actions.owner(coordinator)
-        payload=await read_json(request)
-        if runtime is None or runtime._records is None:
-            raise HTTPException(404,"Signal not found")
-        row=await deliver(runtime._records,runtime._application_id,principal_for(request).user_id,
-                          response_id,name,payload.get("payload") if set(payload)=={"payload"} else payload,session=session_id)
-        if row is None:
-            raise HTTPException(404,"Signal not found")
-        return {"id":response_id,"status":"accepted"}
+        payload = await read_json(request)
+        value = payload["payload"] if set(payload) == {"payload"} else payload
+        return await actions.signal(
+            coordinator, principal_for(request).user_id, session_id, response_id, name, value
+        )
 
     @router.get("/responses/{response_id}/steps",tags=["Responses"])
     async def response_steps(response_id: str,request: Request,session_id: str=Query(alias="sessionId"),

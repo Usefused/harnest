@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
+from collections.abc import Iterator
 import time
 from typing import Any
 
@@ -102,6 +104,7 @@ class PostgresDurabilityStore(ControlledClaims):
     ) -> None:
         """Keep connection settings without importing asyncpg until ``start``."""
 
+        self._borrowed: ContextVar[Any] = ContextVar("session_connection", default=None)
         self._dsn = dsn
         self._pool_options = dict(pool_options or {})
         self._setup_schema = setup_schema
@@ -274,12 +277,25 @@ class PostgresDurabilityStore(ControlledClaims):
             )
         return int(status.rsplit(" ", 1)[-1])
 
+    @contextmanager
+    def _borrow(self, connection: Any) -> Iterator[None]:
+        """Share a locked session connection for sequential cleanup statements."""
+        token = self._borrowed.set(connection)
+        try:
+            yield
+        finally:
+            self._borrowed.reset(token)
+
     @asynccontextmanager
     async def _connection(self) -> AsyncIterator[Any]:
         """Reject use before start, then borrow one pooled connection."""
 
         if self._pool is None:
             raise RuntimeError("PostgresDurabilityStore.start() must be called first")
+        borrowed = self._borrowed.get()
+        if borrowed is not None:
+            yield borrowed
+            return
         async with self._pool.acquire() as connection:
             yield connection
 
