@@ -15,6 +15,22 @@
 
 - Expiring records now notify cleanup independently of run recovery. In-memory stores sleep until the next expiry, and shared stores also check for missed writes once a minute. Empty cleanup passes no longer log `durability.purge`.
 
+## [0.4.0](https://github.com/Usefused/harnest/compare/v0.3.1...v0.4.0) (2026-12-17)
+
+
+### ⚠ BREAKING CHANGES
+
+* opt into durability per declaration and recover nested runs independently
+
+### Features
+
+* opt into durability per declaration and recover nested runs independently ([eaaf4f5](https://github.com/Usefused/harnest/commit/eaaf4f54f79ec3167b9268032d9537396efe68e9))
+
+
+### Fixes
+
+* recover approved tools and revoke parked sessions across replicas ([001270d](https://github.com/Usefused/harnest/commit/001270d0c5f6f9b62a65f2ded409ac706c3b15f3))
+
 ## [0.3.1](https://github.com/Usefused/harnest/compare/3c8320e813553329c65686d78af49f84d43581de...v0.3.1) (2026-12-16)
 
 - Restart the development release line at 0.3.1. This release includes the work previously numbered through 2.9.0. Reinstall the CLI and managed runtime together. On Windows, uninstall an MSI with a higher version first. Check custom pack and extension requirements before upgrading.
