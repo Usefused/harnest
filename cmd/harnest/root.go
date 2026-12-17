@@ -31,17 +31,17 @@ definition, discovered tools and subagents, evaluations, and authored tests:
     lib/                 reusable Python helpers imported as harnest.lib.*
     models/              Pydantic contracts imported as harnest.models.*
     tools/               discovered Python tools
-    tasks/               durable Python tasks
+    tasks/               queued tasks with optional replay
     cron/                scheduled functions with automatic queued tasks
     agent-plugins/       Agent Plugins 1.0: plugin.json, optional skills/ and mcp.json
     extensions/          reusable Harnest Extension packages
-    lifecycle/           application lifecycle hooks and resource factories
+    lifecycle/           hooks, storage factories and online evaluations
     subagents/           discovered Agent definitions
     mcp/                 MCPClient connections to external MCP servers
-    sandbox/             optional ADK isolated code-execution backend
+    sandbox/             named sandbox providers
     skills/              progressively loaded agent skills
-    tests/evals/          offline eval sets and scoring criteria
-    tests/{unit,smoke}/   authored pytest suites
+    tests/evals/         offline eval sets and scoring criteria
+    tests/{unit,smoke}/  authored pytest suites
 
 Typical workflow:
 

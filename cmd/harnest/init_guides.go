@@ -149,14 +149,12 @@ def lookup(topic: str) -> str:
 
 The filename is the tool module; Harnest discovers the decorated callable.
 `,
-		"tasks": `# Durable tasks
+		"tasks": `# Queued tasks
 
-Optional: Yes. Delete this folder if the application has no durable background work.
+Optional: Yes. Delete this folder if the application has no background jobs.
 
-Create a starter with ` + "`harnest add task prepare-report`" + `,
-or add one durable @task callable per public Python file.
-Harnest discovers tasks in both authoring modes. For example,
-` + "`tasks/prepare_report.py`" + ` can contain:
+Run ` + "`harnest add task prepare-report`" + ` to create tasks/prepare_report.py.
+Harnest discovers tasks in both authoring modes. Match the function name to the filename.
 
 ` + "```python" + `
 from harnest.task import task
@@ -164,12 +162,13 @@ from harnest.task import task
 
 @task(queue="reports", max_retries=3)
 async def prepare_report(subject: str) -> dict[str, str]:
-    """Prepare a durable report result."""
+    """Prepare a report for the requested subject."""
     return {"subject": subject, "status": "ready"}
 ` + "```" + `
 
-Tasks are application work, not model tools. Invoke directly or defer them from
-an active runtime with the required task storage configured.
+Direct calls run inline. Use .defer() in an active runtime to queue work locally.
+For replay, use ` + "`from harnest import durable`" + ` with @durable.task. Choose a
+[persistent provider](https://usefused.com/docs/harnest/runtime/task-storage) for restart recovery.
 `,
 		"cron": `# Scheduled tasks
 
@@ -183,14 +182,11 @@ No separate tasks/ file or @task decorator is needed. For example,
 
 ` + "```python\n" + scaffoldCronExample() + "```" + `
 
-Schedules use UTC. Serving requires task and cron storage backed by the same
-provider instance. Use @cron() without an expression for a dynamic target;
-create its schedule at runtime with harnest.cron.create.
+Use @cron() for a dynamic target and harnest.cron.create to set its schedule.
+For an existing task, use Cron(..., task=...).
 
-Existing Cron(..., task=...) declarations remain supported for scheduling a
-reusable task. See [scheduled tasks](https://usefused.com/docs/harnest/build/scheduled-tasks)
-and [task storage](https://usefused.com/docs/harnest/runtime/task-storage).
-
+Schedules run locally. For restart recovery, import durable from harnest and
+pair @durable.cron with a [persistent provider](https://usefused.com/docs/harnest/runtime/task-storage).
 `,
 		"subagents": `# Subagents
 
@@ -282,15 +278,15 @@ package. Agent Plugins belong in ` + "`agent-plugins/`" + ` instead.
 `,
 		"lifecycle": `# Application lifecycle
 
-Optional: Conditional. The generated lifecycle/storage.py supplies session and
-checkpoint state for the default agent's ` + "`history=\"session\"`" + `. Delete this folder
-only after removing that requirement or moving equivalent storage ownership.
-All other lifecycle modules are optional.
+Optional: Conditional. Delete this folder only if another factory supplies
+the required session storage. The default lifecycle/storage.py keeps sessions in memory.
 
-Run ` + "`harnest add lifecycle audit`" + ` for a hook or
-` + "`harnest add context request-cache`" + ` for a
-provider. You can also add @lifecycle-decorated hooks and resource factories in
-public Python files here. For example, ` + "`lifecycle/audit.py`" + ` can contain:
+Use @lifecycle.storage.durability to choose storage for [recoverable work](https://usefused.com/docs/harnest/runtime/durable-execution).
+For [online evaluation](https://usefused.com/docs/harnest/build/evaluations/online-evaluation),
+use ` + "`from harnest import evals`" + ` with @evals.online for responses or @evals.on_tool_call for managed tool calls.
+
+Run ` + "`harnest add lifecycle audit`" + ` to create lifecycle/audit.py or
+` + "`harnest add context request-cache`" + ` to create a context provider.
 
 ` + "```python" + `
 from harnest import lifecycle
@@ -301,9 +297,6 @@ def observe_result(_context, result):
     """Observe a completed invocation without replacing its result."""
     return result
 ` + "```" + `
-
-Use grouped paths such as ` + "`lifecycle.storage.sessions`" + ` and
-` + "`lifecycle.model.before`" + `. Reusable packages belong in ` + "`extensions/`" + `.
 `,
 		"agent-plugins": `# Agent Plugins
 
@@ -366,7 +359,7 @@ description: Apply the refund policy when a user asks to reverse a charge.
 Keep SKILL.md at 400 words or fewer and move detailed references into a linked
 ` + "`references/`" + ` folder.
 `,
-		"tests/evals": `# Evaluations
+		"tests/evals": `# Offline evaluations
 
 Optional: Yes. Delete this folder if the agent has no shared evaluation suites.
 

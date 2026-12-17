@@ -157,20 +157,20 @@ func writeAdvancedModeAudit(
 	fmt.Fprintln(output, "Harnest still owns:")
 	fmt.Fprintln(output, "  - neutral HTTP/SSE/WebSocket serving and server.yaml policy")
 	fmt.Fprintln(output, "  - decorated authentication lifecycle and principal-scoped sessions")
-	fmt.Fprintln(output, "  - durable tasks/ execution and cron/ schedule discovery")
+	fmt.Fprintln(output, "  - tasks/ and cron/ discovery with optional replay")
 	fmt.Fprintln(output, "  - approval and tracing context for explicitly decorated native capabilities")
 	fmt.Fprintln(output, "  - portable extension hooks around neutral invocations")
 	fmt.Fprintln(output, "You own in advanced mode:")
-	fmt.Fprintln(output, "  - native graph routing, state, checkpoint, and framework semantics")
+	fmt.Fprintln(output, "  - native graph routing, state and framework semantics")
 	fmt.Fprintln(output, "  - native middleware/plugin registration and framework upgrades")
 	fmt.Fprintln(output, "  - native object validation beyond Harnest's entrypoint checks")
 	fmt.Fprintln(output, "  - native tool and MCP declaration; opaque capabilities are not discovered automatically")
 	fmt.Fprintln(output, "  - arbitrary native model calls; portable model hooks are not auto-injected into advanced targets, so use a LiteLLM lifecycle or native plugin/middleware")
 
 	fmt.Fprintln(output, "Next steps:")
-	fmt.Fprintln(output, "  1. Preserve agent.py and expose the framework target with Agent.advanced(...).")
+	fmt.Fprintln(output, "  1. Wrap the target with Agent.advanced(...) or durable.Agent.advanced(...) for recovery.")
 	if len(resources) > 0 {
-		fmt.Fprintln(output, "  2. Wire every listed runtime resource explicitly from agent.py; keep evals as test-only inputs.")
+		fmt.Fprintln(output, "  2. Wire the listed resources in agent.py. Keep offline suites in tests/evals/ and online checks in lifecycle/.")
 	} else {
 		fmt.Fprintln(output, "  2. Confirm agent.py owns every framework-specific dependency and lifecycle hook.")
 	}

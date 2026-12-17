@@ -1,3 +1,4 @@
+// Tests the read-only advanced mode migration report.
 package main
 
 import (
@@ -55,13 +56,14 @@ func TestAdvancedModeCheckReportsMigrationWithoutChangingFiles(t *testing.T) {
 		"spec.framework.mode to advanced",
 		"Harnest still owns:",
 		"neutral HTTP/SSE/WebSocket",
-		"durable tasks/ execution and cron/ schedule discovery",
+		"tasks/ and cron/ discovery with optional replay",
 		"You own in advanced mode:",
 		"native graph routing",
 		"portable model hooks are not auto-injected",
 		"approval and tracing context for explicitly decorated native capabilities",
 		"opaque capabilities are not discovered automatically",
-		"keep evals as test-only inputs",
+		"durable.Agent.advanced(...)",
+		"offline suites in tests/evals/ and online checks in lifecycle/",
 		"No files were changed.",
 	})
 	assertContainsNone(t, "advanced mode audit", stdout, []string{

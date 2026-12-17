@@ -351,10 +351,10 @@ func agentResourceScaffolds() []agentResourceScaffold {
 		},
 		{
 			Kind: "task", Directory: "tasks",
-			Description: "Add a durable application task",
+			Description: "Add a queued application task",
 			Source:      taskResourceSource,
 			Next: func(string) string {
-				return "implement durable work and configure task storage before using `.defer(...)`"
+				return "queue work with `.defer(...)` from a running agent. Use @durable.task for replay"
 			},
 		},
 		{
@@ -386,7 +386,7 @@ func subagentResourceSource(name string) string {
 	return pysource.Render("add/subagent.py.tmpl", map[string]any{"Name": name})
 }
 
-// taskResourceSource returns a durable task with a serializable result.
+// taskResourceSource returns a local task with a serializable result.
 func taskResourceSource(name string) string {
 	return pysource.Render("add/task.py.tmpl", map[string]any{"Name": name})
 }

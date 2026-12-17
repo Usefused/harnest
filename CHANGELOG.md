@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Corrected CLI help and generated project guides for local queues, optional recovery and online evaluation.
 - ADK now resumes durable Go and Python tools after approval and returns their output instead of marking the response complete with an empty result.
 - Managed ADK client calls wait for sibling server tools before suspending the authenticated request. Cancelling a parked stream releases its credential bindings.
 - SubAgent tools and credential providers now see the child's private session while retaining the caller's identity.

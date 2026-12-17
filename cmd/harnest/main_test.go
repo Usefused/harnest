@@ -1,3 +1,4 @@
+// Tests CLI scaffolding and command execution against local fixtures.
 package main
 
 import (
@@ -111,10 +112,10 @@ func TestInitCreatesMinimalLoadableKebabNamedCompatibleAgent(t *testing.T) {
 		"models/_README.md":        "from harnest.models.support import",
 		"lifecycle/storage.py":     "@lifecycle.storage.sessions",
 		"tools/_README.md":         "Add one @tool callable",
-		"tasks/_README.md":         "durable @task callable",
-		"cron/_README.md":          "Add one @cron function",
+		"tasks/_README.md":         "@durable.task",
+		"cron/_README.md":          "@durable.cron",
 		"agent-plugins/_README.md": "Agent Plugin folders",
-		"lifecycle/_README.md":     "@lifecycle-decorated hooks",
+		"lifecycle/_README.md":     "@evals.on_tool_call",
 		"extensions/_README.md":    "extension.yaml and extension.py",
 		"tests/unit/_README.md":    "offline test_*.py",
 		"tests/smoke/_README.md":   "opt-in test_*.py",

@@ -18,9 +18,9 @@ func (a *application) newAddCronCommand() *cobra.Command {
 		Use:   "cron NAME",
 		Short: "Add a scheduled function with its own queued task",
 		Long: `Add a @cron function in cron/ for ADK or LangGraph, in either authoring mode.
-The function owns its queued task. Configure task and cron storage before serving.
-The default fixed schedule runs daily at 09:00 UTC; --dynamic creates a target
-whose schedule is created later with harnest.cron.create.`,
+The scheduler runs locally by default. Use @durable.cron with persistent
+storage to resume after a restart. The default schedule runs daily at 09:00 UTC.
+Use --dynamic to set the schedule later with harnest.cron.create.`,
 		Example: "  harnest add cron daily-report --schedule '0 9 * * 1-5'\n  harnest add cron reminder --dynamic",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, arguments []string) error {
@@ -40,7 +40,7 @@ whose schedule is created later with harnest.cron.create.`,
 				return err
 			}
 			fmt.Fprintf(command.OutOrStdout(), "Added cron %q at %s\n", name, created)
-			fmt.Fprintln(command.OutOrStdout(), "Next: implement the function and configure shared task/cron storage before serving.")
+			fmt.Fprintln(command.OutOrStdout(), "Implement the function, then run harnest serve . from the agent folder.")
 			return nil
 		},
 	}
