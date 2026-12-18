@@ -5,7 +5,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 import sys
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 import yaml
 
@@ -102,6 +102,30 @@ def write_compile_report(
     (directory / REPORT).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def _server_capability_flags(server: Any | None) -> dict[str, bool]:
+    """Normalize either a compile-time capability mapping or a resolved ServerConfig."""
+
+    if isinstance(server, Mapping):
+        framework_server = bool(server.get("frameworkServer", False))
+        return {
+            "a2a": bool(server.get("a2a", False)),
+            "agui": bool(server.get("agui", False)),
+            "live": bool(server.get("live", False)),
+            "playground": bool(server.get("playground", False)),
+            "frameworkServer": framework_server,
+            "neutralServer": bool(server.get("neutralServer", not framework_server)),
+        }
+    framework_server = bool(getattr(server, "framework_server", False))
+    return {
+        "a2a": bool(getattr(server, "a2a", False)),
+        "agui": bool(getattr(server, "agui", False)),
+        "live": bool(getattr(server, "live", False)),
+        "playground": bool(getattr(getattr(server, "playground", None), "enabled", False)),
+        "frameworkServer": framework_server,
+        "neutralServer": not framework_server,
+    }
+
+
 def _report_capabilities(
     directory: Path,
     listeners: Sequence[Any],
@@ -110,22 +134,22 @@ def _report_capabilities(
 ) -> dict[str, bool]:
     """Collect deterministic capability booleans for embedded executable pruning."""
 
-    framework_server = bool(getattr(server, "framework_server", False))
+    server_flags = _server_capability_flags(server)
     return {
         "durability": _uses_durability(application),
         "compiledUnits": getattr(application, "compiled_units", None) is not None,
         "feedback": _uses_feedback(listeners, application),
         "learning": getattr(application, "skill_learning", None) is not None,
-        "a2a": bool(getattr(server, "a2a", False)) or _uses_a2a(directory, application),
-        "agui": bool(getattr(server, "agui", False)),
-        "live": bool(getattr(server, "live", False)),
+        "a2a": server_flags["a2a"] or _uses_a2a(directory, application),
+        "agui": server_flags["agui"],
+        "live": server_flags["live"],
         "sandboxes": _uses_sandboxes(application),
         "skills": _uses_skills(application),
         "mcp": _uses_mcp(directory, listeners, application),
         "tasks": bool(getattr(application, "tasks", ())) or bool(getattr(application, "crons", ())),
-        "playground": bool(getattr(getattr(server, "playground", None), "enabled", False)),
-        "frameworkServer": framework_server,
-        "neutralServer": not framework_server,
+        "playground": server_flags["playground"],
+        "frameworkServer": server_flags["frameworkServer"],
+        "neutralServer": server_flags["neutralServer"],
     }
 
 

@@ -204,11 +204,14 @@ root_agent = Graph("root", {"first": first}, [Edge(START, "first")])
                     await driver.close()
 
 
-def _client(root, framework):
+def _client(root, framework, *, live_enabled: bool = False):
     """Use SQLite journals with real managed framework drivers and offline models."""
     app = compile_application(root, entrypoint="agent:root_agent", framework=framework)
     api = create_neutral_app(
-        _runtime_driver(app), playground_enabled=False, response_events=response_events_for(app)
+        _runtime_driver(app),
+        playground_enabled=False,
+        live_enabled=live_enabled,
+        response_events=response_events_for(app),
     )
     return TestClient(api)
 
@@ -1210,6 +1213,47 @@ async def charge(topic: str) -> Selection:
             self.assertEqual(
                 client.post(url, json={"output": {"text": "again"}}).status_code, 404
             )
+
+    def test_durable_agent_live_websocket_client_tool_resumes(self) -> None:
+        """Resolve a dur_ client tool over /live WebSocket and return the completed response."""
+        source = '''from pydantic import BaseModel
+from harnest.agent import client_tool
+
+class Selection(BaseModel):
+    text: str
+
+@client_tool
+async def charge(topic: str) -> Selection:
+    """Collect a typed selection from the connected client."""
+    raise AssertionError("client tool must not execute on the server")
+'''
+        for framework in FRAMEWORKS:
+            with self.subTest(framework=framework), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _fixture(root, framework)
+                (root / "tools/charge.py").write_text(source, encoding="utf-8")
+                with _client(root, framework, live_enabled=True) as client:
+                    with client.websocket_connect("/live") as socket:
+                        socket.send_json({"type": "connect"})
+                        socket.receive_json()
+                        socket.send_json({"type": "response.create", "input": "charge"})
+                        while (
+                            requested := socket.receive_json()
+                        )["type"] != "client_tool.requested":
+                            self.assertNotEqual(requested["type"], "error", requested)
+                        tool_id = requested["clientTool"]["id"]
+                        self.assertTrue(tool_id.startswith("dur_"), requested)
+                        socket.send_json({
+                            "type": "client_tool.result",
+                            "requestId": tool_id,
+                            "output": {"text": "picked-live"},
+                        })
+                        while (
+                            completed := socket.receive_json()
+                        )["type"] != "response.completed":
+                            self.assertNotEqual(completed["type"], "error", completed)
+                        self.assertEqual(completed["status"], "completed", completed)
+                        self.assertIn("picked-live", completed["outputText"])
 
 
 class NativeWaitTests(unittest.TestCase):

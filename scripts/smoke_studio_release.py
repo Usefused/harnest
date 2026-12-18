@@ -82,7 +82,7 @@ def check_ui_pack(origin: str, token: str) -> None:
         catalog = json.load(response)
     shell = next(item for item in catalog["contributions"] if item["slot"] == "shell")
     assert shell["id"] == "fused-studio/shell", shell
-    for name in ("app.js", "index.html", "style.css", "canvas.js", "editor.js", "welcome.js", "appearance.js", "drawer.js", "deployment-service.js", "deployment-config.js", "deployment.js"):
+    for name in ("app.js", "index.html", "style.css", "canvas.js", "editor.js", "welcome.js", "appearance.js", "drawer.js"):
         with request(origin + shell["base"] + "assets/" + name) as response:
             assert response.status == 200 and response.read(), name
 

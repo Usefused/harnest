@@ -78,9 +78,17 @@ def _active() -> Execution:
 
 
 def interactive() -> bool:
-    """Park interactive requests only when a framework run owns the checkpoint."""
+    """Park interactive requests only when the root framework run owns the checkpoint."""
     active = current()
-    return bool(active and not active.task and not active.scoped and active.records.tier >= 2)
+    # Nested durable children run under an outer root response; parking the child
+    # checkpoint would hide the prompt from the caller instead of suspending the root.
+    return bool(
+        active
+        and not active.task
+        and not active.scoped
+        and not getattr(active.application, "_child_group", "")
+        and active.records.tier >= 2
+    )
 
 
 async def wait(

@@ -202,23 +202,176 @@ class ApprovalDenialTests(unittest.TestCase):
                     self.assertEqual(self.deny_live(client)["status"], status)
                     self.assertEqual(fixture.entries("refunded"), [])
 
-    def deny_live(self, client: TestClient) -> dict:
-        """Deny one call over a WebSocket and return the event that ends the response."""
+    def live_decision(
+        self, client: TestClient, *, decision: str, expect_durable: bool = False
+    ) -> tuple[dict, dict]:
+        """Submit one approval decision over WebSocket and return the request and completion."""
 
         with client.websocket_connect("/live") as socket:
             socket.send_json({"type": "connect"})
             socket.receive_json()
             socket.send_json({"type": "response.create", "input": "refund"})
-            while (event := socket.receive_json())["type"] != "approval.requested":
-                pass
-            socket.receive_json()
+            while (asked := socket.receive_json())["type"] != "approval.requested":
+                self.assertNotEqual(asked["type"], "error", asked)
+            if expect_durable:
+                self.assertTrue(asked["approval"]["id"].startswith("dur_"), asked)
+            requires = socket.receive_json()
+            self.assertEqual(requires["status"], "requires_action", requires)
             socket.send_json({
-                "type": "approval.decision", "responseId": event["responseId"],
-                "approvalId": event["approval"]["id"], "decision": "deny",
+                "type": "approval.decision",
+                "responseId": asked["responseId"],
+                "approvalId": asked["approval"]["id"],
+                "decision": decision,
             })
+            resolved = socket.receive_json()
+            self.assertEqual(resolved["type"], "approval.resolved", resolved)
+            self.assertEqual(resolved["decision"], decision, resolved)
             while (event := socket.receive_json())["type"] != "response.completed":
                 self.assertNotEqual(event["type"], "error", event)
-            return event
+            return asked, event
+
+    def deny_live(self, client: TestClient) -> dict:
+        """Deny one call over a WebSocket and return the event that ends the response."""
+
+        _asked, event = self.live_decision(client, decision="deny")
+        return event
+
+    def test_durable_agent_live_websocket_approve_and_deny(self) -> None:
+        """Durable agents resolve dur_ approvals over /live for approve, tell_model, and end_run."""
+
+        for framework in FRAMEWORKS:
+            with self.subTest(framework=framework, mode="approve_and_tell_model"):
+                client = self.client(framework, _DECORATED % "", recover=True)
+                _asked, approved = self.live_decision(
+                    client, decision="approve", expect_durable=True
+                )
+                self.assertEqual(approved["status"], "completed", approved)
+                self.assertIn("refunded", approved["outputText"])
+                self.assertEqual(len(fixture.entries("refunded")), 1)
+                _asked, denied = self.live_decision(
+                    client, decision="deny", expect_durable=True
+                )
+                self.assertEqual(denied["status"], "completed", denied)
+                self.assertIn("did not approve", denied["outputText"])
+                self.assertEqual(len(fixture.entries("refunded")), 1)
+            with self.subTest(framework=framework, mode="end_run"):
+                client = self.client(framework, _DECORATED % _END, recover=True)
+                asked, denied = self.live_decision(
+                    client, decision="deny", expect_durable=True
+                )
+                self.assertEqual(denied["status"], "denied", denied)
+                polled = client.get(
+                    f"/responses/{asked['responseId']}",
+                    params={"sessionId": asked["sessionId"]},
+                ).json()
+                self.assertEqual(polled["status"], "denied", polled)
+                self.assertEqual(fixture.entries("refunded"), [])
+
+    def test_expired_approval_closes_plain_agent_response(self) -> None:
+        """Plain agent responses leave requires_action once their approval expires."""
+
+        expiring = _DECORATED % ", timeout_seconds=1"
+        for framework in FRAMEWORKS:
+            for stream in (False, True):
+                with self.subTest(framework=framework, stream=stream):
+                    client = self.client(framework, expiring, recover=False)
+                    if stream:
+                        body = client.post(
+                            "/responses", json={"input": "refund", "stream": True}
+                        ).text
+                        requested = json.loads(
+                            body.split("event: approval.requested\ndata: ")[1].split("\n")[0]
+                        )
+                        response_id = requested["responseId"]
+                        session_id = requested["sessionId"]
+                        approval_id = requested["approval"]["id"]
+                    else:
+                        pending = client.post("/responses", json={"input": "refund"}).json()
+                        self.assertEqual(pending["status"], "requires_action", pending)
+                        response_id = pending["id"]
+                        session_id = pending["sessionId"]
+                        approval_id = pending["requiredAction"]["id"]
+                    final: dict = {}
+                    for _ in range(80):
+                        final = client.get(
+                            f"/responses/{response_id}",
+                            params={"sessionId": session_id},
+                        ).json()
+                        if final.get("status") not in {"requires_action", "in_progress"}:
+                            break
+                        time.sleep(0.05)
+                    self.assertEqual(final.get("status"), "denied", final)
+                    late = client.post(
+                        f"/approvals/{approval_id}", json={"decision": "approve"}
+                    )
+                    self.assertEqual(late.status_code, 409, late.text)
+                    self.assertEqual(fixture.entries("refunded"), [])
+                    again = client.post(
+                        "/responses", json={"input": "hello", "sessionId": session_id}
+                    )
+                    self.assertEqual(again.json()["status"], "completed", again.text)
+
+    def test_durable_child_in_plain_graph_asks_and_continues(self) -> None:
+        """A durable.Agent inside a plain Graph surfaces approvals and resumes later nodes."""
+
+        for framework in FRAMEWORKS:
+            with self.subTest(framework=framework):
+                fixture.JOURNAL.clear()
+                temporary = tempfile.TemporaryDirectory()
+                self.addCleanup(temporary.cleanup)
+                root = Path(temporary.name) / "source"
+                _write(root / "agent.py", "\n".join((
+                    "from harnest import durable",
+                    "from harnest.graph import START, Edge, Event, Graph",
+                    "from _subagent_fixture import model",
+                    _IMPORTS,
+                    _DECORATED % "",
+                    "def summary(answer: str) -> Event:",
+                    "    '''Wrap the child answer so the test observes graph continuation.'''",
+                    "    return Event(message=f'Summary: {answer}')",
+                    f'worker = durable.Agent(name="worker", model=model("{framework}", "lead"), '
+                    'instruction="Call tools.", tools=[refund])',
+                    'root_agent = Graph(name="lead", nodes={"worker": worker, "summary": summary}, '
+                    'edges=[Edge(START, "worker"), Edge("worker", "summary")])',
+                    "",
+                )))
+                _write(root / "instructions.md", "Call tools.\n")
+                _write(root / "agent-card.yaml", "name: Lead\ndescription: Plain graph.\nversion: 0.1.0\n")
+                write_session_store(root)
+                _write(root / "lifecycle/checkpoints.py", f"""
+                    from harnest import lifecycle
+                    from harnest.durability import SQLiteDurabilityStore
+
+                    @lifecycle.storage.durability
+                    def records(): return SQLiteDurabilityStore({str(root / "runs.db")!r})
+                    """)
+                artifact = Path(temporary.name) / "artifact"
+                compile_artifact(root, artifact, framework=framework)
+                with TestClient(
+                    create_fastapi_app(artifact, live_enabled=True),
+                    raise_server_exceptions=False,
+                ) as client:
+                    pending = client.post("/responses", json={"input": "refund"}).json()
+                    self.assertEqual(pending["status"], "requires_action", pending)
+                    self.assertEqual(fixture.entries("refunded"), [])
+                    approved = client.post(
+                        f"/approvals/{pending['requiredAction']['id']}",
+                        json={"decision": "approve"},
+                    ).json()
+                    self.assertEqual(approved["status"], "completed", approved)
+                    self.assertIn("Summary:", approved["outputText"])
+                    self.assertIn("refunded", approved["outputText"])
+                    self.assertEqual(len(fixture.entries("refunded")), 1)
+                    pending_deny = client.post("/responses", json={"input": "refund"}).json()
+                    self.assertEqual(pending_deny["status"], "requires_action", pending_deny)
+                    denied = client.post(
+                        f"/approvals/{pending_deny['requiredAction']['id']}",
+                        json={"decision": "deny"},
+                    ).json()
+                    self.assertEqual(denied["status"], "completed", denied)
+                    self.assertIn("Summary:", denied["outputText"])
+                    self.assertIn("did not approve", denied["outputText"])
+                    self.assertEqual(len(fixture.entries("refunded")), 1)
 
 
 class ApprovalPolicyTests(unittest.TestCase):

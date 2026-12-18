@@ -107,7 +107,7 @@ from .sandbox_catalog import (
 )
 from .server_config import (
     SERVER_CONFIG_FILENAME,
-    load_server_config,
+    load_compile_server_capabilities,
     project_server_config_yaml,
 )
 from .skills import (
@@ -1023,7 +1023,9 @@ def compile_artifact(
                 selection,
                 built.lifecycle_extensions,
                 application=built,
-                server=load_server_config(staging / SERVER_CONFIG_FILENAME),
+                server=load_compile_server_capabilities(
+                    staging / SERVER_CONFIG_FILENAME
+                ),
             )
             file_records = _artifact_file_records(staging)
             extension_records = _compiled_extension_records(

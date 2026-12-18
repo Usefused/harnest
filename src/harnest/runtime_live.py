@@ -22,7 +22,6 @@ from .agent.approval import (
 from .client_tool import (
     ClientToolError,
     InMemoryClientToolStore,
-    PendingClientTool,
 )
 from .logging import get_logger
 from .runtime_continuation import (
@@ -60,17 +59,253 @@ class LiveProtocolError(RuntimeError):
     """Reject a frame that cannot apply to the active live response."""
 
 
+@dataclass(frozen=True, slots=True)
+class _DurableLiveResult:
+    """Carry a persisted durable completion payload back through the live loop."""
+
+    durable: Any
+
+
 @dataclass(slots=True)
 class LiveStreamState:
     """Retain sequence progress so mid-stream errors keep the wire contract."""
 
     events: list[RuntimeEvent] = field(default_factory=list)
     sequence: int = 1
-    pending_approval: PendingApproval | None = field(default=None, repr=False)
+    pending_approval: Any | None = field(default=None, repr=False)
     approval_decision_received: bool = field(default=False, repr=False)
-    pending_client_tool: PendingClientTool | None = field(default=None, repr=False)
+    pending_client_tool: Any | None = field(default=None, repr=False)
     client_tool_result_received: bool = field(default=False, repr=False)
     pending_external: Any | None = field(default=None, repr=False)
+
+
+def _is_durable_action(pending: Any) -> bool:
+    """Report whether a pending approval or client tool is backed by durable storage."""
+
+    action_id = getattr(pending, "id", None)
+    return isinstance(action_id, str) and action_id.startswith("dur_")
+
+
+def _durable_runtime(external_continuations: Any | None) -> Any | None:
+    """Resolve the process-local durable run owner when durability is attached."""
+
+    runtime = getattr(external_continuations, "run_owner", None)
+    # Require durable records before routing any dur_ action away from memory stores.
+    if runtime is None or getattr(runtime, "_records", None) is None:
+        return None
+    return runtime
+
+
+async def _deliver_durable_live_action(
+    external_continuations: Any | None,
+    *,
+    user_id: str,
+    action_id: str,
+    value: Any,
+    action: str,
+) -> tuple[Any, Any]:
+    """Commit one owner-scoped durable approval or client-tool answer from a live socket."""
+
+    from ._wake import deliver
+
+    runtime = _durable_runtime(external_continuations)
+    if runtime is None:
+        if action == "client_tool":
+            raise ClientToolError("Client tool request not found")
+        raise KeyError("approval not found")
+    try:
+        row = await deliver(
+            runtime._records,
+            runtime._application_id,
+            user_id,
+            "",
+            action_id,
+            value,
+            action=action,
+        )
+    except ValueError as exc:
+        raise ClientToolError("Invalid client tool result") from exc
+    if row is None:
+        if action == "client_tool":
+            raise ClientToolError("Client tool request is no longer pending")
+        raise ApprovalEnforcementError("approval is no longer pending")
+    return runtime, row
+
+
+async def _read_durable_wait_boundary(
+    runtime: Any, scope: Any, action_id: str
+) -> tuple[str, Any] | None:
+    """Load the public prompt for a newly parked durable approval or client tool."""
+
+    from ._record_checkpoints import digest
+    from ._wake import boundary
+
+    lookup = digest(scope.application_id, scope.user_id, action_id)
+    ref = await runtime._records.get_record("wait_lookup", lookup)
+    if ref is None:
+        return None
+    row = await runtime._records.get_record(ref.value["kind"], ref.value["key"])
+    if (
+        row is None
+        or row.value["session"] != scope.session_id
+        or row.value["run"] != scope.run_id
+    ):
+        return None
+    # A consumed wait belongs to a run that is already transitioning back to running.
+    if "payload" in row.value:
+        return None
+    return boundary(row.value)
+
+
+async def _read_durable_live_boundary(
+    runtime: Any, scope: Any, *, answered_id: str
+) -> tuple[str, Any] | None:
+    """Inspect a resumed durable checkpoint for the next live boundary or terminal state."""
+
+    from .checkpoint import get_durable_run_result
+    from .external_continuation import PendingExternalContinuation
+
+    run = await runtime._checkpoints.get_run(scope=scope)
+    if run is None:
+        return ("error", RuntimeError("Durable response not found"))
+    if run.status == "running":
+        return None
+    if run.status == "waiting":
+        return await _read_waiting_durable_boundary(
+            runtime, scope, run.pending_action, answered_id=answered_id,
+            pending_external_cls=PendingExternalContinuation,
+        )
+    if run.status == "completed":
+        durable = await get_durable_run_result(runtime._checkpoints, scope=scope)
+        if durable is None:
+            return ("error", RuntimeError("Durable response unavailable"))
+        return ("durable_result", _DurableLiveResult(durable))
+    if run.status == "cancelled":
+        return ("error", LiveResponseCancelled())
+    return ("error", RuntimeError("Invocation failed"))
+
+
+async def _read_waiting_durable_boundary(
+    runtime: Any,
+    scope: Any,
+    pending_action: Any,
+    *,
+    answered_id: str,
+    pending_external_cls: Any,
+) -> tuple[str, Any] | None:
+    """Translate a waiting durable checkpoint into a live suspension or wake retry."""
+
+    if pending_action is None:
+        return None
+    # If recovery has not claimed the answered wait yet, wake again before re-polling.
+    if pending_action.action_id == answered_id:
+        await runtime.wake_due()
+        return None
+    if pending_action.type == "external_continuation":
+        return (
+            "external_continuation",
+            pending_external_cls(pending_action.action_id, pending_action.capability),
+        )
+    return await _read_durable_wait_boundary(runtime, scope, pending_action.action_id)
+
+
+async def _poll_durable_live_boundary(
+    runtime: Any, scope: Any, *, answered_id: str, deadline: float
+) -> tuple[str, Any]:
+    """Wait until a resumed durable run reaches its next wait or terminal state."""
+
+    while True:
+        boundary = await _read_durable_live_boundary(
+            runtime, scope, answered_id=answered_id
+        )
+        if boundary is not None:
+            return boundary
+        if asyncio.get_running_loop().time() >= deadline:
+            raise asyncio.TimeoutError
+        await asyncio.sleep(0.02)
+
+
+async def _await_durable_live_boundary(
+    run: ApprovalRun,
+    runtime: Any,
+    *,
+    user_id: str,
+    session_id: str,
+    response_id: str,
+    action_id: str,
+    action: str,
+    row: Any,
+    deadline: float,
+) -> None:
+    """Wake a parked durable run and forward its next boundary onto the live queue."""
+
+    from ._wake import rejected
+    from .checkpoint import RunScope
+
+    try:
+        await runtime.wake_due()
+        # An end_run denial closes the durable wait without re-entering the framework.
+        if action == "approval" and rejected(row.value):
+            run.notifications.put_nowait(("error", ApprovalDenied("approval was denied")))
+            return
+        scope = RunScope(runtime._application_id, user_id, session_id, response_id)
+        boundary = await _poll_durable_live_boundary(
+            runtime, scope, answered_id=action_id, deadline=deadline
+        )
+        run.notifications.put_nowait(boundary)
+    except asyncio.CancelledError:
+        raise
+    except BaseException as exc:
+        run.notifications.put_nowait(("error", exc))
+
+
+def _start_durable_live_resume(
+    run: ApprovalRun,
+    runtime: Any,
+    *,
+    user_id: str,
+    session_id: str,
+    response_id: str,
+    action_id: str,
+    action: str,
+    row: Any,
+    deadline: float,
+) -> None:
+    """Attach durable resume tracking to run.task so socket cancellation cleans it up."""
+
+    run.task = asyncio.create_task(
+        _await_durable_live_boundary(
+            run,
+            runtime,
+            user_id=user_id,
+            session_id=session_id,
+            response_id=response_id,
+            action_id=action_id,
+            action=action,
+            row=row,
+            deadline=deadline,
+        )
+    )
+
+
+def _durable_completed_payload(
+    durable: Any,
+    *,
+    response_id: str,
+    session_id: str,
+    sequence: int,
+    request_id: str | None,
+) -> dict[str, Any]:
+    """Adapt a persisted DurableRunResult to the live response.completed wire frame."""
+
+    completed = durable.completed_payload(response_id, session_id)
+    completed.pop("id", None)
+    completed["type"] = "response.completed"
+    completed["sequence"] = sequence
+    completed["responseId"] = response_id
+    if request_id is not None:
+        completed["requestId"] = request_id
+    return completed
 
 
 async def _consume_live_run(
@@ -81,12 +316,13 @@ async def _consume_live_run(
     inbound_frames: asyncio.Queue[Any],
     client_tools: InMemoryClientToolStore,
     response_statuses: InMemoryResponseStatusStore,
+    external_continuations: Any | None,
     deadline: float,
     request_timeout: float,
     response_id: str,
     session_id: str,
     request_id: str | None,
-) -> InvocationResult | None:
+) -> InvocationResult | _DurableLiveResult | None:
     """Forward run boundaries until the live response completes or suspends."""
 
     active_deadline = deadline
@@ -146,9 +382,11 @@ async def _consume_live_run(
                 websocket,
                 value,
                 state,
+                run=run,
                 inbound_frames=inbound_frames,
                 client_tools=client_tools,
                 response_statuses=response_statuses,
+                external_continuations=external_continuations,
                 deadline=active_deadline,
                 response_id=response_id,
                 session_id=session_id,
@@ -158,7 +396,7 @@ async def _consume_live_run(
             continue
         if kind == "error":
             raise value
-        if kind == "result":
+        if kind in {"result", "durable_result"}:
             return value
         raise RuntimeError("unexpected approval run notification")
 
@@ -274,12 +512,14 @@ async def _send_pending_approval(
 
 async def _consume_client_tool(
     websocket: Any,
-    pending: PendingClientTool,
+    pending: Any,
     state: LiveStreamState,
     *,
+    run: ApprovalRun,
     inbound_frames: asyncio.Queue[Any],
     client_tools: InMemoryClientToolStore,
     response_statuses: InMemoryResponseStatusStore,
+    external_continuations: Any | None,
     deadline: float,
     response_id: str,
     session_id: str,
@@ -291,7 +531,7 @@ async def _consume_client_tool(
     state.client_tool_result_received = False
     response_statuses.record(
         response_id=response_id,
-        user_id=pending.user_id,
+        user_id=run.user_id,
         session_id=session_id,
         payload=client_requires_action_payload(
             pending,
@@ -314,9 +554,29 @@ async def _consume_client_tool(
             pending, inbound_frames, deadline=deadline
         )
         if received:
-            await client_tools.submit(
-                pending.id, user_id=pending.user_id, output=output
-            )
+            if _is_durable_action(pending):
+                runtime, row = await _deliver_durable_live_action(
+                    external_continuations,
+                    user_id=run.user_id,
+                    action_id=pending.id,
+                    value=output,
+                    action="client_tool",
+                )
+                _start_durable_live_resume(
+                    run,
+                    runtime,
+                    user_id=run.user_id,
+                    session_id=session_id,
+                    response_id=response_id,
+                    action_id=pending.id,
+                    action="client_tool",
+                    row=row,
+                    deadline=deadline,
+                )
+            else:
+                await client_tools.submit(
+                    pending.id, user_id=pending.user_id, output=output
+                )
     finally:
         state.pending_client_tool = None
         state.client_tool_result_received = False
@@ -324,7 +584,7 @@ async def _consume_client_tool(
 
 
 async def _client_tool_result(
-    pending: PendingClientTool,
+    pending: Any,
     inbound_frames: asyncio.Queue[Any],
     *,
     deadline: float,
@@ -341,6 +601,9 @@ async def _client_tool_result(
     remaining = deadline - asyncio.get_running_loop().time()
     if remaining <= 0:
         raise asyncio.TimeoutError
+    # Durable client tools have no in-memory future; wait directly for the socket frame.
+    if _is_durable_action(pending):
+        return True, await asyncio.wait_for(inbound_frames.get(), timeout=remaining)
     receive = asyncio.create_task(inbound_frames.get())
     try:
         done, _ = await asyncio.wait(
@@ -537,6 +800,37 @@ def _record_transport_loss(
     )
 
 
+def _route_live_approval(
+    frame: Any,
+    *,
+    approval: Any,
+    response_id: str,
+    state: LiveStreamState,
+    approval_store: InMemoryApprovalStore,
+    user_id: str,
+) -> tuple[Any, str]:
+    """Validate and stage one pending live approval decision for memory or durable delivery."""
+
+    if state.approval_decision_received:
+        raise ApprovalEnforcementError("approval decision was already submitted")
+    decision = _live_approval_decision(
+        frame, response_id=response_id, approval_id=approval.id
+    )
+    # Durable approvals are delivered asynchronously through durable storage.
+    committed = (
+        approval
+        if _is_durable_action(approval)
+        else approval_store.decide(
+            approval.id,
+            user_id=user_id,
+            decision=decision,
+            deliver=False,
+        )
+    )
+    state.approval_decision_received = True
+    return committed, decision
+
+
 def _route_active_frame(
     frame: Any,
     *,
@@ -545,7 +839,7 @@ def _route_active_frame(
     inbound_frames: asyncio.Queue[Any],
     approval_store: InMemoryApprovalStore,
     user_id: str,
-) -> tuple[PendingApproval, str] | None:
+) -> tuple[Any, str] | None:
     """Route one active-response frame without allowing stale cancellation."""
 
     if frame == {"type": "session.close"}:
@@ -560,19 +854,14 @@ def _route_active_frame(
         raise LiveResponseCancelled
     approval = state.pending_approval
     if approval is not None:
-        if state.approval_decision_received:
-            raise ApprovalEnforcementError("approval decision was already submitted")
-        decision = _live_approval_decision(
-            frame, response_id=response_id, approval_id=approval.id
-        )
-        committed = approval_store.decide(
-            approval.id,
+        return _route_live_approval(
+            frame,
+            approval=approval,
+            response_id=response_id,
+            state=state,
+            approval_store=approval_store,
             user_id=user_id,
-            decision=decision,
-            deliver=False,
         )
-        state.approval_decision_received = True
-        return committed, decision
     pending = state.pending_client_tool
     if pending is None:
         raise LiveProtocolError(
@@ -596,19 +885,88 @@ async def _settle_cancelled_task(task: asyncio.Task[Any]) -> None:
     await asyncio.gather(task, return_exceptions=True)
 
 
+async def _commit_live_approval(
+    websocket: Any,
+    *,
+    pending: Any,
+    decision: str,
+    approval_run: ApprovalRun,
+    approval_store: InMemoryApprovalStore,
+    response_statuses: InMemoryResponseStatusStore,
+    external_continuations: Any | None,
+    state: LiveStreamState,
+    response_id: str,
+    user_id: str,
+    session_id: str,
+    metadata: Mapping[str, Any],
+    request_id: str | None,
+    deadline: float,
+) -> None:
+    """Acknowledge a live approval decision and deliver it to memory or durable state."""
+
+    durable_delivery: tuple[Any, Any] | None = None
+    if _is_durable_action(pending):
+        durable_delivery = await _deliver_durable_live_action(
+            external_continuations,
+            user_id=user_id,
+            action_id=pending.id,
+            value=decision,
+            action="approval",
+        )
+    await websocket.send_json(
+        _approval_resolved_payload(
+            response_id=response_id,
+            session_id=session_id,
+            approval_id=pending.id,
+            decision=decision,
+            sequence=state.sequence,
+        )
+    )
+    state.sequence += 1
+    response_statuses.begin(
+        response_id=response_id,
+        user_id=user_id,
+        session_id=session_id,
+        metadata=metadata,
+        request_id=request_id,
+    )
+    state.pending_approval = None
+    state.approval_decision_received = False
+    # Delivery happens after the acknowledgement so resumed output
+    # cannot overtake confirmation on the shared socket.
+    if durable_delivery is not None:
+        runtime, row = durable_delivery
+        _start_durable_live_resume(
+            approval_run,
+            runtime,
+            user_id=user_id,
+            session_id=session_id,
+            response_id=response_id,
+            action_id=pending.id,
+            action="approval",
+            row=row,
+            deadline=deadline,
+        )
+    else:
+        approval_store.deliver_decision(pending, decision)  # type: ignore[arg-type]
+
+
 async def _drive_live_response(
     websocket: Any,
     execution: asyncio.Task[None],
     *,
+    approval_run: ApprovalRun,
     response_id: str,
     state: LiveStreamState,
     inbound_frames: asyncio.Queue[Any],
     approval_store: InMemoryApprovalStore,
     response_statuses: InMemoryResponseStatusStore,
+    external_continuations: Any | None,
     user_id: str,
     session_id: str,
     metadata: Mapping[str, Any],
     request_id: str | None,
+    deadline: float,
 ) -> None:
     """Keep receiving control frames while one response owns the send stream."""
 
@@ -632,28 +990,22 @@ async def _drive_live_response(
             )
             if approval is not None:
                 pending, decision = approval
-                await websocket.send_json(
-                    _approval_resolved_payload(
-                        response_id=response_id,
-                        session_id=session_id,
-                        approval_id=pending.id,
-                        decision=decision,
-                        sequence=state.sequence,
-                    )
-                )
-                state.sequence += 1
-                response_statuses.begin(
+                await _commit_live_approval(
+                    websocket,
+                    pending=pending,
+                    decision=decision,
+                    approval_run=approval_run,
+                    approval_store=approval_store,
+                    response_statuses=response_statuses,
+                    external_continuations=external_continuations,
+                    state=state,
                     response_id=response_id,
                     user_id=user_id,
                     session_id=session_id,
                     metadata=metadata,
                     request_id=request_id,
+                    deadline=deadline,
                 )
-                state.pending_approval = None
-                state.approval_decision_received = False
-                # Delivery happens after the acknowledgement so resumed output
-                # cannot overtake confirmation on the shared socket.
-                approval_store.deliver_decision(pending, decision)
             receive = asyncio.create_task(websocket.receive_json())
     finally:
         await _settle_cancelled_task(receive)
@@ -780,6 +1132,7 @@ async def _execute_live_response(
     semaphore: asyncio.Semaphore,
     client_tools: InMemoryClientToolStore,
     response_statuses: InMemoryResponseStatusStore,
+    external_continuations: Any | None,
     deadline: float,
     request_timeout: float,
     response_id: str,
@@ -799,6 +1152,7 @@ async def _execute_live_response(
                 inbound_frames=inbound_frames,
                 client_tools=client_tools,
                 response_statuses=response_statuses,
+                external_continuations=external_continuations,
                 deadline=deadline,
                 request_timeout=request_timeout,
                 response_id=response_id,
@@ -826,17 +1180,27 @@ async def _execute_live_response(
         )
         await websocket.send_json(denied)
         return
-    require_customer_facing_output(result.text, result.result)
-    completed = completed_payload(
-        response_id=response_id,
-        session_id=session_id,
-        sequence=state.sequence,
-        events=state.events,
-        text=result.text,
-        metadata=metadata,
-        result=result.result,
-        request_id=request_id,
-    )
+    if isinstance(result, _DurableLiveResult):
+        require_customer_facing_output(result.durable.text, result.durable.result)
+        completed = _durable_completed_payload(
+            result.durable,
+            response_id=response_id,
+            session_id=session_id,
+            sequence=state.sequence,
+            request_id=request_id,
+        )
+    else:
+        require_customer_facing_output(result.text, result.result)
+        completed = completed_payload(
+            response_id=response_id,
+            session_id=session_id,
+            sequence=state.sequence,
+            events=state.events,
+            text=result.text,
+            metadata=metadata,
+            result=result.result,
+            request_id=request_id,
+        )
     await response_statuses.publish(
         response_id=response_id,
         user_id=run.user_id,
@@ -912,6 +1276,7 @@ async def serve_live_frame(
             semaphore=semaphore,
             client_tools=client_tool_store,
             response_statuses=response_statuses,
+            external_continuations=external_continuations,
             deadline=deadline,
             request_timeout=request_timeout,
             response_id=response_id,
@@ -924,15 +1289,18 @@ async def serve_live_frame(
         await _drive_live_response(
             websocket,
             execution,
+            approval_run=approval_run,
             response_id=response_id,
             state=state,
             inbound_frames=inbound_frames,
             approval_store=approval_store,
             response_statuses=response_statuses,
+            external_continuations=external_continuations,
             user_id=session.user_id,
             session_id=session.id,
             metadata=metadata,
             request_id=request_id,
+            deadline=deadline,
         )
     except LiveResponseCancelled:
         if state.pending_external is not None:

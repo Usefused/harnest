@@ -232,6 +232,49 @@ def validate_server_config_template(path: str | Path) -> None:
     _load_server_config(path, None)
 
 
+def load_compile_server_capabilities(path: str | Path) -> dict[str, bool]:
+    """Read transport capability flags at compile time without requiring deployment env vars.
+
+    Unresolved ``${ENV}`` references stay conservatively enabled so embedded executable
+    pruning never removes a transport or server surface that runtime configuration may enable.
+    """
+
+    root = _read_yaml(Path(path))
+    if not isinstance(root, Mapping):
+        raise ServerConfigError(f"{path}: server.yaml must be a mapping")
+    playground_raw = root.get("playground")
+    playground_value = (
+        playground_raw.get("enabled") if isinstance(playground_raw, Mapping) else False
+    )
+    framework_raw = root.get("frameworkServer", False)
+    # A dynamic ${ENV} frameworkServer toggle can select either surface at runtime.
+    framework_dynamic = _is_environment_reference(framework_raw)
+    framework_server = True if framework_dynamic else bool(framework_raw)
+    neutral_server = True if framework_dynamic else not framework_server
+    return {
+        "a2a": _compile_boolean_capability(root.get("a2a", False)),
+        "agui": _compile_boolean_capability(root.get("agui", False)),
+        "live": _compile_boolean_capability(root.get("live", False)),
+        "playground": _compile_boolean_capability(playground_value),
+        "frameworkServer": framework_server,
+        "neutralServer": neutral_server,
+    }
+
+
+def _is_environment_reference(value: Any) -> bool:
+    """Report whether a validated scalar uses exact ``${NAME}`` deferral syntax."""
+
+    return isinstance(value, str) and _ENVIRONMENT_REFERENCE_PATTERN.match(value) is not None
+
+
+def _compile_boolean_capability(value: Any) -> bool:
+    """Keep env-deferred booleans enabled during compile-time pruning."""
+
+    if _is_environment_reference(value):
+        return True
+    return bool(value)
+
+
 def _load_server_config(
     path: str | Path,
     environment: Mapping[str, str] | None,

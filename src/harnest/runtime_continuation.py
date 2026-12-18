@@ -42,6 +42,90 @@ def _is_loaded_exception(
     return isinstance(cls, type) and isinstance(exc, cls)
 
 
+def _contains_loaded_exception(
+    exc: BaseException, module_name: str, class_name: str
+) -> bool:
+    """Match an optional exception directly or inside an exception group."""
+
+    if _is_loaded_exception(exc, module_name, class_name):
+        return True
+    # Parallel tool runs can surface expirations inside a task-group exception group.
+    if isinstance(exc, BaseExceptionGroup):
+        return any(
+            _contains_loaded_exception(sub, module_name, class_name)
+            for sub in exc.exceptions
+        )
+    return False
+
+
+def _expired_action_payload(
+    request: InvocationRequest, exc: BaseException
+) -> dict[str, Any] | None:
+    """Build a terminal receipt only for expired approvals or timed-out client tools."""
+
+    # Approval timeouts default to deny, so closing an expired prompt records denied.
+    if _contains_loaded_exception(exc, "harnest.agent.approval", "ApprovalExpired"):
+        return {
+            "id": request.invocation_id,
+            "sessionId": request.session_id,
+            "status": "denied",
+            "outputText": "",
+            "output": [],
+            "metadata": dict(request.metadata),
+        }
+    # A timed-out client tool cannot resume its suspended turn, so close it as failed.
+    if _contains_loaded_exception(
+        exc, "harnest.client_tool", "ClientToolError"
+    ) and isinstance(exc.__cause__, asyncio.TimeoutError):
+        return {
+            "id": request.invocation_id,
+            "sessionId": request.session_id,
+            "status": "failed",
+            "error": {"code": "invocation_failed"},
+            "outputText": "",
+            "output": [],
+            "metadata": dict(request.metadata),
+        }
+    return None
+
+
+async def _close_expired_action_status(
+    response_statuses: InMemoryResponseStatusStore | None,
+    request: InvocationRequest,
+    exc: BaseException,
+) -> None:
+    """Close a detached requires_action receipt after its approval or tool expires."""
+
+    # Live sockets stay attached to run.notifications and publish their own terminal state.
+    if response_statuses is None or request.transport == "live":
+        return
+    payload = _expired_action_payload(request, exc)
+    if payload is None:
+        return
+    try:
+        current = response_statuses.get(
+            response_id=request.invocation_id,
+            user_id=request.user_id,
+            session_id=request.session_id,
+        )
+    except KeyError:
+        return
+    # Never overwrite a receipt that already moved past its suspended action.
+    if current.get("status") != "requires_action":
+        return
+    try:
+        await response_statuses.publish(
+            response_id=request.invocation_id,
+            user_id=request.user_id,
+            session_id=request.session_id,
+            payload=payload,
+            require_existing=True,
+        )
+    except KeyError:
+        # Session deletion can remove the receipt before expiration finishes unwinding.
+        return
+
+
 def _parked_wait_boundary(exc: BaseException) -> tuple[str, Any]:
     """Build the boundary tuple for a Parked wait from the already-loaded _wake module."""
 
@@ -404,6 +488,7 @@ def start_approval_run(
                         run.notifications.put_nowait(("error", arm_exc))
             else:
                 run.notifications.put_nowait(("error", exc))
+                await _close_expired_action_status(response_statuses, request, exc)
         else:
             run.notifications.put_nowait(("result", result))
 

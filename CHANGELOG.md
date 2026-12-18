@@ -8,6 +8,7 @@
 - `GET /responses/{id}` no longer returns 404 while a waiting response wakes up, and reports `cancelled` instead of `failed` after a restart.
 - On ADK, the answer of a recovered graph no longer contains the values of earlier steps.
 - On ADK, the first model call no longer blocks other requests while LiteLLM is imported.
+- Fixed three human-in-the-loop approval and durability issues across ADK and LangGraph: a durable agent inside a plain graph now surfaces approvals and client tools cleanly instead of hanging, WebSocket `/live` now routes and resumes durable (`dur_*`) approvals and client tools, and expired approvals or client tools on plain agents now close `requires_action` responses to terminal `denied` / `failed` states.
 
 ## [0.5.0](https://github.com/Usefused/harnest/compare/v0.4.0...v0.5.0) (2026-12-18)
 

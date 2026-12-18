@@ -2728,6 +2728,30 @@ class ClientToolTransportTests(unittest.TestCase):
         )
         self.assertEqual(polled.json()["status"], "failed")
 
+    def test_expired_client_tool_closes_http_response(self):
+        """An HTTP client-tool requires_action transitions to failed once its timeout fires."""
+
+        import time
+
+        app = create_neutral_app(ExpiringClientToolDriver(), request_timeout=5)
+        with TestClient(app) as client:
+            client.post("/sessions", json={"id": "expiring-http-client"})
+            pending = client.post(
+                "/responses",
+                json={"input": "https://example.test", "sessionId": "expiring-http-client"},
+            ).json()
+            self.assertEqual(pending["status"], "requires_action", pending)
+            polled: dict = {}
+            for _ in range(80):
+                polled = client.get(
+                    f"/responses/{pending['id']}",
+                    params={"sessionId": "expiring-http-client"},
+                ).json()
+                if polled.get("status") != "requires_action":
+                    break
+                time.sleep(0.05)
+        self.assertEqual(polled.get("status"), "failed", polled)
+
     def test_approved_client_tool_resumes_through_both_boundaries(self):
         app = create_neutral_app(ApprovedClientToolDriver())
         with TestClient(app) as client:

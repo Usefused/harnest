@@ -246,6 +246,7 @@ def _a2a_task_app(
     continuations.bind_driver(pipeline)
     app = create_neutral_app(
         pipeline,
+        a2a_enabled=True,
         playground_enabled=False,
         a2a_task_store=HarnestA2ATaskStore(
             store, application_id=application_id
