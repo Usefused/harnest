@@ -6,7 +6,7 @@ COMPILED_HELPDESK ?= $(CURDIR)/.harnest/helpdesk
 AGENT_URL ?= http://127.0.0.1:1907
 DEMO_SESSION_ID ?= demo-session
 
-.PHONY: test test-python test-unit test-integration test-e2e test-live quality complexity lint codebase-map typing-quality skill-quality format-check vet schemas plan dry-run validate-examples example-install compile-example serve-example demo-agent demo-session demo-response demo-stream example-test example-smoke example-eval example-all live-run live-test
+.PHONY: test test-python test-unit test-integration test-e2e test-live test-feature quality complexity lint codebase-map typing-quality skill-quality format-check vet schemas plan dry-run validate-examples example-install compile-example serve-example demo-agent demo-session demo-response demo-stream example-test example-smoke example-eval example-all live-run live-test
 
 .PHONY: test-go quality-checks
 
@@ -29,6 +29,9 @@ test-e2e:
 
 test-live:
 	$(PYTHON) scripts/run_python_tests.py live
+
+test-feature:
+	$(PYTHON) scripts/run_python_tests.py feature
 
 quality: test-python quality-checks
 

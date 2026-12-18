@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -16,6 +17,9 @@ TIERS = ("unit", "integration", "e2e", "live")
 _ROOT = Path(__file__).resolve().parents[1]
 _TEST_ROOT = _ROOT / "tests" / "python"
 _MANIFEST = _TEST_ROOT / "suites.json"
+# One folder per product feature. Folders are the classification, so no manifest lists them.
+FEATURE = "feature"
+_FEATURE_ROOT = _ROOT / "tests" / "features"
 
 
 class TestSuiteManifestError(ValueError):
@@ -255,6 +259,68 @@ def shard_tests(
     return result
 
 
+def feature_tests(
+    shard: tuple[int, int] = (1, 1), root: Path = _FEATURE_ROOT
+) -> list[unittest.TestCase]:
+    """Load every feature's scenarios, or the test classes that belong to one CI worker."""
+
+    modules = sorted(root.glob("*/test_feature_*.py"))
+    sys.path[:0] = [str(path.parent) for path in modules]
+    tests = _tests(unittest.defaultTestLoader.loadTestsFromNames([path.stem for path in modules]))
+    classes = sorted({test.id().rsplit(".", 1)[0] for test in tests})
+    # A class is one framework and setup. Dealing them out keeps the workers even.
+    mine = set(classes[shard[0] - 1 :: shard[1]])
+    return [test for test in tests if test.id().rsplit(".", 1)[0] in mine]
+
+
+class _Recorder(unittest.TestResult):
+    """Remember one test's outcome, so it can be reported in order later."""
+
+    def __init__(self) -> None:
+        """Start without any outcome."""
+        super().__init__()
+        self.outcomes: list[tuple[str, tuple[object, ...]]] = []
+
+    def addSuccess(self, *outcome: object) -> None:
+        """Remember a pass."""
+        self.outcomes.append(("addSuccess", outcome))
+
+    def addSkip(self, *outcome: object) -> None:
+        """Remember a skip and its reason."""
+        self.outcomes.append(("addSkip", outcome))
+
+    def addFailure(self, *outcome: object) -> None:
+        """Remember a failure."""
+        super().addFailure(*outcome)  # type: ignore[arg-type]
+        self.outcomes.append(("addFailure", outcome))
+
+    def addError(self, *outcome: object) -> None:
+        """Remember an error."""
+        super().addError(*outcome)  # type: ignore[arg-type]
+        self.outcomes.append(("addError", outcome))
+
+
+class ConcurrentSuite(unittest.TestSuite):
+    """Run independent scenarios at the same time. They mostly wait for other processes."""
+
+    def run(self, result: unittest.TestResult, debug: bool = False) -> unittest.TestResult:
+        """Run all tests and report each one as if they had run in order."""
+
+        def run_one(test: unittest.TestCase) -> tuple[unittest.TestCase, _Recorder]:
+            own = _Recorder()
+            test.run(own)
+            return test, own
+
+        with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+            for test, own in pool.map(run_one, _tests(self)):
+                result.startTest(test)
+                for name, outcome in own.outcomes:
+                    getattr(result, name)(*outcome)
+                result.stopTest(test)
+        unittest.case.doModuleCleanups()
+        return result
+
+
 def _parser() -> argparse.ArgumentParser:
     """Build the small command surface used by Make and CI."""
 
@@ -263,7 +329,7 @@ def _parser() -> argparse.ArgumentParser:
         "tiers",
         nargs="*",
         metavar="TIER",
-        help="test tiers to run (default: all)",
+        help="test tiers to run: unit, integration, e2e, live, feature (default: all)",
     )
     parser.add_argument(
         "--shard", type=int, nargs=2, metavar=("INDEX", "COUNT"),
@@ -291,10 +357,25 @@ def _install_import_paths() -> None:
 def _selected_tiers(tiers: list[str]) -> tuple[str, ...]:
     """Validate tier names before selecting any workers or importing test modules."""
     requested = tiers or ["all"]
-    unknown = sorted(set(requested) - {*TIERS, "all"})
+    unknown = sorted(set(requested) - {*TIERS, FEATURE, "all"})
     if unknown:
         raise TestSuiteManifestError(f"unknown test tiers: {', '.join(unknown)}")
-    return TIERS if "all" in requested else tuple(dict.fromkeys(requested))
+    return (*TIERS, FEATURE) if "all" in requested else tuple(dict.fromkeys(requested))
+
+
+def _load(
+    selected: tuple[str, ...], shard: list[int] | None
+) -> dict[str, list[unittest.TestCase]]:
+    """Load the selected tiers, or one CI worker's share of them."""
+
+    tiers = tuple(tier for tier in selected if tier != FEATURE)
+    classified = classified_tests(load_manifest(), selected=tiers)
+    index, count = shard or (1, 1)
+    if shard:
+        classified = shard_tests(classified, index, count)
+    if FEATURE in selected:
+        classified[FEATURE] = feature_tests((index, count))
+    return classified
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -304,9 +385,7 @@ def main(argv: list[str] | None = None) -> int:
     _install_import_paths()
     try:
         selected = _selected_tiers(arguments.tiers)
-        classified = classified_tests(load_manifest(), selected=selected)
-        if arguments.shard:
-            classified = shard_tests(classified, *arguments.shard)
+        classified = _load(selected, arguments.shard)
     except (OSError, json.JSONDecodeError, TestSuiteManifestError) as error:
         print(f"invalid Python test suite manifest: {error}", file=sys.stderr)
         return 2
@@ -315,8 +394,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{tier}: {len(classified[tier])}")
         return 0
     suite = unittest.TestSuite(
-        test for tier in selected for test in classified[tier]
+        test for tier in selected if tier != FEATURE for test in classified[tier]
     )
+    suite.addTest(ConcurrentSuite(classified.get(FEATURE, ())))
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     return 0 if result.wasSuccessful() else 1
 
