@@ -7,8 +7,8 @@ from starlette.exceptions import HTTPException
 
 from ._journal import prefix
 from ._record_checkpoints import digest
-from ._wake import boundary, deliver, rejected
-from .checkpoint import RunScope
+from ._wake import boundary, deliver, discard_waits, rejected
+from .checkpoint import CheckpointConflictError, RunScope
 from .runtime_continuation import json_client_requires_action, json_requires_action
 
 
@@ -49,6 +49,71 @@ async def pending(
         "output": [],
         "metadata": {},
     }
+
+
+async def has_boundary(coordinator: Any, user: str, session: str, identity: str) -> bool:
+    """Tell whether another read of this run will find it working or finished."""
+    runtime = owner(coordinator)
+    if runtime is None or runtime._records is None:
+        return False
+    run = await runtime._checkpoints.get_run(
+        scope=RunScope(runtime._application_id, user, session, identity)
+    )
+    return run is not None and run.status != "waiting"
+
+
+async def stopped_elsewhere(coordinator: Any, user: str, session: str, identity: str) -> bool:
+    """Tell a run that its user stopped through another server from one that failed here."""
+    runtime = owner(coordinator)
+    if runtime is None or runtime._records is None:
+        return False
+    return await runtime.was_cancelled(RunScope(runtime._application_id, user, session, identity))
+
+
+async def cancel(coordinator: Any, user: str, session: str, identity: str) -> dict[str, Any]:
+    """Stop one response for its user, on whichever server it runs or waits."""
+    runtime = owner(coordinator)
+    if runtime is None or runtime._records is None:
+        raise HTTPException(404, "Response not found")
+    scope = RunScope(runtime._application_id, user, session, identity)
+    stream = runtime.kept_stream(scope)
+    # Commit first: from here on, no server can save another step or result.
+    if not await _commit_cancelled(runtime, scope) and stream is None:
+        raise HTTPException(404, "Response not found")
+    await discard_waits(
+        runtime._records, scope.application_id, prefix(scope.application_id, user, session, identity),
+        task=False,
+    )
+    if stream is not None:
+        await stream.cancel()
+    else:
+        await runtime.revoke_owner(scope)
+    await runtime._publish_terminal(scope)
+    receipt = {
+        "id": identity, "sessionId": session, "status": "cancelled",
+        "outputText": "", "output": [], "metadata": {},
+    }
+    return await coordinator.record_response(
+        receipt, response_id=identity, user_id=user, session_id=session
+    )
+
+
+async def _commit_cancelled(runtime: Any, scope: RunScope) -> bool:
+    """Move an unfinished run to its final state, or report that there is none."""
+    while True:
+        run = await runtime._checkpoints.get_run(scope=scope)
+        if run is None:
+            return False
+        if run.status not in {"running", "waiting"}:
+            raise HTTPException(409, "Response has already ended")
+        try:
+            await runtime._checkpoints.transition(
+                scope=scope, expected_status=run.status, status="cancelled"
+            )
+            return True
+        except CheckpointConflictError:
+            # It went from working to waiting, or ended. Decide again from its new state.
+            continue
 
 
 async def _prompt(runtime: Any, scope: RunScope, action_id: str) -> dict[str, Any] | None:

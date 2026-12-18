@@ -75,6 +75,15 @@ async def start_runtime_pipeline(driver: RuntimeDriver) -> None:
         await starter()
 
 
+async def hand_over_runs(driver: RuntimeDriver) -> None:
+    """Let other servers continue unfinished runs before this pipeline closes."""
+
+    continuations = getattr(driver, "external_continuations", None)
+    owner = getattr(continuations, "run_owner", None)
+    if owner is not None:
+        await owner.hand_over()
+
+
 def _with_storage(
     driver: RuntimeDriver, capabilities: RuntimeCapabilities
 ) -> RuntimeDriver:
@@ -115,4 +124,4 @@ def _session_context_store(
     return candidate if isinstance(candidate, SessionStore) else None
 
 
-__all__ = ["build_runtime_pipeline", "start_runtime_pipeline"]
+__all__ = ["build_runtime_pipeline", "hand_over_runs", "start_runtime_pipeline"]

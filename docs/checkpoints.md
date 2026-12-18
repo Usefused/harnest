@@ -94,6 +94,7 @@ Built-in choices:
 - `PostgresStore`: recommended production backend. The compiled environment
   includes Harnest's release-bounded `asyncpg` driver. It provides transactional
   CAS, advisory session leases, and versioned schema bootstrap.
+- `SQLiteStore`: sessions, checkpoints, and durable work in one file, for one server.
 - `RedisStore`: distributed sessions, leases, and expiring checkpoints. The
   compiled environment includes Harnest's release-bounded `redis` driver.
   Production durability depends on Redis AOF,

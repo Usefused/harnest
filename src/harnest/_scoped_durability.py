@@ -18,7 +18,6 @@ from ._json import json_value
 from ._record_checkpoints import digest
 from ._runtime_events import EXPIRY_TOPIC, Subscription
 from ._session_cleanup import link_history, session_prefix, tool_kinds
-from .session import InMemorySessionStore
 from .checkpoint import HarnestStore
 from .durability import DurabilityStore
 from ._tool_call import tool_call_scope
@@ -71,7 +70,7 @@ class ScopedDurability:
         self._index_tools = combined or linked
         self._index_app = self.name if linked else None
         # Memory-only conversations may disappear on restart without explicit deletion.
-        self._requires_session = combined or (linked and not isinstance(sessions, InMemorySessionStore))
+        self._requires_session = combined or (linked and getattr(sessions, "_survives_restart", True))
         if combined:
             # A plain root has no checkpoint adapter to bind the deletion codec.
             store._checkpoint_gateway = self.records

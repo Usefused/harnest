@@ -711,6 +711,9 @@ class ADKRuntimeDriver(RuntimeDriver):
                             await self._save_checkpoint_event(request, event)
                         _update_long_running_tools(unresolved_tools, event)
                         output.capture_native(event)
+                        event = _restore_output_target(
+                            event, self.application.target, resumed=native_request.is_resume
+                        )
                         for item in output.public_items(normalizer.feed(event)):
                             yield item
                 remaining = normalizer.finish(complete_agents=not unresolved_tools)
@@ -743,6 +746,9 @@ class ADKRuntimeDriver(RuntimeDriver):
 
         from ..._run_recovery import recovery_id
         from ...mcp_lifecycle import mcp_lifecycle_bindings, start_mcp_lifecycles
+        from .models import load_model_client
+
+        await load_model_client()
 
         await start_mcp_lifecycles(
             mcp_lifecycle_bindings(self.application.target)
@@ -1386,6 +1392,41 @@ def _is_terminal_output(event: Any) -> bool:
     if not output_for:
         return True
     return any(isinstance(path, str) and "/" not in path for path in output_for)
+
+
+def _restore_output_target(event: Any, target: Any, *, resumed: bool) -> Any:
+    """Mark a replayed step's value as internal, as it was before the interruption.
+
+    ADK repeats the values of finished steps when a run resumes, but without saying which
+    nodes they were for. Only the value of a last step belongs to the answer.
+    """
+
+    node_info = getattr(event, "node_info", None)
+    path = getattr(node_info, "path", None) or ""
+    if not resumed or getattr(event, "output", None) is None:
+        return event
+    if node_info is None or node_info.output_for or "/" not in path:
+        return event
+    if _ends_every_graph(path, target):
+        return event
+    return event.model_copy(
+        update={"node_info": node_info.model_copy(update={"output_for": [path]})}
+    )
+
+
+def _ends_every_graph(path: str, target: Any) -> bool:
+    """Tell whether a node is the last one of its graph, and of every graph around it."""
+
+    graph = getattr(target, "graph", None)
+    for step in path.split("/")[1:]:
+        if graph is None:
+            return True
+        name = step.rsplit("@", 1)[0]
+        if any(edge.from_node.name == name for edge in graph.edges):
+            return False
+        node = next((item for item in graph.nodes if item.name == name), None)
+        graph = getattr(node, "graph", None)
+    return True
 
 
 def _update_long_running_tools(pending: set[str], event: Any) -> None:

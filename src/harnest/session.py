@@ -310,6 +310,9 @@ class _SessionActivity:
 class InMemorySessionStore(_SessionActivity):
     """Development store; inject a durable SessionStore in production."""
 
+    # Stores that also write to disk say so, because recovery needs the conversation.
+    _survives_restart = False
+
     def __init__(
         self,
         *,

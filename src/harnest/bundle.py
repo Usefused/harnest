@@ -2252,9 +2252,12 @@ def _execution_storage(
 def _shared_record_pool(store: Any, sessions: Any) -> bool:
     """Initialize shared pools once, including the tables used to find interrupted children."""
     from ._durability_delegate import DurabilityDelegate
-    from .checkpoint import MemoryStore
 
-    return store is sessions and isinstance(store, DurabilityDelegate) and not isinstance(store, MemoryStore)
+    return (
+        store is sessions
+        and isinstance(store, DurabilityDelegate)
+        and getattr(store, "_survives_restart", True)
+    )
 
 
 def _selected_store(

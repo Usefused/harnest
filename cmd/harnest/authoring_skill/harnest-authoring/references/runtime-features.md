@@ -109,7 +109,7 @@ Studio's Custom UI event component scaffolds an async tool using this contract.
 
 ## Session TTL, visibility, and protected state
 
-Built-in session stores (`MemoryStore`, `PostgresStore`, `RedisStore`) accept
+Built-in session stores (`MemoryStore`, `SQLiteStore`, `PostgresStore`, `RedisStore`) accept
 `default_ttl_seconds`, `reap_interval_seconds`, `protected_state_keys`, and
 `protected_state_prefixes`. Per-session `ttl_seconds` (sliding idle expiry),
 `hidden` visibility (filtered in the datastore on `GET /sessions`), and

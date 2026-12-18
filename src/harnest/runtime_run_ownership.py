@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 import contextlib
 import contextvars
 import time
@@ -187,6 +187,9 @@ class RunOwnershipRuntimeDriver:
             # Sessions created before the application index have only a hashed key.
             checkpoints._session_applications = checkpoints._session_applications | {application.name}
         self._recovery: RunRecovery | None = None
+        # Runs this server works on now, and the streams that keep some of them going.
+        self._active: dict[str, tuple[RunScope, _Lease, dict[str, Any]]] = {}
+        self._streams: dict[str, Any] = {}
         self._cleanup: asyncio.Task[None] | None = None
         self._expiries: Subscription | None = None
 
@@ -213,16 +216,76 @@ class RunOwnershipRuntimeDriver:
             _AUDIT.info(
                 "Durability uses memory. Use SQLite or PostgreSQL to keep runs and queued work across restarts."
             )
+        elif not getattr(getattr(self._application, "session_store", None), "_survives_restart", True):
+            _AUDIT.warning(
+                "Conversations are kept in memory, so unfinished runs fail after a restart. "
+                "Use one store for both, such as SQLiteStore or PostgresStore."
+            )
         self._recovery = RunRecovery([self])
         self._recovery.start()
         self._expiries = Subscription(source, EXPIRY_TOPIC)
         self._cleanup = asyncio.create_task(purge_forever(self._records, self._clock, source, self._expiries))
 
-    async def close(self) -> None:
-        """Stop both workers and unsubscribe before closing their shared storage."""
+    def keep_stream(self, request: InvocationRequest) -> Any:
+        """Register a stream whose run goes on without its client."""
+        from .runtime_event_log import KeptStream
+
+        self._streams = {key: stream for key, stream in self._streams.items() if stream.running}
+        stream = KeptStream()
+        self._streams[run_key(self._application_id, request)] = stream
+        return stream
+
+    def kept_stream(self, scope: RunScope) -> Any | None:
+        """Find the stream that this server keeps going for one run."""
+        stream = self._streams.get(
+            run_key_for(scope.application_id, scope.user_id, scope.session_id, scope.run_id)
+        )
+        return stream if stream is not None and stream.running else None
+
+    async def _stop_if_cancelled(self, scope: RunScope) -> None:
+        """Stop working on a run that its user stopped through another server."""
+        stream = self.kept_stream(scope)
+        if stream is not None and await self.was_cancelled(scope):
+            await stream.cancel()
+
+    async def was_cancelled(self, scope: RunScope) -> bool:
+        """Read the shared state, because only one server has handled the request to stop."""
+        run = None if self._checkpoints is None else await self._checkpoints.get_run(scope=scope)
+        return run is not None and run.status == "cancelled"
+
+    async def revoke_owner(self, scope: RunScope) -> None:
+        """Take a run away from the server that works on it, which notices at its next renewal."""
+        if self._records is not None:
+            key = run_key_for(scope.application_id, scope.user_id, scope.session_id, scope.run_id)
+            await self._records.delete_record(self._run_kind, key)
+
+    async def hand_over(self) -> None:
+        """Let another server continue unfinished runs at once, instead of failing them here."""
+        # This server's own recovery would only pick the same runs up again.
         if self._recovery is not None:
             await self._recovery.close()
             self._recovery = None
+        for scope, lease, value in tuple(self._active.values()):
+            try:
+                await self._release_to_others(scope, lease, value)
+            except Exception as error:
+                # The lease expires by itself, so recovery only starts later.
+                _AUDIT.warning("durability.handover", outcome="failed", error_type=type(error).__name__)
+        streams, self._streams = self._streams, {}
+        for stream in streams.values():
+            await stream.stop()
+
+    async def _release_to_others(self, scope: RunScope, lease: _Lease, value: dict[str, Any]) -> None:
+        """Fence our own late writes before anybody else may claim the run."""
+        if not isinstance(self._checkpoints, RecordCheckpoints):
+            return
+        if await self._checkpoints.take_over(scope, uuid.uuid4().hex):
+            await lease.abandon(value)
+            _AUDIT.info("durability.handover", outcome="released")
+
+    async def close(self) -> None:
+        """Stop both workers and unsubscribe before closing their shared storage."""
+        await self.hand_over()
         if self._cleanup is not None:
             self._cleanup.cancel()
             await asyncio.gather(self._cleanup, return_exceptions=True)
@@ -358,20 +421,23 @@ class RunOwnershipRuntimeDriver:
         if self._records is None:
             yield
             return
+        scope = RunScope(
+            self._application_id, request.user_id, request.session_id, request.invocation_id
+        )
         lease = _Lease(
             self._records, run_key(self._application_id, request), self._lease_seconds, self._clock,
             kind=self._run_kind, linked=self._linked_history,
+            on_lost=lambda: self._stop_if_cancelled(scope),
         )
-        await lease.acquire(_run_value(self._application_id, request, self._application))
+        value = _run_value(self._application_id, request, self._application)
+        await lease.acquire(value)
+        self._active[lease.token] = (scope, lease, value)
         try:
             # A claimed continuation is already running under its original ID.
             # Transfer its checkpoint fence before the native saver is re-entered.
             if isinstance(request.input, FrameworkResumeInput) and isinstance(
                 self._checkpoints, RecordCheckpoints
             ):
-                scope = RunScope(
-                    self._application_id, request.user_id, request.session_id, request.invocation_id
-                )
                 if not await self._checkpoints.take_over(scope, lease.token):
                     raise CheckpointConflictError("continuation run is no longer available")
             owner = OWNER.set((request.invocation_id, lease.token))
@@ -380,6 +446,7 @@ class RunOwnershipRuntimeDriver:
             finally:
                 OWNER.reset(owner)
         finally:
+            self._active.pop(lease.token, None)
             await lease.release()
 
     async def wake_due(self) -> None:
@@ -599,8 +666,11 @@ class _Lease:
     def __init__(
         self, records: DurableRecords, key: str, seconds: float, clock: Callable[[], float],
         *, kind: str = RUN_KIND, linked: bool = False,
+        on_lost: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         """Prepare a lease with a fresh owner token and the session's index scope."""
+
+        self._on_lost = on_lost
 
         self._records = records
         self._kind = kind
@@ -717,6 +787,8 @@ class _Lease:
             if renewed is None:
                 # Another replica recovered this run; it can no longer commit.
                 _AUDIT.warning("durability.lease", outcome="lost")
+                if self._on_lost is not None:
+                    await self._on_lost()
                 return
             self._record = renewed
 

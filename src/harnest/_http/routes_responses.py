@@ -114,7 +114,27 @@ class ResponsesRoutes:
 
 
 def _mount_response_events(router: Any, ctx: HttpContext) -> None:
-    """Register the SSE replay route when durable response event logging is active."""
+    """Register replay and cancellation, for responses that outlive their connection."""
+
+    from .. import runtime_durable_actions as actions
+
+    @router.post(
+        "/responses/{response_id}/cancel",
+        tags=["Responses"],
+        summary="Stop a response",
+    )
+    async def cancel_response(
+        response_id: str,
+        request: Request,
+        session_id: str = Query(alias="sessionId"),
+    ) -> dict[str, Any]:
+        """Stop a working or waiting response that its client no longer wants."""
+
+        if not session_id.strip():
+            raise HTTPException(status_code=400, detail="sessionId must be non-empty")
+        return await actions.cancel(
+            ctx.coordinator, principal_for(request).user_id, session_id, response_id
+        )
 
     @router.get(
         "/responses/{response_id}/events",

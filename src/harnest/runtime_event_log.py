@@ -19,11 +19,13 @@ from ._durability_records import DurableRecords
 from ._runtime_events import Subscription, publish
 from .checkpoint import CheckpointStore, RunScope, get_durable_run_result
 from .durability import durability_tier
+from .logging import get_logger
 from .runtime_contract import InvocationRequest
 from .runtime_run_ownership import RUN_KIND, run_key_for
 
 
 EVENT_KIND = "event"
+_AUDIT = get_logger("response.events")
 _DELTAS = frozenset({"response.text.delta", "response.thinking.delta"})
 _TERMINAL = frozenset({"response.completed", "error"})
 _PAGE = 200
@@ -96,14 +98,16 @@ class ResponseEventLog:
         if state.done or state.cursor is None:
             return
         run = await store.get_run(scope=scope)
-        if run is None or run.status not in {"completed", "failed"}:
+        if run is None or run.status not in {"completed", "failed", "cancelled"}:
             return
         result = await get_durable_run_result(store, scope=scope)
         if result is not None and run.status == "completed":
             data = result.completed_payload(scope.run_id, scope.session_id)
             data.pop("id")
         else:
-            data = {"sessionId": scope.session_id, "status": "failed", "output": [], "outputText": "", "metadata": {}}
+            # A run without a saved result failed, unless its user stopped it.
+            status = "cancelled" if run.status == "cancelled" else "failed"
+            data = {"sessionId": scope.session_id, "status": status, "output": [], "outputText": "", "metadata": {}}
         data.update(type="response.completed", sequence=state.after + 1, responseId=scope.run_id)
         await self.write(prefix, [("response.completed", data)])
 
@@ -189,6 +193,73 @@ class FrameRecorder:
         return time.monotonic() - self._opened >= self._log._flush_seconds
 
 
+class KeptStream:
+    """Give a durable run its own task, so losing the client only loses a reader.
+
+    HTTP cannot tell a lost connection from a closed one. The run goes on either way, and
+    ``cancel`` is how an app stops it.
+    """
+
+    def __init__(self) -> None:
+        """Start without a task; the first read starts the run."""
+
+        self.cancelled = False
+        self._task: asyncio.Task[None] | None = None
+
+    async def read(self, source: AsyncIterator[str]) -> AsyncIterator[str]:
+        """Start the run and pass its chunks on for as long as somebody listens."""
+
+        # The response is recorded anyway, so a slow reader need not slow the agent down.
+        chunks: asyncio.Queue[str | None] = asyncio.Queue()
+        listening = True
+
+        async def work() -> None:
+            """Keep going after the reader has left."""
+
+            try:
+                async for chunk in source:
+                    if listening:
+                        chunks.put_nowait(chunk)
+            finally:
+                chunks.put_nowait(None)
+
+        task = self._task = asyncio.create_task(work())
+        task.add_done_callback(_report_unheard_error)
+        try:
+            while (chunk := await chunks.get()) is not None:
+                yield chunk
+            # Raise what the reader would have seen without the extra task.
+            await task
+        finally:
+            listening = False
+
+    @property
+    def running(self) -> bool:
+        """Tell whether the run has started and not ended yet."""
+
+        return self._task is not None and not self._task.done()
+
+    async def cancel(self) -> None:
+        """Stop the run for the user and wait until it has stopped."""
+
+        self.cancelled = True
+        await self.stop()
+
+    async def stop(self) -> None:
+        """Stop working on the run in this process, whatever happens to it next."""
+
+        if self._task is not None:
+            self._task.cancel()
+            await asyncio.wait({self._task})
+
+
+def _report_unheard_error(task: asyncio.Task[None]) -> None:
+    """Read the error of a run whose client has left, so asyncio does not log its details."""
+
+    if not task.cancelled() and (error := task.exception()) is not None:
+        _AUDIT.warning("response.stream", outcome="failed", error_type=type(error).__name__)
+
+
 class _Follow:
     """Replay position: last sequence sent, list cursor, idle polls, deadline."""
 
@@ -206,6 +277,7 @@ async def recorded_stream(
     open_stream: Callable[[Callable[[str, Mapping[str, Any]], str]], AsyncIterator[str]],
     recorder: FrameRecorder,
     encode: Callable[[str, Mapping[str, Any]], str],
+    kept: KeptStream | None = None,
 ) -> AsyncIterator[str]:
     """Save each frame before the client receives it.
 
@@ -214,9 +286,14 @@ async def recorded_stream(
     """
 
     captured: list[tuple[str, Mapping[str, Any]]] = []
+    last: Mapping[str, Any] = {}
 
     def capture(name: str, payload: Mapping[str, Any]) -> str:
+        """Remember the frame and its position, then encode it for the client."""
+
+        nonlocal last
         captured.append((name, payload))
+        last = payload
         return encode(name, payload)
 
     try:
@@ -225,8 +302,26 @@ async def recorded_stream(
                 await recorder.record(name, payload)
             captured.clear()
             yield chunk
+    except asyncio.CancelledError:
+        if kept is None or not kept.cancelled or not last:
+            raise
+        # The user stopped this run, so everybody who follows it gets a proper last event.
+        payload = cancelled_payload(
+            str(last["responseId"]), str(last["sessionId"]), sequence=int(last["sequence"]) + 1
+        )
+        await recorder.record("response.completed", payload)
+        yield encode("response.completed", payload)
     finally:
         await recorder.flush()
+
+
+def cancelled_payload(response_id: str, session_id: str, *, sequence: int) -> dict[str, Any]:
+    """Build the last event of a response that its user stopped."""
+
+    return {
+        "type": "response.completed", "sequence": sequence, "responseId": response_id,
+        "sessionId": session_id, "status": "cancelled", "outputText": "", "output": [], "metadata": {},
+    }
 
 
 def response_events_for(application: Any) -> ResponseEventLog | None:
@@ -240,4 +335,7 @@ def response_events_for(application: Any) -> ResponseEventLog | None:
                             retention_seconds=getattr(application, "retention_seconds", 604800))
 
 
-__all__ = ["EVENT_KIND", "FrameRecorder", "ResponseEventLog", "recorded_stream", "response_events_for"]
+__all__ = [
+    "EVENT_KIND", "FrameRecorder", "KeptStream", "ResponseEventLog", "cancelled_payload",
+    "recorded_stream", "response_events_for",
+]

@@ -392,7 +392,7 @@ class NeutralAppBuilder:
         async def lifespan(_app: Any) -> AsyncIterator[None]:
             """Eagerly start and close the fully wrapped application runtime."""
 
-            from ..runtime_pipeline import start_runtime_pipeline
+            from ..runtime_pipeline import hand_over_runs, start_runtime_pipeline
 
             try:
                 # Host startup surfaces configuration failures before the process
@@ -408,6 +408,9 @@ class NeutralAppBuilder:
                 else:
                     yield
             finally:
+                # Runs without a client may still be working. Hand them over while every
+                # layer is open, so closing one cannot make them fail.
+                await hand_over_runs(self.driver)
                 await runtime_driver.close()
 
         app = FastAPI(

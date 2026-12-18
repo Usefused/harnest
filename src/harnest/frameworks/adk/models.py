@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Sequence
+import sys
 from typing import Any
 
 from ...model import LiteLLMModel, _manages_litellm_transport
@@ -13,6 +15,19 @@ from ...model_lifecycle import (
     _prompt_cache_transformers,
 )
 from ...model_transport import attach_model_transport_binding, framework_adk_client
+
+
+async def load_model_client() -> None:
+    """Import LiteLLM before the first model call, without stopping other requests.
+
+    ADK imports it inside that call. On a cold machine this takes seconds, in which the
+    server would answer nobody and could not renew the leases of its durable runs.
+    """
+
+    adapter = sys.modules.get("google.adk.models.lite_llm")
+    load = getattr(adapter, "_ensure_litellm_imported", None)
+    if load is not None and not getattr(adapter, "_LITELLM_IMPORTED", False):
+        await asyncio.to_thread(load)
 
 
 def build_litellm_model(model: LiteLLMModel) -> Any:

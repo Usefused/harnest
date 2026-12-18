@@ -275,6 +275,7 @@ Sessions, checkpoints, memory, and the built-in Postgres and Redis backends.
 - [`store_postgres_schema.py`](../../src/harnest/store_postgres_schema.py): PostgreSQL schema owned by the built-in Harnest store.
 - [`store_redis.py`](../../src/harnest/store_redis.py): Redis-backed Harnest session, checkpoint, and continuation storage.
 - [`store_redis_scripts.py`](../../src/harnest/store_redis_scripts.py): Atomic Lua operations used by the built-in Redis store.
+- [`store_sqlite.py`](../../src/harnest/store_sqlite.py): One SQLite file for a single server's conversations and unfinished work.
 - [`stored_media.py`](../../src/harnest/stored_media.py): Explicit durable-media staging and model-call-time URL access.
 - [`stored_media_delivery.py`](../../src/harnest/stored_media_delivery.py): Choose how one stored file reaches the model: a link, its bytes, or a note.
 - [`stored_media_view.py`](../../src/harnest/stored_media_view.py): Let a model look again at a stored file that it has already seen once.

@@ -85,6 +85,23 @@ async def resolved_transport_input(
         raise HTTPException(status_code=400, detail="Invalid content input") from exc
 
 
+# A run can change between the reads of one poll, but not several times in a row.
+_POLL_READS = 3
+
+
+class _RunChanged(Exception):
+    """A run changed while it was being read, so its boundary must be read again."""
+
+
+def _cancelled_json(response_id: str, session_id: str) -> dict[str, Any]:
+    """Build the receipt of a response that its user stopped."""
+
+    return {
+        "id": response_id, "sessionId": session_id, "status": "cancelled",
+        "outputText": "", "output": [], "metadata": {},
+    }
+
+
 class InvocationCoordinator:
     """Own common session, input, limit, and JSON invocation policy."""
 
@@ -380,15 +397,22 @@ class InvocationCoordinator:
         if continuation is None:
             self.begin_response(request)
         if continuation is None and self.response_events is not None:
+            from .runtime_durable_actions import owner
             from .runtime_event_log import recorded_stream
 
+            # A client that can reconnect must find its run still going. Other protocols
+            # have no way to reconnect, and stop a run by closing the connection.
+            runs = owner(self) if encoder is None else None
+            kept = None if runs is None else runs.keep_stream(request)
             # Only first streams are logged: a resumed continuation restarts
             # its sequence numbers for the same response.
-            return recorded_stream(
+            stream = recorded_stream(
                 lambda capture: self._stream(request, encoder=capture, continuation=None),
                 self.response_events.recorder(request),
                 encoder or sse,
+                kept,
             )
+            return stream if kept is None else kept.read(stream)
         return self._stream(request, encoder=encoder, continuation=continuation)
 
     def ensure_approvals(self) -> InMemoryApprovalStore:
@@ -568,6 +592,28 @@ class InvocationCoordinator:
     ) -> dict[str, Any]:
         """Read one principal/session-scoped response across every wait type."""
 
+        from .runtime_durable_actions import stopped_elsewhere
+
+        for _read in range(_POLL_READS):
+            try:
+                response = await self._poll_once(
+                    response_id=response_id, user_id=user_id, session_id=session_id
+                )
+            except _RunChanged:
+                continue
+            if response.get("status") == "failed" and await stopped_elsewhere(
+                self, user_id, session_id, response_id
+            ):
+                # This server's next write was refused before it noticed the cancellation.
+                return _cancelled_json(response_id, session_id)
+            return response
+        raise HTTPException(status_code=404, detail="Response not found")
+
+    async def _poll_once(
+        self, *, response_id: str, user_id: str, session_id: str
+    ) -> dict[str, Any]:
+        """Read the run's current boundary from its separate sources."""
+
         from .runtime_durable_actions import pending
         local = self._local_response(response_id, user_id, session_id)
         if local is None or local.get("status") in {"requires_action","in_progress"}:
@@ -608,6 +654,12 @@ class InvocationCoordinator:
         except KeyError as exc:
             if local is not None:
                 return local
+            from .runtime_durable_actions import has_boundary
+
+            # The run left its wait after the first read, so look again instead of
+            # reporting a response that exists as missing.
+            if await has_boundary(self, user_id, session_id, response_id):
+                raise _RunChanged from exc
             raise HTTPException(status_code=404, detail="Response not found") from exc
         if kind == "final":
             return await self.record_response(
@@ -710,6 +762,10 @@ class InvocationCoordinator:
     ) -> dict[str, Any]:
         """Rebuild a terminal response when another replica owned execution."""
 
+        if run.status == "cancelled":
+            payload = _cancelled_json(response_id, session_id)
+            self._retain_final_if_present(payload, response_id, user_id, session_id)
+            return payload
         try:
             durable = await self.external_continuations.completed_run_result(run)
         except (TypeError, ValueError) as error:

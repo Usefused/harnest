@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- A `durable.Agent` response keeps running when its streaming client disconnects. Reconnect with `GET /responses/{id}/events`, or stop it with the new `POST /responses/{id}/cancel?sessionId=`, which also stops waiting responses and works through any server. Plain agents, AG-UI and WebSockets behave as before.
+- Durable responses that are still running when a server shuts down are handed over, so another server or the restarted one continues them at once.
+- Added `harnest.store.SQLiteStore`, one file for the conversations and durable work of a single server. Harnest now warns at startup when durable work is stored but conversations are only in memory, because such runs cannot continue after a restart.
+- `GET /responses/{id}` no longer returns 404 while a waiting response wakes up, and reports `cancelled` instead of `failed` after a restart.
+- On ADK, the answer of a recovered graph no longer contains the values of earlier steps.
+- On ADK, the first model call no longer blocks other requests while LiteLLM is imported.
+
 ## [0.5.0](https://github.com/Usefused/harnest/compare/v0.4.0...v0.5.0) (2026-12-18)
 
 - A `File` field accepts any format, such as CSV, Word, or MP3, inline and uploaded. The model reads PDFs and images; for other formats it gets a note with the `asset_id`, and an authored tool reads the file with `context.assets.get(asset_id)`. Before, unknown types were refused, and a generic file failed the request on ADK. WAV and MP4 in a `File` field no longer go to the model: use `Audio` or `Video`.

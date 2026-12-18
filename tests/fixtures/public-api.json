@@ -504,6 +504,7 @@
     "MemoryStore",
     "PostgresStore",
     "RedisStore",
+    "SQLiteStore",
     "StorageRegistry"
   ],
   "harnest.structured": [

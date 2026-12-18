@@ -935,7 +935,7 @@ def database():
     return PostgresStore(os.environ["DATABASE_URL"])
 ```
 
-`MemoryStore`, `PostgresStore`, and `RedisStore` implement both contracts and
+`MemoryStore`, `SQLiteStore`, `PostgresStore`, and `RedisStore` implement both contracts and
 are imported from `harnest.store`. The compiled environment includes the
 release-bounded `asyncpg` and `redis` drivers. Managed Harnest creates native
 framework adapters. Advanced LangGraph can omit the saver, compile with `store.framework_checkpointer()`, or uses the exact lifecycle-owned
