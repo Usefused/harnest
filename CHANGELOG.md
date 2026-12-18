@@ -10,6 +10,19 @@
 - On ADK, the first model call no longer blocks other requests while LiteLLM is imported.
 - Fixed three human-in-the-loop approval and durability issues across ADK and LangGraph: a durable agent inside a plain graph now surfaces approvals and client tools cleanly instead of hanging, WebSocket `/live` now routes and resumes durable (`dur_*`) approvals and client tools, and expired approvals or client tools on plain agents now close `requires_action` responses to terminal `denied` / `failed` states.
 
+## [0.5.1](https://github.com/Usefused/harnest/compare/v0.5.0...v0.5.1) (2026-12-18)
+
+
+### Features
+
+* **durability:** keep runs going without their client and add SQLiteStore ([93aba89](https://github.com/Usefused/harnest/commit/93aba89c563d08dff292fa82c0f47b2cc607dedc))
+
+
+### Fixes
+
+* **runtime:** fix durable approvals, live WS resume, and CI packaging checks ([bef4b36](https://github.com/Usefused/harnest/commit/bef4b36b3670486a295b65b9bb072f24d77af703))
+* **runtime:** keep pruned embedded executables free of upgrade and learning imports ([4d02f1b](https://github.com/Usefused/harnest/commit/4d02f1b3701b470139fe236accd0ffc44c89393a))
+
 ## [0.5.0](https://github.com/Usefused/harnest/compare/v0.4.0...v0.5.0) (2026-12-18)
 
 - A `File` field accepts any format, such as CSV, Word, or MP3, inline and uploaded. The model reads PDFs and images; for other formats it gets a note with the `asset_id`, and an authored tool reads the file with `context.assets.get(asset_id)`. Before, unknown types were refused, and a generic file failed the request on ADK. WAV and MP4 in a `File` field no longer go to the model: use `Audio` or `Video`.
