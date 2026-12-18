@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.5.1](https://github.com/Usefused/harnest/compare/v0.5.0...v0.5.1) (2026-12-18)
 
 - A `durable.Agent` response keeps running when its streaming client disconnects. Reconnect with `GET /responses/{id}/events`, or stop it with the new `POST /responses/{id}/cancel?sessionId=`, which also stops waiting responses and works through any server. Plain agents, AG-UI and WebSockets behave as before.
 - Durable responses that are still running when a server shuts down are handed over, so another server or the restarted one continues them at once.
@@ -9,9 +9,6 @@
 - On ADK, the answer of a recovered graph no longer contains the values of earlier steps.
 - On ADK, the first model call no longer blocks other requests while LiteLLM is imported.
 - Fixed three human-in-the-loop approval and durability issues across ADK and LangGraph: a durable agent inside a plain graph now surfaces approvals and client tools cleanly instead of hanging, WebSocket `/live` now routes and resumes durable (`dur_*`) approvals and client tools, and expired approvals or client tools on plain agents now close `requires_action` responses to terminal `denied` / `failed` states.
-
-## [0.5.1](https://github.com/Usefused/harnest/compare/v0.5.0...v0.5.1) (2026-12-18)
-
 
 ### Features
 
