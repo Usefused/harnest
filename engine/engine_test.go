@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"harnest.dev/harnest/internal/agentir"
 )
 
 // TestLoadBundleIgnoresDeploymentSections drops retired fields without retaining policy.
@@ -1214,6 +1216,7 @@ func compiledFrameworkForTest(framework AgentFramework) CompiledFramework {
 	}
 }
 
+// mustWrite writes a file and parent directories in test fixtures.
 func mustWrite(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -1221,5 +1224,223 @@ func mustWrite(t *testing.T, path, content string) {
 	}
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// writeDeclarativeAgent writes a zero-Python or hybrid declarative agent.yaml bundle without pyproject.toml.
+func writeDeclarativeAgent(t *testing.T, project, name, configYAML, agentYAML string) string {
+	t.Helper()
+	directory := filepath.Join(project, "agents", name)
+	if err := os.MkdirAll(directory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(directory, "config.yaml"), configYAML)
+	mustWrite(t, filepath.Join(directory, "agent.yaml"), agentYAML)
+	mustWrite(t, filepath.Join(directory, "agent-card.yaml"), fmt.Sprintf(`name: %s
+description: Declarative Go-native agent.
+version: 1.0.0
+supportedInterfaces:
+  - url: https://example.com/a2a
+    protocolBinding: JSONRPC
+    protocolVersion: "1.0"
+capabilities:
+  streaming: true
+defaultInputModes: [text/plain]
+defaultOutputModes: [text/plain]
+skills:
+  - id: answer
+    name: Answer
+    description: Answer questions.
+    tags: [support]
+`, name))
+	return directory
+}
+
+// TestLoadBundleDefaultsFrameworkAndRuntimeForDeclarativeAgent verifies omitted spec.framework and spec.runtime defaults.
+func TestLoadBundleDefaultsFrameworkAndRuntimeForDeclarativeAgent(t *testing.T) {
+	project := t.TempDir()
+	configYAML := `apiVersion: harnest.dev/v1alpha1
+kind: Agent
+metadata:
+  name: go-native-bot
+spec:
+  enabled: true
+`
+	agentYAML := `name: go-native-bot
+model: openai/gpt-4o-mini
+agent:
+  instruction: Answer concisely.
+  tools: [lookup]
+tools:
+  lookup:
+    runtime:
+      kind: native_go
+      symbol: kb_lookup
+`
+	dir := writeDeclarativeAgent(t, project, "go-native-bot", configYAML, agentYAML)
+	bundle, err := LoadBundle(dir)
+	if err != nil {
+		t.Fatalf("LoadBundle failed for zero-Python declarative agent: %v", err)
+	}
+	if bundle.Config.Spec.Framework.Name != "harnest" {
+		t.Fatalf("expected omitted framework to default to 'harnest', got %q", bundle.Config.Spec.Framework.Name)
+	}
+	if bundle.Config.Spec.Entrypoint != "agent.yaml" {
+		t.Fatalf("expected omitted entrypoint to default to 'agent.yaml', got %q", bundle.Config.Spec.Entrypoint)
+	}
+	if bundle.Config.Spec.Runtime.Packaging != "none" {
+		t.Fatalf("expected zero-Python runtime packaging 'none', got %q", bundle.Config.Spec.Runtime.Packaging)
+	}
+	if bundle.InstructionsPath != "" {
+		t.Fatalf("expected empty InstructionsPath when instructions.md is omitted, got %q", bundle.InstructionsPath)
+	}
+}
+
+// TestLoadBundleExplicitHarnestFrameworkAndPythonHostDefault verifies explicit harnest framework and python_unit host packaging.
+func TestLoadBundleExplicitHarnestFrameworkAndPythonHostDefault(t *testing.T) {
+	project := t.TempDir()
+	configYAML := `apiVersion: harnest.dev/v1alpha1
+kind: Agent
+metadata:
+  name: hybrid-bot
+spec:
+  entrypoint: agent.yaml
+  framework:
+    name: harnest
+    mode: managed
+`
+	agentYAML := `name: hybrid-bot
+model: openai/gpt-4o-mini
+agent:
+  instruction: Use Python scorer.
+  tools: [score]
+tools:
+  score:
+    runtime:
+      kind: python_unit
+      module: tools.score
+      symbol: score
+`
+	dir := writeDeclarativeAgent(t, project, "hybrid-bot", configYAML, agentYAML)
+	bundle, err := LoadBundle(dir)
+	if err != nil {
+		t.Fatalf("LoadBundle failed for hybrid declarative agent: %v", err)
+	}
+	if bundle.Config.Spec.Framework.Name != "harnest" {
+		t.Fatalf("expected framework 'harnest', got %q", bundle.Config.Spec.Framework.Name)
+	}
+	if bundle.Config.Spec.Runtime.Packaging != "host" {
+		t.Fatalf("expected Python-using declarative agent packaging 'host', got %q", bundle.Config.Spec.Runtime.Packaging)
+	}
+}
+
+// TestLoadBundleRejectsInvalidDeclarativeConfigs verifies packaging conflicts, package on harnest, and missing entrypoint.
+func TestLoadBundleRejectsInvalidDeclarativeConfigs(t *testing.T) {
+	t.Run("harnest-with-package", func(t *testing.T) {
+		project := t.TempDir()
+		dir := writeDeclarativeAgent(t, project, "bad-pkg", `apiVersion: harnest.dev/v1alpha1
+kind: Agent
+metadata:
+  name: bad-pkg
+spec:
+  entrypoint: agent.yaml
+  framework:
+    name: harnest
+    package: harnest-extra>=0.1
+`, "name: bad-pkg\nmodel: openai/gpt-4o-mini\nagent:\n  instruction: Hi\n")
+		if _, err := LoadBundle(dir); err == nil || !strings.Contains(err.Error(), "only for framework plugins") {
+			t.Fatalf("expected plugin-package rejection, got %v", err)
+		}
+	})
+
+	t.Run("packaging-none-with-python-unit", func(t *testing.T) {
+		project := t.TempDir()
+		dir := writeDeclarativeAgent(t, project, "bad-pack", `apiVersion: harnest.dev/v1alpha1
+kind: Agent
+metadata:
+  name: bad-pack
+spec:
+  entrypoint: agent.yaml
+  runtime:
+    packaging: none
+`, "name: bad-pack\nmodel: openai/gpt-4o-mini\nagent:\n  instruction: Hi\n  tools: [py]\ntools:\n  py:\n    runtime: { kind: python_unit, module: m, symbol: f }\n")
+		if _, err := LoadBundle(dir); err == nil || !strings.Contains(err.Error(), "cannot be \"none\"") {
+			t.Fatalf("expected packaging conflict error, got %v", err)
+		}
+	})
+
+	t.Run("missing-entrypoint-without-agent-yaml", func(t *testing.T) {
+		project := t.TempDir()
+		dir := writeAgent(t, project, "no-entry", true)
+		mustWrite(t, filepath.Join(dir, "config.yaml"), "apiVersion: harnest.dev/v1alpha1\nkind: Agent\nmetadata:\n  name: no-entry\nspec:\n  enabled: true\n")
+		if _, err := LoadBundle(dir); err == nil || !strings.Contains(err.Error(), "spec.entrypoint is required") {
+			t.Fatalf("expected missing entrypoint error, got %v", err)
+		}
+	})
+}
+
+// TestE2EDeclarativeBundleDiscoverToValidatedIR verifies end-to-end discovery, LoadBundle, LoadAgentYAML, and agent-ir.json round-trip.
+func TestE2EDeclarativeBundleDiscoverToValidatedIR(t *testing.T) {
+	project := t.TempDir()
+	configYAML := `apiVersion: harnest.dev/v1alpha1
+kind: Agent
+metadata:
+  name: e2e-declarative
+spec:
+  enabled: true
+`
+	agentYAML := `name: e2e-declarative
+description: E2E declarative workflow
+model: openai/gpt-4o-mini
+graph:
+  nodes:
+    worker:
+      kind: agent
+      ref: responder
+    done:
+      kind: join
+  edges:
+    - source: START
+      target: worker
+    - source: worker
+      target: done
+agents:
+  responder:
+    instruction: Reply helpfully.
+`
+	dir := writeDeclarativeAgent(t, project, "e2e-declarative", configYAML, agentYAML)
+	loadedBundle, err := LoadBundle(dir)
+	if err != nil {
+		t.Fatalf("LoadBundle failed: %v", err)
+	}
+	bundles, err := Discover(testPlan(project))
+	if err != nil || len(bundles) != 1 || loadedBundle.Config.Spec.Framework.Name != "harnest" {
+		t.Fatalf("Discover failed or unexpected framework: err=%v bundles=%#v", err, bundles)
+	}
+	verifyDeclarativeIRRoundTrip(t, dir, bundles[0].Config.Spec.Entrypoint)
+}
+
+// verifyDeclarativeIRRoundTrip compiles agent.yaml to agent-ir.json on disk and verifies LoadFile + ValidateDeep.
+func verifyDeclarativeIRRoundTrip(t *testing.T, dir, entrypoint string) {
+	t.Helper()
+	doc, err := agentir.LoadAgentYAML(filepath.Join(dir, entrypoint))
+	if err != nil {
+		t.Fatalf("LoadAgentYAML failed: %v", err)
+	}
+	irBytes, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal agent-ir.json failed: %v", err)
+	}
+	irPath := filepath.Join(dir, "agent-ir.json")
+	mustWrite(t, irPath, string(irBytes))
+	loaded, err := agentir.LoadFile(irPath)
+	if err != nil {
+		t.Fatalf("agentir.LoadFile failed: %v", err)
+	}
+	if err := agentir.ValidateDeep(loaded); err != nil {
+		t.Fatalf("agentir.ValidateDeep failed: %v", err)
+	}
+	if loaded.Entrypoint.Kind != "graph" || loaded.Runtime.Python.Required || loaded.Runtime.Python.Packaging != "none" {
+		t.Fatalf("unexpected compiled IR: entrypoint=%#v runtime=%#v", loaded.Entrypoint, loaded.Runtime)
 	}
 }

@@ -144,6 +144,10 @@ func readBoundedRunMessage(stdin io.Reader) ([]byte, error) {
 func (a *application) runBundle(
 	command *cobra.Command, bundle engine.Bundle, message string, options runOptions,
 ) error {
+	// Run native Go bundles directly via goruntime without launching a Python runtime.
+	if isNativeGoBundle(bundle) {
+		return a.runNativeBundle(command, bundle, message, options)
+	}
 	python, err := a.agentPython(command, bundle, runtimeEnvironmentProfile)
 	if err != nil {
 		return err

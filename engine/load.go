@@ -17,6 +17,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/frameworks"
 )
 
@@ -101,16 +102,14 @@ func validateSourcePatterns(index int, patterns []string) error {
 	return nil
 }
 
+// LoadBundle reads, defaults, and validates an agent directory into a Bundle.
 func LoadBundle(directory string) (Bundle, error) {
 	directory, err := resolveBundleDirectory(directory)
 	if err != nil {
 		return Bundle{}, err
 	}
-	configPath, cardPath, instructionsPath, err := requiredBundlePaths(directory)
+	configPath, cardPath, err := requiredCoreBundlePaths(directory)
 	if err != nil {
-		return Bundle{}, err
-	}
-	if err := validateInstructions(instructionsPath); err != nil {
 		return Bundle{}, err
 	}
 	if err := validateBundleResourceDirectories(directory); err != nil {
@@ -125,7 +124,8 @@ func LoadBundle(directory string) (Bundle, error) {
 	if err := decodeYAMLFile(cardPath, &card); err != nil {
 		return Bundle{}, err
 	}
-	if err := validateBundle(directory, config, card); err != nil {
+	instructionsPath, err := applyDefaultsAndValidateBundle(directory, &config, card)
+	if err != nil {
 		return Bundle{}, err
 	}
 	digest, err := digestDirectory(directory)
@@ -157,17 +157,31 @@ func resolveBundleDirectory(directory string) (string, error) {
 	return resolved, nil
 }
 
-func requiredBundlePaths(directory string) (string, string, string, error) {
+// requiredCoreBundlePaths resolves config.yaml and agent-card.yaml required for all bundles.
+func requiredCoreBundlePaths(directory string) (string, string, error) {
 	config, err := requiredBundleFile(directory, "config.yaml")
 	if err != nil {
-		return "", "", "", err
+		return "", "", err
 	}
 	card, err := requiredBundleFile(directory, "agent-card.yaml")
-	if err != nil {
-		return "", "", "", err
+	return config, card, err
+}
+
+// resolveOptionalInstructions validates instructions.md when present and returns its path or empty string.
+func resolveOptionalInstructions(directory string) (string, error) {
+	candidate := filepath.Join(directory, "instructions.md")
+	// Skip instructions.md check when absent in declarative agent.yaml bundles.
+	if _, err := os.Lstat(candidate); os.IsNotExist(err) {
+		return "", nil
 	}
-	instructions, err := requiredBundleFile(directory, "instructions.md")
-	return config, card, instructions, err
+	path, err := requiredBundleFile(directory, "instructions.md")
+	if err != nil {
+		return "", err
+	}
+	if err := validateInstructions(path); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 func requiredBundleFile(directory, name string) (string, error) {
@@ -292,6 +306,120 @@ func checkAgentPolicies(spec map[string]yaml.Node) error {
 	return checkEvaluationYAML(spec["evaluation"])
 }
 
+// applyDefaultsAndValidateBundle defaults omitted framework/entrypoint/runtime fields and validates the bundle.
+func applyDefaultsAndValidateBundle(directory string, config *AgentConfig, card AgentCard) (string, error) {
+	// Default omitted spec.framework.name to the native Go Harnest runtime.
+	config.Spec.Framework.Name = config.Spec.Framework.EffectiveName()
+	if err := resolveBundleEntrypoint(directory, config); err != nil {
+		return "", err
+	}
+	// Route declarative YAML entrypoints separately from Python module:symbol bundles.
+	if isYAMLEntrypoint(config.Spec.Entrypoint) {
+		return validateDeclarativeBundle(directory, config, card)
+	}
+	instructionsPath, err := requiredBundleFile(directory, "instructions.md")
+	if err != nil {
+		return "", err
+	}
+	if err := validateInstructions(instructionsPath); err != nil {
+		return "", err
+	}
+	if err := validateBundle(directory, *config, card); err != nil {
+		return "", err
+	}
+	return instructionsPath, nil
+}
+
+// resolveBundleEntrypoint fills omitted spec.entrypoint from agent.yaml when present.
+func resolveBundleEntrypoint(directory string, config *AgentConfig) error {
+	// Keep explicit entrypoints untouched.
+	if strings.TrimSpace(config.Spec.Entrypoint) != "" {
+		return nil
+	}
+	// Fall back to declarative agent.yaml when spec.entrypoint is omitted.
+	if _, err := containedRegularFile(directory, filepath.Join(directory, "agent.yaml")); err == nil {
+		config.Spec.Entrypoint = "agent.yaml"
+		return nil
+	}
+	return fmt.Errorf("%s/config.yaml: spec.entrypoint is required when agent.yaml is absent", directory)
+}
+
+// isYAMLEntrypoint reports whether an entrypoint path targets a declarative YAML file.
+func isYAMLEntrypoint(entrypoint string) bool {
+	lower := strings.ToLower(strings.TrimSpace(entrypoint))
+	return strings.HasSuffix(lower, ".yaml") || strings.HasSuffix(lower, ".yml")
+}
+
+// validateDeclarativeBundle validates a declarative agent.yaml bundle and computes runtime defaults.
+func validateDeclarativeBundle(directory string, config *AgentConfig, card AgentCard) (string, error) {
+	instructionsPath, err := resolveOptionalInstructions(directory)
+	if err != nil {
+		return "", err
+	}
+	entryPath, err := containedRegularFile(directory, filepath.Join(directory, config.Spec.Entrypoint))
+	if err != nil {
+		return "", fmt.Errorf("%s/config.yaml: invalid agent.yaml entrypoint: %w", directory, err)
+	}
+	doc, err := agentir.LoadAgentYAML(entryPath)
+	if err != nil {
+		return "", fmt.Errorf("%s/%s: %w", directory, config.Spec.Entrypoint, err)
+	}
+	if err := applyDeclarativeRuntimeDefaults(directory, config, doc); err != nil {
+		return "", err
+	}
+	if err := validateDeclarativeConfig(directory, *config); err != nil {
+		return "", err
+	}
+	if err := validateAgentCard(directory, card); err != nil {
+		return "", err
+	}
+	return instructionsPath, nil
+}
+
+// applyDeclarativeRuntimeDefaults defaults runtime.packaging from agent.yaml Python usage and validates consistency.
+func applyDeclarativeRuntimeDefaults(directory string, config *AgentConfig, doc *agentir.Document) error {
+	// Default packaging based on whether agent.yaml requires Python execution.
+	if config.Spec.Runtime.Packaging == "" {
+		if doc.Runtime.Python.Required {
+			config.Spec.Runtime.Packaging = "host"
+		} else {
+			config.Spec.Runtime.Packaging = "none"
+		}
+	}
+	// Reject unknown packaging modes early.
+	switch config.Spec.Runtime.Packaging {
+	case "none", "host", "embedded", "container":
+	default:
+		return fmt.Errorf("%s/config.yaml: unsupported spec.runtime.packaging %q", directory, config.Spec.Runtime.Packaging)
+	}
+	// Contradictory packaging "none" cannot run python_unit tools, hooks, or Python external loops.
+	if doc.Runtime.Python.Required && config.Spec.Runtime.Packaging == "none" {
+		return fmt.Errorf("%s/config.yaml: spec.runtime.packaging cannot be %q when %s requires Python", directory, "none", config.Spec.Entrypoint)
+	}
+	return nil
+}
+
+// validateDeclarativeConfig validates config.yaml fields for a declarative agent.yaml bundle.
+func validateDeclarativeConfig(directory string, config AgentConfig) error {
+	if err := validateConfigHeader(directory, config); err != nil {
+		return err
+	}
+	if err := validateFrameworkSelection(directory, config.Spec.Framework); err != nil {
+		return err
+	}
+	// Validate optional Python version only when explicitly specified.
+	if config.Spec.Runtime.Version != "" && !pythonPattern.MatchString(config.Spec.Runtime.Version) {
+		return fmt.Errorf("%s/config.yaml: unsupported Python version %q", directory, config.Spec.Runtime.Version)
+	}
+	// Validate optional dependencyFile only when explicitly specified.
+	if config.Spec.Runtime.DependencyFile != "" {
+		if err := validateDependencyProject(directory, config); err != nil {
+			return err
+		}
+	}
+	return validateCommonSpecFields(directory, config)
+}
+
 func validateBundle(directory string, config AgentConfig, card AgentCard) error {
 	if err := validateAgentConfig(directory, config); err != nil {
 		return err
@@ -310,6 +438,11 @@ func validateAgentConfig(directory string, config AgentConfig) error {
 	if err := validateDependencyProject(directory, config); err != nil {
 		return err
 	}
+	return validateCommonSpecFields(directory, config)
+}
+
+// validateCommonSpecFields validates environment names, evaluation, learning, units, and secrets.
+func validateCommonSpecFields(directory string, config AgentConfig) error {
 	for name := range config.Spec.Environment {
 		if !environmentNamePattern.MatchString(name) {
 			return fmt.Errorf("%s/config.yaml: invalid environment variable name %q", directory, name)
@@ -355,12 +488,20 @@ func validateUnitProcess(directory, language string, settings CompiledUnitProces
 	return nil
 }
 
-func validateConfigIdentity(directory string, config AgentConfig) error {
+// validateConfigHeader checks apiVersion, kind, and DNS label metadata.name.
+func validateConfigHeader(directory string, config AgentConfig) error {
 	if config.APIVersion != APIVersion || config.Kind != "Agent" {
 		return fmt.Errorf("%s/config.yaml: unsupported apiVersion/kind %q/%q", directory, config.APIVersion, config.Kind)
 	}
 	if !agentNamePattern.MatchString(config.Metadata.Name) {
 		return fmt.Errorf("%s/config.yaml: metadata.name must be a lowercase DNS label", directory)
+	}
+	return nil
+}
+
+func validateConfigIdentity(directory string, config AgentConfig) error {
+	if err := validateConfigHeader(directory, config); err != nil {
+		return err
 	}
 	parts := entrypointPattern.FindStringSubmatch(config.Spec.Entrypoint)
 	if parts == nil {
@@ -387,13 +528,26 @@ func validateDependencyProject(directory string, config AgentConfig) error {
 	return nil
 }
 
-func validateFrameworkRuntime(directory string, config AgentConfig) error {
-	framework := config.Spec.Framework
-	if err := frameworks.ValidateSelection(framework.Name, framework.Package); err != nil {
+// validateFrameworkSelection validates framework name (including native "harnest"), package, and mode.
+func validateFrameworkSelection(directory string, framework AgentFramework) error {
+	name := framework.EffectiveName()
+	// Allow built-in Go-native "harnest" framework without a plugin package.
+	if name == "harnest" {
+		if framework.Package != "" {
+			return fmt.Errorf("%s/config.yaml: spec.framework.package is only for framework plugins; harnest is built in", directory)
+		}
+	} else if err := frameworks.ValidateSelection(name, framework.Package); err != nil {
 		return fmt.Errorf("%s/config.yaml: %w", directory, err)
 	}
 	if mode := framework.EffectiveMode(); mode != "managed" && mode != "advanced" {
 		return fmt.Errorf("%s/config.yaml: spec.framework.mode must be managed or advanced", directory)
+	}
+	return nil
+}
+
+func validateFrameworkRuntime(directory string, config AgentConfig) error {
+	if err := validateFrameworkSelection(directory, config.Spec.Framework); err != nil {
+		return err
 	}
 	if !pythonPattern.MatchString(config.Spec.Runtime.Version) {
 		return fmt.Errorf("%s/config.yaml: unsupported Python version %q", directory, config.Spec.Runtime.Version)

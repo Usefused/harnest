@@ -40,6 +40,11 @@ func (a *application) newCompileCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// Compile declarative or Python bundles targeting the native Go runtime into agent-ir.json.
+			if isNativeGoBundle(bundle) {
+				_, err = a.compileNativeBundleDirectory(command, bundle, output, entrypoint, executable.embedPython)
+				return err
+			}
 			selectedEntrypoint := entrypoint
 			if selectedEntrypoint == "" {
 				selectedEntrypoint = bundle.Config.Spec.Entrypoint
@@ -80,6 +85,7 @@ func (a *application) newCompileCommand() *cobra.Command {
 	)
 	command.Flags().StringVar(&executable.runtime, "runtime", "", "attach a runtime pack without copying it into the executable")
 	command.Flags().BoolVar(&executable.embed, "embed-runtime", false, "embed the runtime pack into the executable")
+	command.Flags().BoolVar(&executable.embedPython, "embed-python", false, "embed a standalone CPython runtime inside native executables requiring Python")
 	command.Flags().StringVar(&executable.format, "format", "", "output format: directory (default) or executable")
 	command.Flags().StringVar(&executable.python.root, "python-root", "", "local extracted relocatable CPython directory for executable builds (env: HARNEST_PYTHON_ROOT)")
 	command.Flags().StringVar(&executable.python.archive, "python-archive", "", "local relocatable CPython archive for executable builds (env: HARNEST_PYTHON_ARCHIVE)")
@@ -331,6 +337,10 @@ func (o serveOptions) validateReload() error {
 
 // serveBundle lends the workspace for eval capture; only reload enables general editing.
 func (a *application) serveBundle(command *cobra.Command, bundle engine.Bundle, options serveOptions) error {
+	// Serve native Go bundles directly in-process via goruntime without Python framework setup.
+	if isNativeGoBundle(bundle) && !options.reload {
+		return a.serveNativeBundle(command, bundle, options)
+	}
 	assets, releaseAssets, err := stagePlayground()
 	if err != nil {
 		return err

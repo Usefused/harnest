@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added a Go-native Harnest runtime (`internal/goruntime`) and canonical `agent-ir.json` (`harnest.dev/ir/v1` + `schemas/agent-ir.schema.json`) so agents omitting `spec.framework` (or setting `spec.framework.name: "harnest"`) execute on Harnest's native event-sourced loop, DAG graph runner, streaming LLM clients (OpenAI Responses/Chat Completions, Anthropic Messages, Gemini), MCP client (`streamable_http`/`sse`/`stdio`), progressive skills, Memory/Postgres/Redis session stores, and HTTP/SSE server (~18 MB standalone binaries, <10 ms warm startup).
+- Added zero-Python declarative `agent.yaml` compilation alongside `harnest.ir_emit` for Python `agent.py` bundles, defaulting `runtime.python.packaging` to `"host"` (zero CPython downloads) with opt-in `--embed-python` for self-contained hybrid binaries.
+- Added pure-Go `wazero` WebAssembly tool execution (`internal/goruntime/wasm`) supporting WASI stdin/stdout and `harnest.host_call` callbacks, plus the stdlib-only `sdk/python/unit` worker and `internal/goruntime/pyunit` supervisor.
+- Added `LoopProtocol v1` (`sdk/loop-protocol/PROTOCOL.md`, `internal/goruntime/loopclient`) and thin `harnest-loop-adk` and `harnest-loop-langgraph` sidecar bridges so existing ADK and LangGraph loops run inside the Go harness without modifying user agent code.
 - A `durable.Agent` response keeps running when its streaming client disconnects. Reconnect with `GET /responses/{id}/events`, or stop it with the new `POST /responses/{id}/cancel?sessionId=`, which also stops waiting responses and works through any server. Plain agents, AG-UI and WebSockets behave as before.
 - Durable responses that are still running when a server shuts down are handed over, so another server or the restarted one continues them at once.
 - Added `harnest.store.SQLiteStore`, one file for the conversations and durable work of a single server. Harnest now warns at startup when durable work is stored but conversations are only in memory, because such runs cannot continue after a restart.

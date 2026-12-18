@@ -1,0 +1,280 @@
+// Package llm implements native streaming HTTP clients for OpenAI, Anthropic, and Gemini model APIs.
+package llm
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"harnest.dev/harnest/internal/goruntime/contract"
+)
+
+// geminiAccumulator aggregates text, reasoning, function calls, and usage from Gemini SSE chunks.
+type geminiAccumulator struct {
+	emit      contract.EmitFunc
+	text      strings.Builder
+	reasoning strings.Builder
+	calls     []ToolCall
+	usage     Usage
+	callSeq   int
+}
+
+// streamGemini invokes the Gemini streamGenerateContent SSE endpoint and aggregates the turn result.
+func streamGemini(ctx context.Context, hc *http.Client, req StreamRequest, emit contract.EmitFunc) (StreamResult, error) {
+	body, err := buildGeminiPayload(req)
+	// Fail before entering retry loop when payload serialization fails.
+	if err != nil {
+		return StreamResult{}, err
+	}
+	suffix := fmt.Sprintf("/v1beta/models/%s:streamGenerateContent?alt=sse", req.Model.Model)
+	endpoint := joinURL(req.Model.BaseURL, suffix)
+	resp, err := doWithRetry(ctx, hc, req.Model, func() (*http.Request, error) {
+		return newGeminiRequest(endpoint, req.Model.APIKey, body)
+	})
+	// Propagate terminal HTTP or context errors to the turn loop.
+	if err != nil {
+		return StreamResult{}, err
+	}
+	defer resp.Body.Close()
+
+	acc := &geminiAccumulator{emit: emit}
+	// Parse SSE frames sequentially until EOF.
+	if err := readSSE(resp.Body, acc.handleFrame); err != nil {
+		return StreamResult{}, err
+	}
+	return acc.result(), nil
+}
+
+// newGeminiRequest constructs a Gemini POST request using the x-goog-api-key header.
+func newGeminiRequest(endpoint, apiKey string, body []byte) (*http.Request, error) {
+	httpReq, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
+	// Surface URL/request construction errors immediately.
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "text/event-stream")
+	// Send Gemini key via header rather than query string to keep credentials out of URLs.
+	if apiKey != "" {
+		httpReq.Header.Set("x-goog-api-key", apiKey)
+	}
+	return httpReq, nil
+}
+
+// buildGeminiPayload translates a canonical StreamRequest into Gemini generateContent JSON.
+func buildGeminiPayload(req StreamRequest) ([]byte, error) {
+	payload := map[string]any{
+		"contents": convertGeminiContents(req.Messages),
+	}
+	// Attach systemInstruction when agent instructions are non-empty.
+	if req.Instructions != "" {
+		payload["systemInstruction"] = map[string]any{
+			"parts": []map[string]any{{"text": req.Instructions}},
+		}
+	}
+	// Attach functionDeclarations when active tools exist.
+	if len(req.Tools) > 0 {
+		payload["tools"] = []map[string]any{
+			{"functionDeclarations": convertGeminiTools(req.Tools)},
+		}
+	}
+	// Add generationConfig only when at least one generation option is set.
+	if genCfg := buildGeminiGenerationConfig(req.Model); len(genCfg) > 0 {
+		payload["generationConfig"] = genCfg
+	}
+	return json.Marshal(payload)
+}
+
+// buildGeminiGenerationConfig collects optional Gemini generation parameters.
+func buildGeminiGenerationConfig(cfg ModelConfig) map[string]any {
+	gen := map[string]any{}
+	// Include optional temperature when configured.
+	if cfg.Temperature != nil {
+		gen["temperature"] = *cfg.Temperature
+	}
+	// Map output token cap to maxOutputTokens.
+	if cfg.MaxOutputTokens != nil {
+		gen["maxOutputTokens"] = *cfg.MaxOutputTokens
+	}
+	// Include optional topP when configured.
+	if cfg.TopP != nil {
+		gen["topP"] = *cfg.TopP
+	}
+	// Enable Gemini thinkingConfig when thinking is explicitly requested.
+	if cfg.Thinking {
+		gen["thinkingConfig"] = map[string]any{"includeThoughts": true}
+	}
+	return gen
+}
+
+// convertGeminiContents maps canonical messages into Gemini user/model content entries.
+func convertGeminiContents(msgs []contract.Message) []map[string]any {
+	out := make([]map[string]any, 0, len(msgs))
+	for _, msg := range msgs {
+		out = append(out, convertSingleGeminiContent(msg))
+	}
+	return out
+}
+
+// convertSingleGeminiContent transforms one canonical Message into a Gemini content object.
+func convertSingleGeminiContent(msg contract.Message) map[string]any {
+	// Tool result messages become user functionResponse parts.
+	if msg.Role == "tool" {
+		name := firstNonEmpty(msg.Name, msg.ToolCallID)
+		return map[string]any{
+			"role": "user",
+			"parts": []map[string]any{{
+				"functionResponse": map[string]any{
+					"name":     name,
+					"response": map[string]any{"result": messageText(msg)},
+				},
+			}},
+		}
+	}
+	role := "user"
+	// Map canonical assistant turns to Gemini's "model" role.
+	if msg.Role == "assistant" {
+		role = "model"
+	}
+	var parts []map[string]any
+	if text := messageText(msg); text != "" {
+		parts = append(parts, map[string]any{"text": text})
+	}
+	for _, tc := range extractToolCalls(msg) {
+		parts = append(parts, map[string]any{
+			"functionCall": map[string]any{
+				"name": tc.Name,
+				"args": tc.Arguments,
+			},
+		})
+	}
+	return map[string]any{"role": role, "parts": parts}
+}
+
+// convertGeminiTools maps canonical ToolSchemas into Gemini functionDeclarations.
+func convertGeminiTools(tools []contract.ToolSchema) []map[string]any {
+	out := make([]map[string]any, 0, len(tools))
+	for _, t := range tools {
+		decl := map[string]any{
+			"name":        t.Name,
+			"description": t.Description,
+		}
+		// Attach parameter schema when defined on the tool.
+		if t.InputSchema != nil {
+			decl["parameters"] = t.InputSchema
+		}
+		out = append(out, decl)
+	}
+	return out
+}
+
+// geminiChunk models one streamed GenerateContentResponse SSE JSON payload.
+type geminiChunk struct {
+	Candidates []struct {
+		Content struct {
+			Parts []geminiPart `json:"parts"`
+		} `json:"content"`
+	} `json:"candidates"`
+	UsageMetadata *struct {
+		PromptTokenCount        int `json:"promptTokenCount"`
+		CandidatesTokenCount    int `json:"candidatesTokenCount"`
+		CachedContentTokenCount int `json:"cachedContentTokenCount"`
+	} `json:"usageMetadata"`
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+// geminiPart models text, thought, or functionCall parts returned by Gemini.
+type geminiPart struct {
+	Text         string `json:"text"`
+	Thought      bool   `json:"thought"`
+	FunctionCall *struct {
+		ID   string         `json:"id"`
+		Name string         `json:"name"`
+		Args map[string]any `json:"args"`
+	} `json:"functionCall"`
+}
+
+// handleFrame parses one Gemini SSE frame and applies its parts and usage metadata.
+func (a *geminiAccumulator) handleFrame(frame sseFrame) error {
+	trimmed := strings.TrimSpace(frame.Data)
+	// Ignore empty heartbeats.
+	if trimmed == "" {
+		return nil
+	}
+	var chunk geminiChunk
+	// Surface malformed JSON payloads immediately.
+	if err := json.Unmarshal([]byte(trimmed), &chunk); err != nil {
+		return fmt.Errorf("decode gemini SSE chunk: %w", err)
+	}
+	// Propagate explicit API error payloads inside the SSE stream.
+	if chunk.Error != nil && chunk.Error.Message != "" {
+		return fmt.Errorf("gemini stream error: %s", chunk.Error.Message)
+	}
+	a.applyUsage(&chunk)
+	// Process candidate content parts when present.
+	if len(chunk.Candidates) > 0 {
+		for _, part := range chunk.Candidates[0].Content.Parts {
+			a.applyPart(part)
+		}
+	}
+	return nil
+}
+
+// applyUsage updates cumulative Gemini token usage counters.
+func (a *geminiAccumulator) applyUsage(chunk *geminiChunk) {
+	// Skip chunks that omit usageMetadata.
+	if chunk.UsageMetadata == nil {
+		return
+	}
+	a.usage = Usage{
+		InputTokens:  chunk.UsageMetadata.PromptTokenCount,
+		OutputTokens: chunk.UsageMetadata.CandidatesTokenCount,
+		CachedTokens: chunk.UsageMetadata.CachedContentTokenCount,
+	}
+}
+
+// applyPart routes a Gemini candidate part to reasoning, text, or tool calls.
+func (a *geminiAccumulator) applyPart(part geminiPart) {
+	// Record function calls with deterministic fallback call IDs when Gemini omits IDs.
+	if part.FunctionCall != nil {
+		a.callSeq++
+		id := firstNonEmpty(part.FunctionCall.ID, fmt.Sprintf("gemini_call_%d", a.callSeq))
+		args := part.FunctionCall.Args
+		if args == nil {
+			args = map[string]any{}
+		}
+		a.calls = append(a.calls, ToolCall{
+			ID:        id,
+			Name:      part.FunctionCall.Name,
+			Arguments: args,
+		})
+		return
+	}
+	// Skip empty text segments.
+	if part.Text == "" {
+		return
+	}
+	// Separate thought parts into reasoning.delta while preserving answer text.delta.
+	if part.Thought {
+		a.reasoning.WriteString(part.Text)
+		emitEvent(a.emit, "reasoning.delta", map[string]any{"text": part.Text})
+		return
+	}
+	a.text.WriteString(part.Text)
+	emitEvent(a.emit, "text.delta", map[string]any{"text": part.Text})
+}
+
+// result returns the aggregated Gemini turn result.
+func (a *geminiAccumulator) result() StreamResult {
+	return StreamResult{
+		Text:      a.text.String(),
+		Reasoning: a.reasoning.String(),
+		ToolCalls: a.calls,
+		Usage:     a.usage,
+	}
+}

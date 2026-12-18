@@ -390,3 +390,57 @@ func assertPruneOutcome(t *testing.T, actual map[string]bool, keep, prune []stri
 		}
 	}
 }
+
+// TestWriteNativeExecutable verifies native Go executable payloads round-trip cleanly with or without embedded runtime files.
+func TestWriteNativeExecutable(t *testing.T) {
+	artifact := filepath.Join(t.TempDir(), "artifact")
+	writeFixture(t, artifact, "agent-ir.json", []byte(`{"apiVersion":"harnest.dev/ir/v1"}`), 0644)
+	launcher := []byte("#!/bin/sh\necho launcher\n")
+
+	assertPlainNativeExecutable(t, launcher, artifact)
+	assertEmbeddedNativeExecutable(t, launcher, artifact)
+}
+
+// assertPlainNativeExecutable checks zero-Python native packaging preserves NativeGo without a runtime/ tree.
+func assertPlainNativeExecutable(t *testing.T, launcher []byte, artifact string) {
+	t.Helper()
+	plainOut := filepath.Join(t.TempDir(), "native-agent")
+	if err := WriteNativeExecutable(plainOut, launcher, artifact, "", "", map[string]string{"FOO": "bar"}); err != nil {
+		t.Fatalf("WriteNativeExecutable plain: %v", err)
+	}
+	arc, meta, err := ReadExecutable(plainOut)
+	if err != nil {
+		t.Fatalf("ReadExecutable plain: %v", err)
+	}
+	defer arc.Close()
+	if !meta.NativeGo || meta.Embedded || meta.Environment["FOO"] != "bar" {
+		t.Fatalf("unexpected plain metadata: %+v", meta)
+	}
+	extracted := filepath.Join(t.TempDir(), "extract-plain")
+	if err := ExtractPrefix(arc, "agent", extracted); err != nil {
+		t.Fatalf("ExtractPrefix agent: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(extracted, "agent-ir.json")); err != nil {
+		t.Fatalf("missing extracted agent-ir.json: %v", err)
+	}
+}
+
+// assertEmbeddedNativeExecutable checks hybrid native packaging retains custom digest and runtime/ tree.
+func assertEmbeddedNativeExecutable(t *testing.T, launcher []byte, artifact string) {
+	t.Helper()
+	rtDir := filepath.Join(t.TempDir(), "rt")
+	writeFixture(t, rtDir, "python/bin/python3", []byte("py"), 0755)
+	embedOut := filepath.Join(t.TempDir(), "native-embed")
+	digest := strings.Repeat("a", 64)
+	if err := WriteNativeExecutable(embedOut, launcher, artifact, rtDir, digest, nil); err != nil {
+		t.Fatalf("WriteNativeExecutable embedded: %v", err)
+	}
+	arc, meta, err := ReadExecutable(embedOut)
+	if err != nil {
+		t.Fatalf("ReadExecutable embedded: %v", err)
+	}
+	defer arc.Close()
+	if !meta.NativeGo || !meta.Embedded || meta.Runtime.Digest != digest {
+		t.Fatalf("unexpected embedded metadata: %+v", meta)
+	}
+}

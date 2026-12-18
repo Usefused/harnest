@@ -1,0 +1,398 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://harnest.dev/schemas/agent-ir.schema.json",
+  "title": "Harnest Agent IR v1",
+  "description": "Canonical, language-neutral intermediate representation for Harnest agents, graphs, tools, MCP servers, skills, and external loops.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "metadata", "entrypoint", "runtime"],
+  "properties": {
+    "apiVersion": {
+      "type": "string",
+      "const": "harnest.dev/ir/v1"
+    },
+    "digest": {
+      "type": "string",
+      "minLength": 1
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "displayName": { "type": ["string", "null"] },
+        "description": { "type": ["string", "null"] }
+      }
+    },
+    "entrypoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "id"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["agent", "graph", "external_loop"]
+        },
+        "id": { "type": "string", "minLength": 1 }
+      }
+    },
+    "models": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/modelSpec" }
+    },
+    "agents": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/agentSpec" }
+    },
+    "graphs": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/graphSpec" }
+    },
+    "tools": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/toolSpec" }
+    },
+    "mcpServers": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/mcpServerSpec" }
+    },
+    "skills": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/skillSpec" }
+    },
+    "externalLoops": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/externalLoopSpec" }
+    },
+    "runtime": {
+      "$ref": "#/$defs/runtimeSpec"
+    }
+  },
+  "$defs": {
+    "modelSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "model", "apiStyle"],
+      "properties": {
+        "provider": { "type": "string", "minLength": 1 },
+        "model": { "type": "string", "minLength": 1 },
+        "modelEnv": { "type": ["string", "null"] },
+        "baseUrl": { "type": ["string", "null"] },
+        "baseUrlEnv": { "type": ["string", "null"] },
+        "apiKeyEnv": { "type": ["string", "null"] },
+        "apiStyle": {
+          "type": "string",
+          "enum": ["responses", "chat_completions", "anthropic_messages", "gemini"]
+        },
+        "thinking": { "type": ["boolean", "null"] },
+        "reasoningEffort": { "type": ["string", "null"] },
+        "generation": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "temperature": { "type": ["number", "null"] },
+            "maxOutputTokens": { "type": ["integer", "null"], "minimum": 1 },
+            "topP": { "type": ["number", "null"] }
+          }
+        },
+        "retry": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "maxAttempts": { "type": ["integer", "null"], "minimum": 1 },
+            "initialBackoffMs": { "type": ["integer", "null"], "minimum": 0 }
+          }
+        }
+      }
+    },
+    "agentSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "model"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "description": { "type": ["string", "null"] },
+        "instruction": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "inline": { "type": ["string", "null"] },
+            "file": { "type": ["string", "null"] }
+          }
+        },
+        "model": { "type": "string", "minLength": 1 },
+        "history": {
+          "type": "string",
+          "enum": ["session", "none", "last_turn"],
+          "default": "session"
+        },
+        "inputSchema": { "type": ["object", "null"] },
+        "outputSchema": { "type": ["object", "null"] },
+        "outputKey": { "type": ["string", "null"] },
+        "tools": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "mcp": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "skills": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "subagents": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "hooks": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        },
+        "loop": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "maxSteps": { "type": ["integer", "null"], "minimum": 1 },
+            "maxTokens": { "type": ["integer", "null"], "minimum": 1 },
+            "maxToolConcurrency": { "type": ["integer", "null"], "minimum": 1 },
+            "doomLoopThreshold": { "type": ["integer", "null"], "minimum": 1 },
+            "compaction": {
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "triggerRatio": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "graphSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "nodes", "edges"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "description": { "type": ["string", "null"] },
+        "maxConcurrency": { "type": ["integer", "null"], "minimum": 1 },
+        "nodes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": ["agent", "unit", "external_loop", "join"]
+              },
+              "ref": { "type": ["string", "null"] }
+            }
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source", "target"],
+            "properties": {
+              "source": { "type": "string", "minLength": 1 },
+              "target": { "type": "string", "minLength": 1 },
+              "route": { "type": ["string", "null"] }
+            }
+          }
+        }
+      }
+    },
+    "toolSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "runtime"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "description": { "type": ["string", "null"] },
+        "inputSchema": { "type": ["object", "null"] },
+        "outputSchema": { "type": ["object", "null"] },
+        "runtime": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": ["native_go", "wasm", "python_unit", "process_unit", "http"]
+            },
+            "module": { "type": ["string", "null"] },
+            "symbol": { "type": ["string", "null"] },
+            "entrypoint": { "type": ["string", "null"] },
+            "command": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "url": { "type": ["string", "null"] }
+          }
+        },
+        "options": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "approval": { "type": ["string", "null"] },
+            "onDeny": {
+              "type": ["string", "null"],
+              "enum": ["tell_model", "fail", null]
+            },
+            "durable": { "type": "boolean" },
+            "timeoutSeconds": { "type": ["integer", "null"], "minimum": 1 },
+            "clientTool": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "mcpServerSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["transport"],
+      "properties": {
+        "transport": {
+          "type": "string",
+          "enum": ["streamable_http", "sse", "stdio"]
+        },
+        "url": { "type": ["string", "null"] },
+        "command": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "headersEnv": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "allowTools": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "denyTools": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "skillSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "description", "path"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "description": { "type": "string" },
+        "path": { "type": "string", "minLength": 1 },
+        "resources": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "externalLoopSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "framework", "transport"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "framework": { "type": "string", "minLength": 1 },
+        "transport": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": ["stdio", "unix", "http_sse"]
+            },
+            "command": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "env": {
+              "type": "object",
+              "additionalProperties": { "type": "string" }
+            },
+            "socketPath": { "type": ["string", "null"] },
+            "url": { "type": ["string", "null"] },
+            "headersEnv": {
+              "type": "object",
+              "additionalProperties": { "type": "string" }
+            }
+          }
+        },
+        "exposeHarnessTools": { "type": "boolean" },
+        "frameworkServer": { "type": "boolean" }
+      }
+    },
+    "runtimeSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "server": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "a2a": { "type": "boolean" },
+            "agui": { "type": "boolean" },
+            "live": { "type": "boolean" },
+            "openapi": { "type": "boolean" },
+            "playground": { "type": "boolean" },
+            "frameworkServer": { "type": "boolean" }
+          }
+        },
+        "storage": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "sessions": { "$ref": "#/$defs/storageBackend" },
+            "durability": { "$ref": "#/$defs/storageBackend" },
+            "assets": { "$ref": "#/$defs/storageBackend" }
+          }
+        },
+        "python": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["required", "packaging"],
+          "properties": {
+            "required": { "type": "boolean" },
+            "version": { "type": ["string", "null"] },
+            "packaging": {
+              "type": "string",
+              "enum": ["none", "host", "embedded", "container"]
+            }
+          }
+        },
+        "telemetry": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "endpointEnv": { "type": ["string", "null"] }
+          }
+        }
+      }
+    },
+    "storageBackend": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["none", "memory", "postgres", "redis", "filesystem", "s3"]
+        },
+        "urlEnv": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

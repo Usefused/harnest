@@ -9,6 +9,10 @@
   "$defs": {
     "componentName": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$"},
     "entrypoint": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*:[A-Za-z_][A-Za-z0-9_]*$"},
+    "yamlEntrypoint": {
+      "type": "string",
+      "pattern": "^(?!.*(?:^|/)\\.{1,2}(?:/|$))[^/:\\\\\\u0000\\r\\n]+(?:/[^/:\\\\\\u0000\\r\\n]+)*\\.ya?ml$"
+    },
     "judgeFactory": {
       "type": "object", "additionalProperties": false, "required": ["entrypoint"],
       "properties": {
@@ -69,23 +73,25 @@
       "patternProperties": {
         "^(resources|scaling)$": { "description": "Ignored legacy settings; omitted from new projects." }
       },
-      "required": ["entrypoint", "framework", "runtime"],
       "properties": {
         "enabled": { "type": "boolean", "default": true },
         "entrypoint": {
-          "$ref": "#/$defs/entrypoint",
-          "description": "Importable Python module and exported managed Agent/Graph or Agent.advanced definition, in module:symbol form."
+          "anyOf": [
+            { "$ref": "#/$defs/entrypoint" },
+            { "$ref": "#/$defs/yamlEntrypoint" }
+          ],
+          "description": "Importable Python module and exported managed Agent/Graph or Agent.advanced definition in module:symbol form, or a declarative agent.yaml path."
         },
         "framework": {
           "type": "object",
-          "description": "Agent framework and managed or advanced authoring mode. Default frameworks ship with Harnest; any other name is a plugin framework installed from package.",
+          "description": "Agent framework and managed or advanced authoring mode. Default frameworks ship with Harnest (including native harnest); any other name is a plugin framework installed from package.",
           "additionalProperties": false,
           "required": ["name"],
           "properties": {
             "name": {
               "type": "string",
               "anyOf": [{ "enum": ["adk", "langgraph"] }, { "pattern": "^[a-z][a-z0-9_-]{0,62}$" }],
-              "description": "A default framework, or the entry-point name of a plugin framework."
+              "description": "A default framework, 'harnest' for native Go execution, or the entry-point name of a plugin framework."
             },
             "mode": { "enum": ["managed", "advanced"], "default": "managed" },
             "package": {
@@ -96,7 +102,11 @@
           },
           "if": { "properties": { "name": { "enum": ["adk", "langgraph"] } } },
           "then": { "not": { "required": ["package"] } },
-          "else": { "required": ["package"] }
+          "else": {
+            "if": { "properties": { "name": { "const": "harnest" } } },
+            "then": { "not": { "required": ["package"] } },
+            "else": { "required": ["package"] }
+          }
         },
         "evaluation": {
           "type": "object", "additionalProperties": false,
@@ -161,12 +171,15 @@
         "runtime": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["version", "dependencyFile"],
           "properties": {
             "version": { "enum": ["3.11", "3.12", "3.13", "3.14"] },
             "dependencyFile": {
               "const": "pyproject.toml",
               "description": "Agent dependency project synchronized into its isolated environment."
+            },
+            "packaging": {
+              "enum": ["none", "host", "embedded", "container"],
+              "description": "Runtime packaging mode for optional Python execution."
             }
           }
         },

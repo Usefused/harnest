@@ -154,11 +154,20 @@ func launch(args []string) (int, error) {
 	if err = metadata.Runtime.CheckHost(); err != nil {
 		return 1, err
 	}
+	// Dispatch pure Go-native or hybrid agent-ir executables without requiring a Python runtime pack.
+	if metadata.NativeGo {
+		return launchNative(archive, metadata, opts)
+	}
 	temporary, err := os.MkdirTemp("", "harnest-agent-*")
 	if err != nil {
 		return 1, err
 	}
 	defer os.RemoveAll(temporary)
+	return launchAttachedPython(archive, metadata, opts, temporary)
+}
+
+// launchAttachedPython materializes the Python dependency pack, extracts agent code, and invokes the Python runtime.
+func launchAttachedPython(archive *agentpack.Archive, metadata agentpack.Executable, opts options, temporary string) (int, error) {
 	pack, err := extractAttachedRuntime(archive, metadata, opts.runtime, temporary)
 	if err != nil {
 		return 1, err

@@ -1,0 +1,57 @@
+"""CLI entrypoint for running Fused Python unit workers in exec or serve mode."""
+
+from __future__ import annotations
+
+import argparse
+import os
+from typing import Sequence
+
+from . import serve_protocol
+from .loader import load_units
+
+
+def _resolve_targets(args: argparse.Namespace) -> list[str]:
+    """Assemble target specs from CLI arguments, IR flags, or environment variables."""
+    targets = list(args.targets or [])
+    # Support explicit IR-style `--module` / `--symbol` pairing used by Go supervisors.
+    if args.module:
+        spec = f"{args.module}:{args.symbol}" if args.symbol else args.module
+        targets.append(spec)
+    if args.entrypoint:
+        targets.append(args.entrypoint)
+    # Fall back to environment configuration when invoked with no positional arguments.
+    if not targets:
+        env_target = os.environ.get("HARNEST_UNIT_TARGET") or os.environ.get("HARNEST_UNIT_ENTRYPOINT")
+        if env_target:
+            targets.append(env_target)
+    return targets
+
+
+def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """Parse CLI options for launching a Fused Python unit worker."""
+    parser = argparse.ArgumentParser(prog="unit", description="Run Fused Python units over protocol v1.")
+    parser.add_argument("targets", nargs="*", help="Target specs (module:symbol, file.py, or tools/ dir).")
+    parser.add_argument("--module", default="", help="Python module path to load.")
+    parser.add_argument("--symbol", default="", help="Symbol name inside --module.")
+    parser.add_argument("--entrypoint", default="", help="Filesystem entrypoint path or module spec.")
+    parser.add_argument("--name", default="", help="Override unit name for single-target invocations.")
+    parser.add_argument("--mode", choices=("exec", "serve"), default="", help="Override HARNEST_UNIT_MODE.")
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Load configured Python units and serve protocol v1 requests on stdin/stdout."""
+    args = _parse_args(argv)
+    # Propagate explicit --mode flag to HARNEST_UNIT_MODE for uniform inspection.
+    if args.mode:
+        os.environ["HARNEST_UNIT_MODE"] = args.mode
+    targets = _resolve_targets(args)
+    if not targets:
+        raise SystemExit("unit worker requires at least one target (--module, --entrypoint, or positional spec)")
+    units = load_units(targets, alias=args.name or None)
+    serve_protocol(units)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

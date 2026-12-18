@@ -69,10 +69,10 @@ type AgentMetadata struct {
 type AgentConfigSpec struct {
 	Evaluation  *AgentEvaluation  `yaml:"evaluation,omitempty" json:"evaluation,omitempty"`
 	Enabled     *bool             `yaml:"enabled,omitempty" json:"enabled,omitempty"`
-	Entrypoint  string            `yaml:"entrypoint" json:"entrypoint"`
-	Framework   AgentFramework    `yaml:"framework" json:"framework"`
+	Entrypoint  string            `yaml:"entrypoint,omitempty" json:"entrypoint,omitempty"`
+	Framework   AgentFramework    `yaml:"framework,omitempty" json:"framework,omitempty"`
 	Interfaces  AgentInterfaces   `yaml:"interfaces,omitempty" json:"interfaces,omitempty"`
-	Runtime     PythonRuntime     `yaml:"runtime" json:"runtime"`
+	Runtime     PythonRuntime     `yaml:"runtime,omitempty" json:"runtime,omitempty"`
 	Environment map[string]string `yaml:"environment,omitempty" json:"environment,omitempty"`
 	Secrets     []SecretBinding   `yaml:"secrets,omitempty" json:"secrets,omitempty"`
 	Permissions Permissions       `yaml:"permissions,omitempty" json:"permissions,omitempty"`
@@ -114,6 +114,15 @@ type AgentFramework struct {
 	Package string `yaml:"package,omitempty" json:"package,omitempty"`
 }
 
+// EffectiveName returns the framework name, defaulting to "harnest" when omitted.
+func (f AgentFramework) EffectiveName() string {
+	// Default omitted framework selection to the native Go Harnest loop.
+	if f.Name == "" {
+		return "harnest"
+	}
+	return f.Name
+}
+
 func (f AgentFramework) EffectiveMode() string {
 	if f.Mode == "" {
 		return "managed"
@@ -124,8 +133,9 @@ func (f AgentFramework) EffectiveMode() string {
 func (s AgentConfigSpec) IsEnabled() bool { return s.Enabled == nil || *s.Enabled }
 
 type PythonRuntime struct {
-	Version        string `yaml:"version" json:"version"`
+	Version        string `yaml:"version,omitempty" json:"version,omitempty"`
 	DependencyFile string `yaml:"dependencyFile,omitempty" json:"dependencyFile,omitempty"`
+	Packaging      string `yaml:"packaging,omitempty" json:"packaging,omitempty"`
 }
 
 type SecretBinding struct {

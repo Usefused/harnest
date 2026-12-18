@@ -21,6 +21,7 @@ import (
 type executableOptions struct {
 	runtime, format string
 	embed           bool
+	embedPython     bool
 	python          packPythonOptions
 }
 
@@ -31,9 +32,14 @@ func (o executableOptions) hasPythonOverrides() bool {
 		strings.TrimSpace(o.python.mirror) != ""
 }
 
+// enabledForRuntime reports whether executable output flags excluding format-only were supplied.
+func (o executableOptions) hasRuntimeTargets() bool {
+	return o.runtime != "" || o.embed || o.embedPython
+}
+
 // enabled keeps existing directory compilation backward compatible.
 func (o executableOptions) enabled() bool {
-	return o.runtime != "" || o.embed || o.format == "executable"
+	return o.hasRuntimeTargets() || o.format == "executable"
 }
 
 // validate rejects ambiguous output modes before resolving dependencies or importing code.
@@ -41,8 +47,8 @@ func (o executableOptions) validate() error {
 	if o.format != "" && o.format != "directory" && o.format != "executable" {
 		return fmt.Errorf("--format must be directory or executable")
 	}
-	if o.format == "directory" && (o.runtime != "" || o.embed) {
-		return fmt.Errorf("--runtime and --embed-runtime require executable output")
+	if o.format == "directory" && o.hasRuntimeTargets() {
+		return fmt.Errorf("--runtime, --embed-runtime, and --embed-python require executable output")
 	}
 	// Reject CPython pack-building flags when building a directory or attaching a prebuilt runtime pack.
 	if o.hasPythonOverrides() && (!o.enabled() || o.runtime != "") {
@@ -59,6 +65,10 @@ func (a *application) compileExecutable(command *cobra.Command, source, output, 
 	bundle, err := loadAgentBundle(source)
 	if err != nil {
 		return err
+	}
+	// Native Go bundles bypass Python runtime packs and bundle agent-ir.json directly.
+	if isNativeGoBundle(bundle) {
+		return a.compileNativeExecutable(command, bundle, output, entrypoint, options)
 	}
 	if err = validateAgentBuildOutput(bundle, output); err != nil {
 		return err

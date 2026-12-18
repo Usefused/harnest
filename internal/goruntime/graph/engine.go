@@ -1,0 +1,655 @@
+// Package graph implements a deterministic DAG execution engine implementing contract.Runnable.
+package graph
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+
+	"harnest.dev/harnest/internal/agentir"
+	"harnest.dev/harnest/internal/goruntime/contract"
+)
+
+// Config configures a compiled DAG Engine from an IR GraphSpec and resolved node Runnables.
+type Config struct {
+	Spec  agentir.GraphSpec
+	Nodes map[string]contract.Runnable
+	Store contract.SessionStore
+}
+
+// Engine executes a deterministic directed acyclic graph of agents, units, external loops, and join barriers.
+type Engine struct {
+	spec      agentir.GraphSpec
+	nodes     map[string]contract.Runnable
+	store     contract.SessionStore
+	edgesOut  map[string][]agentir.GraphEdgeSpec
+	ancestors map[string]map[string]struct{}
+}
+
+// graphCheckpoint captures active DAG execution state across child suspensions.
+type graphCheckpoint struct {
+	RunID            string               `json:"run_id"`
+	SessionID        string               `json:"session_id"`
+	SuspendedNode    string               `json:"suspended_node"`
+	ChildSuspend     contract.SuspendInfo `json:"child_suspend"`
+	State            map[string]any       `json:"state"`
+	StateDelta       map[string]any       `json:"state_delta"`
+	LastText         string               `json:"last_text,omitempty"`
+	LastOutput       any                  `json:"last_output,omitempty"`
+	QueuedTargets    []string             `json:"queued_targets,omitempty"`
+	WaitingJoins     []string             `json:"waiting_joins,omitempty"`
+	OriginalInput    any                  `json:"original_input,omitempty"`
+	RemainingMaxStep int                  `json:"remaining_max_step,omitempty"`
+}
+
+// nodeOutcome records the result of running or resuming a single graph node.
+type nodeOutcome struct {
+	NodeID string
+	Result contract.RunResult
+	Err    error
+}
+
+// NewEngine validates the DAG topology and constructs an executable graph Engine.
+func NewEngine(cfg Config) (*Engine, error) {
+	if err := validateGraph(cfg.Spec, cfg.Nodes); err != nil {
+		return nil, err
+	}
+	edgesOut := buildAdjacency(cfg.Spec.Edges)
+	ancestors := computeAncestors(cfg.Spec.Nodes, edgesOut)
+	return &Engine{
+		spec:      cfg.Spec,
+		nodes:     cfg.Nodes,
+		store:     cfg.Store,
+		edgesOut:  edgesOut,
+		ancestors: ancestors,
+	}, nil
+}
+
+// Run executes the graph starting from START edges through join barriers and routed edges.
+func (e *Engine) Run(ctx context.Context, req contract.RunRequest, emit contract.EmitFunc) (contract.RunResult, error) {
+	startTargets := e.routedTargets("START", "")
+	if len(startTargets) == 0 {
+		return contract.RunResult{
+			Status:       contract.StatusFailed,
+			ErrorCode:    "graph_empty",
+			ErrorMessage: fmt.Sprintf("graph %q has no edges from START", e.spec.Name),
+		}, nil
+	}
+	st := &execState{
+		runID:         req.RunID,
+		sessionID:     req.SessionID,
+		principal:     req.Principal,
+		state:         cloneMap(req.State),
+		stateDelta:    map[string]any{},
+		originalInput: req.Input,
+		lastOutput:    req.Input,
+		queued:        toSet(startTargets),
+		waitingJoins:  make(map[string]struct{}),
+		emit:          emit,
+	}
+	return e.runSupersteps(ctx, st)
+}
+
+// Resume restores a suspended graph checkpoint, resumes the suspended child Runnable, and continues the DAG.
+func (e *Engine) Resume(ctx context.Context, req contract.ResumeRequest, emit contract.EmitFunc) (contract.RunResult, error) {
+	cp, err := e.loadCheckpoint(ctx, req)
+	if err != nil {
+		return contract.RunResult{Status: contract.StatusFailed, ErrorCode: "resume_invalid", ErrorMessage: err.Error()}, err
+	}
+	childRunnable, err := e.resolveNodeRunnable(cp.SuspendedNode)
+	if err != nil {
+		return contract.RunResult{Status: contract.StatusFailed, ErrorCode: "resume_invalid", ErrorMessage: err.Error()}, err
+	}
+	childReq := contract.ResumeRequest{
+		RunID:          req.RunID,
+		SessionID:      req.SessionID,
+		ContinuationID: cp.ChildSuspend.ContinuationID,
+		Reason:         req.Reason,
+		State:          cp.ChildSuspend.State,
+		Payload:        req.Payload,
+		Principal:      req.Principal,
+	}
+	res, err := childRunnable.Resume(ctx, childReq, emit)
+	if err != nil {
+		return contract.RunResult{Status: contract.StatusFailed, ErrorCode: "node_failed", ErrorMessage: err.Error()}, err
+	}
+	st := restoreExecState(cp, req, emit)
+	if res.Status == contract.StatusSuspended && res.Suspend != nil {
+		return e.suspendGraph(ctx, st, cp.SuspendedNode, *res.Suspend)
+	}
+	if res.Status == contract.StatusFailed {
+		return res, nil
+	}
+	e.applyCompletedNode(st, cp.SuspendedNode, res)
+	return e.runSupersteps(ctx, st)
+}
+
+// execState tracks active frontier queues and accumulated state during a graph run.
+type execState struct {
+	runID         string
+	sessionID     string
+	principal     contract.Principal
+	state         map[string]any
+	stateDelta    map[string]any
+	lastText      string
+	lastOutput    any
+	originalInput any
+	queued        map[string]struct{}
+	waitingJoins  map[string]struct{}
+	emit          contract.EmitFunc
+}
+
+// runSupersteps executes ready nodes wave-by-wave until completion, failure, or child suspension.
+func (e *Engine) runSupersteps(ctx context.Context, st *execState) (contract.RunResult, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return contract.RunResult{Status: contract.StatusFailed, ErrorCode: "cancelled", ErrorMessage: err.Error()}, err
+		}
+		batch := e.selectReadyBatch(st)
+		// Exit loop once both ready queue and join barriers are drained.
+		if len(batch) == 0 {
+			return e.finishGraph(ctx, st)
+		}
+		outcomes := e.executeBatch(ctx, st, batch)
+		if stopped, res, err := e.processBatchOutcomes(ctx, st, outcomes); stopped {
+			return res, err
+		}
+	}
+}
+
+// selectReadyBatch returns sorted ready non-join nodes, or unblocked join nodes once ancestors finish.
+func (e *Engine) selectReadyBatch(st *execState) []string {
+	var nonJoins []string
+	for id := range st.queued {
+		if e.isJoinNode(id) {
+			st.waitingJoins[id] = struct{}{}
+			continue
+		}
+		nonJoins = append(nonJoins, id)
+	}
+	for id := range nonJoinsSet(nonJoins) {
+		delete(st.queued, id)
+	}
+	if len(nonJoins) > 0 {
+		sort.Strings(nonJoins)
+		return nonJoins
+	}
+	// Promote waiting join nodes whose ancestors are no longer queued or waiting.
+	var readyJoins []string
+	for joinID := range st.waitingJoins {
+		if !e.hasPendingAncestor(joinID, st.queued, st.waitingJoins) {
+			readyJoins = append(readyJoins, joinID)
+		}
+	}
+	for _, id := range readyJoins {
+		delete(st.waitingJoins, id)
+		delete(st.queued, id)
+	}
+	sort.Strings(readyJoins)
+	return readyJoins
+}
+
+// executeBatch runs a sorted node slice in parallel bounded by spec.MaxConcurrency.
+func (e *Engine) executeBatch(ctx context.Context, st *execState, batch []string) []nodeOutcome {
+	limit := e.effectiveConcurrency()
+	sem := make(chan struct{}, limit)
+	outcomes := make([]nodeOutcome, len(batch))
+	var wg sync.WaitGroup
+	for i, nodeID := range batch {
+		wg.Add(1)
+		go func(idx int, id string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			outcomes[idx] = e.runSingleNode(ctx, st, id)
+		}(i, nodeID)
+	}
+	wg.Wait()
+	return outcomes
+}
+
+// runSingleNode executes either a built-in join pass-through or a bound node Runnable.
+func (e *Engine) runSingleNode(ctx context.Context, st *execState, nodeID string) nodeOutcome {
+	emitGraphEvent(st.emit, "graph.node.started", map[string]any{"node": nodeID})
+	// Join nodes act as deterministic convergence barriers without invoking an external Runnable.
+	if e.isJoinNode(nodeID) {
+		emitGraphEvent(st.emit, "graph.node.completed", map[string]any{"node": nodeID, "kind": "join"})
+		return nodeOutcome{
+			NodeID: nodeID,
+			Result: contract.RunResult{
+				Status: contract.StatusDone,
+				Text:   st.lastText,
+				Output: st.lastOutput,
+			},
+		}
+	}
+	runnable, err := e.resolveNodeRunnable(nodeID)
+	if err != nil {
+		return nodeOutcome{NodeID: nodeID, Err: err}
+	}
+	inputVal := st.lastOutput
+	if inputVal == nil {
+		inputVal = st.originalInput
+	}
+	res, err := runnable.Run(ctx, contract.RunRequest{
+		RunID:     fmt.Sprintf("%s_%s", st.runID, nodeID),
+		SessionID: st.sessionID,
+		Input:     inputVal,
+		State:     cloneMap(st.state),
+		Principal: st.principal,
+	}, st.emit)
+	if err == nil {
+		emitGraphEvent(st.emit, "graph.node.completed", map[string]any{"node": nodeID, "status": res.Status})
+	}
+	return nodeOutcome{NodeID: nodeID, Result: res, Err: err}
+}
+
+// processBatchOutcomes deterministically merges completed node outputs and handles errors or suspensions.
+func (e *Engine) processBatchOutcomes(ctx context.Context, st *execState, outcomes []nodeOutcome) (bool, contract.RunResult, error) {
+	var suspended *nodeOutcome
+	for i := range outcomes {
+		out := outcomes[i]
+		if out.Err != nil {
+			return true, contract.RunResult{
+				Status:       contract.StatusFailed,
+				ErrorCode:    "node_failed",
+				ErrorMessage: fmt.Sprintf("node %q failed: %v", out.NodeID, out.Err),
+				StateDelta:   st.stateDelta,
+			}, out.Err
+		}
+		if out.Result.Status == contract.StatusFailed {
+			return true, out.Result, nil
+		}
+		if out.Result.Status == contract.StatusSuspended && out.Result.Suspend != nil {
+			if suspended == nil {
+				copyOut := out
+				suspended = &copyOut
+			}
+			continue
+		}
+		e.applyCompletedNode(st, out.NodeID, out.Result)
+	}
+	if suspended != nil {
+		res, err := e.suspendGraph(ctx, st, suspended.NodeID, *suspended.Result.Suspend)
+		return true, res, err
+	}
+	return false, contract.RunResult{}, nil
+}
+
+// applyCompletedNode merges a node's StateDelta in deterministic order and enqueues routed targets.
+func (e *Engine) applyCompletedNode(st *execState, nodeID string, res contract.RunResult) {
+	for k, v := range res.StateDelta {
+		st.state[k] = v
+		st.stateDelta[k] = v
+	}
+	if res.Text != "" {
+		st.lastText = res.Text
+	}
+	if res.Output != nil {
+		st.lastOutput = res.Output
+	} else if res.Text != "" {
+		st.lastOutput = res.Text
+	}
+	routeLabel := extractRouteLabel(res)
+	for _, target := range e.routedTargets(nodeID, routeLabel) {
+		st.queued[target] = struct{}{}
+	}
+}
+
+// suspendGraph saves a graph-level checkpoint wrapping the suspended child's SuspendInfo.
+func (e *Engine) suspendGraph(ctx context.Context, st *execState, nodeID string, child contract.SuspendInfo) (contract.RunResult, error) {
+	cp := graphCheckpoint{
+		RunID:         st.runID,
+		SessionID:     st.sessionID,
+		SuspendedNode: nodeID,
+		ChildSuspend:  child,
+		State:         st.state,
+		StateDelta:    st.stateDelta,
+		LastText:      st.lastText,
+		LastOutput:    st.lastOutput,
+		QueuedTargets: sortedKeys(st.queued),
+		WaitingJoins:  sortedKeys(st.waitingJoins),
+		OriginalInput: st.originalInput,
+	}
+	raw, _ := json.Marshal(cp)
+	var cpMap map[string]any
+	_ = json.Unmarshal(raw, &cpMap)
+
+	info := &contract.SuspendInfo{
+		Reason:         child.Reason,
+		ContinuationID: child.ContinuationID,
+		Message:        child.Message,
+		Payload:        child.Payload,
+		State:          cpMap,
+	}
+	if e.store != nil && st.sessionID != "" {
+		rec, _ := e.store.GetSession(ctx, st.sessionID)
+		if rec == nil {
+			rec = &contract.SessionRecord{ID: st.sessionID, UserID: st.principal.UserID}
+		}
+		rec.State = st.state
+		rec.Checkpoint = info
+		if err := e.store.PutSession(ctx, rec); err != nil {
+			return contract.RunResult{Status: contract.StatusFailed, ErrorCode: "session_save_failed", ErrorMessage: err.Error()}, err
+		}
+	}
+	return contract.RunResult{
+		Status:     contract.StatusSuspended,
+		StateDelta: st.stateDelta,
+		Suspend:    info,
+	}, nil
+}
+
+// finishGraph clears any checkpoint and returns the final aggregated graph RunResult.
+func (e *Engine) finishGraph(ctx context.Context, st *execState) (contract.RunResult, error) {
+	if e.store != nil && st.sessionID != "" {
+		rec, _ := e.store.GetSession(ctx, st.sessionID)
+		if rec != nil {
+			rec.State = st.state
+			rec.Checkpoint = nil
+			_ = e.store.PutSession(ctx, rec)
+		}
+	}
+	return contract.RunResult{
+		Status:     contract.StatusDone,
+		Text:       st.lastText,
+		Output:     st.lastOutput,
+		StateDelta: st.stateDelta,
+	}, nil
+}
+
+// routedTargets returns sorted target node IDs reachable from source given routeLabel.
+func (e *Engine) routedTargets(source, routeLabel string) []string {
+	var targets []string
+	for _, edge := range e.edgesOut[source] {
+		// Ignore explicit terminal marker END when concluding a branch.
+		if edge.Target == "END" {
+			continue
+		}
+		// Unconditional edges always fire; conditional edges fire only on exact route match.
+		if edge.Route == nil || *edge.Route == "" || *edge.Route == routeLabel {
+			targets = append(targets, edge.Target)
+		}
+	}
+	sort.Strings(targets)
+	return targets
+}
+
+// resolveNodeRunnable finds the bound Runnable for a graph node via its Ref or node ID.
+func (e *Engine) resolveNodeRunnable(nodeID string) (contract.Runnable, error) {
+	spec, ok := e.spec.Nodes[nodeID]
+	if !ok {
+		return nil, fmt.Errorf("unknown graph node %q", nodeID)
+	}
+	if r, ok := e.nodes[nodeID]; ok && r != nil {
+		return r, nil
+	}
+	if spec.Ref != nil && *spec.Ref != "" {
+		if r, ok := e.nodes[*spec.Ref]; ok && r != nil {
+			return r, nil
+		}
+	}
+	return nil, fmt.Errorf("graph node %q has no bound runnable", nodeID)
+}
+
+// isJoinNode reports whether nodeID is declared with kind "join".
+func (e *Engine) isJoinNode(nodeID string) bool {
+	spec, ok := e.spec.Nodes[nodeID]
+	return ok && spec.Kind == "join"
+}
+
+// hasPendingAncestor reports whether any queued or waiting node is a strict ancestor of joinID.
+func (e *Engine) hasPendingAncestor(joinID string, queued, waiting map[string]struct{}) bool {
+	anc := e.ancestors[joinID]
+	for q := range queued {
+		if _, ok := anc[q]; ok {
+			return true
+		}
+	}
+	for w := range waiting {
+		if w != joinID {
+			if _, ok := anc[w]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// effectiveConcurrency returns the bounded parallel execution width for a batch.
+func (e *Engine) effectiveConcurrency() int {
+	if e.spec.MaxConcurrency != nil && *e.spec.MaxConcurrency > 0 {
+		return *e.spec.MaxConcurrency
+	}
+	return 4
+}
+
+// loadCheckpoint extracts graphCheckpoint from req.State or stored SessionRecord.Checkpoint.
+func (e *Engine) loadCheckpoint(ctx context.Context, req contract.ResumeRequest) (graphCheckpoint, error) {
+	stateMap := req.State
+	if len(stateMap) == 0 && e.store != nil && req.SessionID != "" {
+		rec, err := e.store.GetSession(ctx, req.SessionID)
+		if err != nil {
+			return graphCheckpoint{}, err
+		}
+		if rec != nil && rec.Checkpoint != nil {
+			stateMap = rec.Checkpoint.State
+		}
+	}
+	if len(stateMap) == 0 {
+		return graphCheckpoint{}, fmt.Errorf("missing graph checkpoint for continuation %q", req.ContinuationID)
+	}
+	raw, err := json.Marshal(stateMap)
+	if err != nil {
+		return graphCheckpoint{}, err
+	}
+	var cp graphCheckpoint
+	if err := json.Unmarshal(raw, &cp); err != nil {
+		return graphCheckpoint{}, err
+	}
+	return cp, nil
+}
+
+// restoreExecState rebuilds execState from a decoded graphCheckpoint.
+func restoreExecState(cp graphCheckpoint, req contract.ResumeRequest, emit contract.EmitFunc) *execState {
+	return &execState{
+		runID:         firstNonEmpty(req.RunID, cp.RunID),
+		sessionID:     firstNonEmpty(req.SessionID, cp.SessionID),
+		principal:     req.Principal,
+		state:         cloneMap(cp.State),
+		stateDelta:    cloneMap(cp.StateDelta),
+		lastText:      cp.LastText,
+		lastOutput:    cp.LastOutput,
+		originalInput: cp.OriginalInput,
+		queued:        toSet(cp.QueuedTargets),
+		waitingJoins:  toSet(cp.WaitingJoins),
+		emit:          emit,
+	}
+}
+
+// validateGraph checks that edges reference valid nodes and contain no cycles.
+func validateGraph(spec agentir.GraphSpec, nodes map[string]contract.Runnable) error {
+	for id, node := range spec.Nodes {
+		// Join barriers do not require an external Runnable binding.
+		if node.Kind == "join" || hasNodeBinding(id, node, nodes) {
+			continue
+		}
+		return fmt.Errorf("graph %q node %q missing runnable", spec.Name, id)
+	}
+	if err := validateEdges(spec); err != nil {
+		return err
+	}
+	if hasCycle(spec.Nodes, spec.Edges) {
+		return fmt.Errorf("graph %q contains a cycle", spec.Name)
+	}
+	return nil
+}
+
+// hasNodeBinding reports whether a non-join node resolves to a bound Runnable by ID or Ref.
+func hasNodeBinding(id string, node agentir.GraphNodeSpec, nodes map[string]contract.Runnable) bool {
+	if _, ok := nodes[id]; ok {
+		return true
+	}
+	if node.Ref != nil {
+		_, ok := nodes[*node.Ref]
+		return ok
+	}
+	return false
+}
+
+// validateEdges verifies every edge source and target exists in the graph or is START/END.
+func validateEdges(spec agentir.GraphSpec) error {
+	for _, edge := range spec.Edges {
+		if edge.Source != "START" {
+			if _, ok := spec.Nodes[edge.Source]; !ok {
+				return fmt.Errorf("graph %q edge source %q not found", spec.Name, edge.Source)
+			}
+		}
+		if edge.Target != "END" {
+			if _, ok := spec.Nodes[edge.Target]; !ok {
+				return fmt.Errorf("graph %q edge target %q not found", spec.Name, edge.Target)
+			}
+		}
+	}
+	return nil
+}
+
+// hasCycle performs DFS three-color cycle detection over the graph edges.
+func hasCycle(nodes map[string]agentir.GraphNodeSpec, edges []agentir.GraphEdgeSpec) bool {
+	adj := buildAdjacency(edges)
+	color := make(map[string]int, len(nodes))
+	var visit func(string) bool
+	visit = func(u string) bool {
+		color[u] = 1
+		for _, e := range adj[u] {
+			if e.Target == "END" {
+				continue
+			}
+			if color[e.Target] == 1 {
+				return true
+			}
+			if color[e.Target] == 0 && visit(e.Target) {
+				return true
+			}
+		}
+		color[u] = 2
+		return false
+	}
+	for id := range nodes {
+		if color[id] == 0 && visit(id) {
+			return true
+		}
+	}
+	return false
+}
+
+// buildAdjacency groups outgoing edges by source node ID.
+func buildAdjacency(edges []agentir.GraphEdgeSpec) map[string][]agentir.GraphEdgeSpec {
+	out := make(map[string][]agentir.GraphEdgeSpec)
+	for _, e := range edges {
+		out[e.Source] = append(out[e.Source], e)
+	}
+	return out
+}
+
+// computeAncestors precomputes transitive predecessor sets for every node in the DAG.
+func computeAncestors(nodes map[string]agentir.GraphNodeSpec, edgesOut map[string][]agentir.GraphEdgeSpec) map[string]map[string]struct{} {
+	anc := make(map[string]map[string]struct{}, len(nodes))
+	for id := range nodes {
+		anc[id] = make(map[string]struct{})
+	}
+	// BFS from each node to mark it as an ancestor of all reachable descendants.
+	for start := range nodes {
+		markReachableAncestors(start, edgesOut, anc)
+	}
+	return anc
+}
+
+// markReachableAncestors records start as an ancestor of every descendant reachable from start.
+func markReachableAncestors(start string, edgesOut map[string][]agentir.GraphEdgeSpec, anc map[string]map[string]struct{}) {
+	queue := []string{start}
+	seen := map[string]struct{}{start: {}}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, edge := range edgesOut[cur] {
+			if edge.Target == "END" {
+				continue
+			}
+			if _, ok := anc[edge.Target]; ok {
+				anc[edge.Target][start] = struct{}{}
+			}
+			if _, visited := seen[edge.Target]; !visited {
+				seen[edge.Target] = struct{}{}
+				queue = append(queue, edge.Target)
+			}
+		}
+	}
+}
+
+// extractRouteLabel determines the route label produced by a completed node.
+func extractRouteLabel(res contract.RunResult) string {
+	if r, ok := res.StateDelta["route"].(string); ok && r != "" {
+		return r
+	}
+	if m, ok := res.Output.(map[string]any); ok {
+		if r, ok := m["route"].(string); ok && r != "" {
+			return r
+		}
+	}
+	if r, ok := res.Metadata["route"].(string); ok && r != "" {
+		return r
+	}
+	return strings.TrimSpace(res.Text)
+}
+
+// emitGraphEvent forwards graph lifecycle events when emit is non-nil.
+func emitGraphEvent(emit contract.EmitFunc, evType string, data map[string]any) {
+	if emit != nil {
+		emit(contract.StreamEvent{Type: evType, Data: data})
+	}
+}
+
+// cloneMap shallow-copies a map into a fresh non-nil map.
+func cloneMap(src map[string]any) map[string]any {
+	out := make(map[string]any, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
+}
+
+// toSet builds a string lookup set.
+func toSet(items []string) map[string]struct{} {
+	s := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		s[item] = struct{}{}
+	}
+	return s
+}
+
+// nonJoinsSet converts a slice of node IDs into a set for queue deletion.
+func nonJoinsSet(items []string) map[string]struct{} {
+	return toSet(items)
+}
+
+// sortedKeys extracts sorted map keys from a string set.
+func sortedKeys(m map[string]struct{}) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// firstNonEmpty returns the first non-blank string.
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
