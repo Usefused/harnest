@@ -8,9 +8,13 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"harnest.dev/harnest/internal/goruntime/contract"
 )
+
+// geminiCallSeq supplies process-unique fallback IDs across sequential Gemini turns.
+var geminiCallSeq atomic.Int64
 
 // geminiAccumulator aggregates text, reasoning, function calls, and usage from Gemini SSE chunks.
 type geminiAccumulator struct {
@@ -19,7 +23,6 @@ type geminiAccumulator struct {
 	reasoning strings.Builder
 	calls     []ToolCall
 	usage     Usage
-	callSeq   int
 }
 
 // streamGemini invokes the Gemini streamGenerateContent SSE endpoint and aggregates the turn result.
@@ -29,7 +32,9 @@ func streamGemini(ctx context.Context, hc *http.Client, req StreamRequest, emit 
 	if err != nil {
 		return StreamResult{}, err
 	}
-	suffix := fmt.Sprintf("/v1beta/models/%s:streamGenerateContent?alt=sse", req.Model.Model)
+	// Strip optional "models/" prefix so configured IDs do not produce /v1beta/models/models/... URLs.
+	modelName := strings.TrimPrefix(req.Model.Model, "models/")
+	suffix := fmt.Sprintf("/v1beta/models/%s:streamGenerateContent?alt=sse", modelName)
 	endpoint := joinURL(req.Model.BaseURL, suffix)
 	resp, err := doWithRetry(ctx, hc, req.Model, func() (*http.Request, error) {
 		return newGeminiRequest(endpoint, req.Model.APIKey, body)
@@ -110,36 +115,44 @@ func buildGeminiGenerationConfig(cfg ModelConfig) map[string]any {
 	return gen
 }
 
-// convertGeminiContents maps canonical messages into Gemini user/model content entries.
+// convertGeminiContents maps canonical messages into alternating Gemini user/model content entries.
 func convertGeminiContents(msgs []contract.Message) []map[string]any {
 	out := make([]map[string]any, 0, len(msgs))
 	for _, msg := range msgs {
-		out = append(out, convertSingleGeminiContent(msg))
+		role, parts := convertSingleGeminiContent(msg)
+		// Omit empty messages so payloads never carry "parts": null.
+		if len(parts) == 0 {
+			continue
+		}
+		// Coalesce consecutive same-role turns (such as parallel functionResponse parts).
+		if len(out) > 0 && out[len(out)-1]["role"] == role {
+			prev := out[len(out)-1]["parts"].([]map[string]any)
+			out[len(out)-1]["parts"] = append(prev, parts...)
+			continue
+		}
+		out = append(out, map[string]any{"role": role, "parts": parts})
 	}
 	return out
 }
 
-// convertSingleGeminiContent transforms one canonical Message into a Gemini content object.
-func convertSingleGeminiContent(msg contract.Message) map[string]any {
+// convertSingleGeminiContent transforms one canonical Message into a Gemini role and non-empty parts slice.
+func convertSingleGeminiContent(msg contract.Message) (string, []map[string]any) {
 	// Tool result messages become user functionResponse parts.
 	if msg.Role == "tool" {
 		name := firstNonEmpty(msg.Name, msg.ToolCallID)
-		return map[string]any{
-			"role": "user",
-			"parts": []map[string]any{{
-				"functionResponse": map[string]any{
-					"name":     name,
-					"response": map[string]any{"result": messageText(msg)},
-				},
-			}},
-		}
+		return "user", []map[string]any{{
+			"functionResponse": map[string]any{
+				"name":     name,
+				"response": map[string]any{"result": messageText(msg)},
+			},
+		}}
 	}
 	role := "user"
 	// Map canonical assistant turns to Gemini's "model" role.
 	if msg.Role == "assistant" {
 		role = "model"
 	}
-	var parts []map[string]any
+	parts := make([]map[string]any, 0, 1)
 	if text := messageText(msg); text != "" {
 		parts = append(parts, map[string]any{"text": text})
 	}
@@ -151,7 +164,7 @@ func convertSingleGeminiContent(msg contract.Message) map[string]any {
 			},
 		})
 	}
-	return map[string]any{"role": role, "parts": parts}
+	return role, parts
 }
 
 // convertGeminiTools maps canonical ToolSchemas into Gemini functionDeclarations.
@@ -240,10 +253,10 @@ func (a *geminiAccumulator) applyUsage(chunk *geminiChunk) {
 
 // applyPart routes a Gemini candidate part to reasoning, text, or tool calls.
 func (a *geminiAccumulator) applyPart(part geminiPart) {
-	// Record function calls with deterministic fallback call IDs when Gemini omits IDs.
+	// Record function calls with unique atomic fallback call IDs when Gemini omits IDs.
 	if part.FunctionCall != nil {
-		a.callSeq++
-		id := firstNonEmpty(part.FunctionCall.ID, fmt.Sprintf("gemini_call_%d", a.callSeq))
+		seq := geminiCallSeq.Add(1)
+		id := firstNonEmpty(part.FunctionCall.ID, fmt.Sprintf("gemini_call_%d", seq))
 		args := part.FunctionCall.Args
 		if args == nil {
 			args = map[string]any{}

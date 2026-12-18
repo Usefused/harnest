@@ -644,6 +644,75 @@ func TestNewExternalLoopValidation(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected error for missing http_sse url")
 	}
+	// Missing env vars referenced by headersEnv must fail fast instead of dropping auth headers.
+	url := "http://127.0.0.1:1"
+	_, err = NewExternalLoop(ctx, agentir.ExternalLoopSpec{
+		Name: "bad_hdr",
+		Transport: agentir.ExternalLoopTransportSpec{
+			Kind:       "http_sse",
+			URL:        &url,
+			HeadersEnv: map[string]string{"Authorization": "HARNEST_DEFINITELY_UNSET_LOOP_TOKEN"},
+		},
+	}, nil)
+	if err == nil || !strings.Contains(err.Error(), "HARNEST_DEFINITELY_UNSET_LOOP_TOKEN") {
+		t.Fatalf("expected unset headersEnv error, got %v", err)
+	}
+}
+
+// TestEffectiveSessionIDAndResumeTools verifies cross-session blocking and ResumePayload.Tools serialization.
+func TestEffectiveSessionIDAndResumeTools(t *testing.T) {
+	meta := runMeta{RunID: "r1", SessionID: "sess-a"}
+	if got, err := effectiveSessionID(map[string]any{}, meta); err != nil || got != "sess-a" {
+		t.Fatalf("expected active session fallback, got (%q, %v)", got, err)
+	}
+	if _, err := effectiveSessionID(map[string]any{"session_id": "sess-b"}, meta); err == nil {
+		t.Fatal("expected cross-session override to be rejected")
+	}
+	reply := dispatchCallback(context.Background(), newFakeCallbacks(true), meta, map[string]any{
+		"op":         "state.get",
+		"session_id": "sess-b",
+	})
+	if reply.OK || reply.Error == nil || reply.Error.Code != "forbidden" {
+		t.Fatalf("expected forbidden callback reply, got %#v", reply)
+	}
+	env := buildResumeEnvelope("res-1", contract.ResumeRequest{
+		RunID:          "r1",
+		SessionID:      "sess-a",
+		ContinuationID: "c1",
+		Reason:         "approval",
+		Tools:          []contract.ToolSchema{{Name: "lookup_order", Description: "Lookup"}},
+	}, "", "")
+	if env.Resume == nil || len(env.Resume.Tools) != 1 || env.Resume.Tools[0].Name != "lookup_order" {
+		t.Fatalf("expected ResumePayload.Tools to carry tool schemas, got %#v", env.Resume)
+	}
+}
+
+// TestConsumeSSEStreamStopsOnFirstTerminalFrame ensures open SSE bodies terminate immediately on done.
+func TestConsumeSSEStreamStopsOnFirstTerminalFrame(t *testing.T) {
+	client := NewHTTPClient("http://127.0.0.1:1", nil, nil)
+	stream := strings.Join([]string{
+		`data: {"v":1,"id":"r1","event":{"type":"text.delta","text":"hi"}}`,
+		"",
+		`data: {"v":1,"id":"r1","done":{"text":"hi"}}`,
+		"",
+		`data: {"v":1,"id":"r1","failed":{"code":"late","message":"must be ignored"}}`,
+		"",
+	}, "\n")
+	res, err := client.consumeSSEStream(context.Background(), "r1", strings.NewReader(stream), nil)
+	if err != nil || res.Status != contract.StatusDone || res.Text != "hi" {
+		t.Fatalf("expected early stop on done frame, got (%#v, %v)", res, err)
+	}
+}
+
+// TestDefaultRunIDAndCallbackURLOverride checks cancel id defaulting and env-based callback URL overrides.
+func TestDefaultRunIDAndCallbackURLOverride(t *testing.T) {
+	if got := defaultRunID("", "run-42"); got != "run-42" {
+		t.Fatalf("expected reqID fallback, got %q", got)
+	}
+	t.Setenv(callbackURLEnv, "https://harness.internal:8443")
+	if got := advertisedCallbackURL("0.0.0.0:9999"); got != "https://harness.internal:8443/harnest/loop/v1/callback" {
+		t.Fatalf("unexpected advertised callback URL: %q", got)
+	}
 }
 
 func TestPythonBridgeIntegration(t *testing.T) {
@@ -764,8 +833,14 @@ class RealADKAgent(BaseAgent):
     tools: list = []
 
     async def _run_async_impl(self, ctx):
-        text = ctx.user_content.parts[0].text if ctx.user_content and ctx.user_content.parts else ""
+        parts = ctx.user_content.parts if ctx.user_content and ctx.user_content.parts else []
+        text = parts[0].text or "" if parts else ""
+        func_resp = parts[0].function_response if parts else None
         client = get_harness_client()
+        if func_resp is not None and func_resp.name == "adk_request_confirmation":
+            confirmed = bool((func_resp.response or {}).get("confirmed"))
+            yield Event(author=self.name, invocation_id=ctx.invocation_id, content=types.Content(role="model", parts=[types.Part.from_text(text=f"adk_resumed:{confirmed}")]))
+            return
         if text == "suspend":
             yield Event(
                 author=self.name,
@@ -775,9 +850,6 @@ class RealADKAgent(BaseAgent):
             return
         if text == "slow":
             await asyncio.sleep(5)
-            return
-        if "approved" in text or "True" in text:
-            yield Event(author=self.name, invocation_id=ctx.invocation_id, content=types.Content(role="model", parts=[types.Part.from_text(text="adk_resumed:True")]))
             return
         state = await client.get_state()
         apr = await client.request_approval("lookup_order", "Approve lookup?")

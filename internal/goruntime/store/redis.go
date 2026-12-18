@@ -89,10 +89,14 @@ func (s *RedisStore) GetSession(ctx context.Context, sessionID string) (*contrac
 	return decodeSessionJSON(raw)
 }
 
-// PutSession encodes and stores a SessionRecord in Redis and updates listing indexes.
+// PutSession encodes and stores a SessionRecord in Redis and updates listing indexes on ownership changes.
 func (s *RedisStore) PutSession(ctx context.Context, rec *contract.SessionRecord) error {
 	if rec == nil || rec.ID == "" {
 		return fmt.Errorf("session record and id must be non-empty")
+	}
+	existing, err := s.GetSession(ctx, rec.ID)
+	if err != nil {
+		return err
 	}
 	raw, err := encodeSessionJSON(rec)
 	if err != nil {
@@ -101,6 +105,10 @@ func (s *RedisStore) PutSession(ctx context.Context, rec *contract.SessionRecord
 	pipe := s.client.TxPipeline()
 	pipe.Set(ctx, s.sessionKey(rec.ID), raw, 0)
 	pipe.SAdd(ctx, s.indexKey(""), rec.ID)
+	// Remove session ID from the previous owner's index when UserID changes.
+	if existing != nil && existing.UserID != "" && existing.UserID != rec.UserID {
+		pipe.SRem(ctx, s.indexKey(existing.UserID), rec.ID)
+	}
 	// Index by UserID when present so ListSessions(userID) avoids full keyspace scans.
 	if rec.UserID != "" {
 		pipe.SAdd(ctx, s.indexKey(rec.UserID), rec.ID)
@@ -139,8 +147,8 @@ func (s *RedisStore) ListSessions(ctx context.Context, userID string) ([]*contra
 		if err != nil {
 			return nil, err
 		}
-		// Skip stale index members whose record expired or was deleted concurrently.
-		if rec != nil {
+		// Skip stale index members or records whose current owner no longer matches userID.
+		if rec != nil && (userID == "" || rec.UserID == userID) {
 			out = append(out, rec)
 		}
 	}

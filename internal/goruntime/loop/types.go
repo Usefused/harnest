@@ -3,7 +3,6 @@ package loop
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"harnest.dev/harnest/internal/agentir"
@@ -12,8 +11,8 @@ import (
 	"harnest.dev/harnest/internal/goruntime/skills"
 )
 
-// ErrSuspendPending may be returned by HarnessCallbacks to instruct the turn loop to suspend and checkpoint.
-var ErrSuspendPending = errors.New("continuation suspend pending")
+// ErrSuspendPending aliases contract.ErrSuspendPending so callbacks and loop checks share one sentinel error.
+var ErrSuspendPending = contract.ErrSuspendPending
 
 // ToolBinding pairs a tool schema and IR options with its runtime executor.
 type ToolBinding struct {
@@ -45,28 +44,35 @@ type Config struct {
 
 // checkpointState captures durable turn-loop state across approval or client-tool suspensions.
 type checkpointState struct {
-	RunID         string             `json:"run_id"`
-	SessionID     string             `json:"session_id"`
-	UserID        string             `json:"user_id,omitempty"`
-	Step          int                `json:"step"`
-	TotalTokens   int                `json:"total_tokens"`
-	Messages      []contract.Message `json:"messages"`
-	State         map[string]any     `json:"state,omitempty"`
-	StateDelta    map[string]any     `json:"state_delta,omitempty"`
-	PendingCalls  []llm.ToolCall     `json:"pending_calls"`
-	SuspendIndex  int                `json:"suspend_index"`
-	CompletedOuts []toolOutcome      `json:"completed_outs,omitempty"`
-	LastSig       string             `json:"last_sig,omitempty"`
-	DoomCount     int                `json:"doom_count,omitempty"`
-	Nudged        bool               `json:"nudged,omitempty"`
-	LoadedSkills  []string           `json:"loaded_skills,omitempty"`
+	RunID         string                `json:"run_id"`
+	SessionID     string                `json:"session_id"`
+	UserID        string                `json:"user_id,omitempty"`
+	SuspendReason string                `json:"suspend_reason,omitempty"`
+	Step          int                   `json:"step"`
+	MaxSteps      int                   `json:"max_steps,omitempty"`
+	MaxTokens     int                   `json:"max_tokens,omitempty"`
+	TotalTokens   int                   `json:"total_tokens"`
+	Messages      []contract.Message    `json:"messages"`
+	Transcript    []contract.Message    `json:"transcript,omitempty"`
+	ExtraTools    []contract.ToolSchema `json:"extra_tools,omitempty"`
+	State         map[string]any        `json:"state,omitempty"`
+	StateDelta    map[string]any        `json:"state_delta,omitempty"`
+	PendingCalls  []llm.ToolCall        `json:"pending_calls"`
+	SuspendIndex  int                   `json:"suspend_index"`
+	CompletedOuts []toolOutcome         `json:"completed_outs,omitempty"`
+	LastSig       string                `json:"last_sig,omitempty"`
+	DoomCount     int                   `json:"doom_count,omitempty"`
+	Nudged        bool                  `json:"nudged,omitempty"`
+	LoadedSkills  []string              `json:"loaded_skills,omitempty"`
 }
 
-// toolOutcome records the execution result of a single tool call inside a step batch.
+// toolOutcome records the execution result and deferred state mutations of a single tool call inside a step batch.
 type toolOutcome struct {
-	Call   llm.ToolCall            `json:"call"`
-	Result contract.ToolCallResult `json:"result"`
-	Err    string                  `json:"err,omitempty"`
+	Call        llm.ToolCall            `json:"call"`
+	Result      contract.ToolCallResult `json:"result"`
+	Err         string                  `json:"err,omitempty"`
+	LoadedSkill string                  `json:"loaded_skill,omitempty"`
+	StateDelta  map[string]any          `json:"state_delta,omitempty"`
 }
 
 // turnState holds mutable execution state across steps of one Run or Resume invocation.
@@ -79,6 +85,7 @@ type turnState struct {
 	maxTokens    int
 	totalTokens  int
 	messages     []contract.Message
+	transcript   []contract.Message
 	state        map[string]any
 	stateDelta   map[string]any
 	loadedSkills map[string]struct{}
@@ -86,6 +93,13 @@ type turnState struct {
 	emit         contract.EmitFunc
 	baseInstr    string
 	tools        []contract.ToolSchema
+	extraTools   []contract.ToolSchema
+}
+
+// appendMessage appends a message to both the active LLM prompt window and the full persisted transcript.
+func (s *turnState) appendMessage(msg contract.Message) {
+	s.messages = append(s.messages, msg)
+	s.transcript = append(s.transcript, msg)
 }
 
 // doomTracker counts consecutive identical failing tool calls to prevent infinite retry loops.

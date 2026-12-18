@@ -86,13 +86,13 @@ func requiresApproval(opts *agentir.ToolOptionsSpec) bool {
 	return mode != "" && mode != "never" && mode != "none"
 }
 
-// resolveInteractiveCall attempts synchronous callback handling, otherwise returning a SuspendInfo checkpoint.
+// resolveInteractiveCall checks approval before client execution so dual-flagged tools always require confirmation first.
 func resolveInteractiveCall(ctx context.Context, cfg Config, st *turnState, tc llm.ToolCall, binding ToolBinding) (bool, toolOutcome, *contract.SuspendInfo, string, string) {
-	// Client tools pause for client-side execution unless a callback handles them synchronously.
-	if binding.Options != nil && binding.Options.ClientTool {
-		return trySyncClientTool(ctx, cfg, st, tc)
+	// Enforce approval gates prior to delegating execution to the client session.
+	if requiresApproval(binding.Options) {
+		return trySyncApproval(ctx, cfg, st, tc, binding)
 	}
-	return trySyncApproval(ctx, cfg, st, tc, binding)
+	return trySyncClientTool(ctx, cfg, st, tc)
 }
 
 // trySyncClientTool invokes HarnessCallbacks.RequestClientTool or emits a client_tool suspension.
@@ -162,8 +162,8 @@ func handleApprovalDecision(ctx context.Context, cfg Config, st *turnState, tc l
 		out := executeSingleTool(ctx, cfg, st, tc)
 		return true, out, nil, "", ""
 	}
-	// Honor onDeny="fail" by aborting the turn; default "tell_model" feeds denial back as tool error.
-	if binding.Options != nil && binding.Options.OnDeny != nil && *binding.Options.OnDeny == "fail" {
+	// Honor onDeny="fail" or "end_run" by aborting the turn; default "tell_model" feeds denial back as tool error.
+	if binding.Options != nil && binding.Options.OnDeny != nil && (*binding.Options.OnDeny == "fail" || *binding.Options.OnDeny == "end_run") {
 		msg := "tool approval denied"
 		if reason != "" {
 			msg = reason
@@ -262,10 +262,15 @@ func invokeToolExecutor(ctx context.Context, cfg Config, st *turnState, tc llm.T
 	return contract.ToolCallResult{}, fmt.Errorf("unknown tool %q", tc.Name)
 }
 
-// executeLoadSkill loads a skill body and optional resource via the skills loader.
-func executeLoadSkill(cfg Config, st *turnState, tc llm.ToolCall) toolOutcome {
+// executeLoadSkill validates the requested skill against cfg.Agent.Skills and returns its deferred loaded-skill marker.
+func executeLoadSkill(cfg Config, _ *turnState, tc llm.ToolCall) toolOutcome {
 	skillName, _ := tc.Arguments["skill_name"].(string)
 	resourcePath, _ := tc.Arguments["resource"].(string)
+	// Restrict load_skill calls strictly to skills attached to this agent.
+	if !isAllowedAgentSkill(cfg, skillName) {
+		errMsg := fmt.Sprintf("skill %q is not enabled for this agent", skillName)
+		return toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: errMsg}, Err: errMsg}
+	}
 	if resourcePath != "" {
 		content, err := cfg.Skills.ReadResource(skillName, resourcePath)
 		if err != nil {
@@ -277,19 +282,43 @@ func executeLoadSkill(cfg Config, st *turnState, tc llm.ToolCall) toolOutcome {
 	if err != nil {
 		return toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: err.Error()}, Err: err.Error()}
 	}
-	st.loadedSkills[loaded.Name] = struct{}{}
-	return toolOutcome{Call: tc, Result: contract.ToolCallResult{Output: loaded}}
+	// Record LoadedSkill on the outcome so commitToolOutcomes merges it without racing on st.loadedSkills.
+	return toolOutcome{Call: tc, Result: contract.ToolCallResult{Output: loaded}, LoadedSkill: loaded.Name}
 }
 
-// executeSubagentTool invokes a nested subagent Runnable and returns its final text or structured output.
+// isAllowedAgentSkill reports whether skillName matches an entry or resolved summary name in cfg.Agent.Skills.
+func isAllowedAgentSkill(cfg Config, skillName string) bool {
+	// Reject blank skill names immediately.
+	if strings.TrimSpace(skillName) == "" {
+		return false
+	}
+	for _, declared := range cfg.Agent.Skills {
+		if declared == skillName {
+			return true
+		}
+	}
+	for _, summary := range cfg.Skills.Summaries(cfg.Agent.Skills) {
+		if summary.Name == skillName {
+			return true
+		}
+	}
+	return false
+}
+
+// executeSubagentTool invokes a nested subagent Runnable in an isolated child session and defers StateDelta merging.
 func executeSubagentTool(ctx context.Context, st *turnState, tc llm.ToolCall, sub SubagentBinding) toolOutcome {
 	prompt, _ := tc.Arguments["input"].(string)
 	if prompt == "" {
 		prompt, _ = tc.Arguments["message"].(string)
 	}
+	childSessionID := ""
+	// Derive an isolated child session ID so nested subagents never overwrite the parent checkpoint.
+	if st.sessionID != "" {
+		childSessionID = fmt.Sprintf("%s::sub:%s", st.sessionID, tc.ID)
+	}
 	res, err := sub.Runnable.Run(ctx, contract.RunRequest{
 		RunID:     fmt.Sprintf("%s_%s", st.runID, tc.ID),
-		SessionID: st.sessionID,
+		SessionID: childSessionID,
 		Input:     prompt,
 		State:     cloneMap(st.state),
 		Principal: st.principal,
@@ -300,16 +329,26 @@ func executeSubagentTool(ctx context.Context, st *turnState, tc llm.ToolCall, su
 	if res.Status == contract.StatusFailed {
 		return toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: res.ErrorMessage}, Err: res.ErrorMessage}
 	}
-	for k, v := range res.StateDelta {
-		st.state[k] = v
-		st.stateDelta[k] = v
+	// Surface subagent suspensions as an explicit error instead of returning an empty tool success.
+	if res.Status == contract.StatusSuspended {
+		reason := ""
+		if res.Suspend != nil {
+			reason = res.Suspend.Reason
+		}
+		errMsg := fmt.Sprintf("subagent %q suspended (%s)", sub.Name, reason)
+		return toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: errMsg}, Err: errMsg}
 	}
 	out := any(res.Text)
 	// Prefer structured output when the subagent produced a typed Output payload.
 	if res.Output != nil {
 		out = res.Output
 	}
-	return toolOutcome{Call: tc, Result: contract.ToolCallResult{Output: out}}
+	// Return StateDelta on the outcome so parallel tool execution stays race-free on st.
+	return toolOutcome{
+		Call:       tc,
+		Result:     contract.ToolCallResult{Output: out},
+		StateDelta: cloneMap(res.StateDelta),
+	}
 }
 
 // durableJournalKey computes a stable cache key combining tool name, call ID, and canonical argument hash.

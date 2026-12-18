@@ -107,7 +107,7 @@ func applyResponsesGeneration(payload map[string]any, cfg ModelConfig) {
 
 // convertResponsesInput maps canonical messages into OpenAI Responses input items.
 func convertResponsesInput(msgs []contract.Message) []map[string]any {
-	var items []map[string]any
+	items := make([]map[string]any, 0, len(msgs))
 	for _, msg := range msgs {
 		items = append(items, messageToResponsesItems(msg)...)
 	}
@@ -295,8 +295,13 @@ func (a *responsesAccumulator) handleOutputItem(item *responsesItem) {
 		key = item.CallID
 	}
 	tc := a.ensureCall(key)
-	tc.ID = firstNonEmpty(item.CallID, item.ID)
-	tc.Name = item.Name
+	// Preserve previously recorded ID and name when subsequent output_item.done omits them.
+	if id := firstNonEmpty(item.CallID, item.ID); id != "" {
+		tc.ID = id
+	}
+	if item.Name != "" {
+		tc.Name = item.Name
+	}
 	// Populate final arguments if item.done carries complete JSON.
 	if item.Arguments != "" {
 		tc.RawArgs = item.Arguments

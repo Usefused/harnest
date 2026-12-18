@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 import sys
-from typing import Any, Protocol
+from typing import Any, BinaryIO, Protocol
 
 
 class HostError(Exception):
@@ -450,11 +450,16 @@ def hook(
     )
 
 
-def serve_protocol(units: Any) -> None:
+def serve_protocol(
+    units: Any,
+    *,
+    stdin: BinaryIO | None = None,
+    stdout: BinaryIO | None = None,
+) -> None:
     """Serve the provided units over NDJSON stdin/stdout until stdin closes."""
     from .protocol import serve_protocol as _serve
 
-    _serve(units)
+    _serve(units, stdin=stdin, stdout=stdout)
 
 
 # Alias package names so `from unit import ...` and `from sdk.python.unit import ...` share one identity.

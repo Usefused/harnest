@@ -12,7 +12,8 @@ from jsonschema import Draft202012Validator
 from pydantic import BaseModel, Field
 import pytest
 
-from harnest.agent import Agent, tool
+from harnest.agent import Agent, client_tool, tool
+from harnest.agent.approval import require_human_approval
 from harnest.graph import START, Edge, Graph, Join
 from harnest.ir_emit import emit_ir, emit_ir_file, load_agent_target
 from harnest.mcp import MCPClient
@@ -100,8 +101,21 @@ def test_e2e_emit_examples_validate_schema_and_go_deep(
     assert doc["runtime"]["python"] == {
         "required": expected_python_required,
         "packaging": expected_packaging,
+        "version": "3.12",
     }
+    # Ensure helpdesk's config.yaml placeholder OPENAI_MODEL/OPENAI_BASE_URL stay env-backed.
+    if example_rel == "examples/self-serve/agents/helpdesk":
+        _assert_env_backed_openai_model(doc["models"]["default"])
     _verify_with_go(out_one)
+
+
+def _assert_env_backed_openai_model(model_spec: dict[str, Any]) -> None:
+    """Assert that env-backed OpenAI model specs reference env vars instead of placeholder literals."""
+
+    assert model_spec["modelEnv"] == "OPENAI_MODEL"
+    assert model_spec["baseUrlEnv"] == "OPENAI_BASE_URL"
+    assert model_spec["model"] != "your-model"
+    assert "baseUrl" not in model_spec
 
 
 def test_e2e_zero_python_mcp_and_schemas_pass_go_validation(tmp_path: Path) -> None:
@@ -174,10 +188,10 @@ def test_e2e_graph_with_join_routes_and_tools_passes_go_validation(tmp_path: Pat
             "finish": finalize,
         },
         edges=(
-            Edge(START, "responder", route=("a", "b")),
             Edge(START, "score"),
-            Edge("responder", "merge"),
+            Edge("score", "responder", route=("a", "b")),
             Edge("score", "merge"),
+            Edge("responder", "merge"),
             Edge("merge", "finish"),
         ),
     )
@@ -219,3 +233,121 @@ def test_hooks_directory_marks_python_required_and_rejects_packaging_none(tmp_pa
     # Reject packaging="none" when Python hooks are present.
     with pytest.raises(ValueError, match="cannot be 'none'"):
         emit_ir(bundle, packaging="none")
+
+
+def test_approval_options_thinking_and_client_tool() -> None:
+    """Emit ApprovalPolicy options, thinking=true/false, and client_tool without requiring Python."""
+
+    @tool
+    @require_human_approval(message="Approve delete?", on_deny="end_run")
+    def delete_record(record_id: str) -> str:
+        """Delete a record."""
+        return record_id
+
+    @require_human_approval(message="Approve read?", tools=("read_one",), on_deny="tell_model")
+    @tool
+    def read_record(record_id: str) -> str:
+        """Read a record."""
+        return record_id
+
+    @client_tool
+    def pick_file(label: str) -> str:
+        """Ask the client to pick a file."""
+        return label
+
+    # Client-tool-only agent must not require Python runtime.
+    client_only = Agent(
+        name="client_only",
+        model=LiteLLMModel("anthropic/claude-sonnet-4-5", thinking=True),
+        instruction="Use client tool.",
+        tools=(pick_file,),
+    )
+    client_doc = emit_ir(client_only)
+    _IR_VALIDATOR.validate(client_doc)
+    assert client_doc["runtime"]["python"] == {"required": False, "packaging": "none"}
+    assert client_doc["tools"]["pick_file"]["runtime"]["kind"] == "native_go"
+    assert client_doc["tools"]["pick_file"]["options"]["clientTool"] is True
+    assert client_doc["models"]["default"]["thinking"] is True
+
+    # Approval-decorated tools emit approval mode and schema-valid onDeny without AttributeError.
+    approved = Agent(
+        name="approved",
+        model=LiteLLMModel("openai/gpt-4o-mini", thinking=False),
+        instruction="Run safely.",
+        tools=(delete_record, read_record),
+    )
+    approved_doc = emit_ir(approved)
+    _IR_VALIDATOR.validate(approved_doc)
+    assert approved_doc["tools"]["delete_record"]["options"]["approval"] == "always"
+    assert approved_doc["tools"]["delete_record"]["options"]["onDeny"] == "fail"
+    assert approved_doc["tools"]["read_record"]["options"]["approval"] == "selective"
+    assert approved_doc["tools"]["read_record"]["options"]["onDeny"] == "tell_model"
+    assert approved_doc["models"]["default"]["thinking"] is False
+
+
+def test_runtime_metadata_and_env_default_model_emission(tmp_path: Path) -> None:
+    """Emit runtime.python.version/packaging from config.yaml and preserve default_model with modelEnv."""
+
+    bundle = tmp_path / "meta"
+    bundle.mkdir()
+    (bundle / "config.yaml").write_text(
+        "apiVersion: harnest.dev/v1alpha1\n"
+        "kind: Agent\n"
+        "metadata:\n"
+        "  name: meta-agent\n"
+        "spec:\n"
+        "  entrypoint: agent:root_agent\n"
+        "  runtime:\n"
+        "    version: '3.13'\n"
+        "    packaging: container\n",
+        encoding="utf-8",
+    )
+    (bundle / "agent.py").write_text(
+        "from harnest.agent import Agent\n"
+        "from harnest.model import LiteLLMModel\n"
+        "root_agent = Agent(name='meta_agent', model=LiteLLMModel.from_openai_environment(default_model='gpt-4o-mini'))\n",
+        encoding="utf-8",
+    )
+    meta_doc = emit_ir(bundle)
+    _IR_VALIDATOR.validate(meta_doc)
+    assert meta_doc["runtime"]["python"] == {
+        "required": False,
+        "packaging": "container",
+        "version": "3.13",
+    }
+    assert meta_doc["models"]["default"]["model"] == "gpt-4o-mini"
+    assert meta_doc["models"]["default"]["modelEnv"] == "OPENAI_MODEL"
+    assert meta_doc["models"]["default"]["baseUrlEnv"] == "OPENAI_BASE_URL"
+
+
+def test_mcp_header_secret_leak_rejected() -> None:
+    """Reject literal plaintext MCP header values while permitting env var names and ${VAR} templates."""
+
+    secret_mcp = MCPClient.streamable_http(
+        "https://mcp.example.invalid/mcp",
+        headers={"Authorization": "Bearer sk-live-secret-123"},
+        prefix="bad",
+    )
+    agent_bad = Agent(name="bad_mcp", model="openai/gpt-4o-mini", mcp=(secret_mcp,))
+    with pytest.raises(ValueError, match="literal secret"):
+        emit_ir(agent_bad)
+
+    mixed_mcp = MCPClient.streamable_http(
+        "https://mcp.example.invalid/mcp",
+        headers={"Authorization": "Bearer ${TOKEN} sk-extra"},
+        prefix="mixed",
+    )
+    with pytest.raises(ValueError, match="literal secret"):
+        emit_ir(Agent(name="mixed_mcp", model="openai/gpt-4o-mini", mcp=(mixed_mcp,)))
+
+    good_mcp = MCPClient.streamable_http(
+        "https://mcp.example.invalid/mcp",
+        headers={"Authorization": "Bearer ${MCP_TOKEN}", "X-API-Key": "MCP_API_KEY"},
+        prefix="good",
+    )
+    good_doc = emit_ir(Agent(name="good_mcp", model="openai/gpt-4o-mini", mcp=(good_mcp,)))
+    _IR_VALIDATOR.validate(good_doc)
+    assert good_doc["mcpServers"]["good"]["headersEnv"] == {
+        "Authorization": "Bearer ${MCP_TOKEN}",
+        "X-API-Key": "MCP_API_KEY",
+    }

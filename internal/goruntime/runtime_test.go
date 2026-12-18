@@ -101,3 +101,47 @@ func assertRuntimeHTTPHealthAndAgent(t *testing.T, handler http.Handler) {
 		t.Fatalf("unexpected /agent info: %+v", info)
 	}
 }
+
+// TestLoadInstructionRejectsEscapesAndSymlinks verifies absolute, traversal, and symlink escapes are rejected.
+func TestLoadInstructionRejectsEscapesAndSymlinks(t *testing.T) {
+	base := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "secret.md")
+	_ = os.WriteFile(outside, []byte("secret"), 0o644)
+	absTarget := outside
+	if _, err := loadInstruction(base, &agentir.InstructionSpec{File: &absTarget}); err == nil {
+		t.Fatalf("expected absolute instruction path rejection")
+	}
+	traversal := "../secret.md"
+	if _, err := loadInstruction(base, &agentir.InstructionSpec{File: &traversal}); err == nil {
+		t.Fatalf("expected traversal instruction path rejection")
+	}
+	linkPath := filepath.Join(base, "link.md")
+	if err := os.Symlink(outside, linkPath); err == nil {
+		relLink := "link.md"
+		if _, err := loadInstruction(base, &agentir.InstructionSpec{File: &relLink}); err == nil {
+			t.Fatalf("expected symlink escape instruction path rejection")
+		}
+	}
+	// Verify toolRunnable preserves req.State and does not mutate output state_delta.
+	origDelta := map[string]any{"k": "v"}
+	tr := &toolRunnable{
+		name: "unit",
+		exec: funcTool(func(_ context.Context, call contract.ToolCallRequest) (contract.ToolCallResult, error) {
+			if call.Input["state"] == nil {
+				t.Fatalf("expected req.State preserved in map input")
+			}
+			return contract.ToolCallResult{Output: map[string]any{"state_delta": origDelta, "route": "next"}}, nil
+		}),
+	}
+	res, err := tr.Run(context.Background(), contract.RunRequest{
+		RunID: "r",
+		Input: map[string]any{"x": 1},
+		State: map[string]any{"s": "ok"},
+	}, nil)
+	if err != nil || res.StateDelta["route"] != "next" {
+		t.Fatalf("unexpected toolRunnable result: %+v err=%v", res, err)
+	}
+	if _, mutated := origDelta["route"]; mutated {
+		t.Fatalf("toolRunnable mutated caller's state_delta map")
+	}
+}

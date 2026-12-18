@@ -59,7 +59,9 @@ func doWithRetry(ctx context.Context, hc *http.Client, cfg ModelConfig, buildReq
 	return nil, fmt.Errorf("llm request exhausted %d attempts", attempts)
 }
 
-// runSingleAttempt builds and sends one HTTP request, converting non-2xx responses into HTTPStatusError.
+const maxRetryDelay = 30 * time.Second
+
+// runSingleAttempt builds and sends one HTTP request, converting non-2xx or JSON error responses into HTTPStatusError.
 func runSingleAttempt(ctx context.Context, hc *http.Client, buildReq func() (*http.Request, error)) (*http.Response, error, time.Duration) {
 	req, err := buildReq()
 	// Propagate request construction failures immediately without retrying.
@@ -71,8 +73,11 @@ func runSingleAttempt(ctx context.Context, hc *http.Client, buildReq func() (*ht
 	if err != nil {
 		return nil, err, 0
 	}
-	// Accept all 2xx responses and transfer body ownership to the SSE reader.
+	// Accept 2xx responses unless the upstream returned a non-SSE JSON error body with HTTP 200.
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if err := detectJSONErrorResponse(resp); err != nil {
+			return nil, err, 0
+		}
 		return resp, nil, 0
 	}
 	defer resp.Body.Close()
@@ -85,6 +90,19 @@ func runSingleAttempt(ctx context.Context, hc *http.Client, buildReq func() (*ht
 	}, retryAfter
 }
 
+// detectJSONErrorResponse surfaces non-SSE JSON bodies returned with HTTP 200 as explicit errors.
+func detectJSONErrorResponse(resp *http.Response) error {
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	// Only intercept explicit JSON responses that are not SSE streams.
+	if !strings.Contains(ct, "application/json") || strings.Contains(ct, "text/event-stream") {
+		return nil
+	}
+	defer resp.Body.Close()
+	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	snippet := strings.TrimSpace(string(bodyBytes))
+	return fmt.Errorf("llm expected SSE stream but received JSON (HTTP %d): %s", resp.StatusCode, snippet)
+}
+
 // isRetryableError determines whether an attempt failure warrants backoff retry.
 func isRetryableError(err error) bool {
 	statusErr, ok := err.(*HTTPStatusError)
@@ -95,30 +113,52 @@ func isRetryableError(err error) bool {
 	return statusErr.Retryable()
 }
 
-// parseRetryAfter interprets integer seconds from a Retry-After header when present.
+// parseRetryAfter interprets integer seconds or HTTP-date values from Retry-After, clamped to maxRetryDelay.
 func parseRetryAfter(val string) time.Duration {
 	trimmed := strings.TrimSpace(val)
 	// Ignore absent headers and fall back to computed exponential backoff.
 	if trimmed == "" {
 		return 0
 	}
-	secs, err := strconv.Atoi(trimmed)
-	// Ignore non-numeric Retry-After formats gracefully.
-	if err != nil || secs <= 0 {
-		return 0
+	if secs, err := strconv.Atoi(trimmed); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+		return clampDelay(time.Duration(secs) * time.Second)
 	}
-	return time.Duration(secs) * time.Second
+	// Support RFC 7231 HTTP-date Retry-After headers when upstream sends a timestamp.
+	if when, err := http.ParseTime(trimmed); err == nil {
+		delta := time.Until(when)
+		if delta <= 0 {
+			return 0
+		}
+		return clampDelay(delta)
+	}
+	return 0
 }
 
-// sleepBackoff pauses for exponential backoff plus jitter, or returns ctx.Err() if cancelled.
+// clampDelay caps retry sleep intervals to maxRetryDelay so runaway shifts or headers cannot stall requests.
+func clampDelay(d time.Duration) time.Duration {
+	if d > maxRetryDelay {
+		return maxRetryDelay
+	}
+	return d
+}
+
+// sleepBackoff pauses for clamped exponential backoff plus jitter, or returns ctx.Err() if cancelled.
 func sleepBackoff(ctx context.Context, attempt int, initialMs int, retryAfter time.Duration) error {
-	delay := retryAfter
+	delay := clampDelay(retryAfter)
 	// Compute jittered exponential delay when server did not dictate Retry-After.
 	if delay <= 0 {
-		base := time.Duration(initialMs) * time.Millisecond
-		backoff := base << uint(attempt)
+		base := clampDelay(time.Duration(initialMs) * time.Millisecond)
+		shift := attempt
+		// Cap shift exponent to avoid signed int64 overflow on high retry counts.
+		if shift > 10 {
+			shift = 10
+		}
+		backoff := clampDelay(base << uint(shift))
 		jitter := computeJitter(backoff)
-		delay = backoff + jitter
+		delay = clampDelay(backoff + jitter)
 	}
 	// Skip timer allocation when configured backoff resolves to zero.
 	if delay <= 0 {

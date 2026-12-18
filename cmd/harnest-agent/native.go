@@ -17,13 +17,19 @@ import (
 	"syscall"
 	"time"
 
+	"gopkg.in/yaml.v3"
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/agentpack"
 	"harnest.dev/harnest/internal/goruntime"
 	"harnest.dev/harnest/internal/goruntime/contract"
 )
 
-const maxNativeStdinBytes = 4 * 1024 * 1024
+const (
+	maxNativeStdinBytes     = 4 * 1024 * 1024
+	nativeReadHeaderTimeout = 10 * time.Second
+	nativeServeUsage        = "Usage: agent serve [--host HOST] [--port PORT] [--allow-remote] [--max-concurrency N] [--request-timeout SECONDS]"
+	nativeRunUsage          = "Usage: agent run [--session ID] [--output text|json|ndjson] [MESSAGE]"
+)
 
 // launchNative extracts a Go-native IR payload and executes serve or run directly in-process.
 func launchNative(archive *agentpack.Archive, metadata agentpack.Executable, opts options) (int, error) {
@@ -53,9 +59,7 @@ func launchNative(archive *agentpack.Archive, metadata agentpack.Executable, opt
 	if err := doc.ValidateDeep(); err != nil {
 		return 1, err
 	}
-	ctx, cancel := nativeContext(opts.watchStdin)
-	defer cancel()
-	return dispatchNativeCommand(ctx, doc, artifact, opts.args)
+	return dispatchNativeCommand(doc, artifact, opts)
 }
 
 // applyNativeEnvironment seeds default environment variables configured on the agent without overwriting deployment values.
@@ -86,18 +90,23 @@ func nativeContext(watch bool) (context.Context, context.CancelFunc) {
 }
 
 // dispatchNativeCommand selects serve or run from launcher subcommand arguments.
-func dispatchNativeCommand(ctx context.Context, doc *agentir.Document, artifact string, args []string) (int, error) {
+func dispatchNativeCommand(doc *agentir.Document, artifact string, opts options) (int, error) {
 	sub := "serve"
-	rest := args
+	rest := opts.args
 	// Default to serve when invoked with no subcommand so containers start immediately.
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		sub = args[0]
-		rest = args[1:]
+	if len(opts.args) > 0 && !strings.HasPrefix(opts.args[0], "-") {
+		sub = opts.args[0]
+		rest = opts.args[1:]
 	}
 	switch sub {
 	case "serve":
-		return serveNative(ctx, doc, artifact, rest)
+		// Activate stdin EOF watchdog only for serve so run can read its message from stdin.
+		ctx, cancel := nativeContext(opts.watchStdin)
+		defer cancel()
+		return serveNative(ctx, doc, artifact, opts.server, rest)
 	case "run":
+		ctx, cancel := nativeContext(false)
+		defer cancel()
 		return runNative(ctx, doc, artifact, rest)
 	default:
 		return 1, fmt.Errorf("unknown native command %q (expected serve or run)", sub)
@@ -105,17 +114,37 @@ func dispatchNativeCommand(ctx context.Context, doc *agentir.Document, artifact 
 }
 
 type nativeServeFlags struct {
-	host           string
-	port           int
-	maxConcurrency int
-	requestTimeout time.Duration
+	help            bool
+	host            string
+	port            int
+	allowRemote     bool
+	maxConcurrency  int
+	requestTimeout  time.Duration
+	maxRequestBytes int64
+	overrides       nativeServeOverrides
 }
 
-// parseNativeServeFlags parses serve flags while tolerating legacy launcher flags gracefully.
+type nativeServeOverrides struct {
+	host, port, allowRemote, maxConcurrency, requestTimeout bool
+}
+
+// parseNativeServeFlags parses serve flags, supporting -h/--help and -- end-of-flags.
 func parseNativeServeFlags(args []string) (nativeServeFlags, error) {
 	cfg := nativeServeFlags{host: "127.0.0.1", port: 1907}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
+		// Stop flag parsing after "--".
+		if arg == "--" {
+			if i+1 < len(args) {
+				return cfg, fmt.Errorf("unexpected positional argument %q", args[i+1])
+			}
+			break
+		}
+		// Print serve usage cleanly when help is requested.
+		if arg == "-h" || arg == "--help" {
+			cfg.help = true
+			return cfg, nil
+		}
 		name, value, hasEq := strings.Cut(arg, "=")
 		step, err := applyServeFlag(&cfg, name, value, hasEq, args[i:])
 		if err != nil {
@@ -128,9 +157,9 @@ func parseNativeServeFlags(args []string) (nativeServeFlags, error) {
 
 // applyServeFlag applies one CLI option and reports how many additional positional tokens were consumed.
 func applyServeFlag(cfg *nativeServeFlags, name, value string, hasEq bool, slice []string) (int, error) {
-	// Skip boolean dev flags that do not take values.
+	// Handle boolean flags without consuming the following argument.
 	if isBoolServeFlag(name) {
-		return 0, nil
+		return 0, assignBoolServeFlag(cfg, name, value, hasEq)
 	}
 	val, step, err := readFlagValue(name, value, hasEq, slice)
 	if err != nil {
@@ -142,6 +171,19 @@ func applyServeFlag(cfg *nativeServeFlags, name, value string, hasEq bool, slice
 // isBoolServeFlag identifies boolean flags shared with the Python server CLI.
 func isBoolServeFlag(name string) bool {
 	return name == "--allow-remote" || name == "--playground" || name == "--no-playground"
+}
+
+// assignBoolServeFlag applies boolean serve options such as --allow-remote.
+func assignBoolServeFlag(cfg *nativeServeFlags, name, value string, hasEq bool) error {
+	if name == "--allow-remote" {
+		enabled, err := parseBoolOption(name, value, hasEq)
+		if err != nil {
+			return err
+		}
+		cfg.allowRemote = enabled
+		cfg.overrides.allowRemote = true
+	}
+	return nil
 }
 
 // readFlagValue extracts a flag's value from either --flag=val or --flag val syntax.
@@ -160,24 +202,13 @@ func assignServeField(cfg *nativeServeFlags, name, val string) error {
 	switch name {
 	case "--host":
 		cfg.host = val
+		cfg.overrides.host = true
 	case "--port":
-		port, err := strconv.Atoi(val)
-		if err != nil {
-			return fmt.Errorf("invalid --port %q: %w", val, err)
-		}
-		cfg.port = port
+		return assignPortField(cfg, val)
 	case "--max-concurrency":
-		limit, err := strconv.Atoi(val)
-		if err != nil {
-			return fmt.Errorf("invalid --max-concurrency %q: %w", val, err)
-		}
-		cfg.maxConcurrency = limit
+		return assignConcurrencyField(cfg, val)
 	case "--request-timeout":
-		secs, err := strconv.ParseFloat(val, 64)
-		if err != nil {
-			return fmt.Errorf("invalid --request-timeout %q: %w", val, err)
-		}
-		cfg.requestTimeout = time.Duration(secs * float64(time.Second))
+		return assignTimeoutField(cfg, val)
 	case "--authoring-root", "--playground-assets":
 		// Legacy Python dev flags are accepted cleanly as no-ops by native binaries.
 		return nil
@@ -187,11 +218,150 @@ func assignServeField(cfg *nativeServeFlags, name, val string) error {
 	return nil
 }
 
+// assignPortField validates and records an explicit --port flag.
+func assignPortField(cfg *nativeServeFlags, val string) error {
+	port, err := strconv.Atoi(val)
+	if err != nil || port < 1 || port > 65535 {
+		return fmt.Errorf("invalid --port %q (expected 1-65535)", val)
+	}
+	cfg.port = port
+	cfg.overrides.port = true
+	return nil
+}
+
+// assignConcurrencyField validates and records an explicit --max-concurrency flag.
+func assignConcurrencyField(cfg *nativeServeFlags, val string) error {
+	limit, err := strconv.Atoi(val)
+	if err != nil || limit < 1 {
+		return fmt.Errorf("invalid --max-concurrency %q (expected >= 1)", val)
+	}
+	cfg.maxConcurrency = limit
+	cfg.overrides.maxConcurrency = true
+	return nil
+}
+
+// assignTimeoutField validates and records an explicit --request-timeout flag.
+func assignTimeoutField(cfg *nativeServeFlags, val string) error {
+	secs, err := strconv.ParseFloat(val, 64)
+	if err != nil || secs <= 0 {
+		return fmt.Errorf("invalid --request-timeout %q (expected > 0)", val)
+	}
+	cfg.requestTimeout = time.Duration(secs * float64(time.Second))
+	cfg.overrides.requestTimeout = true
+	return nil
+}
+
+type nativeServerFile struct {
+	Server *nativeServerSettings `yaml:"server" json:"server"`
+	HTTP   *nativeHTTPSettings   `yaml:"http" json:"http"`
+	Limits *nativeServerLimits   `yaml:"limits" json:"limits"`
+}
+
+type nativeServerSettings struct {
+	HTTP   *nativeHTTPSettings `yaml:"http" json:"http"`
+	Limits *nativeServerLimits `yaml:"limits" json:"limits"`
+}
+
+type nativeHTTPSettings struct {
+	Host                  string  `yaml:"host" json:"host"`
+	Port                  int     `yaml:"port" json:"port"`
+	AllowRemote           *bool   `yaml:"allowRemote" json:"allowRemote"`
+	RequestTimeoutSeconds float64 `yaml:"requestTimeoutSeconds" json:"requestTimeoutSeconds"`
+	MaxConcurrentRequests int     `yaml:"maxConcurrentRequests" json:"maxConcurrentRequests"`
+}
+
+type nativeServerLimits struct {
+	MaxRequestBytes int64 `yaml:"maxRequestBytes" json:"maxRequestBytes"`
+}
+
+// mergeNativeServerConfig layers --server-config defaults underneath explicit CLI serve flags.
+func mergeNativeServerConfig(cfg *nativeServeFlags, serverConfigPath string) error {
+	// Skip file loading when the operator did not supply --server-config.
+	if strings.TrimSpace(serverConfigPath) == "" {
+		return nil
+	}
+	data, err := os.ReadFile(serverConfigPath)
+	if err != nil {
+		return fmt.Errorf("read --server-config %s: %w", serverConfigPath, err)
+	}
+	var parsed nativeServerFile
+	if err := yaml.Unmarshal(data, &parsed); err != nil {
+		return fmt.Errorf("parse --server-config %s: %w", serverConfigPath, err)
+	}
+	httpCfg, limitsCfg := selectServerSections(parsed)
+	applyNativeHTTPDefaults(cfg, httpCfg)
+	if limitsCfg != nil && limitsCfg.MaxRequestBytes > 0 {
+		cfg.maxRequestBytes = limitsCfg.MaxRequestBytes
+	}
+	return nil
+}
+
+// selectServerSections supports both nested server: blocks and top-level http:/limits: files.
+func selectServerSections(parsed nativeServerFile) (*nativeHTTPSettings, *nativeServerLimits) {
+	if parsed.Server != nil {
+		return parsed.Server.HTTP, parsed.Server.Limits
+	}
+	return parsed.HTTP, parsed.Limits
+}
+
+// applyNativeHTTPDefaults copies server config values into cfg only when the CLI did not override them.
+func applyNativeHTTPDefaults(cfg *nativeServeFlags, httpCfg *nativeHTTPSettings) {
+	if httpCfg == nil {
+		return
+	}
+	applyNativeBindDefaults(cfg, httpCfg)
+	applyNativeLimitDefaults(cfg, httpCfg)
+}
+
+// applyNativeBindDefaults applies host, port, and allowRemote from --server-config unless overridden by CLI.
+func applyNativeBindDefaults(cfg *nativeServeFlags, httpCfg *nativeHTTPSettings) {
+	if !cfg.overrides.host && strings.TrimSpace(httpCfg.Host) != "" {
+		cfg.host = strings.TrimSpace(httpCfg.Host)
+	}
+	if !cfg.overrides.port && httpCfg.Port > 0 {
+		cfg.port = httpCfg.Port
+	}
+	if !cfg.overrides.allowRemote && httpCfg.AllowRemote != nil {
+		cfg.allowRemote = *httpCfg.AllowRemote
+	}
+}
+
+// applyNativeLimitDefaults applies concurrency and timeout from --server-config unless overridden by CLI.
+func applyNativeLimitDefaults(cfg *nativeServeFlags, httpCfg *nativeHTTPSettings) {
+	if !cfg.overrides.maxConcurrency && httpCfg.MaxConcurrentRequests > 0 {
+		cfg.maxConcurrency = httpCfg.MaxConcurrentRequests
+	}
+	if !cfg.overrides.requestTimeout && httpCfg.RequestTimeoutSeconds > 0 {
+		cfg.requestTimeout = time.Duration(httpCfg.RequestTimeoutSeconds * float64(time.Second))
+	}
+}
+
+// isNativeLoopbackHost reports whether host binds strictly to a loopback interface.
+func isNativeLoopbackHost(host string) bool {
+	trimmed := strings.TrimSpace(host)
+	if strings.EqualFold(trimmed, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(trimmed)
+	return ip != nil && ip.IsLoopback()
+}
+
 // serveNative builds goruntime in-process and serves HTTP/SSE traffic until context cancellation.
-func serveNative(ctx context.Context, doc *agentir.Document, artifact string, args []string) (int, error) {
+func serveNative(ctx context.Context, doc *agentir.Document, artifact, serverConfig string, args []string) (int, error) {
 	cfg, err := parseNativeServeFlags(args)
 	if err != nil {
 		return 1, err
+	}
+	if cfg.help {
+		fmt.Println(nativeServeUsage)
+		return 0, nil
+	}
+	if err := mergeNativeServerConfig(&cfg, serverConfig); err != nil {
+		return 1, err
+	}
+	// Refuse non-loopback binds unless explicitly opted in via --allow-remote or server config.
+	if !cfg.allowRemote && !isNativeLoopbackHost(cfg.host) {
+		return 1, fmt.Errorf("non-loopback bind host %q requires --allow-remote (server has no built-in auth)", cfg.host)
 	}
 	rt, err := goruntime.BuildFull(ctx, doc, artifact, goruntime.BuildOptions{
 		MaxConcurrency: cfg.maxConcurrency,
@@ -207,15 +377,48 @@ func serveNative(ctx context.Context, doc *agentir.Document, artifact string, ar
 	}
 	defer ln.Close()
 	fmt.Fprintf(os.Stderr, "Serving %s natively at http://%s\n", doc.Metadata.Name, ln.Addr().String())
-	return serveHTTPWithContext(ctx, ln, rt.Handler, cfg.requestTimeout)
+	handler := wrapNativeHTTPMiddleware(rt.Handler, cfg.requestTimeout, cfg.maxRequestBytes)
+	return serveHTTPWithContext(ctx, ln, handler)
 }
 
-// serveHTTPWithContext runs net/http until ctx is canceled and shuts down connections gracefully.
-func serveHTTPWithContext(ctx context.Context, ln net.Listener, handler http.Handler, writeTimeout time.Duration) (int, error) {
-	srv := &http.Server{Handler: handler}
-	// Apply write timeout only on non-zero configuration so SSE streams stay unconstrained by default.
-	if writeTimeout > 0 {
-		srv.ReadHeaderTimeout = writeTimeout
+// wrapNativeHTTPMiddleware enforces body size limits and non-streaming request deadlines without throttling SSE.
+func wrapNativeHTTPMiddleware(next http.Handler, requestTimeout time.Duration, maxRequestBytes int64) http.Handler {
+	if requestTimeout <= 0 && maxRequestBytes <= 0 {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Enforce configured request body ceiling before downstream handlers read payloads.
+		if maxRequestBytes > 0 && r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
+		}
+		// Apply deadline only on non-streaming requests so SSE and WebSocket sessions stay alive.
+		if requestTimeout > 0 && !isStreamingHTTPRequest(r) {
+			rctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+			defer cancel()
+			r = r.WithContext(rctx)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// isStreamingHTTPRequest identifies SSE, WebSocket, and live streaming endpoints exempt from request deadlines.
+func isStreamingHTTPRequest(r *http.Request) bool {
+	accept := strings.ToLower(r.Header.Get("Accept"))
+	upgrade := strings.ToLower(r.Header.Get("Upgrade"))
+	if strings.Contains(accept, "text/event-stream") || strings.Contains(upgrade, "websocket") {
+		return true
+	}
+	if strings.EqualFold(r.URL.Query().Get("stream"), "true") {
+		return true
+	}
+	return strings.HasPrefix(r.URL.Path, "/live") || strings.HasPrefix(r.URL.Path, "/agui")
+}
+
+// serveHTTPWithContext runs net/http with a fixed ReadHeaderTimeout until ctx is canceled.
+func serveHTTPWithContext(ctx context.Context, ln net.Listener, handler http.Handler) (int, error) {
+	srv := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: nativeReadHeaderTimeout,
 	}
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.Serve(ln) }()
@@ -234,31 +437,51 @@ func serveHTTPWithContext(ctx context.Context, ln net.Listener, handler http.Han
 }
 
 type nativeRunFlags struct {
+	help    bool
 	session string
 	output  string
 	message string
 }
 
-// parseNativeRunFlags extracts run options and optional positional message.
+// parseNativeRunFlags extracts run options and at most one positional message, supporting -h/--help and --.
 func parseNativeRunFlags(args []string) (nativeRunFlags, error) {
 	cfg := nativeRunFlags{output: "text"}
+	endOfFlags := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		if !strings.HasPrefix(arg, "-") {
-			cfg.message = arg
+		if !endOfFlags && arg == "--" {
+			endOfFlags = true
 			continue
 		}
-		name, value, hasEq := strings.Cut(arg, "=")
-		val, step, err := readFlagValue(name, value, hasEq, args[i:])
+		if !endOfFlags && (arg == "-h" || arg == "--help") {
+			cfg.help = true
+			return cfg, nil
+		}
+		step, err := applyRunToken(&cfg, arg, args[i:], endOfFlags)
 		if err != nil {
 			return cfg, err
 		}
 		i += step
-		if err := assignRunField(&cfg, name, val); err != nil {
-			return cfg, err
-		}
 	}
 	return cfg, nil
+}
+
+// applyRunToken parses one positional MESSAGE argument or one run option flag.
+func applyRunToken(cfg *nativeRunFlags, arg string, slice []string, endOfFlags bool) (int, error) {
+	if endOfFlags || !strings.HasPrefix(arg, "-") {
+		// Reject extra positional arguments instead of silently overwriting MESSAGE.
+		if cfg.message != "" {
+			return 0, fmt.Errorf("unexpected extra argument %q (expected at most one MESSAGE)", arg)
+		}
+		cfg.message = arg
+		return 0, nil
+	}
+	name, value, hasEq := strings.Cut(arg, "=")
+	val, step, err := readFlagValue(name, value, hasEq, slice)
+	if err != nil {
+		return 0, err
+	}
+	return step, assignRunField(cfg, name, val)
 }
 
 // assignRunField assigns one run flag after validating output formats.
@@ -282,6 +505,10 @@ func runNative(ctx context.Context, doc *agentir.Document, artifact string, args
 	cfg, err := parseNativeRunFlags(args)
 	if err != nil {
 		return 1, err
+	}
+	if cfg.help {
+		fmt.Println(nativeRunUsage)
+		return 0, nil
 	}
 	msg, err := resolveNativeRunInput(cfg.message, os.Stdin)
 	if err != nil {

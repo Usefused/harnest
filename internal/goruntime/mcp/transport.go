@@ -142,6 +142,10 @@ func readStreamableSSEResponse(r io.Reader, id int64) (json.RawMessage, error) {
 		if err := json.Unmarshal([]byte(data), &msg); err != nil {
 			return nil
 		}
+		// Ignore server-initiated JSON-RPC requests/notifications that share numeric IDs.
+		if msg.Method != "" {
+			return nil
+		}
 		if strings.Trim(string(msg.ID), `" `) != targetID {
 			return nil
 		}
@@ -247,13 +251,17 @@ type sseTransport struct {
 
 	mu      sync.Mutex
 	waiters map[string]chan rpcResponse
+	closed  bool
 }
 
-// dialSSETransport opens the SSE event stream and waits for the server's endpoint event.
+// dialSSETransport opens the SSE event stream with Timeout:0 and waits for the server's endpoint event.
 func dialSSETransport(ctx context.Context, sseURL string, headers map[string]string, hc *http.Client) (*sseTransport, error) {
 	if hc == nil {
 		hc = &http.Client{}
 	}
+	// Shallow-copy http.Client with Timeout:0 so long-lived SSE GET streams do not time out.
+	streamClient := *hc
+	streamClient.Timeout = 0
 	streamCtx, cancel := context.WithCancel(context.Background())
 	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, sseURL, nil)
 	if err != nil {
@@ -264,7 +272,7 @@ func dialSSETransport(ctx context.Context, sseURL string, headers map[string]str
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := hc.Do(req)
+	resp, err := streamClient.Do(req)
 	if err != nil {
 		cancel()
 		return nil, err
@@ -301,7 +309,7 @@ func (t *sseTransport) waitEndpoint(ctx context.Context) error {
 	}
 }
 
-// readLoop reads SSE events from the open GET stream and routes responses to pending callers.
+// readLoop reads SSE events from the open GET stream and fails pending waiters on disconnect.
 func (t *sseTransport) readLoop(r io.Reader) {
 	err := scanSSEFrames(r, t.handleSSEEvent)
 	// Signal readiness with error if the stream closed before sending an endpoint event.
@@ -313,6 +321,18 @@ func (t *sseTransport) readLoop(r io.Reader) {
 		}
 		close(t.ready)
 	})
+	t.failAllWaiters()
+}
+
+// failAllWaiters marks the SSE transport closed and unblocks any pending RPC callers.
+func (t *sseTransport) failAllWaiters() {
+	t.mu.Lock()
+	t.closed = true
+	for key, ch := range t.waiters {
+		ch <- rpcResponse{Error: &rpcError{Code: -32000, Message: "mcp sse stream closed"}}
+		delete(t.waiters, key)
+	}
+	t.mu.Unlock()
 }
 
 // handleSSEEvent processes either endpoint discovery or incoming JSON-RPC response frames.
@@ -329,6 +349,10 @@ func (t *sseTransport) handleSSEEvent(eventName, data string) error {
 	}
 	var msg rpcResponse
 	if err := json.Unmarshal([]byte(data), &msg); err != nil {
+		return nil
+	}
+	// Ignore server-initiated requests/notifications so they never collide with client RPC IDs.
+	if msg.Method != "" {
 		return nil
 	}
 	key := strings.Trim(string(msg.ID), `" `)
@@ -364,6 +388,10 @@ func (t *sseTransport) Call(ctx context.Context, method string, params any) (jso
 	ch := make(chan rpcResponse, 1)
 
 	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		return nil, fmt.Errorf("mcp sse transport is closed")
+	}
 	t.waiters[key] = ch
 	t.mu.Unlock()
 
@@ -414,8 +442,9 @@ func (t *sseTransport) postJSON(ctx context.Context, env rpcRequest) error {
 	return nil
 }
 
-// Close shuts down the background SSE stream.
+// Close shuts down the background SSE stream and unblocks any pending callers.
 func (t *sseTransport) Close() error {
+	t.failAllWaiters()
 	if t.cancel != nil {
 		t.cancel()
 	}
@@ -427,10 +456,12 @@ func (t *sseTransport) Close() error {
 
 // stdioTransport communicates with a local MCP subprocess using newline-delimited JSON-RPC over stdin/stdout.
 type stdioTransport struct {
-	cmd     *exec.Cmd
-	stdin   io.WriteCloser
-	writeMu sync.Mutex
-	nextID  atomic.Int64
+	cmd       *exec.Cmd
+	stdin     io.WriteCloser
+	writeMu   sync.Mutex
+	nextID    atomic.Int64
+	readDone  chan struct{}
+	closeOnce sync.Once
 
 	mu      sync.Mutex
 	waiters map[string]chan rpcResponse
@@ -454,15 +485,19 @@ func startStdioTransport(command []string, env map[string]string) (*stdioTranspo
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		_ = stdin.Close()
 		return nil, fmt.Errorf("mcp stdio stdout pipe: %w", err)
 	}
 	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		_ = stdout.Close()
 		return nil, fmt.Errorf("start mcp stdio command %q: %w", command[0], err)
 	}
 	tr := &stdioTransport{
-		cmd:     cmd,
-		stdin:   stdin,
-		waiters: make(map[string]chan rpcResponse),
+		cmd:      cmd,
+		stdin:    stdin,
+		readDone: make(chan struct{}),
+		waiters:  make(map[string]chan rpcResponse),
 	}
 	go tr.readLoop(stdout)
 	return tr, nil
@@ -470,6 +505,7 @@ func startStdioTransport(command []string, env map[string]string) (*stdioTranspo
 
 // readLoop reads newline-delimited JSON-RPC frames from subprocess stdout.
 func (t *stdioTransport) readLoop(stdout io.Reader) {
+	defer close(t.readDone)
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 16*1024), 4*1024*1024)
 	for scanner.Scan() {
@@ -479,6 +515,10 @@ func (t *stdioTransport) readLoop(stdout io.Reader) {
 		}
 		var msg rpcResponse
 		if err := json.Unmarshal([]byte(line), &msg); err != nil {
+			continue
+		}
+		// Ignore server-initiated requests/notifications so they never hijack client RPC waiters.
+		if msg.Method != "" {
 			continue
 		}
 		key := strings.Trim(string(msg.ID), `" `)
@@ -565,12 +605,21 @@ func (t *stdioTransport) writeLine(env rpcRequest) error {
 	return nil
 }
 
-// Close closes stdin and waits for the MCP child process to terminate.
+// Close closes stdin safely, drains stdout reader, and waits for the MCP child process to terminate once.
 func (t *stdioTransport) Close() error {
-	_ = t.stdin.Close()
-	if t.cmd.Process != nil {
-		_ = t.cmd.Process.Kill()
-	}
-	_ = t.cmd.Wait()
+	t.closeOnce.Do(func() {
+		t.failAllWaiters()
+		t.writeMu.Lock()
+		_ = t.stdin.Close()
+		t.writeMu.Unlock()
+		if t.cmd.Process != nil {
+			_ = t.cmd.Process.Kill()
+		}
+		// Wait for readLoop to finish reading stdout before cmd.Wait closes the pipe.
+		if t.readDone != nil {
+			<-t.readDone
+		}
+		_ = t.cmd.Wait()
+	})
 	return nil
 }

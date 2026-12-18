@@ -205,6 +205,10 @@ class StdioProtocolServer:
         except json.JSONDecodeError as exc:
             await self.write_frame(_failed_frame("", "invalid_json", f"malformed request: {exc}", False))
             return
+        # Reject non-object JSON payloads (arrays, numbers, strings, null) before field access.
+        if not isinstance(frame, dict):
+            await self.write_frame(_failed_frame("", "invalid_json", "request frame must be a JSON object", False))
+            return
         # Resolve pending reverse-callback futures before checking op commands.
         if "reply" in frame:
             self._resolve_reply(frame)
@@ -239,11 +243,19 @@ class StdioProtocolServer:
 
     def _resolve_reply(self, frame: dict[str, Any]) -> None:
         """Deliver a reverse-callback reply to the suspended coroutine awaiting (id, seq)."""
-        key = (str(frame.get("id", "")), int(frame.get("seq", 0)))
+        seq = frame.get("seq")
+        # Guard against missing, boolean, or non-integer seq values before dictionary lookup.
+        if not isinstance(seq, int) or isinstance(seq, bool):
+            return
+        reply = frame.get("reply")
+        # Ignore malformed replies that are not JSON objects.
+        if not isinstance(reply, dict):
+            return
+        key = (str(frame.get("id", "")), seq)
         future = self._pending_replies.get(key)
         # Ignore late replies for calls whose turn already exited.
         if future is not None and not future.done():
-            future.set_result(dict(frame.get("reply") or {}))
+            future.set_result(dict(reply))
 
     async def _handle_cancel(self, req_id: str, run_id: str) -> None:
         """Signal abort and cancel the active task for run_id, then acknowledge immediately."""
@@ -256,12 +268,20 @@ class StdioProtocolServer:
 
     def _start_turn_task(self, req_id: str, op: str, frame: dict[str, Any]) -> None:
         """Spawn a background asyncio task for a run or resume turn."""
-        payload = dict(frame.get(op) or {})
+        raw_payload = frame.get(op)
+        payload = dict(raw_payload) if isinstance(raw_payload, dict) else {}
         run_id = str(payload.get("run_id") or req_id)
         abort_event = asyncio.Event()
         task = asyncio.create_task(self._execute_turn(req_id, op, payload, abort_event))
-        self._active_runs[run_id] = ActiveRun(req_id=req_id, run_id=run_id, task=task, abort_event=abort_event)
-        task.add_done_callback(lambda _done: self._active_runs.pop(run_id, None))
+        active = ActiveRun(req_id=req_id, run_id=run_id, task=task, abort_event=abort_event)
+        self._active_runs[run_id] = active
+
+        def _cleanup(_done: asyncio.Task[None]) -> None:
+            # Remove only if this exact ActiveRun instance is still registered under run_id.
+            if self._active_runs.get(run_id) is active:
+                self._active_runs.pop(run_id, None)
+
+        task.add_done_callback(_cleanup)
 
     async def _execute_turn(
         self, req_id: str, op: str, payload: dict[str, Any], abort_event: asyncio.Event
@@ -298,14 +318,25 @@ class StdioProtocolServer:
             await self.write_frame(_failed_frame(req_id, "internal_error", str(exc), False))
 
     async def _drain_runs(self) -> None:
-        """Cancel and await any leftover active runs on stdin EOF or shutdown."""
-        tasks = [entry.task for entry in self._active_runs.values() if not entry.task.done()]
+        """Abort, cancel, and fail pending callback futures for leftover runs on EOF or shutdown."""
+        entries = list(self._active_runs.values())
+        for entry in entries:
+            entry.abort_event.set()
+        self._fail_pending_replies()
+        tasks = [entry.task for entry in entries if not entry.task.done()]
         # Skip awaiting when no background turns remain open.
         if not tasks:
             return
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _fail_pending_replies(self) -> None:
+        """Fail all unresolved reverse-callback futures so draining runs cannot hang on stdin EOF."""
+        for key, future in list(self._pending_replies.items()):
+            self._pending_replies.pop(key, None)
+            if not future.done():
+                future.set_exception(LoopFailure("cancelled", "protocol stream closed", retryable=False))
 
 
 def _unwrap_reply(reply: dict[str, Any]) -> Any:

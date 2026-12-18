@@ -2,11 +2,16 @@
 package pyunit
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -366,5 +371,209 @@ func assertToolsDirExecution(t *testing.T, exec *Executor, cb *fakeCallbacks) {
 	}
 	if len(cb.calls) != 1 || cb.calls[0].Name != "ping_go" {
 		t.Fatalf("expected live reverse call to ping_go, got %#v", cb.calls)
+	}
+}
+
+// nopWriteCloser wraps a bytes.Buffer with a mutex for concurrent unit test writes.
+type nopWriteCloser struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+// Write appends p under the buffer mutex.
+func (n *nopWriteCloser) Write(p []byte) (int, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.buf.Write(p)
+}
+
+// Len returns the current captured byte count under the buffer mutex.
+func (n *nopWriteCloser) Len() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.buf.Len()
+}
+
+// Snapshot returns a copy of the captured bytes under the buffer mutex.
+func (n *nopWriteCloser) Snapshot() []byte {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return append([]byte(nil), n.buf.Bytes()...)
+}
+
+// Close satisfies io.Closer without mutating the captured buffer.
+func (n *nopWriteCloser) Close() error {
+	return nil
+}
+
+// TestWorkerEnvInheritsHostAndAppliesPrecedence verifies env inheritance and forced serve/PYTHONPATH precedence.
+func TestWorkerEnvInheritsHostAndAppliesPrecedence(t *testing.T) {
+	t.Setenv("FUSED_TEST_HOST_SECRET", "db://host")
+	t.Setenv("HARNEST_UNIT_MODE", "exec")
+	exec := &Executor{
+		sdkDir: "/sdk/python",
+		cfg: Config{
+			BaseDir: "/app",
+			Env:     map[string]string{"FUSED_TEST_OVERRIDE": "yes", "HARNEST_UNIT_MODE": "exec"},
+		},
+	}
+	envMap := map[string]string{}
+	for _, entry := range exec.workerEnv() {
+		k, v, ok := strings.Cut(entry, "=")
+		if ok {
+			envMap[k] = v
+		}
+	}
+	if envMap["FUSED_TEST_HOST_SECRET"] != "db://host" {
+		t.Fatalf("expected host env var to be inherited, got %q", envMap["FUSED_TEST_HOST_SECRET"])
+	}
+	if envMap["FUSED_TEST_OVERRIDE"] != "yes" {
+		t.Fatalf("expected cfg.Env override to apply, got %q", envMap["FUSED_TEST_OVERRIDE"])
+	}
+	if envMap["HARNEST_UNIT_MODE"] != "serve" {
+		t.Fatalf("expected HARNEST_UNIT_MODE=serve precedence, got %q", envMap["HARNEST_UNIT_MODE"])
+	}
+	if !strings.Contains(envMap["PYTHONPATH"], "/sdk/python") {
+		t.Fatalf("expected PYTHONPATH to include sdkDir, got %q", envMap["PYTHONPATH"])
+	}
+}
+
+// TestReverseCallPropagatesMetadataAndBlocksCrossSession verifies call metadata propagation and session isolation.
+func TestReverseCallPropagatesMetadataAndBlocksCrossSession(t *testing.T) {
+	cb := &fakeCallbacks{}
+	exec := &Executor{cfg: Config{Callbacks: cb}}
+	entry := pendingCall{
+		ctx: context.Background(),
+		call: contract.ToolCallRequest{
+			InvocationID: "inv-meta",
+			CallID:       "call-meta",
+			SessionID:    "sess-owner",
+			Principal:    contract.Principal{UserID: "u-42"},
+		},
+	}
+	reply := exec.handleToolCall(entry, 1, map[string]any{"name": "child", "input": map[string]any{"x": 1}})
+	if _, hasErr := reply["error"]; hasErr {
+		t.Fatalf("unexpected tool.call error: %#v", reply)
+	}
+	if len(cb.calls) != 1 {
+		t.Fatalf("expected 1 nested call, got %#v", cb.calls)
+	}
+	got := cb.calls[0]
+	if got.InvocationID != "inv-meta" || got.CallID != "call-meta" || got.SessionID != "sess-owner" || got.Principal.UserID != "u-42" {
+		t.Fatalf("expected full call metadata propagation, got %#v", got)
+	}
+	storageReply := exec.handleStorageCall(entry, 2, map[string]any{
+		"method": "journal.get",
+		"args":   map[string]any{"session_id": "sess-other", "key": "secret"},
+	})
+	errObj, ok := storageReply["error"].(map[string]any)
+	if !ok || errObj["kind"] != "forbidden" {
+		t.Fatalf("expected forbidden cross-session storage error, got %#v", storageReply)
+	}
+}
+
+// TestProtocolFramingAndDeadWorkerGuards verifies HasDone, malformed/oversize frames, unknown reqID, and death race.
+func TestProtocolFramingAndDeadWorkerGuards(t *testing.T) {
+	// done:null must set HasDone=true.
+	doneFrame, err := decodeProtocolFrame([]byte(`{"v":1,"id":"req-1","done":null}`))
+	if err != nil || !doneFrame.HasDone {
+		t.Fatalf("expected HasDone=true for done:null, got frame=%#v err=%v", doneFrame, err)
+	}
+	// Empty frames without outcome or call must fail.
+	if _, err := decodeProtocolFrame([]byte(`{"v":1,"id":"req-1"}`)); err == nil {
+		t.Fatalf("expected error for empty protocol frame")
+	}
+	if _, err := readBoundedLine(bufio.NewReader(strings.NewReader("0123456789abcdef\n")), 8); !errors.Is(err, errLineTooLong) {
+		t.Fatalf("expected errLineTooLong, got %v", err)
+	}
+	assertUnknownReverseCallRejected(t)
+}
+
+// assertUnknownReverseCallRejected verifies unknown reqID reverse calls return errors and dead workers reject registration.
+func assertUnknownReverseCallRejected(t *testing.T) {
+	t.Helper()
+	cb := &fakeCallbacks{}
+	stdinBuf := &nopWriteCloser{}
+	w := &workerProcess{
+		stdin:   stdinBuf,
+		pending: map[string]pendingCall{},
+		done:    make(chan struct{}),
+		stderr:  &tailBuffer{max: 1024},
+	}
+	exec := &Executor{cfg: Config{Callbacks: cb}}
+	if err := exec.handleWorkerLine(w, []byte(`{"v":1,"id":"missing","call":{"seq":9,"op":"tool.call","args":{"name":"nope"}}}`)); err != nil {
+		t.Fatalf("unexpected error for unknown reverse call: %v", err)
+	}
+	waitForBuffer(stdinBuf, 500*time.Millisecond)
+	if len(cb.calls) != 0 {
+		t.Fatalf("expected unknown reqID callback to be blocked, got %#v", cb.calls)
+	}
+	assertReverseErrorFrame(t, stdinBuf.Snapshot())
+	// Dead worker must reject new pending registrations.
+	w.markDeadAndFailPending()
+	if err := w.registerPending("req-late", context.Background(), contract.ToolCallRequest{}, make(chan protocolFrame, 1)); err == nil {
+		t.Fatalf("expected registerPending on dead worker to fail")
+	}
+}
+
+// waitForBuffer polls buf briefly until async reverse-call error output is written or timeout elapses.
+func waitForBuffer(buf *nopWriteCloser, timeout time.Duration) {
+	deadline := time.Now().Add(timeout)
+	for buf.Len() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// assertReverseErrorFrame asserts raw contains a valid protocol error reply envelope.
+func assertReverseErrorFrame(t *testing.T, raw []byte) {
+	t.Helper()
+	var sent map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(raw), &sent); err != nil {
+		t.Fatalf("expected JSON error reply for unknown reqID, got %q (%v)", string(raw), err)
+	}
+	replyMap, _ := sent["reply"].(map[string]any)
+	if _, hasErr := replyMap["error"]; !hasErr {
+		t.Fatalf("expected error reply for unknown reqID, got %#v", sent)
+	}
+}
+
+// TestMalformedStdoutFrameFailsFast verifies corrupted stdout lines terminate the worker reader immediately.
+func TestMalformedStdoutFrameFailsFast(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	w := &workerProcess{
+		pending: map[string]pendingCall{},
+		done:    make(chan struct{}),
+		stderr:  &tailBuffer{max: 1024},
+	}
+	exec := &Executor{worker: w}
+	ch := make(chan protocolFrame, 1)
+	if err := w.registerPending("req-1", context.Background(), contract.ToolCallRequest{}, ch); err != nil {
+		t.Fatalf("registerPending failed: %v", err)
+	}
+	// Simulate corrupted stdout frame directly in handleWorkerLine and confirm fatal error recording.
+	lineErr := exec.handleWorkerLine(w, []byte("not-valid-json"))
+	if lineErr == nil {
+		t.Fatalf("expected error on non-JSON frame")
+	}
+	exec.failWorkerProtocol(w, lineErr)
+	w.markDeadAndFailPending()
+	if err := w.exitError(); err == nil || !strings.Contains(err.Error(), "invalid JSON frame") {
+		t.Fatalf("expected invalid JSON frame diagnostic, got %v", err)
+	}
+	_ = pr.Close()
+}
+
+// TestResolverWindowsAndEmbeddedCandidates verifies Windows venv and versioned embedded Python discovery paths.
+func TestResolverWindowsAndEmbeddedCandidates(t *testing.T) {
+	joinedVenv := strings.Join(venvCandidates("/proj"), "|")
+	if !strings.Contains(joinedVenv, filepath.Join(".venv", "Scripts", "python.exe")) {
+		t.Fatalf("expected Windows venv path in %s", joinedVenv)
+	}
+	joinedEmb := strings.Join(embeddedCandidates("/proj"), "|")
+	for _, want := range []string{"python3.14", "python3.13", "python3.12", "python3.11", "python.exe"} {
+		if !strings.Contains(joinedEmb, want) {
+			t.Fatalf("expected embedded candidate %q in %s", want, joinedEmb)
+		}
 	}
 }

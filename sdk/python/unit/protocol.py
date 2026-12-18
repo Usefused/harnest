@@ -56,15 +56,27 @@ def _validate_combinators(branches: list[Any], value: Any, path: str) -> list[st
     return [f"{path} does not match any allowed type"]
 
 
+def _json_equal(left: Any, right: Any) -> bool:
+    """Compare JSON values while keeping booleans strictly distinct from ints and floats."""
+    # Prevent Python's bool-as-int equality (True == 1, False == 0) in const/enum checks.
+    if isinstance(left, bool) != isinstance(right, bool):
+        return False
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(_json_equal(a, b) for a, b in zip(left, right))
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(_json_equal(left[k], right[k]) for k in left)
+    return left == right
+
+
 def _validate_value_constraints(schema: Mapping[str, Any], value: Any, path: str) -> list[str]:
     """Check const, enum, and primary JSON type constraints."""
     problems: list[str] = []
-    # Check exact constant equality when const is specified.
-    if "const" in schema and schema["const"] != value:
+    # Check exact JSON constant equality when const is specified.
+    if "const" in schema and not _json_equal(schema["const"], value):
         problems.append(f"{path} must be {json.dumps(schema['const'])}")
     enum_values = schema.get("enum")
-    # Check membership when enum list is specified.
-    if isinstance(enum_values, list) and value not in enum_values:
+    # Check strict JSON membership when enum list is specified.
+    if isinstance(enum_values, list) and not any(_json_equal(item, value) for item in enum_values):
         problems.append(f"{path} must be one of {json.dumps(enum_values)}")
     expected_type = schema.get("type")
     # Enforce JSON type when present and non-empty.
@@ -141,17 +153,32 @@ def _validate_object_members(schema: Mapping[str, Any], value: dict[str, Any], p
         for req_name in schema.get("required", ())
         if req_name not in value
     ]
-    props = schema.get("properties")
-    if isinstance(props, Mapping):
-        for prop_name, prop_schema in props.items():
-            if prop_name in value and isinstance(prop_schema, Mapping):
-                problems.extend(validate_input(prop_schema, value[prop_name], f"{path}.{prop_name}"))
-        return problems
-    extra = schema.get("additionalProperties")
+    props = schema.get("properties") if isinstance(schema.get("properties"), Mapping) else {}
+    for prop_name, prop_schema in props.items():
+        if prop_name in value and isinstance(prop_schema, Mapping):
+            problems.extend(validate_input(prop_schema, value[prop_name], f"{path}.{prop_name}"))
+    # Validate keys absent from declared properties against additionalProperties.
+    _validate_additional_properties(props, schema.get("additionalProperties"), value, path, problems)
+    return problems
+
+
+def _validate_additional_properties(
+    props: Mapping[str, Any],
+    extra: Any,
+    value: dict[str, Any],
+    path: str,
+    problems: list[str],
+) -> None:
+    """Reject or validate object keys not declared in schema properties."""
+    if extra is False:
+        for key in value:
+            if key not in props:
+                problems.append(f"{path}.{key} is not allowed")
+        return
     if isinstance(extra, Mapping):
         for key, item in value.items():
-            problems.extend(validate_input(extra, item, f"{path}.{key}"))
-    return problems
+            if key not in props:
+                problems.extend(validate_input(extra, item, f"{path}.{key}"))
 
 
 def _validate_array_items(schema: Mapping[str, Any], value: list[Any], path: str) -> list[str]:
@@ -472,19 +499,26 @@ def _unit_options(unit: UnitDefinition) -> dict[str, Any]:
 def _map_outcome(req_id: str, ctx: UnitContext, result: Any) -> dict[str, Any]:
     """Convert handler return value into done, suspend, or failed response."""
     if isinstance(result, Suspension):
-        return {
+        frame: dict[str, Any] = {
             "v": PROTOCOL_VERSION,
             "id": req_id,
             "suspend": {"reason": "approval", "message": result.message, "state": result.state},
         }
+        return _validate_response_frame(req_id, frame, "suspension state")
+    frame = {"v": PROTOCOL_VERSION, "id": req_id, "done": result, "effects": ctx.effects}
+    return _validate_response_frame(req_id, frame, "result")
+
+
+def _validate_response_frame(req_id: str, frame: dict[str, Any], label: str) -> dict[str, Any]:
+    """Verify a response frame is JSON-serialisable and within the 4 MiB wire cap."""
     try:
-        encoded = json.dumps({"v": PROTOCOL_VERSION, "id": req_id, "done": result, "effects": ctx.effects})
+        encoded = json.dumps(frame)
     except (TypeError, ValueError) as exc:
-        return failed_response(req_id, f"result is not JSON-serialisable: {exc}", retryable=False)
+        return failed_response(req_id, f"{label} is not JSON-serialisable: {exc}", retryable=False)
     # Reject responses exceeding the 4 MiB protocol frame limit.
     if len(encoded.encode("utf-8")) > MAX_RESPONSE_BYTES:
         return failed_response(req_id, "response exceeds 4 MiB limit", retryable=False)
-    return {"v": PROTOCOL_VERSION, "id": req_id, "done": result, "effects": ctx.effects}
+    return frame
 
 
 def failed_response(req_id: str, message: str, *, retryable: bool) -> dict[str, Any]:
@@ -515,6 +549,15 @@ def _start_stdin_reader(
 ) -> threading.Thread:
     """Spawn a daemon thread reading NDJSON lines (including EOF without trailing newline)."""
 
+    def _enqueue(item: str | None) -> None:
+        """Deliver items to the asyncio queue only while its event loop remains open."""
+        if not loop.is_closed():
+            try:
+                loop.call_soon_threadsafe(queue.put_nowait, item)
+            except RuntimeError:
+                # Ignore late EOF delivery if the loop closed concurrently during teardown.
+                pass
+
     def _read_loop() -> None:
         try:
             while True:
@@ -524,9 +567,9 @@ def _start_stdin_reader(
                     break
                 text = raw_line.decode("utf-8", errors="replace").strip()
                 if text:
-                    loop.call_soon_threadsafe(queue.put_nowait, text)
+                    _enqueue(text)
         finally:
-            loop.call_soon_threadsafe(queue.put_nowait, None)
+            _enqueue(None)
 
     thread = threading.Thread(target=_read_loop, name="fused-unit-stdin", daemon=True)
     thread.start()

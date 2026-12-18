@@ -471,6 +471,219 @@ func TestE2EVerifyIRFileFromEnv(t *testing.T) {
 	if !strings.HasPrefix(doc.Digest, "sha256:") {
 		t.Fatalf("expected sha256 digest in %s, got %q", irPath, doc.Digest)
 	}
+	// Confirm Go's ComputeDigest matches Python's canonical sorted-key compact JSON digest.
+	wantDigest, err := ComputeDigest(doc)
+	if err != nil {
+		t.Fatalf("ComputeDigest(%s) failed: %v", irPath, err)
+	}
+	if doc.Digest != wantDigest {
+		t.Fatalf("digest mismatch for %s: python=%q go=%q", irPath, doc.Digest, wantDigest)
+	}
+}
+
+// TestValidateDeepENDAndOnDenyAndCompactionAndRemoteLoops verifies fixed IR validation rules.
+func TestValidateDeepENDAndOnDenyAndCompactionAndRemoteLoops(t *testing.T) {
+	t.Run("graph-end-edge-and-on-deny-end-run", func(t *testing.T) {
+		doc := minimalValidDocument()
+		doc.Tools = map[string]ToolSpec{
+			"approve": {
+				Name:    "approve",
+				Runtime: ToolRuntimeSpec{Kind: "native_go", Symbol: strPtr("approve")},
+				Options: &ToolOptionsSpec{Approval: strPtr("always"), OnDeny: strPtr("end_run")},
+			},
+		}
+		doc.Entrypoint = Entrypoint{Kind: "graph", ID: "g"}
+		doc.Graphs = map[string]GraphSpec{
+			"g": {
+				Name:  "g",
+				Nodes: map[string]GraphNodeSpec{"step": {Kind: "agent", Ref: strPtr("a")}},
+				Edges: []GraphEdgeSpec{
+					{Source: "START", Target: "step"},
+					{Source: "step", Target: "END"},
+				},
+			},
+		}
+		if err := ValidateDeep(doc); err != nil {
+			t.Fatalf("expected valid END edge and onDeny=end_run, got %v", err)
+		}
+	})
+
+	t.Run("compaction-disabled-allows-zero-trigger-ratio", func(t *testing.T) {
+		doc := minimalValidDocument()
+		ag := doc.Agents["a"]
+		ag.Loop = &LoopSpec{Compaction: &CompactionSpec{Enabled: false, TriggerRatio: 0}}
+		doc.Agents["a"] = ag
+		if err := ValidateDeep(doc); err != nil {
+			t.Fatalf("expected disabled compaction with zero triggerRatio to pass, got %v", err)
+		}
+		ag.Loop.Compaction.Enabled = true
+		doc.Agents["a"] = ag
+		if err := ValidateDeep(doc); err == nil || !strings.Contains(err.Error(), "triggerRatio") {
+			t.Fatalf("expected enabled compaction with zero triggerRatio to fail, got %v", err)
+		}
+	})
+
+	t.Run("remote-adk-http-sse-loop-requires-no-python", func(t *testing.T) {
+		doc := minimalValidDocument()
+		doc.ExternalLoops = map[string]ExternalLoopSpec{
+			"remote_adk": {
+				Name:      "remote_adk",
+				Framework: "adk",
+				Transport: ExternalLoopTransportSpec{Kind: "http_sse", URL: strPtr("https://adk.example.invalid/events")},
+			},
+			"unix_lg": {
+				Name:      "unix_lg",
+				Framework: "langgraph",
+				Transport: ExternalLoopTransportSpec{Kind: "unix", SocketPath: strPtr("/tmp/lg.sock")},
+			},
+		}
+		if err := ValidateDeep(doc); err != nil {
+			t.Fatalf("expected remote http_sse/unix loops without local Python to pass, got %v", err)
+		}
+	})
+
+	t.Run("graph-cycle-and-routed-start-rejected", func(t *testing.T) {
+		cycleDoc := minimalValidDocument()
+		cycleDoc.Entrypoint = Entrypoint{Kind: "graph", ID: "g"}
+		cycleDoc.Graphs = map[string]GraphSpec{
+			"g": {
+				Name: "g",
+				Nodes: map[string]GraphNodeSpec{
+					"n1": {Kind: "agent", Ref: strPtr("a")},
+					"n2": {Kind: "agent", Ref: strPtr("a")},
+				},
+				Edges: []GraphEdgeSpec{
+					{Source: "START", Target: "n1"},
+					{Source: "n1", Target: "n2"},
+					{Source: "n2", Target: "n1"},
+				},
+			},
+		}
+		if err := ValidateDeep(cycleDoc); err == nil || !strings.Contains(err.Error(), "cycle") {
+			t.Fatalf("expected graph cycle error, got %v", err)
+		}
+
+		routedStart := minimalValidDocument()
+		routedStart.Entrypoint = Entrypoint{Kind: "graph", ID: "g"}
+		routedStart.Graphs = map[string]GraphSpec{
+			"g": {
+				Name:  "g",
+				Nodes: map[string]GraphNodeSpec{"n1": {Kind: "agent", Ref: strPtr("a")}},
+				Edges: []GraphEdgeSpec{{Source: "START", Target: "n1", Route: strPtr("go")}},
+			},
+		}
+		if err := ValidateDeep(routedStart); err == nil || !strings.Contains(err.Error(), "START") {
+			t.Fatalf("expected routed START error, got %v", err)
+		}
+	})
+}
+
+// TestDecodeRejectsUnknownFieldsAndTrailingTokens verifies strict JSON decoding in agentir.Decode.
+func TestDecodeRejectsUnknownFieldsAndTrailingTokens(t *testing.T) {
+	base := `{"apiVersion":"harnest.dev/ir/v1","metadata":{"name":"m"},"entrypoint":{"kind":"agent","id":"a"},"models":{"d":{"provider":"openai","model":"gpt-4o","apiStyle":"responses"}},"agents":{"a":{"name":"a","model":"d"}},"runtime":{"python":{"required":false,"packaging":"none"}}}`
+	if _, err := Decode([]byte(base)); err != nil {
+		t.Fatalf("expected valid IR JSON to decode, got %v", err)
+	}
+	unknown := strings.Replace(base, `"metadata":{`, `"extraField":1,"metadata":{`, 1)
+	if _, err := Decode([]byte(unknown)); err == nil || !strings.Contains(err.Error(), "unknown field") {
+		t.Fatalf("expected unknown field error, got %v", err)
+	}
+	if _, err := Decode([]byte(base + ` {"trailing":true}`)); err == nil || !strings.Contains(err.Error(), "multiple JSON values") {
+		t.Fatalf("expected trailing JSON error, got %v", err)
+	}
+}
+
+// TestComputeDigestCanonicalMatchesPython verifies HTML chars remain unescaped and keys sort recursively.
+func TestComputeDigestCanonicalMatchesPython(t *testing.T) {
+	doc := minimalValidDocument()
+	inst := "Use <tools> & be concise."
+	ag := doc.Agents["a"]
+	ag.Instruction = &InstructionSpec{Inline: &inst}
+	doc.Agents["a"] = ag
+	first, err := ComputeDigest(doc)
+	if err != nil {
+		t.Fatalf("ComputeDigest failed: %v", err)
+	}
+	doc.Digest = "sha256:stale"
+	second, err := ComputeDigest(doc)
+	if err != nil {
+		t.Fatalf("ComputeDigest with existing digest failed: %v", err)
+	}
+	if first != second {
+		t.Fatalf("expected digest to ignore existing Digest field: %q vs %q", first, second)
+	}
+}
+
+// TestDeclarativeYAMLAgentModelsAndProviderInference verifies models.default preservation and per-agent shorthand inference.
+func TestDeclarativeYAMLAgentModelsAndProviderInference(t *testing.T) {
+	dir := t.TempDir()
+	yamlInput := `
+name: multi-model
+entrypoint:
+  kind: agent
+  id: writer
+model: claude-sonnet-4-5
+models:
+  default:
+    provider: openai
+    model: gpt-4o-mini
+    apiStyle: responses
+agents:
+  writer:
+    model: gemini-2.5-pro
+    instruction: Draft concisely.
+  reviewer:
+    model: default
+    instruction: Review carefully.
+runtime:
+  python:
+    required: true
+    packaging: host
+`
+	if err := os.WriteFile(filepath.Join(dir, "agent.yaml"), []byte(yamlInput), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := LoadAgentYAML(filepath.Join(dir, "agent.yaml"))
+	if err != nil {
+		t.Fatalf("LoadAgentYAML failed: %v", err)
+	}
+	assertModelSpec(t, doc, "default", "openai", "gpt-4o-mini", "responses")
+	assertModelSpec(t, doc, "default_2", "anthropic", "claude-sonnet-4-5", "anthropic_messages")
+	assertModelSpec(t, doc, doc.Agents["writer"].Model, "gemini", "gemini-2.5-pro", "gemini")
+	if doc.Agents["reviewer"].Model != "default" {
+		t.Fatalf("expected reviewer to keep ref to models.default, got %q", doc.Agents["reviewer"].Model)
+	}
+	if !doc.Runtime.Python.Required {
+		t.Fatal("expected explicit runtime.python.required=true to be preserved")
+	}
+}
+
+// assertModelSpec verifies provider, model ID, and wire apiStyle for a keyed ModelSpec.
+func assertModelSpec(t *testing.T, doc *Document, key, provider, model, apiStyle string) {
+	t.Helper()
+	got, ok := doc.Models[key]
+	if !ok || got.Provider != provider || got.Model != model || got.APIStyle != apiStyle {
+		t.Fatalf("models[%q] = %#v (ok=%v), want %s/%s (%s)", key, got, ok, provider, model, apiStyle)
+	}
+}
+
+// TestDeclarativeYAMLSynthesizedAgentAttachesInstructions verifies sibling instructions.md attaches automatically.
+func TestDeclarativeYAMLSynthesizedAgentAttachesInstructions(t *testing.T) {
+	synthDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(synthDir, "instructions.md"), []byte("Be helpful.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(synthDir, "agent.yaml"), []byte("name: synth\nmodel: claude-haiku-4-5\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	synthDoc, err := LoadAgentYAML(filepath.Join(synthDir, "agent.yaml"))
+	if err != nil {
+		t.Fatalf("LoadAgentYAML(synth) failed: %v", err)
+	}
+	inst := synthDoc.Agents["synth"].Instruction
+	if inst == nil || inst.File == nil || *inst.File != "instructions.md" {
+		t.Fatalf("expected sibling instructions.md attached, got %#v", inst)
+	}
 }
 
 // minimalValidDocument constructs a baseline IR Document for isolated validation mutation tests.

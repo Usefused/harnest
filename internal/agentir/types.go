@@ -2,8 +2,13 @@
 package agentir
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 )
 
@@ -239,18 +244,82 @@ type RuntimeSpec struct {
 	Telemetry TelemetryRuntimeSpec `json:"telemetry" yaml:"telemetry"`
 }
 
-// Decode parses raw JSON bytes into a validated IR Document.
+// Decode parses raw JSON bytes strictly into a validated IR Document.
 func Decode(raw []byte) (*Document, error) {
 	var doc Document
-	// Reject malformed JSON before running cross-reference checks.
-	if err := json.Unmarshal(raw, &doc); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	// Reject misspelled or unsupported IR fields rather than silently ignoring them.
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&doc); err != nil {
 		return nil, fmt.Errorf("decode agent-ir JSON: %w", err)
+	}
+	// Reject extra tokens or concatenated JSON objects after the root document.
+	if err := rejectTrailingJSON(dec); err != nil {
+		return nil, err
 	}
 	// Apply invariant validation so downstream runtime layers receive consistent IR.
 	if err := doc.Validate(); err != nil {
 		return nil, err
 	}
 	return &doc, nil
+}
+
+// rejectTrailingJSON ensures a JSON stream contains no trailing tokens after the root object.
+func rejectTrailingJSON(dec *json.Decoder) error {
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return fmt.Errorf("decode agent-ir JSON: multiple JSON values are not allowed")
+		}
+		return fmt.Errorf("decode agent-ir JSON: trailing data: %w", err)
+	}
+	return nil
+}
+
+// ComputeDigest calculates the canonical sha256 digest matching Python's sorted-key compact JSON.
+func ComputeDigest(doc *Document) (string, error) {
+	// Reject nil documents before clearing the digest field.
+	if doc == nil {
+		return "", fmt.Errorf("agent-ir document is nil")
+	}
+	cp := *doc
+	cp.Digest = ""
+	raw, err := json.Marshal(cp)
+	if err != nil {
+		return "", fmt.Errorf("compute agent-ir digest: %w", err)
+	}
+	// Round-trip through map[string]any with UseNumber so keys sort recursively while preserving number spelling.
+	var payload map[string]any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&payload); err != nil {
+		return "", fmt.Errorf("compute agent-ir digest: %w", err)
+	}
+	pruneEmptyRuntimeSections(payload)
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	// Match Python json.dumps(..., ensure_ascii=False) by leaving <, >, & unescaped.
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(payload); err != nil {
+		return "", fmt.Errorf("compute agent-ir digest: %w", err)
+	}
+	canonical := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+	sum := sha256.Sum256(canonical)
+	return "sha256:" + hex.EncodeToString(sum[:]), nil
+}
+
+// pruneEmptyRuntimeSections drops zero-value runtime sub-objects so Go digests match Python's omitted empty maps.
+func pruneEmptyRuntimeSections(payload map[string]any) {
+	rt, ok := payload["runtime"].(map[string]any)
+	if !ok {
+		return
+	}
+	for _, key := range []string{"server", "storage", "telemetry"} {
+		// Remove empty maps emitted by Go for non-pointer RuntimeSpec value structs.
+		if section, isMap := rt[key].(map[string]any); isMap && len(section) == 0 {
+			delete(rt, key)
+		}
+	}
 }
 
 // LoadFile reads an agent-ir.json file from disk and validates it.

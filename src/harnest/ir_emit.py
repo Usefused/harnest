@@ -15,6 +15,7 @@ import re
 import sys
 from types import ModuleType
 from typing import Any, Iterator, Mapping, get_type_hints
+from urllib.parse import quote, unquote
 
 from pydantic import BaseModel, TypeAdapter
 import yaml
@@ -31,6 +32,13 @@ from .structured import callable_output_schema
 
 IR_API_VERSION = "harnest.dev/ir/v1"
 _ENV_REF_PATTERN = re.compile(r"^\$\{([A-Z_][A-Z0-9_]*)\}$")
+_ENV_NAME_PATTERN = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+_ENV_TEMPLATE_PATTERN = re.compile(r"\$\{([A-Z_][A-Z0-9_]*)\}")
+_ALLOWED_TEMPLATE_PREFIXES = frozenset({"bearer", "basic", "token"})
+_TEMPLATE_PUNCTUATION = frozenset({":", "-", "/", ",", ";", "."})
+_ENV_MODEL_SENTINEL = "__harnest_env_openai_model__"
+_ENV_MODEL_DEFAULT_PREFIX = "__harnest_env_openai_model__:"
+_ENV_BASE_URL_SENTINEL = "https://__harnest_env_openai_base_url__.invalid/v1"
 _HOOK_PHASES = frozenset(
     {
         "authenticate",
@@ -62,12 +70,14 @@ _SERVER_FLAG_KEYS = ("a2a", "agui", "live", "openapi", "playground", "frameworkS
 
 @dataclass(slots=True)
 class _BundleMetadata:
-    """Metadata, environment, and server flags extracted from an optional config.yaml."""
+    """Metadata, environment, runtime hints, and server flags extracted from an optional config.yaml."""
 
     name: str | None = None
     display_name: str | None = None
     environment: dict[str, str] = field(default_factory=dict)
     server: dict[str, bool] = field(default_factory=dict)
+    python_version: str | None = None
+    python_packaging: str | None = None
 
 
 @dataclass(slots=True)
@@ -183,30 +193,39 @@ def _read_bundle_metadata(bundle_root: Path | None) -> _BundleMetadata:
     raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     if not isinstance(raw, Mapping):
         return _BundleMetadata()
-    meta_raw = raw.get("metadata") if isinstance(raw.get("metadata"), Mapping) else {}
-    spec_raw = raw.get("spec") if isinstance(raw.get("spec"), Mapping) else {}
-    env_raw = spec_raw.get("environment") if isinstance(spec_raw.get("environment"), Mapping) else {}
-    server_raw = raw.get("server") if isinstance(raw.get("server"), Mapping) else {}
+    meta_raw = _mapping_or_empty(raw.get("metadata"))
+    spec_raw = _mapping_or_empty(raw.get("spec"))
+    env_raw = _mapping_or_empty(spec_raw.get("environment"))
+    runtime_raw = _mapping_or_empty(spec_raw.get("runtime"))
+    server_raw = _mapping_or_empty(raw.get("server"))
     return _BundleMetadata(
         name=_optional_str(meta_raw.get("name")),
         display_name=_optional_str(meta_raw.get("displayName")),
         environment={str(k): str(v) for k, v in env_raw.items()},
         server=_extract_server_flags(server_raw),
+        python_version=_optional_str(runtime_raw.get("version")),
+        python_packaging=_optional_str(runtime_raw.get("packaging")),
     )
 
 
+def _mapping_or_empty(value: Any) -> Mapping[str, Any]:
+    """Return value when it is a mapping, otherwise an empty dict."""
+
+    return value if isinstance(value, Mapping) else {}
+
+
 def _extract_server_flags(server_raw: Mapping[str, Any]) -> dict[str, bool]:
-    """Extract boolean server capability toggles from config.yaml server overrides."""
+    """Extract enabled boolean server capability toggles from config.yaml server overrides."""
 
     flags: dict[str, bool] = {}
     for key in _SERVER_FLAG_KEYS:
         val = server_raw.get(key)
-        # Preserve literal booleans; dynamic ${ENV} strings resolve at runtime.
-        if isinstance(val, bool):
-            flags[key] = val
+        # Emit only literal True flags so canonical JSON matches Go's omitempty struct tags.
+        if val is True:
+            flags[key] = True
     playground = server_raw.get("playground")
-    if isinstance(playground, Mapping) and isinstance(playground.get("enabled"), bool):
-        flags["playground"] = playground["enabled"]
+    if isinstance(playground, Mapping) and playground.get("enabled") is True:
+        flags["playground"] = True
     return flags
 
 
@@ -223,12 +242,69 @@ def _ir_import_scope(bundle_root: Path, config_env: Mapping[str, str]) -> Iterat
     if inserted:
         sys.path.insert(0, root_str)
     try:
-        with _compile_scope(), authored_library(bundle_root):
+        with _compile_scope(), _intercept_env_models(), authored_library(bundle_root):
             yield
     finally:
         if inserted and root_str in sys.path:
             sys.path.remove(root_str)
         _restore_environ(previous)
+
+
+@contextmanager
+def _intercept_env_models() -> Iterator[None]:
+    """Preserve env-backed provenance for LiteLLMModel.from_openai_environment calls during import."""
+
+    original_descriptor = LiteLLMModel.__dict__["from_openai_environment"]
+    original_func = original_descriptor.__func__
+
+    def _wrapped_from_openai_environment(
+        cls: type[LiteLLMModel],
+        *,
+        model: str | None = None,
+        default_model: str | None = None,
+        thinking: bool | None = None,
+        lifecycle: Any = None,
+        prompt_cache: bool = True,
+        defer_on_compile: bool = False,
+        **completion_args: Any,
+    ) -> LiteLLMModel:
+        """Tag env-derived model and base URL fields with sentinels so IR emits modelEnv/baseUrlEnv."""
+
+        next_model = _env_model_sentinel_arg(model, default_model)
+        next_args = dict(completion_args)
+        # Tag omitted api_base so ambient OPENAI_BASE_URL never leaks into compiled IR.
+        if "api_base" not in next_args:
+            next_args["api_base"] = _ENV_BASE_URL_SENTINEL
+        return original_func(
+            cls,
+            model=next_model,
+            default_model=default_model,
+            thinking=thinking,
+            lifecycle=lifecycle,
+            prompt_cache=prompt_cache,
+            defer_on_compile=defer_on_compile,
+            **next_args,
+        )
+
+    LiteLLMModel.from_openai_environment = classmethod(_wrapped_from_openai_environment)  # type: ignore[method-assign]
+    try:
+        yield
+    finally:
+        LiteLLMModel.from_openai_environment = original_descriptor  # type: ignore[method-assign]
+
+
+def _env_model_sentinel_arg(model: str | None, default_model: str | None) -> str | None:
+    """Return a sentinel model string when from_openai_environment reads OPENAI_MODEL."""
+
+    # Respect explicit model overrides supplied directly by the author.
+    if model is not None:
+        return model
+    # Encode optional default_model inside the sentinel so IR preserves the fallback name.
+    if isinstance(default_model, str) and default_model.strip():
+        return f"openai/{_ENV_MODEL_DEFAULT_PREFIX}{quote(default_model.strip(), safe='/.-_:')}"
+    if default_model is None:
+        return f"openai/{_ENV_MODEL_SENTINEL}"
+    return None
 
 
 def _prepare_compile_env(config_env: Mapping[str, str]) -> dict[str, str]:
@@ -241,9 +317,9 @@ def _prepare_compile_env(config_env: Mapping[str, str]) -> dict[str, str]:
             updates[key] = val
     # Supply safe placeholders only when LiteLLMModel.from_openai_environment would otherwise fail offline import.
     if "OPENAI_MODEL" not in os.environ and "OPENAI_MODEL" not in updates:
-        updates["OPENAI_MODEL"] = "__harnest_env_openai_model__"
+        updates["OPENAI_MODEL"] = _ENV_MODEL_SENTINEL
     if "OPENAI_BASE_URL" not in os.environ and "OPENAI_BASE_URL" not in updates:
-        updates["OPENAI_BASE_URL"] = "https://api.openai.com/v1"
+        updates["OPENAI_BASE_URL"] = _ENV_BASE_URL_SENTINEL
     return updates
 
 
@@ -729,16 +805,21 @@ class _IRBuilder:
         return None
 
     def _build_runtime(self, packaging: str | None) -> dict[str, Any]:
-        """Compute runtime.python.required and default packaging alongside server/storage specs."""
+        """Compute runtime.python metadata and packaging alongside config.yaml version and server/storage specs."""
 
         python_required = self._requires_python()
-        resolved_packaging = _resolve_packaging(python_required, packaging)
-        runtime: dict[str, Any] = {
-            "python": {
-                "required": python_required,
-                "packaging": resolved_packaging,
-            }
+        # Explicit caller/CLI packaging overrides config.yaml spec.runtime.packaging.
+        effective_packaging = (
+            packaging if packaging is not None else self.bundle_meta.python_packaging
+        )
+        resolved_packaging = _resolve_packaging(python_required, effective_packaging)
+        python_spec: dict[str, Any] = {
+            "required": python_required,
+            "packaging": resolved_packaging,
         }
+        if self.bundle_meta.python_version is not None:
+            python_spec["version"] = self.bundle_meta.python_version
+        runtime: dict[str, Any] = {"python": python_spec}
         if self.bundle_meta.server:
             runtime["server"] = dict(self.bundle_meta.server)
         if self.discovered.storage:
@@ -746,10 +827,12 @@ class _IRBuilder:
         return runtime
 
     def _requires_python(self) -> bool:
-        """Return True iff any tool is python_unit, any agent declares hooks, or any loop uses Python."""
+        """Return True iff any non-client tool is python_unit, any agent declares hooks, or any loop uses Python."""
 
         has_py_tool = any(
-            t["runtime"]["kind"] == "python_unit" for t in self.tools.values()
+            t["runtime"]["kind"] == "python_unit"
+            and not (t.get("options") or {}).get("clientTool")
+            for t in self.tools.values()
         )
         has_hooks = any(bool(a.get("hooks")) for a in self.agents.values())
         return has_py_tool or has_hooks or bool(self.external_loops)
@@ -795,24 +878,50 @@ def _lower_model_spec(model: Any) -> dict[str, Any]:
 
 
 def _lower_litellm_model(model: LiteLLMModel) -> dict[str, Any]:
-    """Lower a LiteLLMModel connector while replacing raw credentials with env var references."""
+    """Lower a LiteLLMModel connector while replacing raw credentials and env sentinels with env var references."""
 
     provider, model_id = _split_provider_model(model.model)
     args = dict(model.completion_args)
-    env_backed = model_id == "__harnest_env_openai_model__"
+    is_deferred = _is_fail_closed_placeholder(model, model_id, args)
+    model_env_backed, resolved_model = _resolve_env_backed_model(model_id, is_deferred)
+    base_url_env_backed = is_deferred or args.get("api_base") == _ENV_BASE_URL_SENTINEL
     spec: dict[str, Any] = {
         "provider": provider,
-        "model": "gpt-4o" if env_backed else model_id,
+        "model": resolved_model,
         "apiStyle": _api_style_for_provider(provider),
         "apiKeyEnv": _api_key_env(provider, args.get("api_key")),
     }
-    if env_backed:
+    if model_env_backed:
         spec["modelEnv"] = "OPENAI_MODEL"
+    if base_url_env_backed:
         spec["baseUrlEnv"] = "OPENAI_BASE_URL"
     else:
         _attach_base_url(spec, args.get("api_base"))
     _attach_model_tuning(spec, args)
     return spec
+
+
+def _is_fail_closed_placeholder(
+    model: LiteLLMModel, model_id: str, args: Mapping[str, Any]
+) -> bool:
+    """Detect compile-time placeholder models emitted by defer_on_compile=True."""
+
+    return (
+        model_id == "deferred"
+        and args.get("api_key") == "unused"
+        and type(model.lifecycle).__name__ == "_FailClosedCompileLifecycle"
+    )
+
+
+def _resolve_env_backed_model(model_id: str, is_deferred: bool) -> tuple[bool, str]:
+    """Decode env-model sentinel tags into (env_backed, fallback_model_name)."""
+
+    # Restore encoded default_model names while still marking OPENAI_MODEL as env-backed.
+    if model_id.startswith(_ENV_MODEL_DEFAULT_PREFIX):
+        return True, unquote(model_id[len(_ENV_MODEL_DEFAULT_PREFIX) :])
+    if is_deferred or model_id == _ENV_MODEL_SENTINEL:
+        return True, "gpt-4o"
+    return False, model_id
 
 
 def _lower_model_string(raw: str, *, env_backed: bool) -> dict[str, Any]:
@@ -887,11 +996,13 @@ def _attach_base_url(spec: dict[str, Any], api_base: Any) -> None:
 
 
 def _attach_model_tuning(spec: dict[str, Any], args: Mapping[str, Any]) -> None:
-    """Attach reasoning, sampling generation limits, and retry settings when configured."""
+    """Attach thinking, reasoning effort, generation limits, and retry settings when configured."""
 
     reasoning = args.get("reasoning_effort")
     if isinstance(reasoning, str) and reasoning:
         spec["reasoningEffort"] = reasoning
+        # LiteLLMModel lowers thinking=True to reasoning_effort="medium" and thinking=False to "none".
+        spec["thinking"] = reasoning.lower() != "none"
     generation = _extract_generation(args)
     if generation:
         spec["generation"] = generation
@@ -934,14 +1045,23 @@ def _lower_tool_spec(
 ) -> dict[str, Any]:
     """Lower one Python callable tool into a toolSpec with JSON schemas and runtime coordinates."""
 
-    spec: dict[str, Any] = {
-        "name": name,
-        "inputSchema": _callable_input_schema(fn),
-        "runtime": {
+    is_client_tool = bool(getattr(tool_obj, "__harnest_client_tool__", False))
+    # Client tools execute in the connected client session rather than inside a Python worker.
+    if is_client_tool:
+        runtime_spec: dict[str, Any] = {
+            "kind": "native_go",
+            "symbol": name,
+        }
+    else:
+        runtime_spec = {
             "kind": "python_unit",
             "module": _callable_module_name(fn, bundle_root),
             "symbol": str(getattr(fn, "__name__", name)),
-        },
+        }
+    spec: dict[str, Any] = {
+        "name": name,
+        "inputSchema": _callable_input_schema(fn),
+        "runtime": runtime_spec,
     }
     doc = inspect.cleandoc(getattr(tool_obj, "__doc__", None) or getattr(fn, "__doc__", None) or "")
     if doc:
@@ -956,12 +1076,15 @@ def _lower_tool_spec(
 
 
 def _lower_tool_options(tool_obj: Any) -> dict[str, Any]:
-    """Extract approval, durability, and client-tool options from decorator metadata."""
+    """Extract approval, denial policy, durability, and client-tool options from decorator metadata."""
 
     options: dict[str, Any] = {}
     policy = approval_policy(tool_obj)
     if policy is not None:
-        options["approval"] = "always" if policy.require_for_all else "selective"
+        # Mark approval selective only when ApprovalPolicy targets a subset of tool names.
+        options["approval"] = "always" if policy.tools is None else "selective"
+        # Map Python's end_run to IR's schema-valid "fail" so emitted IR validates against agent-ir.schema.json.
+        options["onDeny"] = "fail" if policy.on_deny == "end_run" else "tell_model"
     if getattr(tool_obj, "__harnest_durable_tool__", False):
         options["durable"] = True
     if getattr(tool_obj, "__harnest_client_tool__", False):
@@ -1057,11 +1180,42 @@ def _attach_stdio_mcp_fields(spec: dict[str, Any], client: MCPClient) -> None:
 
 
 def _attach_http_mcp_fields(spec: dict[str, Any], client: MCPClient) -> None:
-    """Attach HTTP URL and header environment mappings to an mcpServerSpec."""
+    """Attach HTTP URL and validated env-backed header mappings to an mcpServerSpec."""
 
     spec["url"] = str(client.url or "")
     if client.headers:
-        spec["headersEnv"] = {str(k): str(v) for k, v in client.headers.items()}
+        spec["headersEnv"] = {
+            str(k): _validate_mcp_header_env_value(str(k), str(v))
+            for k, v in client.headers.items()
+        }
+
+
+def _validate_mcp_header_env_value(header_name: str, raw_value: str) -> str:
+    """Reject literal plaintext MCP header secrets while allowing env var names and ${VAR} templates."""
+
+    cleaned = raw_value.strip()
+    # Allow bare uppercase environment variable names directly.
+    if _ENV_NAME_PATTERN.match(cleaned):
+        return cleaned
+    # Allow ${VAR} templates only when remaining static text contains no embedded secret tokens.
+    if _ENV_TEMPLATE_PATTERN.search(cleaned):
+        residual = _ENV_TEMPLATE_PATTERN.sub("", cleaned).strip()
+        if _is_safe_header_template_residual(residual):
+            return cleaned
+    raise ValueError(
+        f"MCP header {header_name!r} must reference an environment variable name or ${{VAR}} template, not a literal secret"
+    )
+
+
+def _is_safe_header_template_residual(residual: str) -> bool:
+    """Return True when non-placeholder text in an MCP header template is empty, punctuation, or an auth scheme."""
+
+    # Reject malformed or lowercase placeholders like ${token} or unclosed ${FOO.
+    if "${" in residual:
+        return False
+    if not residual or residual.lower() in _ALLOWED_TEMPLATE_PREFIXES:
+        return True
+    return all(ch.isspace() or ch in _TEMPLATE_PUNCTUATION for ch in residual)
 
 
 def _lower_graph_edges(edges: Any) -> list[dict[str, Any]]:

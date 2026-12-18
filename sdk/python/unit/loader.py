@@ -150,7 +150,7 @@ def _collect_declared_units(module: ModuleType, *, default_name: str | None = No
         if default_name and not value.explicit_name and unit_name in {"run", "main", "handler"}:
             unit_name = default_name
         value.name = unit_name
-        registry[unit_name] = value
+        registry[unit_name] = _unwrap_unit_handlers(value)
     return registry
 
 
@@ -171,12 +171,29 @@ def _collect_module_callables(module: ModuleType, *, default_name: str | None) -
     return registry
 
 
+def _unwrap_approval(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Strip Fused approval gate wrappers so Go-approved tools run inside pyunit."""
+    # Only unwrap chains marked by Fused's approval decorator so user decorators stay intact.
+    if getattr(fn, "__harnest_approval_wrapped__", False):
+        return inspect.unwrap(fn, stop=lambda f: not getattr(f, "__harnest_approval_wrapped__", False))
+    return fn
+
+
+def _unwrap_unit_handlers(unit_def: UnitDefinition) -> UnitDefinition:
+    """Unwrap approval gate decorators attached to a UnitDefinition's handlers."""
+    if unit_def.run is not None:
+        unit_def.run = _unwrap_approval(unit_def.run)
+    if unit_def.on_resume is not None:
+        unit_def.on_resume = _unwrap_approval(unit_def.on_resume)
+    return unit_def
+
+
 def _coerce_unit_object(obj: Any, *, fallback_name: str) -> UnitDefinition | None:
     """Return a UnitDefinition directly or wrap a plain sync/async callable."""
     if isinstance(obj, UnitDefinition):
         if not obj.name:
             obj.name = fallback_name
-        return obj
+        return _unwrap_unit_handlers(obj)
     if callable(obj) and not isinstance(obj, type):
         return _wrap_callable(obj, fallback_name)
     return None
@@ -184,22 +201,24 @@ def _coerce_unit_object(obj: Any, *, fallback_name: str) -> UnitDefinition | Non
 
 def _wrap_callable(fn: Callable[..., Any], name: str) -> UnitDefinition:
     """Adapt a plain sync or async Python function into a tool UnitDefinition."""
-    sig = inspect.signature(fn)
-    hints = _safe_type_hints(fn)
+    # Unwrap Go-enforced approval wrappers before inspecting signatures or calling the tool.
+    target = _unwrap_approval(fn)
+    sig = inspect.signature(target)
+    hints = _safe_type_hints(target)
     takes_ctx, raw_dict_mode, param_specs = _analyze_signature(sig, hints)
     schema = _schema_from_params(param_specs)
-    description = (inspect.getdoc(fn) or "").strip() or f"Execute {name}."
+    description = (inspect.getdoc(target) or "").strip() or f"Execute {name}."
 
-    if inspect.iscoroutinefunction(fn):
+    if inspect.iscoroutinefunction(target):
         async def _async_runner(ctx: UnitContext, input_data: dict[str, Any]) -> Any:
             args, kwargs = _bind_arguments(ctx, input_data, takes_ctx, raw_dict_mode, param_specs, sig)
-            return await fn(*args, **kwargs)
+            return await target(*args, **kwargs)
 
         return tool(name=name, description=description, input=schema, run=_async_runner)
 
     def _sync_runner(ctx: UnitContext, input_data: dict[str, Any]) -> Any:
         args, kwargs = _bind_arguments(ctx, input_data, takes_ctx, raw_dict_mode, param_specs, sig)
-        return fn(*args, **kwargs)
+        return target(*args, **kwargs)
 
     return tool(name=name, description=description, input=schema, run=_sync_runner)
 
@@ -215,21 +234,21 @@ def _safe_type_hints(fn: Callable[..., Any]) -> dict[str, Any]:
 def _analyze_signature(
     sig: inspect.Signature,
     hints: dict[str, Any],
-) -> tuple[bool, bool, list[tuple[str, Any, Any]]]:
-    """Determine whether fn expects UnitContext, raw input dict, or keyword parameters."""
+) -> tuple[bool, bool, list[tuple[str, Any, Any, inspect._ParameterKind]]]:
+    """Determine whether fn expects UnitContext, raw input dict, or individual parameters."""
     params = list(sig.parameters.values())
     takes_ctx = False
-    if params and _is_context_param(params[0], hints.get(params[0].name)):
+    if params and _is_context_param(params[0], hints.get(params[0].name, inspect.Parameter.empty)):
         takes_ctx = True
         params = params[1:]
-    # Treat `(ctx, input)` or `(ctx, data)` with a single non-primitive mapping param as raw dict style.
-    if takes_ctx and len(params) == 1 and _is_raw_input_param(params[0], hints.get(params[0].name)):
+    # Treat `(ctx, param)` as raw dict mode only when annotation is empty/Any/dict/Mapping.
+    if takes_ctx and len(params) == 1 and _is_raw_input_param(params[0], hints.get(params[0].name, inspect.Parameter.empty)):
         return True, True, []
-    specs: list[tuple[str, Any, Any]] = []
+    specs: list[tuple[str, Any, Any, inspect._ParameterKind]] = []
     for param in params:
         if param.kind in {inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD}:
             continue
-        specs.append((param.name, hints.get(param.name, Any), param.default))
+        specs.append((param.name, hints.get(param.name, Any), param.default, param.kind))
     return takes_ctx, False, specs
 
 
@@ -242,17 +261,21 @@ def _is_context_param(param: inspect.Parameter, annotation: Any) -> bool:
 
 def _is_raw_input_param(param: inspect.Parameter, annotation: Any) -> bool:
     """Check if the sole non-ctx parameter expects the entire input dictionary."""
-    if param.name in {"input", "input_data", "payload", "data"}:
-        return True
     origin = get_origin(annotation) or annotation
-    return origin in {dict, Mapping}
+    # Explicit dict/Mapping annotations always denote raw-dict mode.
+    if origin in {dict, Mapping}:
+        return True
+    # Only infer raw-dict mode from parameter name when unannotated or typed as Any.
+    if param.name in {"input", "input_data", "payload", "data"}:
+        return annotation in {inspect.Parameter.empty, Any}
+    return False
 
 
-def _schema_from_params(param_specs: list[tuple[str, Any, Any]]) -> dict[str, Any]:
+def _schema_from_params(param_specs: list[tuple[str, Any, Any, inspect._ParameterKind]]) -> dict[str, Any]:
     """Generate a JSON Schema object from Python parameter names, types, and defaults."""
     properties: dict[str, Any] = {}
     required: list[str] = []
-    for param_name, annotation, default in param_specs:
+    for param_name, annotation, default, _ in param_specs:
         properties[param_name] = _annotation_to_schema(annotation)
         if default is inspect.Parameter.empty:
             required.append(param_name)
@@ -296,7 +319,7 @@ def _bind_arguments(
     input_data: dict[str, Any],
     takes_ctx: bool,
     raw_dict_mode: bool,
-    param_specs: list[tuple[str, Any, Any]],
+    param_specs: list[tuple[str, Any, Any, inspect._ParameterKind]],
     sig: inspect.Signature,
 ) -> tuple[list[Any], dict[str, Any]]:
     """Bind ctx and coerced input values to fn's positional and keyword arguments."""
@@ -304,9 +327,13 @@ def _bind_arguments(
     if raw_dict_mode:
         args.append(input_data)
         return args, {}
+    _bind_positional_only(args, input_data, param_specs)
     kwargs: dict[str, Any] = {}
-    spec_map = {name: (ann, default) for name, ann, default in param_specs}
-    for name, (ann, default) in spec_map.items():
+    spec_map = {name: (ann, default) for name, ann, default, _ in param_specs}
+    for name, ann, default, kind in param_specs:
+        # Skip positional-only params already appended to args.
+        if kind == inspect.Parameter.POSITIONAL_ONLY:
+            continue
         val = input_data.get(name, _MISSING)
         if val is _MISSING:
             if default is not inspect.Parameter.empty:
@@ -315,6 +342,24 @@ def _bind_arguments(
         kwargs[name] = _coerce_value(val, ann)
     _merge_extra_kwargs(input_data, spec_map, sig, kwargs)
     return args, kwargs
+
+
+def _bind_positional_only(
+    args: list[Any],
+    input_data: dict[str, Any],
+    param_specs: list[tuple[str, Any, Any, inspect._ParameterKind]],
+) -> None:
+    """Append coerced positional-only arguments while preserving alignment across skipped defaults."""
+    pos_only = [(name, ann, default) for name, ann, default, kind in param_specs if kind == inspect.Parameter.POSITIONAL_ONLY]
+    last_provided = max((idx for idx, (name, _, _) in enumerate(pos_only) if name in input_data), default=-1)
+    for idx, (name, ann, default) in enumerate(pos_only):
+        if name in input_data:
+            args.append(_coerce_value(input_data[name], ann))
+        elif default is inspect.Parameter.empty:
+            raise ValueError(f"missing required parameter {name!r}")
+        elif idx < last_provided:
+            # Fill omitted defaults before a later supplied positional-only argument.
+            args.append(default)
 
 
 def _merge_extra_kwargs(

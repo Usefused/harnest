@@ -130,6 +130,10 @@ func rejectCompilerOwnedRequirement(requirement, source string, owned map[string
 // agent, which authored projects may not also declare. A plugin framework's
 // adapter package is owned by spec.framework.package.
 func compilerOwnedDistributions(selected engine.AgentFramework) (map[string]struct{}, error) {
+	// Native Go bundles use the built-in harnest runtime rather than a Python framework catalogue entry.
+	if selected.EffectiveName() == nativeFrameworkName {
+		return allCompilerOwnedDistributions(), nil
+	}
 	if err := frameworks.ValidateSelection(selected.Name, selected.Package); err != nil {
 		return nil, err
 	}

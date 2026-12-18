@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 
 	"github.com/tetratelabs/wazero"
 	"github.com/tetratelabs/wazero/api"
@@ -158,9 +159,13 @@ func dispatchToolCall(ctx context.Context, callCtx callContextValue, args map[st
 	return hostCallReply{OK: res.Output}
 }
 
-// dispatchStateGet fetches session state for the specified or current session ID.
+// dispatchStateGet fetches session state for the active session ID.
 func dispatchStateGet(ctx context.Context, callCtx callContextValue, args map[string]any) hostCallReply {
-	sessionID := resolveSessionID(callCtx.call.SessionID, args)
+	sessionID, err := resolveSessionID(callCtx.call.SessionID, args)
+	// Reject cross-session overrides so guests cannot read another user's state.
+	if err != nil {
+		return hostErrorReply(err.Error(), "forbidden")
+	}
 	state, err := callCtx.callbacks.GetState(ctx, sessionID)
 	// Return error reply if state lookup fails.
 	if err != nil {
@@ -169,9 +174,13 @@ func dispatchStateGet(ctx context.Context, callCtx callContextValue, args map[st
 	return hostCallReply{OK: state}
 }
 
-// dispatchJournalGet fetches one durable journal entry by key.
+// dispatchJournalGet fetches one durable journal entry by key within the active session.
 func dispatchJournalGet(ctx context.Context, callCtx callContextValue, args map[string]any) hostCallReply {
-	sessionID := resolveSessionID(callCtx.call.SessionID, args)
+	sessionID, err := resolveSessionID(callCtx.call.SessionID, args)
+	// Reject cross-session overrides so guests cannot read another session's journal.
+	if err != nil {
+		return hostErrorReply(err.Error(), "forbidden")
+	}
 	key, _ := args["key"].(string)
 	// Require a journal key before querying the store.
 	if key == "" {
@@ -185,9 +194,13 @@ func dispatchJournalGet(ctx context.Context, callCtx callContextValue, args map[
 	return hostCallReply{OK: map[string]any{"found": found, "value": val}}
 }
 
-// dispatchJournalPut persists one durable journal entry by key.
+// dispatchJournalPut persists one durable journal entry by key within the active session.
 func dispatchJournalPut(ctx context.Context, callCtx callContextValue, args map[string]any) hostCallReply {
-	sessionID := resolveSessionID(callCtx.call.SessionID, args)
+	sessionID, err := resolveSessionID(callCtx.call.SessionID, args)
+	// Reject cross-session overrides so guests cannot mutate another session's journal.
+	if err != nil {
+		return hostErrorReply(err.Error(), "forbidden")
+	}
 	key, _ := args["key"].(string)
 	// Require a journal key before mutating durable storage.
 	if key == "" {
@@ -199,13 +212,16 @@ func dispatchJournalPut(ctx context.Context, callCtx callContextValue, args map[
 	return hostCallReply{OK: map[string]any{"saved": true}}
 }
 
-// resolveSessionID picks an explicit args.session_id or falls back to the active call's session.
-func resolveSessionID(fallback string, args map[string]any) string {
-	// Allow explicit session_id overrides while defaulting to the current call session.
+// resolveSessionID locks storage calls to the active call's session when one is set.
+func resolveSessionID(active string, args map[string]any) (string, error) {
 	if sid, ok := args["session_id"].(string); ok && sid != "" {
-		return sid
+		// Prevent cross-session reads/writes when an active call already carries a session ID.
+		if active != "" && sid != active {
+			return "", fmt.Errorf("cross-session access denied: requested %q, active session is %q", sid, active)
+		}
+		return sid, nil
 	}
-	return fallback
+	return active, nil
 }
 
 // writeHostReply serializes the reply JSON and copies it into guest linear memory within respCap.
@@ -215,9 +231,13 @@ func writeHostReply(mem api.Memory, respPtr, respCap uint32, reply hostCallReply
 	if err != nil {
 		encoded = []byte(`{"error":{"message":"marshal host reply failed","kind":"error"}}`)
 	}
-	// Reject replies that exceed the guest-allocated buffer so memory is never corrupted.
+	// Report required length as a negative value when the reply exceeds respCap so guests can resize.
 	if uint32(len(encoded)) > respCap {
-		return hostErrBufferTooSmall
+		// Guard against int32 overflow; valid JSON replies are >= 2 bytes so -len never collides with -1.
+		if len(encoded) > math.MaxInt32 {
+			return hostErrBufferTooSmall
+		}
+		return -int32(len(encoded))
 	}
 	// Verify the target range is writable inside guest linear memory.
 	if !mem.Write(respPtr, encoded) {

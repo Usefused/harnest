@@ -84,6 +84,13 @@ def stage_source(root: Path, destination: Path, version: str) -> None:
             root / "sdk" / language, destination / "sdk" / language,
             ignore=shutil.ignore_patterns("*_test.go", "test", "conformance", "node_modules"),
         )
+    # Include the stdlib-only Python unit worker required by Go-native python_unit tools.
+    py_unit_src = root / "sdk" / "python" / "unit"
+    if py_unit_src.is_dir():
+        shutil.copytree(
+            py_unit_src, destination / "sdk" / "python" / "unit",
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.go"),
+        )
     compatibility_path = destination / "src/harnest/compatibility.py"
     compatibility = compatibility_path.read_text(encoding="utf-8")
     compatibility_path.write_text(

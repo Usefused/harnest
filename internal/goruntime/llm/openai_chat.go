@@ -270,8 +270,9 @@ func (a *chatAccumulator) applyToolDelta(delta chatToolCallDelta) {
 	if delta.ID != "" {
 		tc.ID = delta.ID
 	}
-	if delta.Function.Name != "" {
-		tc.Name += delta.Function.Name
+	// Set call name once so compatible endpoints that repeat the full name do not duplicate it.
+	if delta.Function.Name != "" && tc.Name == "" {
+		tc.Name = delta.Function.Name
 	}
 	if delta.Function.Arguments != "" {
 		tc.RawArgs += delta.Function.Arguments

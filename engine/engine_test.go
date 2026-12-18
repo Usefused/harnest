@@ -1444,3 +1444,37 @@ func verifyDeclarativeIRRoundTrip(t *testing.T, dir, entrypoint string) {
 		t.Fatalf("unexpected compiled IR: entrypoint=%#v runtime=%#v", loaded.Entrypoint, loaded.Runtime)
 	}
 }
+
+// TestLoadBundleValidatesPackagingForPythonBundles verifies Python bundles reject invalid packaging and "none".
+func TestLoadBundleValidatesPackagingForPythonBundles(t *testing.T) {
+	cases := []struct {
+		name      string
+		packaging string
+		wantErr   string
+	}{
+		{name: "host-allowed", packaging: "host"},
+		{name: "embedded-allowed", packaging: "embedded"},
+		{name: "container-allowed", packaging: "container"},
+		{name: "none-rejected", packaging: "none", wantErr: `cannot be "none"`},
+		{name: "invalid-rejected", packaging: "bogus", wantErr: "unsupported spec.runtime.packaging"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			directory := writeAgent(t, t.TempDir(), "py-pack", true)
+			path := filepath.Join(directory, "config.yaml")
+			original, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			updated := strings.Replace(string(original), "    dependencyFile: pyproject.toml\n", "    dependencyFile: pyproject.toml\n    packaging: "+tc.packaging+"\n", 1)
+			mustWrite(t, path, updated)
+			_, err = LoadBundle(directory)
+			if tc.wantErr == "" && err != nil {
+				t.Fatalf("expected packaging %q to pass, got %v", tc.packaging, err)
+			}
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("packaging %q: got error %v, want substring %q", tc.packaging, err, tc.wantErr)
+			}
+		})
+	}
+}

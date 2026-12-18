@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"harnest.dev/harnest/internal/agentir"
@@ -238,4 +239,115 @@ func doAuthedJSON(t *testing.T, hc *http.Client, url, auth string, body any) str
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	return string(b)
+}
+
+// TestSecurityIDORReasonMismatchAndConcurrentSSE verifies cross-user isolation, reason mismatch rejection, and race-free SSE.
+func TestSecurityIDORReasonMismatchAndConcurrentSSE(t *testing.T) {
+	srv, _ := New(Config{
+		Document: newTestDoc(true, true, false),
+		Store:    store.NewMemoryStore(),
+		Auth: func(r *http.Request) (contract.Principal, error) {
+			user := r.Header.Get("X-User")
+			if user == "" {
+				return contract.Principal{}, fmt.Errorf("missing user")
+			}
+			return contract.Principal{UserID: user}, nil
+		},
+		Runnable: &fakeRunnable{
+			runFn: func(_ context.Context, req contract.RunRequest, emit contract.EmitFunc) (contract.RunResult, error) {
+				if req.Input == "suspend" {
+					return contract.RunResult{
+						Status:  contract.StatusSuspended,
+						Suspend: &contract.SuspendInfo{Reason: "approval", ContinuationID: "apr_sec", Message: "approve?"},
+					}, nil
+				}
+				if emit != nil {
+					var wg sync.WaitGroup
+					for i := 0; i < 4; i++ {
+						wg.Add(1)
+						go func(n int) {
+							defer wg.Done()
+							emit(contract.StreamEvent{Type: "text.delta", Data: map[string]any{"text": fmt.Sprintf("chunk%d", n)}})
+						}(i)
+					}
+					wg.Wait()
+					emit(contract.StreamEvent{Type: "tool.call", Data: map[string]any{"call_id": "c1", "name": "t", "input": map[string]any{"k": 1}}})
+					emit(contract.StreamEvent{Type: "tool.result", Data: map[string]any{"call_id": "c1", "name": "t", "output": map[string]any{"ok": true}}})
+				}
+				return contract.RunResult{Status: contract.StatusDone, Text: "ok"}, nil
+			},
+			resumeFn: func(_ context.Context, _ contract.ResumeRequest, _ contract.EmitFunc) (contract.RunResult, error) {
+				return contract.RunResult{Status: contract.StatusDone, Text: "resumed"}, nil
+			},
+		},
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Alice suspends; Bob must get 404 on response lookup and continuation resume.
+	aliceBody := doAuthedUser(t, ts.Client(), http.MethodPost, ts.URL+"/responses", "alice", map[string]any{"runId": "r_alice", "sessionId": "s_alice", "input": "suspend"})
+	if !strings.Contains(aliceBody, "apr_sec") {
+		t.Fatalf("expected apr_sec in alice response: %s", aliceBody)
+	}
+	assertUserStatus(t, ts.Client(), http.MethodGet, ts.URL+"/responses/r_alice", "bob", nil, http.StatusNotFound)
+	assertUserStatus(t, ts.Client(), http.MethodPost, ts.URL+"/approvals/apr_sec", "bob", map[string]any{"approved": true}, http.StatusNotFound)
+	// Alice resuming an approval via /client-tools/{id} must fail with HTTP 400.
+	assertUserStatus(t, ts.Client(), http.MethodPost, ts.URL+"/client-tools/apr_sec", "alice", map[string]any{"output": "spoof"}, http.StatusBadRequest)
+	// Concurrent SSE emission under -race must succeed cleanly on both /responses and /ag-ui.
+	sseOut := doAuthedUser(t, ts.Client(), http.MethodPost, ts.URL+"/responses", "alice", map[string]any{"sessionId": "s_sse", "input": "go", "stream": true})
+	if !strings.Contains(sseOut, "response.completed") {
+		t.Fatalf("expected completed SSE frame: %s", sseOut)
+	}
+	aguiOut := doAuthedUser(t, ts.Client(), http.MethodPost, ts.URL+"/ag-ui", "alice", map[string]any{"threadId": "t_agui", "input": "go"})
+	for _, want := range []string{"TEXT_MESSAGE_END", "TOOL_CALL_ARGS", "TOOL_CALL_END", "TOOL_CALL_RESULT"} {
+		if !strings.Contains(aguiOut, want) {
+			t.Fatalf("expected %s in AG-UI stream: %s", want, aguiOut)
+		}
+	}
+}
+
+// doAuthedUser executes an HTTP request authenticated via X-User header and returns the body.
+func doAuthedUser(t *testing.T, hc *http.Client, method, url, user string, body any) string {
+	t.Helper()
+	var rdr io.Reader
+	if body != nil {
+		raw, _ := json.Marshal(body)
+		rdr = bytes.NewReader(raw)
+	}
+	req, _ := http.NewRequest(method, url, rdr)
+	req.Header.Set("X-User", user)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, url, err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return string(b)
+}
+
+// assertUserStatus asserts an exact HTTP status code for a request executed as user.
+func assertUserStatus(t *testing.T, hc *http.Client, method, url, user string, body any, want int) {
+	t.Helper()
+	var rdr io.Reader
+	if body != nil {
+		raw, _ := json.Marshal(body)
+		rdr = bytes.NewReader(raw)
+	}
+	req, _ := http.NewRequest(method, url, rdr)
+	req.Header.Set("X-User", user)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, url, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != want {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("%s %s user=%s got status %d want %d body=%s", method, url, user, resp.StatusCode, want, b)
+	}
 }

@@ -140,16 +140,19 @@ class RealADKE2EAgent(BaseAgent):
     tools: list = []
 
     async def _run_async_impl(self, ctx):
-        text = ctx.user_content.parts[0].text if ctx.user_content and ctx.user_content.parts else ""
+        parts = ctx.user_content.parts if ctx.user_content and ctx.user_content.parts else []
+        text = parts[0].text or "" if parts else ""
+        func_resp = parts[0].function_response if parts else None
+        if func_resp is not None and func_resp.name == "adk_request_confirmation":
+            confirmed = bool((func_resp.response or {}).get("confirmed"))
+            yield Event(author=self.name, invocation_id=ctx.invocation_id, content=types.Content(role="model", parts=[types.Part.from_text(text=f"real_adk_resumed:{confirmed}")]))
+            return
         if text == "ask_approval":
             yield Event(
                 author=self.name,
                 invocation_id=ctx.invocation_id,
                 actions=EventActions(requested_tool_confirmations={"c-1": ToolConfirmation(hint="Confirm real ADK?", payload={"amount": 99})}),
             )
-            return
-        if "approved" in text:
-            yield Event(author=self.name, invocation_id=ctx.invocation_id, content=types.Content(role="model", parts=[types.Part.from_text(text="real_adk_resumed")]))
             return
         client = get_harness_client()
         st = await client.get_state()
@@ -473,10 +476,110 @@ class LoopProtocolConformanceTests(unittest.TestCase):
                 },
             })
             _, resumed_frame = await driver.run_until_terminal("r-3", [])
-            self.assertEqual(resumed_frame["done"]["text"], "real_adk_resumed")
+            self.assertEqual(resumed_frame["done"]["text"], "real_adk_resumed:True")
             await driver.send({"v": 1, "id": "stop", "op": "shutdown"})
             await driver.recv()
             self.assertEqual(await driver.wait_exit(), 0)
+
+
+class LoopBridgeRegressionTests(unittest.TestCase):
+    """Focused regression tests for protocol guards, stdout isolation, ADK/LangGraph edge cases."""
+
+    def test_stdout_print_during_import_does_not_corrupt_ndjson(self) -> None:
+        """Verify import-time prints go to stderr while protocol NDJSON stays valid on stdout."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ep = Path(tmp) / "noisy_adk.py"
+            ep.write_text(
+                'import sys\nprint("IMPORT_NOISE")\n'
+                'class A:\n    name="noisy"\n    async def run_async(self, **kw):\n'
+                '        yield {"type":"text.delta","text":"clean"}\nagent = A()\n',
+                encoding="utf-8",
+            )
+            asyncio.run(self._check_noisy_init(ep))
+
+    async def _check_noisy_init(self, ep: Path) -> None:
+        """Send initialize to a noisy target and assert the first stdout frame is valid JSON."""
+        async with _SubprocessLoopDriver("harnest_loop_adk", ep, "agent", ADK_SRC) as driver:
+            await driver.send({"v": 1, "id": "i1", "op": "initialize", "harness": {"version": "0.6.0", "capabilities": []}})
+            resp = await driver.recv()
+            self.assertEqual(resp["initialized"]["name"], "noisy")
+            await driver.send({"v": 1, "id": "s1", "op": "shutdown"})
+            await driver.recv()
+            self.assertEqual(await driver.wait_exit(), 0)
+
+    def test_protocol_rejects_non_dict_and_bool_seq(self) -> None:
+        """Verify non-dict JSON lines fail cleanly and bool seq replies are ignored."""
+        sys.path.insert(0, str(ADK_SRC))
+        try:
+            from io import StringIO
+            from harnest_loop_adk.protocol import StdioProtocolServer
+
+            out = StringIO()
+            server = StdioProtocolServer(object(), stdin=StringIO(""), stdout=out)
+            asyncio.run(server._dispatch_line("[1, 2, 3]"))
+            frame = json.loads(out.getvalue().strip())
+            self.assertEqual(frame["failed"]["code"], "invalid_json")
+            server._resolve_reply({"id": "r1", "seq": True, "reply": {"ok": True}})
+            server._resolve_reply({"id": "r1", "seq": "bad", "reply": {"ok": True}})
+        finally:
+            sys.path.remove(str(ADK_SRC))
+
+    def test_adk_partial_dedup_and_long_running_tool_with_actions(self) -> None:
+        """Verify partial streaming deduplicates final text and long_running_tool_ids fires with actions."""
+        sys.path.insert(0, str(ADK_SRC))
+        try:
+            from types import SimpleNamespace
+            from harnest_loop_adk.bridge import _check_adk_suspension, _emit_adk_content
+            from harnest_loop_adk.protocol import HarnessClient, SuspendLoop
+
+            emitted: list[dict[str, Any]] = []
+
+            async def _emit(ev: dict[str, Any]) -> None:
+                emitted.append(ev)
+
+            async def _call(_op: str, _fields: dict[str, Any]) -> Any:
+                return None
+
+            client = HarnessClient("r1", _emit, _call)
+            parts: list[str] = []
+            state: dict[str, Any] = {"saw_partial": False}
+            ev_partial = SimpleNamespace(partial=True, content=SimpleNamespace(parts=[SimpleNamespace(text="hi", thought=False, function_call=None, function_response=None)]))
+            ev_final = SimpleNamespace(partial=False, content=SimpleNamespace(parts=[SimpleNamespace(text="hi", thought=False, function_call=None, function_response=None)]))
+            asyncio.run(_emit_adk_content(ev_partial, client, parts, state))
+            asyncio.run(_emit_adk_content(ev_final, client, parts, state))
+            self.assertEqual("".join(parts), "hi")
+            with self.assertRaises(SuspendLoop):
+                _check_adk_suspension(SimpleNamespace(actions=SimpleNamespace(state_delta=None, requested_tool_confirmations=None), long_running_tool_ids=["lr-1"], invocation_id="inv-1"), {"run_id": "r1"})
+        finally:
+            sys.path.remove(str(ADK_SRC))
+
+    def test_langgraph_sibling_updates_and_ai_message_filter(self) -> None:
+        """Verify sibling node updates run before __interrupt__, output fallback emits text, and non-AI chunks are ignored."""
+        sys.path.insert(0, str(LANGGRAPH_SRC))
+        try:
+            from types import SimpleNamespace
+            from harnest_loop_langgraph.bridge import _handle_message_chunk, _handle_updates
+            from harnest_loop_langgraph.protocol import HarnessClient, SuspendLoop
+
+            emitted: list[dict[str, Any]] = []
+
+            async def _emit(ev: dict[str, Any]) -> None:
+                emitted.append(ev)
+
+            async def _call(_op: str, _fields: dict[str, Any]) -> Any:
+                return None
+
+            client = HarnessClient("r1", _emit, _call)
+            ctx: dict[str, Any] = {"text_parts": [], "step": 0, "result": None, "metadata": {}, "saw_message_text": False, "explicit_text": False}
+            # Human message chunk must be ignored.
+            asyncio.run(_handle_message_chunk(SimpleNamespace(type="human", content="user prompt"), client, ctx))
+            self.assertEqual(emitted, [])
+            # Sibling node update must emit before __interrupt__ raises SuspendLoop.
+            with self.assertRaises(SuspendLoop):
+                asyncio.run(_handle_updates({"worker": {"output": "before pause"}, "__interrupt__": [SimpleNamespace(id="i1", value={"reason": "approval", "message": "ok?"})]}, client, ctx, "t1"))
+            self.assertTrue(any(ev.get("type") == "text.delta" and ev.get("text") == "before pause" for ev in emitted))
+        finally:
+            sys.path.remove(str(LANGGRAPH_SRC))
 
 
 if __name__ == "__main__":

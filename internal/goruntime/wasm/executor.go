@@ -117,7 +117,7 @@ func NewExecutorFromToolSpec(
 	})
 }
 
-// resolveWasmPath resolves the configured .wasm module or legacy entrypoint path relative to baseDir.
+// resolveWasmPath resolves the configured .wasm module or legacy entrypoint path and enforces baseDir containment.
 func resolveWasmPath(tool agentir.ToolSpec, baseDir string) (string, error) {
 	wasmPath := ""
 	// Prefer canonical runtime.module path and fall back to runtime.entrypoint for legacy callers.
@@ -133,7 +133,37 @@ func resolveWasmPath(tool agentir.ToolSpec, baseDir string) (string, error) {
 	if !filepath.IsAbs(wasmPath) && baseDir != "" {
 		wasmPath = filepath.Join(baseDir, wasmPath)
 	}
+	// Enforce canonical containment whenever a baseDir boundary is supplied.
+	if baseDir != "" {
+		return ensureContainedInBase(tool.Name, baseDir, wasmPath)
+	}
 	return wasmPath, nil
+}
+
+// ensureContainedInBase canonicalizes baseDir and target via Abs+EvalSymlinks and rejects escapes.
+func ensureContainedInBase(toolName, baseDir, target string) (string, error) {
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve wasm base dir %q: %w", baseDir, err)
+	}
+	realBase, err := filepath.EvalSymlinks(absBase)
+	if err != nil {
+		return "", fmt.Errorf("canonicalize wasm base dir %q: %w", baseDir, err)
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return "", fmt.Errorf("resolve wasm path %q for tool %q: %w", target, toolName, err)
+	}
+	realTarget, err := filepath.EvalSymlinks(absTarget)
+	if err != nil {
+		return "", fmt.Errorf("canonicalize wasm path %q for tool %q: %w", target, toolName, err)
+	}
+	rel, err := filepath.Rel(realBase, realTarget)
+	// Reject relative escapes ("..", "../...") and cross-volume absolute paths.
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("wasm tool %q path %q escapes base directory %q", toolName, target, baseDir)
+	}
+	return realTarget, nil
 }
 
 // resolveSpecTimeout extracts a positive per-tool timeout from ToolOptionsSpec when present.
@@ -222,6 +252,10 @@ func (e *Executor) Execute(ctx context.Context, call contract.ToolCallRequest) (
 	// Surface context timeouts and cancellations as runtime errors rather than tool failures.
 	if ctxErr := execCtx.Err(); ctxErr != nil {
 		return contract.ToolCallResult{}, fmt.Errorf("wasm tool %q aborted: %w", call.Name, ctxErr)
+	}
+	// Reject truncated stdout instead of parsing a partial JSON payload as text success.
+	if stdoutBuf.truncated {
+		return errorResult(fmt.Sprintf("wasm tool %q stdout exceeded %d byte limit", call.Name, e.maxOutputBytes)), nil
 	}
 	return interpretOutcome(call.Name, exitErr, stdoutBuf.Bytes(), stderrBuf.Bytes())
 }
@@ -333,12 +367,12 @@ func parseStdoutOutcome(toolName string, trimmed []byte, nonZero bool, exitCode 
 		if errVal, hasErr := envelope["error"]; hasErr && errVal != nil {
 			return errorResult(formatErrorValue(errVal))
 		}
-		if outVal, hasOut := envelope["output"]; hasOut {
-			return contract.ToolCallResult{Output: outVal}
-		}
-		// Preserve non-zero exit as a failure even if stdout carried an unstructured JSON object.
+		// Reject non-zero exits unless the guest explicitly returned a structured error payload.
 		if nonZero {
 			return errorResult(formatExitError(toolName, exitCode, stderr))
+		}
+		if outVal, hasOut := envelope["output"]; hasOut {
+			return contract.ToolCallResult{Output: outVal}
 		}
 		return contract.ToolCallResult{Output: envelope}
 	}
@@ -380,19 +414,24 @@ func errorResult(msg string) contract.ToolCallResult {
 
 // boundedBuffer captures WASI stream output up to a hard byte ceiling.
 type boundedBuffer struct {
-	buf bytes.Buffer
-	max int
+	buf       bytes.Buffer
+	max       int
+	truncated bool
 }
 
 // Write appends up to the configured byte limit without failing the WASI write call.
 func (b *boundedBuffer) Write(p []byte) (int, error) {
 	remaining := b.max - b.buf.Len()
-	// Discard excess bytes after reaching the cap while reporting full consumption to WASI.
+	// Discard excess bytes after reaching the cap while recording truncation for callers.
 	if remaining <= 0 {
+		if len(p) > 0 {
+			b.truncated = true
+		}
 		return len(p), nil
 	}
 	if len(p) > remaining {
 		_, _ = b.buf.Write(p[:remaining])
+		b.truncated = true
 		return len(p), nil
 	}
 	_, _ = b.buf.Write(p)

@@ -94,14 +94,7 @@ func buildAnthropicPayload(req StreamRequest) ([]byte, error) {
 
 // applyAnthropicGeneration adds sampling and extended-thinking controls to the Anthropic payload.
 func applyAnthropicGeneration(payload map[string]any, cfg ModelConfig, maxTokens int) {
-	// Include optional temperature when configured.
-	if cfg.Temperature != nil {
-		payload["temperature"] = *cfg.Temperature
-	}
-	// Include optional top_p when configured.
-	if cfg.TopP != nil {
-		payload["top_p"] = *cfg.TopP
-	}
+	thinkingEnabled := false
 	// Enable Anthropic extended thinking with a valid budget strictly below max_tokens.
 	if cfg.Thinking {
 		budget := 1024
@@ -110,31 +103,52 @@ func applyAnthropicGeneration(payload map[string]any, cfg ModelConfig, maxTokens
 		}
 		if budget >= 1024 {
 			payload["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
+			thinkingEnabled = true
 		}
+	}
+	// Anthropic forbids temperature and top_p when extended thinking is enabled.
+	if thinkingEnabled {
+		return
+	}
+	// Include optional temperature when configured.
+	if cfg.Temperature != nil {
+		payload["temperature"] = *cfg.Temperature
+	}
+	// Include optional top_p when configured.
+	if cfg.TopP != nil {
+		payload["top_p"] = *cfg.TopP
 	}
 }
 
-// convertAnthropicMessages maps canonical messages into Anthropic user/assistant content block turns.
+// convertAnthropicMessages maps canonical messages into alternating Anthropic user/assistant turns.
 func convertAnthropicMessages(msgs []contract.Message) []map[string]any {
 	out := make([]map[string]any, 0, len(msgs))
 	for _, msg := range msgs {
-		out = append(out, convertSingleAnthropicMessage(msg))
+		role, blocks := convertSingleAnthropicMessage(msg)
+		// Omit empty messages instead of emitting invalid zero-length text blocks.
+		if len(blocks) == 0 {
+			continue
+		}
+		// Coalesce consecutive same-role turns (such as parallel tool_result blocks or doom-loop nudges).
+		if len(out) > 0 && out[len(out)-1]["role"] == role {
+			prev := out[len(out)-1]["content"].([]map[string]any)
+			out[len(out)-1]["content"] = append(prev, blocks...)
+			continue
+		}
+		out = append(out, map[string]any{"role": role, "content": blocks})
 	}
 	return out
 }
 
-// convertSingleAnthropicMessage converts one canonical Message into an Anthropic message object.
-func convertSingleAnthropicMessage(msg contract.Message) map[string]any {
+// convertSingleAnthropicMessage converts one canonical Message into an Anthropic role and content block slice.
+func convertSingleAnthropicMessage(msg contract.Message) (string, []map[string]any) {
 	// Anthropic encodes tool results inside user messages as tool_result content blocks.
 	if msg.Role == "tool" {
-		return map[string]any{
-			"role": "user",
-			"content": []map[string]any{{
-				"type":        "tool_result",
-				"tool_use_id": msg.ToolCallID,
-				"content":     messageText(msg),
-			}},
-		}
+		return "user", []map[string]any{{
+			"type":        "tool_result",
+			"tool_use_id": msg.ToolCallID,
+			"content":     messageText(msg),
+		}}
 	}
 	role := msg.Role
 	// Default empty or system-like turn roles safely to user.
@@ -153,11 +167,7 @@ func convertSingleAnthropicMessage(msg contract.Message) map[string]any {
 			"input": tc.Arguments,
 		})
 	}
-	// Ensure content is a non-empty array as required by Anthropic API.
-	if len(blocks) == 0 {
-		blocks = []map[string]any{{"type": "text", "text": ""}}
-	}
-	return map[string]any{"role": role, "content": blocks}
+	return role, blocks
 }
 
 // convertAnthropicTools formats canonical ToolSchemas into Anthropic tool definitions.

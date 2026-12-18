@@ -56,6 +56,7 @@ type StreamRequest struct {
 	Instructions string
 	Messages     []contract.Message
 	Tools        []contract.ToolSchema
+	OutputSchema map[string]any
 }
 
 // StreamResult holds the aggregated text, reasoning, tool calls, and token usage from one LLM step.

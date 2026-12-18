@@ -207,6 +207,17 @@ func (a *application) initFromProfile(
 		return fmt.Errorf("--mode must be managed or advanced")
 	}
 	profile := scaffoldProfileForFlags(minimal, example)
+	// Scaffold built-in native Go bundles directly without requiring Python frameworks.
+	if selection.framework == nativeFrameworkName {
+		if selection.frameworkPackage != "" {
+			return fmt.Errorf("--framework-package cannot be combined with built-in framework %q", nativeFrameworkName)
+		}
+		if err := createNativeStarterScaffold(absolute, name); err != nil {
+			return err
+		}
+		fmt.Fprintf(command.OutOrStdout(), "Initialized native Go agent %s in %s\n", name, absolute)
+		return nil
+	}
 	// A plugin framework's starter files ship in its package, so init must
 	// install it first; default frameworks keep the offline path below.
 	if selection.frameworkPackage != "" || frameworks.IsPlugin(selection.framework) {

@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -23,11 +24,16 @@ import (
 	"harnest.dev/harnest/internal/agentpack"
 	"harnest.dev/harnest/internal/goruntime"
 	"harnest.dev/harnest/internal/goruntime/contract"
+	unitpy "harnest.dev/harnest/sdk/python/unit"
 )
 
-const nativeFrameworkName = "harnest"
+const (
+	nativeFrameworkName         = "harnest"
+	nativeHTTPReadHeaderTimeout = 10 * time.Second
+	maxSymlinkCopyDepth         = 16
+)
 
-// isNativeGoBundle reports whether the bundle targets Harnest's native Go runtime loop.
+// isNativeGoBundle reports whether the bundle targets Fused's native Go runtime loop.
 func isNativeGoBundle(bundle engine.Bundle) bool {
 	return bundle.Config.Spec.Framework.EffectiveName() == nativeFrameworkName
 }
@@ -43,13 +49,13 @@ func (a *application) compileNativeBundleDirectory(
 	if err := os.MkdirAll(output, 0755); err != nil {
 		return nil, err
 	}
+	// Copy authoring assets BEFORE writing agent-ir.json so stale source IR never overwrites fresh output.
+	if err := copyNativeAssets(bundle.Directory, output); err != nil {
+		return nil, err
+	}
 	irPath := filepath.Join(output, "agent-ir.json")
 	doc, err := a.emitBundleIR(command, bundle, irPath, entrypoint)
 	if err != nil {
-		return nil, err
-	}
-	// Copy authoring assets (skills, units, tools, instructions) and stdlib Python worker if needed.
-	if err := copyNativeAssets(bundle.Directory, output); err != nil {
 		return nil, err
 	}
 	if err := applyPackagingAndCopySDK(doc, irPath, output, embedPython); err != nil {
@@ -60,54 +66,151 @@ func (a *application) compileNativeBundleDirectory(
 
 // emitBundleIR lowers either a zero-Python agent.yaml or a Python agent module into a validated IR Document.
 func (a *application) emitBundleIR(command *cobra.Command, bundle engine.Bundle, irPath, entrypoint string) (*agentir.Document, error) {
+	hasExplicit := strings.TrimSpace(entrypoint) != "" || strings.TrimSpace(bundle.Config.Spec.Entrypoint) != ""
 	entry := resolveEntrypointValue(bundle, entrypoint)
-	// Load declarative agent.yaml directly in Go without launching Python when applicable.
-	if yamlPath, ok := resolveDeclarativeYAMLPath(bundle.Directory, entry); ok {
-		doc, err := agentir.LoadAgentYAML(yamlPath)
-		if err != nil {
-			return nil, err
-		}
-		return doc, writeIRFile(doc, irPath)
-	}
-	if err := a.runPythonIREmit(command, bundle, irPath, entry); err != nil {
-		return nil, err
-	}
-	doc, err := agentir.LoadFile(irPath)
+	yamlPath, ok, err := resolveDeclarativeYAMLPath(bundle.Directory, entry, hasExplicit)
+	// Reject invalid or missing explicit YAML entrypoints immediately.
 	if err != nil {
 		return nil, err
 	}
-	// Verify graph, tool, and external-loop invariants before packaging.
+	var doc *agentir.Document
+	if ok {
+		doc, err = agentir.LoadAgentYAML(yamlPath)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		if err := a.runPythonIREmit(command, bundle, irPath, entry); err != nil {
+			return nil, err
+		}
+		doc, err = agentir.LoadFile(irPath)
+		if err != nil {
+			return nil, err
+		}
+	}
+	mergeBundleConfigIntoIR(doc, bundle)
+	// Verify graph, tool, and external-loop invariants after merging config.yaml overrides.
 	if err := doc.ValidateDeep(); err != nil {
 		return nil, err
 	}
-	return doc, nil
+	return doc, writeIRFile(doc, irPath)
 }
 
 // resolveEntrypointValue prefers an explicit CLI entrypoint override over config.yaml.
 func resolveEntrypointValue(bundle engine.Bundle, explicit string) string {
 	if strings.TrimSpace(explicit) != "" {
-		return explicit
+		return strings.TrimSpace(explicit)
 	}
 	if strings.TrimSpace(bundle.Config.Spec.Entrypoint) != "" {
-		return bundle.Config.Spec.Entrypoint
+		return strings.TrimSpace(bundle.Config.Spec.Entrypoint)
 	}
 	return "agent:root_agent"
 }
 
-// resolveDeclarativeYAMLPath returns an on-disk agent YAML file when zero-Python authoring is used.
-func resolveDeclarativeYAMLPath(bundleDir, entry string) (string, bool) {
+// resolveDeclarativeYAMLPath resolves a declarative YAML entrypoint strictly contained within bundleDir.
+func resolveDeclarativeYAMLPath(bundleDir, entry string, hasExplicitEntry bool) (string, bool, error) {
 	lower := strings.ToLower(strings.TrimSpace(entry))
 	if strings.HasSuffix(lower, ".yaml") || strings.HasSuffix(lower, ".yml") {
-		candidate := filepath.Join(bundleDir, entry)
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate, true
+		candidate, err := resolveContainedFile(bundleDir, entry)
+		if err != nil {
+			return "", false, err
+		}
+		return candidate, true, nil
+	}
+	// Fall back to agent.yaml only when neither --entrypoint nor spec.entrypoint was set.
+	if !hasExplicitEntry {
+		agentYAML := filepath.Join(bundleDir, "agent.yaml")
+		if fileExists(agentYAML) && !fileExists(filepath.Join(bundleDir, "agent.py")) {
+			return agentYAML, true, nil
 		}
 	}
-	agentYAML := filepath.Join(bundleDir, "agent.yaml")
-	if info, err := os.Stat(agentYAML); err == nil && !info.IsDir() && !fileExists(filepath.Join(bundleDir, "agent.py")) {
-		return agentYAML, true
+	return "", false, nil
+}
+
+// resolveContainedFile verifies relPath exists as a regular file inside bundleDir after symlink resolution.
+func resolveContainedFile(bundleDir, relPath string) (string, error) {
+	if filepath.IsAbs(relPath) {
+		return "", fmt.Errorf("declarative entrypoint %q must be relative to agent directory", relPath)
 	}
-	return "", false
+	absBundle, err := filepath.Abs(bundleDir)
+	if err != nil {
+		return "", err
+	}
+	absTarget, err := filepath.Abs(filepath.Join(absBundle, relPath))
+	if err != nil {
+		return "", err
+	}
+	if !pathWithinDirectory(absBundle, absTarget) || !fileExists(absTarget) {
+		return "", fmt.Errorf("declarative entrypoint %q not found inside agent directory", relPath)
+	}
+	realBundle, err := filepath.EvalSymlinks(absBundle)
+	if err != nil {
+		return "", err
+	}
+	realTarget, err := filepath.EvalSymlinks(absTarget)
+	if err != nil {
+		return "", err
+	}
+	if !pathWithinDirectory(realBundle, realTarget) {
+		return "", fmt.Errorf("declarative entrypoint %q escapes agent directory", relPath)
+	}
+	return realTarget, nil
+}
+
+// mergeBundleConfigIntoIR applies config.yaml server surface and runtime Python settings onto doc.
+func mergeBundleConfigIntoIR(doc *agentir.Document, bundle engine.Bundle) {
+	mergeServerSettingsIntoIR(&doc.Runtime.Server, bundle.Config.Server)
+	if v := strings.TrimSpace(bundle.Config.Spec.Runtime.Version); v != "" {
+		version := v
+		doc.Runtime.Python.Version = &version
+	}
+	if p := strings.TrimSpace(bundle.Config.Spec.Runtime.Packaging); p != "" {
+		doc.Runtime.Python.Packaging = p
+	}
+}
+
+// mergeServerSettingsIntoIR copies configured HTTP protocol surface toggles into doc.Runtime.Server.
+func mergeServerSettingsIntoIR(dst *agentir.ServerRuntimeSpec, src *engine.AgentServerSettings) {
+	if src == nil {
+		return
+	}
+	if on, ok := serverFeatureEnabled(src.A2A); ok {
+		dst.A2A = on
+	}
+	if on, ok := serverFeatureEnabled(src.AGUI); ok {
+		dst.AGUI = on
+	}
+	if on, ok := serverFeatureEnabled(src.Live); ok {
+		dst.Live = on
+	}
+	if on, ok := serverFeatureEnabled(src.OpenAPI); ok {
+		dst.OpenAPI = on
+	}
+	if on, ok := serverFeatureEnabled(src.FrameworkServer); ok {
+		dst.FrameworkServer = on
+	}
+	if src.Playground != nil {
+		if on, ok := serverFeatureEnabled(src.Playground.Enabled); ok {
+			dst.Playground = on
+		}
+	}
+}
+
+// serverFeatureEnabled decodes a config.yaml server toggle from a bool, string, or {enabled: bool} map.
+func serverFeatureEnabled(raw any) (bool, bool) {
+	switch v := raw.(type) {
+	case bool:
+		return v, true
+	case string:
+		if parsed, err := strconv.ParseBool(strings.TrimSpace(v)); err == nil {
+			return parsed, true
+		}
+	case map[string]any:
+		if enabled, ok := v["enabled"]; ok {
+			return serverFeatureEnabled(enabled)
+		}
+	}
+	return false, false
 }
 
 // fileExists reports whether path exists as a non-directory file.
@@ -118,7 +221,8 @@ func fileExists(path string) bool {
 
 // runPythonIREmit invokes local host Python (without downloading CPython) to emit agent-ir.json.
 func (a *application) runPythonIREmit(command *cobra.Command, bundle engine.Bundle, irPath, entry string) error {
-	python, release, err := a.resolveHostIRPython(command, bundle)
+	env := nativeCompileEnv(a, bundle)
+	python, release, err := a.resolveHostIRPython(command, bundle, env)
 	if err != nil {
 		return err
 	}
@@ -126,14 +230,16 @@ func (a *application) runPythonIREmit(command *cobra.Command, bundle engine.Bund
 
 	args := []string{"-m", "harnest.ir_emit", bundle.Directory, "--output", irPath, "--entrypoint", entry}
 	process := a.system.commandContext(command.Context(), python, args...)
-	process.Env = nativeCompileEnv(a, bundle)
+	process.Env = env
 	return runCommand(process, command.InOrStdin(), io.Discard, command.ErrOrStderr())
 }
 
-// resolveHostIRPython finds a usable local Python interpreter before falling back to managed agent environments.
-func (a *application) resolveHostIRPython(command *cobra.Command, bundle engine.Bundle) (string, func(), error) {
-	if p := findLocalHostPython(a, bundle.Directory); p != "" {
-		return p, func() {}, nil
+// resolveHostIRPython probes candidate interpreters for harnest.ir_emit before falling back to managed envs.
+func (a *application) resolveHostIRPython(command *cobra.Command, bundle engine.Bundle, env []string) (string, func(), error) {
+	for _, candidate := range localHostPythonCandidates(a, bundle.Directory) {
+		if a.canImportIREmit(command.Context(), candidate, env) {
+			return candidate, func() {}, nil
+		}
 	}
 	selection, err := a.agentPython(command, bundle, compileEnvironmentProfile)
 	if err != nil {
@@ -142,37 +248,53 @@ func (a *application) resolveHostIRPython(command *cobra.Command, bundle engine.
 	return selection.Executable, selection.releaseLease, nil
 }
 
-// findLocalHostPython checks explicit overrides, project .venv, and system PATH Python.
-func findLocalHostPython(a *application, bundleDir string) string {
-	candidates := []string{
+// canImportIREmit checks whether candidate Python can import harnest.ir_emit with the given env.
+func (a *application) canImportIREmit(ctx context.Context, candidate string, env []string) bool {
+	cmd := a.system.commandContext(ctx, candidate, "-c", "import harnest.ir_emit")
+	cmd.Env = env
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	return cmd.Run() == nil
+}
+
+// localHostPythonCandidates lists explicit overrides, project .venv, and PATH Python interpreters in priority order.
+func localHostPythonCandidates(a *application, bundleDir string) []string {
+	raw := []string{
 		strings.TrimSpace(a.pythonFlag),
 		strings.TrimSpace(a.system.getenv("HARNEST_PYTHON")),
 		filepath.Join(bundleDir, ".venv", "bin", "python"),
 		filepath.Join(bundleDir, ".venv", "bin", "python3"),
+		filepath.Join(bundleDir, ".venv", "Scripts", "python.exe"),
 	}
-	for _, c := range candidates {
+	var out []string
+	seen := make(map[string]struct{})
+	for _, c := range raw {
 		if c != "" && fileExists(c) {
-			return c
+			addUniqueCandidate(&out, seen, c)
 		}
 	}
-	return lookupSystemHostPython(a)
-}
-
-// lookupSystemHostPython finds python3 or python on PATH when local virtualenvs are absent.
-func lookupSystemHostPython(a *application) string {
 	for _, name := range []string{"python3", "python"} {
 		if p, err := a.system.lookPath(name); err == nil && p != "" {
-			return p
+			addUniqueCandidate(&out, seen, p)
 		}
 	}
-	return ""
+	return out
+}
+
+// addUniqueCandidate appends path to out only once.
+func addUniqueCandidate(out *[]string, seen map[string]struct{}, path string) {
+	if _, exists := seen[path]; exists {
+		return
+	}
+	seen[path] = struct{}{}
+	*out = append(*out, path)
 }
 
 // nativeCompileEnv configures Python subprocess environment with source checkout PYTHONPATH when available.
 func nativeCompileEnv(a *application, bundle engine.Bundle) []string {
 	env := a.packSubprocessEnv(configuredEnvironment(bundle))
 	root := sourceCheckoutRoot()
-	// Add checkout src/ only if not already running against an installed wheel.
+	// Add checkout src/ only if running inside a repository checkout.
 	if root != "" {
 		srcDir := filepath.Join(root, "src")
 		if info, err := os.Stat(srcDir); err == nil && info.IsDir() {
@@ -194,7 +316,7 @@ func appendPythonPath(env []string, dir string) []string {
 	return append(env, "PYTHONPATH="+dir)
 }
 
-// applyPackagingAndCopySDK updates packaging metadata on disk and bundles stdlib sdk/python/unit when Python is required.
+// applyPackagingAndCopySDK updates packaging metadata on disk and extracts embedded sdk/python/unit when needed.
 func applyPackagingAndCopySDK(doc *agentir.Document, irPath, output string, embedPython bool) error {
 	// Switch host packaging to embedded only when --embed-python was requested and Python is required.
 	if embedPython && doc.Runtime.Python.Required {
@@ -206,41 +328,28 @@ func applyPackagingAndCopySDK(doc *agentir.Document, irPath, output string, embe
 	if !doc.Runtime.Python.Required {
 		return nil
 	}
-	sdkSrc := locateUnitSDKSource(output)
-	if sdkSrc == "" {
-		return nil
+	// Fail closed if the embedded stdlib unit SDK cannot be extracted into a Python-requiring bundle.
+	if err := unitpy.ExtractTo(filepath.Join(output, "sdk", "python", "unit")); err != nil {
+		return fmt.Errorf("extract embedded Python unit SDK: %w", err)
 	}
-	return copyTreeFiltered(sdkSrc, filepath.Join(output, "sdk", "python", "unit"))
+	return nil
 }
 
-// writeIRFile computes a deterministic IR digest and writes formatted agent-ir.json to disk.
+// writeIRFile computes a canonical SHA-256 digest (matching agentir) and writes formatted agent-ir.json to disk.
 func writeIRFile(doc *agentir.Document, irPath string) error {
-	raw, err := json.MarshalIndent(doc, "", "  ")
+	cp := *doc
+	cp.Digest = ""
+	canonical, err := json.Marshal(cp)
 	if err != nil {
 		return err
 	}
-	sum := sha256.Sum256(raw)
+	sum := sha256.Sum256(canonical)
 	doc.Digest = "sha256:" + hex.EncodeToString(sum[:])
 	withDigest, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return err
 	}
 	return os.WriteFile(irPath, append(withDigest, '\n'), 0644)
-}
-
-// locateUnitSDKSource finds the repo's stdlib sdk/python/unit folder for self-contained native bundles.
-func locateUnitSDKSource(bundleOut string) string {
-	candidates := []string{}
-	if root := sourceCheckoutRoot(); root != "" {
-		candidates = append(candidates, filepath.Join(root, "sdk", "python", "unit"))
-	}
-	candidates = append(candidates, filepath.Join(bundleOut, "sdk", "python", "unit"))
-	for _, c := range candidates {
-		if fileExists(filepath.Join(c, "__main__.py")) {
-			return c
-		}
-	}
-	return ""
 }
 
 // sourceCheckoutRoot locates the repository root when running from a source build or tests.
@@ -256,32 +365,43 @@ func sourceCheckoutRoot() string {
 	return ""
 }
 
-// copyNativeAssets copies authored tools, skills, WASM modules, instructions, and graphs into output.
+// copyNativeAssets copies authored runtime assets while preventing recursive self-copy or stale IR reuse.
 func copyNativeAssets(srcDir, dstDir string) error {
-	absSrc, _ := filepath.Abs(srcDir)
-	absDst, _ := filepath.Abs(dstDir)
-	// Skip recursive self-copy if compiling in place.
+	absSrc, err := filepath.Abs(srcDir)
+	if err != nil {
+		return err
+	}
+	absDst, err := filepath.Abs(dstDir)
+	if err != nil {
+		return err
+	}
+	// Skip copying when compiling in place.
 	if absSrc == absDst {
 		return nil
 	}
-	return copyTreeFiltered(srcDir, dstDir)
+	skipDir := ""
+	// Skip the output tree when output resides inside the agent source directory (e.g., under .harnest/).
+	if pathWithinDirectory(absSrc, absDst) {
+		skipDir = absDst
+	}
+	return copyTreeFiltered(absSrc, absDst, skipDir, true)
 }
 
 // copyTreeFiltered recursively copies regular runtime files while excluding hidden dirs, caches, and virtualenvs.
-func copyTreeFiltered(srcDir, dstDir string) error {
+func copyTreeFiltered(srcDir, dstDir, skipAbsDir string, skipRootIR bool) error {
 	return filepath.WalkDir(srcDir, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
+		}
+		if skipAbsDir != "" && path == skipAbsDir {
+			return filepath.SkipDir
 		}
 		rel, err := filepath.Rel(srcDir, path)
 		if err != nil || rel == "." {
 			return err
 		}
-		if shouldSkipCopyEntry(entry.Name(), entry.IsDir()) {
-			if entry.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
+		if skipWalkEntry(rel, entry, skipRootIR) {
+			return skipWalkResult(entry)
 		}
 		target := filepath.Join(dstDir, rel)
 		if entry.IsDir() {
@@ -289,6 +409,64 @@ func copyTreeFiltered(srcDir, dstDir string) error {
 		}
 		return copySingleFile(path, target, entry)
 	})
+}
+
+// skipWalkEntry reports whether a directory entry should be omitted from copied native bundles.
+func skipWalkEntry(rel string, entry os.DirEntry, skipRootIR bool) bool {
+	if skipRootIR && rel == "agent-ir.json" {
+		return true
+	}
+	return shouldSkipCopyEntry(entry.Name(), entry.IsDir())
+}
+
+// skipWalkResult skips descending into excluded directories while dropping excluded files individually.
+func skipWalkResult(entry os.DirEntry) error {
+	if entry.IsDir() {
+		return filepath.SkipDir
+	}
+	return nil
+}
+
+// copyTreeDereference copies a directory tree dereferencing symlinks into real regular files for ZIP payloads.
+func copyTreeDereference(srcDir, dstDir string, depth int) error {
+	if depth > maxSymlinkCopyDepth {
+		return fmt.Errorf("symlink nesting exceeded %d levels while staging %s", maxSymlinkCopyDepth, srcDir)
+	}
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dstDir, 0755); err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if shouldSkipCopyEntry(entry.Name(), entry.IsDir()) {
+			continue
+		}
+		if err := copyEntryDereference(filepath.Join(srcDir, entry.Name()), filepath.Join(dstDir, entry.Name()), depth); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// copyEntryDereference follows symlinks to regular files or subdirectories so embedded CPython ZIPs contain only regular files.
+func copyEntryDereference(srcPath, dstPath string, depth int) error {
+	info, err := os.Stat(srcPath)
+	// Skip dangling symlinks that have no target on disk.
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return copyTreeDereference(srcPath, dstPath, depth+1)
+	}
+	if !info.Mode().IsRegular() {
+		return nil
+	}
+	return copyRegularFile(srcPath, dstPath, info.Mode().Perm()&0777)
 }
 
 // shouldSkipCopyEntry omits build artifacts, VCS/cache directories, and virtualenvs from agent bundles.
@@ -308,6 +486,11 @@ func copySingleFile(src, dst string, entry os.DirEntry) error {
 	if err != nil || !info.Mode().IsRegular() {
 		return err
 	}
+	return copyRegularFile(src, dst, info.Mode().Perm()&0777)
+}
+
+// copyRegularFile copies a regular file's bytes and permission bits to dst.
+func copyRegularFile(src, dst string, perm os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
 		return err
 	}
@@ -316,7 +499,7 @@ func copySingleFile(src, dst string, entry os.DirEntry) error {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, info.Mode().Perm()&0777)
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm)
 	if err != nil {
 		return err
 	}
@@ -360,14 +543,15 @@ func (a *application) compileNativeExecutable(
 	return a.writeAndSignNativeBinary(command, output, artifact, runtimeDir, doc, bundle.Config.Spec.Environment)
 }
 
-// stageOptionalEmbeddedPython bundles standalone CPython only when --embed-python is set and Python is required.
+// stageOptionalEmbeddedPython bundles standalone CPython when --embed-python or packaging=embedded is set and Python is required.
 func (a *application) stageOptionalEmbeddedPython(
 	command *cobra.Command,
 	temporary string,
 	doc *agentir.Document,
 	options executableOptions,
 ) (string, error) {
-	if !options.embedPython || !doc.Runtime.Python.Required {
+	wantsEmbed := options.embedPython || doc.Runtime.Python.Packaging == "embedded"
+	if !wantsEmbed || !doc.Runtime.Python.Required {
 		return "", nil
 	}
 	staging := filepath.Join(temporary, "py-stage")
@@ -384,7 +568,8 @@ func (a *application) stageOptionalEmbeddedPython(
 		return "", err
 	}
 	runtimeDir := filepath.Join(temporary, "runtime")
-	if err := copyTreeFiltered(payload.Base, filepath.Join(runtimeDir, "python")); err != nil {
+	// Dereference CPython symlinks into real regular files so agentpack ZIP verification accepts them.
+	if err := copyTreeDereference(payload.Base, filepath.Join(runtimeDir, "python"), 0); err != nil {
 		return "", err
 	}
 	return runtimeDir, nil
@@ -407,7 +592,7 @@ func resolvePythonMinor(version *string) string {
 	return "3.12"
 }
 
-// writeAndSignNativeBinary attaches agent-ir assets behind the native launcher, signs it, and writes its build report.
+// writeAndSignNativeBinary stages, signs, and atomically moves the executable into output.
 func (a *application) writeAndSignNativeBinary(
 	command *cobra.Command,
 	output, artifact, runtimeDir string,
@@ -418,10 +603,23 @@ func (a *application) writeAndSignNativeBinary(
 	if err != nil {
 		return err
 	}
-	if err := agentpack.WriteNativeExecutable(output, launcher, artifact, runtimeDir, doc.Digest, environment); err != nil {
+	if err := os.MkdirAll(filepath.Dir(output), 0755); err != nil {
 		return err
 	}
-	if err := signAgentExecutable(command, a, output); err != nil {
+	stage, err := os.MkdirTemp(filepath.Dir(output), ".agent-publish-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	stagedBin := filepath.Join(stage, "agent")
+	if err := agentpack.WriteNativeExecutable(stagedBin, launcher, artifact, runtimeDir, doc.Digest, environment); err != nil {
+		return err
+	}
+	if err := signAgentExecutable(command, a, stagedBin); err != nil {
+		return err
+	}
+	// Atomically publish the signed executable only after signing succeeds.
+	if err := os.Rename(stagedBin, output); err != nil {
 		return err
 	}
 	if err := writeNativeBuildReport(output, doc, runtimeDir != ""); err != nil {
@@ -455,8 +653,119 @@ func writeNativeBuildReport(output string, doc *agentir.Document, embeddedPython
 	return os.WriteFile(output+".build-report.json", append(raw, '\n'), 0644)
 }
 
+type resolvedNativeServe struct {
+	host            string
+	port            int
+	allowRemote     bool
+	maxConcurrency  int
+	requestTimeout  time.Duration
+	maxRequestBytes int64
+}
+
+// resolveNativeServeSettings layers config.yaml server settings underneath explicit CLI flags.
+func resolveNativeServeSettings(bundle engine.Bundle, options serveOptions) resolvedNativeServe {
+	cfg := resolvedNativeServe{host: options.host, port: options.port}
+	applyBundleServerHTTP(&cfg, bundle.Config.Server, options.overrides)
+	if options.overrides.maxConcurrency {
+		cfg.maxConcurrency = options.maxConcurrency
+	}
+	if options.overrides.requestTimeout {
+		cfg.requestTimeout = time.Duration(options.requestTimeout * float64(time.Second))
+	}
+	if options.overrides.allowRemote {
+		cfg.allowRemote = options.allowRemote
+	}
+	if bundle.Config.Server != nil && bundle.Config.Server.Limits != nil {
+		if n, ok := parseConfigInt64(bundle.Config.Server.Limits.MaxRequestBytes); ok && n > 0 {
+			cfg.maxRequestBytes = n
+		}
+	}
+	return cfg
+}
+
+// applyBundleServerHTTP applies config.yaml server.http defaults where the CLI did not override them.
+func applyBundleServerHTTP(cfg *resolvedNativeServe, server *engine.AgentServerSettings, overrides serveOverrides) {
+	if server == nil || server.HTTP == nil {
+		return
+	}
+	applyBundleBindDefaults(cfg, server.HTTP, overrides)
+	applyBundleLimitDefaults(cfg, server.HTTP, overrides)
+}
+
+// applyBundleBindDefaults copies host, port, and allowRemote from config.yaml unless overridden by CLI flags.
+func applyBundleBindDefaults(cfg *resolvedNativeServe, h *engine.AgentHTTPSettings, overrides serveOverrides) {
+	if !overrides.host {
+		if s, ok := h.Host.(string); ok && strings.TrimSpace(s) != "" {
+			cfg.host = strings.TrimSpace(s)
+		}
+	}
+	if !overrides.port {
+		if p, ok := parseConfigInt64(h.Port); ok && p >= 1 && p <= 65535 {
+			cfg.port = int(p)
+		}
+	}
+	if !overrides.allowRemote {
+		if on, ok := serverFeatureEnabled(h.AllowRemote); ok {
+			cfg.allowRemote = on
+		}
+	}
+}
+
+// applyBundleLimitDefaults copies concurrency and request timeout from config.yaml unless overridden by CLI flags.
+func applyBundleLimitDefaults(cfg *resolvedNativeServe, h *engine.AgentHTTPSettings, overrides serveOverrides) {
+	if !overrides.maxConcurrency {
+		if n, ok := parseConfigInt64(h.MaxConcurrentRequests); ok && n > 0 {
+			cfg.maxConcurrency = int(n)
+		}
+	}
+	if !overrides.requestTimeout {
+		if secs, ok := parseConfigFloat64(h.RequestTimeoutSeconds); ok && secs > 0 {
+			cfg.requestTimeout = time.Duration(secs * float64(time.Second))
+		}
+	}
+}
+
+// parseConfigInt64 converts YAML numeric or numeric-string values to int64.
+func parseConfigInt64(raw any) (int64, bool) {
+	switch v := raw.(type) {
+	case int:
+		return int64(v), true
+	case int64:
+		return v, true
+	case float64:
+		return int64(v), true
+	case string:
+		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		return n, err == nil
+	default:
+		return 0, false
+	}
+}
+
+// parseConfigFloat64 converts YAML numeric or numeric-string values to float64.
+func parseConfigFloat64(raw any) (float64, bool) {
+	switch v := raw.(type) {
+	case int:
+		return float64(v), true
+	case int64:
+		return float64(v), true
+	case float64:
+		return v, true
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		return f, err == nil
+	default:
+		return 0, false
+	}
+}
+
 // serveNativeBundle compiles the native IR bundle and runs goruntime's HTTP/SSE server directly in-process.
 func (a *application) serveNativeBundle(command *cobra.Command, bundle engine.Bundle, options serveOptions) error {
+	cfg := resolveNativeServeSettings(bundle, options)
+	// Enforce loopback guard unless --allow-remote or server.http.allowRemote explicitly permits remote binds.
+	if !cfg.allowRemote && !isLoopbackHost(cfg.host) {
+		return fmt.Errorf("non-loopback bind host %q requires --allow-remote (server has no built-in auth)", cfg.host)
+	}
 	artifact, cleanup, err := compiledArtifactDirectory(options.output, bundle.Config.Metadata.Name, "harnest-native-serve-")
 	if err != nil {
 		return err
@@ -469,33 +778,69 @@ func (a *application) serveNativeBundle(command *cobra.Command, bundle engine.Bu
 	}
 	applyBundleEnvDefaults(bundle.Config.Spec.Environment)
 	rt, err := goruntime.BuildFull(command.Context(), doc, artifact, goruntime.BuildOptions{
-		MaxConcurrency: options.maxConcurrency,
+		MaxConcurrency: cfg.maxConcurrency,
 	})
 	if err != nil {
 		return err
 	}
 	defer rt.Close()
 
-	ln, err := net.Listen("tcp", net.JoinHostPort(options.host, strconv.Itoa(options.port)))
+	ln, err := net.Listen("tcp", net.JoinHostPort(cfg.host, strconv.Itoa(cfg.port)))
 	if err != nil {
 		return err
 	}
 	defer ln.Close()
 	fmt.Fprintf(command.ErrOrStderr(), "Serving %s natively at http://%s\n", doc.Metadata.Name, ln.Addr().String())
-	return serveNativeHTTP(command, ln, rt.Handler, options.requestTimeout)
+	handler := wrapNativeServeMiddleware(rt.Handler, cfg.requestTimeout, cfg.maxRequestBytes)
+	return serveNativeHTTP(command, ln, handler)
 }
 
-// serveNativeHTTP runs net/http on ln until the CLI command context is canceled.
-func serveNativeHTTP(command *cobra.Command, ln net.Listener, handler http.Handler, requestTimeoutSeconds float64) error {
-	srv := &http.Server{Handler: handler}
-	if requestTimeoutSeconds > 0 {
-		srv.ReadHeaderTimeout = time.Duration(requestTimeoutSeconds * float64(time.Second))
+// wrapNativeServeMiddleware enforces maxRequestBytes and non-streaming requestTimeout without cutting off SSE streams.
+func wrapNativeServeMiddleware(next http.Handler, requestTimeout time.Duration, maxRequestBytes int64) http.Handler {
+	if requestTimeout <= 0 && maxRequestBytes <= 0 {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if maxRequestBytes > 0 && r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
+		}
+		if requestTimeout > 0 && !isStreamingServeRequest(r) {
+			rctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
+			defer cancel()
+			r = r.WithContext(rctx)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// isStreamingServeRequest identifies SSE, WebSocket, and live routes exempt from non-streaming deadlines.
+func isStreamingServeRequest(r *http.Request) bool {
+	accept := strings.ToLower(r.Header.Get("Accept"))
+	upgrade := strings.ToLower(r.Header.Get("Upgrade"))
+	if strings.Contains(accept, "text/event-stream") || strings.Contains(upgrade, "websocket") {
+		return true
+	}
+	if strings.EqualFold(r.URL.Query().Get("stream"), "true") {
+		return true
+	}
+	return strings.HasPrefix(r.URL.Path, "/live") || strings.HasPrefix(r.URL.Path, "/agui")
+}
+
+// serveNativeHTTP runs net/http on ln with fixed ReadHeaderTimeout until the CLI command context is canceled.
+func serveNativeHTTP(command *cobra.Command, ln net.Listener, handler http.Handler) error {
+	srv := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: nativeHTTPReadHeaderTimeout,
 	}
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.Serve(ln) }()
 	select {
 	case <-command.Context().Done():
-		_ = srv.Close()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutCtx); err != nil {
+			_ = srv.Close()
+		}
 		return nil
 	case err := <-errCh:
 		if errors.Is(err, http.ErrServerClosed) {
@@ -536,13 +881,19 @@ func (a *application) runNativeBundle(command *cobra.Command, bundle engine.Bund
 	return writeNativeCLIRunResult(options.output, res, command.OutOrStdout())
 }
 
-// applyBundleEnvDefaults applies default environment settings from config.yaml without overriding OS env vars.
+// applyBundleEnvDefaults applies safe default environment settings from config.yaml without overriding OS env vars.
 func applyBundleEnvDefaults(defaults map[string]string) {
 	for k, v := range defaults {
-		if _, exists := os.LookupEnv(k); !exists {
+		if _, exists := os.LookupEnv(k); !exists && allowedNativeEnvDefault(k) {
 			_ = os.Setenv(k, v)
 		}
 	}
+}
+
+// allowedNativeEnvDefault reserves interpreter isolation variables from agent config overrides.
+func allowedNativeEnvDefault(key string) bool {
+	upper := strings.ToUpper(key)
+	return upper != "PATH" && upper != "VIRTUAL_ENV" && !strings.HasPrefix(upper, "PYTHON")
 }
 
 // nativeCLIRunEmitter streams NDJSON events to out when requested by --output ndjson.
@@ -572,4 +923,46 @@ func writeNativeCLIRunResult(format string, res contract.RunResult, out io.Write
 		return fmt.Errorf("%s", res.ErrorMessage)
 	}
 	return nil
+}
+
+// createNativeStarterScaffold writes a zero-Python starter bundle targeting the native Go runtime.
+func createNativeStarterScaffold(directory, name string) error {
+	configYAML := fmt.Sprintf(`apiVersion: harnest.dev/v1alpha1
+kind: Agent
+metadata:
+  name: %s
+spec:
+  entrypoint: agent.yaml
+  framework:
+    name: harnest
+  interfaces:
+    cli: true
+`, name)
+	agentYAML := fmt.Sprintf(`name: %s
+model: openai/gpt-4o-mini
+agent:
+  name: assistant
+  instruction: Be concise and helpful.
+`, name)
+	agentCardYAML := fmt.Sprintf(`name: %s
+description: Native Go Fused agent %s
+version: 1.0.0
+supportedInterfaces:
+  - url: http://127.0.0.1:1907/a2a
+    protocolBinding: JSONRPC
+    protocolVersion: "1.0"
+defaultInputModes: [text/plain]
+defaultOutputModes: [text/plain]
+skills:
+  - id: default
+    name: Default
+    description: General assistance
+    tags: [general]
+`, name, name)
+	files := map[string]string{
+		"config.yaml":     configYAML,
+		"agent.yaml":      agentYAML,
+		"agent-card.yaml": agentCardYAML,
+	}
+	return writeNewScaffold(directory, files, false)
 }

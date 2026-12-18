@@ -153,10 +153,17 @@ def _ADKProxyTool(
                 parameters_json_schema=self._input_schema,
             )
 
-        async def run_async(self, *, args: dict[str, Any], tool_context: Any) -> Any:
-            """Execute the Fused tool over the active LoopProtocol connection."""
+        async def run_async(self, *, args: dict[str, Any], tool_context: Any) -> dict[str, Any]:
+            """Execute the Fused tool over LoopProtocol, wrapping non-dict outputs and LoopFailure errors."""
             call_id = str(getattr(tool_context, "function_call_id", "") or "")
-            return await self._client.call_tool(self.name, dict(args), call_id=call_id)
+            try:
+                out = await self._client.call_tool(self.name, dict(args), call_id=call_id)
+            except LoopFailure as exc:
+                return {"error": exc.message}
+            # ADK BaseTool.run_async expects a dict result payload.
+            if isinstance(out, dict):
+                return out
+            return {"result": out}
 
         async def __call__(self, **kwargs: Any) -> Any:
             """Allow direct keyword invocation when used outside LlmAgent function calling."""
@@ -175,6 +182,7 @@ class ADKLoopBridge:
         _, _, _, session_svc_cls, _ = _try_import_adk()
         self._session_service = session_svc_cls() if session_svc_cls is not None else None
         self._checkpoints: dict[str, dict[str, Any]] = {}
+        self._cached_tools: dict[str, list[dict[str, Any]]] = {}
 
     def describe(self) -> dict[str, Any]:
         """Return the LoopProtocol v1 initialized payload for this ADK target."""
@@ -215,7 +223,8 @@ class ADKLoopBridge:
         abort_event: asyncio.Event,
     ) -> dict[str, Any]:
         """Bind contextvars, invoke the ADK or duck-typed target, and aggregate terminal output."""
-        tools_spec = payload.get("tools") or []
+        tools_spec = self._resolve_tools_spec(payload, is_resume=is_resume)
+        self._cache_tools_for_turn(payload, tools_spec)
         proxy_tools = {
             str(spec.get("name")): _build_proxy_tool(spec, client)
             for spec in tools_spec
@@ -224,7 +233,7 @@ class ADKLoopBridge:
         token_client = _CURRENT_CLIENT.set(client)
         token_tools = _CURRENT_TOOLS.set(proxy_tools)
         text_parts: list[str] = []
-        state: dict[str, Any] = {"result": None, "metadata": {}}
+        state: dict[str, Any] = {"result": None, "metadata": {}, "saw_partial": False}
         try:
             events = self._open_event_stream(
                 is_resume=is_resume, payload=payload, proxy_tools=proxy_tools, client=client, abort_event=abort_event
@@ -237,10 +246,50 @@ class ADKLoopBridge:
             # Propagate abort_signal-driven early generator exit as cancellation.
             if abort_event.is_set():
                 raise asyncio.CancelledError()
+        except SuspendLoop as susp:
+            self._record_suspension(susp, tools_spec)
+            raise
         finally:
             _CURRENT_TOOLS.reset(token_tools)
             _CURRENT_CLIENT.reset(token_client)
+        self._clear_continuation_cache(payload, is_resume=is_resume)
         return {"text": "".join(text_parts), "result": state["result"], "metadata": state["metadata"]}
+
+    def _resolve_tools_spec(self, payload: dict[str, Any], *, is_resume: bool) -> list[dict[str, Any]]:
+        """Use explicit payload tools or fall back to cached tools across suspended resume turns."""
+        raw_tools = payload.get("tools")
+        if isinstance(raw_tools, list) and raw_tools:
+            return [dict(spec) for spec in raw_tools if isinstance(spec, Mapping)]
+        # On resume turns without explicit tools, recover the original run's tool schemas.
+        if is_resume:
+            for key in _tool_cache_keys(payload):
+                cached = self._cached_tools.get(key)
+                if cached:
+                    return list(cached)
+        return []
+
+    def _cache_tools_for_turn(self, payload: dict[str, Any], tools_spec: list[dict[str, Any]]) -> None:
+        """Persist tool definitions under session, run, and continuation keys for future resumes."""
+        if not tools_spec:
+            return
+        for key in _tool_cache_keys(payload):
+            self._cached_tools[key] = list(tools_spec)
+
+    def _record_suspension(self, susp: SuspendLoop, tools_spec: list[dict[str, Any]]) -> None:
+        """Cache checkpoint metadata and tool schemas under continuation_id before suspending."""
+        if susp.continuation_id:
+            self._checkpoints[susp.continuation_id] = dict(susp.state)
+            if tools_spec:
+                self._cached_tools[f"cont:{susp.continuation_id}"] = list(tools_spec)
+
+    def _clear_continuation_cache(self, payload: dict[str, Any], *, is_resume: bool) -> None:
+        """Drop per-continuation cached metadata once a resumed turn completes."""
+        if not is_resume:
+            return
+        cont_id = str(payload.get("continuation_id") or "")
+        if cont_id:
+            self._checkpoints.pop(cont_id, None)
+            self._cached_tools.pop(f"cont:{cont_id}", None)
 
     async def _open_event_stream(
         self,
@@ -281,8 +330,11 @@ class ADKLoopBridge:
         """Execute a genuine google.adk Runner, App, or BaseAgent with isolated tools."""
         _, App, Runner, _, _ = _try_import_adk()
         runner = self._build_real_runner(App, Runner, proxy_tools)
-        user_id, session_id, state_delta, inv_id = _resolve_adk_run_params(payload, is_resume=is_resume)
-        content = _build_genai_content(payload, is_resume=is_resume)
+        checkpoint = self._checkpoints.get(str(payload.get("continuation_id") or ""), {}) if is_resume else {}
+        user_id, session_id, state_delta, inv_id = _resolve_adk_run_params(
+            payload, is_resume=is_resume, checkpoint=checkpoint
+        )
+        content = _build_genai_content(payload, is_resume=is_resume, checkpoint=checkpoint)
         async for ev in runner.run_async(
             user_id=user_id,
             session_id=session_id,
@@ -294,9 +346,9 @@ class ADKLoopBridge:
             yield ev
 
     def _build_real_runner(self, app_cls: Any, runner_cls: Any, proxy_tools: list[Any]) -> Any:
-        """Create or reuse a Runner with proxy_tools attached via model_copy when possible."""
+        """Create or clone a Runner with proxy_tools attached via model_copy when possible."""
         if runner_cls is not None and isinstance(self._target, runner_cls):
-            return self._target
+            return _clone_runner_with_tools(runner_cls, self._target, proxy_tools)
         if app_cls is not None and isinstance(self._target, app_cls):
             root = _clone_agent_with_tools(self._target.root_agent, proxy_tools)
             copied_app = self._target.model_copy(update={"root_agent": root}) if root is not None else self._target
@@ -356,9 +408,11 @@ class ADKLoopBridge:
                 str(getattr(event, "error_message", None) or "ADK invocation failed"),
                 retryable=False,
             )
-        await _emit_adk_actions(event, client, payload)
-        await _emit_adk_content(event, client, text_parts)
+        # Emit state delta, content, and usage BEFORE raising SuspendLoop so no final output is dropped.
+        await _emit_adk_state_delta(event, client)
+        await _emit_adk_content(event, client, text_parts, state)
         await _emit_adk_usage(event, client)
+        _check_adk_suspension(event, payload)
 
 
 async def _handle_dict_event(
@@ -422,64 +476,93 @@ async def _emit_dict_payload(
         await client.emit({"type": "text.delta", "text": event["text"]})
 
 
-async def _emit_adk_actions(event: Any, client: HarnessClient, payload: dict[str, Any]) -> None:
-    """Emit state.delta events and raise SuspendLoop on ADK confirmations or long-running tools."""
+async def _emit_adk_state_delta(event: Any, client: HarnessClient) -> None:
+    """Emit state.delta when an ADK event carries EventActions.state_delta."""
     actions = getattr(event, "actions", None)
-    # Skip action inspection when the event carries no EventActions object.
-    if actions is None:
-        long_ids = getattr(event, "long_running_tool_ids", None)
-        if long_ids:
-            raise SuspendLoop(
-                reason="tool",
-                continuation_id=f"adk_{uuid.uuid4().hex[:8]}",
-                message="waiting for long-running ADK tool",
-                payload={"long_running_tool_ids": list(long_ids)},
-                state={"run_id": payload.get("run_id")},
-            )
-        return
-    state_delta = getattr(actions, "state_delta", None)
+    state_delta = getattr(actions, "state_delta", None) if actions is not None else None
     if state_delta:
         await client.emit({"type": "state.delta", "delta": dict(state_delta)})
-    confirmations = getattr(actions, "requested_tool_confirmations", None)
+
+
+def _check_adk_suspension(event: Any, payload: dict[str, Any]) -> None:
+    """Raise SuspendLoop for ADK tool confirmations or long_running_tool_ids regardless of actions."""
+    actions = getattr(event, "actions", None)
+    inv_id = getattr(event, "invocation_id", None)
+    confirmations = getattr(actions, "requested_tool_confirmations", None) if actions is not None else None
     if confirmations:
         first_id = next(iter(confirmations))
         conf = confirmations[first_id]
         hint = getattr(conf, "hint", None) or "Approval required"
         conf_payload = getattr(conf, "payload", None)
+        state: dict[str, Any] = {
+            "run_id": payload.get("run_id"),
+            "session_id": payload.get("session_id"),
+            "user_id": _extract_user_id(payload),
+            "confirmation_id": str(first_id),
+        }
+        # Preserve invocation_id so confirmation resumes continue the exact ADK invocation.
+        if inv_id:
+            state["invocation_id"] = str(inv_id)
         raise SuspendLoop(
             reason="approval",
             continuation_id=str(first_id),
             message=str(hint),
             payload=dict(conf_payload) if isinstance(conf_payload, Mapping) else {},
-            state={
-                "run_id": payload.get("run_id"),
-                "session_id": payload.get("session_id"),
-                "user_id": _extract_user_id(payload),
-                "confirmation_id": str(first_id),
-            },
+            state=state,
+        )
+    # Check long_running_tool_ids even when event.actions is present and holds no confirmations.
+    long_ids = getattr(event, "long_running_tool_ids", None)
+    if long_ids:
+        state = {"run_id": payload.get("run_id"), "session_id": payload.get("session_id")}
+        if inv_id:
+            state["invocation_id"] = str(inv_id)
+        raise SuspendLoop(
+            reason="tool",
+            continuation_id=f"adk_{uuid.uuid4().hex[:8]}",
+            message="waiting for long-running ADK tool",
+            payload={"long_running_tool_ids": list(long_ids)},
+            state=state,
         )
 
 
-async def _emit_adk_content(event: Any, client: HarnessClient, text_parts: list[str]) -> None:
-    """Translate ADK Content parts into reasoning.delta, text.delta, tool.call, and tool.result events."""
+async def _emit_adk_content(
+    event: Any,
+    client: HarnessClient,
+    text_parts: list[str],
+    state: dict[str, Any],
+) -> None:
+    """Translate ADK Content parts into events while deduplicating final non-partial text."""
     content = getattr(event, "content", None)
     parts = getattr(content, "parts", None) if content is not None else None
     # Ignore events that carry no content parts (e.g., pure state updates).
     if not parts:
         return
+    is_partial = bool(getattr(event, "partial", False))
+    skip_text = not is_partial and bool(state.get("saw_partial"))
     for part in parts:
-        await _emit_adk_part(part, client, text_parts)
+        emitted_text = await _emit_adk_part(part, client, text_parts, skip_text=skip_text)
+        # Remember streamed partial text so the trailing full non-partial event does not duplicate it.
+        if is_partial and emitted_text:
+            state["saw_partial"] = True
 
 
-async def _emit_adk_part(part: Any, client: HarnessClient, text_parts: list[str]) -> None:
-    """Translate one ADK Part into canonical LoopProtocol events."""
+async def _emit_adk_part(
+    part: Any,
+    client: HarnessClient,
+    text_parts: list[str],
+    *,
+    skip_text: bool = False,
+) -> bool:
+    """Translate one ADK Part into canonical LoopProtocol events; return True if text was emitted."""
+    emitted_text = False
     text = getattr(part, "text", None)
     if text:
         if getattr(part, "thought", False):
             await client.emit({"type": "reasoning.delta", "text": text})
-        else:
+        elif not skip_text:
             text_parts.append(text)
             await client.emit({"type": "text.delta", "text": text})
+            emitted_text = True
     fc = getattr(part, "function_call", None)
     if fc is not None:
         await client.emit({
@@ -496,6 +579,7 @@ async def _emit_adk_part(part: Any, client: HarnessClient, text_parts: list[str]
             "name": str(getattr(fr, "name", "")),
             "output": getattr(fr, "response", None),
         })
+    return emitted_text
 
 
 async def _emit_adk_usage(event: Any, client: HarnessClient) -> None:
@@ -513,6 +597,57 @@ async def _emit_adk_usage(event: Any, client: HarnessClient) -> None:
         "output_tokens": out_tok,
         "cached_tokens": cached_tok,
     })
+
+
+def _clone_runner_with_tools(runner_cls: Any, runner: Any, proxy_tools: list[Any]) -> Any:
+    """Build a sibling ADK Runner carrying cloned proxy tools when the runner supports it."""
+    if not proxy_tools:
+        return runner
+    kwargs = _runner_clone_kwargs(runner)
+    app = getattr(runner, "app", None)
+    if app is not None and hasattr(app, "root_agent") and hasattr(app, "model_copy"):
+        root = _clone_agent_with_tools(app.root_agent, proxy_tools)
+        kwargs["app"] = app.model_copy(update={"root_agent": root})
+        return _instantiate_runner_safely(runner_cls, kwargs, fallback=runner)
+    agent = getattr(runner, "agent", None)
+    if agent is not None:
+        kwargs["agent"] = _clone_agent_with_tools(agent, proxy_tools) or agent
+        kwargs["app_name"] = getattr(runner, "app_name", "adk_loop")
+        return _instantiate_runner_safely(runner_cls, kwargs, fallback=runner)
+    return runner
+
+
+def _runner_clone_kwargs(runner: Any) -> dict[str, Any]:
+    """Copy configured ADK Runner services onto kwargs for a per-run clone."""
+    kwargs: dict[str, Any] = {}
+    for attr in ("session_service", "artifact_service", "memory_service", "credential_service", "plugins"):
+        val = getattr(runner, attr, None)
+        if val is not None:
+            kwargs[attr] = val
+    return kwargs
+
+
+def _instantiate_runner_safely(runner_cls: Any, kwargs: dict[str, Any], *, fallback: Any) -> Any:
+    """Instantiate a cloned ADK Runner, falling back to the original runner if the signature differs."""
+    try:
+        return runner_cls(**kwargs)
+    except TypeError:
+        return fallback
+
+
+def _tool_cache_keys(payload: Mapping[str, Any]) -> list[str]:
+    """Compute cache keys for storing/restoring tool schemas across suspended resume turns."""
+    keys: list[str] = []
+    cont_id = str(payload.get("continuation_id") or "")
+    run_id = str(payload.get("run_id") or "")
+    sess_id = str(payload.get("session_id") or "")
+    if cont_id:
+        keys.append(f"cont:{cont_id}")
+    if run_id:
+        keys.append(f"run:{run_id}")
+    if sess_id:
+        keys.append(f"sess:{sess_id}")
+    return keys
 
 
 def _clone_agent_with_tools(agent: Any, proxy_tools: list[Any]) -> Any:
@@ -558,18 +693,23 @@ def _bind_duck_kwargs(
 
 
 def _resolve_adk_run_params(
-    payload: dict[str, Any], *, is_resume: bool
+    payload: dict[str, Any],
+    *,
+    is_resume: bool,
+    checkpoint: Mapping[str, Any] | None = None,
 ) -> tuple[str, str, dict[str, Any] | None, str | None]:
     """Extract user_id, session_id, state_delta, and invocation_id for ADK Runner.run_async."""
     raw_state = payload.get("state")
     saved_state: Mapping[str, Any] = raw_state if isinstance(raw_state, Mapping) else {}
-    user_id = str(saved_state.get("user_id") or _extract_user_id(payload))
+    cp: Mapping[str, Any] = checkpoint or {}
+    user_id = str(saved_state.get("user_id") or cp.get("user_id") or _extract_user_id(payload))
     session_id = _first_non_empty(
-        payload.get("session_id"), saved_state.get("session_id"), payload.get("run_id")
+        payload.get("session_id"), saved_state.get("session_id"), cp.get("session_id"), payload.get("run_id")
     ) or f"sess_{uuid.uuid4().hex[:8]}"
-    # Resume runs continue the existing session without overwriting state_delta or invocation_id.
+    # Resume runs continue the saved invocation_id when present without overwriting session state_delta.
     if is_resume:
-        return user_id, session_id, None, None
+        inv_id = _first_non_empty(saved_state.get("invocation_id"), cp.get("invocation_id")) or None
+        return user_id, session_id, None, inv_id
     state_delta = dict(saved_state) if saved_state else None
     inv_id = str(payload["run_id"]) if payload.get("run_id") else None
     return user_id, session_id, state_delta, inv_id
@@ -590,17 +730,56 @@ def _extract_user_id(payload: dict[str, Any]) -> str:
     return str(principal.get("user_id") or "user")
 
 
-def _build_genai_content(payload: dict[str, Any], *, is_resume: bool) -> Any:
+def _build_genai_content(
+    payload: dict[str, Any],
+    *,
+    is_resume: bool,
+    checkpoint: Mapping[str, Any] | None = None,
+) -> Any:
     """Convert LoopProtocol input or resume payload into google.genai.types.Content."""
     from google.genai import types
 
-    # Format resume payload as JSON text so ADK Runners receive structured continuation context.
+    # Build a canonical ADK confirmation FunctionResponse when resuming an approval pause.
     if is_resume:
-        text = str(payload.get("payload") or payload.get("reason") or "resume")
-        return types.Content(role="user", parts=[types.Part.from_text(text=text)])
+        return _build_adk_resume_content(types, payload, checkpoint or {})
     raw_input = payload.get("input")
     if isinstance(raw_input, Mapping):
         text = str(raw_input.get("text") or raw_input)
     else:
         text = str(raw_input or "")
     return types.Content(role="user", parts=[types.Part.from_text(text=text)])
+
+
+def _build_adk_resume_content(
+    types_mod: Any, payload: dict[str, Any], checkpoint: Mapping[str, Any]
+) -> Any:
+    """Format an approval resume as ADK FunctionResponse, or plain text for generic resumes."""
+    raw_state = payload.get("state")
+    saved_state: Mapping[str, Any] = raw_state if isinstance(raw_state, Mapping) else {}
+    conf_id = _first_non_empty(
+        saved_state.get("confirmation_id"),
+        checkpoint.get("confirmation_id"),
+        payload.get("continuation_id") if payload.get("reason") == "approval" else "",
+    )
+    resume_payload = payload.get("payload")
+    if conf_id:
+        response_data: dict[str, Any] = (
+            dict(resume_payload) if isinstance(resume_payload, Mapping) else {"value": resume_payload}
+        )
+        # Include ADK's canonical confirmed boolean alongside caller payload fields.
+        if "confirmed" not in response_data:
+            response_data["confirmed"] = bool(response_data.get("approved", False))
+        return types_mod.Content(
+            role="user",
+            parts=[
+                types_mod.Part(
+                    function_response=types_mod.FunctionResponse(
+                        id=conf_id,
+                        name="adk_request_confirmation",
+                        response=response_data,
+                    )
+                )
+            ],
+        )
+    text = str(resume_payload or payload.get("reason") or "resume")
+    return types_mod.Content(role="user", parts=[types_mod.Part.from_text(text=text)])

@@ -98,4 +98,22 @@ func assertTraversalRejected(t *testing.T, tmp, skillDir string, loader *Loader)
 			t.Fatalf("expected symlink escape rejection")
 		}
 	}
+	// Verify absolute escaping skill paths and SKILL.md symlink swaps are rejected.
+	outsideSkill := filepath.Join(t.TempDir(), "evil-skill")
+	_ = os.MkdirAll(outsideSkill, 0o755)
+	_ = os.WriteFile(filepath.Join(outsideSkill, "SKILL.md"), []byte("evil"), 0o644)
+	if _, err := NewLoader(tmp, map[string]agentir.SkillSpec{
+		"abs_evil": {Name: "abs_evil", Path: outsideSkill},
+	}); err == nil {
+		t.Fatalf("expected absolute escaping skill path rejection")
+	}
+	mdLinkDir := filepath.Join(tmp, "skills", "symlinked")
+	_ = os.MkdirAll(mdLinkDir, 0o755)
+	if err := os.Symlink(filepath.Join(outsideSkill, "SKILL.md"), filepath.Join(mdLinkDir, "SKILL.md")); err == nil {
+		if _, err := NewLoader(tmp, map[string]agentir.SkillSpec{
+			"sym_evil": {Name: "sym_evil", Path: "skills/symlinked"},
+		}); err == nil {
+			t.Fatalf("expected SKILL.md symlink escape rejection")
+		}
+	}
 }

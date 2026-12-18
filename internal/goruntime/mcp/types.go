@@ -27,10 +27,11 @@ type rpcRequest struct {
 	Params  any    `json:"params,omitempty"`
 }
 
-// rpcResponse models a JSON-RPC 2.0 response envelope.
+// rpcResponse models a JSON-RPC 2.0 response or server-initiated request envelope.
 type rpcResponse struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id"`
+	Method  string          `json:"method,omitempty"`
 	Result  json.RawMessage `json:"result,omitempty"`
 	Error   *rpcError       `json:"error,omitempty"`
 }
@@ -80,22 +81,47 @@ type rpcTransport interface {
 	Close() error
 }
 
-// resolveHeaders resolves HTTP header values from environment variable names declared in headersEnv.
+// resolveHeaders resolves HTTP header values from bare env var names or ${VAR} templates in headersEnv.
 func resolveHeaders(headersEnv map[string]string) (map[string]string, error) {
 	// Skip allocation when no env-backed headers were declared.
 	if len(headersEnv) == 0 {
 		return nil, nil
 	}
 	resolved := make(map[string]string, len(headersEnv))
-	for headerName, envName := range headersEnv {
-		val := strings.TrimSpace(os.Getenv(envName))
-		// Fail loudly if a declared credential env var is missing so auth issues are caught upfront.
-		if val == "" {
-			return nil, fmt.Errorf("missing required MCP header env %q for header %q", envName, headerName)
+	for headerName, rawSpec := range headersEnv {
+		val, err := expandHeaderEnv(headerName, rawSpec)
+		if err != nil {
+			return nil, err
 		}
 		resolved[headerName] = val
 	}
 	return resolved, nil
+}
+
+// expandHeaderEnv expands ${VAR} placeholders (failing on unset vars) or resolves a bare env var name.
+func expandHeaderEnv(headerName, rawSpec string) (string, error) {
+	// Expand ${VAR} template syntax when present so prefixes like "Bearer ${TOKEN}" work safely.
+	if strings.Contains(rawSpec, "${") {
+		var missing string
+		expanded := os.Expand(rawSpec, func(key string) string {
+			val, ok := os.LookupEnv(key)
+			if (!ok || strings.TrimSpace(val) == "") && missing == "" {
+				missing = key
+			}
+			return val
+		})
+		if missing != "" {
+			return "", fmt.Errorf("missing required MCP header env %q for header %q", missing, headerName)
+		}
+		return strings.TrimSpace(expanded), nil
+	}
+	// Preserve bare env var name support (e.g. KNOWLEDGE_MCP_TOKEN).
+	val := strings.TrimSpace(os.Getenv(rawSpec))
+	// Fail loudly if a declared credential env var is missing so auth issues are caught upfront.
+	if val == "" {
+		return "", fmt.Errorf("missing required MCP header env %q for header %q", rawSpec, headerName)
+	}
+	return val, nil
 }
 
 // filterTools applies allowTools and denyTools policies to discovered MCP tools.

@@ -4,7 +4,9 @@ package loop
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
+	"unicode/utf8"
 )
 
 // validateOutputSchema parses rawText as JSON and validates it against an IR JSON Schema map.
@@ -40,9 +42,9 @@ func stripJSONCodeFence(raw string) string {
 
 // validateSchemaValue validates a decoded JSON value recursively against JSON Schema constraints.
 func validateSchemaValue(schema map[string]any, val any, path string) error {
-	// Enforce enum membership first when declared.
-	if enumRaw, ok := schema["enum"].([]any); ok {
-		if !inEnum(enumRaw, val) {
+	// Enforce enum membership first when declared as either []any or []string.
+	if enumVals, hasEnum := extractEnumValues(schema["enum"]); hasEnum {
+		if !inEnum(enumVals, val) {
 			return fmt.Errorf("%s: value %v not in enum", path, val)
 		}
 	}
@@ -130,16 +132,18 @@ func validateArraySchema(schema map[string]any, val any, path string) error {
 	return nil
 }
 
-// validateStringSchema validates string type and minLength/maxLength bounds.
+// validateStringSchema validates string type and rune-based minLength/maxLength bounds.
 func validateStringSchema(schema map[string]any, val any, path string) error {
 	s, ok := val.(string)
 	if !ok {
 		return fmt.Errorf("%s: expected string", path)
 	}
-	if minL, ok := toFloat(schema["minLength"]); ok && float64(len(s)) < minL {
+	runeCount := float64(utf8.RuneCountInString(s))
+	// Measure string bounds in Unicode code points per JSON Schema specification.
+	if minL, ok := toFloat(schema["minLength"]); ok && runeCount < minL {
 		return fmt.Errorf("%s: string shorter than minLength %.0f", path, minL)
 	}
-	if maxL, ok := toFloat(schema["maxLength"]); ok && float64(len(s)) > maxL {
+	if maxL, ok := toFloat(schema["maxLength"]); ok && runeCount > maxL {
 		return fmt.Errorf("%s: string longer than maxLength %.0f", path, maxL)
 	}
 	return nil
@@ -151,8 +155,8 @@ func validateNumberSchema(schema map[string]any, expectedType string, val any, p
 	if !ok {
 		return fmt.Errorf("%s: expected %s", path, expectedType)
 	}
-	// Reject fractional numbers when integer is specifically required.
-	if expectedType == "integer" && num != float64(int64(num)) {
+	// Reject fractional numbers (and non-finite values) without risking int64 overflow.
+	if expectedType == "integer" && math.Trunc(num) != num {
 		return fmt.Errorf("%s: expected integer", path)
 	}
 	if minV, ok := toFloat(schema["minimum"]); ok && num < minV {
@@ -162,6 +166,22 @@ func validateNumberSchema(schema map[string]any, expectedType string, val any, p
 		return fmt.Errorf("%s: value %v > maximum %v", path, num, maxV)
 	}
 	return nil
+}
+
+// extractEnumValues normalizes []any or []string enum declarations into a common slice.
+func extractEnumValues(raw any) ([]any, bool) {
+	switch vals := raw.(type) {
+	case []any:
+		return vals, true
+	case []string:
+		out := make([]any, len(vals))
+		for i, v := range vals {
+			out[i] = v
+		}
+		return out, true
+	default:
+		return nil, false
+	}
 }
 
 // inEnum checks JSON equality against an enum candidate slice.

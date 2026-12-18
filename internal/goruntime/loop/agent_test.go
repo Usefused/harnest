@@ -313,3 +313,143 @@ func TestSubagentDelegation(t *testing.T) {
 		t.Fatalf("unexpected subagent run result: %+v err=%v", res, err)
 	}
 }
+
+// TestParallelLoadSkillAndSubagentRace exercises concurrent load_skill and subagent stateDelta merging under -race.
+func TestParallelLoadSkillAndSubagentRace(t *testing.T) {
+	tmp := t.TempDir()
+	skillDir := filepath.Join(tmp, "s")
+	_ = os.MkdirAll(skillDir, 0o755)
+	_ = os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: alpha\n---\nAlpha body."), 0o644)
+	loader, err := skills.NewLoader(tmp, map[string]agentir.SkillSpec{
+		"alpha":  {Name: "alpha", Description: "A", Path: "s"},
+		"hidden": {Name: "hidden", Description: "H", Path: "s"},
+	})
+	if err != nil {
+		t.Fatalf("NewLoader: %v", err)
+	}
+	subKey := "sub_out"
+	child, _ := NewAgent(Config{
+		Agent: agentir.AgentSpec{Name: "child", Model: "m", OutputKey: &subKey},
+		LLM:   &scriptedLLM{steps: []llm.StreamResult{{Text: "child-ok"}}},
+	})
+	maxConc := 4
+	parent, _ := NewAgent(Config{
+		Agent: agentir.AgentSpec{
+			Name:      "parent",
+			Model:     "m",
+			Skills:    []string{"alpha"},
+			Subagents: []string{"child"},
+			Loop:      &agentir.LoopSpec{MaxToolConcurrency: &maxConc},
+		},
+		Skills: loader,
+		LLM: &scriptedLLM{steps: []llm.StreamResult{
+			{ToolCalls: []llm.ToolCall{
+				{ID: "1", Name: "load_skill", Arguments: map[string]any{"skill_name": "alpha"}},
+				{ID: "2", Name: "load_skill", Arguments: map[string]any{"skill_name": "hidden"}},
+				{ID: "3", Name: "child", Arguments: map[string]any{"input": "go"}},
+			}},
+			{Text: "done"},
+		}},
+		Subagents: map[string]SubagentBinding{
+			"child": {Name: "child", Runnable: child},
+		},
+	})
+	var hiddenErr bool
+	res, err := parent.Run(context.Background(), contract.RunRequest{RunID: "rr", SessionID: "psess", Input: "go"}, func(ev contract.StreamEvent) {
+		if ev.Type == "tool.result" && ev.Data["call_id"] == "2" && ev.Data["is_error"] == true {
+			hiddenErr = true
+		}
+	})
+	if err != nil || res.Status != contract.StatusDone || !hiddenErr || res.StateDelta["sub_out"] != "child-ok" {
+		t.Fatalf("unexpected parallel skill/subagent result: res=%+v err=%v hiddenErr=%v", res, err, hiddenErr)
+	}
+}
+
+// TestApprovalBypassRejectionAndOnDenyEndRun verifies req.Reason cannot bypass approval and onDeny="end_run" fails cleanly.
+func TestApprovalBypassRejectionAndOnDenyEndRun(t *testing.T) {
+	mem := store.NewMemoryStore()
+	agent, executed := newDualFlaggedTestAgent(mem)
+	r1, err := agent.Run(context.Background(), contract.RunRequest{RunID: "r1", SessionID: "sec1", Input: "run"}, nil)
+	if err != nil || r1.Status != contract.StatusSuspended || r1.Suspend.Reason != "approval" {
+		t.Fatalf("dual-flagged tool must suspend for approval first, got %+v err=%v", r1, err)
+	}
+	assertSpoofedResumeRejected(t, agent, mem, r1.Suspend.ContinuationID, executed)
+}
+
+// newDualFlaggedTestAgent constructs an agent whose tool requires both approval (onDeny=end_run) and client execution.
+func newDualFlaggedTestAgent(mem *store.MemoryStore) (*Agent, *bool) {
+	always := "always"
+	endRun := "end_run"
+	var executed bool
+	agent, _ := NewAgent(Config{
+		Agent: agentir.AgentSpec{Name: "sec", Model: "m"},
+		Store: mem,
+		LLM: &scriptedLLM{steps: []llm.StreamResult{
+			{ToolCalls: []llm.ToolCall{{ID: "ap1", Name: "danger", Arguments: map[string]any{}}}},
+			{Text: "should-not-run"},
+		}},
+		Tools: map[string]ToolBinding{
+			"danger": {
+				Schema:  contract.ToolSchema{Name: "danger"},
+				Options: &agentir.ToolOptionsSpec{Approval: &always, OnDeny: &endRun, ClientTool: true},
+				Executor: funcExecutor(func(_ context.Context, _ contract.ToolCallRequest) (contract.ToolCallResult, error) {
+					executed = true
+					return contract.ToolCallResult{Output: "boom"}, nil
+				}),
+			},
+		},
+	})
+	return agent, &executed
+}
+
+// assertSpoofedResumeRejected checks continuation mismatch and spoofed Reason="client_tool" handling.
+func assertSpoofedResumeRejected(t *testing.T, agent *Agent, mem *store.MemoryStore, contID string, executed *bool) {
+	t.Helper()
+	if bad, _ := agent.Resume(context.Background(), contract.ResumeRequest{
+		SessionID: "sec1", ContinuationID: "wrong_id", Payload: map[string]any{"approved": true},
+	}, nil); bad.Status != contract.StatusFailed {
+		t.Fatalf("expected mismatch continuation rejection, got %+v", bad)
+	}
+	r2, err := agent.Resume(context.Background(), contract.ResumeRequest{
+		SessionID: "sec1", ContinuationID: contID, Reason: "client_tool", Payload: map[string]any{"output": "spoofed"},
+	}, nil)
+	if err != nil || r2.Status != contract.StatusFailed || r2.ErrorCode != "approval_denied" || *executed {
+		t.Fatalf("expected approval_denied on spoofed resume, got %+v err=%v executed=%v", r2, err, *executed)
+	}
+	rec, _ := mem.GetSession(context.Background(), "sec1")
+	if rec == nil || rec.Checkpoint != nil {
+		t.Fatalf("expected checkpoint cleared after terminal denial, got %+v", rec)
+	}
+}
+
+// TestHistoryPreservationAndDanglingToolCleanup verifies transcript retention under history:"none" and dangling tool stripping.
+func TestHistoryPreservationAndDanglingToolCleanup(t *testing.T) {
+	mem := store.NewMemoryStore()
+	_ = mem.PutSession(context.Background(), &contract.SessionRecord{
+		ID: "hs1",
+		Messages: []contract.Message{
+			{Role: "user", Content: []contract.ContentPart{{Type: "text", Text: "first"}}},
+			{Role: "assistant", Content: []contract.ContentPart{{Type: "tool_call", Data: map[string]any{"id": "dangling_1", "name": "x"}}}},
+		},
+		State: map[string]any{},
+	})
+	mock := &scriptedLLM{steps: []llm.StreamResult{{Text: "second reply"}}}
+	agent, _ := NewAgent(Config{
+		Agent: agentir.AgentSpec{Name: "h", Model: "m", History: "none"},
+		Store: mem,
+		LLM:   mock,
+	})
+	res, err := agent.Run(context.Background(), contract.RunRequest{RunID: "r2", SessionID: "hs1", Input: "second"}, nil)
+	if err != nil || res.Status != contract.StatusDone {
+		t.Fatalf("Run failed: %+v err=%v", res, err)
+	}
+	// Prompt window under history:"none" sees only current turn.
+	if len(mock.reqs[0].Messages) != 1 {
+		t.Fatalf("expected 1 prompt message under history:none, got %d", len(mock.reqs[0].Messages))
+	}
+	// Stored transcript keeps prior clean message, drops dangling tool_call, and appends turn 2.
+	rec, _ := mem.GetSession(context.Background(), "hs1")
+	if len(rec.Messages) != 3 {
+		t.Fatalf("expected 3 persisted transcript messages (dangling stripped), got %+v", rec.Messages)
+	}
+}

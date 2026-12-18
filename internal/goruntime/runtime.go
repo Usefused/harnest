@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/contract"
@@ -117,8 +118,9 @@ func (r *Runtime) assemble(ctx context.Context, opts BuildOptions) error {
 	return r.initServer(opts)
 }
 
-// Close shuts down active MCP connections and session store resources.
+// Close shuts down active MCP connections, closeable tools, external loops, and session store resources.
 func (r *Runtime) Close() error {
+	// Skip shutdown when receiver is nil during partial initialization.
 	if r == nil {
 		return nil
 	}
@@ -128,10 +130,42 @@ func (r *Runtime) Close() error {
 			firstErr = err
 		}
 	}
+	firstErr = closeClosableTools(r.Tools, firstErr)
+	firstErr = closeClosableRunnables(r.ExternalLoops, firstErr)
 	if closer, ok := r.Store.(interface{ Close() }); ok {
 		closer.Close()
 	}
 	if closer, ok := r.Store.(interface{ Close() error }); ok {
+		if err := closer.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+// closeClosableTools closes any tool executors implementing io.Closer and preserves the first error.
+func closeClosableTools(tools map[string]contract.ToolExecutor, firstErr error) error {
+	for _, exec := range tools {
+		closer, ok := exec.(io.Closer)
+		// Skip non-closeable tool executors.
+		if !ok || closer == nil {
+			continue
+		}
+		if err := closer.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+// closeClosableRunnables closes any external loop runnables implementing io.Closer and preserves the first error.
+func closeClosableRunnables(runnables map[string]contract.Runnable, firstErr error) error {
+	for _, run := range runnables {
+		closer, ok := run.(io.Closer)
+		// Skip non-closeable external loop runnables.
+		if !ok || closer == nil {
+			continue
+		}
 		if err := closer.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
@@ -178,7 +212,7 @@ func (r *Runtime) initTools(ctx context.Context, opts BuildOptions) error {
 	return nil
 }
 
-// resolveToolExecutor selects a NativeGoTools match, ToolFactory result, or HTTP executor.
+// resolveToolExecutor selects a NativeGoTools match, client-tool no-op, ToolFactory result, or HTTP executor.
 func resolveToolExecutor(ctx context.Context, id string, spec agentir.ToolSpec, baseDir string, opts BuildOptions) (contract.ToolExecutor, error) {
 	if exec, ok := opts.NativeGoTools[id]; ok {
 		return exec, nil
@@ -186,15 +220,20 @@ func resolveToolExecutor(ctx context.Context, id string, spec agentir.ToolSpec, 
 	if exec, ok := opts.NativeGoTools[spec.Name]; ok {
 		return exec, nil
 	}
+	// Client tools execute in the caller session and bypass server-side tool factories.
+	if spec.Options != nil && spec.Options.ClientTool {
+		return nil, nil
+	}
 	if opts.ToolFactory != nil {
 		return opts.ToolFactory(ctx, id, spec, baseDir)
 	}
 	if spec.Runtime.Kind == "http" && spec.Runtime.URL != nil && *spec.Runtime.URL != "" {
-		return &httpToolExecutor{url: *spec.Runtime.URL, hc: opts.HTTPClient}, nil
-	}
-	// Client tools execute in the caller session and do not require a server-side executor.
-	if spec.Options != nil && spec.Options.ClientTool {
-		return nil, nil
+		expanded := strings.TrimSpace(os.ExpandEnv(*spec.Runtime.URL))
+		// Reject HTTP tool URLs whose env placeholders expand to empty strings.
+		if expanded == "" {
+			return nil, fmt.Errorf("http tool %q url expanded to empty string", id)
+		}
+		return &httpToolExecutor{url: expanded, hc: opts.HTTPClient}, nil
 	}
 	return nil, fmt.Errorf("no executor registered for tool %q (kind=%q)", id, spec.Runtime.Kind)
 }
@@ -433,26 +472,69 @@ func (r *Runtime) initServer(opts BuildOptions) error {
 	return nil
 }
 
-// loadInstruction returns inline text or reads an instruction file safely inside baseDir.
+// loadInstruction returns inline text or reads an instruction file safely contained inside baseDir.
 func loadInstruction(baseDir string, spec *agentir.InstructionSpec) (string, error) {
+	// Skip missing instruction specs.
 	if spec == nil {
 		return "", nil
 	}
+	// Prefer inline instruction text when provided.
 	if spec.Inline != nil && *spec.Inline != "" {
 		return *spec.Inline, nil
 	}
+	// Return empty prompt when no instruction file path is declared.
 	if spec.File == nil || strings.TrimSpace(*spec.File) == "" {
 		return "", nil
 	}
 	target := *spec.File
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(baseDir, target)
+	// Reject absolute paths so agent specs cannot read arbitrary host files.
+	if filepath.IsAbs(target) {
+		return "", fmt.Errorf("instruction file path %q must be relative to base dir", target)
 	}
-	raw, err := os.ReadFile(target)
+	cleanPath, err := resolveContainedFile(baseDir, target)
+	if err != nil {
+		return "", err
+	}
+	raw, err := os.ReadFile(cleanPath)
 	if err != nil {
 		return "", err
 	}
 	return string(raw), nil
+}
+
+// resolveContainedFile verifies a relative file stays inside baseDir after cleaning and symlink resolution.
+func resolveContainedFile(baseDir, relPath string) (string, error) {
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve base dir: %w", err)
+	}
+	joined := filepath.Clean(filepath.Join(absBase, relPath))
+	if !isSubPath(absBase, joined) {
+		return "", fmt.Errorf("instruction file %q escapes base dir %q", relPath, absBase)
+	}
+	realBase, err := filepath.EvalSymlinks(absBase)
+	if err != nil {
+		return "", fmt.Errorf("resolve real base dir: %w", err)
+	}
+	realTarget, err := filepath.EvalSymlinks(joined)
+	if err != nil {
+		return "", err
+	}
+	// Enforce canonical containment after resolving symlinks to prevent symlink escapes.
+	if !isSubPath(realBase, realTarget) {
+		return "", fmt.Errorf("instruction file %q escapes base dir via symlink", relPath)
+	}
+	return realTarget, nil
+}
+
+// isSubPath reports whether target is equal to or nested beneath root.
+func isSubPath(root, target string) bool {
+	rel, err := filepath.Rel(root, target)
+	// Reject paths that traverse above root with "..".
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	return true
 }
 
 // mcpToolExecutor adapts an MCP Client tool call into contract.ToolExecutor.
@@ -472,14 +554,28 @@ type httpToolExecutor struct {
 	hc  *http.Client
 }
 
+const (
+	defaultHTTPToolTimeout = 30 * time.Second
+	maxHTTPToolBodyBytes   = 4 << 20 // 4 MiB
+)
+
 // Execute posts ToolCallRequest.Input as JSON to the configured tool URL.
 func (h *httpToolExecutor) Execute(ctx context.Context, call contract.ToolCallRequest) (contract.ToolCallResult, error) {
-	client := h.hc
-	if client == nil {
-		client = http.DefaultClient
+	targetURL := strings.TrimSpace(os.ExpandEnv(h.url))
+	// Reject blank URLs after environment expansion before constructing a request.
+	if targetURL == "" {
+		return contract.ToolCallResult{}, fmt.Errorf("http tool %q url is empty", call.Name)
 	}
-	body, _ := json.Marshal(call.Input)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.url, bytes.NewReader(body))
+	client := h.hc
+	// Bound outbound HTTP tool calls with a default timeout when no client is injected.
+	if client == nil {
+		client = &http.Client{Timeout: defaultHTTPToolTimeout}
+	}
+	body, err := json.Marshal(call.Input)
+	if err != nil {
+		return contract.ToolCallResult{}, fmt.Errorf("marshal http tool input: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {
 		return contract.ToolCallResult{}, err
 	}
@@ -489,7 +585,11 @@ func (h *httpToolExecutor) Execute(ctx context.Context, call contract.ToolCallRe
 		return contract.ToolCallResult{}, err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
+	// Bound response reads so an unbounded upstream body cannot exhaust memory.
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxHTTPToolBodyBytes))
+	if err != nil {
+		return contract.ToolCallResult{}, fmt.Errorf("read http tool response: %w", err)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return contract.ToolCallResult{IsErr: true, Error: fmt.Sprintf("http %d: %s", resp.StatusCode, raw)}, nil
 	}
@@ -508,10 +608,7 @@ type toolRunnable struct {
 
 // Run executes the unit tool and converts maps with state_delta or route into RunResult.
 func (t *toolRunnable) Run(ctx context.Context, req contract.RunRequest, _ contract.EmitFunc) (contract.RunResult, error) {
-	inputMap, ok := req.Input.(map[string]any)
-	if !ok {
-		inputMap = map[string]any{"input": req.Input, "state": req.State}
-	}
+	inputMap := buildUnitInputMap(req)
 	res, err := t.exec.Execute(ctx, contract.ToolCallRequest{
 		InvocationID: req.RunID,
 		CallID:       req.RunID,
@@ -526,21 +623,50 @@ func (t *toolRunnable) Run(ctx context.Context, req contract.RunRequest, _ contr
 	if res.IsErr {
 		return contract.RunResult{Status: contract.StatusFailed, ErrorCode: "unit_error", ErrorMessage: res.Error}, nil
 	}
-	delta := map[string]any{}
-	if m, ok := res.Output.(map[string]any); ok {
-		if sd, ok := m["state_delta"].(map[string]any); ok {
-			delta = sd
-		}
-		if r, ok := m["route"].(string); ok && r != "" {
-			delta["route"] = r
-		}
-	}
 	return contract.RunResult{
 		Status:     contract.StatusDone,
 		Text:       fmt.Sprint(res.Output),
 		Output:     res.Output,
-		StateDelta: delta,
+		StateDelta: extractUnitStateDelta(res.Output),
 	}, nil
+}
+
+// buildUnitInputMap preserves req.State alongside map or scalar inputs without mutating req.Input.
+func buildUnitInputMap(req contract.RunRequest) map[string]any {
+	rawMap, ok := req.Input.(map[string]any)
+	// Wrap non-map inputs with both input and state keys.
+	if !ok {
+		return map[string]any{"input": req.Input, "state": req.State}
+	}
+	copied := make(map[string]any, len(rawMap)+1)
+	for k, v := range rawMap {
+		copied[k] = v
+	}
+	// Preserve caller state when the input map does not explicitly supply a state field.
+	if _, hasState := copied["state"]; !hasState && req.State != nil {
+		copied["state"] = req.State
+	}
+	return copied
+}
+
+// extractUnitStateDelta copies state_delta and optional route without mutating the tool output map.
+func extractUnitStateDelta(output any) map[string]any {
+	delta := map[string]any{}
+	m, ok := output.(map[string]any)
+	// Return empty delta when tool output is not an object map.
+	if !ok {
+		return delta
+	}
+	if sd, ok := m["state_delta"].(map[string]any); ok {
+		for k, v := range sd {
+			delta[k] = v
+		}
+	}
+	// Copy route into the cloned delta so res.Output["state_delta"] stays unmutated.
+	if r, ok := m["route"].(string); ok && r != "" {
+		delta["route"] = r
+	}
+	return delta
 }
 
 // Resume returns an error since stateless unit tools do not suspend mid-call.

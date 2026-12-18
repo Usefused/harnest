@@ -3,6 +3,7 @@ package graph
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -180,4 +181,84 @@ func TestCycleRejection(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected cycle validation error")
 	}
+}
+
+// TestGraphParallelSuspendsAndIsolatedSessions verifies both parallel suspensions resume before join and receive isolated child SessionIDs.
+func TestGraphParallelSuspendsAndIsolatedSessions(t *testing.T) {
+	eng, seenSessions, joinRan := buildParallelSuspendGraph(t)
+	r1, err := eng.Run(context.Background(), contract.RunRequest{RunID: "gr", SessionID: "pg1", Input: "go"}, nil)
+	if err != nil || r1.Status != contract.StatusSuspended || r1.Suspend.ContinuationID != "ca" {
+		t.Fatalf("expected suspend on ca, got %+v err=%v", r1, err)
+	}
+	if seenSessions["a"] == seenSessions["b"] || seenSessions["a"] == "pg1" {
+		t.Fatalf("expected isolated per-node session IDs, got %+v", seenSessions)
+	}
+	assertParallelSuspendResumes(t, eng, joinRan)
+}
+
+// assertParallelSuspendResumes resumes both suspended sibling nodes and checks merged state deltas.
+func assertParallelSuspendResumes(t *testing.T, eng *Engine, joinRan *atomic.Int32) {
+	t.Helper()
+	r2, err := eng.Resume(context.Background(), contract.ResumeRequest{SessionID: "pg1", ContinuationID: "ca"}, nil)
+	if err != nil || r2.Status != contract.StatusSuspended || r2.Suspend.ContinuationID != "cb" {
+		t.Fatalf("expected second sibling suspend on cb, got %+v err=%v", r2, err)
+	}
+	r3, err := eng.Resume(context.Background(), contract.ResumeRequest{SessionID: "pg1", ContinuationID: "cb"}, nil)
+	if err != nil || r3.Status != contract.StatusDone || r3.StateDelta["a_done"] != true || r3.StateDelta["b_done"] != true || joinRan.Load() != 1 {
+		t.Fatalf("expected done after both resumes, got %+v err=%v", r3, err)
+	}
+}
+
+// buildParallelSuspendGraph creates a diamond DAG where both sibling nodes suspend for approval.
+func buildParallelSuspendGraph(t *testing.T) (*Engine, map[string]string, *atomic.Int32) {
+	t.Helper()
+	mem := store.NewMemoryStore()
+	_ = mem.PutSession(context.Background(), &contract.SessionRecord{ID: "pg1", State: map[string]any{"initial": "kept"}})
+	var mu sync.Mutex
+	seenSessions := map[string]string{}
+	var joinRan atomic.Int32
+	record := func(node, sid string) {
+		mu.Lock()
+		seenSessions[node] = sid
+		mu.Unlock()
+	}
+	eng, err := NewEngine(Config{
+		Store: mem,
+		Spec: agentir.GraphSpec{
+			Name:  "parallel_suspend",
+			Nodes: map[string]agentir.GraphNodeSpec{"a": {Kind: "agent"}, "b": {Kind: "agent"}, "join": {Kind: "join"}},
+			Edges: []agentir.GraphEdgeSpec{
+				{Source: "START", Target: "a"}, {Source: "START", Target: "b"},
+				{Source: "a", Target: "join"}, {Source: "b", Target: "join"}, {Source: "join", Target: "END"},
+			},
+		},
+		Nodes: map[string]contract.Runnable{
+			"a": &stubRunnable{
+				runFn: func(_ context.Context, req contract.RunRequest, _ contract.EmitFunc) (contract.RunResult, error) {
+					record("a", req.SessionID)
+					if req.State["initial"] != "kept" {
+						t.Errorf("expected initial store state loaded into node a")
+					}
+					return contract.RunResult{Status: contract.StatusSuspended, Suspend: &contract.SuspendInfo{Reason: "approval", ContinuationID: "ca"}}, nil
+				},
+				resumeFn: func(_ context.Context, _ contract.ResumeRequest, _ contract.EmitFunc) (contract.RunResult, error) {
+					return contract.RunResult{Status: contract.StatusDone, StateDelta: map[string]any{"a_done": true}}, nil
+				},
+			},
+			"b": &stubRunnable{
+				runFn: func(_ context.Context, req contract.RunRequest, _ contract.EmitFunc) (contract.RunResult, error) {
+					record("b", req.SessionID)
+					return contract.RunResult{Status: contract.StatusSuspended, Suspend: &contract.SuspendInfo{Reason: "approval", ContinuationID: "cb"}}, nil
+				},
+				resumeFn: func(_ context.Context, _ contract.ResumeRequest, _ contract.EmitFunc) (contract.RunResult, error) {
+					joinRan.Add(1)
+					return contract.RunResult{Status: contract.StatusDone, Text: "both-resumed", StateDelta: map[string]any{"b_done": true}}, nil
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	return eng, seenSessions, &joinRan
 }

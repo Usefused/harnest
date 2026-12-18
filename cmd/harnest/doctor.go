@@ -51,11 +51,17 @@ func (a *application) newDoctorCommand() *cobra.Command {
 
 // runDoctor reports the selected environment without installing dependencies.
 func (a *application) runDoctor(command *cobra.Command, arguments []string, framework string) error {
-	if framework != "" && !frameworks.Known(framework) {
-		return fmt.Errorf("--framework must be %s", frameworks.Choices())
+	if framework != "" && framework != nativeFrameworkName && !frameworks.Known(framework) {
+		return fmt.Errorf("--framework must be %s, or %s", frameworks.Choices(), nativeFrameworkName)
 	}
 	writer := command.OutOrStdout()
 	fmt.Fprintf(writer, "[ok] Go CLI: harnest %s\n", a.version)
+	// Handle built-in native Go runtime checks without requiring a synced Python environment.
+	if isNativeDoctorTarget(arguments, framework) {
+		fmt.Fprintf(writer, "[ok] Framework: %s (native Go runtime)\n", nativeFrameworkName)
+		fmt.Fprintln(writer, "Fused is ready.")
+		return nil
+	}
 	python, framework, err := a.doctorPython(arguments, framework)
 	if err != nil {
 		fmt.Fprintf(writer, "[fail] Python runtime: %v\n", err)
@@ -84,6 +90,25 @@ func (a *application) runDoctor(command *cobra.Command, arguments []string, fram
 	}
 	fmt.Fprintln(writer, "Harnest is ready.")
 	return nil
+}
+
+// isNativeDoctorTarget reports whether doctor is targeting the built-in native Go runtime.
+func isNativeDoctorTarget(arguments []string, explicitFramework string) bool {
+	if explicitFramework == nativeFrameworkName {
+		return true
+	}
+	if explicitFramework != "" {
+		return false
+	}
+	directory, err := doctorProjectDirectory(arguments)
+	if err != nil || directory == "" {
+		return false
+	}
+	bundle, err := loadAgentBundle(directory)
+	if err != nil {
+		return false
+	}
+	return isNativeGoBundle(bundle)
 }
 
 // doctorPython detects the project while preserving explicit interpreter choices.

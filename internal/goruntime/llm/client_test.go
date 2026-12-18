@@ -279,3 +279,56 @@ func TestRetryOn429And503(t *testing.T) {
 		t.Fatalf("expected single failed attempt on 400, err=%v hits=%d", err, badHits.Load())
 	}
 }
+
+// TestProviderCoalescingThinkingAndJSON200Error verifies parallel tool coalescing, thinking constraints, and JSON-on-200 errors.
+func TestProviderCoalescingThinkingAndJSON200Error(t *testing.T) {
+	msgs := []contract.Message{
+		{Role: "user", Content: []contract.ContentPart{{Type: "text", Text: "run tools"}}},
+		{Role: "assistant", Content: []contract.ContentPart{
+			{Type: "tool_call", Data: map[string]any{"id": "c1", "name": "t1", "arguments": map[string]any{}}},
+			{Type: "tool_call", Data: map[string]any{"id": "c2", "name": "t2", "arguments": map[string]any{}}},
+		}},
+		{Role: "tool", Name: "t1", ToolCallID: "c1", Content: []contract.ContentPart{{Type: "text", Text: "r1"}}},
+		{Role: "tool", Name: "t2", ToolCallID: "c2", Content: []contract.ContentPart{{Type: "text", Text: "r2"}}},
+	}
+	anthMsgs := convertAnthropicMessages(msgs)
+	if len(anthMsgs) != 3 || len(anthMsgs[2]["content"].([]map[string]any)) != 2 {
+		t.Fatalf("expected coalesced Anthropic tool_result turn, got %+v", anthMsgs)
+	}
+	gemMsgs := convertGeminiContents(msgs)
+	if len(gemMsgs) != 3 || len(gemMsgs[2]["parts"].([]map[string]any)) != 2 {
+		t.Fatalf("expected coalesced Gemini functionResponse turn, got %+v", gemMsgs)
+	}
+	// Anthropic extended thinking must omit temperature and top_p.
+	temp := 0.7
+	topP := 0.9
+	payload := map[string]any{}
+	applyAnthropicGeneration(payload, ModelConfig{Thinking: true, Temperature: &temp, TopP: &topP}, 2048)
+	if _, hasTemp := payload["temperature"]; hasTemp {
+		t.Fatalf("expected temperature omitted when thinking enabled")
+	}
+	// Chat accumulator must not concatenate repeated function names.
+	acc := &chatAccumulator{calls: make(map[int]*ToolCall), maxIndex: -1}
+	acc.applyToolDelta(chatToolCallDelta{Index: 0, ID: "1", Function: struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	}{Name: "ping", Arguments: "{"}})
+	acc.applyToolDelta(chatToolCallDelta{Index: 0, Function: struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	}{Name: "ping", Arguments: "}"}})
+	if got := acc.result().ToolCalls[0].Name; got != "ping" {
+		t.Fatalf("expected non-duplicated tool name ping, got %q", got)
+	}
+	// HTTP 200 JSON error body must surface as an error rather than silent empty stream.
+	jsonSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"error":{"message":"bad key"}}`)
+	}))
+	defer jsonSrv.Close()
+	if _, err := NewHTTPClient(jsonSrv.Client()).Stream(context.Background(), StreamRequest{
+		Model: ModelConfig{APIStyle: APIStyleChatCompletions, Model: "m", BaseURL: jsonSrv.URL, MaxAttempts: 1},
+	}, nil); err == nil {
+		t.Fatalf("expected error on HTTP 200 JSON body")
+	}
+}

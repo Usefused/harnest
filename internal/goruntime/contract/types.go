@@ -1,7 +1,13 @@
 // Package contract defines the shared execution interfaces and canonical turn types for the Go native runtime.
 package contract
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+// ErrSuspendPending signals that an approval or client-tool callback must suspend execution for async resume.
+var ErrSuspendPending = errors.New("suspend pending")
 
 // Status represents the terminal outcome of a Runnable turn.
 type Status string
@@ -71,6 +77,7 @@ type ResumeRequest struct {
 	Reason         string         `json:"reason"`
 	State          map[string]any `json:"state,omitempty"`
 	Payload        map[string]any `json:"payload,omitempty"`
+	Tools          []ToolSchema   `json:"tools,omitempty"`
 	Principal      Principal      `json:"principal,omitempty"`
 }
 

@@ -97,31 +97,49 @@ func registerSkill(absBase, id string, spec agentir.SkillSpec) (registeredSkill,
 	}, nil
 }
 
-// resolveSkillLocation maps a relative or contained skill path to its root directory and SKILL.md file.
+// resolveSkillLocation maps a relative or contained absolute skill path to its root directory and SKILL.md file.
 func resolveSkillLocation(absBase, rawPath string) (string, string, error) {
 	// Reject blank skill paths before joining paths.
 	if strings.TrimSpace(rawPath) == "" {
 		return "", "", fmt.Errorf("path must be non-empty")
 	}
-	target := rawPath
+	target := filepath.Clean(rawPath)
 	// Resolve relative skill paths under the bundle base directory.
-	if !filepath.IsAbs(rawPath) {
+	if !filepath.IsAbs(target) {
 		var err error
-		target, err = safeJoinUnder(absBase, rawPath)
+		target, err = safeJoinUnder(absBase, target)
 		if err != nil {
 			return "", "", err
 		}
+	} else {
+		// Enforce lexical and symlink containment for absolute skill paths as well.
+		if err := ensureContained(absBase, target); err != nil {
+			return "", "", err
+		}
+		if err := checkSymlinkContainment(absBase, target); err != nil {
+			return "", "", err
+		}
 	}
+	skillDir, mdPath := deriveSkillPaths(target)
+	// Verify the resolved SKILL.md path also remains contained within absBase.
+	if err := checkSymlinkContainment(absBase, mdPath); err != nil {
+		return "", "", err
+	}
+	return skillDir, mdPath, nil
+}
+
+// deriveSkillPaths selects the skill root directory and SKILL.md file path from a validated target path.
+func deriveSkillPaths(target string) (string, string) {
 	info, err := os.Stat(target)
 	// When target exists and is a directory, load SKILL.md inside it.
 	if err == nil && info.IsDir() {
-		return target, filepath.Join(target, "SKILL.md"), nil
+		return target, filepath.Join(target, "SKILL.md")
 	}
 	// When path ends with .md, treat its parent directory as the skill root.
 	if strings.EqualFold(filepath.Ext(target), ".md") {
-		return filepath.Dir(target), target, nil
+		return filepath.Dir(target), target
 	}
-	return target, filepath.Join(target, "SKILL.md"), nil
+	return target, filepath.Join(target, "SKILL.md")
 }
 
 // Summaries returns sorted concise metadata summaries for the requested skill names (or all when nil).
@@ -172,6 +190,10 @@ func (l *Loader) summaryDescription(entry registeredSkill) string {
 	if strings.TrimSpace(entry.spec.Description) != "" {
 		return entry.spec.Description
 	}
+	// Re-check symlink containment before reading SKILL.md in case files changed after registration.
+	if err := checkSymlinkContainment(l.baseDir, entry.mdPath); err != nil {
+		return ""
+	}
 	raw, err := os.ReadFile(entry.mdPath)
 	// Return empty description gracefully if SKILL.md is unreadable at summary time.
 	if err != nil {
@@ -211,6 +233,10 @@ func (l *Loader) Load(name string) (LoadedSkill, error) {
 	// Reject unknown skill names explicitly.
 	if !ok {
 		return LoadedSkill{}, fmt.Errorf("unknown skill %q", name)
+	}
+	// Re-validate SKILL.md containment right before reading to guard against post-init symlink swaps.
+	if err := checkSymlinkContainment(l.baseDir, entry.mdPath); err != nil {
+		return LoadedSkill{}, fmt.Errorf("read skill %q: %w", name, err)
 	}
 	raw, err := os.ReadFile(entry.mdPath)
 	// Surface missing or unreadable SKILL.md files.

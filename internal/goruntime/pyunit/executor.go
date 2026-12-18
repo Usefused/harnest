@@ -27,9 +27,14 @@ const (
 	defaultTimeout = 30 * time.Second
 	// maxStderrBytes retains the tail of worker stderr for crash diagnostics.
 	maxStderrBytes = 64 * 1024
+	// maxProtocolLineBytes caps NDJSON stdout frames at 4 MiB to match the unit protocol limit.
+	maxProtocolLineBytes = 4 * 1024 * 1024
 	// shutdownGracePeriod bounds how long Close waits for stdin-EOF exit before killing.
 	shutdownGracePeriod = 2 * time.Second
 )
+
+// errLineTooLong signals that a worker stdout frame exceeded maxProtocolLineBytes.
+var errLineTooLong = errors.New("python unit worker stdout frame exceeded 4 MiB limit")
 
 // Config configures a supervised Python unit worker executor.
 type Config struct {
@@ -56,18 +61,20 @@ type Executor struct {
 }
 
 type workerProcess struct {
-	cmd     *exec.Cmd
-	stdin   io.WriteCloser
-	writeMu sync.Mutex
-	pendMu  sync.Mutex
-	pending map[string]pendingCall
-	done    chan struct{}
-	dead    bool
-	stderr  *tailBuffer
+	cmd      *exec.Cmd
+	stdin    io.WriteCloser
+	writeMu  sync.Mutex
+	pendMu   sync.Mutex
+	pending  map[string]pendingCall
+	done     chan struct{}
+	dead     bool
+	fatalErr error
+	stderr   *tailBuffer
 }
 
 type pendingCall struct {
 	ctx  context.Context
+	call contract.ToolCallRequest
 	resp chan protocolFrame
 }
 
@@ -148,7 +155,10 @@ func (e *Executor) Execute(ctx context.Context, call contract.ToolCallRequest) (
 	}
 	reqID := "req-" + strconv.FormatInt(e.seq.Add(1), 10)
 	respCh := make(chan protocolFrame, 1)
-	w.registerPending(reqID, callCtx, respCh)
+	// Reject immediately if the worker exited between ensureWorker and pending registration.
+	if err := w.registerPending(reqID, callCtx, call, respCh); err != nil {
+		return contract.ToolCallResult{}, err
+	}
 
 	reqBytes, err := e.encodeInvokeRequest(reqID, callCtx, call)
 	if err != nil {
@@ -160,7 +170,7 @@ func (e *Executor) Execute(ctx context.Context, call contract.ToolCallRequest) (
 		w.removePending(reqID)
 		return contract.ToolCallResult{}, fmt.Errorf("write request to python worker: %w", err)
 	}
-	return awaitResponse(callCtx, w, reqID, respCh)
+	return e.awaitResponse(callCtx, w, reqID, respCh)
 }
 
 // withEffectiveTimeout ensures callCtx has a deadline bounded by timeout.
@@ -175,8 +185,8 @@ func withEffectiveTimeout(ctx context.Context, timeout time.Duration) (context.C
 	return context.WithTimeout(ctx, timeout)
 }
 
-// awaitResponse waits for either the worker's response frame, worker exit, or context cancellation.
-func awaitResponse(
+// awaitResponse waits for the response frame, worker exit, or context cancellation.
+func (e *Executor) awaitResponse(
 	ctx context.Context,
 	w *workerProcess,
 	reqID string,
@@ -188,10 +198,25 @@ func awaitResponse(
 			return contract.ToolCallResult{}, w.exitError()
 		}
 		return frameToResult(frame)
+	case <-w.done:
+		w.removePending(reqID)
+		return contract.ToolCallResult{}, w.exitError()
 	case <-ctx.Done():
 		w.removePending(reqID)
+		// Recycle and kill stuck workers on timeout/cancellation so blocked Python threads cannot pile up.
+		e.recycleWorker(w)
+		w.forceKill()
 		return contract.ToolCallResult{}, fmt.Errorf("python unit call aborted: %w", ctx.Err())
 	}
+}
+
+// recycleWorker detaches w from the executor if it is still the active worker process.
+func (e *Executor) recycleWorker(w *workerProcess) {
+	e.mu.Lock()
+	if e.worker == w {
+		e.worker = nil
+	}
+	e.mu.Unlock()
 }
 
 // frameToResult converts a decoded protocol outcome frame into contract.ToolCallResult.
@@ -350,17 +375,19 @@ func (e *Executor) workerArgs() []string {
 	return args
 }
 
-// workerEnv builds the isolated subprocess environment with HARNEST_UNIT_MODE=serve and PYTHONPATH.
+// workerEnv inherits the host environment while letting explicit overrides, mode, and PYTHONPATH win.
 func (e *Executor) workerEnv() []string {
 	envMap := map[string]string{}
-	for _, key := range []string{"PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "TZ"} {
-		if val, ok := os.LookupEnv(key); ok {
-			envMap[key] = val
+	// Inherit host environment so DATABASE_URL, API keys, proxies, SSL certs, and Windows system vars persist.
+	for _, entry := range os.Environ() {
+		if k, v, ok := strings.Cut(entry, "="); ok {
+			envMap[k] = v
 		}
 	}
 	for k, v := range e.cfg.Env {
 		envMap[k] = v
 	}
+	// Always force serve mode regardless of caller or host environment settings.
 	envMap["HARNEST_UNIT_MODE"] = "serve"
 	if pyPath := e.buildPythonPath(envMap["PYTHONPATH"]); pyPath != "" {
 		envMap["PYTHONPATH"] = pyPath
@@ -388,7 +415,7 @@ func (e *Executor) buildPythonPath(existing string) string {
 	return strings.Join(parts, string(filepath.ListSeparator))
 }
 
-// readWorkerLoop consumes NDJSON lines from worker stdout and routes responses or reverse calls.
+// readWorkerLoop consumes bounded NDJSON lines from worker stdout and routes responses or reverse calls.
 func (e *Executor) readWorkerLoop(w *workerProcess, stdout io.ReadCloser) {
 	defer func() {
 		_ = w.cmd.Wait()
@@ -397,10 +424,19 @@ func (e *Executor) readWorkerLoop(w *workerProcess, stdout io.ReadCloser) {
 	}()
 	reader := bufio.NewReaderSize(stdout, 64*1024)
 	for {
-		line, err := reader.ReadBytes('\n')
+		line, err := readBoundedLine(reader, maxProtocolLineBytes)
+		// Abort and recycle immediately on oversize stdout frames.
+		if errors.Is(err, errLineTooLong) {
+			e.failWorkerProtocol(w, err)
+			return
+		}
 		trimmed := bytes.TrimSpace(line)
+		// Abort and recycle on corrupted/malformed frames instead of silently dropping them.
 		if len(trimmed) > 0 {
-			e.handleWorkerLine(w, trimmed)
+			if lineErr := e.handleWorkerLine(w, trimmed); lineErr != nil {
+				e.failWorkerProtocol(w, lineErr)
+				return
+			}
 		}
 		if err != nil {
 			return
@@ -408,24 +444,83 @@ func (e *Executor) readWorkerLoop(w *workerProcess, stdout io.ReadCloser) {
 	}
 }
 
-// handleWorkerLine decodes one NDJSON protocol frame and routes calls vs final outcomes.
-func (e *Executor) handleWorkerLine(w *workerProcess, raw []byte) {
-	var frame protocolFrame
-	if err := json.Unmarshal(raw, &frame); err != nil {
-		return
+// readBoundedLine reads one newline-delimited frame while capping buffered size at maxBytes.
+func readBoundedLine(reader *bufio.Reader, maxBytes int) ([]byte, error) {
+	var buf []byte
+	for {
+		chunk, err := reader.ReadSlice('\n')
+		// Reject lines that exceed the protocol cap before allocating unbounded memory.
+		if len(buf)+len(chunk) > maxBytes {
+			return nil, errLineTooLong
+		}
+		buf = append(buf, chunk...)
+		// BufferFull means more bytes remain before the trailing newline.
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		return buf, err
+	}
+}
+
+// failWorkerProtocol records a fatal protocol error, detaches the worker, and kills it.
+func (e *Executor) failWorkerProtocol(w *workerProcess, err error) {
+	w.setFatalError(err)
+	e.recycleWorker(w)
+	w.killProcess()
+}
+
+// handleWorkerLine decodes and validates one NDJSON protocol frame and routes calls vs final outcomes.
+func (e *Executor) handleWorkerLine(w *workerProcess, raw []byte) error {
+	frame, err := decodeProtocolFrame(raw)
+	if err != nil {
+		return err
 	}
 	// Dispatch mid-call reverse requests asynchronously so stdout reading never stalls.
 	if frame.Call != nil {
-		callCtx := w.lookupContext(frame.ID)
-		go e.handleReverseCall(callCtx, w, frame)
-		return
+		entry, ok := w.lookupPending(frame.ID)
+		// Reject reverse callbacks for unknown or already-expired request IDs.
+		if !ok || entry.ctx == nil {
+			go w.writeReverseError(frame.ID, frame.Call.Seq, "unknown or expired request id", "cancelled")
+			return nil
+		}
+		go e.handleReverseCall(entry, w, frame)
+		return nil
 	}
 	w.deliverResponse(frame)
+	return nil
+}
+
+// decodeProtocolFrame parses raw JSON into a protocolFrame and validates required outcome/call fields.
+func decodeProtocolFrame(raw []byte) (protocolFrame, error) {
+	var rawMap map[string]json.RawMessage
+	// Verify the frame is a valid JSON object so key presence (including done:null) is detectable.
+	if err := json.Unmarshal(raw, &rawMap); err != nil || rawMap == nil {
+		return protocolFrame{}, fmt.Errorf("python unit worker emitted invalid JSON frame: %s", truncateFrame(raw))
+	}
+	var frame protocolFrame
+	if err := json.Unmarshal(raw, &frame); err != nil {
+		return protocolFrame{}, fmt.Errorf("python unit worker emitted malformed protocol frame: %w", err)
+	}
+	_, frame.HasDone = rawMap["done"]
+	// Reject empty or unrecognized frames that carry no terminal outcome or reverse call.
+	if !frame.HasDone && frame.Suspend == nil && frame.Failed == nil && frame.Call == nil {
+		return protocolFrame{}, fmt.Errorf("python unit worker emitted malformed frame missing done/suspend/failed/call")
+	}
+	return frame, nil
+}
+
+// truncateFrame shortens corrupted stdout lines for error diagnostics.
+func truncateFrame(raw []byte) string {
+	const limit = 256
+	if len(raw) <= limit {
+		return string(raw)
+	}
+	return string(raw[:limit]) + "..."
 }
 
 // handleReverseCall executes a unit's reverse call via HarnessCallbacks and writes the reply frame.
-func (e *Executor) handleReverseCall(ctx context.Context, w *workerProcess, frame protocolFrame) {
-	reply := e.dispatchReverseCall(ctx, frame)
+func (e *Executor) handleReverseCall(entry pendingCall, w *workerProcess, frame protocolFrame) {
+	reply := e.dispatchReverseCall(entry, frame)
 	envelope := map[string]any{
 		"v":     1,
 		"id":    frame.ID,
@@ -438,8 +533,22 @@ func (e *Executor) handleReverseCall(ctx context.Context, w *workerProcess, fram
 	_ = w.writeLine(encoded)
 }
 
-// dispatchReverseCall routes `tool.call`, `storage.call`, and direct state/journal ops to HarnessCallbacks.
-func (e *Executor) dispatchReverseCall(ctx context.Context, frame protocolFrame) map[string]any {
+// writeReverseError emits a structured error reply for a rejected reverse call.
+func (w *workerProcess) writeReverseError(reqID string, seq int64, message, kind string) {
+	envelope := map[string]any{
+		"v":     1,
+		"id":    reqID,
+		"reply": reverseError(seq, message, kind),
+	}
+	encoded, err := json.Marshal(envelope)
+	if err != nil {
+		return
+	}
+	_ = w.writeLine(encoded)
+}
+
+// dispatchReverseCall routes `tool.call` and `storage.call` ops to HarnessCallbacks.
+func (e *Executor) dispatchReverseCall(entry pendingCall, frame protocolFrame) map[string]any {
 	seq := frame.Call.Seq
 	if e.cfg.Callbacks == nil {
 		return reverseError(seq, "harness callbacks unavailable", "unavailable")
@@ -448,16 +557,16 @@ func (e *Executor) dispatchReverseCall(ctx context.Context, frame protocolFrame)
 	args := frame.Call.Args
 	switch op {
 	case "tool.call":
-		return e.handleToolCall(ctx, seq, args)
+		return e.handleToolCall(entry, seq, args)
 	case "storage.call":
-		return e.handleStorageCall(ctx, seq, args)
+		return e.handleStorageCall(entry, seq, args)
 	default:
 		return reverseError(seq, fmt.Sprintf("unsupported reverse op %q", op), "not_found")
 	}
 }
 
-// handleToolCall invokes a nested tool via HarnessCallbacks.CallTool.
-func (e *Executor) handleToolCall(ctx context.Context, seq int64, args map[string]any) map[string]any {
+// handleToolCall invokes a nested tool via HarnessCallbacks.CallTool preserving caller metadata.
+func (e *Executor) handleToolCall(entry pendingCall, seq int64, args map[string]any) map[string]any {
 	name, _ := args["name"].(string)
 	if name == "" {
 		return reverseError(seq, "tool.call requires args.name", "error")
@@ -466,9 +575,13 @@ func (e *Executor) handleToolCall(ctx context.Context, seq int64, args map[strin
 	if input == nil {
 		input = map[string]any{}
 	}
-	res, err := e.cfg.Callbacks.CallTool(ctx, contract.ToolCallRequest{
-		Name:  name,
-		Input: input,
+	res, err := e.cfg.Callbacks.CallTool(entry.ctx, contract.ToolCallRequest{
+		InvocationID: entry.call.InvocationID,
+		CallID:       entry.call.CallID,
+		SessionID:    entry.call.SessionID,
+		Name:         name,
+		Input:        input,
+		Principal:    entry.call.Principal,
 	})
 	if err != nil {
 		return reverseError(seq, err.Error(), "error")
@@ -480,10 +593,25 @@ func (e *Executor) handleToolCall(ctx context.Context, seq int64, args map[strin
 }
 
 // handleStorageCall maps `storage.call` methods onto HarnessCallbacks state and journal operations.
-func (e *Executor) handleStorageCall(ctx context.Context, seq int64, args map[string]any) map[string]any {
+func (e *Executor) handleStorageCall(entry pendingCall, seq int64, args map[string]any) map[string]any {
 	method, _ := args["method"].(string)
 	callArgs, _ := args["args"].(map[string]any)
-	sessionID, _ := callArgs["session_id"].(string)
+	sessionID, err := resolveSessionID(entry.call.SessionID, callArgs)
+	// Reject cross-session storage overrides when the active call belongs to a session.
+	if err != nil {
+		return reverseError(seq, err.Error(), "forbidden")
+	}
+	return e.dispatchStorageMethod(entry.ctx, seq, method, sessionID, callArgs)
+}
+
+// dispatchStorageMethod invokes the matching state or journal callback for a validated session.
+func (e *Executor) dispatchStorageMethod(
+	ctx context.Context,
+	seq int64,
+	method string,
+	sessionID string,
+	callArgs map[string]any,
+) map[string]any {
 	switch method {
 	case "get_state", "state.get":
 		state, err := e.cfg.Callbacks.GetState(ctx, sessionID)
@@ -512,6 +640,18 @@ func (e *Executor) handleStorageCall(ctx context.Context, seq int64, args map[st
 	}
 }
 
+// resolveSessionID locks storage calls to the active call's session ID when one is set.
+func resolveSessionID(active string, args map[string]any) (string, error) {
+	if sid, ok := args["session_id"].(string); ok && sid != "" {
+		// Prevent cross-session reads/writes when an active call already carries a session ID.
+		if active != "" && sid != active {
+			return "", fmt.Errorf("cross-session access denied: requested %q, active session is %q", sid, active)
+		}
+		return sid, nil
+	}
+	return active, nil
+}
+
 // reverseError constructs a protocol v1 error reply payload for a reverse call.
 func reverseError(seq int64, message, kind string) map[string]any {
 	return map[string]any{
@@ -520,11 +660,21 @@ func reverseError(seq int64, message, kind string) map[string]any {
 	}
 }
 
-// registerPending records an in-flight request channel and context by correlation ID.
-func (w *workerProcess) registerPending(id string, ctx context.Context, ch chan protocolFrame) {
+// registerPending records an in-flight request unless the worker has already exited.
+func (w *workerProcess) registerPending(
+	id string,
+	ctx context.Context,
+	call contract.ToolCallRequest,
+	ch chan protocolFrame,
+) error {
 	w.pendMu.Lock()
-	w.pending[id] = pendingCall{ctx: ctx, resp: ch}
-	w.pendMu.Unlock()
+	defer w.pendMu.Unlock()
+	// Prevent registering new requests after readWorkerLoop has marked the worker dead.
+	if w.dead {
+		return w.exitErrorLocked()
+	}
+	w.pending[id] = pendingCall{ctx: ctx, call: call, resp: ch}
+	return nil
 }
 
 // removePending clears an outstanding request entry after cancellation or timeout.
@@ -534,16 +684,21 @@ func (w *workerProcess) removePending(id string) {
 	w.pendMu.Unlock()
 }
 
-// lookupContext retrieves the active call context for a request ID, defaulting to Background.
-func (w *workerProcess) lookupContext(id string) context.Context {
+// lookupPending retrieves the active pending call metadata for a request ID.
+func (w *workerProcess) lookupPending(id string) (pendingCall, bool) {
 	w.pendMu.Lock()
 	entry, ok := w.pending[id]
 	w.pendMu.Unlock()
-	// Bind reverse calls to the originating request context while still in flight.
-	if ok && entry.ctx != nil {
-		return entry.ctx
+	return entry, ok
+}
+
+// setFatalError stores the first fatal protocol error reported by readWorkerLoop.
+func (w *workerProcess) setFatalError(err error) {
+	w.pendMu.Lock()
+	if w.fatalErr == nil {
+		w.fatalErr = err
 	}
-	return context.Background()
+	w.pendMu.Unlock()
 }
 
 // deliverResponse resolves and closes the waiting channel for a matching request ID.
@@ -589,8 +744,19 @@ func (w *workerProcess) writeLine(raw []byte) error {
 	return err
 }
 
-// exitError builds an error summarizing an unexpected worker exit and captured stderr.
+// exitError builds an error summarizing an unexpected worker exit, fatal protocol error, or stderr.
 func (w *workerProcess) exitError() error {
+	w.pendMu.Lock()
+	defer w.pendMu.Unlock()
+	return w.exitErrorLocked()
+}
+
+// exitErrorLocked builds the worker exit error while w.pendMu is already held.
+func (w *workerProcess) exitErrorLocked() error {
+	// Prefer fatal protocol framing errors over generic exit diagnostics.
+	if w.fatalErr != nil {
+		return w.fatalErr
+	}
 	detail := strings.TrimSpace(w.stderr.String())
 	// Include captured worker stderr tail when non-empty for crash diagnosis.
 	if detail != "" {
@@ -599,17 +765,38 @@ func (w *workerProcess) exitError() error {
 	return errors.New("python unit worker exited unexpectedly")
 }
 
+// closeStdin safely closes worker stdin under writeMu to avoid racing with writeLine.
+func (w *workerProcess) closeStdin() {
+	w.writeMu.Lock()
+	defer w.writeMu.Unlock()
+	if w.stdin != nil {
+		_ = w.stdin.Close()
+	}
+}
+
+// killProcess terminates the underlying OS process if it has started.
+func (w *workerProcess) killProcess() {
+	if w.cmd != nil && w.cmd.Process != nil {
+		_ = w.cmd.Process.Kill()
+	}
+}
+
+// forceKill immediately closes stdin, kills the worker process, and waits for reader exit.
+func (w *workerProcess) forceKill() {
+	w.closeStdin()
+	w.killProcess()
+	<-w.done
+}
+
 // shutdown closes worker stdin to request clean exit, killing the process after grace timeout.
 func (w *workerProcess) shutdown() error {
-	_ = w.stdin.Close()
+	w.closeStdin()
 	select {
 	case <-w.done:
 		return nil
 	case <-time.After(shutdownGracePeriod):
 		// Force-kill stubborn worker processes after the graceful stdin-EOF window expires.
-		if w.cmd.Process != nil {
-			_ = w.cmd.Process.Kill()
-		}
+		w.killProcess()
 		<-w.done
 		return nil
 	}

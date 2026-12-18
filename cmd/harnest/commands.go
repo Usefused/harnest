@@ -338,7 +338,10 @@ func (o serveOptions) validateReload() error {
 // serveBundle lends the workspace for eval capture; only reload enables general editing.
 func (a *application) serveBundle(command *cobra.Command, bundle engine.Bundle, options serveOptions) error {
 	// Serve native Go bundles directly in-process via goruntime without Python framework setup.
-	if isNativeGoBundle(bundle) && !options.reload {
+	if isNativeGoBundle(bundle) {
+		if options.reload {
+			return fmt.Errorf("--reload is not supported for native Go (harnest) bundles; restart harnest serve after edits")
+		}
 		return a.serveNativeBundle(command, bundle, options)
 	}
 	assets, releaseAssets, err := stagePlayground()

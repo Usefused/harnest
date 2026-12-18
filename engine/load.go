@@ -386,17 +386,24 @@ func applyDeclarativeRuntimeDefaults(directory string, config *AgentConfig, doc 
 			config.Spec.Runtime.Packaging = "none"
 		}
 	}
-	// Reject unknown packaging modes early.
-	switch config.Spec.Runtime.Packaging {
+	return validateRuntimePackaging(directory, config.Spec.Runtime.Packaging, doc.Runtime.Python.Required, config.Spec.Entrypoint)
+}
+
+// validateRuntimePackaging checks allowed packaging modes and rejects "none" when Python is required.
+func validateRuntimePackaging(directory, packaging string, pythonRequired bool, reason string) error {
+	// Reject unknown packaging modes early while allowing empty strings to take bundle defaults.
+	switch packaging {
+	case "":
+		return nil
 	case "none", "host", "embedded", "container":
+		// Contradictory packaging "none" cannot execute Python bundles, python_unit tools, hooks, or stdio Python loops.
+		if pythonRequired && packaging == "none" {
+			return fmt.Errorf("%s/config.yaml: spec.runtime.packaging cannot be %q when %s requires Python", directory, "none", reason)
+		}
+		return nil
 	default:
-		return fmt.Errorf("%s/config.yaml: unsupported spec.runtime.packaging %q", directory, config.Spec.Runtime.Packaging)
+		return fmt.Errorf("%s/config.yaml: unsupported spec.runtime.packaging %q", directory, packaging)
 	}
-	// Contradictory packaging "none" cannot run python_unit tools, hooks, or Python external loops.
-	if doc.Runtime.Python.Required && config.Spec.Runtime.Packaging == "none" {
-		return fmt.Errorf("%s/config.yaml: spec.runtime.packaging cannot be %q when %s requires Python", directory, "none", config.Spec.Entrypoint)
-	}
-	return nil
 }
 
 // validateDeclarativeConfig validates config.yaml fields for a declarative agent.yaml bundle.
@@ -552,7 +559,8 @@ func validateFrameworkRuntime(directory string, config AgentConfig) error {
 	if !pythonPattern.MatchString(config.Spec.Runtime.Version) {
 		return fmt.Errorf("%s/config.yaml: unsupported Python version %q", directory, config.Spec.Runtime.Version)
 	}
-	return nil
+	// Python module:symbol bundles always require Python unless packaged via host, embedded, or container.
+	return validateRuntimePackaging(directory, config.Spec.Runtime.Packaging, true, config.Spec.Entrypoint)
 }
 
 func validateSecrets(directory string, config AgentConfig) error {

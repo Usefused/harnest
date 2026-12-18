@@ -66,13 +66,14 @@ type RunPayload struct {
 
 // ResumePayload encodes a LoopProtocol v1 resume request body.
 type ResumePayload struct {
-	RunID          string         `json:"run_id"`
-	SessionID      string         `json:"session_id,omitempty"`
-	ContinuationID string         `json:"continuation_id"`
-	Reason         string         `json:"reason"`
-	State          map[string]any `json:"state,omitempty"`
-	Payload        map[string]any `json:"payload,omitempty"`
-	Ctx            *RunContext    `json:"ctx,omitempty"`
+	RunID          string                `json:"run_id"`
+	SessionID      string                `json:"session_id,omitempty"`
+	ContinuationID string                `json:"continuation_id"`
+	Reason         string                `json:"reason"`
+	State          map[string]any        `json:"state,omitempty"`
+	Payload        map[string]any        `json:"payload,omitempty"`
+	Tools          []contract.ToolSchema `json:"tools,omitempty"`
+	Ctx            *RunContext           `json:"ctx,omitempty"`
 }
 
 // DonePayload encodes a successful terminal loop response.
@@ -193,6 +194,7 @@ func buildResumeEnvelope(reqID string, req contract.ResumeRequest, callbackURL s
 			Reason:         req.Reason,
 			State:          req.State,
 			Payload:        req.Payload,
+			Tools:          req.Tools,
 			Ctx:            ctxInfo,
 		},
 	}
@@ -305,13 +307,18 @@ func dispatchCallback(ctx context.Context, cb contract.HarnessCallbacks, meta ru
 
 // callToolCallback executes a Fused-owned tool callback and formats its reply frame.
 func callToolCallback(ctx context.Context, cb contract.HarnessCallbacks, meta runMeta, call map[string]any) ReplyPayload {
+	sessionID, err := effectiveSessionID(call, meta)
+	// Reject cross-session callback overrides before invoking any tool.
+	if err != nil {
+		return errorReply("forbidden", err.Error())
+	}
 	name := stringField(call, "name")
 	callID := stringField(call, "call_id")
 	input := mapField(call, "input")
 	res, err := cb.CallTool(ctx, contract.ToolCallRequest{
 		InvocationID: meta.RunID,
 		CallID:       callID,
-		SessionID:    effectiveSessionID(call, meta),
+		SessionID:    sessionID,
 		Name:         name,
 		Input:        input,
 		Principal:    meta.Principal,
@@ -333,13 +340,18 @@ func callToolCallback(ctx context.Context, cb contract.HarnessCallbacks, meta ru
 
 // callApprovalCallback forwards an approval prompt to contract.HarnessCallbacks.
 func callApprovalCallback(ctx context.Context, cb contract.HarnessCallbacks, meta runMeta, call map[string]any) ReplyPayload {
+	sessionID, err := effectiveSessionID(call, meta)
+	// Reject cross-session callback overrides before requesting approval.
+	if err != nil {
+		return errorReply("forbidden", err.Error())
+	}
 	toolName := stringField(call, "tool_name")
 	// Accept "name" as fallback if a loop populates name instead of tool_name.
 	if toolName == "" {
 		toolName = stringField(call, "name")
 	}
 	decision, err := cb.RequestApproval(ctx, contract.ApprovalRequest{
-		SessionID: effectiveSessionID(call, meta),
+		SessionID: sessionID,
 		RunID:     meta.RunID,
 		ToolName:  toolName,
 		CallID:    stringField(call, "call_id"),
@@ -358,8 +370,13 @@ func callApprovalCallback(ctx context.Context, cb contract.HarnessCallbacks, met
 
 // callClientToolCallback forwards a browser/client-side tool request to contract.HarnessCallbacks.
 func callClientToolCallback(ctx context.Context, cb contract.HarnessCallbacks, meta runMeta, call map[string]any) ReplyPayload {
+	sessionID, err := effectiveSessionID(call, meta)
+	// Reject cross-session callback overrides before invoking client tools.
+	if err != nil {
+		return errorReply("forbidden", err.Error())
+	}
 	res, err := cb.RequestClientTool(ctx, contract.ClientToolRequest{
-		SessionID: effectiveSessionID(call, meta),
+		SessionID: sessionID,
 		RunID:     meta.RunID,
 		CallID:    stringField(call, "call_id"),
 		Name:      stringField(call, "name"),
@@ -378,7 +395,12 @@ func callClientToolCallback(ctx context.Context, cb contract.HarnessCallbacks, m
 
 // callStateGetCallback reads current session state for the active session.
 func callStateGetCallback(ctx context.Context, cb contract.HarnessCallbacks, meta runMeta, call map[string]any) ReplyPayload {
-	state, err := cb.GetState(ctx, effectiveSessionID(call, meta))
+	sessionID, err := effectiveSessionID(call, meta)
+	// Reject cross-session state reads before querying the store.
+	if err != nil {
+		return errorReply("forbidden", err.Error())
+	}
+	state, err := cb.GetState(ctx, sessionID)
 	// Surface store lookup errors rather than silently returning empty state.
 	if err != nil {
 		return errorReply("state_error", err.Error())
@@ -388,7 +410,12 @@ func callStateGetCallback(ctx context.Context, cb contract.HarnessCallbacks, met
 
 // callJournalGetCallback reads a durable journal key for replay-safe side effects.
 func callJournalGetCallback(ctx context.Context, cb contract.HarnessCallbacks, meta runMeta, call map[string]any) ReplyPayload {
-	val, found, err := cb.GetJournal(ctx, effectiveSessionID(call, meta), stringField(call, "key"))
+	sessionID, err := effectiveSessionID(call, meta)
+	// Reject cross-session journal reads before querying the store.
+	if err != nil {
+		return errorReply("forbidden", err.Error())
+	}
+	val, found, err := cb.GetJournal(ctx, sessionID, stringField(call, "key"))
 	// Surface journal storage errors cleanly to the loop.
 	if err != nil {
 		return errorReply("journal_error", err.Error())
@@ -401,7 +428,12 @@ func callJournalGetCallback(ctx context.Context, cb contract.HarnessCallbacks, m
 
 // callJournalPutCallback writes a durable journal entry for the active session.
 func callJournalPutCallback(ctx context.Context, cb contract.HarnessCallbacks, meta runMeta, call map[string]any) ReplyPayload {
-	err := cb.PutJournal(ctx, effectiveSessionID(call, meta), stringField(call, "key"), call["value"])
+	sessionID, err := effectiveSessionID(call, meta)
+	// Reject cross-session journal writes before mutating durable state.
+	if err != nil {
+		return errorReply("forbidden", err.Error())
+	}
+	err = cb.PutJournal(ctx, sessionID, stringField(call, "key"), call["value"])
 	// Report persistence failures so loops do not assume durability succeeded.
 	if err != nil {
 		return errorReply("journal_error", err.Error())
@@ -409,13 +441,25 @@ func callJournalPutCallback(ctx context.Context, cb contract.HarnessCallbacks, m
 	return ReplyPayload{OK: true, Output: map[string]any{"stored": true}}
 }
 
-// effectiveSessionID returns the callback's explicit session_id or falls back to the run's session.
-func effectiveSessionID(call map[string]any, meta runMeta) string {
-	// Prefer explicit session override when provided on the callback frame.
-	if sid := stringField(call, "session_id"); sid != "" {
-		return sid
+// defaultRunID falls back to the envelope request id when a caller omits RunID so cancel always correlates.
+func defaultRunID(runID string, reqID string) string {
+	if runID != "" {
+		return runID
 	}
-	return meta.SessionID
+	return reqID
+}
+
+// effectiveSessionID locks callbacks to the active run session and rejects cross-session overrides.
+func effectiveSessionID(call map[string]any, meta runMeta) (string, error) {
+	sid := stringField(call, "session_id")
+	// Reject explicit session overrides that diverge from the active run's session.
+	if sid != "" && meta.SessionID != "" && sid != meta.SessionID {
+		return "", fmt.Errorf("callback session_id %q does not match active session %q", sid, meta.SessionID)
+	}
+	if sid != "" {
+		return sid, nil
+	}
+	return meta.SessionID, nil
 }
 
 // stringField extracts a string value from a dynamic JSON map, returning "" when absent or non-string.

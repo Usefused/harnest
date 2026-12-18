@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -21,6 +22,8 @@ import (
 
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/contract"
+	"harnest.dev/harnest/internal/goruntime/mcp"
+	"harnest.dev/harnest/internal/goruntime/store"
 )
 
 // TestE2EHybridPythonAuthoringViaIREmit compiles real agent.py + tools/*.py via ir_emit and serves HTTP /responses.
@@ -414,4 +417,89 @@ type nativeFuncTool func(context.Context, contract.ToolCallRequest) (contract.To
 // Execute invokes the test function directly as a contract.ToolExecutor.
 func (f nativeFuncTool) Execute(ctx context.Context, call contract.ToolCallRequest) (contract.ToolCallResult, error) {
 	return f(ctx, call)
+}
+
+// TestWiredCallbacksSuspendAndMissingState verifies ErrSuspendPending returns and nil-safe GetState behavior.
+func TestWiredCallbacksSuspendAndMissingState(t *testing.T) {
+	rt := &Runtime{
+		Document:   &agentir.Document{},
+		Tools:      map[string]contract.ToolExecutor{},
+		MCPClients: map[string]*mcp.Client{},
+	}
+	cb := &wiredCallbacks{rt: &rt}
+	// Approval and client-tool callbacks must wrap contract.ErrSuspendPending when no custom handler is set.
+	if _, err := cb.RequestApproval(context.Background(), contract.ApprovalRequest{ToolName: "refund"}); !errors.Is(err, contract.ErrSuspendPending) {
+		t.Fatalf("expected ErrSuspendPending from RequestApproval, got %v", err)
+	}
+	if _, err := cb.RequestClientTool(context.Background(), contract.ClientToolRequest{Name: "prompt"}); !errors.Is(err, contract.ErrSuspendPending) {
+		t.Fatalf("expected ErrSuspendPending from RequestClientTool, got %v", err)
+	}
+	// Missing session store must yield an empty state map without panicking.
+	state, err := cb.GetState(context.Background(), "missing")
+	if err != nil || len(state) != 0 {
+		t.Fatalf("expected empty state map for nil store, got state=%v err=%v", state, err)
+	}
+	// Verify empty session lookup against real MemoryStore also returns empty map safely.
+	rt.Store = store.NewMemoryStore()
+	state, err = cb.GetState(context.Background(), "does-not-exist")
+	if err != nil || len(state) != 0 {
+		t.Fatalf("expected empty state map for missing session, got state=%v err=%v", state, err)
+	}
+}
+
+// TestBuildBuiltinToolExecutorClientToolAndHTTPEnv verifies client-tool short-circuit and HTTP URL env expansion.
+func TestBuildBuiltinToolExecutorClientToolAndHTTPEnv(t *testing.T) {
+	t.Setenv("TEST_HTTP_TOOL_URL", "")
+	emptyURL := "${TEST_HTTP_TOOL_URL}"
+	// Client tools must short-circuit to (nil, nil) without attempting HTTP URL validation.
+	exec, err := buildBuiltinToolExecutor(context.Background(), &agentir.Document{}, agentir.ToolSpec{
+		Name:    "browser_tool",
+		Options: &agentir.ToolOptionsSpec{ClientTool: true},
+		Runtime: agentir.ToolRuntimeSpec{Kind: "http", URL: &emptyURL},
+	}, "", nil, nil, nil)
+	if err != nil || exec != nil {
+		t.Fatalf("expected client tool short-circuit (nil, nil), got exec=%v err=%v", exec, err)
+	}
+	// Non-client HTTP tool whose env var expands to empty string must fail explicitly.
+	if _, err := buildBuiltinToolExecutor(context.Background(), &agentir.Document{}, agentir.ToolSpec{
+		Name:    "bad_http",
+		Runtime: agentir.ToolRuntimeSpec{Kind: "http", URL: &emptyURL},
+	}, "", nil, nil, nil); err == nil {
+		t.Fatalf("expected error for empty expanded HTTP tool URL")
+	}
+}
+
+// TestExposedToolsRunnablePopulatesResume verifies exposed tools are injected on both Run and Resume.
+func TestExposedToolsRunnablePopulatesResume(t *testing.T) {
+	var seenRun, seenResume int
+	inner := &captureToolsRunnable{
+		onRun:    func(req contract.RunRequest) { seenRun = len(req.Tools) },
+		onResume: func(req contract.ResumeRequest) { seenResume = len(req.Tools) },
+	}
+	doc := &agentir.Document{
+		Tools: map[string]agentir.ToolSpec{"t1": {Name: "tool_one"}},
+	}
+	wrapped := &exposedToolsRunnable{inner: inner, doc: doc}
+	_, _ = wrapped.Run(context.Background(), contract.RunRequest{}, nil)
+	_, _ = wrapped.Resume(context.Background(), contract.ResumeRequest{}, nil)
+	if seenRun != 1 || seenResume != 1 {
+		t.Fatalf("expected 1 exposed tool on Run and Resume, got run=%d resume=%d", seenRun, seenResume)
+	}
+}
+
+type captureToolsRunnable struct {
+	onRun    func(contract.RunRequest)
+	onResume func(contract.ResumeRequest)
+}
+
+// Run records the RunRequest passed to the inner runnable.
+func (c *captureToolsRunnable) Run(_ context.Context, req contract.RunRequest, _ contract.EmitFunc) (contract.RunResult, error) {
+	c.onRun(req)
+	return contract.RunResult{Status: contract.StatusDone}, nil
+}
+
+// Resume records the ResumeRequest passed to the inner runnable.
+func (c *captureToolsRunnable) Resume(_ context.Context, req contract.ResumeRequest, _ contract.EmitFunc) (contract.RunResult, error) {
+	c.onResume(req)
+	return contract.RunResult{Status: contract.StatusDone}, nil
 }

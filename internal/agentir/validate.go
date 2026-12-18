@@ -259,8 +259,8 @@ func validateAgentLoop(id string, loop *LoopSpec) error {
 			return fmt.Errorf("agent %q: loop.%s must be >= 1", id, check.name)
 		}
 	}
-	// Compaction trigger ratio must lie within (0, 1] when configured.
-	if loop.Compaction != nil && (loop.Compaction.TriggerRatio <= 0 || loop.Compaction.TriggerRatio > 1) {
+	// Compaction trigger ratio must lie within (0, 1] when compaction is enabled.
+	if loop.Compaction != nil && loop.Compaction.Enabled && (loop.Compaction.TriggerRatio <= 0 || loop.Compaction.TriggerRatio > 1) {
 		return fmt.Errorf("agent %q: loop.compaction.triggerRatio must be in (0, 1]", id)
 	}
 	return nil
@@ -294,6 +294,9 @@ func validateGraphSpec(d *Document, id string, graph GraphSpec) error {
 		return err
 	}
 	if err := validateGraphEdges(id, graph.Nodes, graph.Edges); err != nil {
+		return err
+	}
+	if err := validateGraphCycles(id, graph.Nodes, graph.Edges); err != nil {
 		return err
 	}
 	return validateGraphReachability(id, graph.Nodes, graph.Edges)
@@ -375,18 +378,64 @@ func validateGraphEdges(graphID string, nodes map[string]GraphNodeSpec, edges []
 	return validateJoinIncomingEdges(graphID, nodes, incoming)
 }
 
-// validateGraphEdgeEndpoints checks that edge source and target point to valid nodes or START.
+// validateGraphEdgeEndpoints checks that edge source and target point to valid nodes, START, or END.
 func validateGraphEdgeEndpoints(graphID string, nodes map[string]GraphNodeSpec, edge GraphEdgeSpec) error {
 	// Edge source must be START or a declared graph node.
 	if edge.Source != "START" {
 		if _, ok := nodes[edge.Source]; !ok {
 			return fmt.Errorf("graph %q: edge references unknown source %q", graphID, edge.Source)
 		}
+	} else if edge.Route != nil {
+		// Disallow routed edges leaving START because no prior node produced a route value.
+		return fmt.Errorf("graph %q: edge from START to %q cannot specify route", graphID, edge.Target)
 	}
-	// Edge target must be a declared graph node (START cannot be targeted).
-	if _, ok := nodes[edge.Target]; !ok {
-		return fmt.Errorf("graph %q: edge references unknown target %q", graphID, edge.Target)
+	// Exempt END sentinel as a terminal edge target; all other targets must be declared nodes.
+	if edge.Target != "END" {
+		if _, ok := nodes[edge.Target]; !ok {
+			return fmt.Errorf("graph %q: edge references unknown target %q", graphID, edge.Target)
+		}
 	}
+	return nil
+}
+
+// validateGraphCycles rejects directed cycles among graph nodes using three-color DFS.
+func validateGraphCycles(graphID string, nodes map[string]GraphNodeSpec, edges []GraphEdgeSpec) error {
+	adj := make(map[string][]string, len(nodes)+1)
+	for _, edge := range edges {
+		// Skip terminal END edges because END has no outgoing transitions.
+		if edge.Target == "END" {
+			continue
+		}
+		adj[edge.Source] = append(adj[edge.Source], edge.Target)
+	}
+	// Track 0=unvisited, 1=visiting, 2=visited across nodes.
+	state := make(map[string]int, len(nodes)+1)
+	for nodeID := range nodes {
+		if state[nodeID] != 0 {
+			continue
+		}
+		if err := visitGraphDFS(graphID, nodeID, adj, state); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// visitGraphDFS traverses outgoing edges and fails when encountering an active ancestor.
+func visitGraphDFS(graphID, nodeID string, adj map[string][]string, state map[string]int) error {
+	state[nodeID] = 1
+	for _, next := range adj[nodeID] {
+		// Encountering an active ancestor indicates a graph cycle.
+		if state[next] == 1 {
+			return fmt.Errorf("graph %q: cycle detected involving edge %q -> %q", graphID, nodeID, next)
+		}
+		if state[next] == 0 {
+			if err := visitGraphDFS(graphID, next, adj, state); err != nil {
+				return err
+			}
+		}
+	}
+	state[nodeID] = 2
 	return nil
 }
 
@@ -413,6 +462,10 @@ func validateGraphReachability(graphID string, nodes map[string]GraphNodeSpec, e
 		cur := queue[0]
 		queue = queue[1:]
 		for _, next := range adj[cur] {
+			// Skip END sentinel because it is a terminal sink, not a declared node.
+			if next == "END" {
+				continue
+			}
 			if !visited[next] {
 				visited[next] = true
 				queue = append(queue, next)
@@ -523,9 +576,13 @@ func validateToolOptions(id string, opts *ToolOptionsSpec) error {
 	if opts == nil {
 		return nil
 	}
-	// Restrict onDeny to the two documented denial recovery behaviors.
-	if opts.OnDeny != nil && *opts.OnDeny != "tell_model" && *opts.OnDeny != "fail" {
-		return fmt.Errorf("tool %q: unsupported options.onDeny %q", id, *opts.OnDeny)
+	// Restrict onDeny to the supported denial recovery behaviors.
+	if opts.OnDeny != nil {
+		switch *opts.OnDeny {
+		case "tell_model", "fail", "end_run":
+		default:
+			return fmt.Errorf("tool %q: unsupported options.onDeny %q", id, *opts.OnDeny)
+		}
 	}
 	// Require positive timeouts when explicitly configured.
 	if opts.TimeoutSeconds != nil && *opts.TimeoutSeconds < 1 {
@@ -687,15 +744,19 @@ func documentUsesPython(d *Document) bool {
 	return false
 }
 
-// isPythonExternalLoop reports whether an external loop targets a Python framework or interpreter.
+// isPythonExternalLoop reports whether a local stdio external loop targets a Python framework or interpreter.
 func isPythonExternalLoop(loop ExternalLoopSpec) bool {
+	// Remote http_sse and unix loops run outside the local runtime and do not require local Python.
+	if loop.Transport.Kind != "stdio" {
+		return false
+	}
 	fw := strings.ToLower(strings.TrimSpace(loop.Framework))
 	// Registered built-in frameworks and explicit python targets require Python runtime packaging.
 	if frameworks.Known(fw) || fw == "python" {
 		return true
 	}
 	// Check stdio command executable name for python/uv invocations.
-	if loop.Transport.Kind == "stdio" && len(loop.Transport.Command) > 0 {
+	if len(loop.Transport.Command) > 0 {
 		cmd := strings.ToLower(loop.Transport.Command[0])
 		if strings.Contains(cmd, "python") || strings.HasSuffix(cmd, "/uv") || cmd == "uv" {
 			return true

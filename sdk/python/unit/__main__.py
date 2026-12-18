@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import argparse
 import os
-from typing import Sequence
+import sys
+from typing import BinaryIO, Sequence
 
 from . import serve_protocol
 from .loader import load_units
@@ -39,6 +40,21 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _isolate_protocol_stdout() -> BinaryIO | None:
+    """Duplicate OS fd 1 for NDJSON protocol output and redirect fd 1 and sys.stdout to stderr."""
+    # Skip fd duplication only when running under a non-OS fake stream (e.g. in-process test capture).
+    if not hasattr(sys.stdout, "fileno") or not hasattr(sys.stderr, "fileno"):
+        return None
+    try:
+        sys.stdout.flush()
+        proto_fd = os.dup(1)
+        os.dup2(2, 1)
+        sys.stdout = sys.stderr
+        return os.fdopen(proto_fd, "wb")
+    except OSError:
+        return None
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Load configured Python units and serve protocol v1 requests on stdin/stdout."""
     args = _parse_args(argv)
@@ -48,8 +64,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     targets = _resolve_targets(args)
     if not targets:
         raise SystemExit("unit worker requires at least one target (--module, --entrypoint, or positional spec)")
-    units = load_units(targets, alias=args.name or None)
-    serve_protocol(units)
+    # Isolate protocol stdout BEFORE load_units() so import-time prints cannot corrupt NDJSON frames.
+    proto_out = _isolate_protocol_stdout()
+    try:
+        units = load_units(targets, alias=args.name or None)
+        serve_protocol(units, stdout=proto_out)
+    finally:
+        if proto_out is not None:
+            proto_out.close()
     return 0
 
 

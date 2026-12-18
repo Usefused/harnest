@@ -80,11 +80,14 @@ func (c *Client) bootstrap(ctx context.Context, allow, deny []string) error {
 	return nil
 }
 
-// listAllTools iterates paginated tools/list calls until nextCursor is exhausted.
+const maxToolsListPages = 100
+
+// listAllTools iterates paginated tools/list calls until nextCursor is exhausted, guarding against cursor loops.
 func (c *Client) listAllTools(ctx context.Context) ([]mcpTool, error) {
 	var all []mcpTool
 	cursor := ""
-	for {
+	seen := make(map[string]bool)
+	for pageNum := 0; pageNum < maxToolsListPages; pageNum++ {
 		params := map[string]any{}
 		// Include pagination cursor only on subsequent pages.
 		if cursor != "" {
@@ -103,8 +106,14 @@ func (c *Client) listAllTools(ctx context.Context) ([]mcpTool, error) {
 		if page.NextCursor == "" {
 			return all, nil
 		}
+		// Abort if the server repeats a cursor to prevent infinite pagination loops.
+		if seen[page.NextCursor] {
+			return nil, fmt.Errorf("mcp tools/list repeated cursor %q", page.NextCursor)
+		}
+		seen[page.NextCursor] = true
 		cursor = page.NextCursor
 	}
+	return nil, fmt.Errorf("mcp tools/list exceeded max pages (%d)", maxToolsListPages)
 }
 
 // Tools returns a copy of the discovered and policy-filtered tool schemas.

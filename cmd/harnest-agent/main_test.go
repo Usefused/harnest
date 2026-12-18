@@ -48,3 +48,18 @@ func TestParseOptionsWatchStdinEnvAndErrors(t *testing.T) {
 		t.Fatal("invalid boolean value for --watch-stdin was accepted")
 	}
 }
+
+// TestParseNativeServeAndRunFlags verifies help handling, -- separator, and extra positional rejection.
+func TestParseNativeServeAndRunFlags(t *testing.T) {
+	serveCfg, err := parseNativeServeFlags([]string{"--help"})
+	if err != nil || !serveCfg.help {
+		t.Fatalf("expected serve --help flag, got (%+v, %v)", serveCfg, err)
+	}
+	runCfg, err := parseNativeRunFlags([]string{"--session", "s1", "--", "-literal-message"})
+	if err != nil || runCfg.session != "s1" || runCfg.message != "-literal-message" {
+		t.Fatalf("unexpected run flags after --: (%+v, %v)", runCfg, err)
+	}
+	if _, err := parseNativeRunFlags([]string{"first", "second"}); err == nil {
+		t.Fatal("expected extra positional argument in run to fail")
+	}
+}

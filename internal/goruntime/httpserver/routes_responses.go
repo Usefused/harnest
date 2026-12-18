@@ -4,11 +4,19 @@ package httpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"harnest.dev/harnest/internal/goruntime/contract"
+)
+
+var (
+	errContinuationNotFound = errors.New("continuation not found")
+	errReasonMismatch       = errors.New("continuation reason mismatch")
 )
 
 // mountResponseRoutes registers /responses, polling, and interactive continuation resume routes.
@@ -43,6 +51,16 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := parseResponseRequest(r.Context(), raw)
+	// Resolve continuation metadata before checking ownership or emitting SSE headers.
+	if req.ContinuationID != "" {
+		if !s.resolveResumeTarget(w, principal, &req) {
+			return
+		}
+	}
+	priorCount, ok := s.checkSessionAccess(w, r, req.SessionID, principal)
+	if !ok {
+		return
+	}
 	release, acquired := s.acquireSlot(r.Context())
 	if !acquired {
 		writeErrorJSON(w, http.StatusServiceUnavailable, "server busy or request cancelled")
@@ -51,17 +69,63 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	defer release()
 
 	if req.Stream {
-		s.serveResponseSSE(w, r, principal, req)
+		s.serveResponseSSE(w, r, principal, req, priorCount)
 		return
 	}
-	res, err := s.executeTurn(r.Context(), principal, req, nil)
+	runCtx, cancel := s.withRequestTimeout(r.Context())
+	defer cancel()
+	res, err := s.executeTurn(runCtx, principal, req, nil)
 	if err != nil {
-		writeErrorJSON(w, http.StatusInternalServerError, err.Error())
+		s.writeTurnError(w, err)
 		return
+	}
+	// Persist messages for runnables (such as external loops or unit-only graphs) that do not write transcripts.
+	if req.ContinuationID == "" {
+		s.persistTurnMessages(runCtx, principal, req.SessionID, req.Input, res, priorCount)
 	}
 	wire := s.buildResponseJSON(req.RunID, req.SessionID, principal.UserID, req.Metadata, res)
-	s.recordResponse(req.RunID, wire)
+	s.recordResponse(req.RunID, principal.UserID, req.SessionID, wire)
 	writeJSON(w, http.StatusOK, wire)
+}
+
+// resolveResumeTarget validates continuation ownership and reason while hydrating stored RunID/SessionID.
+func (s *Server) resolveResumeTarget(w http.ResponseWriter, principal contract.Principal, req *parsedResponseReq) bool {
+	pending, found := s.lookupContinuation(req.ContinuationID)
+	if !found {
+		return true
+	}
+	// Hide continuations owned by other principals with 404 to prevent IDOR probing.
+	if pending.UserID != principal.UserID {
+		writeErrorJSON(w, http.StatusNotFound, "Continuation not found")
+		return false
+	}
+	// Reject callers trying to resume an approval continuation as a client_tool (or vice versa).
+	if req.Reason != "" && req.Reason != pending.Reason {
+		writeErrorJSON(w, http.StatusBadRequest, fmt.Sprintf("continuation reason mismatch: expected %q", pending.Reason))
+		return false
+	}
+	req.SessionID = pending.SessionID
+	req.RunID = pending.RunID
+	if req.Reason == "" {
+		req.Reason = pending.Reason
+	}
+	if len(req.State) == 0 {
+		req.State = pending.State
+	}
+	return true
+}
+
+// writeTurnError maps continuation sentinel errors to 400/404 and unexpected failures to 500.
+func (s *Server) writeTurnError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errContinuationNotFound) {
+		writeErrorJSON(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if errors.Is(err, errReasonMismatch) {
+		writeErrorJSON(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeErrorJSON(w, http.StatusInternalServerError, err.Error())
 }
 
 // parseResponseRequest extracts canonical turn parameters from a POST /responses JSON map.
@@ -115,49 +179,63 @@ func (s *Server) executeTurn(ctx context.Context, principal contract.Principal, 
 
 // resumeTurn resolves stored continuation metadata and invokes Runnable.Resume.
 func (s *Server) resumeTurn(ctx context.Context, principal contract.Principal, req parsedResponseReq, emit contract.EmitFunc) (contract.RunResult, error) {
-	pending, found := s.lookupContinuation(req.ContinuationID)
-	sessID := req.SessionID
-	runID := req.RunID
-	reason := req.Reason
-	state := req.State
-	// Rehydrate stored session, run, and checkpoint state when caller passed only continuationId.
-	if found {
-		if pending.UserID != "" && pending.UserID != principal.UserID {
-			return contract.RunResult{}, fmt.Errorf("continuation %q not found", req.ContinuationID)
-		}
-		sessID = pending.SessionID
-		runID = pending.RunID
-		if reason == "" {
-			reason = pending.Reason
-		}
-		if len(state) == 0 {
-			state = pending.State
-		}
+	resumeReq, err := s.prepareResumeRequest(principal, req)
+	if err != nil {
+		return contract.RunResult{}, err
 	}
-	res, err := s.runnable.Resume(ctx, contract.ResumeRequest{
-		RunID:          runID,
-		SessionID:      sessID,
-		ContinuationID: req.ContinuationID,
-		Reason:         reason,
-		State:          state,
-		Payload:        req.Payload,
-		Principal:      principal,
-	}, emit)
-	if err == nil && res.Status != contract.StatusSuspended {
+	res, err := s.runnable.Resume(ctx, resumeReq, emit)
+	newContID := ""
+	if res.Status == contract.StatusSuspended && res.Suspend != nil {
+		newContID = res.Suspend.ContinuationID
+	}
+	// Delete the consumed continuation whenever the turn finishes or advances to a new continuation ID.
+	if err == nil && newContID != req.ContinuationID {
 		s.deleteContinuation(req.ContinuationID)
 	}
 	return res, err
 }
 
-// serveResponseSSE streams response.created, incremental deltas, and terminal response.completed frames.
-func (s *Server) serveResponseSSE(w http.ResponseWriter, r *http.Request, principal contract.Principal, req parsedResponseReq) {
+// prepareResumeRequest validates stored continuation ownership/reason and hydrates ResumeRequest fields.
+func (s *Server) prepareResumeRequest(principal contract.Principal, req parsedResponseReq) (contract.ResumeRequest, error) {
+	resumeReq := contract.ResumeRequest{
+		RunID:          req.RunID,
+		SessionID:      req.SessionID,
+		ContinuationID: req.ContinuationID,
+		Reason:         req.Reason,
+		State:          req.State,
+		Payload:        req.Payload,
+		Principal:      principal,
+	}
+	pending, found := s.lookupContinuation(req.ContinuationID)
+	if !found {
+		return resumeReq, nil
+	}
+	if pending.UserID != principal.UserID {
+		return contract.ResumeRequest{}, errContinuationNotFound
+	}
+	if resumeReq.Reason != "" && resumeReq.Reason != pending.Reason {
+		return contract.ResumeRequest{}, errReasonMismatch
+	}
+	resumeReq.SessionID = pending.SessionID
+	resumeReq.RunID = pending.RunID
+	resumeReq.Reason = firstNonEmptyStr(resumeReq.Reason, pending.Reason)
+	if len(resumeReq.State) == 0 {
+		resumeReq.State = pending.State
+	}
+	return resumeReq, nil
+}
+
+// serveResponseSSE streams response.created, incremental deltas, and terminal response.completed frames safely under mutex.
+func (s *Server) serveResponseSSE(w http.ResponseWriter, r *http.Request, principal contract.Principal, req parsedResponseReq, priorCount int) {
 	flusher, _ := w.(http.Flusher)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
 
+	var writeMu sync.Mutex
 	seq := 0
+	writeMu.Lock()
 	writeSSEFrame(w, flusher, "response.created", map[string]any{
 		"type":       "response.created",
 		"sequence":   seq,
@@ -166,9 +244,13 @@ func (s *Server) serveResponseSSE(w http.ResponseWriter, r *http.Request, princi
 		"metadata":   req.Metadata,
 	})
 	seq++
+	writeMu.Unlock()
 
 	var collected []contract.StreamEvent
 	emit := func(ev contract.StreamEvent) {
+		// Serialize concurrent emits from parallel graph nodes or tool batches.
+		writeMu.Lock()
+		defer writeMu.Unlock()
 		collected = append(collected, ev)
 		if name, payload, ok := translateStreamEvent(ev, seq, req.RunID, req.SessionID); ok {
 			writeSSEFrame(w, flusher, name, payload)
@@ -177,6 +259,8 @@ func (s *Server) serveResponseSSE(w http.ResponseWriter, r *http.Request, princi
 	}
 
 	res, err := s.executeTurn(r.Context(), principal, req, emit)
+	writeMu.Lock()
+	defer writeMu.Unlock()
 	if err != nil {
 		writeSSEFrame(w, flusher, "error", map[string]any{
 			"type":       "error",
@@ -186,6 +270,9 @@ func (s *Server) serveResponseSSE(w http.ResponseWriter, r *http.Request, princi
 			"error":      err.Error(),
 		})
 		return
+	}
+	if req.ContinuationID == "" {
+		s.persistTurnMessages(r.Context(), principal, req.SessionID, req.Input, res, priorCount)
 	}
 	s.emitTerminalSSE(w, flusher, &seq, req, principal.UserID, res, collected)
 }
@@ -217,7 +304,7 @@ func (s *Server) emitTerminalSSE(w http.ResponseWriter, flusher http.Flusher, se
 		*seq++
 		wire["sequence"] = *seq
 	}
-	s.recordResponse(req.RunID, wire)
+	s.recordResponse(req.RunID, userID, req.SessionID, wire)
 	writeSSEFrame(w, flusher, "response.completed", wire)
 }
 
@@ -271,20 +358,22 @@ func (s *Server) buildResponseJSON(runID, sessionID, userID string, meta map[str
 	return out
 }
 
-// handleGetResponse returns a previously recorded response status payload.
+// handleGetResponse returns a previously recorded response owned by the authenticated principal.
 func (s *Server) handleGetResponse(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.authenticate(w, r); !ok {
+	principal, ok := s.authenticate(w, r)
+	if !ok {
 		return
 	}
 	id := r.PathValue("id")
 	s.mu.RLock()
-	rec, ok := s.responses[id]
+	entry, ok := s.responses[id]
 	s.mu.RUnlock()
-	if !ok {
+	// Hide missing and cross-user response records with HTTP 404.
+	if !ok || entry.UserID != principal.UserID {
 		writeErrorJSON(w, http.StatusNotFound, "Response not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, rec)
+	writeJSON(w, http.StatusOK, entry.Payload)
 }
 
 // handleApprovalResume handles POST /approvals/{id} to continue a suspended approval boundary.
@@ -311,6 +400,9 @@ func (s *Server) handleContinuationEndpoint(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
+	if _, ok := s.checkSessionAccess(w, r, req.SessionID, principal); !ok {
+		return
+	}
 	release, acquired := s.acquireSlot(r.Context())
 	if !acquired {
 		writeErrorJSON(w, http.StatusServiceUnavailable, "server busy or request cancelled")
@@ -318,17 +410,19 @@ func (s *Server) handleContinuationEndpoint(w http.ResponseWriter, r *http.Reque
 	}
 	defer release()
 
-	res, err := s.resumeTurn(r.Context(), principal, req, nil)
+	runCtx, cancel := s.withRequestTimeout(r.Context())
+	defer cancel()
+	res, err := s.resumeTurn(runCtx, principal, req, nil)
 	if err != nil {
-		writeErrorJSON(w, http.StatusInternalServerError, err.Error())
+		s.writeTurnError(w, err)
 		return
 	}
 	wire := s.buildResponseJSON(req.RunID, req.SessionID, principal.UserID, req.Metadata, res)
-	s.recordResponse(req.RunID, wire)
+	s.recordResponse(req.RunID, principal.UserID, req.SessionID, wire)
 	writeJSON(w, http.StatusOK, wire)
 }
 
-// buildContinuationReq validates ownership and fills stored RunID/SessionID onto a continuation resume request.
+// buildContinuationReq validates ownership, reason, and fills stored RunID/SessionID onto a continuation resume request.
 func (s *Server) buildContinuationReq(w http.ResponseWriter, principal contract.Principal, body map[string]any, contID, reason string) (parsedResponseReq, bool) {
 	pending, found := s.lookupContinuation(contID)
 	sessID := firstString(body, "sessionId", "session_id")
@@ -336,14 +430,23 @@ func (s *Server) buildContinuationReq(w http.ResponseWriter, principal contract.
 		writeErrorJSON(w, http.StatusNotFound, "Continuation not found")
 		return parsedResponseReq{}, false
 	}
-	if found && pending.UserID != "" && pending.UserID != principal.UserID {
+	if found && pending.UserID != principal.UserID {
 		writeErrorJSON(w, http.StatusNotFound, "Continuation not found")
+		return parsedResponseReq{}, false
+	}
+	// Reject wrong continuation endpoint usage (e.g. calling /client-tools/{id} for an approval).
+	if found && reason != "" && reason != pending.Reason {
+		writeErrorJSON(w, http.StatusBadRequest, fmt.Sprintf("continuation reason mismatch: expected %q", pending.Reason))
 		return parsedResponseReq{}, false
 	}
 	runID := firstString(body, "runId", "run_id")
 	if found {
 		runID = firstNonEmptyStr(runID, pending.RunID)
 		sessID = firstNonEmptyStr(sessID, pending.SessionID)
+	}
+	// Mint a fallback runId when resuming directly from session store without a cached continuation entry.
+	if runID == "" {
+		runID = newRandomID("resp_")
 	}
 	return parsedResponseReq{
 		RunID:          runID,
@@ -403,12 +506,15 @@ func writeSSEFrame(w http.ResponseWriter, flusher http.Flusher, event string, pa
 	}
 }
 
-// saveContinuation stores pending continuation metadata safely under Server mutex.
+// saveContinuation stores pending continuation metadata safely under Server mutex with bounded eviction.
 func (s *Server) saveContinuation(id string, p pendingContinuation) {
 	if id == "" {
 		return
 	}
+	now := time.Now()
+	p.CreatedAt = now
 	s.mu.Lock()
+	evictContinuations(s.continuations, now)
 	s.continuations[id] = p
 	s.mu.Unlock()
 }
@@ -428,10 +534,17 @@ func (s *Server) deleteContinuation(id string) {
 	s.mu.Unlock()
 }
 
-// recordResponse stores the latest response payload for GET /responses/{id} polling.
-func (s *Server) recordResponse(id string, payload map[string]any) {
+// recordResponse stores the latest owner-scoped response payload for GET /responses/{id} polling.
+func (s *Server) recordResponse(id, userID, sessionID string, payload map[string]any) {
+	now := time.Now()
 	s.mu.Lock()
-	s.responses[id] = payload
+	evictCachedEntries(s.responses, now)
+	s.responses[id] = cachedEntry{
+		UserID:    userID,
+		SessionID: sessionID,
+		Payload:   payload,
+		UpdatedAt: now,
+	}
 	s.mu.Unlock()
 }
 

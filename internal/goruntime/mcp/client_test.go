@@ -229,3 +229,70 @@ func TestHelperStdioMCPProcess(t *testing.T) {
 	}
 	os.Exit(0)
 }
+
+// TestResolveHeadersTemplateAndCursorLoop verifies ${VAR} expansion, unset failure, and repeated cursor termination.
+func TestResolveHeadersTemplateAndCursorLoop(t *testing.T) {
+	t.Setenv("TEST_MCP_BEARER", "tok_xyz")
+	resolved, err := resolveHeaders(map[string]string{"Authorization": "Bearer ${TEST_MCP_BEARER}"})
+	if err != nil || resolved["Authorization"] != "Bearer tok_xyz" {
+		t.Fatalf("unexpected resolved header: %v err=%v", resolved, err)
+	}
+	if _, err := resolveHeaders(map[string]string{"Authorization": "Bearer ${UNSET_MCP_TOK_999}"}); err == nil {
+		t.Fatalf("expected error for unset env var inside ${VAR} template")
+	}
+	// Repeated cursor on tools/list must terminate with error instead of looping forever.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any    `json:"id"`
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "tools/list" {
+			writeRPCJSON(w, req.ID, map[string]any{"tools": []map[string]any{}, "nextCursor": "same"})
+			return
+		}
+		if req.Method == "initialize" {
+			writeRPCJSON(w, req.ID, map[string]any{"protocolVersion": "2024-11-05"})
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+	url := srv.URL
+	if _, err := Connect(context.Background(), "loop", agentir.MCPServerSpec{Transport: TransportStreamableHTTP, URL: &url}, srv.Client()); err == nil {
+		t.Fatalf("expected repeated cursor error on tools/list")
+	}
+}
+
+// TestSSEDisconnectFailsWaiters verifies pending Call waiters unblock immediately when the SSE stream drops.
+func TestSSEDisconnectFailsWaiters(t *testing.T) {
+	dropCh := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/sse" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher, _ := w.(http.Flusher)
+			_, _ = fmt.Fprint(w, "event: endpoint\ndata: /msg\n\n")
+			if flusher != nil {
+				flusher.Flush()
+			}
+			<-dropCh
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+	tr, err := dialSSETransport(context.Background(), srv.URL+"/sse", nil, srv.Client())
+	if err != nil {
+		t.Fatalf("dialSSETransport: %v", err)
+	}
+	defer tr.Close()
+	errCh := make(chan error, 1)
+	go func() {
+		_, callErr := tr.Call(context.Background(), "ping", nil)
+		errCh <- callErr
+	}()
+	close(dropCh)
+	if callErr := <-errCh; callErr == nil {
+		t.Fatalf("expected pending SSE Call to fail on disconnect")
+	}
+}

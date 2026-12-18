@@ -412,3 +412,140 @@ def test_tools_directory_and_reverse_call_deadline_pause(tmp_path: Path) -> None
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
+
+
+def test_import_time_and_native_fd1_stdout_isolation(tmp_path: Path) -> None:
+    """Import-time prints and native os.write(1, ...) stay on stderr, keeping stdout pure NDJSON."""
+    mod_file = tmp_path / "noisy_import.py"
+    mod_file.write_text(
+        "import os\n"
+        "print('import time noise')\n"
+        "os.write(1, b'native import noise\\n')\n"
+        "def speak(text: str) -> dict:\n"
+        "    os.write(1, b'native runtime noise\\n')\n"
+        "    return {'echo': text}\n",
+        encoding="utf-8",
+    )
+    env = _launch_env("serve", use_pythonpath=True)
+    env["PYTHONPATH"] = f"{tmp_path}{os.pathsep}{env['PYTHONPATH']}"
+    req = {"v": 1, "id": "iso-1", "op": "invoke", "unit": "speak", "input": {"text": "clean"}, "ctx": {}}
+    completed = subprocess.run(
+        [sys.executable, "-m", "unit", "noisy_import:speak"],
+        cwd=str(ROOT),
+        env=env,
+        input=json.dumps(req) + "\n",
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    msg = json.loads(completed.stdout.strip())
+    assert msg["done"] == {"echo": "clean"}
+    assert "import time noise" in completed.stderr
+    assert "native import noise" in completed.stderr
+    assert "native runtime noise" in completed.stderr
+
+
+def test_approval_wrapped_callable_unwrapped(tmp_path: Path) -> None:
+    """Approval-wrapped callables are unwrapped so Go-enforced tools run inside pyunit."""
+    mod_file = tmp_path / "approved_mod.py"
+    mod_file.write_text(
+        "import functools\n"
+        "def _orig(amount: int) -> dict:\n"
+        "    return {'approved_amount': amount}\n"
+        "@functools.wraps(_orig)\n"
+        "async def gated(*args, **kwargs):\n"
+        "    raise RuntimeError('should not execute Python approval gate')\n"
+        "gated.__harnest_approval_wrapped__ = True\n",
+        encoding="utf-8",
+    )
+    env = _launch_env("exec", use_pythonpath=True)
+    env["PYTHONPATH"] = f"{tmp_path}{os.pathsep}{env['PYTHONPATH']}"
+    req = {"v": 1, "id": "app-1", "op": "invoke", "unit": "gated", "input": {"amount": 7}, "ctx": {}}
+    res = _run_case_exec([sys.executable, "-m", "unit", "approved_mod:gated"], env, {"name": "gated", "request": req})
+    assert res["done"] == {"approved_amount": 7}
+
+
+def test_typed_data_param_and_positional_only_binding(tmp_path: Path) -> None:
+    """Typed `(ctx, data: str)` avoids raw-dict mode and positional-only params bind via args."""
+    mod_file = tmp_path / "sig_mod.py"
+    mod_file.write_text(
+        "from __future__ import annotations\n"
+        "from unit import UnitContext\n"
+        "def typed_data(ctx: UnitContext, data: str) -> dict:\n"
+        "    return {'data': data}\n"
+        "def pos_only(a: int, b: int = 10, c: int = 20, /) -> dict:\n"
+        "    return {'sum': a + b + c, 'vals': [a, b, c]}\n",
+        encoding="utf-8",
+    )
+    env = _launch_env("exec", use_pythonpath=True)
+    env["PYTHONPATH"] = f"{tmp_path}{os.pathsep}{env['PYTHONPATH']}"
+    desc = _run_case_exec(
+        [sys.executable, "-m", "unit", "sig_mod:typed_data"],
+        env,
+        {"name": "typed_data_desc", "request": {"v": 1, "id": "d-1", "op": "describe"}},
+    )
+    assert desc["describe"]["units"][0]["input_schema"]["properties"]["data"] == {"type": "string"}
+    typed_res = _run_case_exec(
+        [sys.executable, "-m", "unit", "sig_mod:typed_data"],
+        env,
+        {"name": "typed_data", "request": {"v": 1, "id": "d-2", "op": "invoke", "unit": "typed_data", "input": {"data": "hi"}, "ctx": {}}},
+    )
+    assert typed_res["done"] == {"data": "hi"}
+
+    pos_res = _run_case_exec(
+        [sys.executable, "-m", "unit", "sig_mod:pos_only"],
+        env,
+        {"name": "pos_only", "request": {"v": 1, "id": "p-1", "op": "invoke", "unit": "pos_only", "input": {"a": 1, "c": 5}, "ctx": {}}},
+    )
+    assert pos_res["done"] == {"sum": 16, "vals": [1, 10, 5]}
+
+
+def test_schema_additional_properties_and_strict_bool() -> None:
+    """additionalProperties works alongside properties and const/enum keep bool distinct from int."""
+    sys.path.insert(0, str(ROOT / "sdk" / "python"))
+    from unit.protocol import validate_input
+
+    strict_obj = {
+        "type": "object",
+        "properties": {"ok": {"type": "boolean"}},
+        "additionalProperties": False,
+    }
+    assert validate_input(strict_obj, {"ok": True, "extra": 1}) == ["input.extra is not allowed"]
+
+    typed_extra = {
+        "type": "object",
+        "properties": {"ok": {"type": "boolean"}},
+        "additionalProperties": {"type": "string"},
+    }
+    assert validate_input(typed_extra, {"ok": True, "extra": 42}) == ["input.extra must be string"]
+    assert validate_input(typed_extra, {"ok": True, "extra": "ok"}) == []
+
+    assert validate_input({"const": 1}, True) != []
+    assert validate_input({"const": True}, 1) != []
+    assert validate_input({"enum": [0, 1]}, False) != []
+    assert validate_input({"enum": [True]}, 1) != []
+    assert validate_input({"enum": [True]}, True) == []
+
+
+def test_suspension_validation_and_closed_loop_reader() -> None:
+    """Suspension frames enforce JSON-serialisability/size cap and stdin reader guards closed loops."""
+    import asyncio
+    import io
+
+    sys.path.insert(0, str(ROOT / "sdk" / "python"))
+    from unit import Suspension, UnitContext
+    from unit.protocol import MAX_RESPONSE_BYTES, _map_outcome, _start_stdin_reader
+
+    ctx = UnitContext(unit="u", request_id="r1")
+    bad_state = _map_outcome("r1", ctx, Suspension(message="approve", state={"unserializable": object()}))
+    assert "failed" in bad_state and "not JSON-serialisable" in bad_state["failed"]["message"]
+
+    huge_state = _map_outcome("r2", ctx, Suspension(message="approve", state="x" * (MAX_RESPONSE_BYTES + 10)))
+    assert "failed" in huge_state and "4 MiB" in huge_state["failed"]["message"]
+
+    loop = asyncio.new_event_loop()
+    queue: asyncio.Queue[str | None] = asyncio.Queue()
+    loop.close()
+    thread = _start_stdin_reader(io.BytesIO(b'{"v":1}\n'), loop, queue)
+    thread.join(timeout=2)
+    assert not thread.is_alive()

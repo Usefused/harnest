@@ -892,6 +892,10 @@ Small helpers used across areas.
 - [`schema.go`](../../sdk/go/unit/schema.go): JSON Schema generation from Go input types.
 - [`unit.go`](../../sdk/go/unit/unit.go): Package unit declares Harnest tools, tasks, cron jobs, and private hooks written in Go.
 
+### sdk/python/unit/
+
+- [`embed.go`](../../sdk/python/unit/embed.go): Package unitpy embeds the stdlib-only Fused Python unit SDK sources for release binaries.
+
 ### src/harnest/_playground/
 
 - [`_playground/assets.go`](../../src/harnest/_playground/assets.go): Package playground embeds development UI assets in the native CLI, not the Python wheel.

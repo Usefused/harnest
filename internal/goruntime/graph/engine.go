@@ -29,12 +29,20 @@ type Engine struct {
 	ancestors map[string]map[string]struct{}
 }
 
-// graphCheckpoint captures active DAG execution state across child suspensions.
+// pendingNodeSuspend stores one suspended child node waiting to be resumed in a parallel wave.
+type pendingNodeSuspend struct {
+	NodeID       string               `json:"node_id"`
+	ChildSuspend contract.SuspendInfo `json:"child_suspend"`
+}
+
+// graphCheckpoint captures active DAG execution state across one or more child suspensions.
 type graphCheckpoint struct {
 	RunID            string               `json:"run_id"`
 	SessionID        string               `json:"session_id"`
+	UserID           string               `json:"user_id,omitempty"`
 	SuspendedNode    string               `json:"suspended_node"`
 	ChildSuspend     contract.SuspendInfo `json:"child_suspend"`
+	PendingSuspended []pendingNodeSuspend `json:"pending_suspended,omitempty"`
 	State            map[string]any       `json:"state"`
 	StateDelta       map[string]any       `json:"state_delta"`
 	LastText         string               `json:"last_text,omitempty"`
@@ -78,11 +86,12 @@ func (e *Engine) Run(ctx context.Context, req contract.RunRequest, emit contract
 			ErrorMessage: fmt.Sprintf("graph %q has no edges from START", e.spec.Name),
 		}, nil
 	}
+	initialState := e.loadInitialState(ctx, req.SessionID, req.State)
 	st := &execState{
 		runID:         req.RunID,
 		sessionID:     req.SessionID,
 		principal:     req.Principal,
-		state:         cloneMap(req.State),
+		state:         initialState,
 		stateDelta:    map[string]any{},
 		originalInput: req.Input,
 		lastOutput:    req.Input,
@@ -93,38 +102,76 @@ func (e *Engine) Run(ctx context.Context, req contract.RunRequest, emit contract
 	return e.runSupersteps(ctx, st)
 }
 
+// loadInitialState merges persisted session state beneath caller-supplied RunRequest.State.
+func (e *Engine) loadInitialState(ctx context.Context, sessionID string, reqState map[string]any) map[string]any {
+	merged := map[string]any{}
+	// Load existing durable session state when store and sessionID are configured.
+	if e.store != nil && sessionID != "" {
+		if rec, err := e.store.GetSession(ctx, sessionID); err == nil && rec != nil {
+			for k, v := range rec.State {
+				merged[k] = v
+			}
+		}
+	}
+	// Overlay request-scoped state values on top of persisted state.
+	for k, v := range reqState {
+		merged[k] = v
+	}
+	return merged
+}
+
 // Resume restores a suspended graph checkpoint, resumes the suspended child Runnable, and continues the DAG.
 func (e *Engine) Resume(ctx context.Context, req contract.ResumeRequest, emit contract.EmitFunc) (contract.RunResult, error) {
 	cp, err := e.loadCheckpoint(ctx, req)
 	if err != nil {
 		return contract.RunResult{Status: contract.StatusFailed, ErrorCode: "resume_invalid", ErrorMessage: err.Error()}, err
 	}
+	st := restoreExecState(cp, req, emit)
 	childRunnable, err := e.resolveNodeRunnable(cp.SuspendedNode)
 	if err != nil {
-		return contract.RunResult{Status: contract.StatusFailed, ErrorCode: "resume_invalid", ErrorMessage: err.Error()}, err
+		e.clearCheckpoint(ctx, st)
+		return contract.RunResult{Status: contract.StatusFailed, ErrorCode: "resume_invalid", ErrorMessage: err.Error(), StateDelta: st.stateDelta}, err
 	}
 	childReq := contract.ResumeRequest{
-		RunID:          req.RunID,
-		SessionID:      req.SessionID,
+		RunID:          st.runID,
+		SessionID:      childSessionID(st.sessionID, cp.SuspendedNode),
 		ContinuationID: cp.ChildSuspend.ContinuationID,
 		Reason:         req.Reason,
 		State:          cp.ChildSuspend.State,
 		Payload:        req.Payload,
-		Principal:      req.Principal,
+		Principal:      st.principal,
 	}
 	res, err := childRunnable.Resume(ctx, childReq, emit)
 	if err != nil {
-		return contract.RunResult{Status: contract.StatusFailed, ErrorCode: "node_failed", ErrorMessage: err.Error()}, err
+		e.clearCheckpoint(ctx, st)
+		return contract.RunResult{Status: contract.StatusFailed, ErrorCode: "node_failed", ErrorMessage: err.Error(), StateDelta: st.stateDelta}, err
 	}
-	st := restoreExecState(cp, req, emit)
 	if res.Status == contract.StatusSuspended && res.Suspend != nil {
-		return e.suspendGraph(ctx, st, cp.SuspendedNode, *res.Suspend)
+		return e.suspendGraph(ctx, st, cp.SuspendedNode, *res.Suspend, cp.PendingSuspended)
 	}
 	if res.Status == contract.StatusFailed {
+		e.clearCheckpoint(ctx, st)
+		if len(res.StateDelta) == 0 {
+			res.StateDelta = st.stateDelta
+		}
 		return res, nil
 	}
 	e.applyCompletedNode(st, cp.SuspendedNode, res)
+	// Resume remaining suspended sibling nodes from the same parallel batch before advancing downstream joins.
+	if len(cp.PendingSuspended) > 0 {
+		next := cp.PendingSuspended[0]
+		return e.suspendGraph(ctx, st, next.NodeID, next.ChildSuspend, cp.PendingSuspended[1:])
+	}
 	return e.runSupersteps(ctx, st)
+}
+
+// childSessionID derives an isolated per-node session ID so parallel nodes never collide on checkpoints.
+func childSessionID(parentSessionID, nodeID string) string {
+	// Preserve empty session ID for stateless invocations.
+	if parentSessionID == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s::node:%s", parentSessionID, nodeID)
 }
 
 // execState tracks active frontier queues and accumulated state during a graph run.
@@ -236,7 +283,7 @@ func (e *Engine) runSingleNode(ctx context.Context, st *execState, nodeID string
 	}
 	res, err := runnable.Run(ctx, contract.RunRequest{
 		RunID:     fmt.Sprintf("%s_%s", st.runID, nodeID),
-		SessionID: st.sessionID,
+		SessionID: childSessionID(st.sessionID, nodeID),
 		Input:     inputVal,
 		State:     cloneMap(st.state),
 		Principal: st.principal,
@@ -247,9 +294,9 @@ func (e *Engine) runSingleNode(ctx context.Context, st *execState, nodeID string
 	return nodeOutcome{NodeID: nodeID, Result: res, Err: err}
 }
 
-// processBatchOutcomes deterministically merges completed node outputs and handles errors or suspensions.
+// processBatchOutcomes deterministically merges completed node outputs and retains all suspended siblings.
 func (e *Engine) processBatchOutcomes(ctx context.Context, st *execState, outcomes []nodeOutcome) (bool, contract.RunResult, error) {
-	var suspended *nodeOutcome
+	var suspended []pendingNodeSuspend
 	for i := range outcomes {
 		out := outcomes[i]
 		if out.Err != nil {
@@ -263,17 +310,18 @@ func (e *Engine) processBatchOutcomes(ctx context.Context, st *execState, outcom
 		if out.Result.Status == contract.StatusFailed {
 			return true, out.Result, nil
 		}
+		// Retain every suspended node from this parallel wave so none are silently dropped.
 		if out.Result.Status == contract.StatusSuspended && out.Result.Suspend != nil {
-			if suspended == nil {
-				copyOut := out
-				suspended = &copyOut
-			}
+			suspended = append(suspended, pendingNodeSuspend{
+				NodeID:       out.NodeID,
+				ChildSuspend: *out.Result.Suspend,
+			})
 			continue
 		}
 		e.applyCompletedNode(st, out.NodeID, out.Result)
 	}
-	if suspended != nil {
-		res, err := e.suspendGraph(ctx, st, suspended.NodeID, *suspended.Result.Suspend)
+	if len(suspended) > 0 {
+		res, err := e.suspendGraph(ctx, st, suspended[0].NodeID, suspended[0].ChildSuspend, suspended[1:])
 		return true, res, err
 	}
 	return false, contract.RunResult{}, nil
@@ -299,20 +347,22 @@ func (e *Engine) applyCompletedNode(st *execState, nodeID string, res contract.R
 	}
 }
 
-// suspendGraph saves a graph-level checkpoint wrapping the suspended child's SuspendInfo.
-func (e *Engine) suspendGraph(ctx context.Context, st *execState, nodeID string, child contract.SuspendInfo) (contract.RunResult, error) {
+// suspendGraph saves a graph-level checkpoint wrapping the active suspended child and any pending sibling suspensions.
+func (e *Engine) suspendGraph(ctx context.Context, st *execState, nodeID string, child contract.SuspendInfo, pending []pendingNodeSuspend) (contract.RunResult, error) {
 	cp := graphCheckpoint{
-		RunID:         st.runID,
-		SessionID:     st.sessionID,
-		SuspendedNode: nodeID,
-		ChildSuspend:  child,
-		State:         st.state,
-		StateDelta:    st.stateDelta,
-		LastText:      st.lastText,
-		LastOutput:    st.lastOutput,
-		QueuedTargets: sortedKeys(st.queued),
-		WaitingJoins:  sortedKeys(st.waitingJoins),
-		OriginalInput: st.originalInput,
+		RunID:            st.runID,
+		SessionID:        st.sessionID,
+		UserID:           st.principal.UserID,
+		SuspendedNode:    nodeID,
+		ChildSuspend:     child,
+		PendingSuspended: pending,
+		State:            st.state,
+		StateDelta:       st.stateDelta,
+		LastText:         st.lastText,
+		LastOutput:       st.lastOutput,
+		QueuedTargets:    sortedKeys(st.queued),
+		WaitingJoins:     sortedKeys(st.waitingJoins),
+		OriginalInput:    st.originalInput,
 	}
 	raw, _ := json.Marshal(cp)
 	var cpMap map[string]any
@@ -343,16 +393,24 @@ func (e *Engine) suspendGraph(ctx context.Context, st *execState, nodeID string,
 	}, nil
 }
 
-// finishGraph clears any checkpoint and returns the final aggregated graph RunResult.
-func (e *Engine) finishGraph(ctx context.Context, st *execState) (contract.RunResult, error) {
-	if e.store != nil && st.sessionID != "" {
-		rec, _ := e.store.GetSession(ctx, st.sessionID)
-		if rec != nil {
-			rec.State = st.state
-			rec.Checkpoint = nil
-			_ = e.store.PutSession(ctx, rec)
-		}
+// clearCheckpoint removes any pending graph checkpoint and persists accumulated state after terminal failure.
+func (e *Engine) clearCheckpoint(ctx context.Context, st *execState) {
+	// Skip persistence when no store or sessionID is active.
+	if e.store == nil || st.sessionID == "" {
+		return
 	}
+	rec, _ := e.store.GetSession(ctx, st.sessionID)
+	if rec == nil {
+		rec = &contract.SessionRecord{ID: st.sessionID, UserID: st.principal.UserID}
+	}
+	rec.State = st.state
+	rec.Checkpoint = nil
+	_ = e.store.PutSession(ctx, rec)
+}
+
+// finishGraph upserts final state, clears any checkpoint, and returns the aggregated graph RunResult.
+func (e *Engine) finishGraph(ctx context.Context, st *execState) (contract.RunResult, error) {
+	e.clearCheckpoint(ctx, st)
 	return contract.RunResult{
 		Status:     contract.StatusDone,
 		Text:       st.lastText,
@@ -453,12 +511,14 @@ func (e *Engine) loadCheckpoint(ctx context.Context, req contract.ResumeRequest)
 	return cp, nil
 }
 
-// restoreExecState rebuilds execState from a decoded graphCheckpoint.
+// restoreExecState rebuilds execState from a decoded graphCheckpoint while preserving owner identity.
 func restoreExecState(cp graphCheckpoint, req contract.ResumeRequest, emit contract.EmitFunc) *execState {
+	principal := req.Principal
+	principal.UserID = firstNonEmpty(req.Principal.UserID, cp.UserID)
 	return &execState{
 		runID:         firstNonEmpty(req.RunID, cp.RunID),
 		sessionID:     firstNonEmpty(req.SessionID, cp.SessionID),
-		principal:     req.Principal,
+		principal:     principal,
 		state:         cloneMap(cp.State),
 		stateDelta:    cloneMap(cp.StateDelta),
 		lastText:      cp.LastText,

@@ -9,15 +9,27 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync/atomic"
 
 	"harnest.dev/harnest/internal/goruntime/contract"
 )
+
+const (
+	callbackPath        = "/harnest/loop/v1/callback"
+	callbackBindEnv     = "HARNEST_LOOP_CALLBACK_BIND"
+	callbackURLEnv      = "HARNEST_LOOP_CALLBACK_URL"
+	defaultCallbackBind = "127.0.0.1:0"
+)
+
+// errSSEStop terminates SSE reading immediately once the first terminal frame arrives.
+var errSSEStop = errors.New("sse terminal frame received")
 
 // HTTPClient communicates with a remote LoopProtocol v1 service over HTTP + SSE.
 type HTTPClient struct {
@@ -127,7 +139,7 @@ func (c *HTTPClient) Cancel(ctx context.Context, runID string) error {
 // Run starts a remote loop turn over POST /harnest/loop/v1/run and consumes SSE frames.
 func (c *HTTPClient) Run(ctx context.Context, req contract.RunRequest, emit contract.EmitFunc) (contract.RunResult, error) {
 	reqID := c.allocID("run")
-	meta := runMeta{RunID: req.RunID, SessionID: req.SessionID, Principal: req.Principal}
+	meta := runMeta{RunID: defaultRunID(req.RunID, reqID), SessionID: req.SessionID, Principal: req.Principal}
 	return c.executeSSE(ctx, "/harnest/loop/v1/run", meta, emit, func(cbURL string, cbToken string) Envelope {
 		return buildRunEnvelope(reqID, req, cbURL, cbToken)
 	})
@@ -136,7 +148,7 @@ func (c *HTTPClient) Run(ctx context.Context, req contract.RunRequest, emit cont
 // Resume continues a suspended remote turn over POST /harnest/loop/v1/resume and consumes SSE frames.
 func (c *HTTPClient) Resume(ctx context.Context, req contract.ResumeRequest, emit contract.EmitFunc) (contract.RunResult, error) {
 	reqID := c.allocID("resume")
-	meta := runMeta{RunID: req.RunID, SessionID: req.SessionID, Principal: req.Principal}
+	meta := runMeta{RunID: defaultRunID(req.RunID, reqID), SessionID: req.SessionID, Principal: req.Principal}
 	return c.executeSSE(ctx, "/harnest/loop/v1/resume", meta, emit, func(cbURL string, cbToken string) Envelope {
 		return buildResumeEnvelope(reqID, req, cbURL, cbToken)
 	})
@@ -214,15 +226,22 @@ func (c *HTTPClient) consumeSSEStream(
 		if err := json.Unmarshal([]byte(data), &env); err != nil {
 			return fmt.Errorf("decode SSE frame JSON: %w", err)
 		}
-		if env.Event != nil {
+		// Stop emitting streaming events once the caller context is canceled.
+		if env.Event != nil && ctx.Err() == nil {
 			emitStreamEvent(env.Event, stateDelta, emit)
 		}
+		// Stop reading immediately on the first terminal frame so open SSE connections cannot hang.
 		if res, done := resultFromEnvelope(env, stateDelta); done {
 			finalResult = res
 			hasTerminal = true
+			return errSSEStop
 		}
 		return nil
 	})
+	// Treat the intentional early-stop sentinel as normal terminal completion.
+	if errors.Is(err, errSSEStop) {
+		err = nil
+	}
 	// Notify remote loop of cancellation if the SSE read aborted due to context cancellation.
 	if err != nil {
 		c.cancelOnContextDone(ctx, runID)
@@ -323,36 +342,58 @@ type callbackServer struct {
 	srv   *http.Server
 }
 
-// startCallbackServer binds an ephemeral loopback HTTP listener for reverse call/reply frames.
+// startCallbackServer binds an authenticated HTTP listener for reverse call/reply frames.
 func startCallbackServer(ctx context.Context, callbacks contract.HarnessCallbacks, meta runMeta) (*callbackServer, error) {
 	token, err := randomHexToken(16)
 	// Fail cleanly if cryptographic randomness is unavailable.
 	if err != nil {
 		return nil, err
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	// Surface loopback bind errors immediately.
+	bindAddr := strings.TrimSpace(os.Getenv(callbackBindEnv))
+	// Default to an ephemeral loopback listener when no explicit bind address is configured.
+	if bindAddr == "" {
+		bindAddr = defaultCallbackBind
+	}
+	ln, err := net.Listen("tcp", bindAddr)
+	// Surface bind errors immediately.
 	if err != nil {
 		return nil, fmt.Errorf("listen callback server: %w", err)
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/harnest/loop/v1/callback", newCallbackHTTPHandler(ctx, callbacks, meta, token))
+	mux.HandleFunc(callbackPath, newCallbackHTTPHandler(ctx, callbacks, meta, token))
 	srv := &http.Server{Handler: mux}
 	go func() {
 		_ = srv.Serve(ln)
 	}()
 	return &callbackServer{
-		url:   "http://" + ln.Addr().String() + "/harnest/loop/v1/callback",
+		url:   advertisedCallbackURL(ln.Addr().String()),
 		token: token,
 		srv:   srv,
 	}, nil
 }
 
-// close shuts down the ephemeral callback server cleanly.
+// advertisedCallbackURL returns the callback URL advertised to remote loops, honoring HARNEST_LOOP_CALLBACK_URL.
+func advertisedCallbackURL(listenAddr string) string {
+	override := strings.TrimRight(strings.TrimSpace(os.Getenv(callbackURLEnv)), "/")
+	// Fall back to the bound listener address when no external callback URL override is configured.
+	if override == "" {
+		return "http://" + listenAddr + callbackPath
+	}
+	// Avoid duplicating the path suffix if the operator supplied the full endpoint URL.
+	if strings.HasSuffix(override, callbackPath) {
+		return override
+	}
+	return override + callbackPath
+}
+
+// close shuts down the ephemeral callback server cleanly and force-closes if shutdown times out.
 func (s *callbackServer) close() {
 	cctx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
 	defer cancel()
-	_ = s.srv.Shutdown(cctx)
+	// Force-close lingering callback sockets so callers never leak listeners after timeout.
+	if err := s.srv.Shutdown(cctx); err != nil {
+		_ = s.srv.Close()
+	}
 }
 
 // newCallbackHTTPHandler returns an http.HandlerFunc that authenticates and dispatches reverse call frames.
@@ -379,7 +420,12 @@ func newCallbackHTTPHandler(
 			http.Error(w, "invalid callback frame", http.StatusBadRequest)
 			return
 		}
-		reply := dispatchCallback(ctx, callbacks, meta, env.Call)
+		// Combine the HTTP request context and the parent run context so either cancellation aborts callbacks.
+		cbCtx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		stop := context.AfterFunc(ctx, cancel)
+		defer stop()
+		reply := dispatchCallback(cbCtx, callbacks, meta, env.Call)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(Envelope{
 			V:     ProtocolVersion,

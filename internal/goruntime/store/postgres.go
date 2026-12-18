@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -44,6 +45,7 @@ type postgresQueries struct {
 type pgConnPool struct {
 	cfg    *pgx.ConnConfig
 	conns  chan *pgx.Conn
+	sem    chan struct{}
 	mu     sync.Mutex
 	closed bool
 }
@@ -57,67 +59,103 @@ func newPGConnPool(cfg *pgx.ConnConfig, maxConns int) *pgConnPool {
 	return &pgConnPool{
 		cfg:   cfg,
 		conns: make(chan *pgx.Conn, maxConns),
+		sem:   make(chan struct{}, maxConns),
 	}
 }
 
-// acquire returns an idle pgx.Conn from the pool or dials a fresh connection.
+// acquire reserves a pool slot and returns a pinged idle pgx.Conn or a freshly dialed connection.
 func (p *pgConnPool) acquire(ctx context.Context) (*pgx.Conn, error) {
+	// Enforce MaxConns strictly across active callers while respecting cancellation.
+	select {
+	case p.sem <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	p.mu.Lock()
 	closed := p.closed
 	p.mu.Unlock()
-	// Fail immediately if the store was already closed.
+	// Fail immediately and return slot if the store was already closed.
 	if closed {
+		<-p.sem
 		return nil, fmt.Errorf("postgres store is closed")
 	}
-	select {
-	case conn := <-p.conns:
-		// Ping or return live idle connection; redial if connection closed.
-		if conn != nil && !conn.IsClosed() {
-			return conn, nil
+	conn, err := p.takeHealthyOrDial(ctx)
+	if err != nil {
+		<-p.sem
+		return nil, err
+	}
+	return conn, nil
+}
+
+// takeHealthyOrDial reuses a ping-verified idle connection or opens a new PostgreSQL connection.
+func (p *pgConnPool) takeHealthyOrDial(ctx context.Context) (*pgx.Conn, error) {
+	for {
+		select {
+		case conn := <-p.conns:
+			// Verify pooled idle connection liveness before handing it to a query.
+			if conn != nil && !conn.IsClosed() && conn.Ping(ctx) == nil {
+				return conn, nil
+			}
+			closeConnBounded(conn)
+		default:
+			return pgx.ConnectConfig(ctx, p.cfg)
 		}
-		return pgx.ConnectConfig(ctx, p.cfg)
-	default:
-		return pgx.ConnectConfig(ctx, p.cfg)
 	}
 }
 
-// release returns a healthy connection to the idle channel or closes it on error or overflow.
-func (p *pgConnPool) release(ctx context.Context, conn *pgx.Conn, opErr error) {
+// closeConnBounded closes a pgx connection with a fresh short timeout context.
+func closeConnBounded(conn *pgx.Conn) {
+	if conn == nil {
+		return
+	}
+	closeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = conn.Close(closeCtx)
+}
+
+// release returns a healthy connection to the idle channel under p.mu and releases its MaxConns slot.
+func (p *pgConnPool) release(_ context.Context, conn *pgx.Conn, opErr error) {
+	defer func() { <-p.sem }()
 	// Guard against nil connections.
 	if conn == nil {
 		return
 	}
+	// Hold p.mu across closed check and enqueue so close() never races with release().
 	p.mu.Lock()
-	closed := p.closed
-	p.mu.Unlock()
-	// Discard connections that closed, saw errors, or belong to a shut-down pool.
-	if closed || conn.IsClosed() || isFatalConnErr(opErr) {
-		_ = conn.Close(ctx)
-		return
+	discard := p.closed || conn.IsClosed() || isFatalConnErr(opErr)
+	if !discard {
+		select {
+		case p.conns <- conn:
+		default:
+			discard = true
+		}
 	}
-	select {
-	case p.conns <- conn:
-	default:
-		_ = conn.Close(ctx)
+	p.mu.Unlock()
+	if discard {
+		closeConnBounded(conn)
 	}
 }
 
 // close drains and closes all idle connections held in the pool.
-func (p *pgConnPool) close(ctx context.Context) {
+func (p *pgConnPool) close(_ context.Context) {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
 		return
 	}
 	p.closed = true
-	p.mu.Unlock()
+	var toClose []*pgx.Conn
 	for {
 		select {
 		case conn := <-p.conns:
 			if conn != nil {
-				_ = conn.Close(ctx)
+				toClose = append(toClose, conn)
 			}
 		default:
+			p.mu.Unlock()
+			for _, conn := range toClose {
+				closeConnBounded(conn)
+			}
 			return
 		}
 	}

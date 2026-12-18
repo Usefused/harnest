@@ -103,6 +103,11 @@ exclude = ["src/harnest/_playground/**", "src/harnest/_studio/**", "src/harnest/
 "sdk/node/models.d.ts" = "harnest/_unit_sdk/node/models.d.ts"
 "sdk/node/protocol.js" = "harnest/_unit_sdk/node/protocol.js"
 "sdk/node/schema.js" = "harnest/_unit_sdk/node/schema.js"
+"sdk/python/unit/pyproject.toml" = "harnest/_unit_sdk/python/unit/pyproject.toml"
+"sdk/python/unit/__init__.py" = "harnest/_unit_sdk/python/unit/__init__.py"
+"sdk/python/unit/__main__.py" = "harnest/_unit_sdk/python/unit/__main__.py"
+"sdk/python/unit/loader.py" = "harnest/_unit_sdk/python/unit/loader.py"
+"sdk/python/unit/protocol.py" = "harnest/_unit_sdk/python/unit/protocol.py"
 
 [tool.ruff]
 target-version = "py311"

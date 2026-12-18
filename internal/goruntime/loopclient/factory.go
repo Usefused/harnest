@@ -96,7 +96,11 @@ func newHTTPExternalLoop(
 	if baseURL == "" {
 		return nil, fmt.Errorf("http_sse transport requires a non-empty url")
 	}
-	headers := resolveHeadersEnv(transport.HeadersEnv)
+	headers, err := resolveHeadersEnv(transport.HeadersEnv)
+	// Fail fast instead of silently issuing unauthenticated requests when an env var is missing.
+	if err != nil {
+		return nil, err
+	}
 	client := NewHTTPClient(baseURL, headers, callbacks)
 	// Verify remote loop metadata endpoint during construction for parity with stdio initialize.
 	if _, err := client.Describe(ctx); err != nil {
@@ -105,18 +109,20 @@ func newHTTPExternalLoop(
 	return client, nil
 }
 
-// resolveHeadersEnv resolves header-name -> env-var-name mappings into concrete HTTP header values.
-func resolveHeadersEnv(headersEnv map[string]string) map[string]string {
+// resolveHeadersEnv resolves header-name -> env-var-name mappings and fails fast if any env var is unset or empty.
+func resolveHeadersEnv(headersEnv map[string]string) (map[string]string, error) {
 	// Skip allocation when no header environment mappings are configured.
 	if len(headersEnv) == 0 {
-		return nil
+		return nil, nil
 	}
 	out := make(map[string]string, len(headersEnv))
 	for header, envVar := range headersEnv {
-		// Only include headers whose backing environment variable is populated.
-		if val := os.Getenv(envVar); val != "" {
-			out[header] = val
+		val, ok := os.LookupEnv(envVar)
+		// Refuse to silently drop auth/routing headers when the referenced variable is missing or empty.
+		if !ok || val == "" {
+			return nil, fmt.Errorf("http_sse header %q references unset or empty environment variable %q", header, envVar)
 		}
+		out[header] = val
 	}
-	return out
+	return out, nil
 }

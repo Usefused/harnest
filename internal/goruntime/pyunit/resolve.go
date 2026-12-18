@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 
 	"harnest.dev/harnest/internal/agentir"
 )
@@ -49,28 +51,30 @@ func resolveHostPython(baseDir string) (string, error) {
 	return lookupSystemPython()
 }
 
-// venvCandidates lists local virtualenv interpreter paths for baseDir and cwd.
+// venvCandidates lists POSIX and Windows virtualenv interpreter paths for baseDir and cwd.
 func venvCandidates(baseDir string) []string {
 	var candidates []string
+	// Search baseDir first so agent-local virtualenvs win over the caller's cwd.
 	if baseDir != "" {
-		candidates = append(candidates,
-			filepath.Join(baseDir, ".venv", "bin", "python"),
-			filepath.Join(baseDir, ".venv", "bin", "python3"),
-		)
+		candidates = append(candidates, venvPathsForRoot(baseDir)...)
 	}
-	candidates = append(candidates,
-		filepath.Join(".venv", "bin", "python"),
-		filepath.Join(".venv", "bin", "python3"),
-	)
-	return candidates
+	return append(candidates, venvPathsForRoot(".")...)
 }
 
-// resolveEmbeddedPython finds a bundled standalone CPython under <baseDir>/runtime/python/bin/.
+// venvPathsForRoot returns POSIX and Windows virtualenv interpreter candidates under root.
+func venvPathsForRoot(root string) []string {
+	return []string{
+		filepath.Join(root, ".venv", "bin", "python"),
+		filepath.Join(root, ".venv", "bin", "python3"),
+		filepath.Join(root, ".venv", "Scripts", "python.exe"),
+	}
+}
+
+// resolveEmbeddedPython finds a bundled standalone CPython under <baseDir>/runtime/python/.
 func resolveEmbeddedPython(baseDir string) (string, error) {
 	// Look for bundled standalone CPython binaries before checking HARNEST_PYTHON.
 	if baseDir != "" {
-		for _, binName := range []string{"python3", "python"} {
-			candidate := filepath.Join(baseDir, "runtime", "python", "bin", binName)
+		for _, candidate := range embeddedCandidates(baseDir) {
 			if isExecutable(candidate) {
 				return candidate, nil
 			}
@@ -79,7 +83,23 @@ func resolveEmbeddedPython(baseDir string) (string, error) {
 	if override := os.Getenv("HARNEST_PYTHON"); override != "" && isExecutable(override) {
 		return override, nil
 	}
-	return "", fmt.Errorf("embedded python interpreter not found under %q", filepath.Join(baseDir, "runtime", "python", "bin"))
+	return "", fmt.Errorf("embedded python interpreter not found under %q", filepath.Join(baseDir, "runtime", "python"))
+}
+
+// embeddedCandidates lists POSIX versioned/unversioned and Windows embedded CPython paths.
+func embeddedCandidates(baseDir string) []string {
+	binDir := filepath.Join(baseDir, "runtime", "python", "bin")
+	pyDir := filepath.Join(baseDir, "runtime", "python")
+	return []string{
+		filepath.Join(binDir, "python3"),
+		filepath.Join(binDir, "python"),
+		filepath.Join(binDir, "python3.14"),
+		filepath.Join(binDir, "python3.13"),
+		filepath.Join(binDir, "python3.12"),
+		filepath.Join(binDir, "python3.11"),
+		filepath.Join(pyDir, "python.exe"),
+		filepath.Join(pyDir, "Scripts", "python.exe"),
+	}
 }
 
 // resolveContainerPython finds python3 or python on PATH (or via HARNEST_PYTHON) inside container images.
@@ -108,6 +128,10 @@ func isExecutable(path string) bool {
 	info, err := os.Stat(path)
 	if err != nil || info.IsDir() {
 		return false
+	}
+	// On Windows, .exe files do not carry POSIX 0o111 permission bits.
+	if runtime.GOOS == "windows" && strings.EqualFold(filepath.Ext(path), ".exe") {
+		return true
 	}
 	return info.Mode()&0o111 != 0
 }

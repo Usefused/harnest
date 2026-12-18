@@ -3,13 +3,11 @@ package agentir
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -64,12 +62,12 @@ func (i *declarativeInstructionInput) UnmarshalYAML(value *yaml.Node) error {
 	return nil
 }
 
-// declarativeAgentInput mirrors AgentSpec while permitting scalar instruction shorthand.
+// declarativeAgentInput mirrors AgentSpec while permitting scalar instruction and model shorthand.
 type declarativeAgentInput struct {
 	Name         string                       `yaml:"name"`
 	Description  *string                      `yaml:"description,omitempty"`
 	Instruction  *declarativeInstructionInput `yaml:"instruction,omitempty"`
-	Model        string                       `yaml:"model"`
+	Model        *declarativeModelInput       `yaml:"model,omitempty"`
 	History      string                       `yaml:"history,omitempty"`
 	InputSchema  map[string]any               `yaml:"inputSchema,omitempty"`
 	OutputSchema map[string]any               `yaml:"outputSchema,omitempty"`
@@ -103,16 +101,26 @@ type declarativeAgentYAML struct {
 
 // LoadAgentYAML reads an agent.yaml file from disk, lowers it to IR, and validates it deeply.
 func LoadAgentYAML(path string) (*Document, error) {
+	return LoadAgentYAMLWithBaseDir(path, filepath.Dir(path))
+}
+
+// LoadAgentYAMLWithBaseDir reads an agent.yaml file and resolves sibling assets relative to baseDir.
+func LoadAgentYAMLWithBaseDir(path, baseDir string) (*Document, error) {
 	raw, err := os.ReadFile(path)
 	// Surface file read failures with the target path.
 	if err != nil {
 		return nil, fmt.Errorf("read agent YAML %s: %w", path, err)
 	}
-	return DecodeAgentYAML(raw)
+	return DecodeAgentYAMLWithBaseDir(raw, baseDir)
 }
 
 // DecodeAgentYAML parses canonical IR YAML or simplified declarative agent.yaml bytes into a validated Document.
 func DecodeAgentYAML(raw []byte) (*Document, error) {
+	return DecodeAgentYAMLWithBaseDir(raw, "")
+}
+
+// DecodeAgentYAMLWithBaseDir parses agent.yaml bytes using baseDir to detect optional sibling instructions.md.
+func DecodeAgentYAMLWithBaseDir(raw []byte, baseDir string) (*Document, error) {
 	apiVersion, err := peekYAMLAPIVersion(raw)
 	if err != nil {
 		return nil, err
@@ -123,7 +131,7 @@ func DecodeAgentYAML(raw []byte) (*Document, error) {
 	case APIVersion:
 		doc, err = decodeCanonicalYAML(raw)
 	case "":
-		doc, err = decodeDeclarativeYAML(raw)
+		doc, err = decodeDeclarativeYAML(raw, baseDir)
 	default:
 		return nil, fmt.Errorf("unsupported agent.yaml apiVersion %q: expected %q", apiVersion, APIVersion)
 	}
@@ -132,7 +140,7 @@ func DecodeAgentYAML(raw []byte) (*Document, error) {
 	}
 	// Populate deterministic digest when authoring YAML omitted it.
 	if doc.Digest == "" {
-		digest, err := computeDocumentDigest(doc)
+		digest, err := ComputeDigest(doc)
 		if err != nil {
 			return nil, err
 		}
@@ -178,13 +186,13 @@ func decodeCanonicalYAML(raw []byte) (*Document, error) {
 	normalizeDocumentMaps(&doc)
 	// Fill runtime.python defaults only when packaging was omitted in canonical YAML.
 	if doc.Runtime.Python.Packaging == "" {
-		applyPythonDefaults(&doc, false)
+		applyPythonDefaults(&doc)
 	}
 	return &doc, nil
 }
 
 // decodeDeclarativeYAML strictly decodes simplified agent.yaml fields and lowers them to Document.
-func decodeDeclarativeYAML(raw []byte) (*Document, error) {
+func decodeDeclarativeYAML(raw []byte, baseDir string) (*Document, error) {
 	var decl declarativeAgentYAML
 	decoder := yaml.NewDecoder(bytes.NewReader(raw))
 	decoder.KnownFields(true)
@@ -207,18 +215,18 @@ func decodeDeclarativeYAML(raw []byte) (*Document, error) {
 		ExternalLoops: cloneSkillsOrTools(decl.ExternalLoops),
 	}
 	defaultModelID := resolveDeclarativeModel(doc, decl.Model)
-	lowerDeclarativeAgents(doc, &decl, defaultModelID)
+	lowerDeclarativeAgents(doc, &decl, defaultModelID, baseDir)
 	lowerDeclarativeGraph(doc, &decl)
 	normalizeDocumentMaps(doc)
 	doc.Entrypoint = resolveDeclarativeEntrypoint(doc, &decl)
 	if decl.Runtime != nil {
 		doc.Runtime = *decl.Runtime
 	}
-	applyPythonDefaults(doc, true)
+	applyPythonDefaults(doc)
 	return doc, nil
 }
 
-// resolveDeclarativeModel registers the top-level shorthand model and returns its model map key.
+// resolveDeclarativeModel registers the top-level shorthand model without clobbering models.default.
 func resolveDeclarativeModel(doc *Document, input *declarativeModelInput) string {
 	if input == nil {
 		// Reuse a sole declared model when top-level model shorthand is omitted.
@@ -230,8 +238,7 @@ func resolveDeclarativeModel(doc *Document, input *declarativeModelInput) string
 		return ""
 	}
 	if input.Spec != nil {
-		doc.Models["default"] = *input.Spec
-		return "default"
+		return registerModelWithoutClobber(doc.Models, "default", *input.Spec)
 	}
 	// Reference an existing declared model ID when the scalar matches a key in models.
 	if _, exists := doc.Models[input.Ref]; exists {
@@ -240,16 +247,36 @@ func resolveDeclarativeModel(doc *Document, input *declarativeModelInput) string
 	if input.Ref == "" {
 		return ""
 	}
-	doc.Models["default"] = modelSpecFromShorthand(input.Ref)
-	return "default"
+	return registerModelWithoutClobber(doc.Models, "default", modelSpecFromShorthand(input.Ref))
 }
 
-// modelSpecFromShorthand expands a "provider/model" scalar into a canonical ModelSpec.
+// registerModelWithoutClobber inserts spec under preferred or a numbered variant to preserve existing keys.
+func registerModelWithoutClobber(models map[string]ModelSpec, preferred string, spec ModelSpec) string {
+	key := preferred
+	// Keep appending an index until an unused key is found so explicit models.default stays intact.
+	for n := 2; ; n++ {
+		if _, exists := models[key]; !exists {
+			models[key] = spec
+			return key
+		}
+		key = fmt.Sprintf("%s_%d", preferred, n)
+	}
+}
+
+// modelSpecFromShorthand expands a "provider/model" or bare model scalar into a canonical ModelSpec.
 func modelSpecFromShorthand(qualified string) ModelSpec {
 	provider, modelName, found := strings.Cut(qualified, "/")
-	// Default to openai provider when no slash separator is supplied.
+	// Infer provider from well-known model prefixes when no slash separator is supplied.
 	if !found {
-		provider = "openai"
+		lower := strings.ToLower(qualified)
+		switch {
+		case strings.HasPrefix(lower, "claude"):
+			provider = "anthropic"
+		case strings.HasPrefix(lower, "gemini"):
+			provider = "gemini"
+		default:
+			provider = "openai"
+		}
 		modelName = qualified
 	}
 	style, apiKeyEnv := providerDefaults(provider)
@@ -277,14 +304,14 @@ func providerDefaults(provider string) (string, string) {
 }
 
 // lowerDeclarativeAgents converts plural and singular agent declarations into doc.Agents.
-func lowerDeclarativeAgents(doc *Document, decl *declarativeAgentYAML, defaultModelID string) {
+func lowerDeclarativeAgents(doc *Document, decl *declarativeAgentYAML, defaultModelID, baseDir string) {
 	for id, rawAgent := range decl.Agents {
-		doc.Agents[id] = convertAgentInput(id, rawAgent, defaultModelID)
+		doc.Agents[id] = convertAgentInput(doc, id, rawAgent, defaultModelID)
 	}
 	// Insert explicit singular agent block when present.
 	if decl.Agent != nil {
 		agentID := singleOrNamedKey(decl.Agent.Name, decl.Name)
-		doc.Agents[agentID] = convertAgentInput(agentID, *decl.Agent, defaultModelID)
+		doc.Agents[agentID] = convertAgentInput(doc, agentID, *decl.Agent, defaultModelID)
 		return
 	}
 	// Synthesize a default agent when model+name were given without an explicit agent, graph, or external loop.
@@ -292,10 +319,25 @@ func lowerDeclarativeAgents(doc *Document, decl *declarativeAgentYAML, defaultMo
 		doc.Agents[decl.Name] = AgentSpec{
 			Name:        decl.Name,
 			Description: decl.Description,
+			Instruction: siblingInstructionsSpec(baseDir),
 			Model:       defaultModelID,
 			History:     "session",
 		}
 	}
+}
+
+// siblingInstructionsSpec returns a file InstructionSpec when instructions.md exists in baseDir.
+func siblingInstructionsSpec(baseDir string) *InstructionSpec {
+	// Skip filesystem probing when YAML was decoded without a base directory.
+	if baseDir == "" {
+		return nil
+	}
+	info, err := os.Stat(filepath.Join(baseDir, "instructions.md"))
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	instFile := "instructions.md"
+	return &InstructionSpec{File: &instFile}
 }
 
 // shouldSynthesizeDefaultAgent reports whether top-level name and model shorthand define an implicit agent.
@@ -308,15 +350,12 @@ func shouldSynthesizeDefaultAgent(doc *Document, decl *declarativeAgentYAML, def
 }
 
 // convertAgentInput maps declarativeAgentInput fields into canonical AgentSpec.
-func convertAgentInput(id string, in declarativeAgentInput, defaultModelID string) AgentSpec {
+func convertAgentInput(doc *Document, id string, in declarativeAgentInput, defaultModelID string) AgentSpec {
 	name := in.Name
 	if name == "" {
 		name = id
 	}
-	modelID := in.Model
-	if modelID == "" {
-		modelID = defaultModelID
-	}
+	modelID := resolveAgentModel(doc, id, in.Model, defaultModelID)
 	var inst *InstructionSpec
 	if in.Instruction != nil {
 		inst = in.Instruction.Spec
@@ -337,6 +376,35 @@ func convertAgentInput(id string, in declarativeAgentInput, defaultModelID strin
 		Hooks:        in.Hooks,
 		Loop:         in.Loop,
 	}
+}
+
+// resolveAgentModel resolves an agent's named model ref, inline ModelSpec, or provider/model shorthand.
+func resolveAgentModel(doc *Document, agentID string, input *declarativeModelInput, defaultModelID string) string {
+	// Fall back to the top-level default model when the agent omits model.
+	if input == nil || (input.Spec == nil && input.Ref == "") {
+		return defaultModelID
+	}
+	if input.Spec != nil {
+		return registerModelWithoutClobber(doc.Models, agentID+"_model", *input.Spec)
+	}
+	// Preserve direct references to models declared in the top-level models map.
+	if _, exists := doc.Models[input.Ref]; exists {
+		return input.Ref
+	}
+	// Lower inline provider/model or known bare model names into doc.Models; keep unknown refs for validation errors.
+	if isInlineModelShorthand(input.Ref) {
+		return registerModelWithoutClobber(doc.Models, agentID+"_model", modelSpecFromShorthand(input.Ref))
+	}
+	return input.Ref
+}
+
+// isInlineModelShorthand reports whether a scalar model string represents an inline model rather than a map key.
+func isInlineModelShorthand(ref string) bool {
+	if strings.Contains(ref, "/") {
+		return true
+	}
+	lower := strings.ToLower(ref)
+	return strings.HasPrefix(lower, "claude") || strings.HasPrefix(lower, "gemini")
 }
 
 // lowerDeclarativeGraph inserts a singular top-level graph declaration into doc.Graphs.
@@ -401,12 +469,11 @@ func normalizeMapNames[V any](m map[string]V, getName func(V) string, setName fu
 	}
 }
 
-// applyPythonDefaults computes runtime.python.required and defaults packaging to "none" or "host".
-func applyPythonDefaults(doc *Document, forceRequired bool) {
-	req := documentUsesPython(doc)
-	if forceRequired || !doc.Runtime.Python.Required {
-		doc.Runtime.Python.Required = req
-	}
+// applyPythonDefaults computes runtime.python.required while preserving an explicit true value.
+func applyPythonDefaults(doc *Document) {
+	detected := documentUsesPython(doc)
+	// Preserve an explicitly declared runtime.python.required=true even if no Python entity was detected.
+	doc.Runtime.Python.Required = doc.Runtime.Python.Required || detected
 	// Preserve an explicit packaging mode; otherwise choose "host" when Python is required or "none".
 	if doc.Runtime.Python.Packaging == "" {
 		if doc.Runtime.Python.Required {
@@ -415,18 +482,6 @@ func applyPythonDefaults(doc *Document, forceRequired bool) {
 			doc.Runtime.Python.Packaging = "none"
 		}
 	}
-}
-
-// computeDocumentDigest calculates the canonical sha256 digest over the document without its digest field.
-func computeDocumentDigest(doc *Document) (string, error) {
-	cp := *doc
-	cp.Digest = ""
-	raw, err := json.Marshal(cp)
-	if err != nil {
-		return "", fmt.Errorf("compute agent-ir digest: %w", err)
-	}
-	sum := sha256.Sum256(raw)
-	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
 // decodeStrictNode re-decodes a yaml.Node with KnownFields(true) into target.

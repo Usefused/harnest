@@ -29,11 +29,74 @@ const (
 )
 
 // inFlight tracks one pending control or streaming request correlated by envelope id.
+// An unbounded delivery queue prevents readLoop from head-of-line blocking when
+// a single slow consumer temporarily falls behind incoming frames.
 type inFlight struct {
-	ctx  context.Context
-	meta runMeta
-	ch   chan Envelope
-	done chan struct{}
+	ctx    context.Context
+	meta   runMeta
+	mu     sync.Mutex
+	queue  []Envelope
+	closed bool
+	ready  chan struct{}
+}
+
+// newInFlight allocates an in-flight entry with a non-blocking notification channel.
+func newInFlight(ctx context.Context, meta runMeta) *inFlight {
+	return &inFlight{
+		ctx:   ctx,
+		meta:  meta,
+		ready: make(chan struct{}, 1),
+	}
+}
+
+// push appends env to the unbounded per-request queue and wakes the consumer without blocking.
+func (f *inFlight) push(env Envelope) {
+	f.mu.Lock()
+	// Drop frames arriving after the consumer unregistered or finished.
+	if f.closed {
+		f.mu.Unlock()
+		return
+	}
+	f.queue = append(f.queue, env)
+	f.mu.Unlock()
+	f.signal()
+}
+
+// pop removes the oldest queued envelope and re-signals ready when more items remain.
+func (f *inFlight) pop() (Envelope, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	// Return false when empty so callers wait on ready/closedCh/ctx.
+	if len(f.queue) == 0 {
+		return Envelope{}, false
+	}
+	env := f.queue[0]
+	f.queue[0] = Envelope{}
+	f.queue = f.queue[1:]
+	// Compact backing array once empty so transient bursts do not retain memory.
+	if len(f.queue) == 0 {
+		f.queue = nil
+	} else {
+		f.signal()
+	}
+	return env, true
+}
+
+// close marks the queue closed so future inbound frames are discarded immediately.
+func (f *inFlight) close() {
+	f.mu.Lock()
+	f.closed = true
+	f.queue = nil
+	f.mu.Unlock()
+	f.signal()
+}
+
+// signal sends a non-blocking wakeup notification on the buffered ready channel.
+func (f *inFlight) signal() {
+	select {
+	case f.ready <- struct{}{}:
+	default:
+	}
 }
 
 // StdioClient communicates with a LoopProtocol v1 process or Unix domain socket over NDJSON.
@@ -52,7 +115,6 @@ type StdioClient struct {
 	readErr   error
 	closedCh  chan struct{}
 	readDone  chan struct{}
-	waitDone  chan error
 	closeOnce sync.Once
 	nextID    atomic.Int64
 	info      *InitializedInfo
@@ -121,10 +183,8 @@ func NewStdioClient(ctx context.Context, command []string, env map[string]string
 	client := newStreamClient(stdout, stdin, callbacks)
 	client.cmd = cmd
 	client.stderrBuf = stderr
-	client.waitDone = make(chan error, 1)
-	go func() {
-		client.waitDone <- cmd.Wait()
-	}()
+	// Defer cmd.Wait() until readLoop closes readDone in waitProcess to avoid the
+	// os/exec StdoutPipe data race and truncated trailing frames.
 	return client, nil
 }
 
@@ -260,7 +320,7 @@ func (c *StdioClient) Cancel(ctx context.Context, runID string) error {
 func (c *StdioClient) Run(ctx context.Context, req contract.RunRequest, emit contract.EmitFunc) (contract.RunResult, error) {
 	reqID := c.allocID("run")
 	env := buildRunEnvelope(reqID, req, "", "")
-	meta := runMeta{RunID: req.RunID, SessionID: req.SessionID, Principal: req.Principal}
+	meta := runMeta{RunID: defaultRunID(req.RunID, reqID), SessionID: req.SessionID, Principal: req.Principal}
 	return c.executeTurn(ctx, reqID, meta, env, emit)
 }
 
@@ -268,7 +328,7 @@ func (c *StdioClient) Run(ctx context.Context, req contract.RunRequest, emit con
 func (c *StdioClient) Resume(ctx context.Context, req contract.ResumeRequest, emit contract.EmitFunc) (contract.RunResult, error) {
 	reqID := c.allocID("resume")
 	env := buildResumeEnvelope(reqID, req, "", "")
-	meta := runMeta{RunID: req.RunID, SessionID: req.SessionID, Principal: req.Principal}
+	meta := runMeta{RunID: defaultRunID(req.RunID, reqID), SessionID: req.SessionID, Principal: req.Principal}
 	return c.executeTurn(ctx, reqID, meta, env, emit)
 }
 
@@ -292,56 +352,63 @@ func (c *StdioClient) shutdownAndClose() error {
 	}
 	c.markClosed(nil)
 	var errs []error
-	c.closeStreams(&errs)
-	if err := c.waitProcess(); err != nil {
+	c.closeWriter(&errs)
+	// Drain readLoop BEFORE calling cmd.Wait() so StdoutPipe never races or truncates frames.
+	if err := c.waitReaderAndProcess(); err != nil {
 		errs = append(errs, err)
 	}
-	<-c.readDone
 	return errors.Join(errs...)
 }
 
-// closeStreams closes the outbound writer and inbound reader/socket without masking unexpected errors.
-func (c *StdioClient) closeStreams(errs *[]error) {
-	// Close the writer first so stdio children observe EOF cleanly.
-	if c.writer != nil {
-		if err := c.writer.Close(); err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, os.ErrClosed) {
-			*errs = append(*errs, err)
-		}
-	}
-	// Close the reader/conn if distinct from writer.
+// closeWriter closes only the outbound stream first so child processes observe EOF and flush stdout.
+func (c *StdioClient) closeWriter(errs *[]error) {
+	// Unix sockets share one net.Conn for read and write, so closing it unblocks readLoop directly.
 	if c.conn != nil {
 		if err := c.conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 			*errs = append(*errs, err)
 		}
 		return
 	}
-	if c.reader != nil {
-		_ = c.reader.Close()
+	// Close stdin pipe before reader so stdio children exit cleanly after emitting final frames.
+	if c.writer != nil {
+		if err := c.writer.Close(); err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, os.ErrClosed) {
+			*errs = append(*errs, err)
+		}
 	}
 }
 
-// waitProcess waits briefly for the spawned sidecar to exit and kills it if unresponsive.
-func (c *StdioClient) waitProcess() error {
-	// Skip process reaping for Unix socket or pipe-backed clients.
-	if c.cmd == nil || c.waitDone == nil {
+// waitReaderAndProcess waits for readLoop to finish reading all stdout bytes before reaping cmd.
+func (c *StdioClient) waitReaderAndProcess() error {
+	// For Unix socket or pipe-backed clients, wait directly for readLoop exit.
+	if c.cmd == nil {
+		if c.reader != nil && c.conn == nil {
+			_ = c.reader.Close()
+		}
+		<-c.readDone
 		return nil
 	}
+	timer := time.NewTimer(shutdownGrace)
+	defer timer.Stop()
 	select {
-	case <-c.waitDone:
-		return nil
-	case <-time.After(shutdownGrace):
-		// Force-kill sidecars that ignore stdin EOF and shutdown.
+	case <-c.readDone:
+	case <-timer.C:
+		// Force-kill unresponsive sidecars (or children holding stdout open) so readLoop can finish.
 		if c.cmd.Process != nil {
 			_ = c.cmd.Process.Kill()
 		}
-		<-c.waitDone
-		return nil
+		if c.reader != nil {
+			_ = c.reader.Close()
+		}
+		<-c.readDone
 	}
+	// Reap the subprocess only after readDone is closed to satisfy os/exec StdoutPipe contracts.
+	_ = c.cmd.Wait()
+	return nil
 }
 
 // callControl sends a single-response control request and waits for its correlated reply.
 func (c *StdioClient) callControl(ctx context.Context, reqID string, env Envelope) (Envelope, error) {
-	entry, err := c.registerPending(ctx, reqID, runMeta{}, 4)
+	entry, err := c.registerPending(ctx, reqID, runMeta{})
 	// Fail immediately if the client is already closed.
 	if err != nil {
 		return Envelope{}, err
@@ -353,17 +420,18 @@ func (c *StdioClient) callControl(ctx context.Context, reqID string, env Envelop
 		return Envelope{}, err
 	}
 
-	select {
-	case resp, ok := <-entry.ch:
-		// Surface reader shutdown if the channel closed without a response.
-		if !ok {
-			return Envelope{}, c.closedError()
+	for {
+		// Drain already-queued response before blocking in select.
+		if resp, ok := entry.pop(); ok {
+			return resp, nil
 		}
-		return resp, nil
-	case <-c.closedCh:
-		return Envelope{}, c.closedError()
-	case <-ctx.Done():
-		return Envelope{}, ctx.Err()
+		select {
+		case <-entry.ready:
+		case <-c.closedCh:
+			return Envelope{}, c.closedError()
+		case <-ctx.Done():
+			return Envelope{}, ctx.Err()
+		}
 	}
 }
 
@@ -375,7 +443,7 @@ func (c *StdioClient) executeTurn(
 	env Envelope,
 	emit contract.EmitFunc,
 ) (contract.RunResult, error) {
-	entry, err := c.registerPending(ctx, reqID, meta, 64)
+	entry, err := c.registerPending(ctx, reqID, meta)
 	// Fail fast when the transport is already closed.
 	if err != nil {
 		return contract.RunResult{Status: contract.StatusFailed}, err
@@ -408,18 +476,17 @@ func (c *StdioClient) consumeTurnFrames(
 	}()
 
 	for {
-		select {
-		case frame, ok := <-entry.ch:
-			// Treat stream closure without a terminal frame as a transport error.
-			if !ok {
-				return contract.RunResult{Status: contract.StatusFailed, StateDelta: cloneStateDelta(stateDelta, nil)}, c.closedError()
-			}
-			// Return immediately when a terminal done, suspend, or failed envelope arrives.
-			if res, done, err := handleTurnFrame(frame, stateDelta, emit); err != nil {
+		// Drain queued frames without blocking so bursts never stall readLoop.
+		if frame, ok := entry.pop(); ok {
+			if res, done, err := handleTurnFrame(ctx, frame, stateDelta, emit); err != nil {
 				return res, err
 			} else if done {
 				return res, nil
 			}
+			continue
+		}
+		select {
+		case <-entry.ready:
 		case <-c.closedCh:
 			return contract.RunResult{Status: contract.StatusFailed, StateDelta: cloneStateDelta(stateDelta, nil)}, c.closedError()
 		case <-ctxDone:
@@ -453,9 +520,9 @@ func (c *StdioClient) triggerAsyncCancel(runID string) {
 }
 
 // handleTurnFrame processes one non-callback envelope belonging to an active run or resume turn.
-func handleTurnFrame(frame Envelope, stateDelta map[string]any, emit contract.EmitFunc) (contract.RunResult, bool, error) {
-	// Forward streaming event frames to the caller's EmitFunc before checking terminal fields.
-	if frame.Event != nil {
+func handleTurnFrame(ctx context.Context, frame Envelope, stateDelta map[string]any, emit contract.EmitFunc) (contract.RunResult, bool, error) {
+	// Forward streaming events only while the caller context remains active.
+	if frame.Event != nil && ctx.Err() == nil {
 		emitStreamEvent(frame.Event, stateDelta, emit)
 	}
 	res, terminal := resultFromEnvelope(frame, stateDelta)
@@ -507,11 +574,7 @@ func (c *StdioClient) routeEnvelope(env Envelope) {
 		go c.handleCallback(entry.ctx, entry.meta, env)
 		return
 	}
-	select {
-	case entry.ch <- env:
-	case <-entry.done:
-	case <-c.closedCh:
-	}
+	entry.push(env)
 }
 
 // handleCallback invokes the configured HarnessCallbacks and writes the correlated reply frame.
@@ -544,28 +607,26 @@ func (c *StdioClient) sendEnvelope(env Envelope) error {
 }
 
 // registerPending records a new in-flight request id unless the client has already closed.
-func (c *StdioClient) registerPending(ctx context.Context, reqID string, meta runMeta, buf int) (*inFlight, error) {
+func (c *StdioClient) registerPending(ctx context.Context, reqID string, meta runMeta) (*inFlight, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	// Prevent registering requests that can never receive a response.
 	if c.closed {
 		return nil, c.closedErrorLocked()
 	}
-	entry := &inFlight{
-		ctx:  ctx,
-		meta: meta,
-		ch:   make(chan Envelope, buf),
-		done: make(chan struct{}),
-	}
+	entry := newInFlight(ctx, meta)
 	c.pending[reqID] = entry
 	return entry, nil
 }
 
-// unregisterPending removes an in-flight entry and signals routeEnvelope not to block on it.
+// unregisterPending removes an in-flight entry and closes its queue so late frames are dropped.
 func (c *StdioClient) unregisterPending(reqID string, entry *inFlight) {
-	close(entry.done)
+	entry.close()
 	c.mu.Lock()
-	delete(c.pending, reqID)
+	// Only remove the entry if it is still the registered instance for reqID.
+	if c.pending[reqID] == entry {
+		delete(c.pending, reqID)
+	}
 	c.mu.Unlock()
 }
 

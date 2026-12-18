@@ -113,7 +113,11 @@ func validPluginMetadata(pin projectFrameworkPin) bool {
 // embedded catalogue for a default framework, or for a plugin the metadata
 // harnest env sync recorded in harnest.lock after installing its package.
 func frameworkMetadataForBundle(bundle engine.Bundle) (frameworks.Framework, error) {
-	name := bundle.Config.Spec.Framework.Name
+	name := bundle.Config.Spec.Framework.EffectiveName()
+	// Return synthetic metadata for the built-in native Go runtime without requiring harnest.lock.
+	if name == nativeFrameworkName {
+		return frameworks.Framework{Name: nativeFrameworkName, DisplayName: "Fused Native Go Runtime"}, nil
+	}
 	if selected, known := frameworks.Lookup(name); known {
 		return selected, nil
 	}

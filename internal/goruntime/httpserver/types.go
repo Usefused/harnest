@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/contract"
@@ -17,7 +18,11 @@ import (
 
 type ctxKey string
 
-const traceparentCtxKey ctxKey = "traceparent"
+const (
+	traceparentCtxKey ctxKey = "traceparent"
+	maxCachedEntries         = 1000
+	defaultCacheTTL          = time.Hour
+)
 
 // AuthFunc authenticates an incoming HTTP request and returns its Principal.
 type AuthFunc func(r *http.Request) (contract.Principal, error)
@@ -30,6 +35,7 @@ type Config struct {
 	Auth           AuthFunc
 	MaxConcurrency int
 	MaxBodyBytes   int64
+	RequestTimeout time.Duration
 }
 
 // pendingContinuation tracks suspended runs by continuation ID for approval/client-tool HTTP endpoints.
@@ -39,21 +45,31 @@ type pendingContinuation struct {
 	UserID    string
 	Reason    string
 	State     map[string]any
+	CreatedAt time.Time
+}
+
+// cachedEntry stores an owner-scoped HTTP response or A2A task with eviction metadata.
+type cachedEntry struct {
+	UserID    string
+	SessionID string
+	Payload   map[string]any
+	UpdatedAt time.Time
 }
 
 // Server serves the Fused Go runtime HTTP API over standard net/http.
 type Server struct {
-	doc           *agentir.Document
-	runnable      contract.Runnable
-	store         contract.SessionStore
-	auth          AuthFunc
-	sem           chan struct{}
-	maxBodyBytes  int64
-	mux           *http.ServeMux
-	mu            sync.RWMutex
-	continuations map[string]pendingContinuation
-	responses     map[string]map[string]any
-	a2aTasks      map[string]map[string]any
+	doc            *agentir.Document
+	runnable       contract.Runnable
+	store          contract.SessionStore
+	auth           AuthFunc
+	sem            chan struct{}
+	maxBodyBytes   int64
+	requestTimeout time.Duration
+	mux            *http.ServeMux
+	mu             sync.RWMutex
+	continuations  map[string]pendingContinuation
+	responses      map[string]cachedEntry
+	a2aTasks       map[string]cachedEntry
 }
 
 // New constructs an HTTP Server with core routes and opt-in A2A/AG-UI/telemetry support.
@@ -75,16 +91,17 @@ func New(cfg Config) (*Server, error) {
 		maxBody = 4 << 20
 	}
 	s := &Server{
-		doc:           cfg.Document,
-		runnable:      cfg.Runnable,
-		store:         cfg.Store,
-		auth:          cfg.Auth,
-		sem:           make(chan struct{}, maxConc),
-		maxBodyBytes:  maxBody,
-		mux:           http.NewServeMux(),
-		continuations: make(map[string]pendingContinuation),
-		responses:     make(map[string]map[string]any),
-		a2aTasks:      make(map[string]map[string]any),
+		doc:            cfg.Document,
+		runnable:       cfg.Runnable,
+		store:          cfg.Store,
+		auth:           cfg.Auth,
+		sem:            make(chan struct{}, maxConc),
+		maxBodyBytes:   maxBody,
+		requestTimeout: cfg.RequestTimeout,
+		mux:            http.NewServeMux(),
+		continuations:  make(map[string]pendingContinuation),
+		responses:      make(map[string]cachedEntry),
+		a2aTasks:       make(map[string]cachedEntry),
 	}
 	s.registerRoutes()
 	return s, nil
@@ -200,6 +217,170 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 // writeErrorJSON emits a structured error payload with the supplied HTTP status code.
 func writeErrorJSON(w http.ResponseWriter, status int, detail string) {
 	writeJSON(w, status, map[string]any{"detail": detail, "error": detail})
+}
+
+// withRequestTimeout wraps ctx with Config.RequestTimeout when a positive duration is configured.
+func (s *Server) withRequestTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	// Skip creating a timer when no server-wide request timeout is set.
+	if s.requestTimeout <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, s.requestTimeout)
+}
+
+// checkSessionAccess verifies an existing session belongs to principal, responding 404 on mismatch.
+func (s *Server) checkSessionAccess(w http.ResponseWriter, r *http.Request, sessID string, principal contract.Principal) (int, bool) {
+	// Skip ownership lookup when store is disabled or request has no session ID.
+	if s.store == nil || sessID == "" {
+		return 0, true
+	}
+	rec, err := s.store.GetSession(r.Context(), sessID)
+	if err != nil {
+		writeErrorJSON(w, http.StatusInternalServerError, err.Error())
+		return 0, false
+	}
+	// Reject access when another principal owns this session ID.
+	if rec != nil && rec.UserID != principal.UserID {
+		writeErrorJSON(w, http.StatusNotFound, "Session not found")
+		return 0, false
+	}
+	if rec == nil {
+		return 0, true
+	}
+	return len(rec.Messages), true
+}
+
+// persistTurnMessages records user/assistant turns for runnables that do not write SessionRecord.Messages themselves.
+func (s *Server) persistTurnMessages(ctx context.Context, principal contract.Principal, sessID string, input any, res contract.RunResult, priorCount int) {
+	// Skip persistence when no store or session ID is active or when the turn failed.
+	if s.store == nil || sessID == "" || res.Status == contract.StatusFailed {
+		return
+	}
+	rec, err := s.store.GetSession(ctx, sessID)
+	// Avoid duplicating turns already persisted by the native loop runnable.
+	if err != nil || (rec != nil && len(rec.Messages) > priorCount) {
+		return
+	}
+	rec = normalizeSessionForTurn(rec, sessID, principal.UserID)
+	appendTurnMessages(rec, input, res)
+	_ = s.store.PutSession(ctx, rec)
+}
+
+// normalizeSessionForTurn ensures a SessionRecord has initialized ownership and state before appending messages.
+func normalizeSessionForTurn(rec *contract.SessionRecord, sessID, userID string) *contract.SessionRecord {
+	if rec == nil {
+		return &contract.SessionRecord{ID: sessID, UserID: userID, State: map[string]any{}}
+	}
+	if rec.UserID == "" {
+		rec.UserID = userID
+	}
+	if rec.State == nil {
+		rec.State = map[string]any{}
+	}
+	return rec
+}
+
+// appendTurnMessages appends user input, assistant text, and stateDelta onto rec.
+func appendTurnMessages(rec *contract.SessionRecord, input any, res contract.RunResult) {
+	if userMsg, ok := formatTurnUserMessage(input); ok {
+		rec.Messages = append(rec.Messages, userMsg)
+	}
+	if res.Text != "" {
+		rec.Messages = append(rec.Messages, contract.Message{
+			Role:    "assistant",
+			Content: []contract.ContentPart{{Type: "text", Text: res.Text}},
+		})
+	}
+	for k, v := range res.StateDelta {
+		rec.State[k] = v
+	}
+}
+
+// formatTurnUserMessage converts a turn input value into a canonical user Message when non-empty.
+func formatTurnUserMessage(input any) (contract.Message, bool) {
+	// Omit blank user messages.
+	if input == nil {
+		return contract.Message{}, false
+	}
+	var text string
+	if s, ok := input.(string); ok {
+		text = s
+	} else {
+		raw, _ := json.Marshal(input)
+		text = string(raw)
+	}
+	if strings.TrimSpace(text) == "" {
+		return contract.Message{}, false
+	}
+	return contract.Message{
+		Role:    "user",
+		Content: []contract.ContentPart{{Type: "text", Text: text}},
+	}, true
+}
+
+// cleanupSessionEntries drops cached continuations, responses, and A2A tasks belonging to a deleted session.
+func (s *Server) cleanupSessionEntries(sessID string) {
+	// Skip cleanup when session ID is blank.
+	if sessID == "" {
+		return
+	}
+	s.mu.Lock()
+	for id, c := range s.continuations {
+		if c.SessionID == sessID {
+			delete(s.continuations, id)
+		}
+	}
+	for id, r := range s.responses {
+		if r.SessionID == sessID {
+			delete(s.responses, id)
+		}
+	}
+	for id, t := range s.a2aTasks {
+		if t.SessionID == sessID {
+			delete(s.a2aTasks, id)
+		}
+	}
+	s.mu.Unlock()
+}
+
+// evictCachedEntries removes expired entries and trims the oldest record if the map exceeds maxCachedEntries.
+func evictCachedEntries(entries map[string]cachedEntry, now time.Time) {
+	for id, entry := range entries {
+		if now.Sub(entry.UpdatedAt) > defaultCacheTTL {
+			delete(entries, id)
+		}
+	}
+	for len(entries) >= maxCachedEntries {
+		oldestID := ""
+		var oldestTime time.Time
+		for id, entry := range entries {
+			if oldestID == "" || entry.UpdatedAt.Before(oldestTime) {
+				oldestID = id
+				oldestTime = entry.UpdatedAt
+			}
+		}
+		delete(entries, oldestID)
+	}
+}
+
+// evictContinuations removes expired continuations and trims the oldest record if the map exceeds maxCachedEntries.
+func evictContinuations(entries map[string]pendingContinuation, now time.Time) {
+	for id, entry := range entries {
+		if now.Sub(entry.CreatedAt) > defaultCacheTTL {
+			delete(entries, id)
+		}
+	}
+	for len(entries) >= maxCachedEntries {
+		oldestID := ""
+		var oldestTime time.Time
+		for id, entry := range entries {
+			if oldestID == "" || entry.CreatedAt.Before(oldestTime) {
+				oldestID = id
+				oldestTime = entry.CreatedAt
+			}
+		}
+		delete(entries, oldestID)
+	}
 }
 
 // newRandomID generates a prefixed random hex identifier for runs and sessions.

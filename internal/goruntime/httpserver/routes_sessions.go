@@ -168,6 +168,7 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 		writeErrorJSON(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.cleanupSessionEntries(rec.ID)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -186,7 +187,8 @@ func (s *Server) loadOwnedSession(w http.ResponseWriter, r *http.Request, sessID
 		writeErrorJSON(w, http.StatusInternalServerError, err.Error())
 		return nil, false
 	}
-	if rec == nil || (rec.UserID != "" && rec.UserID != principal.UserID) {
+	// Enforce strict owner equality so unowned or cross-user sessions are never exposed.
+	if rec == nil || rec.UserID != principal.UserID {
 		writeErrorJSON(w, http.StatusNotFound, "Session not found")
 		return nil, false
 	}

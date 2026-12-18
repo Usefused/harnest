@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 import json
+import time
 from typing import Any
 
 from .protocol import PROTOCOL_VERSION, HarnessClient, LoopFailure, SuspendLoop
@@ -73,32 +74,41 @@ async def _stream_sse_turn(
     ctx = dict(payload.get("ctx") or {})
     cb_url = str(ctx.get("callback_url") or "")
     cb_token = str(ctx.get("callback_token") or "")
+    timeout_s = _callback_timeout_seconds(ctx.get("deadline_ms"))
     seq_box = [0]
+    import httpx
 
-    async def emit_fn(event: dict[str, Any]) -> None:
-        """Enqueue a streaming event envelope for SSE emission."""
-        await queue.put(("event", {"v": PROTOCOL_VERSION, "id": req_id, "event": event}))
+    # Reuse one AsyncClient for the entire turn without httpx's default 5s timeout cutting off slow tools.
+    async with httpx.AsyncClient(timeout=timeout_s) as http_client:
 
-    async def call_fn(call_op: str, fields: dict[str, Any]) -> Any:
-        """Forward a reverse callback to the Fused HTTP callback endpoint."""
-        seq_box[0] += 1
-        return await _http_callback(cb_url, cb_token, req_id, seq_box[0], call_op, fields)
+        async def emit_fn(event: dict[str, Any]) -> None:
+            """Enqueue a streaming event envelope for SSE emission."""
+            await queue.put(("event", {"v": PROTOCOL_VERSION, "id": req_id, "event": event}))
 
-    client = HarnessClient(req_id=req_id, emit_fn=emit_fn, call_fn=call_fn)
-    task = asyncio.create_task(_drive_turn(bridge, op, payload, client, abort_event, req_id, queue))
-    active_runs[run_id] = (task, abort_event)
-    try:
-        while True:
-            item = await queue.get()
-            # Sentinel None signals the turn emitted its terminal frame.
-            if item is None:
-                break
-            kind, frame = item
-            yield f"event: {kind}\ndata: {json.dumps(frame, default=str)}\n\n"
-    finally:
-        active_runs.pop(run_id, None)
-        if not task.done():
-            task.cancel()
+        async def call_fn(call_op: str, fields: dict[str, Any]) -> Any:
+            """Forward a reverse callback to the Fused HTTP callback endpoint."""
+            seq_box[0] += 1
+            return await _http_callback(http_client, cb_url, cb_token, req_id, seq_box[0], call_op, fields)
+
+        client = HarnessClient(req_id=req_id, emit_fn=emit_fn, call_fn=call_fn)
+        task = asyncio.create_task(_drive_turn(bridge, op, payload, client, abort_event, req_id, queue))
+        entry = (task, abort_event)
+        active_runs[run_id] = entry
+        try:
+            while True:
+                item = await queue.get()
+                # Sentinel None signals the turn emitted its terminal frame.
+                if item is None:
+                    break
+                kind, frame = item
+                yield f"event: {kind}\ndata: {json.dumps(frame, default=str)}\n\n"
+        finally:
+            # Remove only if this exact turn entry is still registered for run_id.
+            if active_runs.get(run_id) is entry:
+                active_runs.pop(run_id, None)
+            if not task.done():
+                abort_event.set()
+                task.cancel()
 
 
 async def _drive_turn(
@@ -143,7 +153,16 @@ async def _drive_turn(
         await queue.put(None)
 
 
+def _callback_timeout_seconds(deadline_ms: Any) -> float | None:
+    """Derive callback HTTP timeout from deadline_ms, or return None to disable the default 5s cap."""
+    if not isinstance(deadline_ms, (int, float)) or isinstance(deadline_ms, bool) or deadline_ms <= 0:
+        return None
+    remaining = (float(deadline_ms) / 1000.0) - time.time()
+    return max(0.5, remaining)
+
+
 async def _http_callback(
+    http_client: Any,
     cb_url: str,
     cb_token: str,
     req_id: str,
@@ -155,14 +174,11 @@ async def _http_callback(
     # Reject reverse calls when the HTTP run request omitted callback_url.
     if not cb_url:
         raise LoopFailure("unavailable", "callback_url is not configured on this HTTP run")
-    import httpx
-
     headers = {"Authorization": f"Bearer {cb_token}"} if cb_token else {}
     frame = {"v": PROTOCOL_VERSION, "id": req_id, "seq": seq, "call": {"op": op, **fields}}
-    async with httpx.AsyncClient() as http:
-        resp = await http.post(cb_url, json=frame, headers=headers)
-        resp.raise_for_status()
-        body = resp.json()
+    resp = await http_client.post(cb_url, json=frame, headers=headers)
+    resp.raise_for_status()
+    body = resp.json()
     reply = body.get("reply") or {}
     if not reply.get("ok", False):
         err = reply.get("error") or {}

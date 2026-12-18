@@ -26,7 +26,7 @@ func NewAgent(cfg Config) (*Agent, error) {
 
 // Run executes a turn loop from user input through streaming LLM steps and tool invocations.
 func (a *Agent) Run(ctx context.Context, req contract.RunRequest, emit contract.EmitFunc) (contract.RunResult, error) {
-	history, state, err := loadInitialHistory(ctx, a.cfg, req)
+	promptHistory, transcript, state, err := loadInitialHistory(ctx, a.cfg, req)
 	if err != nil {
 		return newFailedResult("session_load_failed", err.Error(), nil), err
 	}
@@ -36,7 +36,8 @@ func (a *Agent) Run(ctx context.Context, req contract.RunRequest, emit contract.
 		principal:    req.Principal,
 		maxSteps:     effectiveMaxSteps(req, a.cfg.Agent),
 		maxTokens:    effectiveMaxTokens(req, a.cfg.Agent),
-		messages:     history,
+		messages:     promptHistory,
+		transcript:   transcript,
 		state:        state,
 		stateDelta:   map[string]any{},
 		loadedSkills: make(map[string]struct{}),
@@ -44,6 +45,7 @@ func (a *Agent) Run(ctx context.Context, req contract.RunRequest, emit contract.
 		emit:         emit,
 		baseInstr:    buildBaseInstructions(a.cfg),
 		tools:        buildActiveTools(a.cfg, req.Tools),
+		extraTools:   append([]contract.ToolSchema(nil), req.Tools...),
 	}
 	return a.executeLoop(ctx, st)
 }
@@ -57,15 +59,19 @@ func (a *Agent) Resume(ctx context.Context, req contract.ResumeRequest, emit con
 	st := a.restoreTurnState(cp, req, emit)
 	action, err := a.applyResumePayload(ctx, st, cp, req)
 	if err != nil {
+		_ = a.saveSession(ctx, st, nil)
 		return newFailedResult("resume_failed", err.Error(), st.stateDelta), err
 	}
+	// Clear the stored checkpoint on terminal approval denial so stale continuations cannot replay.
 	if action.FailedCode != "" {
+		_ = a.saveSession(ctx, st, nil)
 		return newFailedResult(action.FailedCode, action.FailedMsg, st.stateDelta), nil
 	}
 	if action.Suspend != nil {
 		return a.suspendTurn(ctx, st, action.Suspend, cp.PendingCalls, action.SuspendIdx, action.Outcomes)
 	}
 	if err := a.commitToolOutcomes(ctx, st, action.Outcomes); err != nil {
+		_ = a.saveSession(ctx, st, nil)
 		return newFailedResult("doom_loop", err.Error(), st.stateDelta), nil
 	}
 	return a.executeLoop(ctx, st)
@@ -82,9 +88,9 @@ func (a *Agent) executeLoop(ctx context.Context, st *turnState) (contract.RunRes
 		}
 		st.step++
 		emitEvent(st.emit, "step.started", map[string]any{"step": st.step})
-		st.messages = maybeCompactHistory(a.cfg, st.messages, st.maxTokens)
+		promptMsgs := maybeCompactHistory(a.cfg, st.messages, st.maxTokens)
 
-		res, err := a.invokeLLM(ctx, st)
+		res, err := a.invokeLLM(ctx, st, promptMsgs)
 		if err != nil {
 			return newFailedResult("model_error", err.Error(), st.stateDelta), err
 		}
@@ -94,19 +100,21 @@ func (a *Agent) executeLoop(ctx context.Context, st *turnState) (contract.RunRes
 		if len(res.ToolCalls) == 0 {
 			return a.finishTextTurn(ctx, st, res.Text)
 		}
-		if stopped, out := a.handleToolStep(ctx, st, res); stopped {
-			return out, nil
+		stopped, out, err := a.handleToolStep(ctx, st, res)
+		if stopped {
+			return out, err
 		}
 	}
 }
 
-// invokeLLM streams one model step with prompt-cache-stable instruction and tool ordering.
-func (a *Agent) invokeLLM(ctx context.Context, st *turnState) (llm.StreamResult, error) {
+// invokeLLM streams one model step with prompt-cache-stable instruction, tool ordering, and optional output schema.
+func (a *Agent) invokeLLM(ctx context.Context, st *turnState, msgs []contract.Message) (llm.StreamResult, error) {
 	return a.cfg.LLM.Stream(ctx, llm.StreamRequest{
 		Model:        a.cfg.Model,
 		Instructions: st.baseInstr,
-		Messages:     st.messages,
+		Messages:     msgs,
 		Tools:        st.tools,
+		OutputSchema: a.cfg.Agent.OutputSchema,
 	}, st.emit)
 }
 
@@ -122,20 +130,20 @@ func (a *Agent) recordUsage(st *turnState, u llm.Usage) bool {
 }
 
 // handleToolStep appends the assistant tool-call turn, runs tools, and checks suspension/doom-loop state.
-func (a *Agent) handleToolStep(ctx context.Context, st *turnState, res llm.StreamResult) (bool, contract.RunResult) {
+func (a *Agent) handleToolStep(ctx context.Context, st *turnState, res llm.StreamResult) (bool, contract.RunResult, error) {
 	a.appendAssistantToolMessage(st, res)
 	action := executeToolBatch(ctx, a.cfg, st, res.ToolCalls, 0, nil)
 	if action.FailedCode != "" {
-		return true, newFailedResult(action.FailedCode, action.FailedMsg, st.stateDelta)
+		return true, newFailedResult(action.FailedCode, action.FailedMsg, st.stateDelta), nil
 	}
 	if action.Suspend != nil {
-		suspended, _ := a.suspendTurn(ctx, st, action.Suspend, res.ToolCalls, action.SuspendIdx, action.Outcomes)
-		return true, suspended
+		suspended, err := a.suspendTurn(ctx, st, action.Suspend, res.ToolCalls, action.SuspendIdx, action.Outcomes)
+		return true, suspended, err
 	}
 	if err := a.commitToolOutcomes(ctx, st, action.Outcomes); err != nil {
-		return true, newFailedResult("doom_loop", err.Error(), st.stateDelta)
+		return true, newFailedResult("doom_loop", err.Error(), st.stateDelta), nil
 	}
-	return false, contract.RunResult{}
+	return false, contract.RunResult{}, nil
 }
 
 // appendAssistantToolMessage records the assistant text + tool_call parts and emits tool.call events.
@@ -152,22 +160,31 @@ func (a *Agent) appendAssistantToolMessage(st *turnState, res llm.StreamResult) 
 			"input":   tc.Arguments,
 		})
 	}
-	st.messages = append(st.messages, contract.Message{
+	st.appendMessage(contract.Message{
 		Role:    "assistant",
 		Content: parts,
 	})
 }
 
-// commitToolOutcomes emits tool.result events in deterministic order and updates doom-loop tracking.
+// commitToolOutcomes merges deferred mutations, emits tool.result events in deterministic order, and updates doom-loop tracking.
 func (a *Agent) commitToolOutcomes(ctx context.Context, st *turnState, outs []toolOutcome) error {
 	for _, out := range outs {
+		// Merge loaded skill markers deterministically after parallel execution completes.
+		if out.LoadedSkill != "" {
+			st.loadedSkills[out.LoadedSkill] = struct{}{}
+		}
+		// Merge subagent state deltas in call-index order to avoid map write races.
+		for k, v := range out.StateDelta {
+			st.state[k] = v
+			st.stateDelta[k] = v
+		}
 		emitEvent(st.emit, "tool.result", map[string]any{
 			"call_id":  out.Call.ID,
 			"name":     out.Call.Name,
 			"output":   out.Result.Output,
 			"is_error": out.Result.IsErr,
 		})
-		st.messages = append(st.messages, contract.Message{
+		st.appendMessage(contract.Message{
 			Role:       "tool",
 			Name:       out.Call.Name,
 			ToolCallID: out.Call.ID,
@@ -176,7 +193,7 @@ func (a *Agent) commitToolOutcomes(ctx context.Context, st *turnState, outs []to
 	}
 	switch st.doom.observe(outs) {
 	case "nudge":
-		st.messages = append(st.messages, contract.Message{
+		st.appendMessage(contract.Message{
 			Role: "user",
 			Content: []contract.ContentPart{{
 				Type: "text",
@@ -196,7 +213,7 @@ func (a *Agent) finishTextTurn(ctx context.Context, st *turnState, text string) 
 	if err != nil {
 		return newFailedResult("invalid_output", err.Error(), st.stateDelta), nil
 	}
-	st.messages = append(st.messages, contract.Message{
+	st.appendMessage(contract.Message{
 		Role:    "assistant",
 		Content: []contract.ContentPart{{Type: "text", Text: text}},
 	})
@@ -222,7 +239,7 @@ func (a *Agent) finishTextTurn(ctx context.Context, st *turnState, text string) 
 
 // suspendTurn checkpoints turn state and returns StatusSuspended with SuspendInfo.
 func (a *Agent) suspendTurn(ctx context.Context, st *turnState, info *contract.SuspendInfo, pendingCalls []llm.ToolCall, suspendIdx int, outs []toolOutcome) (contract.RunResult, error) {
-	cpMap := encodeCheckpointMap(st, pendingCalls, suspendIdx, outs)
+	cpMap := encodeCheckpointMap(st, info.Reason, pendingCalls, suspendIdx, outs)
 	info.State = cpMap
 	if err := a.saveSession(ctx, st, info); err != nil {
 		return newFailedResult("session_save_failed", err.Error(), st.stateDelta), err
@@ -235,14 +252,23 @@ func (a *Agent) suspendTurn(ctx context.Context, st *turnState, info *contract.S
 }
 
 // encodeCheckpointMap serializes turn-loop continuation state into an opaque JSON map.
-func encodeCheckpointMap(st *turnState, pendingCalls []llm.ToolCall, suspendIdx int, outs []toolOutcome) map[string]any {
+func encodeCheckpointMap(st *turnState, suspendReason string, pendingCalls []llm.ToolCall, suspendIdx int, outs []toolOutcome) map[string]any {
+	loaded := make([]string, 0, len(st.loadedSkills))
+	for name := range st.loadedSkills {
+		loaded = append(loaded, name)
+	}
 	cp := checkpointState{
 		RunID:         st.runID,
 		SessionID:     st.sessionID,
 		UserID:        st.principal.UserID,
+		SuspendReason: suspendReason,
 		Step:          st.step,
+		MaxSteps:      st.maxSteps,
+		MaxTokens:     st.maxTokens,
 		TotalTokens:   st.totalTokens,
 		Messages:      st.messages,
+		Transcript:    st.transcript,
+		ExtraTools:    st.extraTools,
 		State:         st.state,
 		StateDelta:    st.stateDelta,
 		PendingCalls:  pendingCalls,
@@ -251,6 +277,7 @@ func encodeCheckpointMap(st *turnState, pendingCalls []llm.ToolCall, suspendIdx 
 		LastSig:       st.doom.lastSig,
 		DoomCount:     st.doom.count,
 		Nudged:        st.doom.nudged,
+		LoadedSkills:  loaded,
 	}
 	raw, _ := json.Marshal(cp)
 	var out map[string]any
@@ -282,7 +309,7 @@ func (a *Agent) loadCheckpoint(ctx context.Context, req contract.ResumeRequest) 
 	return cp, nil
 }
 
-// resolveCheckpointMap prefers explicit ResumeRequest.State and falls back to stored SessionRecord.Checkpoint.
+// resolveCheckpointMap prefers explicit ResumeRequest.State and verifies continuationID when loading from store.
 func (a *Agent) resolveCheckpointMap(ctx context.Context, req contract.ResumeRequest) (map[string]any, error) {
 	// Use explicit caller-provided state map when present.
 	if len(req.State) > 0 {
@@ -295,54 +322,85 @@ func (a *Agent) resolveCheckpointMap(ctx context.Context, req contract.ResumeReq
 			return nil, err
 		}
 		if rec != nil && rec.Checkpoint != nil && len(rec.Checkpoint.State) > 0 {
+			// Reject mismatched continuation IDs so stale or forged resume tokens cannot hijack a suspension.
+			if rec.Checkpoint.ContinuationID != req.ContinuationID {
+				return nil, fmt.Errorf("continuation ID mismatch for session %q", req.SessionID)
+			}
 			return rec.Checkpoint.State, nil
 		}
 	}
 	return nil, fmt.Errorf("missing checkpoint state for continuation %q", req.ContinuationID)
 }
 
-// restoreTurnState rebuilds mutable turnState from a decoded checkpoint.
+// restoreTurnState rebuilds mutable turnState from a decoded checkpoint while preserving budgets, tools, and owner.
 func (a *Agent) restoreTurnState(cp checkpointState, req contract.ResumeRequest, emit contract.EmitFunc) *turnState {
-	runID := cp.RunID
-	if req.RunID != "" {
-		runID = req.RunID
+	maxSteps := cp.MaxSteps
+	// Fall back to configured agent defaults when resuming older checkpoints without MaxSteps.
+	if maxSteps <= 0 {
+		maxSteps = effectiveMaxSteps(contract.RunRequest{}, a.cfg.Agent)
 	}
-	sessionID := cp.SessionID
-	if req.SessionID != "" {
-		sessionID = req.SessionID
+	maxTokens := cp.MaxTokens
+	if maxTokens <= 0 {
+		maxTokens = effectiveMaxTokens(contract.RunRequest{}, a.cfg.Agent)
 	}
+	extraTools := cp.ExtraTools
+	// Prefer explicit ResumeRequest.Tools when the caller re-supplies runtime tools on resume.
+	if len(req.Tools) > 0 {
+		extraTools = req.Tools
+	}
+	loaded := make(map[string]struct{}, len(cp.LoadedSkills))
+	for _, name := range cp.LoadedSkills {
+		loaded[name] = struct{}{}
+	}
+	transcript := cp.Transcript
+	// Fall back to prompt messages if an older checkpoint lacked a separate transcript slice.
+	if len(transcript) == 0 {
+		transcript = append([]contract.Message(nil), cp.Messages...)
+	}
+	principal := req.Principal
+	principal.UserID = firstNonEmpty(req.Principal.UserID, cp.UserID)
 	return &turnState{
-		runID:        runID,
-		sessionID:    sessionID,
-		principal:    req.Principal,
+		runID:        firstNonEmpty(req.RunID, cp.RunID),
+		sessionID:    firstNonEmpty(req.SessionID, cp.SessionID),
+		principal:    principal,
 		step:         cp.Step,
-		maxSteps:     effectiveMaxSteps(contract.RunRequest{}, a.cfg.Agent),
-		maxTokens:    effectiveMaxTokens(contract.RunRequest{}, a.cfg.Agent),
+		maxSteps:     maxSteps,
+		maxTokens:    maxTokens,
 		totalTokens:  cp.TotalTokens,
 		messages:     cp.Messages,
+		transcript:   transcript,
 		state:        cloneMap(cp.State),
 		stateDelta:   cloneMap(cp.StateDelta),
-		loadedSkills: make(map[string]struct{}),
+		loadedSkills: loaded,
 		doom: doomTracker{
 			threshold: effectiveDoomThreshold(a.cfg.Agent),
 			lastSig:   cp.LastSig,
 			count:     cp.DoomCount,
 			nudged:    cp.Nudged,
 		},
-		emit:      emit,
-		baseInstr: buildBaseInstructions(a.cfg),
-		tools:     buildActiveTools(a.cfg, nil),
+		emit:       emit,
+		baseInstr:  buildBaseInstructions(a.cfg),
+		tools:      buildActiveTools(a.cfg, extraTools),
+		extraTools: append([]contract.ToolSchema(nil), extraTools...),
 	}
 }
 
-// applyResumePayload resolves the suspended boundary call and executes any remaining calls in the batch.
+// firstNonEmpty returns primary when non-empty, otherwise fallback.
+func firstNonEmpty(primary, fallback string) string {
+	if primary != "" {
+		return primary
+	}
+	return fallback
+}
+
+// applyResumePayload resolves the suspended boundary call using persisted reason or tool binding, never req.Reason.
 func (a *Agent) applyResumePayload(ctx context.Context, st *turnState, cp checkpointState, req contract.ResumeRequest) (batchAction, error) {
 	outs := make([]toolOutcome, len(cp.PendingCalls))
 	copy(outs, cp.CompletedOuts)
 	tc := cp.PendingCalls[cp.SuspendIndex]
 	binding := a.cfg.Tools[tc.Name]
 
-	if req.Reason == "client_tool" || (binding.Options != nil && binding.Options.ClientTool) {
+	if isResumingClientTool(cp.SuspendReason, binding) {
 		outs[cp.SuspendIndex] = resumeClientToolOutcome(tc, req.Payload)
 	} else {
 		approved, reason := parseApprovalPayload(req.Payload)
@@ -357,6 +415,19 @@ func (a *Agent) applyResumePayload(ctx context.Context, st *turnState, cp checkp
 		return executeToolBatch(ctx, a.cfg, st, cp.PendingCalls, cp.SuspendIndex+1, outs), nil
 	}
 	return batchAction{Outcomes: outs}, nil
+}
+
+// isResumingClientTool derives client-tool vs approval strictly from persisted checkpoint reason or tool binding.
+func isResumingClientTool(persistedReason string, binding ToolBinding) bool {
+	// Trust the server-persisted suspend reason when present so callers cannot bypass approval gates.
+	if persistedReason != "" {
+		return persistedReason == "client_tool"
+	}
+	// For legacy checkpoints without SuspendReason, always favor approval when both flags are set.
+	if requiresApproval(binding.Options) {
+		return false
+	}
+	return binding.Options != nil && binding.Options.ClientTool
 }
 
 // resumeClientToolOutcome maps client-submitted tool output into a toolOutcome.
@@ -383,15 +454,20 @@ func parseApprovalPayload(payload map[string]any) (bool, string) {
 	return strings.EqualFold(dec, "approve") || strings.EqualFold(dec, "approved"), reason
 }
 
-// saveSession persists updated messages, state, and optional suspend checkpoint to SessionStore.
+// saveSession persists full transcript messages, state, and optional suspend checkpoint to SessionStore.
 func (a *Agent) saveSession(ctx context.Context, st *turnState, cp *contract.SuspendInfo) error {
 	if a.cfg.Store == nil || st.sessionID == "" {
 		return nil
 	}
+	msgs := st.transcript
+	// Fall back to prompt window messages only if transcript was not populated.
+	if len(msgs) == 0 {
+		msgs = st.messages
+	}
 	return a.cfg.Store.PutSession(ctx, &contract.SessionRecord{
 		ID:         st.sessionID,
 		UserID:     st.principal.UserID,
-		Messages:   st.messages,
+		Messages:   msgs,
 		State:      st.state,
 		Checkpoint: cp,
 	})

@@ -3,11 +3,16 @@ package wasm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/tetratelabs/wazero"
+	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/contract"
 )
 
@@ -258,6 +263,102 @@ func runHostCallCase(t *testing.T, ctx context.Context, cb *fakeCallbacks, reqJS
 		t.Fatalf("expected map output, got %T (%v)", res.Output, res.Output)
 	}
 	return outMap
+}
+
+// TestResolveWasmPathContainment enforces canonical baseDir containment including symlink escapes.
+func TestResolveWasmPathContainment(t *testing.T) {
+	base := t.TempDir()
+	outside := t.TempDir()
+	insideFile := filepath.Join(base, "ok.wasm")
+	outsideFile := filepath.Join(outside, "escape.wasm")
+	if err := os.WriteFile(insideFile, []byte("ok"), 0o644); err != nil {
+		t.Fatalf("write inside file: %v", err)
+	}
+	if err := os.WriteFile(outsideFile, []byte("no"), 0o644); err != nil {
+		t.Fatalf("write outside file: %v", err)
+	}
+	escapeLink := filepath.Join(base, "link.wasm")
+	if err := os.Symlink(outsideFile, escapeLink); err != nil {
+		t.Fatalf("symlink escape: %v", err)
+	}
+
+	relOK := "ok.wasm"
+	if _, err := resolveWasmPath(agentir.ToolSpec{Name: "t", Runtime: agentir.ToolRuntimeSpec{Module: &relOK}}, base); err != nil {
+		t.Fatalf("expected relative path inside baseDir to succeed, got: %v", err)
+	}
+	for _, bad := range []string{outsideFile, filepath.Join("..", filepath.Base(outside), "escape.wasm"), "link.wasm"} {
+		badCopy := bad
+		if _, err := resolveWasmPath(agentir.ToolSpec{Name: "t", Runtime: agentir.ToolRuntimeSpec{Module: &badCopy}}, base); err == nil {
+			t.Fatalf("expected path %q to be rejected as escaping baseDir", bad)
+		}
+	}
+}
+
+// TestWasiTruncatedStdoutIsError ensures truncated stdout returns an error result instead of partial text.
+func TestWasiTruncatedStdoutIsError(t *testing.T) {
+	ctx := context.Background()
+	wasmBytes := buildWasiStaticStdoutWasm([]byte(`{"output":"0123456789abcdef"}` + "\n"))
+	exec, err := NewExecutor(ctx, Config{ModuleBytes: wasmBytes, MaxOutputBytes: 10})
+	if err != nil {
+		t.Fatalf("NewExecutor failed: %v", err)
+	}
+	defer func() { _ = exec.Close(ctx) }()
+
+	res, err := exec.Execute(ctx, contract.ToolCallRequest{Name: "noisy"})
+	if err != nil {
+		t.Fatalf("unexpected transport error: %v", err)
+	}
+	if !res.IsErr || !strings.Contains(res.Error, "exceeded") {
+		t.Fatalf("expected truncation error result, got %#v", res)
+	}
+}
+
+// TestParseStdoutOutcomeNonZeroExit verifies non-zero exits fail unless error envelope is explicitly returned.
+func TestParseStdoutOutcomeNonZeroExit(t *testing.T) {
+	res := parseStdoutOutcome("tool_a", []byte(`{"output":"looks ok"}`), true, 2, []byte("boom"))
+	if !res.IsErr || !strings.Contains(res.Error, "boom") {
+		t.Fatalf("expected non-zero exit with output envelope to fail, got %#v", res)
+	}
+	explicit := parseStdoutOutcome("tool_a", []byte(`{"error":"bad arg"}`), true, 2, nil)
+	if !explicit.IsErr || explicit.Error != "bad arg" {
+		t.Fatalf("expected explicit error envelope to be preserved, got %#v", explicit)
+	}
+}
+
+// TestHostCallCrossSessionDeniedAndReplySize verifies session isolation and negative required-size replies.
+func TestHostCallCrossSessionDeniedAndReplySize(t *testing.T) {
+	cb := &fakeCallbacks{
+		state:   map[string]any{"ok": true},
+		journal: map[string]any{"sess-2:secret": "nope"},
+	}
+	ctx := withCallContext(context.Background(), contract.ToolCallRequest{SessionID: "sess-1"}, cb)
+	for _, req := range []string{
+		`{"op":"state.get","args":{"session_id":"sess-2"}}`,
+		`{"op":"journal.get","args":{"session_id":"sess-2","key":"secret"}}`,
+		`{"op":"journal.put","args":{"session_id":"sess-2","key":"k","value":"v"}}`,
+	} {
+		reply := handleHostCall(ctx, []byte(req))
+		if reply.Error == nil || reply.Error.Kind != "forbidden" {
+			t.Fatalf("expected forbidden error for %s, got %#v", req, reply)
+		}
+	}
+	if _, exists := cb.journal["sess-2:k"]; exists {
+		t.Fatalf("cross-session journal.put mutated another session")
+	}
+
+	// Verify writeHostReply returns -len(encoded) when respCap is too small.
+	rt := wazero.NewRuntime(context.Background())
+	defer func() { _ = rt.Close(context.Background()) }()
+	mod, err := rt.Instantiate(context.Background(), buildMemoryMinPagesWasm(1))
+	if err != nil {
+		t.Fatalf("instantiate memory fixture: %v", err)
+	}
+	reply := hostCallReply{OK: map[string]any{"value": "hello world"}}
+	encoded, _ := json.Marshal(reply)
+	got := writeHostReply(mod.Memory(), 0, 4, reply)
+	if got != -int32(len(encoded)) {
+		t.Fatalf("expected required negative size %d, got %d", -int32(len(encoded)), got)
+	}
 }
 
 // --- Minimal pure-Go WebAssembly binary builder helpers for self-contained tests ---
