@@ -28,7 +28,7 @@ Every hook imports ADK lazily so selecting another framework never requires
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -46,6 +46,15 @@ from ..base import (
 if TYPE_CHECKING:
     from ...agent import AgentDefinition, _AdvancedAgentDefinition
     from ...graph import Graph
+
+
+def _native_store(owner: Any) -> Any | None:
+    """Find an ADKStore, which owns sessions even when run recovery is off."""
+
+    from .storage import ADKStore
+
+    stores = (owner.checkpointer, owner.session_store)
+    return next((store for store in stores if isinstance(store, ADKStore)), None)
 
 
 class ADKFramework(FrameworkAdapter):
@@ -272,14 +281,13 @@ class ADKFramework(FrameworkAdapter):
     ) -> RuntimeSessions:
         """Select one ADK session authority before the native application is built."""
 
-        from .storage import ADKStore
-
-        if isinstance(application.checkpointer, ADKStore):
+        native = _native_store(application)
+        if native is not None:
             if framework_storage is not None:
                 raise FrameworkConventionError(
                     "ADKStore cannot be combined with deployment ADK session storage"
                 )
-            return RuntimeSessions(framework_service=application.checkpointer.session_service)
+            return RuntimeSessions(framework_service=native.session_service)
         if store is not None and framework_storage is not None:
             raise FrameworkConventionError(
                 "session_store and framework_session_storage cannot be combined"
@@ -307,15 +315,16 @@ class ADKFramework(FrameworkAdapter):
     ) -> Any:
         """Give one ADK service sole ownership of native session persistence."""
 
-        from .storage import ADKStore
         from ...runtime import AgentRuntimeError
         from .runtime import ADKRuntimeDriver
 
         session_service = sessions.framework_service
         capabilities = application.runtime_capabilities
-        provider = capabilities.checkpointer
-        if isinstance(provider, ADKStore):
-            if session_service is not None:
+        provider = _native_store(capabilities)
+        if provider is not None:
+            # host_sessions already selected this store's own service. Only a
+            # different one would split the session history.
+            if session_service is not None and session_service is not provider.session_service:
                 raise AgentRuntimeError(
                     "ADKStore cannot be combined with an injected ADK session service"
                 )
@@ -351,6 +360,33 @@ class ADKFramework(FrameworkAdapter):
         from .server import _build_native_adk_app
 
         return _build_native_adk_app(artifact, application=application, **options)
+
+    def replace_model(self, target: Any, model: Any) -> Callable[[], None]:
+        """Swap ``.model`` across every ADK agent node in ``target`` and restore cleanly."""
+
+        nodes = _adk_model_nodes(target)
+        # Fail closed when a target contains no model-bearing ADK agents to replace.
+        if not nodes:
+            raise self._unsupported(
+                "live model replacement on targets without ADK model agents"
+            )
+        resolved = _resolve_adk_replacement_model(model)
+        saved: list[tuple[Any, Any]] = []
+        try:
+            for node in nodes:
+                saved.append((node, node.model))
+                node.model = resolved
+        except Exception:
+            # Roll back partial mutations if a model assignment fails mid-tree.
+            _restore_adk_models(saved)
+            raise
+
+        def _restore() -> None:
+            """Restore every replaced ADK agent node's original model value."""
+
+            _restore_adk_models(saved)
+
+        return _restore
 
     # -- Lifecycle ---------------------------------------------------------
 
@@ -487,6 +523,52 @@ class ADKFramework(FrameworkAdapter):
         from .evaluation import adk_eval_agent_module
 
         return adk_eval_agent_module(application)
+
+
+def _adk_model_nodes(root: Any) -> list[Any]:
+    """Collect distinct ADK agent nodes exposing a mutable model attribute."""
+
+    from ...agent_tree import walk_agent_tree
+
+    seen: set[int] = set()
+    pending = [root]
+    nodes: list[Any] = []
+    while pending:
+        current = pending.pop()
+        # Skip absent or already-visited roots across cycles and shared edges.
+        if current is None or id(current) in seen:
+            continue
+        for item in walk_agent_tree(current):
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+            if hasattr(item, "model"):
+                nodes.append(item)
+            # ADK Workflow graphs link child LlmAgent/Workflow nodes through Edge endpoints.
+            for edge in getattr(item, "edges", ()) or ():
+                pending.append(getattr(edge, "from_node", None))
+                pending.append(getattr(edge, "to_node", None))
+    return nodes
+
+
+def _resolve_adk_replacement_model(model: Any) -> Any:
+    """Resolve a ModelConnector inside ADK scope or pass native ADK models through."""
+
+    from ...model import ModelConnector
+    from ..context import framework_scope
+
+    # Build Harnest ModelConnector replacements using ADK's adapter without ambient overrides.
+    if isinstance(model, ModelConnector):
+        with framework_scope("adk"):
+            return model.build()
+    return model
+
+
+def _restore_adk_models(saved: Sequence[tuple[Any, Any]]) -> None:
+    """Restore saved ``(agent, previous_model)`` pairs in reverse mutation order."""
+
+    for node, previous in reversed(saved):
+        node.model = previous
 
 
 def _reject_duplicate_plugins(plugins: Sequence[Any], message: str) -> None:

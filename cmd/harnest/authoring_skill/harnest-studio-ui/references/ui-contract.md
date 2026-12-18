@@ -47,7 +47,7 @@ Runtime text assets live under `assets/` and must be explicitly listed: HTML, JS
 | `shell` | One resolved trusted module implementing the workspace |
 | `service` | Trusted module with a null mount container |
 
-IDs are `pack-name/local-id`. `replaces` must identify an existing contribution in the same slot. Missing targets, cycles, two claimants for one target, and multiple shell/welcome owners fail composition. Pack order cannot select a winner. Bundled IDs are `fused-studio/shell`, `fused-studio/welcome`, `fused-studio/appearance`, and `fused-studio/deployment`. Appearance and deployment are service contributions.
+IDs are `pack-name/local-id`. `replaces` must identify an existing contribution in the same slot. Missing targets, cycles, two claimants for one target, and multiple shell/welcome owners fail composition. Pack order cannot select a winner. Bundled IDs are `fused-studio/shell`, `fused-studio/welcome`, and `fused-studio/appearance`. Appearance is a service contribution.
 
 ## Themes and layouts
 
@@ -99,9 +99,7 @@ Core context APIs:
 
 Subscriptions and registrations return disposers. The default shell publishes project/connection and registers `studio.project.create`, `studio.project.refresh`, and `studio.file.open`; a replacement shell must supply any commands its contributions expect. It declares `data-studio-region` regions and `data-studio-slot` containers. Do not assume arbitrary default-shell DOM IDs exist in a replacement.
 
-The shell also publishes `jobs` snapshots and provides `studio.editor.isDirty`, `studio.jobs.run(body)`, `studio.notice(message)`, and `studio.proposal.review(projectId, proposal)`. Job submission returns a job, not a deployment result; observe its terminal state. Proposal review presents proposed changes without applying them automatically. These interfaces are for trusted modules, not frame permissions.
-
-To own deployment UI, replace `fused-studio/deployment` in `slot: service` and register `studio.deployment.open`. Create and dispose your own dialog, subscribe to project/jobs, and release the command on cleanup. Default deployment is opt-in via `HARNEST_ENABLE_DEPLOYMENT=true`; custom UI cannot bypass the server gate. Check unsaved changes, review the selected environment, and submit `manifest_revision` from the matching overview for apply. Never deploy on module activation or on opening the modal. The runnable `examples/packs/team-deployment/` has its own options and review/apply buttons. Full contract: https://usefused.com/docs/harnest/studio/deployment-ui
+The shell also publishes `jobs` snapshots and provides `studio.editor.isDirty`, `studio.jobs.run(body)`, `studio.notice(message)`, and `studio.proposal.review(projectId, proposal)`. Job submission returns a job; observe its terminal state. Proposal review presents proposed changes without applying them automatically. These interfaces are for trusted modules, not frame permissions.
 
 ## Validation and recovery
 

@@ -17,8 +17,9 @@ import (
 )
 
 type runtimePackOptions struct {
-	agents               []string
-	output, store, wheel string
+	agents                      []string
+	output, store, wheel, prune string
+	python                      packPythonOptions
 }
 
 // newRuntimeBuildCommand creates relocatable packs independently from agent executables.
@@ -31,6 +32,10 @@ func (a *application) newRuntimeBuildCommand() *cobra.Command {
 	command.Flags().StringVarP(&options.output, "output", "o", "", "new runtime pack directory")
 	command.Flags().StringVar(&options.store, "store", "", "shared object store (default: .harnest-runtime-objects beside output)")
 	command.Flags().StringVar(&options.wheel, "wheel", "", "Harnest wheel override for source builds")
+	command.Flags().StringVar(&options.prune, "prune", string(agentpack.PruneNone), "runtime tree pruning profile: none or headless")
+	command.Flags().StringVar(&options.python.root, "python-root", "", "local extracted relocatable CPython directory (env: HARNEST_PYTHON_ROOT)")
+	command.Flags().StringVar(&options.python.archive, "python-archive", "", "local relocatable CPython archive (.tar.gz/.tar.zst/.zip; env: HARNEST_PYTHON_ARCHIVE)")
+	command.Flags().StringVar(&options.python.mirror, "python-mirror", "", "mirror URL for managed CPython downloads (env: HARNEST_PYTHON_MIRROR)")
 	return command
 }
 
@@ -39,7 +44,8 @@ func (a *application) buildRuntimePack(command *cobra.Command, options runtimePa
 	if err := agentpack.SupportedHost(); err != nil {
 		return err
 	}
-	if err := options.validate(); err != nil {
+	prune, err := options.validate()
+	if err != nil {
 		return err
 	}
 	output, err := filepath.Abs(options.output)
@@ -53,6 +59,7 @@ func (a *application) buildRuntimePack(command *cobra.Command, options runtimePa
 	if err != nil {
 		return err
 	}
+	plan.Prune = prune
 	store, err := validatePackDestinations(plan, output, options.store)
 	if err != nil {
 		return err
@@ -62,7 +69,7 @@ func (a *application) buildRuntimePack(command *cobra.Command, options runtimePa
 		return err
 	}
 	defer os.RemoveAll(staging)
-	payload, err := a.buildPackPayload(command, options.wheel, staging, plan)
+	payload, err := a.buildPackPayload(command, options.wheel, staging, plan, options.python)
 	if err != nil {
 		return err
 	}
@@ -97,7 +104,7 @@ func validatePackDestinations(plan runtimePackPlan, output, store string) (strin
 }
 
 // buildPackPayload owns temporary resolver and wheel assets through dependency installation.
-func (a *application) buildPackPayload(command *cobra.Command, override, staging string, plan runtimePackPlan) (packPayload, error) {
+func (a *application) buildPackPayload(command *cobra.Command, override, staging string, plan runtimePackPlan, pythonOptions packPythonOptions) (packPayload, error) {
 	uv, cleanup, err := a.packUV()
 	if err != nil {
 		return packPayload{}, err
@@ -108,7 +115,7 @@ func (a *application) buildPackPayload(command *cobra.Command, override, staging
 		return packPayload{}, err
 	}
 	defer cleanupWheel()
-	return a.preparePackPayload(command, uv, wheel, staging, plan)
+	return a.preparePackPayload(command, uv, wheel, staging, plan, pythonOptions)
 }
 
 // requireNewPackPath prevents rebuilds from mutating packs referenced by existing agents.
@@ -138,11 +145,15 @@ func (a *application) packWheel(override string) (string, func(), error) {
 }
 
 // validate rejects incomplete build requests before acquiring tools or creating files.
-func (o runtimePackOptions) validate() error {
+func (o runtimePackOptions) validate() (agentpack.PruneProfile, error) {
 	if len(o.agents) == 0 || strings.TrimSpace(o.output) == "" {
-		return fmt.Errorf("--agent and --output are required")
+		return "", fmt.Errorf("--agent and --output are required")
 	}
-	return nil
+	if err := o.python.validate(); err != nil {
+		return "", err
+	}
+	// Reject unsupported pruning profiles before resolving dependencies or creating directories.
+	return agentpack.ParsePruneProfile(o.prune)
 }
 
 type packPayload struct{ Base, Python, Version, Harnest string }
@@ -150,8 +161,8 @@ type packPayload struct{ Base, Python, Version, Harnest string }
 const inspectPortablePython = `import json,pathlib,sys; print(json.dumps({"Base":str(pathlib.Path(sys.base_prefix).resolve()),"Python":str(pathlib.Path(sys.executable).resolve().relative_to(pathlib.Path(sys.base_prefix).resolve())),"Version":sys.version.split()[0]}))`
 
 // preparePackPayload resolves one hash-locked closure and installs into an independent target.
-func (a *application) preparePackPayload(command *cobra.Command, uv, wheel, staging string, plan runtimePackPlan) (packPayload, error) {
-	payload, python, err := a.packInterpreter(command, uv, staging, plan.Python)
+func (a *application) preparePackPayload(command *cobra.Command, uv, wheel, staging string, plan runtimePackPlan, pythonOptions packPythonOptions) (packPayload, error) {
+	payload, python, err := a.packInterpreter(command, uv, staging, plan.Python, pythonOptions)
 	// Stop immediately if a relocatable Python interpreter cannot be prepared.
 	if err != nil {
 		return payload, err
@@ -198,29 +209,6 @@ func (a *application) preparePackPayload(command *cobra.Command, uv, wheel, stag
 		return payload, err
 	}
 	return payload, normalizePackLock(lock, wheel, plan.PackWheelsDir)
-}
-
-// packInterpreter selects only uv's relocatable CPython distribution, never a host framework install.
-func (a *application) packInterpreter(command *cobra.Command, uv, staging, version string) (packPayload, string, error) {
-	var payload packPayload
-	uvEnv := a.uvEnvironment(nil)
-	// Pin uv python install to staging so a deleted caller CWD cannot abort interpreter download.
-	if err := a.runRuntimeCommandInDirectory(command, staging, uvEnv, uv, "python", "install", version, "--no-bin"); err != nil {
-		return payload, "", err
-	}
-	result, err := a.packCommandOutput(command, staging, uvEnv, uv, "python", "find", "--managed-python", "--system", "--no-project", version)
-	// Stop if uv cannot locate the installed relocatable interpreter.
-	if err != nil {
-		return payload, "", err
-	}
-	python := strings.TrimSpace(string(result))
-	result, err = a.packCommandOutput(command, staging, nil, python, "-I", "-c", inspectPortablePython)
-	// Stop if the discovered Python binary cannot report its base prefix layout.
-	if err != nil {
-		return payload, "", err
-	}
-	err = json.Unmarshal(result, &payload)
-	return payload, python, err
 }
 
 // packCommandOutput keeps machine-readable interpreter discovery separate from diagnostics.
@@ -287,8 +275,9 @@ func relocatePackScripts(packages, python string) error {
 // publishRuntimePack gives every portable pack its own links into a shared content store.
 func publishRuntimePack(output, store, staging string, payload packPayload, plan runtimePackPlan) (agentpack.Manifest, error) {
 	m := agentpack.Manifest{Format: agentpack.Format, OS: runtime.GOOS, Arch: runtime.GOARCH, Python: filepath.ToSlash(filepath.Join("python", payload.Python)), Version: payload.Version, Harnest: payload.Harnest, Inputs: plan.Inputs}
+	scanOptions := agentpack.ScanOptions{Prune: plan.Prune}
 	for _, tree := range []struct{ root, prefix string }{{payload.Base, "python"}, {filepath.Join(staging, "packages"), "packages"}} {
-		files, err := agentpack.ScanTree(tree.root, tree.prefix, store)
+		files, err := agentpack.ScanTreeWithOptions(tree.root, tree.prefix, store, scanOptions)
 		if err != nil {
 			return m, err
 		}

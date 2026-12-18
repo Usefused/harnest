@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -196,7 +196,11 @@ async def _invoke_tool(
 
 def async_boundary(function: Any) -> Any:
     """Let synchronous tools access async persistence without blocking on the event loop."""
-    if not durable_lowering() or inspect.iscoroutinefunction(function) or not getattr(function, "__harnest_tool__", False):
+    if not durable_lowering() or not getattr(function, "__harnest_tool__", False):
+        return function
+    # Authored async tools reach the journal in their own wrapper. A synchronous
+    # tool made awaitable for its hooks does not, so it still needs this one.
+    if inspect.iscoroutinefunction(function) and not getattr(function, "__harnest_awaitable_tool__", False):
         return function
 
     @functools.wraps(function)
@@ -211,16 +215,50 @@ def async_boundary(function: Any) -> Any:
     return invoke
 
 
-def model_key(agent: str | None, model: str | None, messages: Any) -> str | None:
+def _model_key_name(model: Any) -> str:
+    """Extract a deterministic string identifier from a model name, connector, or native object."""
+    # Keep absent model identifiers empty to match legacy journal keys.
+    if model is None:
+        return ""
+    # Plain string model names hash directly without alteration.
+    if isinstance(model, str):
+        return model
+    # Prefer declared model_name or model attributes on connectors and native chat/LLM adapters.
+    for attribute in ("model_name", "model"):
+        candidate = getattr(model, attribute, None)
+        if isinstance(candidate, str) and candidate:
+            return candidate
+    # Fall back to the qualified class name so custom fake models produce deterministic keys.
+    return f"{type(model).__module__}.{type(model).__qualname__}"
+
+
+def model_key(
+    agent: str | None,
+    model: Any,
+    messages: Any,
+    *,
+    tools: Sequence[str] | None = None,
+    system_directives: Sequence[str] = (),
+) -> str | None:
     """Stable conversation position plus the ordinal of identical model requests."""
     active = current()
+    # Skip journaling unless an active durable execution opted into model recording.
     if active is None or not getattr(active.application, "journal_models", False):
         return None
-    fingerprint = digest(
+    parts = [
         agent or "",
-        model or "",
+        _model_key_name(model),
         json.dumps(json_value(messages), sort_keys=True, separators=(",", ":")),
-    )
+    ]
+    # Include tool visibility in the fingerprint only when explicitly provided.
+    if tools is not None:
+        parts.append("tools:" + json.dumps(list(tools), separators=(",", ":")))
+    # Include per-call system directives in the fingerprint when non-empty.
+    if system_directives:
+        parts.append(
+            "directives:" + json.dumps(list(system_directives), separators=(",", ":"))
+        )
+    fingerprint = digest(*parts)
     return active.position("model", fingerprint)
 
 

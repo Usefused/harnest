@@ -15,7 +15,7 @@ from .files import inventory, read, source_path
 from .ownership_paths import directory_path, entries, fingerprint, validate_directory
 
 CAPABILITY_DIRECTORIES = {"tools", "subagents", "mcp", "skills", "agent-plugins", "extensions", "sandbox",
-                          "channels", "tasks", "cron", "lifecycle", "models", "lib", "tests"}
+                          "tasks", "cron", "lifecycle", "models", "lib", "tests"}
 PACKAGE_ANCHORS = {"skills": "SKILL.md", "agent-plugins": "plugin.json", "extensions": "extension.yaml", "subagents": "agent.py"}
 
 

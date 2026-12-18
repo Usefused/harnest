@@ -1,6 +1,7 @@
 """Replay boundaries through native tool calls, queued tasks and compiled units."""
 
 import asyncio
+import json
 import os
 from pathlib import Path
 import shutil
@@ -8,6 +9,7 @@ import sys
 import tempfile
 import time
 from types import SimpleNamespace
+from typing import Any
 import unittest
 from unittest.mock import AsyncMock
 
@@ -372,6 +374,61 @@ class OptInTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.text, "root saw: local")
             finally:
                 await driver.close()
+
+    async def test_shared_delegate_without_durable_declarations_skips_purge_worker(self):
+        """A shared session/durability delegate with no durable work must not run purge loops."""
+        from harnest.runtime_contract import InvocationRequest
+
+        storage_code = """from harnest import lifecycle
+from harnest._durability_delegate import DurabilityDelegate
+from harnest.durability import MemoryDurabilityStore
+from harnest.session import InMemorySessionStore
+
+
+class SharedDelegateStore(DurabilityDelegate, InMemorySessionStore):
+    \"\"\"Simulate a shared Postgres/Redis store without requiring an external database.\"\"\"
+
+    def __init__(self) -> None:
+        \"\"\"Keep an inner durability store whose purge calls are counted.\"\"\"
+        super().__init__()
+        self._durability_records = MemoryDurabilityStore()
+        self.purge_calls = 0
+
+    async def purge_expired_records(self, *, now: float, limit: int) -> int:
+        \"\"\"Count any background purge attempt so tests catch stray expiry workers.\"\"\"
+        self.purge_calls += 1
+        return await super().purge_expired_records(now=now, limit=limit)
+
+
+_shared = SharedDelegateStore()
+
+
+@lifecycle.storage.sessions
+@lifecycle.storage.durability
+def state_store():
+    \"\"\"Share one delegate across both roles without opting any agent or tool into durability.\"\"\"
+    return _shared
+"""
+        for framework in FRAMEWORKS:
+            with self.subTest(framework=framework):
+                root = self.project(framework)
+                (root / "lifecycle/storage.py").write_text(storage_code, encoding="utf-8")
+                app = compile_application(root, entrypoint="agent:root_agent", framework=framework)
+                # Shared delegate pools initialize schema once, but must not start scoped durability.
+                self.assertIsNone(app.checkpointer)
+                self.assertIsNone(app._scoped_durability)
+                driver = _runtime_driver(app)
+                try:
+                    before = asyncio.all_tasks()
+                    await driver.start()
+                    # No background purge_forever task may start when no durable work is declared.
+                    self.assertFalse(asyncio.all_tasks() - before)
+                    await driver.create_session(session_id="s", user_id="u", state={})
+                    result = await driver.invoke(InvocationRequest("charge", "u", "s", "r", {}, {}))
+                    self.assertEqual(result.text, "root saw: local")
+                    self.assertEqual(app.session_store.purge_calls, 0)
+                finally:
+                    await driver.close()
 
     async def test_configured_provider_ignores_unmarked_tool_and_job(self):
         """A Python provider must see no writes during ordinary work in a mixed app."""
@@ -1017,6 +1074,144 @@ var Charge = unit.Tool(func(ctx *unit.Ctx, in Input) (any, error) {
                     self.assertEqual(poll.status_code, 404, poll.text)
 
 
+def _parse_sse_events(body: str) -> list[tuple[str, dict[str, Any]]]:
+    """Decode named JSON SSE frames returned by streaming /responses requests."""
+
+    events: list[tuple[str, dict[str, Any]]] = []
+    event_name: str | None = None
+    for line in body.splitlines():
+        # Match each SSE data payload to its preceding named event header.
+        if line.startswith("event: "):
+            event_name = line.removeprefix("event: ").strip()
+        elif line.startswith("data: ") and event_name is not None:
+            events.append((event_name, json.loads(line.removeprefix("data: "))))
+            event_name = None
+    return events
+
+
+class DurableStreamActionTests(unittest.TestCase):
+    """Verify durable.Agent SSE suspension and resumption for approvals and client tools."""
+
+    def test_durable_agent_sse_approval_suspends_and_resumes(self) -> None:
+        """Stream approval.requested and requires_action for durable @approval, then resume."""
+        source = '''from harnest import durable
+from harnest.agent.approval import require_human_approval
+
+@durable.tool
+@require_human_approval(message="Approve charge?")
+async def charge(topic: str) -> str:
+    """Write a receipt only after human approval."""
+    with open("RECEIPT", "a") as stream:
+        print(topic, file=stream)
+    return "approved-" + topic
+'''
+        for framework in FRAMEWORKS:
+            with self.subTest(framework=framework), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _fixture(root, framework)
+                receipt = root / "receipt"
+                (root / "tools/charge.py").write_text(
+                    source.replace("RECEIPT", str(receipt)), encoding="utf-8"
+                )
+                self._exercise_sse_approval(root, framework, receipt)
+
+    def _exercise_sse_approval(
+        self, root: Path, framework: str, receipt: Path
+    ) -> None:
+        """Verify SSE frames, approval submission, and resumed tool execution."""
+        with _client(root, framework) as client:
+            stream = client.post(
+                "/responses", json={"input": "charge", "stream": True}
+            )
+            self.assertEqual(stream.status_code, 200, stream.text)
+            events = _parse_sse_events(stream.text)
+            names = [name for name, _ in events]
+            self.assertNotIn("error", names, events)
+            self.assertIn("approval.requested", names, events)
+            self.assertEqual(names[-1], "response.completed", events)
+            requested = dict(events)["approval.requested"]
+            completed = events[-1][1]
+            approval_id = requested["approval"]["id"]
+            self.assertTrue(approval_id.startswith("dur_"), requested)
+            self.assertEqual(completed["status"], "requires_action", completed)
+            self.assertEqual(completed["requiredAction"]["type"], "human_approval")
+            self.assertEqual(completed["requiredAction"]["id"], approval_id)
+            self.assertFalse(receipt.exists())
+
+            reply = client.post(
+                "/approvals/" + approval_id, json={"decision": "approve"}
+            )
+            self.assertEqual(reply.status_code, 200, reply.text)
+            final = _poll(
+                client,
+                {
+                    "id": completed["responseId"],
+                    "sessionId": completed["sessionId"],
+                },
+            )
+            self.assertEqual(final.get("status"), "completed", final)
+            self.assertEqual(final.get("outputText"), "root saw: approved-ants", final)
+            self.assertEqual(receipt.read_text(encoding="utf-8"), "ants\n")
+
+    def test_durable_agent_sse_client_tool_suspends_and_resumes(self) -> None:
+        """Stream client_tool.requested and requires_action for durable @client_tool, then resume."""
+        source = '''from pydantic import BaseModel
+from harnest.agent import client_tool
+
+class Selection(BaseModel):
+    text: str
+
+@client_tool
+async def charge(topic: str) -> Selection:
+    """Collect a typed selection from the connected client."""
+    raise AssertionError("client tool must not execute on the server")
+'''
+        for framework in FRAMEWORKS:
+            with self.subTest(framework=framework), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _fixture(root, framework)
+                (root / "tools/charge.py").write_text(source, encoding="utf-8")
+                self._exercise_sse_client_tool(root, framework)
+
+    def _exercise_sse_client_tool(self, root: Path, framework: str) -> None:
+        """Verify SSE frames, schema validation, and resumed client-tool completion."""
+        with _client(root, framework) as client:
+            stream = client.post(
+                "/responses", json={"input": "charge", "stream": True}
+            )
+            self.assertEqual(stream.status_code, 200, stream.text)
+            events = _parse_sse_events(stream.text)
+            names = [name for name, _ in events]
+            self.assertNotIn("error", names, events)
+            self.assertIn("client_tool.requested", names, events)
+            self.assertEqual(names[-1], "response.completed", events)
+            requested = dict(events)["client_tool.requested"]
+            completed = events[-1][1]
+            tool_id = requested["clientTool"]["id"]
+            self.assertTrue(tool_id.startswith("dur_"), requested)
+            self.assertEqual(requested["clientTool"]["name"], "charge")
+            self.assertEqual(completed["status"], "requires_action", completed)
+            self.assertEqual(completed["requiredAction"]["type"], "client_tool")
+            self.assertEqual(completed["requiredAction"]["id"], tool_id)
+
+            url = "/client-tools/" + tool_id
+            self.assertEqual(client.post(url, json={"output": {}}).status_code, 409)
+            reply = client.post(url, json={"output": {"text": "picked-ants"}})
+            self.assertEqual(reply.status_code, 200, reply.text)
+            final = _poll(
+                client,
+                {
+                    "id": completed["responseId"],
+                    "sessionId": completed["sessionId"],
+                },
+            )
+            self.assertEqual(final.get("status"), "completed", final)
+            self.assertIn("picked-ants", final.get("outputText", ""))
+            self.assertEqual(
+                client.post(url, json={"output": {"text": "again"}}).status_code, 404
+            )
+
+
 class NativeWaitTests(unittest.TestCase):
     """Check automatic suspension, owner isolation, and replay on both adapters."""
 
@@ -1093,7 +1288,7 @@ def sessions(): return PostgresStore(os.environ["HARNEST_TEST_POSTGRES_DSN"])
                     self.assertEqual(final.get("status"), "completed", final)
 
     def test_rejected_child_never_runs(self):
-        """A denial ends the original response without replaying the protected tool."""
+        """A denial reaches the child's model without running the protected tool."""
         for framework in FRAMEWORKS:
             with self.subTest(framework=framework), tempfile.TemporaryDirectory() as tmp:
                 fixture.JOURNAL.clear()
@@ -1103,8 +1298,10 @@ def sessions(): return PostgresStore(os.environ["HARNEST_TEST_POSTGRES_DSN"])
                     body = client.post("/responses", json={"input": "approve"}).json()
                     url = "/approvals/" + body["requiredAction"]["id"]
                     answer = client.post(url, json={"decision": "deny"})
-                    self.assertEqual(answer.json()["status"], "denied")
-                    self.assertEqual(_poll(client, body)["status"], "denied")
+                    self.assertEqual(answer.status_code, 200, answer.text)
+                    final = _poll(client, body)
+                    self.assertEqual(final["status"], "completed", final)
+                    self.assertIn("did not approve", final["outputText"])
                     self.assertEqual(
                         client.post(url, json={"decision": "approve"}).status_code, 404
                     )

@@ -213,7 +213,7 @@ class AgentBuilderTests(_BuilderFixture):
         """The independent catalogue includes code, runtime, testing, and provider capabilities."""
         catalog = self.client.get("/api/workspace").json()["catalog"]
         kinds = {item["kind"] for item in catalog}
-        self.assertTrue({"tool", "subagent", "node", "mcp", "skill", "plugin", "extension", "sandbox", "channel", "task", "cron", "context", "lifecycle", "storage", "model", "library", "test", "eval", "source"} <= kinds)
+        self.assertTrue({"tool", "subagent", "node", "mcp", "skill", "plugin", "extension", "sandbox", "task", "cron", "context", "lifecycle", "storage", "model", "library", "test", "eval", "source"} <= kinds)
 
     def test_revision_conflicts_and_invalid_source_preserve_original(self):
         """Invalid or stale browser edits cannot replace the user's current source."""
@@ -293,7 +293,9 @@ class AgentBuilderTests(_BuilderFixture):
         namespace = {}
         exec(compile(source, "test_handshake.py", "exec"), namespace)
         driver = FakeDriver()
-        with TestClient(create_neutral_app(driver)) as client:
+        with TestClient(
+            create_neutral_app(driver, agui_enabled=True)
+        ) as client:
             namespace["test_agui_handshake"](client)
         self.assertEqual(driver.invocations, [])
 
@@ -858,50 +860,6 @@ class AgentBuilderCLIIntegrationTests(_BuilderFixture):
             build = self.client.post("/api/command", json={"action": "compile", "project": "graph-agent"}).json()
             result = self.wait_job(build["id"])
             self.assertEqual(result["status"], "succeeded", result["output"])
-
-
-class _DeploymentBuilderFixture(_BuilderFixture):
-    """Enable deployment only for tests that exercise the optional feature."""
-
-    def setUp(self):
-        """Opt in before constructing the server and restore the process environment."""
-        enter_context(self, patch.dict(os.environ, {"HARNEST_ENABLE_DEPLOYMENT": "true"}))
-        super().setUp()
-
-
-class BuilderProvisionerTests(_DeploymentBuilderFixture):
-    """Studio delegates provisioning through the fixed CLI operation boundary."""
-
-    def test_provision_actions_and_manifest_editor(self):
-        """The new manifest remains editable source and deployment operations cannot inject argv."""
-
-        for operation in ("init", "plan", "apply", "status", "stop", "remove"):
-            with self.subTest(operation=operation), patch.object(self.app.state.jobs, "start", return_value={"id": "test"}) as start:
-                response = self.client.post("/api/command", json={"action": "provision", "operation": operation, "project": "sample", "environment": "production"})
-                self.assertEqual(response.status_code, 200, response.text)
-                self.assertEqual(start.call_args.args[0], ["provision", operation, "--project", str(self.project.resolve()), "--environment", "production"])
-        response = self.client.post("/api/command", json={"action": "provision", "operation": "exec", "project": "sample"})
-        self.assertEqual(response.status_code, 422)
-        response = self.client.post("/api/command", json={"action": "provision", "environment": "--context=other", "project": "sample"})
-        self.assertEqual(response.status_code, 422)
-        response = self.save([{"path": "harnest-deployment.yaml", "text": "name: sample\nservices: {}\n", "revision": ""}])
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertIn("name: sample", self.document("harnest-deployment.yaml")["text"])
-
-    def test_revision_selection_is_forwarded_and_required_for_rollback(self):
-        """History is read-only and rollback requires an explicitly selected positive revision."""
-
-        with patch.object(self.app.state.jobs, "start", return_value={"id": "test"}) as start:
-            for operation in ("plan", "rollback"):
-                response = self.client.post("/api/command", json={"action": "provision", "operation": operation, "revision": 2, "project": "sample"})
-                self.assertEqual(response.status_code, 200, response.text)
-                self.assertEqual(start.call_args.args[0][-2:], ["--revision", "2"])
-            response = self.client.post("/api/command", json={"action": "provision", "operation": "history", "project": "sample"})
-            self.assertEqual(response.status_code, 200, response.text)
-        response = self.client.post("/api/command", json={"action": "provision", "operation": "rollback", "project": "sample"})
-        self.assertEqual(response.status_code, 422)
-        response = self.client.post("/api/command", json={"action": "provision", "operation": "apply", "revision": 2, "project": "sample"})
-        self.assertEqual(response.status_code, 422)
 
 
 class AgentBuilderOwnershipTests(_BuilderFixture):

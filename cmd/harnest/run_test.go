@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRunCompilesAndInvokesGeneratedLauncherLocally(t *testing.T) {
@@ -259,4 +261,46 @@ func executeRunForTest(
 	command.SetArgs(arguments)
 	err := command.ExecuteContext(context.Background())
 	return stdout.String(), stderr.String(), err
+}
+
+// TestRunMessageArgumentDoesNotWaitForAnOpenPipe covers CI jobs whose stdin never closes.
+func TestRunMessageArgumentDoesNotWaitForAnOpenPipe(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer writer.Close()
+	done := make(chan error, 1)
+	go func() {
+		message, err := resolveRunMessage([]string{"argument prompt"}, reader)
+		if err == nil && message != "argument prompt" {
+			err = fmt.Errorf("message = %q", message)
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("harnest run waited for stdin although MESSAGE was given")
+	}
+}
+
+// TestRunMessageArgumentStillRejectsAFile keeps the mistake visible where reading is safe.
+func TestRunMessageArgumentStillRejectsAFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "message.txt")
+	if err := os.WriteFile(path, []byte("file prompt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if _, err := resolveRunMessage([]string{"argument prompt"}, file); err == nil {
+		t.Fatal("two messages were accepted")
+	}
 }

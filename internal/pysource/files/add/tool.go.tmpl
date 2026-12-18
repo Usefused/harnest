@@ -1,0 +1,12 @@
+package tools
+
+import "github.com/usefused/harnest/sdk/go/unit"
+
+type {{pascal .Name}}Input struct {
+	Request string `json:"request" desc:"What to handle"`
+}
+
+// Handle one {{words .Name}} request.
+var {{pascal .Name}} = unit.Tool(func(ctx *unit.Ctx, in {{pascal .Name}}Input) (any, error) {
+	return map[string]string{"result": in.Request}, nil
+})

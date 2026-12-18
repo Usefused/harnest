@@ -106,15 +106,93 @@
             {
               "$ref": "#/$defs/environmentReference"
             }
-          ]
+          ],
+          "default": false
         }
       }
+    },
+    "tlsPath": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^$]*$"
+        },
+        {
+          "$ref": "#/$defs/environmentReference"
+        }
+      ]
+    },
+    "tls": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "certFile": {
+          "$ref": "#/$defs/tlsPath",
+          "description": "Path to the PEM-encoded server TLS certificate file."
+        },
+        "keyFile": {
+          "$ref": "#/$defs/tlsPath",
+          "description": "Path to the PEM-encoded server TLS private key file."
+        },
+        "caCerts": {
+          "$ref": "#/$defs/tlsPath",
+          "description": "Path to a PEM bundle of CA certificates for client certificate verification."
+        },
+        "clientAuth": {
+          "oneOf": [
+            {
+              "enum": ["none", "optional", "required"]
+            },
+            {
+              "$ref": "#/$defs/environmentReference"
+            }
+          ],
+          "default": "none",
+          "description": "Client certificate verification mode when TLS is enabled."
+        }
+      },
+      "dependentRequired": {
+        "certFile": ["keyFile"],
+        "keyFile": ["certFile"],
+        "caCerts": ["certFile", "keyFile"]
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["clientAuth"],
+            "properties": {
+              "clientAuth": {
+                "enum": ["optional", "required"]
+              }
+            }
+          },
+          "then": {
+            "required": ["certFile", "keyFile"]
+          }
+        },
+        {
+          "if": {
+            "required": ["clientAuth"],
+            "properties": {
+              "clientAuth": {
+                "const": "required"
+              }
+            }
+          },
+          "then": {
+            "required": ["caCerts"]
+          }
+        }
+      ]
     },
     "settings": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "a2a": {"$ref": "#/$defs/a2a"},
         "agui": {"$ref": "#/$defs/agui"},
+        "frameworkServer": {"$ref": "#/$defs/frameworkServer"},
         "openapi": {
           "$ref": "#/$defs/openapi"
         },
@@ -127,6 +205,9 @@
         "playground": {
           "$ref": "#/$defs/playground"
         },
+        "tls": {
+          "$ref": "#/$defs/tls"
+        },
         "live": {
           "$ref": "#/$defs/live",
           "default": false,
@@ -137,10 +218,20 @@
         }
       }
     },
+    "a2a": {
+      "oneOf": [{"type": "boolean"}, {"$ref": "#/$defs/environmentReference"}],
+      "default": false,
+      "description": "Expose the A2A protocol routes declared in agent-card.yaml and /.well-known/agent-card.json."
+    },
     "agui": {
       "oneOf": [{"type": "boolean"}, {"$ref": "#/$defs/environmentReference"}],
-      "default": true,
+      "default": false,
       "description": "Expose the AG-UI SSE transport at POST /agui."
+    },
+    "frameworkServer": {
+      "oneOf": [{"type": "boolean"}, {"$ref": "#/$defs/environmentReference"}],
+      "default": false,
+      "description": "Opt in to serving the underlying framework's native HTTP server (for example advanced ADK routes) instead of Harnest's framework-neutral server."
     },
     "openapi": {
       "oneOf": [{"type": "boolean"}, {"$ref": "#/$defs/environmentReference"}],
@@ -172,7 +263,9 @@
     "playground"
   ],
   "properties": {
+    "a2a": {"$ref": "#/$defs/a2a"},
     "agui": {"$ref": "#/$defs/agui"},
+    "frameworkServer": {"$ref": "#/$defs/frameworkServer"},
     "openapi": {
       "$ref": "#/$defs/openapi"
     },
@@ -203,6 +296,9 @@
       "required": [
         "enabled"
       ]
+    },
+    "tls": {
+      "$ref": "#/$defs/tls"
     },
     "live": {
       "$ref": "#/$defs/live",

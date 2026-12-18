@@ -287,7 +287,7 @@ def review(event): return None
                 "from harnest.session import InMemorySessionStore\n"
                 "@lifecycle.storage.sessions\n"
                 "def sessions(): return InMemorySessionStore()\n",
-                "exactly one.*session_store.*found 2",
+                "exactly one @lifecycle.storage.sessions factory; found 2",
             ),
             (
                 None,

@@ -40,6 +40,17 @@ type agentResourceScaffold struct {
 	RequiresCapability frameworks.Capability
 	Source             func(string) string
 	Next               func(string) string
+	// Extension is the source file suffix; empty means Python (.py).
+	Extension string
+}
+
+// fileExtension returns the scaffold's source suffix, defaulting to Python.
+func (s agentResourceScaffold) fileExtension() string {
+	// Treat an unset extension as the default Python scaffold suffix.
+	if s.Extension == "" {
+		return ".py"
+	}
+	return s.Extension
 }
 
 type addMCPOptions struct {
@@ -66,7 +77,6 @@ dedicated extensions, agent-plugins, and skills commands for packaged resources.
 		command.AddCommand(a.newAddResourceCommand(scaffold))
 	}
 	command.AddCommand(a.newAddMCPCommand())
-	command.AddCommand(a.newAddChannelCommand())
 	command.AddCommand(a.newAddEvalCommand())
 	command.AddCommand(a.newAddCronCommand())
 	return command
@@ -184,14 +194,19 @@ func addMCPResource(
 func (a *application) newAddResourceCommand(
 	scaffold agentResourceScaffold,
 ) *cobra.Command {
-	var project string
+	var project, language string
 	command := &cobra.Command{
 		Use:   scaffold.Kind + " NAME",
 		Short: scaffold.Description,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, arguments []string) error {
-			created, normalized, err := addAgentResource(
-				project, arguments[0], scaffold,
+			chosen, err := scaffoldForLanguage(scaffold, language)
+			// Reject unknown --lang values before inspecting or touching agent files.
+			if err != nil {
+				return err
+			}
+			created, normalized, err := addUnitResource(
+				command.OutOrStdout(), project, arguments[0], chosen,
 			)
 			if err != nil {
 				return err
@@ -199,12 +214,13 @@ func (a *application) newAddResourceCommand(
 			fmt.Fprintf(
 				command.OutOrStdout(),
 				"Added %s %q at %s\n",
-				scaffold.Kind,
+				chosen.Kind,
 				normalized,
 				created,
 			)
-			if scaffold.Next != nil {
-				fmt.Fprintf(command.OutOrStdout(), "Next: %s\n", scaffold.Next(normalized))
+			// Print language-specific or kind-specific next steps when provided.
+			if chosen.Next != nil {
+				fmt.Fprintf(command.OutOrStdout(), "Next: %s\n", chosen.Next(normalized))
 			}
 			return nil
 		},
@@ -212,6 +228,10 @@ func (a *application) newAddResourceCommand(
 	command.Flags().StringVar(
 		&project, "project", ".", "Harnest agent root containing config.yaml",
 	)
+	// Only compiled-unit resource kinds accept Go, TypeScript, or JavaScript scaffolds.
+	if supportsUnitLanguages(scaffold.Kind) {
+		command.Flags().StringVar(&language, "lang", "python", "unit language: python, go, ts, or js")
+	}
 	return command
 }
 
@@ -302,16 +322,30 @@ func createAgentResourceFile(
 			}
 		}()
 	}
-	destination := filepath.Join(directory, name+".py")
-	if _, err := os.Lstat(destination); err == nil {
-		return "", fmt.Errorf("%s %q already exists at %s", scaffold.Kind, name, destination)
-	} else if !os.IsNotExist(err) {
-		return "", fmt.Errorf("inspect %s destination: %w", scaffold.Kind, err)
+	destination := filepath.Join(directory, name+scaffold.fileExtension())
+	// Prevent duplicate unit names across languages (e.g., refund.py and refund.go).
+	if err := rejectExistingUnit(directory, scaffold.Kind, name); err != nil {
+		return "", err
 	}
 	if err := createScaffoldFile(destination, scaffold.Source(name)); err != nil {
 		return "", err
 	}
 	return destination, nil
+}
+
+// rejectExistingUnit refuses a name already taken in any unit language so one
+// folder never defines colliding units across Python, Go, TypeScript, or JS.
+func rejectExistingUnit(directory, kind, name string) error {
+	for _, extension := range unitSourceExtensions {
+		existing := filepath.Join(directory, name+extension)
+		// Fail closed on any existing file or unexpected filesystem stat failure.
+		if _, err := os.Lstat(existing); err == nil {
+			return fmt.Errorf("%s %q already exists at %s", kind, name, existing)
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("inspect %s destination: %w", kind, err)
+		}
+	}
+	return nil
 }
 
 // prepareAgentResourceDirectory rejects linked roots before optional recreation.

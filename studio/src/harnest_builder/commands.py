@@ -9,20 +9,16 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from harnest.frameworks import DEFAULT_FRAMEWORK, framework_names
 from .catalog import COMMANDS, resource_name
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 
-from .files import linked_path, name, read
+from .files import linked_path, name
 from .folders import directory
 
 
 class Command(BaseModel):
     """The browser selects operations, never a shell command or executable."""
     model_config = ConfigDict(extra="forbid", strict=True)
-    action: Literal["init", "add", "compile", "test", "smoke", "eval", "sync", "serve", "run", "install-extension", "search-extensions", "provision"]
-    operation: Literal["init", "plan", "apply", "status", "stop", "remove", "history", "rollback"] = "plan"
-    revision: int | None = Field(default=None, ge=1)
-    manifest_revision: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
-    environment: str = Field(default="local", pattern=r"^[a-z][a-z0-9-]{0,19}$")
+    action: Literal["init", "add", "compile", "test", "smoke", "eval", "sync", "serve", "run", "install-extension", "search-extensions"]
     project: str = "."
     directory: str = Field(default="", max_length=4096)
     name: str = ""
@@ -35,16 +31,12 @@ class Command(BaseModel):
     eval_trajectory: Literal["business", "strict"] = "business"
     url: str = Field(default="", max_length=8192)
     token_env: str = Field(default="", max_length=128)
-    via: str = ""
     port: int = Field(default=1907, ge=1024, le=65535)
     input: str = Field(default="", max_length=32000)
 
 
 def arguments(workspace, command: Command) -> tuple[list[str], str]:
     """Resolve registered projects or an explicitly selected initialization destination."""
-    if command.action == "provision":
-        from .features import require_deployment
-        require_deployment()
     if command.action == "init":
         return _initialize(workspace, command)
     project = workspace.project(command.project)
@@ -54,7 +46,6 @@ def arguments(workspace, command: Command) -> tuple[list[str], str]:
     if command.action == "add":
         return _add(root, command), command.project
     simple = {
-        "provision": _provision_arguments(root, command),
         "compile": ["compile", root, "--output", root + "/.harnest/builder"],
         "test": ["test", root],
         "smoke": ["test", root, "--smoke"],
@@ -104,26 +95,6 @@ def _add(root: str, command: Command) -> list[str]:
         args.extend(["--url", command.url])
         if command.token_env:
             args.extend(["--token-env", command.token_env])
-    if command.kind == "channel":
-        args.extend(["--via", name(command.via)])
     if command.kind == "eval":
         args.extend(["--metric", command.metric])
-    return args
-
-
-def _provision_arguments(root: str, command: Command) -> list[str]:
-    """Reject stale manifest reviews and bind snapshot revisions only to rollback or its preview."""
-
-    args = ["provision", command.operation, "--project", root, "--environment", command.environment]
-    if command.action != "provision":
-        return args
-    if command.operation == "apply" and command.manifest_revision is not None:
-        if read(Path(root), "harnest-deployment.yaml")["revision"] != command.manifest_revision:
-            raise HTTPException(409, "Deployment configuration changed. Refresh the deployment review before deploying.")
-    if command.operation == "rollback" and command.revision is None:
-        raise HTTPException(422, "Choose a successful deployment revision from history.")
-    if command.revision is not None:
-        if command.operation not in {"plan", "rollback"}:
-            raise HTTPException(422, "A revision applies only to rollback or its preview.")
-        args.extend(["--revision", str(command.revision)])
     return args

@@ -20,11 +20,7 @@ export interface Job {
   started: number;
 }
 export interface CommandRequest {
-  action: 'init' | 'add' | 'compile' | 'test' | 'smoke' | 'eval' | 'sync' | 'serve' | 'run' | 'install-extension' | 'search-extensions' | 'provision';
-  operation?: 'init' | 'plan' | 'apply' | 'status' | 'stop' | 'remove' | 'history' | 'rollback';
-  revision?: number;
-  manifest_revision?: string;
-  environment?: string;
+  action: 'init' | 'add' | 'compile' | 'test' | 'smoke' | 'eval' | 'sync' | 'serve' | 'run' | 'install-extension' | 'search-extensions';
   project?: string;
   directory?: string;
   name?: string;
@@ -37,7 +33,6 @@ export interface CommandRequest {
   eval_trajectory?: 'business' | 'strict';
   url?: string;
   token_env?: string;
-  via?: string;
   port?: number;
   input?: string;
 }
@@ -58,7 +53,6 @@ export interface StudioCommandMap {
   'studio.notice': (message: string) => void;
   'studio.proposal.review': (project: string, proposal: Proposal) => void;
   'studio.appearance': () => void;
-  'studio.deployment.open': () => Promise<void>;
 }
 export interface Commands {
   register<K extends keyof StudioCommandMap>(name: K, handler: StudioCommandMap[K]): Dispose;

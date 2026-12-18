@@ -9,14 +9,17 @@ if TYPE_CHECKING:
     from langgraph.graph import StateGraph
     from langgraph.pregel import Pregel
 
+import functools
 import inspect
+import json
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Annotated, Any, TypedDict
 
 from ...agent import AgentDefinition, _AdvancedAgentDefinition
+from ...agent.approval import ApprovalDenied, denial_result
 from ...durable import is_durable_tool
 from ..._tool_call import tool_call_scope
 from .durable import langgraph_durable_callable
@@ -37,12 +40,51 @@ from ...mcp_context import _is_governed_mcp_operation
 from ...sandbox_assignments import assigned_sandboxes
 from ...structured import provider_output_schema
 from ...tool_arguments import invalid_argument_error, unknown_argument_error
-from ...tool_lifecycle import wrap_lifecycle_tool
+from ...tool_lifecycle import awaitable_tool, wrap_lifecycle_tool
 
 
 _AGENT_PRINCIPAL_PROJECTION_COMPLETE = (
     "__harnest_agent_principal_projection_complete__"
 )
+_MODEL_OVERRIDE_SLOTS = "__harnest_model_override_slots__"
+
+
+@dataclass(slots=True)
+class _ModelOverrideSlot:
+    """Mutable model override slot shared between lowered targets and middleware."""
+
+    current: Any = None
+
+
+def _model_override_slots(value: Any) -> tuple[_ModelOverrideSlot, ...]:
+    """Return mutable model-override slots attached to a lowered LangGraph target."""
+
+    # Deferred MCP plans expose their shared slot so replacement works before or after materialization.
+    if isinstance(value, (ManagedAgentPlan, ManagedGraphPlan)):
+        return (value.model_slot,)
+    slots = getattr(value, _MODEL_OVERRIDE_SLOTS, ())
+    return tuple(slots) if isinstance(slots, (tuple, list)) else ()
+
+
+def _attach_model_override_slots(
+    target: Any, slots: Sequence[_ModelOverrideSlot]
+) -> Any:
+    """Attach deduplicated model-override slots onto a lowered LangGraph target."""
+
+    existing = list(_model_override_slots(target))
+    seen = {id(slot) for slot in existing}
+    for slot in slots:
+        # Deduplicate shared slots so repeated graph edges do not mutate twice.
+        if id(slot) not in seen:
+            seen.add(id(slot))
+            existing.append(slot)
+    if existing:
+        try:
+            object.__setattr__(target, _MODEL_OVERRIDE_SLOTS, tuple(existing))
+        except (AttributeError, TypeError):
+            # Sentinel objects returned by unit-test mocks may not allow dynamic attributes.
+            pass
+    return target
 
 
 def _langgraph_types() -> tuple[str, str, type[StateGraph], Callable[..., Any], type[Pregel]]:
@@ -91,10 +133,12 @@ def _resolve_langchain_model(model: Any) -> Any:
             "building a LangGraph agent requires langchain-core"
         ) from exc
 
-    from ...model import ModelConnector
+    from ...model import resolve_model
 
-    if isinstance(model, ModelConnector):
-        model = model.build()
+    # Route through resolve_model so test model overrides and ModelConnectors
+    # follow the same resolution rules across every framework adapter.
+    model = resolve_model(model)
+    # Only model names and built LangChain chat models can be passed to create_agent.
     if isinstance(model, (str, BaseChatModel)):
         return model
 
@@ -127,14 +171,29 @@ def _langchain_tools(values: Sequence[Any]) -> list[Any]:
                 if is_durable_tool(value)
                 else value
             )
-            from ..._journal import async_boundary
-            native = _strict_langchain_tool(langchain_tool(async_boundary(runtime_value)))
+            native = _strict_langchain_tool(_native_callable_tool(runtime_value, langchain_tool))
             result.append(_retain_tool_permissions(value, native))
         else:
             raise TypeError(
                 "LangGraph tools must be callables, BaseTool instances, or mappings"
             )
     return result
+
+
+def _native_callable_tool(function: Any, langchain_tool: Callable[..., Any]) -> Any:
+    """Build a LangChain tool that can await hooks around a synchronous body."""
+
+    from ..._journal import async_boundary, durable_lowering
+
+    if durable_lowering():
+        return langchain_tool(async_boundary(awaitable_tool(function)))
+    native = langchain_tool(function)
+    # LangChain runs a synchronous tool in a worker thread. Keep it there, and
+    # keep the plain function for callers that use the graph synchronously.
+    runtime_value = awaitable_tool(function, offload=True)
+    if runtime_value is not function:
+        native.coroutine = runtime_value
+    return native
 
 
 def _retain_tool_permissions(source: Any, target: Any) -> Any:
@@ -322,6 +381,7 @@ def _build_ready_agent(
     graph_node: bool = False,
     consume_value: bool = False,
     checkpointer: Any = None,
+    model_slot: _ModelOverrideSlot | None = None,
 ) -> Any:
     """Build a simple LangChain tool-loop graph for an agent definition.
 
@@ -348,22 +408,28 @@ def _build_ready_agent(
             "building a LangGraph agent requires langchain"
         ) from exc
 
+    from .runtime import _langgraph_asset_middleware
     from .tokens import token_middleware
     from .skill_selection import selection_middleware
 
     model = _resolve_langchain_model(definition.model)
+    # Reuse a plan-owned slot for deferred MCP targets or allocate a dedicated slot.
+    slot = model_slot if model_slot is not None else _ModelOverrideSlot()
     kwargs = {
         "model": model,
         "tools": _agent_tools(definition, tools),
         "system_prompt": definition.instruction,
         "name": definition.name,
         "middleware": [
-            _langgraph_agent_scope_middleware(definition.name),
+            _langgraph_agent_scope_middleware(definition.name, slot),
             *selection_middleware(definition.skill_selection),
             *(
                 bind_model_extension(item, agent_name=definition.name)
                 for item in middleware
             ),
+            # After the extensions, so hooks and telemetry see references and
+            # only the provider sees file content.
+            _langgraph_asset_middleware(agent_name=definition.name),
             *token_middleware(definition.token_policy, definition.name),
         ],
     }
@@ -384,7 +450,8 @@ def _build_ready_agent(
         graph_node=graph_node,
         consume_value=consume_value,
     )
-    return propagate_litellm_lifecycles(model, target)
+    target = propagate_litellm_lifecycles(model, target)
+    return _attach_model_override_slots(target, (slot,))
 
 
 def _agent_tools(definition: AgentDefinition, discovered: Sequence[Any]) -> list[Any]:
@@ -394,31 +461,73 @@ def _agent_tools(definition: AgentDefinition, discovered: Sequence[Any]) -> list
     return tools
 
 
-def _langgraph_agent_scope_middleware(agent_name: str) -> Any:
+def _apply_model_override(request: Any, model_slot: _ModelOverrideSlot) -> Any:
+    """Substitute the active test model on a LangChain ModelRequest when overridden."""
+
+    # Leave requests untouched during normal execution without an active replacement.
+    if model_slot.current is None:
+        return request
+    return request.override(model=model_slot.current)
+
+
+def _langgraph_agent_scope_middleware(
+    agent_name: str,
+    model_slot: _ModelOverrideSlot | None = None,
+) -> Any:
     """Bind the AgentDefinition identity around native model and tool calls."""
 
     from langchain.agents.middleware import AgentMiddleware
 
+    slot = model_slot if model_slot is not None else _ModelOverrideSlot()
+
     class HarnestAgentScopeMiddleware(AgentMiddleware):
         async def awrap_model_call(self, request: Any, handler: Any) -> Any:
+            """Apply agent scope, tool projection, and any live model replacement."""
+
             with _managed_agent_scope(agent_name):
-                return await handler(_project_principal_tools(request))
+                return await handler(
+                    _apply_model_override(_project_principal_tools(request), slot)
+                )
 
         def wrap_model_call(self, request: Any, handler: Any) -> Any:
+            """Apply agent scope, tool projection, and any live model replacement."""
+
             with _managed_agent_scope(agent_name):
-                return handler(_project_principal_tools(request))
+                return handler(
+                    _apply_model_override(_project_principal_tools(request), slot)
+                )
 
         async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
             with _managed_agent_scope(agent_name), tool_call_scope(_tool_call_id(request)):
                 _require_principal_tool(request)
-                return await handler(request)
+                try:
+                    return await handler(request)
+                except ApprovalDenied as error:
+                    return _denied_tool_message(request, error)
 
         def wrap_tool_call(self, request: Any, handler: Any) -> Any:
             with _managed_agent_scope(agent_name), tool_call_scope(_tool_call_id(request)):
                 _require_principal_tool(request)
-                return handler(request)
+                try:
+                    return handler(request)
+                except ApprovalDenied as error:
+                    return _denied_tool_message(request, error)
 
     return HarnestAgentScopeMiddleware()
+
+
+def _denied_tool_message(request: Any, error: ApprovalDenied) -> Any:
+    """Tell the model about a denial, or let it end the run."""
+
+    from langchain_core.messages import ToolMessage
+
+    result = denial_result(error)
+    if result is None:
+        raise error
+    call = request.tool_call
+    return ToolMessage(
+        content=json.dumps(result), name=call["name"], tool_call_id=call["id"], status="error"
+    )
 
 
 def _tool_call_id(request: Any) -> str | None:
@@ -589,6 +698,9 @@ class ManagedAgentPlan:
     tools: tuple[Any, ...] = ()
     middleware: tuple[Any, ...] = ()
     checkpointer: Any = None
+    model_slot: _ModelOverrideSlot = field(
+        default_factory=_ModelOverrideSlot, repr=False, compare=False
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -598,6 +710,9 @@ class ManagedGraphPlan:
     graph: Graph
     middleware: tuple[Any, ...] = ()
     checkpointer: Any = None
+    model_slot: _ModelOverrideSlot = field(
+        default_factory=_ModelOverrideSlot, repr=False, compare=False
+    )
 
     @property
     def name(self) -> str:
@@ -617,6 +732,7 @@ def materialize_agent(
         (*plan.tools, *mcp_tools),
         plan.middleware,
         checkpointer=plan.checkpointer,
+        model_slot=plan.model_slot,
     )
 
 
@@ -682,7 +798,10 @@ def materialize_graph(
     else:
         raise ValueError("received extra MCP tool groups for graph agents")
     return _build_ready_graph(
-        resolved, plan.middleware, checkpointer=plan.checkpointer
+        resolved,
+        plan.middleware,
+        checkpointer=plan.checkpointer,
+        model_slot=plan.model_slot,
     )
 
 
@@ -712,6 +831,7 @@ def _is_async_callable(value: Callable[..., Any]) -> bool:
 
 
 _SESSION_STATE_KEY = "_harnest_state"
+_BRANCHES_KEY = "_harnest_branches"
 
 
 def _normalize_result(result: Any) -> dict[str, Any]:
@@ -739,6 +859,7 @@ def _normalize_result(result: Any) -> dict[str, Any]:
 def _callable_node(action: Callable[..., Any]) -> Callable[..., Any]:
     """Project node state without inheriting a same-named agent's grants."""
 
+    action = awaitable_tool(action, offload=True)
     if _is_async_callable(action):
 
         async def invoke(state: Mapping[str, Any]) -> dict[str, Any]:
@@ -796,6 +917,73 @@ def _merge_state(current: Any, update: Any) -> dict[str, Any]:
     return merged
 
 
+def _merge_branches(current: Any, update: Any) -> dict[str, Any]:
+    """Collect branch outputs, and drop the ones that a Join has consumed."""
+
+    merged = dict(current) if isinstance(current, Mapping) else {}
+    if isinstance(update, Mapping):
+        merged.update(update)
+    return {key: value for key, value in merged.items() if value is not None}
+
+
+def _branch_key(graph: Graph, node: str) -> str:
+    """Separate nested graphs, which share LangGraph state with their parent."""
+
+    return f"{graph.name}/{node}"
+
+
+def _branch_node(key: str, node: Any) -> Any:
+    """Keep one node's output for a Join, because parallel nodes overwrite ``value``."""
+
+    def keep(update: Any) -> Any:
+        """Box the output so that ``None`` still counts as a branch result."""
+        if not isinstance(update, Mapping):
+            return update
+        return {**update, _BRANCHES_KEY: {key: [update.get("value")]}}
+
+    from langchain_core.runnables import Runnable, RunnableLambda
+
+    if isinstance(node, Runnable):
+        # A sequence keeps the subgraph visible to LangGraph, including its
+        # checkpoints and streamed events.
+        return node | RunnableLambda(keep)
+    if inspect.iscoroutinefunction(node):
+
+        @functools.wraps(node)
+        async def invoke_async(state: Mapping[str, Any]) -> Any:
+            """Await the portable node before keeping its output."""
+            return keep(await node(state))
+
+        return invoke_async
+
+    @functools.wraps(node)
+    def invoke(state: Mapping[str, Any]) -> Any:
+        """Keep synchronous nodes on LangGraph's worker threads."""
+        return keep(node(state))
+
+    return invoke
+
+
+def _join_node(graph: Graph, sources: Sequence[str]) -> Callable[..., Any]:
+    """Pass on every branch output keyed by node name, as ADK does."""
+
+    if not sources or START in sources:
+        # Nothing ran before this node, so the graph's own input passes through.
+        return lambda _state: {}
+
+    def join(state: Mapping[str, Any]) -> dict[str, Any]:
+        """Consume the branches so a later pass through a loop starts empty."""
+        branches = state.get(_BRANCHES_KEY) or {}
+        keys = {source: _branch_key(graph, source) for source in sources}
+        return {
+            "value": {source: (branches.get(key) or [None])[0] for source, key in keys.items()},
+            "route": None,
+            _BRANCHES_KEY: dict.fromkeys(keys.values()),
+        }
+
+    return join
+
+
 def _route_selector(edges: Sequence[Edge], end: str) -> Callable[[Mapping[str, Any]], str | list[str]]:
     """Resolve portable route labels to validated LangGraph destinations."""
 
@@ -819,6 +1007,8 @@ def _lower_node(
     middleware: Sequence[Any],
     *,
     direct_input: bool,
+    join: Callable[..., Any],
+    model_slot: _ModelOverrideSlot | None = None,
 ) -> Any:
     """Lower one portable or explicitly native value into a graph node."""
 
@@ -832,15 +1022,16 @@ def _lower_node(
             middleware=middleware,
             graph_node=True,
             consume_value=direct_input,
+            model_slot=model_slot,
         )
     if isinstance(value, Graph):
-        return _build_ready_graph(value, middleware=middleware)
+        return _build_ready_graph(value, middleware=middleware, model_slot=model_slot)
     if isinstance(value, _AdvancedAgentDefinition):
         return _advanced_graph_node(value, Pregel)
     if isinstance(value, Pregel):
         return deny_langgraph_node(passthrough_native(value))
     if isinstance(value, Join):
-        return lambda _state: {}
+        return join
     if callable(value):
         return _callable_node(value)
     raise TypeError(
@@ -914,6 +1105,7 @@ def _build_ready_graph(
     middleware: Sequence[Any] = (),
     *,
     checkpointer: Any = None,
+    model_slot: _ModelOverrideSlot | None = None,
 ) -> Any:
     """Lower a graph whose agent nodes no longer require MCP discovery."""
 
@@ -924,16 +1116,23 @@ def _build_ready_graph(
     direct_inputs = {
         edge.target for edge in graph.edges if edge.source != START
     }
+    outgoing, join_inputs = _classified_edges(graph)
+    joined = {source for sources in join_inputs.values() for source in sources}
     for name, value in graph.nodes.items():
         runtime_node = _lower_node(
             value,
             Pregel,
             middleware,
             direct_input=name in direct_inputs,
+            model_slot=model_slot,
+            join=_join_node(graph, join_inputs.get(name, ())),
         )
         runtime_nodes.append(runtime_node)
-        builder.add_node(name, runtime_node)
-    outgoing, join_inputs = _classified_edges(graph)
+        builder.add_node(
+            name,
+            _branch_node(_branch_key(graph, name), runtime_node)
+            if name in joined else runtime_node,
+        )
     _add_outgoing_edges(builder, outgoing, LANGGRAPH_START, END)
     _add_join_edges(builder, join_inputs, LANGGRAPH_START)
     _add_terminal_edges(builder, graph, END)
@@ -950,6 +1149,7 @@ def _build_ready_graph(
     )
     for runtime_node in runtime_nodes:
         propagate_litellm_lifecycles(runtime_node, compiled)
+        _attach_model_override_slots(compiled, _model_override_slots(runtime_node))
     return compiled
 
 
@@ -982,6 +1182,7 @@ def _graph_state(add_messages: Any) -> type[Any]:
             "route": Annotated[Any, _last_write],
             "_harnest_turn_start": Annotated[int, _last_write],
             _SESSION_STATE_KEY: Annotated[dict[str, Any], _merge_state],
+            _BRANCHES_KEY: Annotated[dict[str, Any], _merge_branches],
         },
         total=False,
     )

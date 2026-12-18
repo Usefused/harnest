@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+import asyncio
 import functools
 import inspect
 from types import MappingProxyType
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
 
 F = TypeVar("F", bound=Callable[..., Any])
 _PHASES = frozenset({"before_tool", "after_tool", "on_tool_error"})
+_SYNC_BODY = "__harnest_sync_tool_body__"
 
 
 class ToolLifecycleError(TypeError):
@@ -74,6 +76,8 @@ class ToolLifecyclePipeline:
         self.marked_calls = marked_calls
         selected = (item for item in listeners if item.phase in _PHASES)
         self._listeners = tuple(sorted(selected, key=_listener_order))
+        # Synchronous tools keep their direct call path unless a hook must be awaited.
+        self.awaits_hooks = any(_is_async(item.callback) for item in self._listeners)
 
     async def run(
         self,
@@ -256,37 +260,56 @@ def _wrap_async_tool(function: F, local: bool) -> F:
                 return await execute(args, kwargs)
 
     async def execute(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
-        """Observe local execution without suppressing nested calls to other tools."""
-        observations = active_observations() if local else None
-        attempt = observations.begin(function.__name__) if observations else None
-        try:
-            result = await dispatch(args, kwargs, attempt)
-        except BaseException as error:
-            if attempt:
-                attempt.exception(error, attempt.dispatched)
-            raise
-        if attempt:
-            attempt.returned(result, attempt.dispatched)
-        return result
-
-    async def dispatch(args: tuple[Any, ...], kwargs: dict[str, Any], attempt: _Attempt | None) -> Any:
-        """Mark the handler boundary separately from a short circuit in a hook."""
-        pipeline = _ACTIVE_TOOL_PIPELINE.get()
-        if pipeline is None:
-            if attempt:
-                attempt.dispatched = True
-            return await function(*args, **kwargs)
-        request = ToolCallRequest(function.__name__, args, kwargs)
-
-        async def handler(updated: ToolCallRequest) -> Any:
-            if attempt:
-                attempt.dispatched = True
-            return await function(*updated.args, **dict(updated.kwargs))
-
-        return await pipeline.run(request, handler, _tool_context(request.name))
+        """Run the authored coroutine inside its hooks and optional observation."""
+        return await _execute_async(function.__name__, function, args, kwargs, local=local)
 
     preserve_wrapped_annotations(invoke, function)
     return invoke  # type: ignore[return-value]
+
+
+async def _execute_async(
+    name: str,
+    body: Callable[..., Awaitable[Any]],
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    *,
+    local: bool,
+) -> Any:
+    """Observe local execution without suppressing nested calls to other tools."""
+    observations = active_observations() if local else None
+    attempt = observations.begin(name) if observations else None
+    try:
+        result = await _dispatch_async(name, body, args, kwargs, attempt)
+    except BaseException as error:
+        if attempt:
+            attempt.exception(error, attempt.dispatched)
+        raise
+    if attempt:
+        attempt.returned(result, attempt.dispatched)
+    return result
+
+
+async def _dispatch_async(
+    name: str,
+    body: Callable[..., Awaitable[Any]],
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    attempt: _Attempt | None,
+) -> Any:
+    """Mark the handler boundary separately from a short circuit in a hook."""
+    pipeline = _ACTIVE_TOOL_PIPELINE.get()
+    if pipeline is None:
+        if attempt:
+            attempt.dispatched = True
+        return await body(*args, **kwargs)
+
+    async def handler(updated: ToolCallRequest) -> Any:
+        """Record that the body ran before handing it the hooks' arguments."""
+        if attempt:
+            attempt.dispatched = True
+        return await body(*updated.args, **dict(updated.kwargs))
+
+    return await pipeline.run(ToolCallRequest(name, args, kwargs), handler, _tool_context(name))
 
 
 def _wrap_sync_tool(function: F) -> F:
@@ -327,7 +350,59 @@ def _wrap_sync_tool(function: F) -> F:
         return pipeline.run_sync(request, handler, _tool_context(request.name))
 
     preserve_wrapped_annotations(invoke, function)
+    # awaitable_tool needs the unwrapped body to put awaited hooks around it.
+    setattr(invoke, _SYNC_BODY, (invoke, function))
     return invoke  # type: ignore[return-value]
+
+
+def awaitable_tool(function: Any, *, offload: bool = False) -> Any:
+    """Let an async caller run a synchronous managed tool with async hooks.
+
+    Frameworks call this version, because a synchronous call cannot await.
+    ``offload`` runs the authored body in a worker thread, for callers that
+    already kept synchronous tools off the event loop. Other values, including
+    tools that are already async, are returned unchanged.
+    """
+
+    owner, body = getattr(function, _SYNC_BODY, (None, None))
+    # functools.wraps copies the marker. Another decorator around the tool must
+    # still run, so only the managed wrapper itself is replaced.
+    if owner is None or owner is not function:
+        return function
+
+    async def run_body(*args: Any, **kwargs: Any) -> Any:
+        """Keep the authored body on the thread its caller chose."""
+        return await _offload(body, args, kwargs) if offload else body(*args, **kwargs)
+
+    @functools.wraps(function)
+    async def invoke(*args: Any, **kwargs: Any) -> Any:
+        """Use the direct call unless the active policy has a hook to await."""
+        pipeline = _ACTIVE_TOOL_PIPELINE.get()
+        if pipeline is None or not pipeline.awaits_hooks:
+            return await _offload(function, args, kwargs) if offload else function(*args, **kwargs)
+        from .agent_principal import require_capability
+
+        require_capability(invoke, name=function.__name__)
+        # An async hook can start SubAgents, which must end with this call.
+        async with tool_owner_scope():
+            return await _execute_async(function.__name__, run_body, args, kwargs, local=True)
+
+    preserve_wrapped_annotations(invoke, function)
+    setattr(invoke, "__harnest_awaitable_tool__", True)
+    return invoke
+
+
+async def _offload(function: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+    """Run one synchronous call in a worker thread with the caller's context."""
+
+    def call() -> Any:
+        """Convert StopIteration, which asyncio futures cannot carry."""
+        try:
+            return function(*args, **kwargs)
+        except StopIteration as error:
+            raise RuntimeError("tool raised StopIteration") from error
+
+    return await asyncio.to_thread(call)
 
 
 def _tool_context(name: str) -> ToolLifecycleContext:
@@ -388,7 +463,17 @@ def _sync(value: Any, listener: LifecycleListener) -> Any:
     if callable(closer):
         closer()
     raise RuntimeError(
-        f"tool listener {listener.identity} is async; use async tool execution"
+        f"tool listener {listener.identity} is async, but your code called the "
+        "tool directly from synchronous code; define the hook with 'def', or the "
+        "tool with 'async def' and await it"
+    )
+
+
+def _is_async(callback: Any) -> bool:
+    """Recognize coroutine functions and objects with an async ``__call__``."""
+
+    return inspect.iscoroutinefunction(callback) or inspect.iscoroutinefunction(
+        getattr(callback, "__call__", None)
     )
 
 

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+import sys
+from typing import TYPE_CHECKING, Any
 import uuid
 
 from pydantic import ValidationError
@@ -16,11 +16,6 @@ from .agent_principal import (
     AgentRuntimePrincipal,
     validate_agent_principal_runtime,
 )
-from .agent.approval import ApprovalRun, InMemoryApprovalStore
-from .assets import AssetScope, AssetStore
-from .client_tool import InMemoryClientToolStore
-from .checkpoint import RunRecord
-from .content_validation import ContentValidationError, resolve_model_content
 from .runtime_continuation import (
     completed_payload,
     external_in_progress_payload,
@@ -28,10 +23,6 @@ from .runtime_continuation import (
     json_requires_action,
     next_run_boundary,
     start_approval_run,
-)
-from .external_continuation import (
-    ExternalContinuationFailed,
-    PendingExternalContinuation,
 )
 from .runtime_contract import (
     InvocationRequest,
@@ -48,6 +39,23 @@ from .response_status import (
 from .server_config import format_byte_size
 from .http_agent_principal import AgentPrincipalDenied, BuiltinPrincipalPolicy
 
+if TYPE_CHECKING:
+    from .agent.approval import ApprovalRun, InMemoryApprovalStore
+    from .assets import AssetScope, AssetStore
+    from .checkpoint import RunRecord
+    from .client_tool import InMemoryClientToolStore
+    from .external_continuation import PendingExternalContinuation
+
+
+def _is_external_continuation_failure(error: BaseException) -> bool:
+    """Check for ExternalContinuationFailed without importing durability modules when absent."""
+
+    module = sys.modules.get("harnest.external_continuation")
+    if module is None:
+        return False
+    cls = getattr(module, "ExternalContinuationFailed", None)
+    return isinstance(cls, type) and isinstance(error, cls)
+
 
 async def resolved_transport_input(
     value: Any,
@@ -60,6 +68,9 @@ async def resolved_transport_input(
 
     if input_schema is None:
         return value
+    # Defer multimodal content validation until an input schema is actually present.
+    from .content_validation import ContentValidationError, resolve_model_content
+
     try:
         model = (
             value
@@ -74,26 +85,123 @@ async def resolved_transport_input(
         raise HTTPException(status_code=400, detail="Invalid content input") from exc
 
 
-@dataclass(slots=True)
 class InvocationCoordinator:
     """Own common session, input, limit, and JSON invocation policy."""
 
-    driver: RuntimeDriver
-    approvals: InMemoryApprovalStore
-    client_tools: InMemoryClientToolStore
-    assets: AssetStore
-    asset_stores: Mapping[str, AssetStore]
-    semaphore: asyncio.Semaphore
-    request_timeout: float
-    max_request_bytes: int
-    response_statuses: InMemoryResponseStatusStore = field(
-        default_factory=InMemoryResponseStatusStore
+    __slots__ = (
+        "driver",
+        "_approvals",
+        "_client_tools",
+        "_assets",
+        "_asset_stores",
+        "semaphore",
+        "request_timeout",
+        "max_request_bytes",
+        "response_statuses",
+        "external_continuations",
+        "response_events",
+        "principal_policy",
     )
-    external_continuations: Any | None = None
-    response_events: Any | None = None
-    principal_policy: BuiltinPrincipalPolicy = field(
-        default_factory=BuiltinPrincipalPolicy
-    )
+
+    def __init__(
+        self,
+        driver: RuntimeDriver,
+        approvals: InMemoryApprovalStore | None,
+        client_tools: InMemoryClientToolStore | None,
+        assets: AssetStore | None,
+        asset_stores: Mapping[str, AssetStore] | None,
+        semaphore: asyncio.Semaphore,
+        request_timeout: float,
+        max_request_bytes: int,
+        response_statuses: InMemoryResponseStatusStore | None = None,
+        external_continuations: Any | None = None,
+        response_events: Any | None = None,
+        principal_policy: BuiltinPrincipalPolicy | None = None,
+    ) -> None:
+        """Bind shared transport dependencies while deferring unused stores."""
+
+        self.driver = driver
+        self._approvals = approvals
+        self._client_tools = client_tools
+        self._assets = assets
+        self._asset_stores: dict[str, AssetStore] = dict(asset_stores or {})
+        # Keep the configured default store synchronized without creating one eagerly.
+        if assets is not None:
+            self._asset_stores.setdefault("default", assets)
+        self.semaphore = semaphore
+        self.request_timeout = request_timeout
+        self.max_request_bytes = max_request_bytes
+        self.response_statuses = (
+            InMemoryResponseStatusStore()
+            if response_statuses is None
+            else response_statuses
+        )
+        self.external_continuations = external_continuations
+        self.response_events = response_events
+        self.principal_policy = (
+            BuiltinPrincipalPolicy()
+            if principal_policy is None
+            else principal_policy
+        )
+
+    @property
+    def has_assets(self) -> bool:
+        """Report whether any authored or lazy asset store has been initialized."""
+
+        return self._assets is not None or bool(self._asset_stores)
+
+    @property
+    def assets(self) -> AssetStore:
+        """Return the shared default asset store, initializing it lazily on first use."""
+
+        return self.ensure_assets()
+
+    @property
+    def asset_stores(self) -> Mapping[str, AssetStore]:
+        """Return all named asset stores, initializing the default store lazily."""
+
+        return self.ensure_asset_stores()
+
+    def ensure_assets(self) -> AssetStore:
+        """Create and cache a process-local MemoryAssetStore only on first asset access."""
+
+        if self._assets is None:
+            from .assets import MemoryAssetStore
+
+            default = self._asset_stores.get("default")
+            self._assets = default if default is not None else MemoryAssetStore()
+            self._asset_stores.setdefault("default", self._assets)
+        return self._assets
+
+    def ensure_asset_stores(self) -> Mapping[str, AssetStore]:
+        """Ensure the default asset store exists before returning the store map."""
+
+        self.ensure_assets()
+        return self._asset_stores
+
+    @property
+    def approvals(self) -> InMemoryApprovalStore:
+        """Return the shared approval store, initializing it lazily on first access."""
+
+        return self.ensure_approvals()
+
+    @approvals.setter
+    def approvals(self, value: InMemoryApprovalStore | None) -> None:
+        """Replace or clear the cached approval store."""
+
+        self._approvals = value
+
+    @property
+    def client_tools(self) -> InMemoryClientToolStore:
+        """Return the shared client-tool store, initializing it lazily on first access."""
+
+        return self.ensure_client_tools()
+
+    @client_tools.setter
+    def client_tools(self, value: InMemoryClientToolStore | None) -> None:
+        """Replace or clear the cached client-tool store."""
+
+        self._client_tools = value
 
     async def builtin_agent_principal(
         self, connection: Any
@@ -158,6 +266,10 @@ class InvocationCoordinator:
         session_id: str,
     ) -> Any:
         """Resolve trusted content metadata only after session authorization."""
+
+        if self.driver.info.input_schema is None:
+            return value
+        from .assets import AssetScope
 
         return await resolved_transport_input(
             value,
@@ -279,6 +391,26 @@ class InvocationCoordinator:
             )
         return self._stream(request, encoder=encoder, continuation=continuation)
 
+    def ensure_approvals(self) -> InMemoryApprovalStore:
+        """Create and cache the in-memory approval store lazily on first use."""
+
+        if self._approvals is None:
+            from .agent.approval import InMemoryApprovalStore
+
+            self._approvals = InMemoryApprovalStore()
+        return self._approvals
+
+    def ensure_client_tools(self) -> InMemoryClientToolStore:
+        """Create and cache the in-memory client-tool store lazily on first use."""
+
+        if self._client_tools is None:
+            from .client_tool import InMemoryClientToolStore
+
+            self._client_tools = InMemoryClientToolStore(
+                asset_stores=self.asset_stores
+            )
+        return self._client_tools
+
     def _stream(
         self,
         request: InvocationRequest,
@@ -291,8 +423,8 @@ class InvocationCoordinator:
         from .runtime_sse import stream_response
 
         return stream_response(
-            store=self.approvals,
-            client_tools=self.client_tools,
+            store=self.ensure_approvals(),
+            client_tools=self.ensure_client_tools(),
             driver=self.driver,
             request=request,
             semaphore=self.semaphore,
@@ -310,9 +442,10 @@ class InvocationCoordinator:
         """Run one JSON invocation through shared continuation state."""
 
         self.begin_response(request)
+        approvals = self.ensure_approvals()
         run = start_approval_run(
-            self.approvals,
-            self.client_tools,
+            approvals,
+            self.ensure_client_tools(),
             self.driver,
             request,
             stream=False,
@@ -342,18 +475,18 @@ class InvocationCoordinator:
                 result = value
                 require_customer_facing_output(result.text, result.result)
         except asyncio.TimeoutError as exc:
-            self.approvals.cancel_run(run)
+            approvals.cancel_run(run)
             await self.record_failed_response(request)
             raise HTTPException(status_code=504, detail="Response timed out") from exc
         except asyncio.CancelledError:
-            self.approvals.cancel_run(run)
+            approvals.cancel_run(run)
             await self.record_cancelled_response(request)
             raise
         except NoCustomerFacingOutputError as exc:
             await self.record_failed_response(request)
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         except Exception:
-            self.approvals.cancel_run(run)
+            approvals.cancel_run(run)
             await self.record_failed_response(request)
             raise
         return await self.record_response(
@@ -706,7 +839,7 @@ class InvocationCoordinator:
 
         code = (
             "external_continuation_failed"
-            if isinstance(error, ExternalContinuationFailed)
+            if _is_external_continuation_failure(error)
             else "invocation_failed"
         )
         return {

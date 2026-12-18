@@ -5,7 +5,6 @@ from harnest.store import MemoryStore
 
 
 @lifecycle.storage.sessions
-@lifecycle.storage.durability
 def state_store() -> MemoryStore:
-    """Share one local store for sessions and approval checkpoints."""
+    """Keep local refund sessions in process memory."""
     return MemoryStore()

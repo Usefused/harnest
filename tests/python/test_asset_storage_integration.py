@@ -412,7 +412,8 @@ async def _assert_url_mode(
             AssetStoreError, "does not support temporary URLs"
         ):
             await assets.url(image, expires_in=31)
-        await _assert_model_url_failure(case, image, storage, scope)
+        block = await _model_block(image, storage, scope)
+        case.assertEqual(base64.b64decode(block["base64"]), _PNG)
         return
     if url_mode == "insecure":
         with case.assertRaisesRegex(AssetStoreError, "invalid temporary URL"):
@@ -449,13 +450,21 @@ async def _assert_model_url_failure(
     storage: Any,
     scope: AssetScope,
     *,
-    message: str = "cannot generate model URLs",
+    message: str,
 ) -> None:
     with case.assertRaisesRegex(RuntimeError, message):
         await _model_url(image, storage, scope)
 
 
 async def _model_url(image: Image, storage: Any, scope: AssetScope) -> str:
+    return (await _model_block(image, storage, scope))["url"]
+
+
+async def _model_block(
+    image: Image, storage: Any, scope: AssetScope
+) -> dict[str, Any]:
+    """Return the content block that one model call receives for the image."""
+
     class Message:
         def __init__(self, content: Any) -> None:
             self.content = content
@@ -469,7 +478,7 @@ async def _model_url(image: Image, storage: Any, scope: AssetScope) -> str:
         stores={"media": storage},
         scope=scope,
     )
-    return projected.content[1]["url"]
+    return projected.content[1]
 
 
 def _expiry(created_at: datetime, seconds: float | None) -> datetime | None:

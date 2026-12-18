@@ -111,7 +111,9 @@ root_agent = Graph(name="ui_test", nodes={"respond":respond}, edges=(Edge(START,
                 write_session_store(root)
                 artifact = Path(directory) / "compiled"
                 compile_artifact(root, artifact, framework=framework)
-                with TestClient(create_fastapi_app(artifact)) as client:
+                with TestClient(
+                    create_fastapi_app(artifact, agui_enabled=True)
+                ) as client:
                     response = client.post("/agui", json={"messages":[{"id":"one", "role":"user", "content":"show"}]})
                     self.assertEqual(response.status_code, 200, response.text)
                     events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]

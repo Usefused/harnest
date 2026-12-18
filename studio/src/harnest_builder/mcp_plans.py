@@ -7,7 +7,6 @@ from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-import yaml
 
 from .files import read, source_path, validate
 
@@ -35,7 +34,6 @@ class MCPPlan(BaseModel):
     kind: Literal["http", "existing", "create"]
     resource: str = Field(pattern=r"^[a-z][a-z0-9_]{0,62}$")
     owner: str = "agent.py"
-    deployment_agent: str = ""
     name: str = Field(default="", max_length=63)
     version: str = Field(default="1.0.0", max_length=64)
     server_offset: int = Field(default=0, ge=0, le=10000)
@@ -85,7 +83,7 @@ def validate_services(service, session, plan):
 
 
 def source_changes(root, plan, authenticated):
-    """Generate one owner-scoped MCP factory and update existing deployment bindings."""
+    """Generate one owner-scoped MCP factory."""
     owner = source_path(root, plan.owner)
     if owner.name != "agent.py" or not owner.is_file():
         raise HTTPException(422, "Choose an existing agent.py as the MCP owner.")
@@ -97,11 +95,7 @@ def source_changes(root, plan, authenticated):
     text = ('from harnest.mcp import MCPClient\n\n\ndef client() -> MCPClient:\n'
             '    """Connect using credentials supplied by the trusted launch environment."""\n'
             f'    return MCPClient.streamable_http(\n        "${{{url_env}}}"{headers},\n    )\n')
-    files = [change(root, relative, text)]
-    deploy = read(root, "harnest-deployment.yaml")
-    if deploy["revision"]:
-        files.append(deployment_change(root, deploy, [url_env, token_env] if authenticated else [url_env], plan.deployment_agent))
-    return files, url_env, token_env
+    return [change(root, relative, text)], url_env, token_env
 
 
 def change(root, path, text):
@@ -109,19 +103,3 @@ def change(root, path, text):
     current = read(root, path)
     validate(source_path(root, path), text)
     return {**current, "before": current["text"], "text": text}
-
-
-def deployment_change(root, document, variables, selected):
-    """Preserve deployment services and bind credentials only on this source project's agents."""
-    validate(source_path(root, document["path"]), document["text"])
-    value = yaml.safe_load(document["text"])
-    from harnest.provisioner_config import parse_manifest
-    parsed = parse_manifest(document["text"])
-    matched = [selected] if selected in parsed.agents else list(parsed.agents) if len(parsed.agents) == 1 and not selected else []
-    if not matched:
-        raise HTTPException(422, "Choose the deployment agent name to receive these MCP bindings.")
-    for key in matched:
-        environment = value["agents"][key].setdefault("environment", {})
-        for name in variables:
-            environment[name] = {"secret": name}
-    return change(root, document["path"], yaml.safe_dump(value, sort_keys=False))

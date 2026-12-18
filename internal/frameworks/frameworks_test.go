@@ -94,10 +94,11 @@ func TestDefaultIsARegisteredFramework(t *testing.T) {
 	}
 }
 
-func TestRuntimeRequirementsAppendSharedStoreDrivers(t *testing.T) {
+// TestRuntimeRequirementsOmitOptionalStoreDrivers confirms store drivers stay opt-in extras.
+func TestRuntimeRequirementsOmitOptionalStoreDrivers(t *testing.T) {
 	adk, _ := Lookup("adk")
 	got := adk.RuntimeRequirements()
-	want := []string{"google-adk>=2.8,<3", "asyncpg>=0.30,<1", "redis>=6,<8"}
+	want := []string{"google-adk>=2.8,<3"}
 	if len(got) != len(want) {
 		t.Fatalf("RuntimeRequirements() = %v", got)
 	}

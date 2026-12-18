@@ -325,7 +325,9 @@ func validateCompiledDistribution(framework CompiledFramework) error {
 var compiledTaskNamePattern = regexp.MustCompile(`^harnest\.[A-Za-z_][A-Za-z0-9_]*\.tasks\.(cron\.)?[A-Za-z_][A-Za-z0-9_]*$`)
 var compiledTaskQueuePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._~-]{0,63}$`)
 var compiledCronNamePattern = regexp.MustCompile(`^harnest\.[A-Za-z_][A-Za-z0-9_]*\.cron\.[A-Za-z_][A-Za-z0-9_]*$`)
-var generatedUnitDeclaration = regexp.MustCompile(`^(tools|tasks|cron)/[a-z][a-z0-9_]*\.unit$`)
+
+// generatedUnitDeclaration matches immutable custom-program declarations for tools, tasks, crons, and private hooks.
+var generatedUnitDeclaration = regexp.MustCompile(`^(tools|tasks|cron|hooks)/[a-z][a-z0-9_]*\.unit$`)
 var compiledCronSourcePattern = regexp.MustCompile(`^cron/([A-Za-z_][A-Za-z0-9_]*)$`)
 
 var compiledCronFieldLimits = [][2]int{{0, 59}, {0, 23}, {1, 31}, {1, 12}, {0, 7}}
@@ -747,7 +749,7 @@ func validateCompiledSourceRecord(sourceRoot, packExtensionsDir, relative string
 		}
 	}
 	// Custom unit declarations are generated in the compiler cache, then
-	// staged under the resource folders to bind task and cron identities.
+	// staged under the resource folders to bind tool, task, cron, and hook identities.
 	if generatedUnitDeclaration.MatchString(relative) {
 		relative = ".harnest/units/.declarations/" + relative
 	}

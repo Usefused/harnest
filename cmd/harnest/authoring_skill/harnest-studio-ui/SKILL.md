@@ -12,7 +12,7 @@ Produce a validated UI pack that changes the requested surface, with reproducibl
 - Use `ui.themes` for literal colors, fonts, and dimensions; use `ui.layouts` for region order or visibility.
 - Use an isolated `mode: frame` for a section that needs only declared state. Compile CSS into its HTML so framework resets cannot affect the surrounding interface.
 - Use an explicitly trusted `mode: module` when the view needs Studio commands or host APIs. Trust grants full page authority; manifest permissions do not restrict modules.
-- Replace the shell only when the task requires it. The default pack exposes shell, welcome, appearance, and deployment contributions. Sidebar, editor, and assistant are not independently replaceable contributions; expose a slot or replace the shell if those boundaries must change.
+- Replace the shell only when the task requires it. The default pack exposes shell, welcome, and appearance contributions. Sidebar, editor, and assistant are not independently replaceable contributions; expose a slot or replace the shell if those boundaries must change.
 
 Read [references/ui-contract.md](references/ui-contract.md) for manifest fields, slots, replacement rules, module APIs, and recovery. For Tailwind, Panda CSS, or a one-section framework swap, also read [references/section-builds.md](references/section-builds.md).
 

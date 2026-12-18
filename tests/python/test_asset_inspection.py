@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from harnest.asset_policy import storage_policy
 from harnest.asset_inspection import AssetInspectionError, inspect_asset
-from harnest.assets import Stored
+from harnest.assets import AssetMediaMetadata, Stored
 from harnest.content import Image
 
 
@@ -128,9 +128,7 @@ class AssetInspectionTests(unittest.TestCase):
             ("fragmented", _mp4(fragmented=True), "video/mp4", mp4_error),
             ("zero-timescale", _mp4(timescale=0), "video/mp4", mp4_error),
             ("no-movie", _mp4_box(b"ftyp", b"isom\0\0\0\0isom"), "video/mp4", mp4_error),
-            ("mp3-duration", b"ID3\x04\0\0\0\0\0\0", "audio/mpeg", duration_error),
             ("mp4-duration", b"\0\0\0\x18ftypisom" + b"\0" * 12, "video/mp4", duration_error),
-            ("webm-duration", b"\x1aE\xdf\xa3\x81\0", "video/webm", duration_error),
             ("unknown", b"not an asset", "image/gif", "."),
             ("short-png", b"\x89PNG\r\n\x1a\nshort", "image/png", "."),
             ("empty-gif", b"GIF89a" + b"\0" * 7, "image/gif", "."),
@@ -144,11 +142,32 @@ class AssetInspectionTests(unittest.TestCase):
         metadata, concrete = inspect_asset(b"private custom format\0\x01", "application/octet-stream; charset=binary")
         self.assertEqual(concrete, "application/octet-stream")
         self.assertIsNone(metadata.width)
-        for declared in ("application/octet-stream", "application/pdf"):
+        for declared in ("application/pdf", "text/csv"):
             with self.subTest(declared=declared), self.assertRaisesRegex(
                 AssetInspectionError, "^asset type does not match declared media type$"
             ):
                 inspect_asset(_png(2, 2), declared)
+
+    def test_an_unnamed_file_is_named_or_stays_opaque(self):
+        self.assertEqual(inspect_asset(_png(2, 2), "application/octet-stream")[1], "image/png")
+        broken = inspect_asset(b"\x89PNG\r\n\x1a\nshort", "application/octet-stream")
+        self.assertEqual(broken, (AssetMediaMetadata(), "application/octet-stream"))
+
+    def test_formats_without_a_known_length_or_content_make_no_claims(self):
+        mp3, webm = b"ID3\x04\0\0\0\0\0\0", b"\x1aE\xdf\xa3\x81\0"
+        cases = (
+            (mp3, "audio/mpeg", "audio/mpeg"),
+            (mp3, "audio/mp3", "audio/mpeg"),
+            (webm, "video/webm", "video/webm"),
+            (webm, "audio/webm;codecs=opus", "audio/webm"),
+            (b"a,b\n1,2\n", "text/csv; charset=utf-8", "text/csv"),
+        )
+        for content, declared, concrete in cases:
+            with self.subTest(declared=declared):
+                self.assertEqual(inspect_asset(content, declared), (AssetMediaMetadata(), concrete))
+        for declared in ("not a type", "text", "", "text/csv\r\nX-Other: 1"):
+            with self.subTest(declared=declared), self.assertRaisesRegex(AssetInspectionError, "type is invalid"):
+                inspect_asset(b"a,b", declared)
 
 
 class AssetPolicyTests(unittest.TestCase):

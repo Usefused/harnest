@@ -31,6 +31,7 @@ type packDistributionReport struct {
 type runtimeBuildReport struct {
 	Version           int                      `json:"version"`
 	Kind              string                   `json:"kind"`
+	Prune             string                   `json:"prune,omitempty"`
 	Roots             []packRequirementReason  `json:"roots"`
 	Packages          []packDistributionReport `json:"packages"`
 	LogicalBytes      int64                    `json:"logicalBytes"`
@@ -71,6 +72,10 @@ func appendRequirementReasons(result []packRequirementReason, values []string, o
 // makeRuntimeBuildReport distinguishes logical file bytes from unique stored object bytes.
 func makeRuntimeBuildReport(staging string, plan runtimePackPlan, files []agentpack.File) (runtimeBuildReport, error) {
 	result := runtimeBuildReport{Version: 1, Kind: "runtime"}
+	// Record non-default pruning profiles in the build report without altering default report bytes.
+	if plan.Prune != "" && plan.Prune != agentpack.PruneNone {
+		result.Prune = string(plan.Prune)
+	}
 	roots, err := packRequirementReasons(plan)
 	if err != nil {
 		return result, err

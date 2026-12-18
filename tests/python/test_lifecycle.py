@@ -316,5 +316,108 @@ class LifecycleCoverageTests(unittest.TestCase):
             coverage.with_overrides({"tool": "full"})  # type: ignore[dict-item]
 
 
+class SessionPolicyLifecycleTests(unittest.TestCase):
+    """Verify session policy decorators, discovery, and value-object invariants."""
+
+    def test_session_policy_decorators_register_and_discover(self) -> None:
+        """Discover @lifecycle.session.before_create and before_list hooks in order."""
+        from harnest import lifecycle
+        from harnest.extension_loader import discover_extensions
+        from harnest.lifecycle import (
+            SessionCreateRequest,
+            SessionListQuery,
+            SessionPolicyContext,
+            registrations_for,
+        )
+
+        @lifecycle.session.before_create(order=5)
+        def on_create(
+            context: SessionPolicyContext, request: SessionCreateRequest
+        ) -> SessionCreateRequest:
+            """Echo session create request."""
+            del context
+            return request
+
+        @lifecycle.session.before_list(order=10)
+        def on_list(
+            context: SessionPolicyContext, query: SessionListQuery
+        ) -> SessionListQuery:
+            """Echo session list query."""
+            del context
+            return query
+
+        self.assertEqual(registrations_for(on_create)[0].phase, "before_create_session")
+        self.assertEqual(registrations_for(on_create)[0].order, 5)
+        self.assertEqual(registrations_for(on_list)[0].phase, "before_list_sessions")
+        self.assertEqual(registrations_for(on_list)[0].order, 10)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "storage.py").write_text(
+                "from harnest import lifecycle\n"
+                "from harnest.session import InMemorySessionStore\n"
+                "@lifecycle.storage.sessions\n"
+                "def store():\n"
+                "  return InMemorySessionStore()\n"
+            )
+            (root / "policy.py").write_text(
+                "from harnest import lifecycle\n"
+                "@lifecycle.session.before_create(order=1)\n"
+                "def stamp(context, request):\n"
+                "  return request\n"
+                "@lifecycle.session.before_list(order=2)\n"
+                "def scope_list(context, query):\n"
+                "  return query\n"
+            )
+            discovered = discover_extensions(root, framework="langgraph")
+            self.assertEqual(
+                [item.phase for item in discovered.listeners],
+                ["before_create_session", "before_list_sessions"],
+            )
+
+    def test_session_policy_context_claims_and_request_validation(self) -> None:
+        """SessionPolicyContext.claims fails closed on user mismatch and freezes models."""
+        from harnest.lifecycle import (
+            SessionCreateRequest,
+            SessionListQuery,
+            SessionPolicyContext,
+        )
+        from harnest.runtime_auth import (
+            AuthPrincipal,
+            _activate_authenticated_principal,
+        )
+
+        context = SessionPolicyContext(
+            framework="langgraph", agent_name="support", user_id="alice"
+        )
+        # Unauthenticated calls see an empty immutable mapping.
+        self.assertEqual(dict(context.claims), {})
+        with _activate_authenticated_principal(
+            AuthPrincipal("alice", {"client_type": "cli"})
+        ):
+            self.assertEqual(dict(context.claims), {"client_type": "cli"})
+        with _activate_authenticated_principal(
+            AuthPrincipal("bob", {"client_type": "web"})
+        ):
+            with self.assertRaisesRegex(RuntimeError, "does not match"):
+                _ = context.claims
+
+        req = SessionCreateRequest(
+            session_id="s-1",
+            user_id="alice",
+            state={"a": 1},
+            server_state={"client_type": "cli"},
+            ttl_seconds=60,
+            hidden=True,
+        )
+        self.assertEqual(req.ttl_seconds, 60.0)
+        with self.assertRaises(TypeError):
+            req.server_state["client_type"] = "web"  # type: ignore[index]
+        with self.assertRaises(ValueError):
+            SessionCreateRequest(session_id="s-1", user_id="alice", ttl_seconds=-1)
+        with self.assertRaises(TypeError):
+            SessionListQuery(user_id="alice", include_hidden="yes")  # type: ignore[arg-type]
+
+
 if __name__ == "__main__":
     unittest.main()

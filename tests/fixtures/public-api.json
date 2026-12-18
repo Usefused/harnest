@@ -43,7 +43,8 @@
     "testing",
     "tokens",
     "tracing",
-    "ui"
+    "ui",
+    "units"
   ],
   "harnest.a2a": [
     "A2AClient",
@@ -144,27 +145,9 @@
     "AuthenticationError",
     "Authenticator",
     "ConnectionContext",
+    "active_principal",
     "install_authentication",
     "principal_for"
-  ],
-  "harnest.channels": [
-    "ChannelAdapter",
-    "ChannelAdapterConflictError",
-    "ChannelAdapterFactory",
-    "ChannelAdapterNotFoundError",
-    "ChannelBinding",
-    "ChannelError",
-    "ChannelEvent",
-    "ChannelHTTPInvoker",
-    "ChannelReply",
-    "ChannelStore",
-    "ChannelStoreConflictError",
-    "ChannelWorker",
-    "MemoryChannelStore",
-    "create_channel_adapter",
-    "discover_channel_bindings",
-    "register_channel_adapter",
-    "registered_channel_adapters"
   ],
   "harnest.checkpoint": [
     "A2ATaskConflictError",
@@ -368,6 +351,9 @@
     "ModelLifecycleContext",
     "ModelMessage",
     "Next",
+    "SessionCreateRequest",
+    "SessionListQuery",
+    "SessionPolicyContext",
     "TransitionContext",
     "agent",
     "authenticate",
@@ -416,6 +402,7 @@
     "ManagedMCPClient"
   ],
   "harnest.model": [
+    "DeferredModel",
     "LiteLLMContext",
     "LiteLLMLifecycle",
     "LiteLLMModel",
@@ -437,6 +424,7 @@
     "AgentExecutionTimeout",
     "AgentInfo",
     "AgentRuntimeError",
+    "AppRuntime",
     "InvocationRequest",
     "InvocationResult",
     "NoCustomerFacingOutputError",
@@ -447,6 +435,7 @@
     "SessionMessage",
     "SessionRecord",
     "create_fastapi_app",
+    "is_compiling",
     "load_agent_card",
     "load_compiled_agent",
     "load_compiled_application",
@@ -479,6 +468,7 @@
     "ServerConfig",
     "ServerConfigError",
     "ServerLimits",
+    "TLSServerConfig",
     "load_server_config"
   ],
   "harnest.session": [
@@ -506,7 +496,8 @@
     "SkillSelectionFallback",
     "SkillSource",
     "SkillSourceExecutionError",
-    "SkillValidationError"
+    "SkillValidationError",
+    "rank_skill_descriptors"
   ],
   "harnest.store": [
     "CustomStorage",
@@ -550,12 +541,15 @@
   ],
   "harnest.testing": [
     "AgentTestError",
-    "ChannelStoreConformanceMixin",
+    "AppRuntime",
     "DurabilityStoreConformanceMixin",
     "MemoryStoreConformanceMixin",
     "SmokeClient",
     "TaskStoreConformanceMixin",
     "assert_framework_adapter",
+    "inspect_app",
+    "override_model",
+    "replace_model",
     "run_agent_tests"
   ],
   "harnest.tokens": [
@@ -624,6 +618,13 @@
   ],
   "harnest.ui": [
     "emit"
+  ],
+  "harnest.units": [
+    "UnitHookError",
+    "ainvoke_hook",
+    "invoke_hook",
+    "registered_hooks",
+    "unit_binary"
   ],
   "harnest.feedback": [
     "Feedback",

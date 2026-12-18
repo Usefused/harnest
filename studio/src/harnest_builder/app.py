@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.base import RequestResponseEndpoint
 import yaml
 
-from . import workflow, folders, extensions, ownership, deletion, deployment, deployment_overview
+from . import workflow, folders, extensions, ownership, deletion
 from .catalog import catalog, resource_name, template
 from .commands import Command, arguments
 from .files import Workspace, inventory, read
@@ -26,7 +26,6 @@ from .jobs import Jobs
 from .evaluations import presets
 from .prompting import Prompt, propose, settings
 from .assistant_server import AssistantServer
-from .features import deployment_enabled, require_deployment
 from .mcp_credentials import CredentialStore
 from .mcp_service import MCPService
 from . import mcp_routes
@@ -118,8 +117,6 @@ def create_app(root: Path, cli: str | list[str] | tuple[str, ...], *, token: str
         """Require loopback, same-origin requests, and a launch-specific bearer capability."""
         try:
             _authorize(request, token)
-            if request.url.path.startswith("/api/deployment/"):
-                require_deployment()
         except HTTPException as error:
             return JSONResponse({"detail": error.detail}, status_code=error.status_code, headers=SECURITY)
         response = await call_next(request)
@@ -178,8 +175,6 @@ def create_app(root: Path, cli: str | list[str] | tuple[str, ...], *, token: str
     deletion.install_routes(app, workspace, jobs)
     from . import transports
     transports.install_routes(app, workspace)
-    deployment.install_routes(app, workspace)
-    deployment_overview.install_routes(app, workspace)
     from . import diagnostics
     diagnostics.install_routes(app, workspace)
     _install_reads(app, workspace, jobs)
@@ -246,7 +241,7 @@ def _install_reads(app: FastAPI, workspace: Workspace, jobs: Jobs) -> None:
     def workspace_info() -> dict[str, Any]:
         """List projects alongside available capabilities and provider configuration."""
         with workspace.lock:
-            return {"name": workspace.root.name, "path": str(workspace.root), "projects": workspace.projects(), "catalog": catalog(), "packs": workspace.packs.catalog(), "llm": settings(workspace.builder_environment), "features": {"deployment": deployment_enabled()}, "cli": {"command": list(jobs.command), "init_args": list(jobs.init_args)}}
+            return {"name": workspace.root.name, "path": str(workspace.root), "projects": workspace.projects(), "catalog": catalog(), "packs": workspace.packs.catalog(), "llm": settings(workspace.builder_environment), "cli": {"command": list(jobs.command), "init_args": list(jobs.init_args)}}
 
     @app.get("/api/project")
     def project_info(project: str) -> dict[str, Any]:

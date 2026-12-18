@@ -19,7 +19,12 @@ func withoutPlaygroundArgument(t *testing.T, call string) string {
 	if _, err := os.Stat(args[index+1]); !os.IsNotExist(err) {
 		t.Fatalf("serve did not release playground assets: %v", err)
 	}
-	return strings.Join(append(args[:index], args[index+2:]...), "\t")
+	args = append(args[:index], args[index+2:]...)
+	// Local dev `harnest serve` also forwards --playground when unconfigured in config.yaml.
+	if flagIndex := slices.Index(args, "--playground"); flagIndex >= 0 {
+		args = append(args[:flagIndex], args[flagIndex+1:]...)
+	}
+	return strings.Join(args, "\t")
 }
 
 // TestPlaygroundAssetsAreCLIOwnedAndEphemeral keeps eval assets but excludes the retired Studio UI.
@@ -59,5 +64,26 @@ func TestAuthoringWorkspaceIsExplicit(t *testing.T) {
 	index := slices.Index(development, "--authoring-root")
 	if index < 0 || development[index+1] != "/tmp/source" {
 		t.Fatalf("missing authoring handoff: %v", development)
+	}
+}
+
+// TestDevPlaygroundFlagFollowsOverridesAndDefaults checks local dev vs explicit Playground flags.
+func TestDevPlaygroundFlagFollowsOverridesAndDefaults(t *testing.T) {
+	devDefault := (serveOptions{playgroundAssets: "assets", devPlaygroundDefault: true}).arguments("agent")
+	if !slices.Contains(devDefault, "--playground") {
+		t.Fatalf("expected --playground for unconfigured local dev: %v", devDefault)
+	}
+	configured := (serveOptions{playgroundAssets: "assets", devPlaygroundDefault: false}).arguments("agent")
+	if slices.Contains(configured, "--playground") || slices.Contains(configured, "--no-playground") {
+		t.Fatalf("explicit config must control playground without CLI override: %v", configured)
+	}
+	disabled := (serveOptions{
+		playgroundAssets:     "assets",
+		devPlaygroundDefault: true,
+		playground:           false,
+		overrides:            serveOverrides{playground: true},
+	}).arguments("agent")
+	if !slices.Contains(disabled, "--no-playground") {
+		t.Fatalf("expected --no-playground when explicitly disabled: %v", disabled)
 	}
 }

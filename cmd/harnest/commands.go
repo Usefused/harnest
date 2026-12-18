@@ -81,6 +81,9 @@ func (a *application) newCompileCommand() *cobra.Command {
 	command.Flags().StringVar(&executable.runtime, "runtime", "", "attach a runtime pack without copying it into the executable")
 	command.Flags().BoolVar(&executable.embed, "embed-runtime", false, "embed the runtime pack into the executable")
 	command.Flags().StringVar(&executable.format, "format", "", "output format: directory (default) or executable")
+	command.Flags().StringVar(&executable.python.root, "python-root", "", "local extracted relocatable CPython directory for executable builds (env: HARNEST_PYTHON_ROOT)")
+	command.Flags().StringVar(&executable.python.archive, "python-archive", "", "local relocatable CPython archive for executable builds (env: HARNEST_PYTHON_ARCHIVE)")
+	command.Flags().StringVar(&executable.python.mirror, "python-mirror", "", "mirror URL for managed CPython downloads (env: HARNEST_PYTHON_MIRROR)")
 	return command
 }
 
@@ -210,6 +213,7 @@ func (a *application) newServeCommand() *cobra.Command {
 	var maxConcurrency int
 	var allowRemote bool
 	var reload bool
+	var playground bool
 	command := &cobra.Command{
 		Use:   "serve AGENT_DIR",
 		Short: "Compile an agent and run its standalone HTTP server",
@@ -225,13 +229,14 @@ func (a *application) newServeCommand() *cobra.Command {
 			options := serveOptions{
 				output: output, host: host, port: port,
 				requestTimeout: requestTimeout, maxConcurrency: maxConcurrency,
-				allowRemote: allowRemote, reload: reload,
+				allowRemote: allowRemote, reload: reload, playground: playground,
 				overrides: serveOverrides{
 					host:           command.Flags().Changed("host"),
 					port:           command.Flags().Changed("port"),
 					requestTimeout: command.Flags().Changed("request-timeout"),
 					maxConcurrency: command.Flags().Changed("max-concurrency"),
 					allowRemote:    command.Flags().Changed("allow-remote"),
+					playground:     command.Flags().Changed("playground"),
 				},
 			}
 			if err := options.validate(); err != nil {
@@ -258,23 +263,31 @@ func (a *application) newServeCommand() *cobra.Command {
 		false,
 		"warm-compile and restart on authored file changes (development only)",
 	)
+	command.Flags().BoolVar(
+		&playground,
+		"playground",
+		true,
+		"enable or disable the local Playground UI (defaults to true in local dev unless configured in config.yaml/server.yaml)",
+	)
 	return command
 }
 
 type serveOptions struct {
-	playgroundAssets string
-	authoringRoot    string
-	output, host     string
-	port             int
-	requestTimeout   float64
-	maxConcurrency   int
-	allowRemote      bool
-	reload           bool
-	overrides        serveOverrides
+	playgroundAssets     string
+	authoringRoot        string
+	output, host         string
+	port                 int
+	requestTimeout       float64
+	maxConcurrency       int
+	allowRemote          bool
+	reload               bool
+	playground           bool
+	devPlaygroundDefault bool
+	overrides            serveOverrides
 }
 
 type serveOverrides struct {
-	host, port, requestTimeout, maxConcurrency, allowRemote bool
+	host, port, requestTimeout, maxConcurrency, allowRemote, playground bool
 }
 
 // validate keeps transport policy separate from reload-generation policy.
@@ -334,6 +347,9 @@ func (a *application) serveBundle(command *cobra.Command, bundle engine.Bundle, 
 	}
 	bundle = refreshed
 	defer python.releaseLease()
+	// Local dev `harnest serve` enables Playground by default while compiled
+	// production server.yaml keeps it off unless explicitly configured.
+	options.devPlaygroundDefault = !playgroundExplicitlyConfigured(bundle)
 	artifact, cleanup, cached, err := a.serveArtifact(
 		command, bundle, python, options.output,
 	)
@@ -449,6 +465,7 @@ func (o serveOptions) arguments(launcher string) []string {
 	if o.playgroundAssets != "" {
 		args = append(args, "--playground-assets", o.playgroundAssets)
 	}
+	args = o.appendPlaygroundFlag(args)
 	if o.reload || o.overrides.host {
 		args = append(args, "--host", o.host)
 	}
@@ -465,6 +482,32 @@ func (o serveOptions) arguments(launcher string) []string {
 		args = append(args, "--allow-remote")
 	}
 	return args
+}
+
+// appendPlaygroundFlag forwards explicit CLI choices or the local dev default.
+func (o serveOptions) appendPlaygroundFlag(args []string) []string {
+	if o.overrides.playground {
+		if o.playground {
+			return append(args, "--playground")
+		}
+		return append(args, "--no-playground")
+	}
+	// Enable Playground automatically during local `harnest serve` when the
+	// authored project did not explicitly configure server.playground.enabled.
+	if o.devPlaygroundDefault {
+		return append(args, "--playground")
+	}
+	return args
+}
+
+// playgroundExplicitlyConfigured reports whether authored config owns playground.enabled.
+func playgroundExplicitlyConfigured(bundle engine.Bundle) bool {
+	if bundle.Config.Server != nil && bundle.Config.Server.Playground != nil && bundle.Config.Server.Playground.Enabled != nil {
+		return true
+	}
+	// A legacy server.yaml file owns its own playground.enabled setting.
+	_, err := os.Lstat(filepath.Join(bundle.Directory, "server.yaml"))
+	return err == nil
 }
 
 // isLoopbackHost accepts only names and addresses that cannot bind externally.

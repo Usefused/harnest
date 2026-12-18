@@ -78,6 +78,19 @@ func TestOptionsAreCheckedAgainstTheUnitKind(t *testing.T) {
 	}
 }
 
+func TestEndRunOnDenyIsDeclaredOnlyWhenSet(t *testing.T) {
+	run := func(*Ctx, struct{}) (any, error) { return nil, nil }
+	if got := options(Tool(run).Approval("ok?")); !reflect.DeepEqual(got, map[string]any{"approval": "ok?"}) {
+		t.Fatalf("default options = %v", got)
+	}
+	if got := options(Tool(run).Approval("ok?").EndRunOnDeny()); got["on_deny"] != "end_run" {
+		t.Fatalf("options = %v", got)
+	}
+	if task := Task(run).EndRunOnDeny(); len(task.problems) != 1 {
+		t.Fatalf("problems = %v", task.problems)
+	}
+}
+
 func assertSchema(t *testing.T, value any, want string) {
 	t.Helper()
 	encoded, _ := json.Marshal(value)

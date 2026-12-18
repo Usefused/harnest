@@ -279,3 +279,53 @@ async def reusable_components(exporter: harnest.evals.EvaluationExporter,
 
 # Plugin authors check their adapter by entry-point path and get its metadata back.
 assert_type(assert_framework_adapter("harnest_example.adapter:ExampleFramework"), FrameworkMetadata)
+
+
+@lifecycle.session.before_create
+def enforce_session_policy(
+    ctx: lifecycle.SessionPolicyContext,
+    request: lifecycle.SessionCreateRequest,
+) -> lifecycle.SessionCreateRequest:
+    """Keep session policy hooks and claims discoverable via public lifecycle types."""
+    assert_type(ctx.claims, Mapping[str, Any])
+    assert_type(request.ttl_seconds, float | None)
+    assert_type(request.hidden, bool)
+    return request
+
+
+@lifecycle.session.before_list
+def filter_session_list(
+    ctx: lifecycle.SessionPolicyContext,
+    query: lifecycle.SessionListQuery,
+) -> lifecycle.SessionListQuery:
+    """Keep session list policy hooks typed through the public lifecycle namespace."""
+    assert_type(ctx.user_id, str)
+    assert_type(query.include_hidden, bool)
+    return query
+
+
+async def public_runtime_and_policy_helpers(
+    smoke: harnest.testing.SmokeClient,
+    model_ctx: harnest.model.ModelLifecycleContext,
+    model_request: harnest.model.ModelCallRequest,
+    descriptors: tuple[harnest.skills.SkillDescriptor, ...],
+) -> None:
+    """Keep new auth, skill, model, session, unit, TLS, and testing APIs strictly typed."""
+    assert_type(harnest.auth.active_principal(), harnest.auth.AuthPrincipal | None)
+    assert_type(harnest.skills.rank_skill_descriptors(descriptors, "triage"), tuple[harnest.skills.SkillDescriptor, ...])
+    assert_type(harnest.runtime.is_compiling(), bool)
+    assert_type(harnest.model.DeferredModel(lambda: "openai/gpt-4o-mini", lazy=True), harnest.model.DeferredModel)
+    assert_type(harnest.server.TLSServerConfig().enabled, bool)
+    assert_type(model_ctx.claims, Mapping[str, Any])
+    assert_type(model_ctx.state, Mapping[str, Any])
+    assert_type(model_ctx.server_state, Mapping[str, Any])
+    updated_request = model_request.with_model("openai/gpt-4o-mini").hide_tools("x").append_directive("be concise")
+    assert_type(updated_request, harnest.model.ModelCallRequest)
+    assert_type(await context.session.server_snapshot(), Mapping[str, Any])
+    assert_type(harnest.units.registered_hooks(), tuple[str, ...])
+    assert_type(harnest.testing.inspect_app(smoke), harnest.testing.AppRuntime)
+    assert_type(smoke.runtime, harnest.testing.AppRuntime)
+    with harnest.testing.override_model("openai/gpt-4o-mini"):
+        pass
+    with harnest.testing.replace_model(smoke, "openai/gpt-4o-mini") as handle:
+        assert_type(handle, harnest.testing.AppRuntime)

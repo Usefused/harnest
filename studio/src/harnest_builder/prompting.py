@@ -14,7 +14,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from .assistant_settings import AssistantLimits, provider_options
 from .catalog import catalog
 from .files import inventory, read, source_path, validate
-from harnest.provisioner_config import Deployment
 
 SYSTEM = "Propose Harnest source edits as JSON for explicit user review."
 
@@ -133,7 +132,7 @@ def _context(documents: list[dict], known: list[str], allow_related_source: bool
     """Apply the same total context limit before every provider call, including expanded reads."""
     context = json.dumps({"files": documents, "project_files": known, "capabilities": catalog(),
                           "allow_related_source": allow_related_source,
-                          "deployment_schema": Deployment.model_json_schema(), "fused": fused,
+                          "fused": fused,
                           "conversation": [turn.model_dump() for turn in history], "studio_packs": packs.context() if packs else None})
     if len(context.encode()) > 160000:
         raise HTTPException(413, "Select fewer source files; prompt context is limited to 160 KiB.")

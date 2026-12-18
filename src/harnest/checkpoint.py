@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import json
+import time
 from typing import Any, ClassVar, Literal, Protocol, runtime_checkable
 
 from .frameworks.base import FrameworkName
@@ -570,10 +571,25 @@ class _MemoryState:
 class MemoryStore(HarnestStore, InMemorySessionStore, DurabilityDelegate):
     """Process-local session, checkpoint, continuation and durable-record store with atomic CAS."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        default_ttl_seconds: float | None = None,
+        reap_interval_seconds: float | None = None,
+        protected_state_keys: Collection[str] = (),
+        protected_state_prefixes: Collection[str] = (),
+        clock: Callable[[], float] = time.time,
+    ) -> None:
         """Keep session and checkpoint state behind one process-local lock."""
 
-        InMemorySessionStore.__init__(self)
+        InMemorySessionStore.__init__(
+            self,
+            default_ttl_seconds=default_ttl_seconds,
+            reap_interval_seconds=reap_interval_seconds,
+            protected_state_keys=protected_state_keys,
+            protected_state_prefixes=protected_state_prefixes,
+            clock=clock,
+        )
         self._state = _MemoryState()
         self._lock = asyncio.Lock()
         self._closed = False

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, AsyncIterator, Mapping, Protocol, Sequence, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, create_model, field_validator
@@ -93,6 +94,25 @@ class SessionRecord:
     updated_at: str | None = None
     metadata: Mapping[str, Any] = field(default_factory=dict)
     application_data: Mapping[str, Any] = field(default_factory=dict)
+    expires_at: str | None = None
+    hidden: bool = False
+    server_state: Mapping[str, Any] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+
+    def __post_init__(self) -> None:
+        """Keep server-only state read-only and enforce boolean session visibility."""
+        # Reject non-boolean visibility flags before they reach datastore predicates.
+        if not isinstance(self.hidden, bool):
+            raise TypeError("hidden must be a boolean")
+        # Require a mapping for server_state and freeze a shallow copy against mutation.
+        if not isinstance(self.server_state, Mapping):
+            raise TypeError("server_state must be a mapping")
+        object.__setattr__(
+            self,
+            "server_state",
+            MappingProxyType(dict(self.server_state)),
+        )
 
 
 @dataclass(frozen=True, slots=True)

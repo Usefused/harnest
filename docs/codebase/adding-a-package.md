@@ -7,7 +7,7 @@ how agents should receive it.
 | --- | --- | --- |
 | [In-tree module](#1-an-in-tree-module) in `src/` | Automatically: it is inside the wheel your CLI embeds | Everyone using your build needs it: an internal auth integration, a storage backend, a transport |
 | [Companion package](#2-a-companion-package) in `packages/` | When an agent lists it in its `pyproject.toml` | It is optional and should be versioned and released on its own |
-| [Harnest Extension](#3-a-harnest-extension) | When an agent installs it with `harnest extensions install` | It plugs into an agent's lifecycle: storage, sandboxes, channels, hooks |
+| [Harnest Extension](#3-a-harnest-extension) | When an agent installs it with `harnest extensions install` | It plugs into an agent's lifecycle: storage, sandboxes, hooks |
 
 To change the CLI itself (new subcommands, new scaffolds), see
 [README.md](README.md#common-changes). To ship a standalone branded CLI binary

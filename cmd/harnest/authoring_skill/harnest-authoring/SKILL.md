@@ -52,7 +52,6 @@ Produce agents. Never edit `.harnest/`.
   migration, tests, evals, compilation, and serving.
 - Read [references/quality.md](references/quality.md) when contributing to
   Harnest source.
-- Read [references/deployment.md](references/deployment.md) for deployment.
 
 ## Finish with evidence
 

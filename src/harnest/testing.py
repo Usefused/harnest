@@ -21,7 +21,6 @@ from .frameworks.registry import DEFAULT_FRAMEWORK
 from .testing_durability import DurabilityStoreConformanceMixin
 from .testing_storage import TaskStoreConformanceMixin
 from .testing_memory import MemoryStoreConformanceMixin
-from .testing_channels import ChannelStoreConformanceMixin
 from .testing_frameworks import assert_framework_adapter
 from .bundle import (
     _tool_name,
@@ -30,6 +29,7 @@ from .bundle import (
 )
 from .compiled_units import unit_compilation
 from .runtime import (
+    AppRuntime,
     create_fastapi_app,
     load_compiled_application,
 )
@@ -80,7 +80,27 @@ class SmokeClient:
     """Small neutral-API helper injected into opted-in smoke tests."""
 
     def __init__(self, client: Any) -> None:
+        """Bind the neutral smoke helper to one TestClient instance."""
+
         self._client = client
+
+    @property
+    def client(self) -> Any:
+        """Return the underlying Starlette/FastAPI TestClient."""
+
+        return self._client
+
+    @property
+    def app(self) -> Any:
+        """Return the underlying FastAPI application served by this client."""
+
+        return self._client.app
+
+    @property
+    def runtime(self) -> AppRuntime:
+        """Return the typed AppRuntime handle attached to the served application."""
+
+        return inspect_app(self._client)
 
     def respond(
         self,
@@ -162,6 +182,57 @@ def _parse_sse(payload: str) -> list[dict[str, Any]]:
     return events
 
 
+def _unwrap_app(target: Any) -> Any:
+    """Resolve a FastAPI app from a SmokeClient, TestClient, or app object."""
+
+    # Unwrap SmokeClient via its read-only .app property first.
+    if isinstance(target, SmokeClient):
+        return target.app
+    # Starlette/FastAPI TestClient exposes the mounted ASGI app on .app without .state.
+    if not hasattr(target, "state") and hasattr(target, "app"):
+        return target.app
+    return target
+
+
+def inspect_app(target: Any) -> AppRuntime:
+    """Return the typed AppRuntime handle attached to a Harnest app or test client."""
+
+    app = _unwrap_app(target)
+    state = getattr(app, "state", None)
+    handle = getattr(state, "harnest", None)
+    # Fail closed if the target was not built by Harnest or carries a non-AppRuntime value.
+    if not isinstance(handle, AppRuntime):
+        raise AgentTestError(
+            "target does not expose a Harnest AppRuntime handle on app.state.harnest"
+        )
+    return handle
+
+
+@contextmanager
+def override_model(model: Any) -> Iterator[None]:
+    """Temporarily replace lowered models built inside this context across frameworks."""
+
+    from .model import _override_model_scope
+
+    with _override_model_scope(model):
+        yield
+
+
+@contextmanager
+def replace_model(target: Any, model: Any) -> Iterator[AppRuntime]:
+    """Swap the active model on an already-constructed Harnest app and restore on exit."""
+
+    from .frameworks.registry import get_framework
+
+    handle = inspect_app(target)
+    adapter = get_framework(handle.application.framework)
+    restore = adapter.replace_model(handle.root_agent, model)
+    try:
+        yield handle
+    finally:
+        restore()
+
+
 class _HarnestPytestPlugin:
     def __init__(self, artifact: Path, *, include_smoke: bool) -> None:
         """Expose the same local tools that the artifact loader registered."""
@@ -226,7 +297,9 @@ class _HarnestPytestPlugin:
 
     @property
     def pytest_fixtures(self) -> tuple[str, ...]:
-        return ("agent", "tools", "client", "smoke")
+        """List all pytest fixture names registered by the Harnest plugin."""
+
+        return ("agent", "tools", "client", "smoke", "runtime")
 
     @pytest.fixture(scope="session")
     def agent(self) -> Any:
@@ -255,8 +328,17 @@ class _HarnestPytestPlugin:
 
     @pytest.fixture
     def smoke(self, request: Any) -> Iterator[SmokeClient]:
+        """Inject a neutral SmokeClient backed by the shared smoke server."""
+
         with self._isolated_smoke_client(request, "smoke") as test_client:
             yield SmokeClient(test_client)
+
+    @pytest.fixture
+    def runtime(self, request: Any) -> Iterator[AppRuntime]:
+        """Inject the typed AppRuntime handle for the shared smoke server."""
+
+        with self._isolated_smoke_client(request, "runtime") as test_client:
+            yield inspect_app(test_client)
 
 
 def _require_eval_trajectory(trajectory: str) -> None:
@@ -423,4 +505,16 @@ def _pytest_args(selected: list[Path]) -> list[str]:
     ]
 
 
-__all__ = ["AgentTestError", "SmokeClient", "DurabilityStoreConformanceMixin", "TaskStoreConformanceMixin", "MemoryStoreConformanceMixin", "ChannelStoreConformanceMixin", "assert_framework_adapter", "run_agent_tests"]
+__all__ = [
+    "AgentTestError",
+    "AppRuntime",
+    "DurabilityStoreConformanceMixin",
+    "MemoryStoreConformanceMixin",
+    "SmokeClient",
+    "TaskStoreConformanceMixin",
+    "assert_framework_adapter",
+    "inspect_app",
+    "override_model",
+    "replace_model",
+    "run_agent_tests",
+]

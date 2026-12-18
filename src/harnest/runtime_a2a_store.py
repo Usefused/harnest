@@ -4,14 +4,21 @@ from __future__ import annotations
 
 from datetime import timezone
 
-from google.protobuf.message import DecodeError
+try:
+    from google.protobuf.message import DecodeError
 
-from a2a.server.context import ServerCallContext
-from a2a.server.tasks import TaskStore
-from a2a.types import ListTasksRequest, ListTasksResponse, Task
-from a2a.utils.constants import DEFAULT_LIST_TASKS_PAGE_SIZE
-from a2a.utils.errors import InvalidParamsError
-from a2a.utils.task import decode_page_token, encode_page_token
+    from a2a.server.context import ServerCallContext
+    from a2a.server.tasks import TaskStore
+    from a2a.types import ListTasksRequest, ListTasksResponse, Task
+    from a2a.utils.constants import DEFAULT_LIST_TASKS_PAGE_SIZE
+    from a2a.utils.errors import InvalidParamsError
+    from a2a.utils.task import decode_page_token, encode_page_token
+except ImportError as exc:
+    # A2A is an optional extra; fail with an actionable install message when enabled without a2a-sdk.
+    raise RuntimeError(
+        "A2A task persistence requires the optional 'a2a' extra (a2a-sdk); "
+        "install harnest[a2a] or add a2a-sdk[http-server]."
+    ) from exc
 
 from .checkpoint import (
     A2ATaskConflictError,

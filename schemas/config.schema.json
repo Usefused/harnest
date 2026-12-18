@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://harnest.dev/schemas/config.schema.json",
   "title": "Harnest agent configuration",
-  "description": "Agent framework, runtime environment, and server configuration. Workload resource limits and replicas belong in harnest-deployment.yaml.",
+  "description": "Agent framework, runtime environment, and server configuration.",
   "type": "object",
   "additionalProperties": false,
   "required": ["apiVersion", "kind", "metadata", "spec"],

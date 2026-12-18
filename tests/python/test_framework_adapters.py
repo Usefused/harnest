@@ -491,6 +491,10 @@ class NewFrameworkExtensibilityTests(unittest.TestCase):
                     print_results=False,
                     result_output=None,
                 )
+            with self.assertRaisesRegex(
+                UnsupportedFrameworkFeature, "Echo does not support live model replacement"
+            ):
+                adapter.replace_model(object(), object())
 
 
 _SRC = _ROOT / "src" / "harnest"

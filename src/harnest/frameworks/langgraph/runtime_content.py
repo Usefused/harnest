@@ -14,6 +14,7 @@ from ...stored_media import stored_media_reference
 from ...transient_media import is_transient_media_placeholder, transient_media_lease_id
 
 _CONTENT_PART_TYPES = (Text, Image, Audio, Video, File, Data, AssetRef)
+_UPLOADED_KINDS = frozenset({"image", "audio", "video", "file", "asset"})
 _NO_ORDINARY_CONTENT = object()
 
 
@@ -56,13 +57,10 @@ def _extract_content(value: Any) -> tuple[Any, list[dict[str, Any]]]:
 
     if isinstance(value, _CONTENT_PART_TYPES):
         return _NO_ORDINARY_CONTENT, [_portable_content_block(value)]
-    if (
-        transient_media_lease_id(value) is not None
-        or is_transient_media_placeholder(value)
-    ):
-        return _NO_ORDINARY_CONTENT, [dict(value)]
-    if stored_media_reference(value) is not None:
-        return _NO_ORDINARY_CONTENT, [dict(value)]
+    if _is_media_reference(value):
+        return _NO_ORDINARY_CONTENT, [
+            {key: item for key, item in value.items() if item is not None}
+        ]
     if isinstance(value, BaseModel):
         fields = (
             (name, getattr(value, name)) for name in type(value).model_fields
@@ -73,6 +71,26 @@ def _extract_content(value: Any) -> tuple[Any, list[dict[str, Any]]]:
     if isinstance(value, (list, tuple)) and value:
         return _extract_content_sequence(value)
     return json_value(value), []
+
+
+def _is_media_reference(value: Any) -> bool:
+    """Recognize a file that staging replaced, or that the client uploaded.
+
+    Typed input is already plain JSON here, so only its shape tells. Treating an
+    upload as text would give the model an ID where the author promised a picture.
+    """
+
+    if (
+        transient_media_lease_id(value) is not None
+        or is_transient_media_placeholder(value)
+        or stored_media_reference(value) is not None
+    ):
+        return True
+    return (
+        isinstance(value, Mapping)
+        and value.get("type") in _UPLOADED_KINDS
+        and isinstance(value.get("assetId"), str)
+    )
 
 
 def _extract_content_mapping(values: Iterable[tuple[str, Any]]) -> tuple[Any, list[dict[str, Any]]]:

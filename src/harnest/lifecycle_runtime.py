@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from .frameworks.registry import require_framework
 from ._exception_notes import capture_cleanup_failure as _cleanup_failure
 
 from ._exception_notes import merge_cleanup_failure as _merge_cleanup_failure
@@ -11,10 +10,9 @@ import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager, nullcontext
 import inspect
 from dataclasses import replace
-from typing import Any, AsyncIterator, Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Mapping, Sequence
 
 from ._exception_notes import add_exception_note
-from .decision_output import DecisionOutput
 from .output import OutputPolicy
 from .agent_principal import (
     activate_agent_principal,
@@ -22,7 +20,14 @@ from .agent_principal import (
     revoke_agent_principal,
     validate_agent_principal_runtime,
 )
-from .lifecycle import DROP_EVENT, LifecycleContext, LifecycleListener
+from .lifecycle import (
+    DROP_EVENT,
+    LifecycleContext,
+    LifecycleListener,
+    SessionCreateRequest,
+    SessionListQuery,
+    SessionPolicyContext,
+)
 from .lifecycle_transition import Finish, Next, UNCHANGED
 from .context import (
     AgentContext,
@@ -33,11 +38,6 @@ from .context import (
     revoke_context,
 )
 from .context_session import invocation_session_context
-from .credentials import (
-    CredentialProvider,
-    CredentialProviderError,
-    _activate_credential_provider,
-)
 from .runtime_contract import (
     AgentInfo,
     InvocationRequest,
@@ -47,17 +47,29 @@ from .runtime_contract import (
     SessionMessage,
     SessionRecord,
 )
-from .runtime_auth import (
-    AuthPrincipal,
-    AuthenticationError,
-    ConnectionContext,
-)
 from .model_hooks import model_invocation_scope
-from .session import SessionStore
-from .skills import SkillRegistry
+from .session import (
+    SessionStore,
+    _forward_create_session,
+    _forward_list_sessions,
+    _forward_update_session,
+)
 from .tool_lifecycle import ToolLifecyclePipeline, _tool_lifecycle_pipeline_scope
-from ._subagent import close_owned_subagents
-from ._subagent_owner import SubAgentOwner
+
+if TYPE_CHECKING:
+    from .credentials import CredentialProvider
+    from .runtime_auth import AuthPrincipal, ConnectionContext
+    from .skills import SkillRegistry
+
+
+async def _close_invocation_subagents(active: AgentContext) -> None:
+    """Close owned subagents lazily only when this invocation created a subagent owner."""
+
+    if active._subagent_owner is None:
+        return
+    from ._subagent import close_owned_subagents
+
+    await close_owned_subagents(active)
 
 
 class ExtensionTransformError(TypeError):
@@ -123,10 +135,12 @@ def _validate_runtime_owners(
 ) -> None:
     """Validate private owner seams without entering authored resources."""
 
-    if credential_provider is not None and not isinstance(
-        credential_provider, CredentialProvider
-    ):
-        raise TypeError("credential_provider must implement CredentialProvider")
+    # Defer credential protocol import when no credential provider is configured.
+    if credential_provider is not None:
+        from .credentials import CredentialProvider
+
+        if not isinstance(credential_provider, CredentialProvider):
+            raise TypeError("credential_provider must implement CredentialProvider")
     if not isinstance(manage_credential_provider, bool):
         raise TypeError("manage_credential_provider must be boolean")
     if extension_bindings is not None and not callable(extension_bindings):
@@ -141,6 +155,9 @@ async def _resolve(value: Any) -> Any:
 
 def _context(driver: RuntimeDriver, request: InvocationRequest) -> LifecycleContext:
     """Build invocation context using the driver's registered framework identity."""
+
+    from .frameworks.registry import require_framework
+
     framework = require_framework(
         driver.info.framework, "runtime extension driver.info.framework"
     )
@@ -274,6 +291,50 @@ def _replacement_result(
     return replacement
 
 
+def _replacement_session_create(
+    listener: LifecycleListener,
+    current: SessionCreateRequest,
+    replacement: Any,
+) -> SessionCreateRequest:
+    """Validate a before_create_session return value while protecting session identity."""
+
+    if not isinstance(replacement, SessionCreateRequest):
+        raise ExtensionTransformError(
+            f"extension {listener.identity} before_create_session must return "
+            "SessionCreateRequest or None, or use context.next(...)"
+        )
+    # Prevent policy hooks from forging another tenant's user_id or swapping session_id.
+    if (
+        replacement.session_id != current.session_id
+        or replacement.user_id != current.user_id
+    ):
+        raise ExtensionTransformError(
+            f"extension {listener.identity} before_create_session cannot replace "
+            "session_id or user_id"
+        )
+    return replacement
+
+
+def _replacement_session_list(
+    listener: LifecycleListener,
+    current: SessionListQuery,
+    replacement: Any,
+) -> SessionListQuery:
+    """Validate a before_list_sessions return value while protecting tenant scope."""
+
+    if not isinstance(replacement, SessionListQuery):
+        raise ExtensionTransformError(
+            f"extension {listener.identity} before_list_sessions must return "
+            "SessionListQuery or None, or use context.next(...)"
+        )
+    # Prevent policy hooks from querying a different tenant's sessions.
+    if replacement.user_id != current.user_id:
+        raise ExtensionTransformError(
+            f"extension {listener.identity} before_list_sessions cannot replace user_id"
+        )
+    return replacement
+
+
 class LifecycleRuntimeDriver(RuntimeDriver):
     """Decorate one backend driver with framework-neutral lifecycle hooks."""
 
@@ -313,9 +374,10 @@ class LifecycleRuntimeDriver(RuntimeDriver):
         self._asset_stores = dict(asset_stores or {})
         self._custom_stores = dict(custom_stores or {})
         self._memory_store = memory_store
-        self._skill_registry = skill_registry or SkillRegistry()
         from .context_sandboxes import SandboxRegistry
+        from .skills import SkillRegistry
 
+        self._skill_registry = SkillRegistry() if skill_registry is None else skill_registry
         self._sandbox_registry = SandboxRegistry() if sandbox_registry is None else sandbox_registry
         if not isinstance(self._sandbox_registry, SandboxRegistry):
             raise TypeError("sandbox_registry must be SandboxRegistry")
@@ -419,30 +481,140 @@ class LifecycleRuntimeDriver(RuntimeDriver):
         return resources
 
     async def create_session(
-        self, *, session_id: str, user_id: str, state: Mapping[str, Any]
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        state: Mapping[str, Any],
+        ttl_seconds: float | None = None,
+        hidden: bool = False,
+        server_state: Mapping[str, Any] | None = None,
     ) -> SessionRecord:
-        """Notify observers only after the backend commits a new session."""
+        """Apply before_create policies, commit the session, then notify observers."""
         await self._start_resources()
-        record = await self._driver.create_session(
-            session_id=session_id, user_id=user_id, state=state
+        # Run policy hooks only when registered so legacy drivers without hooks keep zero overhead.
+        if self._listeners("before_create_session"):
+            resolved = await self._before_create_session(
+                SessionCreateRequest(
+                    session_id=session_id,
+                    user_id=user_id,
+                    state=state,
+                    server_state=server_state or {},
+                    ttl_seconds=ttl_seconds,
+                    hidden=hidden,
+                )
+            )
+            state = dict(resolved.state)
+            ttl_seconds = resolved.ttl_seconds
+            hidden = resolved.hidden
+            server_state = dict(resolved.server_state) if resolved.server_state else None
+        record = await _forward_create_session(
+            self._driver,
+            session_id=session_id,
+            user_id=user_id,
+            state=state,
+            ttl_seconds=ttl_seconds,
+            hidden=hidden,
+            server_state=server_state,
         )
         await self._session_created(record)
         return record
 
     async def create_session_with_plugins(
-        self, *, session_id: str, user_id: str, state: Mapping[str, Any],
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        state: Mapping[str, Any],
         plugins: Sequence[Mapping[str, Any]],
+        ttl_seconds: float | None = None,
+        hidden: bool = False,
+        server_state: Mapping[str, Any] | None = None,
     ) -> SessionRecord:
-        """Observe plugin-bearing sessions at the same committed boundary."""
+        """Apply before_create policies and observe plugin-bearing sessions on commit."""
         await self._start_resources()
+        # Enforce the same creation policies on plugin-bearing session requests.
+        if self._listeners("before_create_session"):
+            resolved = await self._before_create_session(
+                SessionCreateRequest(
+                    session_id=session_id,
+                    user_id=user_id,
+                    state=state,
+                    server_state=server_state or {},
+                    ttl_seconds=ttl_seconds,
+                    hidden=hidden,
+                )
+            )
+            state = dict(resolved.state)
+            ttl_seconds = resolved.ttl_seconds
+            hidden = resolved.hidden
+            server_state = dict(resolved.server_state) if resolved.server_state else None
         from .dynamic_agent_plugins import forward_session_plugins
 
         record = await forward_session_plugins(
-            self._driver, session_id=session_id, user_id=user_id,
-            state=state, plugins=plugins,
+            self._driver,
+            session_id=session_id,
+            user_id=user_id,
+            state=state,
+            plugins=plugins,
+            ttl_seconds=ttl_seconds,
+            hidden=hidden,
+            server_state=server_state,
         )
         await self._session_created(record)
         return record
+
+    def _session_policy_context(self, user_id: str) -> SessionPolicyContext:
+        """Build the framework-neutral policy context for one session operation."""
+
+        from .frameworks.registry import require_framework
+
+        framework = require_framework(
+            self._driver.info.framework, "runtime extension driver.info.framework"
+        )
+        return SessionPolicyContext(
+            framework=framework,
+            agent_name=self._driver.info.id,
+            user_id=user_id,
+        )
+
+    async def _before_create_session(
+        self, request: SessionCreateRequest
+    ) -> SessionCreateRequest:
+        """Run ordered before_create_session policy hooks with identity protection."""
+        policy_context = self._session_policy_context(request.user_id)
+        current = request
+        for listener in self._listeners("before_create_session"):
+            value = await _resolve(listener.callback(policy_context, current))
+            # Creation policy transforms parameters and cannot short-circuit with Finish.
+            if isinstance(value, Finish):
+                raise ExtensionTransformError(
+                    f"extension {listener.identity} before_create_session does not support context.finish(...)"
+                )
+            replacement = _next_or_legacy(value)
+            if replacement is UNCHANGED:
+                continue
+            current = _replacement_session_create(listener, current, replacement)
+        return current
+
+    async def _before_list_sessions(
+        self, query: SessionListQuery
+    ) -> SessionListQuery:
+        """Run ordered before_list_sessions policy hooks with tenant-scope protection."""
+        policy_context = self._session_policy_context(query.user_id)
+        current = query
+        for listener in self._listeners("before_list_sessions"):
+            value = await _resolve(listener.callback(policy_context, current))
+            # Listing policy transforms query parameters and cannot short-circuit with Finish.
+            if isinstance(value, Finish):
+                raise ExtensionTransformError(
+                    f"extension {listener.identity} before_list_sessions does not support context.finish(...)"
+                )
+            replacement = _next_or_legacy(value)
+            if replacement is UNCHANGED:
+                continue
+            current = _replacement_session_list(listener, current, replacement)
+        return current
 
     async def _session_created(self, record: SessionRecord) -> None:
         """Keep observer failures from making a committed creation look retryable."""
@@ -471,14 +643,30 @@ class LifecycleRuntimeDriver(RuntimeDriver):
         user_id: str,
         after: str | None = None,
         limit: int | None = None,
+        include_hidden: bool = False,
     ) -> Sequence[SessionRecord]:
-        """Forward optional keyset bounds after starting application resources."""
+        """Run before_list policies and forward optional keyset/visibility bounds."""
 
         await self._start_resources()
-        if after is None and limit is None:
-            return await self._driver.list_sessions(user_id=user_id)
-        return await self._driver.list_sessions(
-            user_id=user_id, after=after, limit=limit
+        # Run listing policy hooks only when registered so legacy fakes remain untouched.
+        if self._listeners("before_list_sessions"):
+            resolved = await self._before_list_sessions(
+                SessionListQuery(
+                    user_id=user_id,
+                    after=after,
+                    limit=limit,
+                    include_hidden=include_hidden,
+                )
+            )
+            after = resolved.after
+            limit = resolved.limit
+            include_hidden = resolved.include_hidden
+        return await _forward_list_sessions(
+            self._driver,
+            user_id=user_id,
+            after=after,
+            limit=limit,
+            include_hidden=include_hidden,
         )
 
     async def get_session_messages(
@@ -497,12 +685,21 @@ class LifecycleRuntimeDriver(RuntimeDriver):
         session_id: str,
         user_id: str,
         state_delta: Mapping[str, Any],
+        server_state_delta: Mapping[str, Any] | None = None,
+        ttl_seconds: float | None = None,
+        hidden: bool | None = None,
     ) -> SessionRecord | None:
+        """Start resources before forwarding state, server_state, and policy updates."""
+
         await self._start_resources()
-        return await self._driver.update_session(
+        return await _forward_update_session(
+            self._driver,
             session_id=session_id,
             user_id=user_id,
             state_delta=state_delta,
+            server_state_delta=server_state_delta,
+            ttl_seconds=ttl_seconds,
+            hidden=hidden,
         )
 
     async def delete_session(self, *, session_id: str, user_id: str) -> bool:
@@ -611,7 +808,7 @@ class LifecycleRuntimeDriver(RuntimeDriver):
         finally:
             try:
                 # SubAgents started outside a tool call belong to the invocation.
-                await close_owned_subagents(agent_context)
+                await _close_invocation_subagents(agent_context)
             finally:
                 # ContextVars are copied into child tasks, so resetting this task's
                 # token alone cannot remove capabilities from work that outlives it.
@@ -742,7 +939,7 @@ class LifecycleRuntimeDriver(RuntimeDriver):
                             await _close_iterator(iterator)
         finally:
             try:
-                await close_owned_subagents(agent_context)
+                await _close_invocation_subagents(agent_context)
             finally:
                 revoke_context(agent_context)
                 revoke_agent_principal(principal_binding)
@@ -750,6 +947,14 @@ class LifecycleRuntimeDriver(RuntimeDriver):
     def _agent_context(self, request: InvocationRequest) -> AgentContext:
         """Give each invocation an isolated view over shared application values."""
 
+        from .decision_output import DecisionOutput
+
+        subagent_owner: Any = None
+        # Only import subagent ownership machinery when subagents are enabled on this driver.
+        if self._subagent_host is not None:
+            from ._subagent_owner import SubAgentOwner
+
+            subagent_owner = SubAgentOwner("agent invocation")
         active = create_agent_context(
             framework=self.info.framework or "",
             # The display name is transport metadata, not an execution identity.
@@ -769,9 +974,7 @@ class LifecycleRuntimeDriver(RuntimeDriver):
                 None if self._extension_bindings is None else self._extension_bindings()
             ),
             subagent_host=self._subagent_host,
-            subagent_owner=(
-                None if self._subagent_host is None else SubAgentOwner("agent invocation")
-            ),
+            subagent_owner=subagent_owner,
         )
 
         return replace(active, _decision_output=DecisionOutput(enabled=self._output_policy.decision_results))
@@ -805,7 +1008,7 @@ class LifecycleRuntimeDriver(RuntimeDriver):
                     yield
         finally:
             try:
-                await close_owned_subagents(active)
+                await _close_invocation_subagents(active)
             finally:
                 revoke_context(active)
                 revoke_agent_principal(principal_binding)
@@ -815,6 +1018,8 @@ class LifecycleRuntimeDriver(RuntimeDriver):
 
         if self._credential_provider is None:
             return nullcontext()
+        from .credentials import _activate_credential_provider
+
         return _activate_credential_provider(self._credential_provider)
 
     def _principal_binding(self, request: InvocationRequest) -> Any:
@@ -1004,6 +1209,8 @@ async def _credential_provider_hook(
     except asyncio.CancelledError:
         return asyncio.CancelledError()
     except Exception as error:
+        from .credentials import CredentialProviderError
+
         return CredentialProviderError(
             f"credential provider {hook} failed with {type(error).__name__}"
         )
@@ -1084,6 +1291,8 @@ class LifecycleAuthenticator:
             raise ValueError("authentication lifecycle requires at least one listener")
 
     async def authenticate(self, connection: ConnectionContext) -> AuthPrincipal:
+        from .runtime_auth import AuthenticationError
+
         principal: AuthPrincipal | None = None
         for listener in self._listeners:
             replacement = await _resolve(listener.callback(connection, principal))
@@ -1109,6 +1318,8 @@ def _replace_principal(
 ) -> AuthPrincipal | None:
     if replacement is None:
         return current
+    from .runtime_auth import AuthPrincipal, AuthenticationError
+
     if not isinstance(replacement, AuthPrincipal):
         raise TypeError(
             f"authentication listener {listener.identity} must return "

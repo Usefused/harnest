@@ -373,26 +373,6 @@ class StoredModelBoundaryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(projected.content[1]["url"], f"https://assets.example/{expected}")
         self.assertEqual([ttl for _, ttl in self.media.urls], [37, 37])
 
-    async def test_declared_store_without_url_capability_fails_without_fallback(self):
-        plain = MemoryAssetStore()
-        record = await plain.save(
-            scope=self.scope,
-            media_type="image/png",
-            chunks=_chunks(_PNG),
-        )
-        marker = {**self.marker, "assetId": record.asset_id}
-
-        class Message:
-            content = json.dumps({"image": marker})
-
-            def model_copy(self, *, update: dict[str, Any]):
-                return SimpleNamespace(**update)
-
-        with self.assertRaisesRegex(RuntimeError, "cannot generate model URLs"):
-            await _materialize_model_message(
-                Message(), stores={"media": plain}, scope=self.scope
-            )
-
     async def test_public_tool_events_keep_reference_but_hide_delivery_policy(self):
         adk = _adk_tool_response(
             [{"functionResponse": {"response": {"image": self.marker}}}]

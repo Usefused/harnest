@@ -47,6 +47,12 @@ def _transfer_step(user_texts: list[str], tool_result: str | None) -> tuple[str,
 _PLANS = {"lead": _lead_step, "researcher": _researcher_step, "transfer": _transfer_step}
 
 
+def _calls(value: Any) -> list[tuple[str, Any]]:
+    """Read one planned tool call, or a list of calls made together."""
+
+    return value if isinstance(value, list) else [value]
+
+
 def adk_model(plan: str) -> Any:
     from google.adk.models import BaseLlm, LlmResponse
     from google.genai import types
@@ -66,11 +72,13 @@ def adk_model(plan: str) -> Any:
                         tool_result = str(payload.get("result", payload))
             kind, value = _PLANS[self.model](user_texts, tool_result)
             if kind == "text":
-                part = types.Part(text=value)
+                parts = [types.Part(text=value)]
             else:
-                name, args = value
-                part = types.Part(function_call=types.FunctionCall(name=name, args=args))
-            yield LlmResponse(content=types.Content(role="model", parts=[part]))
+                parts = [
+                    types.Part(function_call=types.FunctionCall(name=name, args=args))
+                    for name, args in _calls(value)
+                ]
+            yield LlmResponse(content=types.Content(role="model", parts=parts))
 
     return ScriptedADKModel(model=plan)
 
@@ -98,10 +106,12 @@ def graph_model(plan: str) -> Any:
             if kind == "text":
                 message = AIMessage(content=value)
             else:
-                name, args = value
                 message = AIMessage(
                     content="",
-                    tool_calls=[{"name": name, "args": args, "id": uuid.uuid4().hex, "type": "tool_call"}],
+                    tool_calls=[
+                        {"name": name, "args": args, "id": uuid.uuid4().hex, "type": "tool_call"}
+                        for name, args in _calls(value)
+                    ],
                 )
             return ChatResult(generations=[ChatGeneration(message=message)])
 

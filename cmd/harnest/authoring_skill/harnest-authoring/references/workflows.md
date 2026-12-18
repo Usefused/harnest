@@ -248,7 +248,9 @@ The neutral server includes `/agent`, `/sessions`, `/responses`, and WebSocket
 `requires_action` and continues the exact suspended task through
 `POST /approvals/{approvalId}` after an `approve` decision. It does not rerun
 the invocation or replay earlier side effects; later protected calls request
-their own approval. `deny` and expiry never execute the action. The bundled
+their own approval. `deny` and expiry never execute the action. After `deny` the
+model is told and the run continues, unless the approval sets
+`on_deny="end_run"`. The bundled
 store and suspended tasks are process-local, so restart invalidates outstanding
 development approvals. `/openapi.json`, `/docs`, and
 `/redoc` describe that surface in every mode. Only an advanced-mode ADK artifact

@@ -13,6 +13,7 @@ spec:
     version: "3.12"
     dependencyFile: pyproject.toml
 server:
+  agui: true
   live: false
   openapi: false
   http:

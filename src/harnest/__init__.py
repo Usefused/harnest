@@ -58,6 +58,7 @@ if TYPE_CHECKING:
     from . import tokens as tokens
     from . import tracing as tracing
     from . import ui as ui
+    from . import units as units
 
 
 # Root exports are feature modules, never individual contracts. Classes,
@@ -107,6 +108,7 @@ __all__ = [
     "tokens",
     "tracing",
     "ui",
+    "units",
 ]
 _PUBLIC_DOMAINS = frozenset(__all__)
 

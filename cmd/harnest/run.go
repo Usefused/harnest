@@ -95,14 +95,15 @@ func resolveRunMessage(positional []string, stdin io.Reader) (string, error) {
 	return message, nil
 }
 
-// stdinHasRunMessage avoids reading an interactive terminal, which would block positional use.
+// stdinHasRunMessage reads only input that cannot block. CI jobs and cron keep a
+// pipe open without writing to it, so with a MESSAGE argument a pipe is ignored.
 func stdinHasRunMessage(stdin io.Reader) (bool, error) {
 	if file, ok := stdin.(*os.File); ok {
 		info, err := file.Stat()
 		if err != nil {
 			return false, fmt.Errorf("inspect stdin: %w", err)
 		}
-		if info.Mode()&os.ModeCharDevice != 0 {
+		if !info.Mode().IsRegular() {
 			return false, nil
 		}
 	}

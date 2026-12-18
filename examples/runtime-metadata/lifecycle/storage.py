@@ -1,4 +1,4 @@
-"""Bind one lifecycle-owned authority for sessions and checkpoints."""
+"""Bind in-memory session storage for the runtime metadata demo."""
 
 from harnest.lib.storage import store
 from harnest import lifecycle
@@ -7,12 +7,5 @@ from harnest import lifecycle
 @lifecycle.storage.sessions
 def session_store():
     """Provide the demo's in-memory session store."""
-
-    return store
-
-
-@lifecycle.storage.durability
-def checkpointer():
-    """Use the same store for private in-progress checkpoints."""
 
     return store

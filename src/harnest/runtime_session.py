@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-from ._run_recovery import recovery_id
-
 from ._exception_notes import merge_cleanup_failure as _merge_cleanup_failure
 
 import asyncio
 from contextlib import contextmanager
+import contextvars
 from contextvars import ContextVar
-from typing import Any, AsyncIterator, Iterator, Mapping, Sequence
+import time
+from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Iterator, Mapping, Sequence
 
-from .checkpoint import HarnestStore, RunScope
+from .logging import get_logger
 from .output import OutputPolicy
 from .runtime_contract import (
     AgentInfo,
@@ -22,10 +22,20 @@ from .runtime_contract import (
     SessionMessage,
     SessionRecord,
 )
-from .session import SessionStore
+from .session import (
+    SessionStore,
+    _forward_create_session,
+    _forward_list_sessions,
+    _forward_update_session,
+)
 from .storage_registry import StorageRegistry, _unique_by_identity as _unique_resources
 
+if TYPE_CHECKING:
+    from .checkpoint import HarnestStore, RunScope
 
+
+_AUDIT = get_logger("session.reaper")
+_SESSION_REAP_LIMIT = 500
 _DURABLE_COMPLETION_OWNER: ContextVar[str | None] = ContextVar(
     "harnest_durable_completion_owner", default=None
 )
@@ -59,6 +69,9 @@ class StorageRuntimeDriver(RuntimeDriver):
         self._checkpoint_store = _harnest_checkpoint_store(
             store, checkpoint_provider, storage_registry
         )
+        self._session_store = (
+            storage_registry.sessions if storage_registry is not None else store
+        )
         self._output_policy = output_policy or OutputPolicy()
         if not isinstance(self._output_policy, OutputPolicy):
             raise TypeError("output_policy must be OutputPolicy")
@@ -67,6 +80,8 @@ class StorageRuntimeDriver(RuntimeDriver):
         self._start_failed = False
         self._closed = False
         self._entered_resources: list[Any] = []
+        self._reaper: asyncio.Task[None] | None = None
+        self._expiry_listener: Callable[[], None] | None = None
 
     @property
     def info(self) -> AgentInfo:
@@ -132,19 +147,77 @@ class StorageRuntimeDriver(RuntimeDriver):
         await self._start()
 
     async def start(self) -> None:
-        """Start storage first, then eagerly enter the wrapped runtime stages."""
+        """Start storage first, launch any session reaper, then enter wrapped runtime stages."""
 
         await self._start()
+        self._ensure_reaper()
         starter = getattr(self._driver, "start", None)
         if callable(starter):
             await starter()
 
+    def _ensure_reaper(self, *, force: bool = False) -> None:
+        """Launch one isolated background reaper task when expiring sessions require cleanup."""
+
+        # Avoid starting a reaper after close or duplicating an already running task.
+        if self._closed or self._reaper is not None:
+            return
+        store = self._session_store
+        # Only stores declaring reap_expired participate in background expiration cleanup.
+        if store is None or not callable(getattr(store, "reap_expired", None)):
+            return
+        # Defer spawning a task for local stores until an expiring session or default TTL exists.
+        if not force and not _store_needs_eager_reaper(store):
+            self._attach_expiry_listener(store)
+            return
+        # Run in an empty Context so no caller credentials or request ContextVars leak.
+        self._reaper = asyncio.create_task(
+            _reap_sessions_forever(store),
+            context=contextvars.Context(),
+        )
+
+    def _attach_expiry_listener(self, store: Any) -> None:
+        """Subscribe once to local expiry scheduling so the reaper starts on first TTL write."""
+
+        register = getattr(store, "_add_expiry_listener", None)
+        if not callable(register) or self._expiry_listener is not None:
+            return
+
+        def _on_expiry() -> None:
+            """Start the background reaper lazily once an expiring local session is created."""
+            self._ensure_reaper(force=True)
+
+        self._expiry_listener = _on_expiry
+        register(_on_expiry)
+
+    def _detach_expiry_listener(self) -> None:
+        """Remove any registered local expiry callback during driver shutdown."""
+
+        listener, self._expiry_listener = self._expiry_listener, None
+        unregister = getattr(self._session_store, "_remove_expiry_listener", None)
+        if listener is not None and callable(unregister):
+            unregister(listener)
+
     async def create_session(
-        self, *, session_id: str, user_id: str, state: Mapping[str, Any]
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        state: Mapping[str, Any],
+        ttl_seconds: float | None = None,
+        hidden: bool = False,
+        server_state: Mapping[str, Any] | None = None,
     ) -> SessionRecord:
+        """Start storage and reaper before forwarding session creation."""
+
         await self.start()
-        return await self._driver.create_session(
-            session_id=session_id, user_id=user_id, state=state
+        return await _forward_create_session(
+            self._driver,
+            session_id=session_id,
+            user_id=user_id,
+            state=state,
+            ttl_seconds=ttl_seconds,
+            hidden=hidden,
+            server_state=server_state,
         )
 
     async def create_session_with_plugins(
@@ -154,10 +227,14 @@ class StorageRuntimeDriver(RuntimeDriver):
         user_id: str,
         state: Mapping[str, Any],
         plugins: Sequence[Mapping[str, Any]],
+        ttl_seconds: float | None = None,
+        hidden: bool = False,
+        server_state: Mapping[str, Any] | None = None,
     ) -> SessionRecord:
-        """Start storage before forwarding immutable session plugins."""
+        """Start storage and reaper before forwarding immutable session plugins."""
 
         await self._start()
+        self._ensure_reaper()
         from .dynamic_agent_plugins import forward_session_plugins
 
         return await forward_session_plugins(
@@ -166,6 +243,9 @@ class StorageRuntimeDriver(RuntimeDriver):
             user_id=user_id,
             state=state,
             plugins=plugins,
+            ttl_seconds=ttl_seconds,
+            hidden=hidden,
+            server_state=server_state,
         )
 
     async def get_session(
@@ -182,14 +262,17 @@ class StorageRuntimeDriver(RuntimeDriver):
         user_id: str,
         after: str | None = None,
         limit: int | None = None,
+        include_hidden: bool = False,
     ) -> Sequence[SessionRecord]:
-        """Start storage before forwarding optional session keyset bounds."""
+        """Start storage before forwarding optional session keyset and visibility bounds."""
 
         await self.start()
-        if after is None and limit is None:
-            return await self._driver.list_sessions(user_id=user_id)
-        return await self._driver.list_sessions(
-            user_id=user_id, after=after, limit=limit
+        return await _forward_list_sessions(
+            self._driver,
+            user_id=user_id,
+            after=after,
+            limit=limit,
+            include_hidden=include_hidden,
         )
 
     async def get_session_messages(
@@ -208,12 +291,21 @@ class StorageRuntimeDriver(RuntimeDriver):
         session_id: str,
         user_id: str,
         state_delta: Mapping[str, Any],
+        server_state_delta: Mapping[str, Any] | None = None,
+        ttl_seconds: float | None = None,
+        hidden: bool | None = None,
     ) -> SessionRecord | None:
+        """Start storage before forwarding session state, server state, and policy updates."""
+
         await self.start()
-        return await self._driver.update_session(
+        return await _forward_update_session(
+            self._driver,
             session_id=session_id,
             user_id=user_id,
             state_delta=state_delta,
+            server_state_delta=server_state_delta,
+            ttl_seconds=ttl_seconds,
+            hidden=hidden,
         )
 
     async def delete_session(self, *, session_id: str, user_id: str) -> bool:
@@ -293,7 +385,11 @@ class StorageRuntimeDriver(RuntimeDriver):
 
         # Recovery owns retry accounting and decides when failure is terminal.
         store = self._checkpoint_store
-        if store is None or recovery_id(request) is not None:
+        if store is None:
+            return
+        from ._run_recovery import recovery_id
+
+        if recovery_id(request) is not None:
             return
         scope = self._run_scope(request, request.session_id)
         current = await store.get_run(scope=scope)
@@ -305,6 +401,8 @@ class StorageRuntimeDriver(RuntimeDriver):
     def _run_scope(self, request: InvocationRequest, session_id: str) -> RunScope:
         """Use stable application and caller ownership for the result checkpoint."""
 
+        from .checkpoint import RunScope
+
         return RunScope(
             self.info.id,
             request.user_id,
@@ -313,13 +411,19 @@ class StorageRuntimeDriver(RuntimeDriver):
         )
 
     async def close(self) -> None:
-        """Close framework work first, then unwind owned storage in reverse order."""
+        """Stop the background reaper, close framework work, then unwind owned storage."""
 
         async with self._start_lock:
             if self._closed:
                 return
             self._closed = True
+            self._detach_expiry_listener()
+            reaper, self._reaper = self._reaper, None
             resources = self._take_entered_resources()
+        # Cancel and drain the reaper before closing underlying storage connections.
+        if reaper is not None:
+            reaper.cancel()
+            await asyncio.gather(reaper, return_exceptions=True)
         failure: BaseException | None = None
         try:
             await self._driver.close()
@@ -331,6 +435,87 @@ class StorageRuntimeDriver(RuntimeDriver):
         )
         if failure is not None:
             raise failure
+
+
+def _store_needs_eager_reaper(store: Any) -> bool:
+    """Return True when a store must start reaping immediately on startup."""
+
+    next_expiry = getattr(store, "next_expiry_at", None)
+    # Shared stores sweep eagerly because other replicas can write expiring rows.
+    if not callable(next_expiry):
+        return True
+    # Local stores only need an eager task when a default TTL or expiring session already exists.
+    return getattr(store, "_default_ttl_seconds", None) is not None or next_expiry() is not None
+
+
+async def _reap_sessions_forever(store: Any) -> None:
+    """Reap expired sessions via wakeup events for local stores or bounded sweeps for shared stores."""
+
+    next_expiry = getattr(store, "next_expiry_at", None)
+    expiry_event = getattr(store, "_expiry_event", None)
+    clock = getattr(store, "_clock", time.time)
+    interval = float(getattr(store, "_reap_interval_seconds", 60.0))
+    while True:
+        # Local in-memory stores expose exact deadlines and an event to avoid polling.
+        if callable(next_expiry) and isinstance(expiry_event, asyncio.Event):
+            await _reap_local_step(store, next_expiry, expiry_event, clock, interval)
+            continue
+        # Shared backends sleep between bounded sweeps because other replicas write expiries.
+        await asyncio.sleep(interval)
+        await _reap_session_batch(store)
+
+
+async def _reap_local_step(
+    store: Any,
+    next_expiry: Any,
+    expiry_event: asyncio.Event,
+    clock: Any,
+    interval: float,
+) -> None:
+    """Wait until the next local expiry deadline or reap expired entries when due."""
+
+    expiry_event.clear()
+    deadline = next_expiry()
+    # Park indefinitely when no inactive sessions have pending expiries.
+    if deadline is None:
+        await expiry_event.wait()
+        return
+    delay = deadline - clock()
+    # Sleep until the earliest deadline or until a newly created session moves it earlier.
+    if delay > 0:
+        try:
+            await asyncio.wait_for(expiry_event.wait(), timeout=delay)
+        except asyncio.TimeoutError:
+            pass
+        return
+    reaped = await _reap_session_batch(store)
+    # Back off briefly if an expired entry could not be reclaimed on this attempt.
+    if reaped == 0:
+        await asyncio.sleep(min(0.05, interval))
+
+
+async def _reap_session_batch(store: Any) -> int:
+    """Run bounded reaper sweeps while isolating transient backend errors."""
+
+    total = 0
+    try:
+        while True:
+            reaped = int(await store.reap_expired(limit=_SESSION_REAP_LIMIT))
+            total += reaped
+            # Yield back to normal traffic once fewer than a full batch expired.
+            if reaped < _SESSION_REAP_LIMIT:
+                return total
+            await asyncio.sleep(0)
+    except asyncio.CancelledError:
+        raise
+    except Exception as error:
+        # Log only the error type so no tenant or session data leaks into telemetry.
+        _AUDIT.warning(
+            "session.reap",
+            outcome="failed",
+            error_type=type(error).__name__,
+        )
+        return total
 
 
 async def _close_resources(resources: Sequence[Any]) -> BaseException | None:
@@ -429,6 +614,11 @@ def _harnest_checkpoint_store(
         checkpoint_provider,
         session_store,
     )
+    # Skip importing checkpoint protocols when no storage candidates exist.
+    if not any(item is not None for item in candidates):
+        return None
+    from .checkpoint import HarnestStore
+
     return next(
         (item for item in candidates if isinstance(item, HarnestStore)), None
     )

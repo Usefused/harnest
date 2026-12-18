@@ -183,6 +183,8 @@ func (a *application) startReloadGeneration(
 	if err != nil {
 		return nil, err
 	}
+	// Re-evaluate dev Playground default on each generation so live config edits take effect.
+	options.devPlaygroundDefault = !playgroundExplicitlyConfigured(generation.bundle)
 	child := a.system.commandContext(
 		context.Background(), generation.python.Executable, options.arguments(launcher)...,
 	)

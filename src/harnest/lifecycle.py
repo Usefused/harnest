@@ -6,9 +6,10 @@ are the explicit opt-in that makes a listener executable by Harnest.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 import re
+from types import MappingProxyType
 from typing import Any, Callable, Mapping, MutableMapping, Sequence, TypeVar, overload
 
 from .frameworks.registry import framework_names
@@ -33,6 +34,8 @@ _PHASES = frozenset(
         "after_tool",
         "on_tool_error",
         "http_scope",
+        "before_create_session",
+        "before_list_sessions",
         "session_created",
         "before_http",
         "after_http",
@@ -90,6 +93,8 @@ _DECORATOR_PATHS = {
     "after_tool": "tool.after",
     "on_tool_error": "tool.on_error",
     "http_scope": "http.scope",
+    "before_create_session": "session.before_create",
+    "before_list_sessions": "session.before_list",
     "session_created": "session.created",
     "before_http": "http.before",
     "after_http": "http.after",
@@ -194,8 +199,56 @@ class ModelMessage:
 class ModelCallRequest:
     """Portable model input that a listener may replace or short-circuit."""
 
-    model: str | None
+    model: Any
     messages: tuple[ModelMessage, ...]
+    tools: tuple[str, ...] | None = None
+    system_directives: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        """Reject blank text model names while allowing connectors, native models, or None."""
+        # Reject empty or whitespace-only string overrides early before adapter dispatch.
+        if isinstance(self.model, str) and not self.model.strip():
+            raise ValueError("model must be a non-empty string when specified as text")
+
+    def with_model(self, model: Any) -> ModelCallRequest:
+        """Return a new request targeting a replacement model name, connector, or native object."""
+        return replace(self, model=model)
+
+    def hide_tools(self, *names: str) -> ModelCallRequest:
+        """Return a new request with the named tools removed from the visible tool list."""
+        validated = tuple(
+            _validate_non_empty_text(name, label="tool name") for name in names
+        )
+        # Preserve unspecified tool inventories when a request was constructed without tool names.
+        if self.tools is None:
+            return self
+        hidden = frozenset(validated)
+        return replace(
+            self,
+            tools=tuple(tool for tool in self.tools if tool not in hidden),
+        )
+
+    def allow_tools(self, *names: str) -> ModelCallRequest:
+        """Return a new request keeping only the named tools in their original visible order."""
+        validated = tuple(
+            _validate_non_empty_text(name, label="tool name") for name in names
+        )
+        # When no tool list was populated yet, preserve unique requested tool names in order.
+        if self.tools is None:
+            return replace(self, tools=tuple(dict.fromkeys(validated)))
+        allowed = frozenset(validated)
+        return replace(
+            self,
+            tools=tuple(tool for tool in self.tools if tool in allowed),
+        )
+
+    def append_directive(self, directive: str) -> ModelCallRequest:
+        """Return a new request with one non-empty per-call system directive appended."""
+        validated = _validate_non_empty_text(directive, label="system directive")
+        return replace(
+            self,
+            system_directives=(*self.system_directives, validated),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,10 +267,140 @@ class ModelLifecycleContext(TransitionContext):
     invocation_id: str | None = None
     user_id: str | None = None
     session_id: str | None = None
+    metadata: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
+    state: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
+    server_state: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
 
     def __post_init__(self) -> None:
+        """Validate framework identity and freeze mapping views against listener mutation."""
+        # Reject unknown framework identifiers before callbacks can inspect context.
         if self.framework not in framework_names():
             raise ValueError(f"unsupported model lifecycle framework {self.framework!r}")
+        object.__setattr__(
+            self, "metadata", _freeze_mapping(self.metadata, name="metadata")
+        )
+        object.__setattr__(self, "state", _freeze_mapping(self.state, name="state"))
+        object.__setattr__(
+            self,
+            "server_state",
+            _freeze_mapping(self.server_state, name="server_state"),
+        )
+
+    @property
+    def claims(self) -> Mapping[str, Any]:
+        """Return verified authentication claims without ever exposing credentials."""
+        from .runtime_auth import _active_authenticated_principal
+
+        principal = _active_authenticated_principal()
+        # Unauthenticated calls see an empty immutable claims mapping.
+        if principal is None:
+            return MappingProxyType({})
+        # Fail closed if the ambient authenticated principal does not match this invocation.
+        if self.user_id is not None and principal.user_id != self.user_id:
+            from .model_hooks import ModelLifecycleError
+
+            raise ModelLifecycleError(
+                "authenticated principal does not match invocation identity"
+            )
+        return principal.claims
+
+
+@dataclass(frozen=True, slots=True)
+class SessionPolicyContext(TransitionContext):
+    """Portable policy context passed to session creation and listing hooks."""
+
+    framework: str
+    agent_name: str
+    user_id: str
+
+    def __post_init__(self) -> None:
+        """Validate framework and non-empty identity fields before hooks run."""
+        # Reject unknown framework identifiers before callbacks inspect policy context.
+        if self.framework not in framework_names():
+            raise ValueError(f"unsupported lifecycle framework {self.framework!r}")
+        # Require non-empty agent and user identities for tenant-scoped session policies.
+        for name in ("agent_name", "user_id"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string")
+
+    @property
+    def claims(self) -> Mapping[str, Any]:
+        """Return verified authentication claims without ever exposing credentials."""
+        from .runtime_auth import _active_authenticated_principal
+
+        principal = _active_authenticated_principal()
+        # Unauthenticated calls observe an empty read-only claims mapping.
+        if principal is None:
+            return MappingProxyType({})
+        # Fail closed if the ambient authenticated principal does not match this user.
+        if principal.user_id != self.user_id:
+            raise RuntimeError(
+                "authenticated principal does not match session policy identity"
+            )
+        return principal.claims
+
+
+@dataclass(frozen=True, slots=True)
+class SessionCreateRequest:
+    """Policy-transformable parameters for creating one tenant-scoped session."""
+
+    session_id: str
+    user_id: str
+    state: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
+    server_state: Mapping[str, Any] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
+    ttl_seconds: float | None = None
+    hidden: bool = False
+
+    def __post_init__(self) -> None:
+        """Validate identity, visibility, TTL, and freeze mapping fields."""
+        # Require non-empty session and user identifiers across all policy transforms.
+        for name in ("session_id", "user_id"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be a non-empty string")
+        # Reject non-boolean visibility flags before persistence.
+        if not isinstance(self.hidden, bool):
+            raise TypeError("hidden must be a boolean")
+        # Validate optional idle TTL as a positive finite duration.
+        if self.ttl_seconds is not None:
+            from .session import _validate_ttl_seconds
+
+            object.__setattr__(
+                self,
+                "ttl_seconds",
+                _validate_ttl_seconds(self.ttl_seconds, name="ttl_seconds"),
+            )
+        object.__setattr__(self, "state", _freeze_mapping(self.state, name="state"))
+        object.__setattr__(
+            self,
+            "server_state",
+            _freeze_mapping(self.server_state, name="server_state"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class SessionListQuery:
+    """Policy-transformable parameters for listing one user's sessions."""
+
+    user_id: str
+    after: str | None = None
+    limit: int | None = None
+    include_hidden: bool = False
+
+    def __post_init__(self) -> None:
+        """Validate tenant identity, keyset bounds, and visibility flag."""
+        # Require a non-empty user_id so listing stays strictly tenant-scoped.
+        if not isinstance(self.user_id, str) or not self.user_id.strip():
+            raise ValueError("user_id must be a non-empty string")
+        # Reject non-boolean visibility flags before querying the datastore.
+        if not isinstance(self.include_hidden, bool):
+            raise TypeError("include_hidden must be a boolean")
+        from .session import _require_list_options
+
+        _require_list_options(self.after, self.limit)
 
 
 class _PhaseDecorator:
@@ -288,8 +471,10 @@ class _AgentDecorators:
 
 
 class _SessionDecorators:
-    """Observe committed sessions without participating in persistence."""
+    """Govern session creation, listing policy, and post-commit observation."""
 
+    before_create = _PhaseDecorator("before_create_session")
+    before_list = _PhaseDecorator("before_list_sessions")
     created = _PhaseDecorator("session_created")
 
 
@@ -393,6 +578,25 @@ def framework_extension(
         frameworks=selected_tuple,
     )
     return decorator if function is None else decorator(function)
+
+
+def _freeze_mapping(value: Any, *, name: str) -> Mapping[str, Any]:
+    """Validate and copy a mapping into a read-only proxy so hooks cannot mutate shared state."""
+    # Reject non-mapping payloads explicitly so listeners always receive a mapping interface.
+    if not isinstance(value, Mapping):
+        raise TypeError(f"{name} must be a mapping")
+    return MappingProxyType(dict(value))
+
+
+def _validate_non_empty_text(value: Any, *, label: str) -> str:
+    """Validate that one builder helper argument is a non-empty, non-whitespace string."""
+    # Reject non-string inputs with TypeError before checking string content.
+    if not isinstance(value, str):
+        raise TypeError(f"{label} must be a non-empty string")
+    # Reject blank strings that would introduce empty tool names or no-op directives.
+    if not value.strip():
+        raise ValueError(f"{label} must be a non-empty string")
+    return value
 
 
 def _validate_single_framework_name(value: Any, known: tuple[str, ...]) -> str:
@@ -540,6 +744,9 @@ __all__ = [
     "ModelLifecycleContext",
     "ModelMessage",
     "Next",
+    "SessionCreateRequest",
+    "SessionListQuery",
+    "SessionPolicyContext",
     "agent",
     "authenticate",
     "coverage",

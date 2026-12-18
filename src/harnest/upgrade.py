@@ -483,16 +483,10 @@ def _studio_receipts_for_upgrade(path: Path) -> dict[str, Any]:
 def pack_merge_warnings(root: Path) -> tuple[str, ...]:
     """Warn agents built with the removed pack systems; nothing is migrated for them."""
 
-    packs: list[str] = []
-    lock = root / PACK_LOCK
-    if lock.is_file() and not lock.is_symlink():
-        try:
-            value = json.loads(lock.read_text(encoding="utf-8")).get("packs", {})
-            packs = sorted(name for name in value if isinstance(name, str))
-        except (OSError, ValueError, AttributeError):
-            packs = []
+    packs, current = _recorded_packs(root / PACK_LOCK)
     studio = (root / STUDIO_PACK_LOCK).is_file()
-    if not packs and not studio:
+    # Only the merged pack system writes version 2, so nothing is left to warn about.
+    if not studio and (current or not packs):
         return ()
     used = f" This agent uses: {', '.join(packs)}." if packs else ""
     return (
@@ -506,6 +500,18 @@ def pack_merge_warnings(root: Path) -> tuple[str, ...]:
         "AGENT_DIR --pack PACK_DIR` or the pack's own `<command> upgrade` to apply its "
         "migrations. Plain `harnest upgrade` does not run pack migrations.",
     )
+
+
+def _recorded_packs(path: Path) -> tuple[list[str], bool]:
+    """Read pack names and whether the merged pack system wrote this lock."""
+
+    if not path.is_file() or path.is_symlink():
+        return [], False
+    try:
+        lock = json.loads(path.read_text(encoding="utf-8"))
+        return sorted(name for name in lock.get("packs", {}) if isinstance(name, str)), lock.get("version") == 2
+    except (OSError, ValueError, AttributeError, TypeError):
+        return [], False
 
 
 def apply_upgrade(plan: UpgradePlan) -> Path | None:

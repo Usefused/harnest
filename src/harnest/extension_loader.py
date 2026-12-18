@@ -267,7 +267,7 @@ def _single_storage_listener(
 
     factories = tuple(item for item in listeners if item.phase == phase)
     if len(factories) != 1:
-        decorator = "session_store"
+        decorator = _decorator_path_for_phase(phase)
         raise ExtensionDiscoveryError(
             f"application extensions must declare exactly one @lifecycle.{decorator} "
             f"factory; found {len(factories)}"

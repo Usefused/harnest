@@ -89,3 +89,19 @@ func TestUserSuppliedUnitProgram(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestGeneratedHookUnitDeclarationValidation verifies compiled hooks/*.unit pass Go source validation.
+func TestGeneratedHookUnitDeclarationValidation(t *testing.T) {
+	accepted := []string{"tools/quote.unit", "tasks/receipt.unit", "cron/daily.unit", "hooks/before_prompt.unit"}
+	for _, relative := range accepted {
+		if !generatedUnitDeclaration.MatchString(relative) {
+			t.Errorf("generatedUnitDeclaration rejected valid path %q", relative)
+		}
+	}
+	rejected := []string{"hooks/_private.unit", "hooks/BadName.unit", "other/before_prompt.unit", "hooks/nested/a.unit"}
+	for _, relative := range rejected {
+		if generatedUnitDeclaration.MatchString(relative) {
+			t.Errorf("generatedUnitDeclaration accepted invalid path %q", relative)
+		}
+	}
+}

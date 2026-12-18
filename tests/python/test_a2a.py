@@ -244,7 +244,7 @@ class A2AServerTests(unittest.TestCase):
     def test_blocking_send_returns_direct_message_without_task_state(self):
         driver = _driver()
         with TestClient(
-            create_neutral_app(driver, playground_enabled=False)
+            create_neutral_app(driver, playground_enabled=False, a2a_enabled=True)
         ) as client:
             response = client.post(
                 "/a2a/message:send",
@@ -264,6 +264,7 @@ class A2AServerTests(unittest.TestCase):
         app = create_neutral_app(
             driver,
             playground_enabled=False,
+            a2a_enabled=True,
             authenticator=HeaderAuthenticator(),
         )
         with TestClient(app) as client:
@@ -334,7 +335,7 @@ class A2AServerTests(unittest.TestCase):
 
         with TestClient(
             create_neutral_app(
-                _driver(ActivityDriver), playground_enabled=False
+                _driver(ActivityDriver), playground_enabled=False, a2a_enabled=True
             )
         ) as client:
             direct = client.post(
@@ -404,7 +405,7 @@ class A2AServerTests(unittest.TestCase):
     def test_nonblocking_task_can_be_explicitly_canceled(self):
         driver = _driver(BlockingA2ADriver)
         with TestClient(
-            create_neutral_app(driver, playground_enabled=False)
+            create_neutral_app(driver, playground_enabled=False, a2a_enabled=True)
         ) as client:
             submitted = client.post(
                 "/a2a/message:send",
@@ -431,6 +432,7 @@ class A2AServerTests(unittest.TestCase):
             create_neutral_app(
                 driver,
                 playground_enabled=False,
+                a2a_enabled=True,
                 authenticator=HeaderAuthenticator(),
             )
         ) as client:
@@ -457,7 +459,7 @@ class A2AServerTests(unittest.TestCase):
     def test_human_approval_promotes_and_resumes_the_same_task(self):
         driver = _driver(ApprovalDriver)
         with TestClient(
-            create_neutral_app(driver, playground_enabled=False)
+            create_neutral_app(driver, playground_enabled=False, a2a_enabled=True)
         ) as client:
             blocked = client.post(
                 "/a2a/message:send",
@@ -501,7 +503,7 @@ class A2AServerTests(unittest.TestCase):
             "params": _send_payload(),
         }
         with TestClient(
-            create_neutral_app(driver, playground_enabled=False)
+            create_neutral_app(driver, playground_enabled=False, a2a_enabled=True)
         ) as client:
             response = client.post(
                 "/a2a",
@@ -522,7 +524,7 @@ class A2AServerTests(unittest.TestCase):
                 if message == "push notifications":
                     driver.info.card["capabilities"]["pushNotifications"] = True
                 with self.assertRaisesRegex(ValueError, message):
-                    create_neutral_app(driver, playground_enabled=False)
+                    create_neutral_app(driver, playground_enabled=False, a2a_enabled=True)
 
     def test_fresh_executor_refreshes_a_shared_durable_task(self):
         store = MemoryStore()
@@ -535,6 +537,7 @@ class A2AServerTests(unittest.TestCase):
             create_neutral_app(
                 driver,
                 playground_enabled=False,
+                a2a_enabled=True,
                 a2a_task_store=adapter,
             )
         ) as client:
@@ -563,6 +566,7 @@ class A2AServerTests(unittest.TestCase):
             create_neutral_app(
                 driver,
                 playground_enabled=False,
+                a2a_enabled=True,
                 a2a_task_store=adapter,
             )
         ) as client:
@@ -589,6 +593,7 @@ class A2AServerTests(unittest.TestCase):
             create_neutral_app(
                 driver,
                 playground_enabled=False,
+                a2a_enabled=True,
                 a2a_task_store=adapter,
             )
         ) as client:
@@ -613,6 +618,7 @@ class A2AServerTests(unittest.TestCase):
             create_neutral_app(
                 driver,
                 playground_enabled=False,
+                a2a_enabled=True,
                 a2a_task_store=adapter,
             )
         ) as client:
@@ -697,7 +703,7 @@ class A2ATaskStoreTests(unittest.IsolatedAsyncioTestCase):
 class A2AClientTests(unittest.IsolatedAsyncioTestCase):
     async def test_client_is_lazy_and_uses_direct_message_by_default(self):
         driver = _driver(host="testserver")
-        app = create_neutral_app(driver, playground_enabled=False)
+        app = create_neutral_app(driver, playground_enabled=False, a2a_enabled=True)
         http = httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app),
             base_url="http://testserver",
@@ -721,7 +727,7 @@ class A2AClientTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_client_streaming_is_explicit(self):
         driver = _driver(host="testserver")
-        app = create_neutral_app(driver, playground_enabled=False)
+        app = create_neutral_app(driver, playground_enabled=False, a2a_enabled=True)
         http = httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app),
             base_url="http://testserver",
@@ -743,7 +749,7 @@ class A2AClientTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_client_resumes_an_input_required_task_explicitly(self):
         driver = _driver(ApprovalDriver, host="testserver")
-        app = create_neutral_app(driver, playground_enabled=False)
+        app = create_neutral_app(driver, playground_enabled=False, a2a_enabled=True)
         http = httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app),
             base_url="http://testserver",

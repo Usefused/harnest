@@ -66,11 +66,33 @@ func (p environmentProfile) wheelExtras(
 	framework string, plan runtimeDependencyPlan,
 ) []string {
 	extras := frameworkWheelExtras(framework, plan.HasMCP)
+	// Include only the optional runtime extras actually referenced by this agent.
+	extras = appendOptionalRuntimeExtras(extras, plan)
 	if p == developmentEnvironmentProfile || (p == evalEnvironmentProfile && plan.CustomEvalOnly) {
 		extras = append(extras, "test")
 	}
 	if p == evalEnvironmentProfile && !plan.CustomEvalOnly {
 		extras = append(extras, "eval")
+	}
+	return extras
+}
+
+// appendOptionalRuntimeExtras appends optional Harnest extras in deterministic order.
+func appendOptionalRuntimeExtras(extras []string, plan runtimeDependencyPlan) []string {
+	if plan.HasA2A {
+		extras = append(extras, "a2a")
+	}
+	if plan.HasCron {
+		extras = append(extras, "cron")
+	}
+	if plan.HasPostgres {
+		extras = append(extras, "postgres")
+	}
+	if plan.HasRedis {
+		extras = append(extras, "redis")
+	}
+	if plan.HasTelemetry {
+		extras = append(extras, "telemetry")
 	}
 	return extras
 }

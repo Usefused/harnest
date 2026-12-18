@@ -3,7 +3,8 @@ import contextvars
 import traceback
 import unittest
 
-from harnest import context
+from harnest import auth, context
+from harnest.auth import active_principal
 from harnest.context import (
     ContextUnavailableError,
     activate_context,
@@ -25,6 +26,7 @@ from harnest.runtime_auth import (
     _active_authenticated_principal,
     _principal_handoff,
     _ACTIVE_HANDOFF,
+    active_principal as runtime_active_principal,
 )
 
 
@@ -299,6 +301,58 @@ class PrincipalHandoffTests(unittest.TestCase):
                 handoff.refresh()
             with self.assertRaisesRegex(PermissionError, "requires authentication"):
                 handoff.refresh()
+
+    def test_public_active_principal_exposes_verified_identity_without_credentials(
+        self,
+    ) -> None:
+        """Public active_principal tracks requests and continuations while stripping secrets."""
+
+        self.assertIs(auth.active_principal, runtime_active_principal)
+        self.assertIs(active_principal, runtime_active_principal)
+        self.assertIsNone(active_principal())
+
+        original = AuthPrincipal(
+            "alice",
+            claims={"tenant_id": "t-1", "role": "editor"},
+            credentials={"browser": Credential("secret-token-1")},
+        )
+        refreshed = AuthPrincipal(
+            "alice",
+            claims={"tenant_id": "t-1", "role": "admin"},
+            credentials={"browser": Credential("secret-token-2")},
+        )
+        with _activate_authenticated_principal(original):
+            exposed = active_principal()
+            self.assertIsNotNone(exposed)
+            self.assertEqual(exposed.user_id, "alice")
+            self.assertEqual(dict(exposed.claims), {"tenant_id": "t-1", "role": "editor"})
+            self.assertEqual(dict(exposed.credentials), {})
+            # Internal runtime accessor still retains raw credentials for providers.
+            self.assertEqual(
+                _active_authenticated_principal().credentials["browser"].reveal(),
+                "secret-token-1",
+            )
+            owned = contextvars.copy_context()
+            scope = _principal_handoff("alice")
+            handoff = owned.run(scope.__enter__)
+            self.assertEqual(owned.run(active_principal).claims["role"], "editor")
+            self.assertEqual(dict(owned.run(active_principal).credentials), {})
+
+        # Once the request ends, both direct calls and copied continuation contexts return None.
+        self.assertIsNone(active_principal())
+        self.assertIsNone(owned.run(active_principal))
+
+        with _activate_authenticated_principal(refreshed):
+            handoff.refresh()
+            resumed = owned.run(active_principal)
+            self.assertIsNotNone(resumed)
+            self.assertEqual(resumed.user_id, "alice")
+            self.assertEqual(dict(resumed.claims), {"tenant_id": "t-1", "role": "admin"})
+            self.assertEqual(dict(resumed.credentials), {})
+            owned.run(scope.__exit__, None, None, None)
+            self.assertIsNone(owned.run(active_principal))
+
+        self.assertIsNone(active_principal())
 
 
 if __name__ == "__main__":

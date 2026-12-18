@@ -6,22 +6,27 @@ session and event translation lives in the two runtime driver modules.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 
 import argparse
 import asyncio
-from contextlib import asynccontextmanager
-from dataclasses import replace
+from contextlib import asynccontextmanager, contextmanager
+from dataclasses import dataclass, replace
 import importlib.util
 from io import StringIO
 import json
 import os
 from pathlib import Path
+import signal
+import ssl
+import stat
 import sys
-from typing import Any, Mapping
+import threading
+from types import MappingProxyType
+from typing import Annotated, Any, Mapping, get_args, get_origin
 import uuid
 
-from ._eval_components import EvaluationMiddleware, add_selection_flags, command_selection, evaluation_scope
+from ._compile_state import is_compiling
 from ._library import (
     LibraryConventionError,
     LibraryImportError,
@@ -33,6 +38,7 @@ from .agent_principal import (
     resolve_nested_agent_principal,
     validate_agent_principal_runtime,
 )
+from .application import CompiledApplication
 from .runtime_auth import Authenticator
 from .runtime_contract import (
     AgentInfo, InvocationRequest, InvocationResult, NoCustomerFacingOutputError,
@@ -47,10 +53,12 @@ from .frameworks.base import (
 from .frameworks.registry import get_framework
 from .session import SessionStore
 from .server_config import (
-    DEFAULT_SERVER_CONFIG,
     HTTPServerConfig,
     SERVER_CONFIG_FILENAME,
+    ServerConfig,
     ServerConfigError,
+    TLSServerConfig,
+    load_app_server_config,
     load_server_config,
     validate_max_request_bytes,
 )
@@ -58,6 +66,109 @@ from .server_config import (
 _MAX_CARD_BYTES = 4 * 1024 * 1024
 _COMPILED_MANIFEST_FILENAME = "harnest-manifest.json"
 _DIRECT_USER_ID = "_harnest_direct"
+_CLIENT_AUTH_TO_SSL: Mapping[str, int] = MappingProxyType(
+    {
+        "none": ssl.CERT_NONE,
+        "optional": ssl.CERT_OPTIONAL,
+        "required": ssl.CERT_REQUIRED,
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class AppRuntime:
+    """Typed handle exposing live runtime objects attached to ``app.state.harnest``."""
+
+    application: CompiledApplication
+    driver: Any
+    base_driver: Any
+    root_agent: Any
+    session_store: Any
+    durability_store: Any
+    checkpointer: Any
+    storage_registry: Any
+    custom_stores: Mapping[str, Any]
+
+
+class _ActiveUnitsMiddleware:
+    """Bind compiled sidecar units to every ASGI request and lifespan scope."""
+
+    def __init__(self, app: Any, *, compiled_units: Any) -> None:
+        """Store the wrapped ASGI application and its compiled units."""
+
+        self._app = app
+        self._compiled_units = compiled_units
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        """Bind compiled units into ContextVar scope for the duration of the ASGI call."""
+
+        from .units import _bind_active_units
+
+        with _bind_active_units(self._compiled_units):
+            await self._app(scope, receive, send)
+
+
+def _unwrap_base_driver(driver: Any) -> Any:
+    """Walk wrapper RuntimeDrivers to return the innermost framework driver."""
+
+    current = driver
+    seen: set[int] = set()
+    # Guard by object identity so unexpected proxy cycles cannot loop forever.
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        # Check _driver before _inner because delegating wrappers expose _driver directly.
+        inner = getattr(current, "_driver", None)
+        if inner is None:
+            inner = getattr(current, "_inner", None)
+        if inner is None:
+            return current
+        current = inner
+    return current
+
+
+def _resolve_live_session_store(
+    application: Any,
+    base_driver: Any,
+    sessions: RuntimeSessions,
+) -> Any:
+    """Resolve the active session authority across portable and native backends."""
+
+    # Prefer explicit application or host-injected portable SessionStore instances first.
+    if application.session_store is not None:
+        return application.session_store
+    if sessions.store is not None:
+        return sessions.store
+    context_store = getattr(base_driver, "session_context_store", None)
+    # Fall back to the driver's portable context store, then native framework session service.
+    if context_store is not None:
+        return context_store
+    if sessions.framework_service is not None:
+        return sessions.framework_service
+    return getattr(getattr(base_driver, "_runner", None), "session_service", None)
+
+
+def _build_app_runtime(
+    application: CompiledApplication,
+    driver: Any,
+    sessions: RuntimeSessions,
+) -> AppRuntime:
+    """Assemble the immutable AppRuntime handle attached to ``app.state.harnest``."""
+
+    base_driver = _unwrap_base_driver(driver)
+    framework_root = getattr(application.framework_app, "root_agent", None)
+    # Prefer the framework App's live root_agent when present; otherwise use the compiled target.
+    root_agent = framework_root if framework_root is not None else application.target
+    return AppRuntime(
+        application=application,
+        driver=driver,
+        base_driver=base_driver,
+        root_agent=root_agent,
+        session_store=_resolve_live_session_store(application, base_driver, sessions),
+        durability_store=application.durability_store,
+        checkpointer=application.checkpointer,
+        storage_registry=application.storage_registry,
+        custom_stores=MappingProxyType(dict(application.custom_stores)),
+    )
 
 
 class AgentRuntimeError(RuntimeError):
@@ -75,6 +186,50 @@ def _apply_observability_defaults(framework: str) -> None:
         os.environ.setdefault(name, value)
 
 
+def _config_may_declare_evaluation(project: Path) -> bool:
+    """Return True only when evaluation selection or config.yaml may define evals."""
+
+    # Already-loaded evaluation components or CLI env selection must stay active.
+    if "harnest._eval_components" in sys.modules or os.environ.get("HARNEST_EVAL_SELECTION"):
+        return True
+    config = project / "config.yaml"
+    # Symlinks or unreadable files fall through so evaluation config fails closed.
+    if config.is_symlink():
+        return True
+    if not config.is_file():
+        return False
+    try:
+        return "evaluation" in config.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return True
+
+
+@contextmanager
+def _optional_evaluation_scope(
+    project: Path, source: str | None = None
+) -> Iterator[Any | None]:
+    """Enter evaluation_scope lazily only when evaluation config or flags are active."""
+
+    if not _config_may_declare_evaluation(project):
+        yield None
+        return
+    from ._eval_components import evaluation_scope
+
+    with evaluation_scope(project, source) as components:  # type: ignore[arg-type]
+        yield components
+
+
+def _maybe_with_skill_learning(driver: Any, application: Any) -> Any:
+    """Wrap the driver with skill learning only when learning is configured."""
+
+    # Skip importing _learning_runtime (and skills/tracing) when learning is unset.
+    if getattr(application, "skill_learning", None) is None:
+        return driver
+    from ._learning_runtime import with_skill_learning
+
+    return with_skill_learning(driver, application)
+
+
 def load_compiled_application(artifact: str | Path) -> Any:
     """Bind the artifact configuration before importing any authored namespace."""
 
@@ -85,7 +240,7 @@ def load_compiled_application(artifact: str | Path) -> Any:
     if entrypoint.is_symlink() or not entrypoint.is_file():
         raise AgentRuntimeError(f"compiled artifact is missing agent.py: {directory}")
     source_root = directory / "source"
-    with evaluation_scope(source_root):
+    with _optional_evaluation_scope(source_root):
         try:
             library_acquired = activate_authored_library(source_root)
         except (LibraryConventionError, LibraryImportError) as exc:
@@ -200,21 +355,16 @@ def _runtime_driver(
         sessions=sessions if sessions is not None else RuntimeSessions(),
         extension_manager=extension_manager,
     )
-    if application.mode == "managed" and application.kind == "agent":
-        from .dynamic_agent_plugins import DynamicAgentPluginRuntimeDriver
-
-        # The backend fork shares session authority while each immutable plugin
-        # set receives its own provider target and MCP connection lifecycle.
-        driver = DynamicAgentPluginRuntimeDriver(driver, application)
+    driver = _maybe_with_dynamic_plugins(driver, application)
     pipeline = _wrap_runtime_driver(
         application,
         driver,
         manage_credential_provider=manage_credential_provider,
         extension_manager=extension_manager,
     )
-    from .runtime_run_ownership import RunOwnershipRuntimeDriver, run_ownership_enabled
+    if _run_ownership_enabled(application):
+        from .runtime_run_ownership import RunOwnershipRuntimeDriver
 
-    if run_ownership_enabled(application):
         # Inside the continuation and task wrappers, so invocations they start
         # also hold run leases; outside storage, which must start first.
         pipeline = RunOwnershipRuntimeDriver(pipeline, application)
@@ -241,6 +391,32 @@ def _runtime_driver(
         # context, extension, storage, and task capabilities as user invocations.
         continuations.bind_driver(pipeline)
     return _bind_marked_calls(application, pipeline)
+
+
+def _maybe_with_dynamic_plugins(driver: Any, application: Any) -> Any:
+    """Wrap DynamicAgentPluginRuntimeDriver only on managed roots with portable sessions."""
+
+    # Dynamic session plugins persist snapshots in Harnest's portable
+    # SessionStore, so backends without a session_context_store need no wrapper.
+    if (
+        application.mode != "managed"
+        or application.kind != "agent"
+        or getattr(driver, "session_context_store", None) is None
+    ):
+        return driver
+    from .dynamic_agent_plugins import DynamicAgentPluginRuntimeDriver
+
+    return DynamicAgentPluginRuntimeDriver(driver, application)
+
+
+def _run_ownership_enabled(application: Any) -> bool:
+    """Only load durability run ownership when both checkpointer and durability store exist."""
+
+    registry = getattr(application, "storage_registry", None)
+    return (
+        getattr(application, "checkpointer", None) is not None
+        and getattr(registry, "durability", None) is not None
+    )
 
 
 def _bind_marked_calls(application: Any, pipeline: Any) -> Any:
@@ -289,9 +465,12 @@ def _external_continuation_runtime(application: Any) -> Any | None:
         "context.continuations" in item.descriptor.capabilities
         for item in application.extensions
     )
+    store = application.runtime_capabilities.checkpointer
+    # Skip importing checkpoint contracts when neither checkpoints nor continuations exist.
+    if store is None and not extension_declared:
+        return None
     from .checkpoint import HarnestStore
 
-    store = application.runtime_capabilities.checkpointer
     if isinstance(store, HarnestStore):
         from .external_continuation import ExternalContinuationRuntime
 
@@ -439,9 +618,9 @@ async def _run_agent_message(
             card = {}
         # A one-shot invocation may execute tasks, but it must never compete
         # with a long-lived server for periodic schedule ownership.
-        from ._learning_runtime import with_skill_learning
-
-        driver = with_skill_learning(_runtime_driver(application, card=card, enable_cron=False), application)
+        driver = _maybe_with_skill_learning(
+            _runtime_driver(application, card=card, enable_cron=False), application
+        )
         validate_agent_principal_runtime(agent_principal, driver.info)
         session_id = uuid.uuid4().hex
         await driver.create_session(
@@ -497,6 +676,89 @@ async def _run_agent_message(
             telemetry.force_flush()
 
 
+def _has_stored_marker(metadata: Sequence[Any], stored_type: type[Any] | None) -> bool:
+    """Return True when annotation metadata contains a ``Stored`` policy marker."""
+
+    return stored_type is not None and any(
+        isinstance(item, stored_type) for item in metadata
+    )
+
+
+def _schema_contains_media(
+    annotation: Any,
+    media_bases: tuple[type[Any], ...],
+    stored_type: type[Any] | None,
+    seen: set[int],
+) -> bool:
+    """Recursively detect media, asset reference, or Stored annotations on a schema."""
+
+    if annotation is None or id(annotation) in seen:
+        return False
+    seen.add(id(annotation))
+    if isinstance(annotation, type):
+        return (bool(media_bases) and issubclass(annotation, media_bases)) or (
+            _model_fields_contain_media(annotation, media_bases, stored_type, seen)
+        )
+    origin = get_origin(annotation)
+    args = get_args(annotation)
+    if origin is Annotated:
+        return _has_stored_marker(args[1:], stored_type) or _schema_contains_media(
+            args[0], media_bases, stored_type, seen
+        )
+    return any(
+        _schema_contains_media(arg, media_bases, stored_type, seen) for arg in args
+    )
+
+
+def _model_fields_contain_media(
+    model_cls: type[Any],
+    media_bases: tuple[type[Any], ...],
+    stored_type: type[Any] | None,
+    seen: set[int],
+) -> bool:
+    """Inspect Pydantic model fields and their metadata for media or Stored markers."""
+
+    fields = getattr(model_cls, "model_fields", None)
+    if not isinstance(fields, Mapping):
+        return False
+    for field_info in fields.values():
+        metadata = getattr(field_info, "metadata", ())
+        if _has_stored_marker(metadata, stored_type):
+            return True
+        if _schema_contains_media(
+            getattr(field_info, "annotation", None), media_bases, stored_type, seen
+        ):
+            return True
+    return False
+
+
+def _application_uses_media(application: Any) -> bool:
+    """Report whether an application's schemas reference media, file, or stored asset types."""
+
+    input_schema = getattr(application, "input_schema", None)
+    output_schema = getattr(application, "output_schema", None)
+    # Text-only agents without schemas never resolve uploaded or staged media fields.
+    if input_schema is None and output_schema is None:
+        return False
+    # Media/Stored annotations cannot appear unless their defining module was already imported.
+    content_mod = sys.modules.get("harnest.content")
+    assets_mod = sys.modules.get("harnest.assets")
+    if content_mod is None and assets_mod is None:
+        return False
+    media_bases = tuple(
+        cls
+        for cls in (
+            getattr(content_mod, "_MediaContent", None),
+            getattr(content_mod, "_AssetContent", None),
+        )
+        if isinstance(cls, type)
+    )
+    stored_type = getattr(assets_mod, "Stored", None)
+    return _schema_contains_media(
+        input_schema, media_bases, stored_type, set()
+    ) or _schema_contains_media(output_schema, media_bases, stored_type, set())
+
+
 def _application_with_asset_store(application: Any) -> Any:
     """Install the fixed-ceiling development store when none was authored."""
 
@@ -510,62 +772,226 @@ def _application_with_asset_store(application: Any) -> Any:
     return replace(application, asset_store=default, asset_stores=stores)
 
 
+@dataclass(frozen=True, slots=True)
+class _ResolvedAppSettings:
+    """Validated in-process server policy merged from server.yaml and explicit overrides."""
+
+    bind_host: str
+    request_timeout: float
+    max_concurrency: int
+    max_request_bytes: int
+    playground_enabled: bool
+    openapi_enabled: bool
+    live_enabled: bool
+    agui_enabled: bool
+    a2a_enabled: bool
+    framework_server: bool
+    agent_principal_required: bool
+
+
+def _pick_setting(override: Any, default: Any) -> Any:
+    """Apply an explicit non-None override or inherit the compiled server.yaml value."""
+
+    # None signals an omitted keyword argument rather than an explicit falsey value.
+    if override is not None:
+        return override
+    return default
+
+
+def _require_bool_setting(value: Any, name: str) -> bool:
+    """Reject non-boolean flags so truthy strings cannot accidentally open transports."""
+
+    # Guard on exact bool type to avoid accepting string values like "false".
+    if not isinstance(value, bool):
+        raise TypeError(f"{name} must be boolean")
+    return value
+
+
+def _resolve_app_settings(
+    artifact: str | Path,
+    *,
+    bind_host: str | None,
+    request_timeout: float | None,
+    max_concurrency: int | None,
+    max_request_bytes: int | None,
+    playground_enabled: bool | None,
+    openapi_enabled: bool | None,
+    live_enabled: bool | None,
+    agui_enabled: bool | None,
+    a2a_enabled: bool | None,
+    framework_server: bool | None,
+    agent_principal_required: bool | None,
+) -> _ResolvedAppSettings:
+    """Merge compiled server.yaml policy with explicit create_fastapi_app overrides."""
+
+    overrides = {
+        "http.host": bind_host,
+        "http.requestTimeoutSeconds": request_timeout,
+        "http.maxConcurrentRequests": max_concurrency,
+        "limits.maxRequestBytes": max_request_bytes,
+        "playground.enabled": playground_enabled,
+        "openapi": openapi_enabled,
+        "live": live_enabled,
+        "agui": agui_enabled,
+        "a2a": a2a_enabled,
+        "frameworkServer": framework_server,
+        "agentPrincipal": agent_principal_required,
+    }
+    explicit = frozenset(name for name, value in overrides.items() if value is not None)
+    server = load_app_server_config(
+        Path(artifact) / SERVER_CONFIG_FILENAME,
+        explicit_fields=explicit,
+    )
+    return _validate_app_settings(
+        bind_host=_pick_setting(bind_host, server.http.host),
+        request_timeout=_pick_setting(
+            request_timeout, server.http.request_timeout_seconds
+        ),
+        max_concurrency=_pick_setting(
+            max_concurrency, server.http.max_concurrent_requests
+        ),
+        max_request_bytes=_pick_setting(
+            max_request_bytes, server.limits.max_request_bytes
+        ),
+        playground_enabled=_pick_setting(
+            playground_enabled, server.playground.enabled
+        ),
+        openapi_enabled=_pick_setting(openapi_enabled, server.openapi),
+        live_enabled=_pick_setting(live_enabled, server.live),
+        agui_enabled=_pick_setting(agui_enabled, server.agui),
+        a2a_enabled=_pick_setting(a2a_enabled, server.a2a),
+        framework_server=_pick_setting(framework_server, server.framework_server),
+        agent_principal_required=_pick_setting(
+            agent_principal_required, server.agent_principal == "required"
+        ),
+    )
+
+
+def _playground_assets_available() -> bool:
+    """Import playground asset detection lazily only when Playground is requested."""
+
+    from .playground import playground_available
+
+    return playground_available()
+
+
+def _validate_app_settings(
+    *,
+    bind_host: str,
+    request_timeout: float,
+    max_concurrency: int,
+    max_request_bytes: int,
+    playground_enabled: bool,
+    openapi_enabled: bool,
+    live_enabled: bool,
+    agui_enabled: bool,
+    a2a_enabled: bool,
+    framework_server: bool,
+    agent_principal_required: bool,
+) -> _ResolvedAppSettings:
+    """Enforce exact value and type bounds before loading authored application code."""
+
+    # Preserve strict numeric bounds for timeouts and concurrency limits.
+    if request_timeout <= 0:
+        raise ValueError("request timeout must be greater than zero")
+    if max_concurrency < 1:
+        raise ValueError("max concurrency must be at least one")
+    validated_bytes = validate_max_request_bytes(max_request_bytes)
+    # A transport opt-in must never rely on the truthiness of a string.
+    validated_live = _require_bool_setting(live_enabled, "live_enabled")
+    validated_agui = _require_bool_setting(agui_enabled, "agui_enabled")
+    validated_a2a = _require_bool_setting(a2a_enabled, "a2a_enabled")
+    validated_framework_server = _require_bool_setting(
+        framework_server, "framework_server"
+    )
+    validated_playground = _require_bool_setting(
+        playground_enabled, "playground_enabled"
+    )
+    validated_openapi = _require_bool_setting(openapi_enabled, "openapi_enabled")
+    validated_principal = _require_bool_setting(
+        agent_principal_required, "agent_principal_required"
+    )
+
+    return _ResolvedAppSettings(
+        bind_host=bind_host,
+        request_timeout=request_timeout,
+        max_concurrency=max_concurrency,
+        max_request_bytes=validated_bytes,
+        # Avoid importing playground modules when Playground is disabled.
+        playground_enabled=validated_playground and _playground_assets_available(),
+        openapi_enabled=validated_openapi,
+        live_enabled=validated_live,
+        agui_enabled=validated_agui,
+        a2a_enabled=validated_a2a,
+        framework_server=validated_framework_server,
+        agent_principal_required=validated_principal,
+    )
+
+
 def create_fastapi_app(
     artifact: str | Path,
     *,
-    bind_host: str = "127.0.0.1",
-    request_timeout: float = 300,
-    max_concurrency: int = 8,
-    max_request_bytes: int = DEFAULT_SERVER_CONFIG.limits.max_request_bytes,
-    playground_enabled: bool = True,
-    openapi_enabled: bool = True,
-    live_enabled: bool = True,
-    agui_enabled: bool = True,
-    agent_principal_required: bool = False,
+    bind_host: str | None = None,
+    request_timeout: float | None = None,
+    max_concurrency: int | None = None,
+    max_request_bytes: int | None = None,
+    playground_enabled: bool | None = None,
+    openapi_enabled: bool | None = None,
+    live_enabled: bool | None = None,
+    agui_enabled: bool | None = None,
+    a2a_enabled: bool | None = None,
+    framework_server: bool | None = None,
+    agent_principal_required: bool | None = None,
     session_store: SessionStore | None = None,
     framework_session_storage: Any | None = None,
     authenticator: Authenticator | None = None,
 ) -> Any:
     """Bind the selected components while loading the graph and constructing its server."""
 
-    if request_timeout <= 0:
-        raise ValueError("request timeout must be greater than zero")
-    if max_concurrency < 1:
-        raise ValueError("max concurrency must be at least one")
-    max_request_bytes = validate_max_request_bytes(max_request_bytes)
-    # A transport opt-in must never rely on the truthiness of a string.
-    if not isinstance(live_enabled, bool):
-        raise TypeError("live_enabled must be boolean")
-    if not isinstance(agui_enabled, bool):
-        raise TypeError("agui_enabled must be boolean")
-    if not isinstance(playground_enabled, bool):
-        raise TypeError("playground_enabled must be boolean")
-    from .playground import playground_available
-
-    playground_enabled = playground_enabled and playground_available()
-    if not isinstance(agent_principal_required, bool):
-        raise TypeError("agent_principal_required must be boolean")
-    with evaluation_scope(Path(artifact) / "source", "online") as components:
+    settings = _resolve_app_settings(
+        artifact,
+        bind_host=bind_host,
+        request_timeout=request_timeout,
+        max_concurrency=max_concurrency,
+        max_request_bytes=max_request_bytes,
+        playground_enabled=playground_enabled,
+        openapi_enabled=openapi_enabled,
+        live_enabled=live_enabled,
+        agui_enabled=agui_enabled,
+        a2a_enabled=a2a_enabled,
+        framework_server=framework_server,
+        agent_principal_required=agent_principal_required,
+    )
+    with _optional_evaluation_scope(Path(artifact) / "source", "online") as components:
         application = load_compiled_application(artifact)
-        application = _application_with_asset_store(application)
+        # Only attach a default MemoryAssetStore to the application when schemas
+        # declare media or Stored fields so stateless text agents stay free of
+        # StorageRuntimeDriver while HTTP asset routes remain lazy on demand.
+        if application.asset_store is None and _application_uses_media(application):
+            application = _application_with_asset_store(application)
         try:
             app = _build_fastapi_app(
                 artifact,
                 application=application,
-                bind_host=bind_host,
-                request_timeout=request_timeout,
-                max_concurrency=max_concurrency,
-                max_request_bytes=max_request_bytes,
-                playground_enabled=playground_enabled,
-                openapi_enabled=openapi_enabled,
-                live_enabled=live_enabled,
-                agui_enabled=agui_enabled,
-                agent_principal_required=agent_principal_required,
+                bind_host=settings.bind_host,
+                request_timeout=settings.request_timeout,
+                max_concurrency=settings.max_concurrency,
+                max_request_bytes=settings.max_request_bytes,
+                playground_enabled=settings.playground_enabled,
+                openapi_enabled=settings.openapi_enabled,
+                live_enabled=settings.live_enabled,
+                agui_enabled=settings.agui_enabled,
+                a2a_enabled=settings.a2a_enabled,
+                framework_server=settings.framework_server,
+                agent_principal_required=settings.agent_principal_required,
                 session_store=session_store,
                 framework_session_storage=framework_session_storage,
                 authenticator=authenticator,
             )
-            if components.judges:
+            # Only install evaluation capture middleware when judges are configured.
+            if components is not None and components.judges:
+                from ._eval_components import EvaluationMiddleware
+
                 app.add_middleware(EvaluationMiddleware, components=components)
             return app
         except Exception:
@@ -586,12 +1012,14 @@ def _build_fastapi_app(
     openapi_enabled: bool,
     live_enabled: bool,
     agui_enabled: bool,
-    agent_principal_required: bool,
-    session_store: SessionStore | None,
-    framework_session_storage: Any | None,
-    authenticator: Authenticator | None,
+    a2a_enabled: bool,
+    framework_server: bool = False,
+    agent_principal_required: bool = False,
+    session_store: SessionStore | None = None,
+    framework_session_storage: Any | None = None,
+    authenticator: Authenticator | None = None,
 ) -> Any:
-    """Apply the same live transport choice to neutral and native server backends."""
+    """Apply the same transport and discovery choices to neutral and native backends."""
 
     _validate_session_storage_choice(
         application, framework_session_storage, session_store
@@ -602,8 +1030,6 @@ def _build_fastapi_app(
         application.lifecycle_extensions, authenticator
     )
 
-    from .neutral_runtime import create_neutral_app
-    from .playground_studio import PlaygroundStudioService
     from .telemetry import (
         configure_observability,
         instrument_fastapi,
@@ -613,7 +1039,13 @@ def _build_fastapi_app(
     sessions = _host_sessions(
         adapter, artifact, application, framework_session_storage, session_store
     )
-    if adapter.exposes_framework_server(application):
+    # Harnest's modular neutral server is the default for every framework and mode;
+    # framework-native HTTP servers are opt-in via server.frameworkServer / framework_server=True.
+    if framework_server:
+        if not adapter.exposes_framework_server(application):
+            raise AgentRuntimeError(
+                f"{application.framework} ({application.mode} mode) does not expose a native framework server"
+            )
         app, telemetry = adapter.build_framework_server(
             artifact,
             application=application,
@@ -627,11 +1059,15 @@ def _build_fastapi_app(
             openapi_enabled=openapi_enabled,
             live_enabled=live_enabled,
             agui_enabled=agui_enabled,
+            a2a_enabled=a2a_enabled,
             agent_principal_required=agent_principal_required,
             authenticator=authenticator,
             telemetry_exporter_factories=application.telemetry_exporters,
         )
+        outer_driver = getattr(getattr(app, "state", None), "_harnest_driver", None)
     else:
+        from .neutral_runtime import create_neutral_app
+
         telemetry = configure_observability(
             application.name,
             framework=application.framework,
@@ -641,30 +1077,40 @@ def _build_fastapi_app(
         eval_service = None
         mcp_service = None
         connectors_service = None
+        studio_service = None
         if playground_enabled:
             from .playground_connectors import PlaygroundConnectorsService
             from .playground_eval import PlaygroundEvalService
             from .playground_mcp import PlaygroundMCPService
+            from .playground_studio import PlaygroundStudioService
 
-            mcp_service = PlaygroundMCPService(Path(artifact) / "source", application.framework)
+            mcp_service = PlaygroundMCPService(
+                Path(artifact) / "source", application.framework
+            )
             connectors_service = PlaygroundConnectorsService()
             eval_service = PlaygroundEvalService(
                 artifact,
                 application,
                 driver,
             )
+            studio_service = PlaygroundStudioService(
+                Path(artifact) / "source",
+                mode=application.mode,
+                framework=application.framework,
+            )
 
         # The eval service above keeps the raw driver so eval runs are never
         # captured as production traffic.
-        from ._learning_runtime import with_skill_learning
         from .runtime_event_log import response_events_for
 
+        outer_driver = _maybe_with_skill_learning(driver, application)
         app = create_neutral_app(
-            with_skill_learning(driver, application),
+            outer_driver,
             request_timeout=request_timeout,
             max_concurrency=max_concurrency,
             max_request_bytes=max_request_bytes,
             asset_store=application.asset_store,
+            asset_stores=application.asset_stores,
             http_routes=application.http_routes,
             lifecycle_extensions=application.lifecycle_extensions,
             custom_stores=application.custom_stores,
@@ -672,18 +1118,37 @@ def _build_fastapi_app(
             openapi_enabled=openapi_enabled,
             live_enabled=live_enabled,
             agui_enabled=agui_enabled,
+            a2a_enabled=a2a_enabled,
             agent_principal_required=agent_principal_required,
             playground_eval_service=eval_service,
             playground_mcp_service=mcp_service,
             playground_connectors_service=connectors_service,
-            playground_studio_service=PlaygroundStudioService(Path(artifact) / "source", mode=application.mode, framework=application.framework) if playground_enabled else None,
+            playground_studio_service=studio_service,
             authenticator=authenticator,
-            a2a_task_store=_a2a_task_store(application),
+            # Avoid importing the A2A task store adapter unless A2A is enabled.
+            a2a_task_store=_a2a_task_store(application) if a2a_enabled else None,
             response_events=response_events_for(application),
         )
+    _attach_app_runtime(app, application, outer_driver, sessions)
     instrument_fastapi(app, telemetry)
     _attach_library_lifecycle(app, Path(artifact).resolve() / "source")
     return app
+
+
+def _attach_app_runtime(
+    app: Any,
+    application: CompiledApplication,
+    driver: Any,
+    sessions: RuntimeSessions,
+) -> None:
+    """Attach the typed AppRuntime handle and compiled-unit ASGI context to the app."""
+
+    app.state.harnest = _build_app_runtime(application, driver, sessions)
+    # Bind compiled units on every ASGI scope so hooks inside HTTP routes reuse live runners.
+    if getattr(application, "compiled_units", None) is not None:
+        app.add_middleware(
+            _ActiveUnitsMiddleware, compiled_units=application.compiled_units
+        )
 
 
 def _host_sessions(
@@ -722,8 +1187,10 @@ def _attach_driver_lifecycle(
     app: Any, driver: Any, *, startup_driver: Any | None = None, online: Any | None = None
 ) -> None:
     """Run the final pipeline inside ADK's active custom lifespan."""
-    from .feedback_hooks import feedback_workers
 
+    # Record the outermost framework server driver so _build_fastapi_app populates AppRuntime.
+    if hasattr(app, "state"):
+        app.state._harnest_driver = driver
     original_lifespan = app.router.lifespan_context
 
     @asynccontextmanager
@@ -739,7 +1206,13 @@ def _attach_driver_lifecycle(
                 online.start()
             async with original_lifespan(application):
                 try:
-                    async with feedback_workers(application):
+                    # Import feedback worker orchestration only when feedback hooks are active.
+                    if getattr(application.state, "feedback_hooks", None) is not None:
+                        from .feedback_hooks import feedback_workers
+
+                        async with feedback_workers(application):
+                            yield
+                    else:
                         yield
                 finally:
                     # FastAPI skips shutdown handlers when a custom lifespan
@@ -803,6 +1276,8 @@ def _runtime_parser() -> argparse.ArgumentParser:
     parser.add_argument("--artifact", type=Path, required=True, help=argparse.SUPPRESS)
     commands = parser.add_subparsers(dest="command", required=True)
     serve = commands.add_parser("serve", help="serve the compiled agent over HTTP")
+    from ._eval_components import add_selection_flags
+
     add_selection_flags(serve, test=False)
     serve.add_argument("--host", default=None)
     serve.add_argument("--port", type=int, default=None)
@@ -811,10 +1286,46 @@ def _runtime_parser() -> argparse.ArgumentParser:
     serve.add_argument("--authoring-root", type=Path, default=None, help=argparse.SUPPRESS)
     serve.add_argument("--playground-assets", type=Path, default=None, help=argparse.SUPPRESS)
     serve.add_argument(
+        "--playground",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="enable or disable the local Playground UI (overrides server.yaml)",
+    )
+    serve.add_argument(
         "--allow-remote",
         action="store_true",
         default=None,
         help="allow a non-loopback bind; this server has no built-in authentication",
+    )
+    serve.add_argument(
+        "--watch-stdin",
+        action="store_true",
+        default=False,
+        help="terminate the server when stdin reaches EOF",
+    )
+    serve.add_argument(
+        "--ssl-certfile",
+        type=str,
+        default=None,
+        help="path to PEM-encoded server TLS certificate file",
+    )
+    serve.add_argument(
+        "--ssl-keyfile",
+        type=str,
+        default=None,
+        help="path to PEM-encoded server TLS private key file",
+    )
+    serve.add_argument(
+        "--ssl-ca-certs",
+        type=str,
+        default=None,
+        help="path to PEM CA certificate bundle for client verification",
+    )
+    serve.add_argument(
+        "--ssl-client-auth",
+        choices=("none", "optional", "required"),
+        default=None,
+        help="client certificate verification mode when TLS is enabled",
     )
     run = commands.add_parser("run", help="invoke the compiled agent in this process")
     run.add_argument("message", nargs="?", help="message to invoke (otherwise read stdin)")
@@ -823,8 +1334,95 @@ def _runtime_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _load_server(args: Any) -> tuple[Any, Any]:
-    """Resolve server defaults and transport opt-ins before constructing the app."""
+def _require_regular_tls_file(path_value: str, label: str) -> None:
+    """Verify one resolved TLS file exists as a regular non-symlink file."""
+
+    path = Path(path_value)
+    try:
+        info = path.lstat()
+    except OSError as exc:
+        raise ServerConfigError(f"{label} cannot be read: {path}") from exc
+    # Fail closed on symlinks, directories, and special files to avoid credential redirection.
+    if not stat.S_ISREG(info.st_mode):
+        raise ServerConfigError(f"{label} must be a regular non-symlink file: {path}")
+
+
+def _validate_tls_files(tls: TLSServerConfig) -> None:
+    """Validate on-disk TLS certificate, key, and optional CA bundle files before serving."""
+
+    # Skip filesystem checks when TLS serving is disabled.
+    if not tls.enabled:
+        return
+    if tls.cert_file is not None:
+        _require_regular_tls_file(tls.cert_file, "tls.certFile")
+    if tls.key_file is not None:
+        _require_regular_tls_file(tls.key_file, "tls.keyFile")
+    if tls.ca_certs is not None:
+        _require_regular_tls_file(tls.ca_certs, "tls.caCerts")
+
+
+def _uvicorn_ssl_kwargs(tls: TLSServerConfig) -> dict[str, Any]:
+    """Build uvicorn TLS keyword arguments only when server TLS is active."""
+
+    # Omit ssl_* kwargs for plain HTTP so non-TLS callers and mocks stay clean.
+    if not tls.enabled:
+        return {}
+    return {
+        "ssl_certfile": tls.cert_file,
+        "ssl_keyfile": tls.key_file,
+        "ssl_ca_certs": tls.ca_certs,
+        "ssl_cert_reqs": _CLIENT_AUTH_TO_SSL[tls.client_auth],
+    }
+
+
+def _watch_stdin_enabled(args: Any) -> bool:
+    """Report whether CLI flags or HARNEST_WATCH_STDIN enabled parent-EOF shutdown."""
+
+    # Accept the same environment values as the Go launcher (watchStdinEnv), so
+    # one setting works however the server is started.
+    configured = os.environ.get("HARNEST_WATCH_STDIN", "").strip().lower()
+    return bool(getattr(args, "watch_stdin", False)) or configured in {"1", "true"}
+
+
+def _default_stdin_eof_handler() -> None:
+    """Request graceful server shutdown when stdin reaches EOF."""
+
+    # Signal SIGTERM so uvicorn runs application shutdown lifespans cleanly.
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
+def _start_stdin_watchdog(
+    on_eof: Callable[[], None] | None = None,
+) -> threading.Thread:
+    """Start a daemon thread that invokes ``on_eof`` once stdin closes."""
+
+    callback = _default_stdin_eof_handler if on_eof is None else on_eof
+    # Capture stdin on the caller thread so patched test streams stay deterministic.
+    stream = getattr(sys.stdin, "buffer", sys.stdin)
+
+    def _monitor() -> None:
+        """Drain stdin in bounded chunks until EOF or closure, then trigger callback."""
+
+        if stream is not None:
+            try:
+                while stream.read(4096):
+                    pass
+            except (OSError, ValueError):
+                # Closed descriptors or broken pipes indicate the parent process exited.
+                pass
+        callback()
+
+    thread = threading.Thread(
+        target=_monitor,
+        name="harnest-stdin-watchdog",
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
+def _load_configured_server(args: Any) -> tuple[Any, ServerConfig]:
+    """Resolve full server policy, validate TLS material, and construct the app."""
 
     server = load_server_config(args.artifact / SERVER_CONFIG_FILENAME)
     server = server.with_overrides(
@@ -833,28 +1431,53 @@ def _load_server(args: Any) -> tuple[Any, Any]:
         request_timeout_seconds=args.request_timeout,
         max_concurrent_requests=args.max_concurrency,
         allow_remote=args.allow_remote,
+        tls_cert_file=getattr(args, "ssl_certfile", None),
+        tls_key_file=getattr(args, "ssl_keyfile", None),
+        tls_ca_certs=getattr(args, "ssl_ca_certs", None),
+        tls_client_auth=getattr(args, "ssl_client_auth", None),
     )
     http = server.http
     if not http.allow_remote and http.host not in {"127.0.0.1", "::1", "localhost"}:
         raise ServerConfigError(
             "non-loopback binds require http.allowRemote: true in server.yaml"
         )
+    _validate_tls_files(server.tls)
     application = _create_server_app(args, server)
-    return application, http
+    return application, server
+
+
+def _load_server(args: Any) -> tuple[Any, HTTPServerConfig]:
+    """Resolve server defaults and transport opt-ins before constructing the app."""
+
+    application, server = _load_configured_server(args)
+    return application, server.http
 
 
 def _create_server_app(args: Any, server: Any) -> Any:
     """Capture CLI workspace capabilities only for the local Playground."""
 
-    from .playground import playground_assets
-
     directory = getattr(args, "playground_assets", None)
+    playground_override = getattr(args, "playground", None)
+    # Skip importing playground modules on production launches without CLI assets.
+    if directory is None:
+        return _create_configured_app(
+            args.artifact,
+            server,
+            False,
+            playground_override=playground_override,
+        )
+    from .playground import playground_assets
     from .playground_authoring import authoring_workspace
 
-    root = getattr(args, "authoring_root", None) if directory is not None else None
+    root = getattr(args, "authoring_root", None)
     eval_root = _local_eval_root(directory, server.http)
     with playground_assets(directory), authoring_workspace(root, eval_root=eval_root):
-        return _create_configured_app(args.artifact, server, directory is not None)
+        return _create_configured_app(
+            args.artifact,
+            server,
+            True,
+            playground_override=playground_override,
+        )
 
 
 def _local_eval_root(directory: Path | None, http: HTTPServerConfig) -> Path | None:
@@ -866,14 +1489,27 @@ def _local_eval_root(directory: Path | None, http: HTTPServerConfig) -> Path | N
     return Path(value) if value else None
 
 
-def _create_configured_app(artifact: Path, server: Any, development: bool) -> Any:
+def _create_configured_app(
+    artifact: Path,
+    server: Any,
+    development: bool,
+    *,
+    playground_override: bool | None = None,
+) -> Any:
     """Apply the compiled HTTP policy without making UI a production dependency."""
 
-    from .playground import playground_available
     from .server_concurrency import install_concurrency_limit
 
+    del development
     http = server.http
-    playground_enabled = development and server.playground.enabled
+    # Explicit CLI --playground/--no-playground overrides server.yaml; compiled
+    # production artifacts default server.playground.enabled to False while
+    # local `harnest serve` passes --playground unless the project set it.
+    playground_enabled = (
+        playground_override
+        if playground_override is not None
+        else server.playground.enabled
+    )
     app = create_fastapi_app(
         artifact,
         bind_host=http.host,
@@ -884,6 +1520,8 @@ def _create_configured_app(artifact: Path, server: Any, development: bool) -> An
         openapi_enabled=server.openapi,
         live_enabled=server.live,
         agui_enabled=server.agui,
+        a2a_enabled=server.a2a,
+        framework_server=server.framework_server,
         agent_principal_required=server.agent_principal == "required",
     )
     # The cap lives in the app rather than uvicorn so it counts in-flight
@@ -891,7 +1529,7 @@ def _create_configured_app(artifact: Path, server: Any, development: bool) -> An
     install_concurrency_limit(
         app,
         http.max_concurrent_requests,
-        playground_enabled=playground_enabled and playground_available(),
+        playground_enabled=playground_enabled and _playground_assets_available(),
     )
     return app
 
@@ -900,8 +1538,10 @@ def _serve_command(args: Any) -> int:
     """Serve a compiled artifact after validating its network exposure policy."""
 
     try:
+        from ._eval_components import command_selection
+
         with command_selection(args):
-            app, http = _load_server(args)
+            app, server = _load_configured_server(args)
         import uvicorn
     except (
         AgentRuntimeError,
@@ -913,9 +1553,15 @@ def _serve_command(args: Any) -> int:
     ) as exc:
         print(f"harnest-agent: {exc}", file=sys.stderr)
         return 2
+    http = server.http
     from .runtime_openapi import announce_openapi
 
-    announce_openapi(app, host=http.host, port=http.port)
+    # Advertise https:// only when TLS certificate material is active on the listener.
+    scheme = "https" if server.tls.enabled else "http"
+    announce_openapi(app, host=http.host, port=http.port, scheme=scheme)
+    # Start parent-EOF watchdog only after config validation succeeds so errors exit cleanly.
+    if _watch_stdin_enabled(args):
+        _start_stdin_watchdog()
     uvicorn.run(
         app,
         host=http.host,
@@ -928,6 +1574,7 @@ def _serve_command(args: Any) -> int:
         # Dynamic session and asset paths contain opaque private identifiers;
         # Harnest's structured telemetry remains the privacy-safe request signal.
         access_log=False,
+        **_uvicorn_ssl_kwargs(server.tls),
     )
     return 0
 
@@ -1112,6 +1759,7 @@ __all__ = [
     "AgentExecutionTimeout",
     "AgentInfo",
     "AgentRuntimeError",
+    "AppRuntime",
     "InvocationRequest",
     "InvocationResult",
     "NoCustomerFacingOutputError",
@@ -1122,6 +1770,7 @@ __all__ = [
     "SessionMessage",
     "SessionRecord",
     "create_fastapi_app",
+    "is_compiling",
     "load_agent_card",
     "load_compiled_agent",
     "load_framework_app",

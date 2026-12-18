@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import PurePosixPath
 from types import UnionType
-from typing import Annotated, Any, Union, get_args, get_origin
+from typing import Annotated, Any, Literal, Union, get_args, get_origin
 
 
 _ASSET_STORE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9._~-]{0,63}$")
@@ -21,12 +21,17 @@ class Stored:
     ``expires_in`` controls the model-facing URL lifetime. ``retention``
     controls stored-byte lifetime; the two durations are deliberately
     independent.
+
+    The model sees the file once, and can open it again when it needs to.
+    ``show="always"`` sends it with every later model call, which costs its
+    tokens each time.
     """
 
     store: str = "default"
     path: str | None = None
     expires_in: float = 60
     retention: timedelta | None = None
+    show: Literal["once", "always"] = "once"
 
     def __post_init__(self) -> None:
         if (
@@ -41,6 +46,8 @@ class Stored:
             if not isinstance(self.retention, timedelta):
                 raise TypeError("retention must be a datetime.timedelta")
             _positive_duration(self.retention.total_seconds(), "retention")
+        if self.show not in ("once", "always"):
+            raise ValueError('stored media show must be "once" or "always"')
 
     def __get_pydantic_json_schema__(self, core_schema: Any, handler: Any) -> Any:
         """Publish non-secret policy so clients can understand the contract."""

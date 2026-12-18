@@ -50,6 +50,13 @@ class StoredMediaReference:
     store: str
     asset_id: str
     expires_in: float
+    always: bool = False
+
+    @property
+    def policy(self) -> Stored:
+        """Rebuild the part of the authored policy that a reference carries."""
+
+        return Stored(self.store, expires_in=self.expires_in, show="always" if self.always else "once")
 
     def __repr__(self) -> str:
         return (
@@ -184,18 +191,21 @@ def stored_media_reference(value: Any) -> StoredMediaReference | None:
         return None
     if not isinstance(asset_id, str) or not asset_id:
         return None
-    return StoredMediaReference(kind, store, asset_id, policy)
+    expires_in, always = policy
+    return StoredMediaReference(kind, store, asset_id, expires_in, always)
 
 
-def _stored_policy(value: Any) -> float | None:
+def _stored_policy(value: Any) -> tuple[float, bool] | None:
     """Parse one strict non-secret delivery policy marker."""
 
-    if not isinstance(value, Mapping) or set(value) != {"expiresIn"}:
+    if not isinstance(value, Mapping) or not {"expiresIn"} <= set(value) <= {"expiresIn", "show"}:
         return None
     expires_in = value.get("expiresIn")
     if isinstance(expires_in, bool) or not isinstance(expires_in, (int, float)):
         return None
-    return float(expires_in) if expires_in > 0 else None
+    if expires_in <= 0 or value.get("show", "always") != "always":
+        return None
+    return float(expires_in), "show" in value
 
 
 def stored_media_references(value: Any) -> tuple[StoredMediaReference, ...]:
@@ -226,8 +236,16 @@ def stored_reference_value(value: Any, policy: Stored) -> dict[str, Any]:
     if not isinstance(reference, dict) or not isinstance(reference.get("assetId"), str):
         raise StoredMediaError("stored media did not produce an asset reference")
     reference.pop("data", None)
-    reference[_POLICY_KEY] = {"expiresIn": policy.expires_in}
-    return reference
+    return {**reference, **stored_media_marker(policy)}
+
+
+def stored_media_marker(policy: Stored) -> dict[str, Any]:
+    """Return the private delivery policy that travels with one reference."""
+
+    marker: dict[str, Any] = {"expiresIn": policy.expires_in}
+    if policy.show == "always":
+        marker["show"] = policy.show
+    return {_POLICY_KEY: marker}
 
 
 def sanitize_stored_media(value: Any) -> Any:
@@ -247,25 +265,32 @@ def sanitize_stored_media(value: Any) -> Any:
 def model_uses_stored(model: type[BaseModel]) -> bool:
     """Return whether a Pydantic contract contains any ``Stored`` field."""
 
-    seen: set[type[BaseModel]] = set()
+    return bool(stored_policies(model))
 
-    def inspect_annotation(annotation: Any, metadata: tuple[Any, ...] = ()) -> bool:
-        if any(isinstance(item, Stored) for item in metadata):
-            return True
+
+def stored_policies(model: type[BaseModel]) -> tuple[tuple[Any, Stored], ...]:
+    """Collect each ``Stored`` policy with its media type, however deep."""
+
+    seen: set[type[BaseModel]] = set()
+    found: list[tuple[Any, Stored]] = []
+
+    def inspect_annotation(annotation: Any, metadata: tuple[Any, ...] = ()) -> None:
+        found.extend((annotation, item) for item in metadata if isinstance(item, Stored))
         if get_origin(annotation) is Annotated:
             arguments = get_args(annotation)
-            return inspect_annotation(arguments[0], tuple(arguments[1:]))
-        if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+            inspect_annotation(arguments[0], tuple(arguments[1:]))
+        elif isinstance(annotation, type) and issubclass(annotation, BaseModel):
             if annotation in seen:
-                return False
+                return
             seen.add(annotation)
-            return any(
+            for field in annotation.model_fields.values():
                 inspect_annotation(field.annotation, tuple(field.metadata))
-                for field in annotation.model_fields.values()
-            )
-        return any(inspect_annotation(item) for item in get_args(annotation))
+        else:
+            for item in get_args(annotation):
+                inspect_annotation(item)
 
-    return inspect_annotation(model)
+    inspect_annotation(model)
+    return tuple(found)
 
 
 async def _stage_value(
@@ -434,6 +459,8 @@ __all__ = [
     "StoredMediaStage",
     "sanitize_stored_media",
     "model_uses_stored",
+    "stored_media_marker",
+    "stored_policies",
     "stage_stored_media",
     "stage_stored_media_transaction",
     "stored_reference_value",

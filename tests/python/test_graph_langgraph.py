@@ -135,7 +135,8 @@ class LangGraphBackendTests(unittest.IsolatedAsyncioTestCase):
             build_agent(definition, middleware=(middleware,))
 
         configured = create.call_args.kwargs["middleware"]
-        self.assertEqual(configured[1:], [middleware])
+        # Harnest's scope comes first and its file boundary last.
+        self.assertEqual(configured[1:-1], [middleware])
         self.assertEqual(
             type(configured[0]).__name__, "HarnestAgentScopeMiddleware"
         )
@@ -159,7 +160,7 @@ class LangGraphBackendTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(middleware.agent_name, "researcher")
         configured = create.call_args.kwargs["middleware"]
-        self.assertEqual(configured[1:], [bound])
+        self.assertEqual(configured[1:-1], [bound])
         self.assertEqual(
             type(configured[0]).__name__, "HarnestAgentScopeMiddleware"
         )
@@ -641,9 +642,9 @@ class LangGraphBackendTests(unittest.IsolatedAsyncioTestCase):
             visited.append("right")
             return f"{value}-right"
 
-        def after(value: str) -> str:
+        def after(value: dict[str, str]) -> str:
             visited.append("after")
-            return f"{value}-done"
+            return f"{value['left']}, {value['right']}, done"
 
         graph = Graph(
             name="parallel_join",
@@ -664,10 +665,7 @@ class LangGraphBackendTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertCountEqual(visited[:2], ["left", "right"])
         self.assertEqual(visited[2:], ["after"])
-        self.assertIn(
-            result["value"],
-            {"start-left-done", "start-right-done"},
-        )
+        self.assertEqual(result["value"], "start-left, start-right, done")
 
     async def test_native_pregel_is_validated_and_passed_through(self):
         from harnest.frameworks.langgraph.lowering import build_graph

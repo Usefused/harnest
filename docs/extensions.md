@@ -101,9 +101,11 @@ Without one, the standalone runtime installs its bounded process-local default;
 other named stores remain available. Inline media without `Stored(...)` is
 transient and does not use any asset store. Production implementations must
 preserve opaque identifiers, authenticated user-and-session isolation, atomic
-streamed writes, bounded reads, retention, and deletion. A storage used to send
-durable media to a model also implements `AssetURLStorage`, generating a fresh
-signed URL only at the model-call boundary. ADK and LangGraph checkpoints
+streamed writes, bounded reads, retention, and deletion. A storage may also
+implement `AssetURLStorage`, generating a fresh signed URL only at the
+model-call boundary. Without it, Harnest sends the bytes of files up to 3 MB for
+images and 20 MB for other types. Either way the model sees a file once and reopens
+it with a tool; see [multimodal-content.md](multimodal-content.md). ADK and LangGraph checkpoints
 retain the scoped reference, not the URL or bytes. See
 [Store and retrieve media](https://usefused.com/docs/harnest/build/models-and-libraries/store-and-retrieve-media).
 
@@ -333,6 +335,15 @@ queued-work behavior, and complete examples.
           permissions=principal.claims.get("permissions", ())
       )
   ```
+- `before_create_session(context, request)` (`@lifecycle.session.before_create`)
+  inspects or transforms `SessionCreateRequest` (`state`, `server_state`,
+  `ttl_seconds`, `hidden`) with verified `SessionPolicyContext.claims` without
+  changing `session_id` or `user_id`.
+- `before_list_sessions(context, query)` (`@lifecycle.session.before_list`)
+  inspects or transforms `SessionListQuery` (`include_hidden`) with verified
+  `SessionPolicyContext.claims` without changing `user_id`.
+- `session_created(info, record)` (`@lifecycle.session.created`) observes
+  committed sessions after creation.
 - `before_invoke(context, request)` pipelines `InvocationRequest` values.
 - `on_event(context, event)` pipelines runtime events; return `DROP_EVENT` to
   suppress one.
@@ -340,19 +351,25 @@ queued-work behavior, and complete examples.
   result is already public, so its after hook is observational.
 - `on_error(context, error)` observes failures. Observer failures never replace
   the primary error.
-- `before_model(context, request)` receives neutral `ModelCallRequest`; return a
+- `before_model(context, request)` receives `ModelLifecycleContext` (exposing
+  verified `claims`, `metadata`, public `state`, and `server_state`) and neutral
+  `ModelCallRequest` (`model`, `messages`, `tools`, `system_directives`, plus
+  `.with_model`, `.hide_tools`, `.allow_tools`, `.append_directive`); return a
   replacement, `ModelCallResponse` to short-circuit, or `None`.
 - `after_model(context, response)` pipelines neutral `ModelCallResponse`.
 - `on_model_error(context, error)` observes model failures without masking them.
 
 Managed ADK and LangGraph agents lower portable model listeners through native
-model callbacks/middleware while keeping provider request types private. The v1
-portable contract transforms visible text or short-circuits a call; it cannot
-add/remove messages, change roles, or switch a LangGraph model. Native opaque
-fields, tool calls, metadata, usage, IDs, and structured output are preserved.
-Use a native decorator for structural control. Arbitrary advanced native model
-calls do not receive portable hooks automatically; configure Harnest's LiteLLM
-lifecycle or a native plugin/middleware explicitly.
+model callbacks/middleware while keeping provider request types private. Both
+frameworks support message text edits, monotonic tool visibility narrowing (with
+defense-in-depth tool-execution blocking for hidden tools), per-call model
+overrides (`str`, `ModelConnector`, or framework model), per-call
+`system_directives` (never persisted to agent definitions or session state), and
+short-circuiting. Native opaque fields, tool calls, metadata, usage, IDs, and
+structured output are preserved. Use a native framework extension only when
+direct SDK internals are required. Arbitrary advanced native model calls do not
+receive portable hooks automatically; configure Harnest's LiteLLM lifecycle or a
+native plugin/middleware explicitly.
 
 ## Framework extensions
 

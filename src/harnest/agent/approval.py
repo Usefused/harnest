@@ -19,6 +19,7 @@ from threading import Lock
 from typing import TYPE_CHECKING, Any, Iterator, Literal, TypeVar
 
 from .._annotations import preserve_wrapped_annotations
+from .._tool_call import current_tool_call_id
 from ..logging import get_logger
 
 if TYPE_CHECKING:
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
 
 F = TypeVar("F", bound=Callable[..., Any])
 Decision = Literal["approve", "deny"]
+OnDeny = Literal["tell_model", "end_run"]
 
 _POLICY_ATTRIBUTE = "__harnest_approval__"
 _WRAPPED_ATTRIBUTE = "__harnest_approval_wrapped__"
@@ -45,7 +47,13 @@ class ApprovalEnforcementError(ApprovalError):
 
 
 class ApprovalDenied(ApprovalEnforcementError):
-    """Raised inside a suspended execution when its principal denies the call."""
+    """Raised inside a suspended execution when its principal denies the call.
+
+    Code that calls a protected tool always receives this error. When the model
+    made the call, ``on_deny`` decides whether the model is told or the run ends.
+    """
+
+    on_deny: OnDeny = "tell_model"
 
 
 class ApprovalExpired(ApprovalEnforcementError):
@@ -60,6 +68,7 @@ class ApprovalPolicy:
     timeout_seconds: int = 900
     on_timeout: Literal["deny"] = "deny"
     tools: tuple[str, ...] | None = None
+    on_deny: OnDeny = "tell_model"
 
     def __post_init__(self) -> None:
         if not isinstance(self.message, str) or not self.message.strip():
@@ -68,6 +77,8 @@ class ApprovalPolicy:
             raise ValueError("approval timeout_seconds must be a positive integer")
         if self.on_timeout != "deny":
             raise ValueError("approval on_timeout currently supports only 'deny'")
+        if self.on_deny not in {"tell_model", "end_run"}:
+            raise ValueError("approval on_deny must be 'tell_model' or 'end_run'")
         if self.tools is not None:
             _validate_tool_names(self.tools)
 
@@ -517,14 +528,20 @@ def require_human_approval(
     timeout_seconds: int = 900,
     on_timeout: Literal["deny"] = "deny",
     tools: Sequence[str] | None = None,
+    on_deny: OnDeny = "tell_model",
 ) -> Callable[[F], F]:
-    """Declare that a tool or MCP ``client()`` factory requires approval."""
+    """Declare that a tool or MCP ``client()`` factory requires approval.
+
+    After a denial the tool does not run. By default the model is told, so it
+    can answer the user. ``on_deny="end_run"`` stops the run instead.
+    """
 
     policy = ApprovalPolicy(
         message=message,
         timeout_seconds=timeout_seconds,
         on_timeout=on_timeout,
         tools=tuple(tools) if tools is not None else None,
+        on_deny=on_deny,
     )
 
     def decorate(function: F) -> F:
@@ -546,12 +563,16 @@ async def request_human_approval(
     arguments: Mapping[str, Any] | None = None,
     timeout_seconds: int = 900,
     on_timeout: Literal["deny"] = "deny",
+    on_deny: OnDeny = "tell_model",
 ) -> AsyncIterator[None]:
     """Protect only the dynamic operation inside this asynchronous block.
 
     Callers may evaluate policy or risk before entering the block. The approval
     is bound to a stable action name and canonical arguments, while the block
     boundary lets Harnest audit whether the approved operation completed.
+
+    A denial raises ``ApprovalDenied`` at the start of the block. Unless the tool
+    handles it, ``on_deny`` decides whether the model is told or the run ends.
     """
 
     _validate_dynamic_action(action)
@@ -561,6 +582,7 @@ async def request_human_approval(
         message=message,
         timeout_seconds=timeout_seconds,
         on_timeout=on_timeout,
+        on_deny=on_deny,
     )
     grant = await _authorize(
         "dynamic", action, _bound_arguments(arguments or {}), policy
@@ -587,6 +609,10 @@ def wrap_approved_tool(function: F) -> F:
     policy = approval_policy(function)
     if policy is None or getattr(function, _WRAPPED_ATTRIBUTE, False):
         return function
+    from ..tool_lifecycle import awaitable_tool
+
+    target = awaitable_tool(function)
+
     @functools.wraps(function)
     async def async_call(*args: Any, **kwargs: Any) -> Any:
         from ..agent_principal import require_capability
@@ -597,10 +623,10 @@ def wrap_approved_tool(function: F) -> F:
         arguments = bind_tool_arguments(function, args, kwargs)
         grant = await _authorize("tool", function.__name__, arguments, policy)
         try:
-            if inspect.iscoroutinefunction(function):
-                result = await function(*args, **kwargs)
+            if inspect.iscoroutinefunction(target):
+                result = await target(*args, **kwargs)
             else:
-                result = function(*args, **kwargs)
+                result = target(*args, **kwargs)
             if inspect.isawaitable(result):
                 result = await result
         except BaseException:
@@ -667,15 +693,40 @@ async def _authorize(
         message=_render_message(policy.message, arguments),
         policy=policy,
     )
-    if interactive():
-        answer=await wait("approval",challenge.action,policy.timeout_seconds,
-            public={"action":challenge.action,"message":challenge.message},binding=challenge.argument_hash)
-        if answer!="approve":
-            raise ApprovalDenied("approval was denied")
+    try:
+        if interactive():
+            # Without a model's tool call, as in a graph step, nobody can be told.
+            answer=await wait("approval",challenge.action,policy.timeout_seconds,
+                public={"action":challenge.action,"message":challenge.message},binding=challenge.argument_hash,
+                end_on_deny=policy.on_deny=="end_run" or current_tool_call_id() is None)
+            if answer!="approve":
+                raise ApprovalDenied("approval was denied")
+            return None
+        if execution is None:
+            raise ApprovalEnforcementError(f"{kind} {name!r} requires the managed Harnest approval runtime")
+        return await execution.authorize(challenge)
+    except ApprovalDenied as error:
+        # Only this frame knows the policy of the call that was denied.
+        error.on_deny = policy.on_deny
+        raise
+
+
+def denial_result(error: BaseException) -> dict[str, str] | None:
+    """Return what the model reads after a denial, or ``None`` to end the run.
+
+    Adapters call this only where the model made the call. Authored code must
+    keep receiving the exception, or it could continue as if the tool had run.
+    """
+
+    if not isinstance(error, ApprovalDenied) or error.on_deny != "tell_model":
         return None
-    if execution is None:
-        raise ApprovalEnforcementError(f"{kind} {name!r} requires the managed Harnest approval runtime")
-    return await execution.authorize(challenge)
+    return {
+        "status": "denied",
+        "message": (
+            "The user did not approve this action, so it was not carried out. "
+            "Do not try it again unless the user asks for it."
+        ),
+    }
 
 
 def bind_tool_arguments(

@@ -25,6 +25,13 @@ Claims must be selected non-secret facts. Credentials are named opaque values;
 their mapping and material are redacted. Later authentication listeners may
 replace the principal only without changing `user_id`.
 
+To read the active verified caller inside lifecycle hooks or custom
+`SessionStore` code where no `ConnectionContext` is passed, call
+`harnest.auth.active_principal()`. It returns an `AuthPrincipal` with verified
+`user_id` and frozen `claims` (with `credentials` stripped so secret material
+stays inside `CredentialProvider` / `context.credentials`), or `None` outside an
+authenticated request or after revocation.
+
 ## Resolution
 
 `CredentialRequest` exposes:

@@ -33,13 +33,15 @@ type AgentConfig struct {
 // Scalar values retain exact environment references; the server decoder owns
 // their type/range validation and resolves references only at runtime startup.
 type AgentServerSettings struct {
-	AGUI           any                      `yaml:"agui,omitempty" json:"agui,omitempty"`
-	OpenAPI        any                      `yaml:"openapi,omitempty" json:"openapi,omitempty"`
-	Live           any                      `yaml:"live,omitempty" json:"live,omitempty"`
-	AgentPrincipal any                      `yaml:"agentPrincipal,omitempty" json:"agentPrincipal,omitempty"`
-	HTTP           *AgentHTTPSettings       `yaml:"http,omitempty" json:"http,omitempty"`
-	Limits         *AgentServerLimits       `yaml:"limits,omitempty" json:"limits,omitempty"`
-	Playground     *AgentPlaygroundSettings `yaml:"playground,omitempty" json:"playground,omitempty"`
+	A2A             any                      `yaml:"a2a,omitempty" json:"a2a,omitempty"`
+	AGUI            any                      `yaml:"agui,omitempty" json:"agui,omitempty"`
+	FrameworkServer any                      `yaml:"frameworkServer,omitempty" json:"frameworkServer,omitempty"`
+	OpenAPI         any                      `yaml:"openapi,omitempty" json:"openapi,omitempty"`
+	Live            any                      `yaml:"live,omitempty" json:"live,omitempty"`
+	AgentPrincipal  any                      `yaml:"agentPrincipal,omitempty" json:"agentPrincipal,omitempty"`
+	HTTP            *AgentHTTPSettings       `yaml:"http,omitempty" json:"http,omitempty"`
+	Limits          *AgentServerLimits       `yaml:"limits,omitempty" json:"limits,omitempty"`
+	Playground      *AgentPlaygroundSettings `yaml:"playground,omitempty" json:"playground,omitempty"`
 }
 
 type AgentHTTPSettings struct {

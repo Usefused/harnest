@@ -1,0 +1,13 @@
+import { s, task } from "@harnest/unit";
+
+export default task({
+  description: "Perform one durable {{words .Name}} operation.",
+  queue: "default",
+  maxRetries: 3,
+  input: {
+    payload: s.string("What to process"),
+  },
+  async run(ctx, input) {
+    return { payload: input.payload, status: "completed" };
+  },
+});

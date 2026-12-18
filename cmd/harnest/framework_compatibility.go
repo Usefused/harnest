@@ -10,8 +10,8 @@ import (
 )
 
 // frameworkCompatibility is the compiled runtime dependency contract owned by
-// this release. It includes the selected framework and built-in store drivers,
-// while agent-selected model/provider packages remain project dependencies.
+// this release. It includes the selected framework packages, while optional
+// store drivers and agent-selected model/provider packages remain opt-in.
 // Values come from the embedded catalogue of default frameworks.
 type frameworkCompatibility struct {
 	RuntimeRequirements []string

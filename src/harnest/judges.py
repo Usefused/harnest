@@ -82,11 +82,25 @@ def _json_mapping(value: Any) -> dict[str, Any]:
     raise TypeError("judge state must be JSON compatible")
 
 
-def _validate_model(rubric: str | None, max_tokens: int) -> None:
+# A score is one number. A decision answers every question in one JSON object, so
+# its default grows with the questions, up to the largest limit a caller may set.
+_SCORE_TOKENS = 64
+_QUESTION_TOKENS = 48
+_MAX_TOKENS = 2048
+
+
+def _decision_tokens(questions: int) -> int:
+    """Leave room for every answer when the author did not choose a limit."""
+    return min(_MAX_TOKENS, _SCORE_TOKENS + _QUESTION_TOKENS * questions)
+
+
+def _validate_model(rubric: str | None, max_tokens: int | None) -> None:
     """Reject invalid model declarations before loading credentials."""
     if rubric is not None and (not isinstance(rubric, str) or not rubric.strip()):
         raise ValueError("judge rubric must be nonempty text")
-    if type(max_tokens) is not int or not 1 <= max_tokens <= 2048:
+    if max_tokens is None:
+        return
+    if type(max_tokens) is not int or not 1 <= max_tokens <= _MAX_TOKENS:
         raise ValueError("invalid judge token limit")
 
 
@@ -175,7 +189,7 @@ class Judge:
         self,
         model: str | None = None,
         rubric: str | None = None,
-        max_tokens: int = 64,
+        max_tokens: int | None = None,
         *,
         version: str = "1",
         timeout_seconds: float = 10,
@@ -203,16 +217,18 @@ class Judge:
 
     @property
     def max_tokens(self) -> int:
-        """Return the completion limit used across all calls."""
-        return self._max_tokens
+        """Return the completion limit of a score, and of decisions if it was set."""
+        return _SCORE_TOKENS if self._max_tokens is None else self._max_tokens
 
-    async def _request(self, instructions: str, payload: str, timeout: float) -> Any:
+    async def _request(
+        self, instructions: str, payload: str, timeout: float, max_tokens: int
+    ) -> Any:
         """Use the shared transport without tool, history or retry side effects."""
         litellm = await asyncio.to_thread(import_module, "litellm")
         response = await FrameworkToolClient(litellm).acompletion(
             **self._connector.completion_args,
             model=self.model,
-            max_tokens=self.max_tokens,
+            max_tokens=max_tokens,
             timeout=timeout,
             num_retries=0,
             messages=[
@@ -227,6 +243,8 @@ class Judge:
         state: Mapping[str, Any],
         contract: str,
         timeout: float | None = None,
+        *,
+        max_tokens: int | None = None,
     ) -> Any:
         """Bound direct calls too and keep rejected content out of public exceptions."""
         if not isinstance(state, Mapping):
@@ -244,7 +262,11 @@ class Judge:
         payload = json.dumps(state, default=_json_mapping, allow_nan=False)
         try:
             raw = await asyncio.wait_for(
-                self._request(instructions, payload, limit), limit
+                self._request(
+                    instructions, payload, limit,
+                    self.max_tokens if max_tokens is None else max_tokens,
+                ),
+                limit,
             )
         except asyncio.TimeoutError:
             raise DecisionTimeoutError("judge timed out") from None
@@ -289,6 +311,7 @@ class Judge:
             request.state,
             "Return only a JSON object mapping each question key to its scalar answer. "
             "Answer exactly these questions: " + json.dumps(spec),
+            max_tokens=_decision_tokens(len(spec)) if self._max_tokens is None else None,
         )
         if not isinstance(values, dict) or values.keys() != spec.keys():
             raise DecisionValidationError(

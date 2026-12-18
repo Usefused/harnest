@@ -3,6 +3,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,7 +36,7 @@ func dispatch(args []string) (int, error) {
 		return waitAgent(tool)
 	}
 	if helpRequested(args) {
-		fmt.Println("Usage: agent [--runtime PATH] [--server-config FILE] serve|run [OPTIONS]\n\n--runtime PATH        Attach the exact runtime pack used at compilation\n--server-config FILE Override packaged server settings for this process\n\nUse HARNEST_AGENT_RUNTIME for a default attachment and HARNEST_AGENT_CACHE\nto choose the shared runtime cache. Pass serve --help or run --help for command options.")
+		fmt.Println("Usage: agent [--runtime PATH] [--server-config FILE] [--watch-stdin] serve|run [OPTIONS]\n\n--runtime PATH        Attach the exact runtime pack used at compilation\n--server-config FILE Override packaged server settings for this process\n--watch-stdin         Terminate the agent process group when stdin closes (or set HARNEST_WATCH_STDIN=1)\n\nUse HARNEST_AGENT_RUNTIME for a default attachment and HARNEST_AGENT_CACHE\nto choose the shared runtime cache. Pass serve --help or run --help for command options.")
 		return 0, nil
 	}
 	return launch(args)
@@ -43,35 +44,96 @@ func dispatch(args []string) (int, error) {
 
 type options struct {
 	runtime, server string
+	watchStdin      bool
 	args            []string
 }
 
 // parseOptions owns only launcher flags before the runtime subcommand.
 func parseOptions(args []string) (options, error) {
-	result := options{runtime: os.Getenv("HARNEST_AGENT_RUNTIME")}
+	result := options{
+		runtime:    os.Getenv("HARNEST_AGENT_RUNTIME"),
+		watchStdin: watchStdinEnv(os.Getenv("HARNEST_WATCH_STDIN")),
+	}
 	for len(args) > 0 {
 		name, value, equal := strings.Cut(args[0], "=")
+		// Handle the boolean watchdog flag without consuming the following argument.
+		if name == "--watch-stdin" {
+			enabled, err := parseBoolOption(name, value, equal)
+			if err != nil {
+				return result, err
+			}
+			result.watchStdin, args = enabled, args[1:]
+			continue
+		}
+		// Stop once a non-launcher token is reached so runtime subcommand flags pass through intact.
 		if name != "--runtime" && name != "--server-config" {
 			break
 		}
-		args = args[1:]
-		if !equal {
-			if len(args) == 0 {
-				return result, fmt.Errorf("%s requires a path", name)
-			}
-			value, args = args[0], args[1:]
-		}
-		if value == "" {
-			return result, fmt.Errorf("%s requires a path", name)
+		resolved, rest, err := parsePathOption(name, value, equal, args[1:])
+		if err != nil {
+			return result, err
 		}
 		if name == "--runtime" {
-			result.runtime = value
+			result.runtime = resolved
 		} else {
-			result.server = value
+			result.server = resolved
 		}
+		args = rest
 	}
 	result.args = args
 	return result, nil
+}
+
+// parsePathOption extracts a required path value from --flag=value or --flag value.
+func parsePathOption(name, value string, equal bool, rest []string) (string, []string, error) {
+	if !equal {
+		// Require an explicit path argument immediately after the flag name.
+		if len(rest) == 0 {
+			return "", nil, fmt.Errorf("%s requires a path", name)
+		}
+		value, rest = rest[0], rest[1:]
+	}
+	// Reject empty values such as --runtime= so missing overrides fail fast.
+	if value == "" {
+		return "", nil, fmt.Errorf("%s requires a path", name)
+	}
+	return value, rest, nil
+}
+
+// parseBoolOption parses an optional explicit boolean value for a boolean launcher flag.
+func parseBoolOption(name, value string, equal bool) (bool, error) {
+	// Bare --watch-stdin enables the watchdog.
+	if !equal {
+		return true, nil
+	}
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "1", "true":
+		return true, nil
+	case "0", "false":
+		return false, nil
+	default:
+		return false, fmt.Errorf("%s requires a boolean value (true, false, 1, or 0)", name)
+	}
+}
+
+// watchStdinEnv enables parent-stdin watching when HARNEST_WATCH_STDIN is set to 1 or true.
+func watchStdinEnv(value string) bool {
+	trimmed := strings.TrimSpace(value)
+	return trimmed == "1" || strings.EqualFold(trimmed, "true")
+}
+
+// watchStdin drains stdin in a background goroutine and closes the channel on EOF or read error.
+func watchStdin(stdin io.Reader) <-chan struct{} {
+	// Leave the channel nil when stdin watching is disabled so select never fires.
+	if stdin == nil {
+		return nil
+	}
+	closed := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, stdin)
+		close(closed)
+	}()
+	return closed
 }
 
 // launch verifies the attachment before importing any agent or dependency code.
@@ -112,7 +174,7 @@ func launch(args []string) (int, error) {
 	if err = overrideServer(opts.server, artifact); err != nil {
 		return 1, err
 	}
-	return runAgent(root, artifact, opts.args, metadata.Environment)
+	return runAgent(root, artifact, opts.args, metadata.Environment, opts.watchStdin)
 }
 
 // extractAttachedRuntime expands bundled objects only when no external attachment was selected.
@@ -159,7 +221,7 @@ func overrideServer(source, artifact string) error {
 }
 
 // runAgent connects terminal streams and leaves writable application state outside the cache.
-func runAgent(root, artifact string, args []string, defaults map[string]string) (int, error) {
+func runAgent(root, artifact string, args []string, defaults map[string]string, watch bool) (int, error) {
 	m, err := agentpack.ReadManifest(root)
 	if err != nil {
 		return 1, err
@@ -172,7 +234,12 @@ func runAgent(root, artifact string, args []string, defaults map[string]string) 
 			command.Env = append(command.Env, key+"="+value)
 		}
 	}
-	command.Stdin, command.Stdout, command.Stderr = os.Stdin, os.Stdout, os.Stderr
+	command.Stdout, command.Stderr = os.Stdout, os.Stderr
+	// When watching parent stdin for host death, keep the child off os.Stdin so reads never race.
+	if watch {
+		return waitAgentWithWatchdog(command, os.Stdin)
+	}
+	command.Stdin = os.Stdin
 	return waitAgent(command)
 }
 

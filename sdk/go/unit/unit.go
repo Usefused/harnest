@@ -1,7 +1,7 @@
-// Package unit declares Harnest tools, tasks, and cron jobs written in Go.
+// Package unit declares Harnest tools, tasks, cron jobs, and private hooks written in Go.
 //
-// Each file in an agent's tools/, tasks/, or cron/ folder declares one unit
-// with a package-level variable named after the file:
+// Each file in an agent's tools/, tasks/, cron/, or hooks/ folder declares one
+// unit with a package-level variable named after the file:
 //
 //	// Refund an order.
 //	var RefundOrder = unit.Tool(func(ctx *unit.Ctx, in RefundOrderInput) (any, error) {
@@ -29,14 +29,17 @@ const (
 	KindTask Kind = "task"
 	// KindCron is a scheduled job declared in cron/.
 	KindCron Kind = "cron"
+	// KindHook is a private host-invoked lifecycle or sidecar callback declared in hooks/.
+	KindHook Kind = "hook"
 )
 
-// Definition is one declared unit. Build it with Tool, Task, or Cron and
-// configure it with the chained option methods.
+// Definition is one declared unit. Build it with Tool, Task, Cron, Hook, or
+// HookFunc and configure it with the chained option methods.
 type Definition struct {
 	kind        Kind
 	description string
 	approval    string
+	endOnDeny   bool
 	durable     bool
 	timeout     time.Duration
 	queue       string
@@ -73,15 +76,45 @@ func Cron(schedule string, run func(*Ctx) (any, error)) *Definition {
 	return definition
 }
 
+// Hook declares a private host-invoked lifecycle or sidecar callback. Hooks
+// are never exposed to the model as tools. In must be a struct or a string-keyed
+// map whose JSON encoding is an object.
+func Hook[In any](run func(*Ctx, In) (any, error)) *Definition {
+	return typed(KindHook, run)
+}
+
+// HookFunc declares a private host-invoked callback that takes no input fields.
+func HookFunc(run func(*Ctx) (any, error)) *Definition {
+	definition := &Definition{kind: KindHook}
+	// Reject nil handlers during describe so compilation reports the file name.
+	if run == nil {
+		definition.problem("hook needs a function")
+		return definition
+	}
+	definition.handler = func(ctx *Ctx, _ json.RawMessage) (any, error) { return run(ctx) }
+	return definition
+}
+
+// validInputType verifies that In encodes as a JSON object for the unit kind.
+func validInputType(kind Kind, inputType reflect.Type) bool {
+	// Tools and tasks expose named fields to schemas, so they require structs.
+	if inputType.Kind() == reflect.Struct {
+		return true
+	}
+	// Private hooks may also accept dynamic string-keyed maps for generic payloads.
+	return kind == KindHook && inputType.Kind() == reflect.Map && inputType.Key().Kind() == reflect.String
+}
+
 // typed builds a definition whose handler decodes JSON input into In.
 func typed[In any](kind Kind, run func(*Ctx, In) (any, error)) *Definition {
 	definition := &Definition{kind: kind, inputType: reflect.TypeOf((*In)(nil)).Elem()}
+	// Reject nil handlers during describe so compilation fails with diagnostics.
 	if run == nil {
 		definition.problem(fmt.Sprintf("%s needs a function", kind))
 		return definition
 	}
-	if definition.inputType.Kind() != reflect.Struct {
-		// Models call tools with named arguments, so the input must be an object.
+	// Enforce object-shaped inputs matching the unit protocol contract.
+	if !validInputType(kind, definition.inputType) {
 		definition.problem(fmt.Sprintf("%s input must be a struct, got %s", kind, definition.inputType))
 	}
 	definition.handler = func(ctx *Ctx, raw json.RawMessage) (any, error) {
@@ -101,12 +134,23 @@ func (d *Definition) Description(text string) *Definition {
 	return d
 }
 
-// Approval makes Harnest ask a human before every call of this tool.
+// Approval makes Harnest ask a human before every call of this tool. After a
+// denial the tool does not run and the model is told, unless EndRunOnDeny is set.
 func (d *Definition) Approval(message string) *Definition {
 	if d.kind != KindTool {
 		d.problem("Approval is only available on tools")
 	}
 	d.approval = message
+	return d
+}
+
+// EndRunOnDeny stops the whole run when the human denies Approval. Without it,
+// the model is told about the denial and can answer the user.
+func (d *Definition) EndRunOnDeny() *Definition {
+	if d.kind != KindTool {
+		d.problem("EndRunOnDeny is only available on tools")
+	}
+	d.endOnDeny = true
 	return d
 }
 
@@ -127,7 +171,8 @@ func (d *Definition) Timeout(limit time.Duration) *Definition {
 
 // Queue sets the task queue for a task or cron job.
 func (d *Definition) Queue(name string) *Definition {
-	if d.kind == KindTool {
+	// Only queued workloads (tasks and cron jobs) belong to a task queue.
+	if d.kind != KindTask && d.kind != KindCron {
 		d.problem("Queue is only available on tasks and cron jobs")
 	}
 	d.queue = name
@@ -136,9 +181,11 @@ func (d *Definition) Queue(name string) *Definition {
 
 // MaxRetries sets how often a failed task or cron run is retried (0–100).
 func (d *Definition) MaxRetries(count int) *Definition {
-	if d.kind == KindTool {
+	// Only queued workloads (tasks and cron jobs) configure automatic retries.
+	if d.kind != KindTask && d.kind != KindCron {
 		d.problem("MaxRetries is only available on tasks and cron jobs")
 	}
+	// Enforce the protocol's documented retry bounds during describe.
 	if count < 0 || count > 100 {
 		d.problem("MaxRetries must be between 0 and 100")
 	}

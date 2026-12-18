@@ -477,7 +477,10 @@ class RepositoryUpgradeTests(unittest.TestCase):
             lock = json.loads((root / "harnest-packs.lock").read_text())
             self.assertEqual(lock, {"version": 2, "packs": {"acme": 2}, "claims": [], "resources": {"support/x": receipt}})
             self.assertFalse((root / "studio-packs.lock").exists())
-            self.assertFalse([a for a in plan_upgrade(root).actions if "packs.lock" in a.path])
+            current = plan_upgrade(root)
+            self.assertFalse([a for a in current.actions if "packs.lock" in a.path])
+            # Nothing is left to migrate, so the warning must not come back.
+            self.assertFalse([warning for warning in current.warnings if "Breaking change" in warning])
 
             # A Studio-only agent gets a new lock that holds just the receipts.
             (root / "harnest-packs.lock").unlink()

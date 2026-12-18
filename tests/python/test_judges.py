@@ -200,6 +200,23 @@ class JudgeTests(unittest.IsolatedAsyncioTestCase):
             {"input": [{"message": "Invoice"}]},
         )
 
+    async def test_default_token_limit_grows_with_the_questions(self):
+        questions = tuple(d.Predicate(f"skill_{index}", "Needed?") for index in range(30))
+        definition = d.DecisionDefinition("many", "1", questions)
+        answers = json.dumps({question.name: 0.5 for question in questions})
+        limits = []
+        for judge_options in ({}, {"max_tokens": 200}):
+            with patch.dict(os.environ, ENV, clear=True):
+                judge = judges.Judge(rubric="Rate", **judge_options)
+            client = AsyncMock(side_effect=[response(answers), response("0.8")])
+            with patch.dict(sys.modules, {"litellm": SimpleNamespace(acompletion=client)}):
+                await judge.evaluate(d.DecisionRequest(definition, {"input": "x"}))
+                await judge.score({"answer": "x"})
+            limits.append([call.kwargs["max_tokens"] for call in client.await_args_list])
+        self.assertGreater(limits[0][0], 1000)
+        self.assertEqual(limits[0][1], 64)
+        self.assertEqual(limits[1], [200, 200])
+
     async def test_reject_invalid_answers_without_leaking_content_or_routing(self):
         with patch.dict(os.environ, ENV):
             judge = judges.Judge(rubric="Score")

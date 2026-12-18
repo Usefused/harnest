@@ -113,3 +113,48 @@ func TestPortableConsoleScriptsRelocateQuotedInterpreterPaths(t *testing.T) {
 		t.Fatal("ordinary shell tool rewritten")
 	}
 }
+
+// TestRuntimeBuildPruneValidation rejects unknown prune profiles before touching output paths.
+func TestRuntimeBuildPruneValidation(t *testing.T) {
+	if err := agentpack.SupportedHost(); err != nil {
+		t.Skip(err)
+	}
+	output := filepath.Join(t.TempDir(), "pack")
+	_, _, err := executeForTest(t, defaultSystem(), "runtime", "build", "--agent", "unused", "--output", output, "--prune", "invalid")
+	if err == nil || !strings.Contains(err.Error(), "unsupported prune profile") {
+		t.Fatalf("unexpected error for invalid prune profile: %v", err)
+	}
+	if _, statErr := os.Stat(output); !os.IsNotExist(statErr) {
+		t.Fatal("invalid prune profile created output directory")
+	}
+	for _, profile := range []string{"", "none", "headless"} {
+		if _, valErr := (runtimePackOptions{agents: []string{"a"}, output: output, prune: profile}).validate(); valErr != nil {
+			t.Fatalf("valid prune profile %q rejected: %v", profile, valErr)
+		}
+	}
+}
+
+// TestMakeRuntimeBuildReportRecordsHeadlessPrune verifies non-default pruning is recorded without altering defaults.
+func TestMakeRuntimeBuildReportRecordsHeadlessPrune(t *testing.T) {
+	staging := t.TempDir()
+	distInfo := filepath.Join(staging, "packages", "demo-1.0.dist-info")
+	if err := os.MkdirAll(distInfo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	mustWriteEnvironmentFixture(t, filepath.Join(distInfo, "METADATA"), "Name: demo\nVersion: 1.0\n")
+	mustWriteEnvironmentFixture(t, filepath.Join(distInfo, "RECORD"), "")
+	defaultReport, err := makeRuntimeBuildReport(staging, runtimePackPlan{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if defaultReport.Prune != "" {
+		t.Fatalf("default report unexpectedly recorded prune %q", defaultReport.Prune)
+	}
+	headlessReport, err := makeRuntimeBuildReport(staging, runtimePackPlan{Prune: agentpack.PruneHeadless}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if headlessReport.Prune != "headless" {
+		t.Fatalf("headless report prune = %q, want headless", headlessReport.Prune)
+	}
+}

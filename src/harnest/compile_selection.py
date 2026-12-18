@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path, PurePosixPath
 import re
+import sys
 from typing import Any, Sequence
 
 import yaml
@@ -15,6 +16,9 @@ from .server_config import _UniqueKeyLoader
 FILENAME = "harnest-compile.yaml"
 REPORT = "harnest-build-report.json"
 _EXTRA = re.compile(r"[A-Za-z0-9]+([._-][A-Za-z0-9]+)*\Z")
+_FEEDBACK_PHASES = frozenset(
+    {"feedback_configure", "feedback_before", "feedback_after", "feedback_on_error"}
+)
 
 
 def read_compile_selection(root: Path) -> dict[str, Any]:
@@ -63,9 +67,14 @@ def _project_relative_path(value: str) -> Path:
 
 
 def write_compile_report(
-    directory: Path, selection: dict[str, Any] | None, listeners: Sequence[Any],
+    directory: Path,
+    selection: dict[str, Any] | None,
+    listeners: Sequence[Any],
+    *,
+    application: Any | None = None,
+    server: Any | None = None,
 ) -> None:
-    """Record artifact bytes and discovered policies for executable packaging."""
+    """Record artifact bytes and discovered capabilities for executable packaging."""
     if selection is None:
         return
     from ._eval_components import online_policies
@@ -77,11 +86,156 @@ def write_compile_report(
         relative = path.relative_to(directory).as_posix()
         files.append({"path": relative, "size": path.stat().st_size,
                       "reasons": ["authored source" if relative.startswith("source/") else "generated artifact"]})
-    report = {"version": 1, "kind": "agent", "selection": selection,
-              "onlineEvaluations": bool(online_policies(listeners)),
-              "logicalBytes": sum(item["size"] for item in files), "files": files,
-              "selectedRequirements": _selected_requirements(directory / "source", selection["extras"])}
+    report: dict[str, Any] = {
+        "version": 1,
+        "kind": "agent",
+        "selection": selection,
+        "onlineEvaluations": bool(online_policies(listeners)),
+        "logicalBytes": sum(item["size"] for item in files),
+        "files": files,
+        "selectedRequirements": _selected_requirements(directory / "source", selection["extras"]),
+    }
+    # Emit the full capability map whenever the compiled application is available
+    # so embedded executable packaging can prune unused optional subsystems safely.
+    if application is not None:
+        report.update(_report_capabilities(directory, listeners, application, server))
     (directory / REPORT).write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def _report_capabilities(
+    directory: Path,
+    listeners: Sequence[Any],
+    application: Any,
+    server: Any | None,
+) -> dict[str, bool]:
+    """Collect deterministic capability booleans for embedded executable pruning."""
+
+    framework_server = bool(getattr(server, "framework_server", False))
+    return {
+        "durability": _uses_durability(application),
+        "compiledUnits": getattr(application, "compiled_units", None) is not None,
+        "feedback": _uses_feedback(listeners, application),
+        "learning": getattr(application, "skill_learning", None) is not None,
+        "a2a": bool(getattr(server, "a2a", False)) or _uses_a2a(directory, application),
+        "agui": bool(getattr(server, "agui", False)),
+        "live": bool(getattr(server, "live", False)),
+        "sandboxes": _uses_sandboxes(application),
+        "skills": _uses_skills(application),
+        "mcp": _uses_mcp(directory, listeners, application),
+        "tasks": bool(getattr(application, "tasks", ())) or bool(getattr(application, "crons", ())),
+        "playground": bool(getattr(getattr(server, "playground", None), "enabled", False)),
+        "frameworkServer": framework_server,
+        "neutralServer": not framework_server,
+    }
+
+
+def _uses_durability(application: Any) -> bool:
+    """Report whether the compiled application activates checkpoints, durability, or marked work."""
+
+    has_marked = getattr(application, "_has_declared_marked_work", None)
+    # Dormant _configured_durability stays inactive unless checkpoints, active durability, or marked work exist.
+    return bool(
+        getattr(application, "checkpointer", None) is not None
+        or getattr(application, "durability_store", None) is not None
+        or (callable(has_marked) and has_marked())
+    )
+
+
+def _uses_feedback(listeners: Sequence[Any], application: Any) -> bool:
+    """Report whether any feedback lifecycle hook or FeedbackStore is registered."""
+
+    if any(getattr(item, "phase", None) in _FEEDBACK_PHASES for item in listeners):
+        return True
+    # Only inspect custom stores for FeedbackStore if feedback_types was loaded by authored code.
+    feedback_mod = sys.modules.get("harnest.feedback_types")
+    store_cls = getattr(feedback_mod, "FeedbackStore", None)
+    if not isinstance(store_cls, type):
+        return False
+    custom_stores = getattr(application, "custom_stores", {}) or {}
+    return any(isinstance(store, store_cls) for store in custom_stores.values())
+
+
+def _uses_a2a(directory: Path, application: Any) -> bool:
+    """Report whether the compiled tree or authored Python references RemoteAgent / harnest.a2a."""
+
+    if _tree_has_remote_agent(application):
+        return True
+    source_root = directory / "source"
+    if not source_root.is_dir():
+        return False
+    for path in source_root.rglob("*.py"):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if "harnest.a2a" in text or "RemoteAgent" in text:
+            return True
+    return False
+
+
+def _tree_has_remote_agent(application: Any) -> bool:
+    """Inspect managed definitions and lowered targets for RemoteAgent instances."""
+
+    from .agent_tree import walk_agent_tree
+
+    roots = (
+        getattr(application, "managed_definition", None),
+        getattr(application, "target", None),
+    )
+    for root in roots:
+        if root is None:
+            continue
+        for node in walk_agent_tree(root):
+            if _is_remote_agent(node):
+                return True
+            if any(_is_remote_agent(tool) for tool in getattr(node, "tools", ()) or ()):
+                return True
+    return False
+
+
+def _is_remote_agent(value: Any) -> bool:
+    """Match RemoteAgent objects or bound methods without importing harnest.a2a."""
+
+    candidate = getattr(value, "__self__", value)
+    cls = type(candidate)
+    return cls.__name__ == "RemoteAgent" and cls.__module__ == "harnest.a2a"
+
+
+def _uses_sandboxes(application: Any) -> bool:
+    """Report whether any agent in the application received sandbox grants."""
+
+    registry = getattr(application, "sandbox_registry", None)
+    grants = getattr(registry, "_agents", None)
+    return hasattr(grants, "values") and any(bool(item) for item in grants.values())
+
+
+def _uses_skills(application: Any) -> bool:
+    """Report whether any compiled agent scope exposes at least one skill source."""
+
+    registry = getattr(application, "skill_registry", None)
+    names = getattr(registry, "agent_names", ())
+    return any(bool(registry.scope(name).source_names) for name in names)
+
+
+def _uses_mcp(directory: Path, listeners: Sequence[Any], application: Any) -> bool:
+    """Report whether MCP clients, lifecycle hooks, or authored mcp/ modules exist."""
+
+    if any(str(getattr(item, "phase", "")).startswith("mcp_") for item in listeners):
+        return True
+    from .agent_tree import walk_agent_tree
+
+    root = getattr(application, "managed_definition", None)
+    if root is not None and any(
+        bool(getattr(node, "mcp", ())) for node in walk_agent_tree(root)
+    ):
+        return True
+    mcp_dir = directory / "source" / "mcp"
+    return mcp_dir.is_dir() and any(
+        path.is_file() and path.suffix == ".py" and not path.name.startswith("_")
+        for path in mcp_dir.iterdir()
+    )
 
 
 def _selected_requirements(root: Path, extras: list[str]) -> list[str]:

@@ -13,6 +13,11 @@ import tomllib
 
 H2_PATTERN = re.compile(r"^## .+$", re.MULTILINE)
 SEMVER_PATTERN = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:[.-][0-9A-Za-z.-]+)?$")
+HEADING_VERSION_PATTERN = re.compile(
+    r"^## (?:\[([0-9]+\.[0-9]+\.[0-9]+(?:[.-][0-9A-Za-z.-]+)?)\]"
+    r"|([0-9]+\.[0-9]+\.[0-9]+(?:[.-][0-9A-Za-z.-]+)?)(?:\s|\(|$))"
+)
+_SemverKey = tuple[int, int, int, int, tuple[tuple[int, int | str], ...]]
 
 
 class ChangelogError(ValueError):
@@ -38,6 +43,55 @@ def _matches_version_heading(heading: str, version: str) -> bool:
     return re.match(rf"^## {re.escape(version)}(?:\s|\(|$)", heading) is not None
 
 
+def _semver_key(version: str) -> _SemverKey:
+    """Convert a semantic version into a total-order key for active-line detection."""
+
+    core, sep, suffix = version.partition("-")
+    parts = core.split(".")
+    major, minor, patch = int(parts[0]), int(parts[1]), int(parts[2])
+    prerelease = [item for item in parts[3:] if item]
+    # Include hyphenated prerelease identifiers when present after the numeric core.
+    if sep and suffix:
+        prerelease.extend(item for item in suffix.split(".") if item)
+    # Final releases order above prereleases sharing the same major.minor.patch.
+    is_final = 0 if prerelease else 1
+    normalized = tuple(
+        (0, int(part)) if part.isdigit() else (1, part)
+        for part in prerelease
+    )
+    return (major, minor, patch, is_final, normalized)
+
+
+def _heading_semver(heading: str) -> _SemverKey | None:
+    """Parse a comparable semver key from a published release heading, if present."""
+
+    match = HEADING_VERSION_PATTERN.match(heading)
+    # Non-version headings such as Unreleased do not mark a release-line boundary.
+    if match is None:
+        return None
+    version = match.group(1) or match.group(2)
+    return _semver_key(version)
+
+
+def _active_release_headings(
+    headings: list[re.Match[str]],
+) -> list[re.Match[str]]:
+    """Return headings up to the first upward version jump marking retired history."""
+
+    active: list[re.Match[str]] = []
+    previous_version: _SemverKey | None = None
+    for heading in headings:
+        parsed = _heading_semver(heading.group(0))
+        if parsed is not None:
+            # A strictly higher version below an older heading marks a restarted
+            # release line; headings from that boundary onward are retired history.
+            if previous_version is not None and parsed > previous_version:
+                break
+            previous_version = parsed
+        active.append(heading)
+    return active
+
+
 def _version_index(headings: list[re.Match[str]], version: str) -> int:
     """Return one exact release heading so duplicate history fails closed."""
     matches = [
@@ -56,13 +110,22 @@ def finalize_changelog(source: str, version: str) -> str:
     """Move authored notes into the adjacent generated release section."""
     headings = list(H2_PATTERN.finditer(source))
     unreleased = _unreleased_index(headings)
+    # Leave already-finalized changelogs untouched.
     if unreleased is None:
         return source
 
-    release = _version_index(headings, version)
+    adjacent = unreleased + 1
     # Only an adjacent generated release may consume these notes; crossing an
     # older release boundary would silently rewrite published history.
-    if release != unreleased + 1:
+    if adjacent >= len(headings) or not _matches_version_heading(
+        headings[adjacent].group(0), version
+    ):
+        raise ChangelogError(
+            f"Unreleased must be immediately followed by release {version}"
+        )
+    release = _version_index(_active_release_headings(headings), version)
+    # Ensure the unique active-line match is still the adjacent heading.
+    if release != adjacent:
         raise ChangelogError(
             f"Unreleased must be immediately followed by release {version}"
         )
@@ -84,7 +147,8 @@ def finalize_changelog(source: str, version: str) -> str:
 def validate_release_changelog(source: str, version: str) -> None:
     """Require the tagged version to be the first changelog release."""
     headings = list(H2_PATTERN.finditer(source))
-    release = _version_index(headings, version)
+    # Scope version uniqueness to the active release line while rejecting Unreleased anywhere.
+    release = _version_index(_active_release_headings(headings), version)
     if release != 0 or _unreleased_index(headings) is not None:
         raise ChangelogError(
             f"the first changelog release must match tag version {version}"

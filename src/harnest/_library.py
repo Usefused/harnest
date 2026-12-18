@@ -164,10 +164,18 @@ def _validate_namespace_file(path: Path, binding: _AuthoredNamespace) -> int:
     if path.name.startswith("."):
         return 0
     if path.suffix != ".py":
-        # Shared code for compiled units sits beside Python in lib/.
-        from .compiled_units import compiled_suffixes
-
-        if path.name.startswith("_") or path.suffix in compiled_suffixes():
+        # Allow underscore-prefixed guide files without importing compiled_units.
+        if path.name.startswith("_"):
+            return 0
+        # Shared code for compiled units sits beside Python in lib/; treat missing
+        # compiled_units in pruned runtime executables as having no unit suffixes.
+        try:
+            from .compiled_units import compiled_suffixes
+        except ModuleNotFoundError:
+            suffixes: frozenset[str] = frozenset()
+        else:
+            suffixes = frozenset(compiled_suffixes())
+        if path.suffix in suffixes:
             return 0
         raise LibraryConventionError(
             authoring_guidance(

@@ -49,6 +49,8 @@ class FeedbackTests(unittest.TestCase):
 
     def client(self, driver=None, **kwargs):
         """Use the launcher-owned local boundary without global environment changes."""
+        kwargs.setdefault("playground_enabled", True)
+        kwargs.setdefault("live_enabled", True)
         with authoring_workspace(None, eval_root=self.root):
             app = create_neutral_app(driver or FakeDriver(), **kwargs)
         return self.enterContext(TestClient(app))

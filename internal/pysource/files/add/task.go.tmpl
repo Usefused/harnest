@@ -1,0 +1,12 @@
+package tasks
+
+import "github.com/usefused/harnest/sdk/go/unit"
+
+type {{pascal .Name}}Input struct {
+	Payload string `json:"payload"`
+}
+
+// Perform one durable {{words .Name}} operation.
+var {{pascal .Name}} = unit.Task(func(ctx *unit.Ctx, in {{pascal .Name}}Input) (any, error) {
+	return map[string]string{"payload": in.Payload, "status": "completed"}, nil
+}).Queue("default").MaxRetries(3)

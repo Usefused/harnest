@@ -11,7 +11,8 @@ from ._media_annotations import (
 import base64
 import contextvars
 import secrets
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from threading import Lock
 from typing import Annotated, Any, get_args, get_origin
@@ -40,6 +41,11 @@ _ATTACHED = "attached"
 _BINDINGS: contextvars.ContextVar[
     dict[tuple[int, "TransientMediaScope"], tuple[str, ...]] | None
 ] = contextvars.ContextVar("harnest_transient_media_bindings", default=None)
+# A list rather than a tuple: a framework may run the tool in a copied context,
+# which shares this object while its own variable changes stay invisible here.
+_CAPTURED: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
+    "harnest_transient_media_captured", default=None
+)
 _MEDIA_TYPES = (Image, Audio, Video, File)
 
 
@@ -224,6 +230,9 @@ class TransientMediaAccess:
         values = tuple(dict.fromkeys(lease_ids))
         if not values:
             return
+        captured = _CAPTURED.get()
+        if captured is not None:
+            captured.extend(values)
         bindings = dict(_BINDINGS.get() or {})
         key = (id(self.store), self.scope)
         bindings[key] = (*bindings.get(key, ()), *values)
@@ -287,6 +296,18 @@ class TransientMediaAccess:
             else:
                 bindings.pop(key, None)
         _BINDINGS.set(bindings or None)
+
+
+@contextmanager
+def capture_transient_media() -> Iterator[list[str]]:
+    """Collect the lease IDs bound by one tool call, whichever task runs it."""
+
+    captured: list[str] = []
+    token = _CAPTURED.set(captured)
+    try:
+        yield captured
+    finally:
+        _CAPTURED.reset(token)
 
 
 def stage_transient_media(

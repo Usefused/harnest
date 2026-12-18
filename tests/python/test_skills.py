@@ -27,7 +27,9 @@ from harnest.skills import (
     SkillSource,
     SkillSourceExecutionError,
     SkillValidationError,
+    _rank_skill_descriptors,
     create_skill_tools,
+    rank_skill_descriptors,
     scoped_skill_sources,
 )
 
@@ -301,6 +303,70 @@ class SkillSourceTests(unittest.IsolatedAsyncioTestCase):
     async def test_filesystem_source_name_is_reserved_for_compiler_content(self):
         with self.assertRaisesRegex(SkillValidationError, "reserved"):
             scoped_skill_sources({"filesystem": _DynamicSource()}, None)
+
+    def test_public_rank_skill_descriptors_ranks_matches_and_validates_inputs(
+        self,
+    ) -> None:
+        """Public rank_skill_descriptors matches typos, preserves tie order, and rejects bad types."""
+        self.assertIs(rank_skill_descriptors, _rank_skill_descriptors)
+
+        descriptors = (
+            SkillDescriptor(
+                "contract-design",
+                "contract-design",
+                "Design executable workflow contracts.",
+                "v1",
+            ),
+            SkillDescriptor(
+                "thread-analysis",
+                "thread-analysis",
+                "Analyze live workflow threads and failures.",
+                "v1",
+            ),
+            SkillDescriptor(
+                "billing-first",
+                "billing-first",
+                "Handle invoice disputes.",
+                "v1",
+            ),
+            SkillDescriptor(
+                "billing-second",
+                "billing-second",
+                "Handle invoice disputes.",
+                "v1",
+            ),
+        )
+        # Exact name matches rank first and unrelated descriptors are excluded.
+        exact = rank_skill_descriptors(descriptors, "contract-design")
+        self.assertEqual([item.id for item in exact], ["contract-design"])
+
+        # Typo queries still match the closest lexical descriptor.
+        fuzzy = rank_skill_descriptors(descriptors, "thred analysys")
+        self.assertEqual([item.id for item in fuzzy], ["thread-analysis"])
+
+        # Empty and whitespace-only queries produce an empty tuple.
+        self.assertEqual(rank_skill_descriptors(descriptors, ""), ())
+        self.assertEqual(rank_skill_descriptors(descriptors, "   "), ())
+
+        # Equal scores break ties deterministically by original input order.
+        tied = rank_skill_descriptors(descriptors, "invoice disputes")
+        self.assertEqual([item.id for item in tied], ["billing-first", "billing-second"])
+        reversed_tied = rank_skill_descriptors(
+            (descriptors[3], descriptors[2]), "invoice disputes"
+        )
+        self.assertEqual(
+            [item.id for item in reversed_tied], ["billing-second", "billing-first"]
+        )
+
+        # Invalid query and descriptor container/item types raise TypeError.
+        for bad_query in (None, 123, ["thread"]):
+            with self.subTest(bad_query=bad_query), self.assertRaises(TypeError):
+                rank_skill_descriptors(descriptors, bad_query)  # type: ignore[arg-type]
+        for bad_descriptors in ("not-a-sequence", b"bytes", 42, [descriptors[0], "bad"]):
+            with self.subTest(bad_descriptors=bad_descriptors), self.assertRaises(
+                TypeError
+            ):
+                rank_skill_descriptors(bad_descriptors, "invoice")  # type: ignore[arg-type]
 
 
 class SkillCompilerIntegrationTests(unittest.TestCase):

@@ -75,7 +75,7 @@ import enum
 import inspect
 from abc import ABC, abstractmethod
 from importlib import import_module
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -543,10 +543,12 @@ class FrameworkAdapter(ABC):
         return {}
 
     def exposes_framework_server(self, application: Any) -> bool:
-        """Report whether the framework's own HTTP API should serve this application.
+        """Report whether this framework offers an opt-in native HTTP server.
 
-        Asked once at startup. When true, ``build_framework_server`` replaces
-        Harnest's neutral server. The default is false.
+        Consulted only when the user opts into ``frameworkServer: true``
+        (``framework_server=True``). Otherwise Harnest serves all frameworks and
+        modes through its modular framework-neutral HTTP server. The default is
+        false.
         """
 
         return False
@@ -554,12 +556,25 @@ class FrameworkAdapter(ABC):
     def build_framework_server(self, artifact: Any, application: Any, **options: Any) -> Any:
         """Build the framework's own server; requires ``FRAMEWORK_API_SERVER``.
 
-        Return ``(app, telemetry)``: an ASGI app that still applies Harnest's
-        server options (limits, auth, transports) and the telemetry handle to
-        close on shutdown. The default raises ``UnsupportedFrameworkFeature``.
+        Called only when ``frameworkServer: true`` is explicitly selected.
+        Return ``(app, telemetry)``: an ASGI app serving the framework's native
+        routes behind Harnest's process safety policy (limits, auth, WebSocket
+        denial, OpenAPI toggle, and lifecycle) without bundling Harnest's
+        neutral HTTP server, plus the telemetry handle to close on shutdown.
+        The default raises ``UnsupportedFrameworkFeature``.
         """
 
         raise self._unsupported("the framework's API server")
+
+    def replace_model(self, target: Any, model: Any) -> Callable[[], None]:
+        """Swap the active model on a compiled target and return a restore callback.
+
+        Used by ``harnest.testing.replace_model`` to substitute fake or alternate
+        models on an already-constructed runtime without rebuilding the app. The
+        default raises ``UnsupportedFrameworkFeature``.
+        """
+
+        raise self._unsupported("live model replacement")
 
     # -- Lifecycle ---------------------------------------------------------
     # Called by the lifecycle and extension loaders while discovering

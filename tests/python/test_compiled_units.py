@@ -28,6 +28,14 @@ from harnest.compiled_units_build import sdk_digest
 from harnest.compiled_units_go import PROGRAM, sdk_files
 from harnest.compiled_units_process import CompiledUnitTimeout
 from harnest.testing import run_agent_tests
+from harnest.units import (
+    UnitHookError,
+    _bind_active_units,
+    ainvoke_hook,
+    invoke_hook,
+    registered_hooks,
+    unit_binary,
+)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -91,6 +99,70 @@ var Slow = unit.Tool(func(ctx *unit.Ctx, in SlowInput) (any, error) {
 \t}
 \treturn map[string]int{"pid": os.Getpid()}, nil
 })
+"""
+
+
+GO_HOOK = """package hooks
+
+import (
+\t"fmt"
+\t"os"
+
+\t"github.com/usefused/harnest/sdk/go/unit"
+)
+
+type InspectInput struct {
+\tTopic string `json:"topic"`
+}
+
+// Inspect a topic privately on behalf of the host runtime.
+var BeforePrompt = unit.Hook(func(ctx *unit.Ctx, in InspectInput) (any, error) {
+\tif in.Topic == "fail" {
+\t\treturn nil, fmt.Errorf("rejected topic")
+\t}
+\treturn map[string]any{
+\t\t"topic": in.Topic,
+\t\t"pid":   os.Getpid(),
+\t}, nil
+})
+"""
+
+
+GO_PING_HOOK = """package hooks
+
+import (
+\t"github.com/usefused/harnest/sdk/go/unit"
+)
+
+// Report liveness from the private hook binary.
+var Ping = unit.HookFunc(func(ctx *unit.Ctx) (any, error) {
+\treturn map[string]string{"status": "pong"}, nil
+})
+"""
+
+
+_HOOK_ONLY_PROGRAM = """import json, os, sys
+
+units = [
+    {
+        "name": "before_start",
+        "kind": "hook",
+        "description": "Private startup hook",
+        "options": {},
+        "input_schema": {"type": "object", "properties": {"tenant": {"type": "string"}}},
+    },
+]
+for line in sys.stdin:
+    request = json.loads(line)
+    if request["op"] == "describe":
+        outcome = {"describe": {"units": units}}
+    else:
+        payload = request.get("input") or {}
+        if payload.get("fail"):
+            outcome = {"failed": {"message": "hook rejected input", "retryable": False}}
+        else:
+            outcome = {"done": {"tenant": payload.get("tenant", "default"), "pid": os.getpid()}}
+    print(json.dumps({"v": 1, "id": request["id"], **outcome}), flush=True)
 """
 
 
@@ -458,6 +530,201 @@ class CompiledUnitRuntimeTests(_GoTestCase):
         self.assertEqual(first["pid"], second["pid"])
         # Both one-second calls ran concurrently in the same process.
         self.assertLess(time.monotonic() - started, 5)
+
+
+class CustomHookUnitTests(unittest.TestCase):
+    """Private custom hook units stay invisible to LLMs and work through harnest.units."""
+
+    def setUp(self) -> None:
+        """Create an isolated temporary directory with test model environment variables."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        environment = patch.dict(os.environ, ENVIRONMENT)
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    def _agent(self, files: dict[str, str], **settings: Any) -> Path:
+        """Write an agent configured with one custom unit program."""
+        config = {"artifact": "out/sidecar", "command": [sys.executable, "{artifact}"], **settings}
+        return write_agent(
+            self.root / "agent", files, units="  units: " + json.dumps({"sidecar": config}) + "\n"
+        )
+
+    def test_hook_only_custom_program_stays_private_and_packages_cleanly(self) -> None:
+        """Hook-only programs compile, package hooks/*.unit, and never leak into tools/tasks/crons."""
+        root = self._agent({"out/sidecar": _HOOK_ONLY_PROGRAM}, mode="serve")
+        output = self.root / "compiled"
+        manifest = compile_artifact(root, output)
+        paths = {record["path"] for record in manifest["files"]}
+        self.assertIn("source/hooks/before_start.unit", paths)
+        self.assertIn("source/.harnest/units/sidecar/sidecar", paths)
+
+        deployed = output / "source"
+        app = compile_agent(deployed)
+        # Private hooks must never become model-visible tools, tasks, or cron jobs.
+        self.assertEqual(app.managed_definition.tools, ())
+        self.assertEqual(app.tasks, ())
+        self.assertEqual(app.crons, ())
+
+        units = load_compiled_units(deployed)
+        assert units is not None
+        self.addCleanup(units.close)
+        self.assertEqual(units.tools, ())
+        self.assertEqual(set(units.hooks), {"before_start"})
+        self.assertEqual(registered_hooks(project_root=deployed), ("before_start",))
+        self.assertEqual(
+            unit_binary("sidecar", project_root=deployed),
+            (deployed / ".harnest/units/sidecar/sidecar").resolve(),
+        )
+
+        # Repeated sync calls against a serve-mode unit program run cleanly via exec one-shot.
+        for step in range(4):
+            result = invoke_hook("before_start", {"tenant": f"t-{step}"}, project_root=deployed)
+            self.assertEqual(result["tenant"], f"t-{step}")
+
+        # Async calls bound via _bind_active_units reuse the active serve-mode process.
+        async def call_twice() -> tuple[dict[str, Any], dict[str, Any]]:
+            """Invoke the private hook twice asynchronously inside one bound unit context."""
+            with _bind_active_units(units):
+                first = await ainvoke_hook("before_start", {"tenant": "alpha"})
+                second = await ainvoke_hook("before_start", {"tenant": "beta"}, language="sidecar")
+                return first, second
+
+        first, second = asyncio.run(call_twice())
+        self.assertEqual(first["tenant"], "alpha")
+        self.assertEqual(second["tenant"], "beta")
+        self.assertEqual(first["pid"], second["pid"])
+
+    def test_unit_binary_discovery_and_hook_error_paths(self) -> None:
+        """Verify config artifact lookup, missing binary errors, and strict hook validation."""
+        root = self._agent({"out/sidecar": _HOOK_ONLY_PROGRAM})
+        # Before loading/staging, unit_binary resolves the configured config.yaml artifact.
+        self.assertEqual(unit_binary("sidecar", project_root=root), (root / "out/sidecar").resolve())
+        with self.assertRaises(FileNotFoundError):
+            unit_binary("missing_lang", project_root=root)
+        with self.assertRaises(ValueError):
+            unit_binary("../escape", project_root=root)
+
+        with self.assertRaisesRegex(UnitHookError, "no compiled hook"):
+            invoke_hook("unknown_hook", project_root=root)
+        with self.assertRaisesRegex(UnitHookError, "registered for 'sidecar'"):
+            invoke_hook("before_start", language="go", project_root=root)
+        with self.assertRaisesRegex(UnitHookError, "mapping"):
+            invoke_hook("before_start", inputs="not-a-mapping", project_root=root)  # type: ignore[arg-type]
+        with self.assertRaisesRegex(UnitHookError, "positive"):
+            invoke_hook("before_start", timeout=0, project_root=root)
+        with self.assertRaisesRegex(UnitHookError, "hook rejected input"):
+            invoke_hook("before_start", {"fail": True}, project_root=root)
+
+    def test_sync_invoke_hook_works_inside_running_event_loop(self) -> None:
+        """Calling synchronous invoke_hook from inside a running loop succeeds via worker thread."""
+        root = self._agent({"out/sidecar": _HOOK_ONLY_PROGRAM})
+
+        async def call_sync_inside_loop() -> dict[str, Any]:
+            """Exercise invoke_hook while an asyncio event loop is already running."""
+            return invoke_hook("before_start", {"tenant": "nested"}, project_root=root)
+
+        self.assertEqual(asyncio.run(call_sync_inside_loop())["tenant"], "nested")
+
+    def test_agent_import_time_hook_and_compiled_units_attachment(self) -> None:
+        """Compiled units bind before agent.py import and attach to CompiledApplication."""
+        from harnest.runtime import load_compiled_application
+
+        root = self._agent(
+            {
+                "out/sidecar": _HOOK_ONLY_PROGRAM,
+                "agent.py": (
+                    "from harnest.agent import Agent\n"
+                    "from harnest.model import LiteLLMModel\n"
+                    "from harnest.units import invoke_hook\n\n"
+                    "startup = invoke_hook('before_start', {'tenant': 'import-time'})\n"
+                    "root_agent = Agent(\n"
+                    "    name='polyglot_units',\n"
+                    "    instruction=f\"Tenant: {startup['tenant']}\",\n"
+                    "    model=LiteLLMModel.from_openai_environment(defer_on_compile=True),\n"
+                    ")\n"
+                ),
+            },
+            mode="serve",
+        )
+        output = self.root / "compiled_with_import_hook"
+        with patch.dict(os.environ, {}, clear=True):
+            # Offline compile executes the import-time hook and skips runtime model env.
+            compile_artifact(root, output)
+
+        loaded = load_compiled_application(output)
+        self.assertIsNotNone(loaded.compiled_units)
+        assert loaded.compiled_units is not None
+        self.addCleanup(loaded.compiled_units.close)
+        self.assertIn("before_start", loaded.compiled_units.hooks)
+        self.assertEqual(loaded.managed_definition.instruction, "Tenant: import-time")
+
+        # Agents without any compiled units keep CompiledApplication.compiled_units as None.
+        plain_root = write_agent(self.root / "plain", {})
+        plain_app = compile_agent(plain_root)
+        self.assertIsNone(plain_app.compiled_units)
+
+
+class GoHookUnitTests(_GoTestCase):
+    """Go hooks compile standalone or alongside tools and stay hidden from the LLM."""
+
+    def test_go_hook_only_agent_builds_packages_and_invokes_without_exposing_tools(self) -> None:
+        """A Go agent declaring only hooks/ builds, packages, and runs via harnest.units."""
+        root = write_agent(
+            self.temporary / "hook_agent",
+            {"hooks/before_prompt.go": GO_HOOK, "hooks/ping.go": GO_PING_HOOK},
+            units="  units:\n    go:\n      mode: serve\n",
+        )
+        output = self.temporary / "compiled"
+        manifest = compile_artifact(root, output, framework="adk")
+        paths = {record["path"] for record in manifest["files"]}
+        self.assertIn("source/hooks/before_prompt.go", paths)
+        self.assertIn(f"source/.harnest/units/go/{PROGRAM}", paths)
+
+        source = output / "source"
+        app = compile_agent(source)
+        self.assertEqual(app.managed_definition.tools, ())
+        self.assertEqual(app.tasks, ())
+        self.assertEqual(app.crons, ())
+
+        units = load_compiled_units(source)
+        assert units is not None
+        self.addCleanup(units.close)
+        self.assertEqual(registered_hooks(project_root=source), ("before_prompt", "ping"))
+        self.assertEqual(
+            unit_binary("go", project_root=source),
+            (source / ".harnest/units/go" / PROGRAM).resolve(),
+        )
+        self.assertEqual(invoke_hook("ping", project_root=source), {"status": "pong"})
+        sync_reply = invoke_hook("before_prompt", {"topic": "billing"}, project_root=source)
+        self.assertEqual(sync_reply["topic"], "billing")
+        with self.assertRaisesRegex(UnitHookError, "rejected topic"):
+            invoke_hook("before_prompt", {"topic": "fail"}, project_root=source)
+
+        async def async_roundtrip() -> tuple[dict[str, Any], dict[str, Any]]:
+            """Invoke Go hooks twice asynchronously against the active serve runner."""
+            with _bind_active_units(units):
+                first = await ainvoke_hook("before_prompt", {"topic": "a"})
+                second = await ainvoke_hook("before_prompt", {"topic": "b"})
+                return first, second
+
+        first, second = asyncio.run(async_roundtrip())
+        self.assertEqual(first["pid"], second["pid"])
+
+    def test_tools_cannot_be_invoked_through_hook_api(self) -> None:
+        """Private hook invocation must reject model-callable tools declared in tools/."""
+        root = write_agent(
+            self.temporary / "mixed",
+            {"tools/slow.go": SLOW_TOOL, "hooks/ping.go": GO_PING_HOOK},
+        )
+        units = load_compiled_units(root)
+        assert units is not None
+        self.addCleanup(units.close)
+        self.assertEqual([tool.__name__ for tool in units.tools], ["slow"])
+        self.assertEqual(registered_hooks(project_root=root), ("ping",))
+        with self.assertRaisesRegex(UnitHookError, "no compiled hook"):
+            invoke_hook("slow", project_root=root)
 
 
 class _Ignore:

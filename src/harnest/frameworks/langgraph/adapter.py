@@ -30,7 +30,7 @@ never requires them to be installed.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from ..base import (
@@ -220,6 +220,30 @@ class LangGraphFramework(FrameworkAdapter):
             ),
         )
 
+    def replace_model(self, target: Any, model: Any) -> Callable[[], None]:
+        """Swap the active LangChain chat model across managed LangGraph agent slots."""
+
+        from .lowering import _model_override_slots
+
+        slots = _model_override_slots(target)
+        # Fail closed when a target has no managed LangGraph agent middleware slots.
+        if not slots:
+            raise self._unsupported(
+                "live model replacement on targets without managed LangGraph agent nodes"
+            )
+        resolved = _resolve_langgraph_replacement_model(model)
+        previous = [(slot, slot.current) for slot in slots]
+        for slot in slots:
+            slot.current = resolved
+
+        def _restore() -> None:
+            """Restore every managed LangGraph slot's previous model override."""
+
+            for slot, prior in previous:
+                slot.current = prior
+
+        return _restore
+
     # -- Lifecycle ---------------------------------------------------------
 
     def framework_extension_type(self) -> type[Any]:
@@ -347,6 +371,37 @@ class LangGraphFramework(FrameworkAdapter):
         if driver is None:
             raise EvaluationError("LangGraph playground evals require a runtime driver")
         return runtime_eval_agent_module(driver)
+
+
+def _resolve_langgraph_replacement_model(model: Any) -> Any:
+    """Resolve a live LangGraph model replacement into a LangChain BaseChatModel."""
+
+    from langchain_core.language_models import BaseChatModel
+
+    from ...model import LiteLLMModel, ModelConnector
+    from ..context import framework_scope
+
+    # Pass native LangChain chat models straight through for ModelRequest.override().
+    if isinstance(model, BaseChatModel):
+        return model
+    # Build Harnest ModelConnector replacements inside LangGraph scope.
+    if isinstance(model, ModelConnector):
+        with framework_scope("langgraph"):
+            built = model.build()
+        if not isinstance(built, BaseChatModel):
+            raise TypeError("LangGraph replace_model connector must build a BaseChatModel")
+        return built
+    # Resolve provider-qualified or LangChain model strings into executable BaseChatModel objects.
+    if isinstance(model, str):
+        if "/" in model:
+            with framework_scope("langgraph"):
+                return LiteLLMModel(model).build()
+        from langchain.chat_models import init_chat_model
+
+        return init_chat_model(model)
+    raise TypeError(
+        "LangGraph replace_model requires a BaseChatModel, ModelConnector, or model string"
+    )
 
 
 __all__ = ["LangGraphFramework"]

@@ -27,13 +27,19 @@ def wrap_adk_model(model: Any, policy: TokenPolicy | None, name: str) -> Any:
             """Preserve provider schema/tool capabilities across the wrapper."""
             return delegate.capabilities
 
+        @property
+        def _harnest_token_policy(self) -> TokenPolicy:
+            """Expose the configured token policy so per-call model overrides keep enforcement."""
+            return policy
+
         async def generate_content_async(self, llm_request: Any, stream: bool = False) -> Any:
             """Apply policy after callbacks and observe only final provider usage."""
             selected = _policy_for(policy, name)
             call = None
             request = llm_request
+            # Count tokens against any per-call before_model override before falling back to self.model.
             if selected is not None:
-                original = _request(llm_request, self.model)
+                original = _request(llm_request, llm_request.model or self.model)
                 call = await prepare(original, selected, name)
                 if call.request != original or (selected.enforce and selected.max_output_tokens is not None):
                     request = _apply(llm_request, call.request, selected)

@@ -4,9 +4,5 @@ from harnest import lifecycle
 
 @lifecycle.storage.sessions
 def session_store():
-    return store
-
-
-@lifecycle.storage.durability
-def checkpointer():
+    """Provide the helpdesk example's in-memory session store."""
     return store

@@ -328,7 +328,11 @@ returns `requires_action`. JSON, SSE, and WebSocket use the same approval ID;
 `POST /approvals/{approvalId}` atomically denies or grants one matching resume.
 An approval continues the exact in-memory task suspended at that protected
 call; it never starts the invocation again or replays earlier side effects. A
-later protected call creates a new independently bound approval. Timeout,
+later protected call creates a new independently bound approval. A denial
+raises `ApprovalDenied` at the protected call. Where the model made that call,
+the ADK tool plugin and the LangGraph scope middleware turn the error into a
+tool result, so the run continues; `on_deny="end_run"` keeps the error and ends
+the run as `denied`. Authored callers always receive the error. Timeout,
 changed arguments, a second decision, or a second execution fail closed.
 Privacy-safe OTEL audit records contain low-cardinality operation, trigger,
 outcome, and capability fields, never unique request IDs, arguments, prompts,

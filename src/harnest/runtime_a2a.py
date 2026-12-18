@@ -9,37 +9,44 @@ from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Mapping
 from urllib.parse import urlsplit
 
-from google.protobuf import json_format
-from google.protobuf.timestamp_pb2 import Timestamp
+try:
+    from google.protobuf import json_format
+    from google.protobuf.timestamp_pb2 import Timestamp
 
-from a2a import helpers
-from a2a.auth.user import User
-from a2a.server.agent_execution import AgentExecutor, RequestContext
-from a2a.server.context import ServerCallContext
-from a2a.server.events.event_queue import EventQueue
-from a2a.server.request_handlers import DefaultRequestHandler
-from a2a.server.routes import create_jsonrpc_routes, create_rest_routes
-from a2a.server.routes.common import (
-    DefaultServerCallContextBuilder,
-    ServerCallContextBuilder,
-)
-from a2a.server.tasks import InMemoryTaskStore, TaskStore, TaskUpdater
-from a2a.types import (
-    AgentCard,
-    Message,
-    Part,
-    Role,
-    Task,
-    TaskState,
-    TaskStatus,
-)
-from a2a.utils.errors import (
-    ContentTypeNotSupportedError,
-    InvalidRequestError,
-    TaskNotCancelableError,
-    TaskNotFoundError,
-    UnsupportedOperationError,
-)
+    from a2a import helpers
+    from a2a.auth.user import User
+    from a2a.server.agent_execution import AgentExecutor, RequestContext
+    from a2a.server.context import ServerCallContext
+    from a2a.server.events.event_queue import EventQueue
+    from a2a.server.request_handlers import DefaultRequestHandler
+    from a2a.server.routes import create_jsonrpc_routes, create_rest_routes
+    from a2a.server.routes.common import (
+        DefaultServerCallContextBuilder,
+        ServerCallContextBuilder,
+    )
+    from a2a.server.tasks import InMemoryTaskStore, TaskStore, TaskUpdater
+    from a2a.types import (
+        AgentCard,
+        Message,
+        Part,
+        Role,
+        Task,
+        TaskState,
+        TaskStatus,
+    )
+    from a2a.utils.errors import (
+        ContentTypeNotSupportedError,
+        InvalidRequestError,
+        TaskNotCancelableError,
+        TaskNotFoundError,
+        UnsupportedOperationError,
+    )
+except ImportError as exc:
+    # A2A is an optional extra; fail with an actionable install message when enabled without a2a-sdk.
+    raise RuntimeError(
+        "A2A server routes require the optional 'a2a' extra (a2a-sdk); "
+        "install harnest[a2a] or add a2a-sdk[http-server]."
+    ) from exc
 from starlette.exceptions import HTTPException
 
 from .agent.approval import ApprovalDenied, ApprovalRun

@@ -430,7 +430,7 @@ class FilesystemSkillSource(SkillSource):
         size = _page_size(limit)
         offset = _filesystem_cursor(cursor)
         candidates = (
-            _rank_skill_descriptors(self.descriptors, query)
+            rank_skill_descriptors(self.descriptors, query)
             if query
             else self.descriptors
         )
@@ -1043,11 +1043,28 @@ def _source_failure(source: str, operation: str, error: Exception) -> Exception:
     )
 
 
-def _rank_skill_descriptors(
+def _validate_rank_inputs(
+    descriptors: Sequence[SkillDescriptor], query: str
+) -> None:
+    """Validate public descriptor-ranking inputs before lexical scoring."""
+
+    # Enforce string queries so callers receive TypeError rather than an attribute error.
+    if not isinstance(query, str):
+        raise TypeError("skill ranking query must be a string")
+    # Strings and bytes satisfy Sequence but cannot hold SkillDescriptor values.
+    if isinstance(descriptors, (str, bytes)) or not isinstance(descriptors, Sequence):
+        raise TypeError("skill descriptors must be a sequence of SkillDescriptor values")
+    # Validate all entries eagerly so bad items fail cleanly before scoring.
+    if any(not isinstance(item, SkillDescriptor) for item in descriptors):
+        raise TypeError("skill descriptors must contain only SkillDescriptor values")
+
+
+def rank_skill_descriptors(
     descriptors: Sequence[SkillDescriptor], query: str
 ) -> tuple[SkillDescriptor, ...]:
-    """Filter and rank local metadata with one deterministic lexical policy."""
+    """Filter and rank skill descriptors with deterministic lexical relevance."""
 
+    _validate_rank_inputs(descriptors, query)
     scored = (
         (_skill_query_score(item, query), index, item)
         for index, item in enumerate(descriptors)
@@ -1057,6 +1074,9 @@ def _rank_skill_descriptors(
         for score, _, item in sorted(scored, key=lambda value: (-value[0], value[1]))
         if score > 0
     )
+
+
+_rank_skill_descriptors = rank_skill_descriptors
 
 
 def _rank_catalog_skills(
@@ -1367,4 +1387,5 @@ __all__ = [
     "SkillSource",
     "SkillSourceExecutionError",
     "SkillValidationError",
+    "rank_skill_descriptors",
 ]

@@ -5,7 +5,6 @@ from harnest.store import MemoryStore
 
 
 @lifecycle.storage.sessions
-@lifecycle.storage.durability
 def state_store() -> MemoryStore:
-    """Share process-local session and checkpoint storage."""
+    """Keep process-local session storage for the desktop MCP example."""
     return MemoryStore()

@@ -170,6 +170,8 @@ interface SchemaInput {
 export interface ToolOptions<Input, State> extends Common<Input> {
   /** Ask a human before every call. Placeholders such as {order_id} use the input. */
   approval?: string;
+  /** After a denial of approval, tell the model (the default) or end the run. */
+  onDeny?: "tell_model" | "end_run";
   /** Handle the decision after run() returned ctx.requestApproval(...). */
   onResume?(ctx: Ctx, decision: Resumption<State>): Awaitable<Result>;
 }

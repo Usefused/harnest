@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from contextvars import Context
 from dataclasses import asdict, replace
@@ -31,7 +31,25 @@ from ._durability_delegate import DurabilityDelegate
 from .durability_store_redis import RedisDurabilityStore
 from .logging import get_logger
 from .runtime_contract import SessionConflictError, SessionRecord
-from .session import SessionLease, _LeaseOwner, _SessionActivity, _require_list_options
+from .session import (
+    SessionLease,
+    _LeaseOwner,
+    _SessionActivity,
+    _filter_protected_state,
+    _pack_application_data,
+    _parse_epoch,
+    _require_bool,
+    _require_list_options,
+    _require_positive_int,
+    _resolve_ttl_seconds,
+    _split_application_data,
+    _timestamp_from_epoch,
+    _validate_protected_state_config,
+    _validate_reap_interval_seconds,
+    _validate_server_state,
+    _validate_ttl_seconds,
+    _validate_update_options,
+)
 
 
 _SCHEMA_VERSION = "5"
@@ -54,13 +72,18 @@ class RedisStore(_SessionActivity, HarnestStore, DurabilityDelegate):
         *,
         prefix: str = "harnest",
         session_ttl_seconds: int | None = None,
+        default_ttl_seconds: float | None = None,
+        reap_interval_seconds: float | None = None,
+        protected_state_keys: Collection[str] = (),
+        protected_state_prefixes: Collection[str] = (),
         checkpoint_ttl_seconds: int = 604_800,
         lease_seconds: int = 60,
         lease_wait_seconds: float = 30,
         client_options: Mapping[str, Any] | None = None,
+        clock: Callable[[], float] = time.time,
         _client: Any = None,
     ) -> None:
-        """Configure bounded leases, data retention, and injected-client ownership."""
+        """Configure bounded leases, data retention, protected keys, and client ownership."""
 
         super().__init__()
         _require_text(url, "url")
@@ -68,6 +91,14 @@ class RedisStore(_SessionActivity, HarnestStore, DurabilityDelegate):
         _require_positive(checkpoint_ttl_seconds, "checkpoint_ttl_seconds")
         _require_positive(lease_seconds, "lease_seconds")
         _require_optional_positive(session_ttl_seconds, "session_ttl_seconds")
+        validated_default_ttl = _validate_ttl_seconds(
+            default_ttl_seconds, name="default_ttl_seconds"
+        )
+        # Reject conflicting default TTL constructor aliases instead of guessing precedence.
+        if session_ttl_seconds is not None and validated_default_ttl is not None:
+            raise ValueError(
+                "cannot specify both session_ttl_seconds and default_ttl_seconds"
+            )
         if lease_wait_seconds < 0:
             raise ValueError("lease_wait_seconds cannot be negative")
         self._url = url
@@ -75,7 +106,21 @@ class RedisStore(_SessionActivity, HarnestStore, DurabilityDelegate):
         # Redis Cluster requires every key touched by one Lua script to share a
         # slot. A per-store hash tag preserves atomicity across run/index keys.
         self._slot = "{" + _digest(self._prefix)[:16] + "}"
+        self._default_ttl_seconds: float | None = (
+            float(session_ttl_seconds)
+            if session_ttl_seconds is not None
+            else validated_default_ttl
+        )
         self._session_ttl = session_ttl_seconds or 0
+        self._reap_interval_seconds = _validate_reap_interval_seconds(
+            reap_interval_seconds
+        )
+        self._protected_state_keys, self._protected_state_prefixes = (
+            _validate_protected_state_config(
+                protected_state_keys, protected_state_prefixes
+            )
+        )
+        self._clock = clock
         self._checkpoint_ttl = checkpoint_ttl_seconds
         self._lease_ms = lease_seconds * 1000
         self._lease_wait = lease_wait_seconds
@@ -84,6 +129,12 @@ class RedisStore(_SessionActivity, HarnestStore, DurabilityDelegate):
         self._client_options = dict(client_options or {})
         self._client = _client
         self._owns_client = _client is None
+
+    def filter_client_state(self, state: Mapping[str, Any]) -> dict[str, Any]:
+        """Strip configured protected keys from untrusted client state writes."""
+        return _filter_protected_state(
+            state, self._protected_state_keys, self._protected_state_prefixes
+        )
 
     async def start(self) -> None:
         """Open the client and establish the compatible schema marker."""
@@ -110,26 +161,57 @@ class RedisStore(_SessionActivity, HarnestStore, DurabilityDelegate):
         await self._durability_records.start()
 
     async def create(
-        self, *, session_id: str, user_id: str, state: Mapping[str, Any]
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        state: Mapping[str, Any],
+        ttl_seconds: float | None = None,
+        hidden: bool = False,
+        server_state: Mapping[str, Any] | None = None,
     ) -> SessionRecord:
-        """Create one tenant-scoped session with an atomic Lua mutation."""
+        """Create one tenant-scoped session with atomic index and expiry updates."""
 
         _require_text(session_id, "session_id")
         _require_text(user_id, "user_id")
+        _require_bool(hidden, "hidden")
+        effective_ttl = _resolve_ttl_seconds(ttl_seconds, self._default_ttl_seconds)
+        validated_server = _validate_server_state(server_state, name="server_state")
+        filtered_state = self.filter_client_state(state)
+        now = self._clock()
+        stamp = _timestamp_from_epoch(now)
+        expires_epoch = None if effective_ttl is None else now + effective_ttl
         record = SessionRecord(
             id=session_id,
             user_id=user_id,
-            state=json_value(state),
-            created_at=_timestamp(),
-            updated_at=_timestamp(),
+            state=json_value(filtered_state),
+            created_at=stamp,
+            updated_at=stamp,
+            expires_at=None if expires_epoch is None else _timestamp_from_epoch(expires_epoch),
+            hidden=hidden,
+            server_state=validated_server,
         )
-        keys = (self._session_key(user_id, session_id), self._user_key(user_id))
+        index_key = (
+            self._hidden_user_key(user_id) if hidden else self._user_key(user_id)
+        )
+        keys = (
+            self._session_key(user_id, session_id),
+            index_key,
+            self._expiry_key(),
+        )
+        args = (
+            _session_dump(record, ttl_seconds=effective_ttl),
+            session_id,
+            _expiry_score_arg(expires_epoch),
+            _expiry_member(user_id, session_id),
+        )
         try:
-            created = await self._eval(
-                scripts.CREATE_SESSION,
-                keys,
-                (_session_dump(record), session_id, self._session_ttl),
-            )
+            created = await self._eval(scripts.CREATE_SESSION, keys, args)
+            # Reclaim an expired inactive conflict once before reporting conflict.
+            if not created and await self._reclaim_expired_session(
+                user_id=user_id, session_id=session_id
+            ):
+                created = await self._eval(scripts.CREATE_SESSION, keys, args)
         except Exception:
             _audit("session.create", "user", "failed", "redis")
             raise
@@ -142,12 +224,45 @@ class RedisStore(_SessionActivity, HarnestStore, DurabilityDelegate):
     async def get(
         self, *, session_id: str, user_id: str
     ) -> SessionRecord | None:
-        """Read one tenant-scoped session from Redis."""
+        """Read one tenant-scoped session, reclaiming expired rows and refreshing TTL."""
 
         raw = await self._require_client().get(
             self._session_key(user_id, session_id)
         )
-        return None if raw is None else _session_load(raw)
+        if raw is None:
+            return None
+        record, ttl_seconds = _session_load_with_ttl(raw)
+        # Reclaim expired idle sessions instead of returning stale records.
+        if _is_record_expired(record, self._clock()) and not self.session_active(
+            user_id=user_id, session_id=session_id
+        ):
+            await self._reclaim_expired_session(
+                user_id=user_id, session_id=session_id
+            )
+            return None
+        # Refresh sliding idle TTL using CAS so reads never overwrite concurrent mutations.
+        if ttl_seconds is not None:
+            record = await self._touch_get_expiry(raw, record, ttl_seconds)
+        return record
+
+    async def _touch_get_expiry(
+        self, raw: Any, record: SessionRecord, ttl_seconds: float
+    ) -> SessionRecord:
+        """Extend an expiring session's idle deadline with compare-and-set safety."""
+
+        new_epoch = self._clock() + ttl_seconds
+        refreshed = replace(record, expires_at=_timestamp_from_epoch(new_epoch))
+        await self._eval(
+            scripts.TOUCH_SESSION_EXPIRY,
+            (self._session_key(record.user_id, record.id), self._expiry_key()),
+            (
+                _text(raw),
+                _session_dump(refreshed, ttl_seconds=ttl_seconds),
+                _expiry_score_arg(new_epoch),
+                _expiry_member(record.user_id, record.id),
+            ),
+        )
+        return refreshed
 
     async def list(
         self,
@@ -155,26 +270,142 @@ class RedisStore(_SessionActivity, HarnestStore, DurabilityDelegate):
         user_id: str,
         after: str | None = None,
         limit: int | None = None,
+        include_hidden: bool = False,
     ) -> Sequence[SessionRecord]:
-        """Read one lexicographically ordered keyset page with one MGET."""
+        """Read one lexicographically ordered keyset page from Redis ZSET indexes."""
 
         _require_text(user_id, "user_id")
         _require_list_options(after, limit)
-        client = self._require_client()
+        _require_bool(include_hidden, "include_hidden")
+        # Include hidden sessions only when explicitly requested, keeping default reads single-ZSET.
+        if include_hidden:
+            return await self._list_merged_sessions(
+                user_id=user_id, after=after, limit=limit
+            )
+        return await self._list_visible_sessions(
+            user_id=user_id, after=after, limit=limit
+        )
+
+    async def _list_visible_sessions(
+        self, *, user_id: str, after: str | None, limit: int | None
+    ) -> Sequence[SessionRecord]:
+        """Paginate the visible ZSET in bounded keyset steps, skipping expired entries."""
+
+        # Preserve the fast single-read path when neither cursor nor limit is specified.
         if after is None and limit is None:
-            session_ids = await client.zrange(self._user_key(user_id), 0, -1)
+            raw_ids = await self._require_client().zrange(self._user_key(user_id), 0, -1)
+            return await self._load_live_sessions(
+                user_id, [_text(item) for item in raw_ids]
+            )
+        return await self._collect_keyset_pages(
+            user_id=user_id,
+            after=after,
+            limit=limit,
+            fetch_batch=self._visible_batch,
+        )
+
+    async def _list_merged_sessions(
+        self, *, user_id: str, after: str | None, limit: int | None
+    ) -> Sequence[SessionRecord]:
+        """Merge visible and hidden ZSETs in bounded lexicographical keyset pages."""
+
+        return await self._collect_keyset_pages(
+            user_id=user_id,
+            after=after,
+            limit=limit,
+            fetch_batch=self._merged_batch,
+        )
+
+    async def _collect_keyset_pages(
+        self,
+        *,
+        user_id: str,
+        after: str | None,
+        limit: int | None,
+        fetch_batch: Callable[[str, str | None, int | None], Any],
+    ) -> tuple[SessionRecord, ...]:
+        """Advance a bounded keyset cursor until limit live sessions or exhaustion."""
+
+        cursor = after
+        collected: list[SessionRecord] = []
+        while True:
+            remaining = None if limit is None else limit - len(collected)
+            ids, has_more = await fetch_batch(user_id, cursor, remaining)
+            if not ids:
+                break
+            collected.extend(await self._load_live_sessions(user_id, ids))
+            # Stop once the page target is met or the datastore window was exhausted.
+            if not has_more or (limit is not None and len(collected) >= limit):
+                break
+            cursor = ids[-1]
+        return tuple(collected if limit is None else collected[:limit])
+
+    async def _visible_batch(
+        self, user_id: str, cursor: str | None, remaining: int | None
+    ) -> tuple[list[str], bool]:
+        """Fetch one bounded page of visible session IDs from the user's ZSET."""
+
+        ids = await self._zset_page(self._user_key(user_id), cursor, remaining)
+        has_more = remaining is not None and len(ids) == remaining
+        return ids, has_more
+
+    async def _merged_batch(
+        self, user_id: str, cursor: str | None, remaining: int | None
+    ) -> tuple[list[str], bool]:
+        """Fetch and merge one bounded lex window across visible and hidden ZSETs."""
+
+        visible_ids = await self._zset_page(self._user_key(user_id), cursor, remaining)
+        hidden_ids = await self._zset_page(
+            self._hidden_user_key(user_id), cursor, remaining
+        )
+        merged = sorted(set(visible_ids) | set(hidden_ids))
+        batch = merged if remaining is None else merged[:remaining]
+        # More records may exist if merging overflowed or either ZSET filled its slice.
+        has_more = remaining is not None and (
+            len(merged) > remaining
+            or len(visible_ids) == remaining
+            or len(hidden_ids) == remaining
+        )
+        return batch, has_more
+
+    async def _zset_page(
+        self, key: str, after: str | None, limit: int | None
+    ) -> list[str]:
+        """Read one lexicographically ordered slice from a single Redis ZSET."""
+
+        client = self._require_client()
+        # Use ZRANGE when scanning from the start without a limit for mock compatibility.
+        if after is None and limit is None:
+            raw_ids = await client.zrange(key, 0, -1)
         else:
             minimum = "-" if after is None else f"({after}"
             options = {} if limit is None else {"start": 0, "num": limit}
-            session_ids = await client.zrangebylex(
-                self._user_key(user_id), minimum, "+", **options
-            )
+            raw_ids = await client.zrangebylex(key, minimum, "+", **options)
+        return [_text(item) for item in raw_ids]
+
+    async def _load_live_sessions(
+        self, user_id: str, session_ids: Sequence[str]
+    ) -> tuple[SessionRecord, ...]:
+        """Batch-read candidate session keys via MGET and exclude expired idle records."""
+
         if not session_ids:
             return ()
-        keys = [self._session_key(user_id, _text(item)) for item in session_ids]
-        # MGET keeps this set-based even when a user owns many sessions.
-        values = await client.mget(keys)
-        return tuple(_session_load(raw) for raw in values if raw is not None)
+        keys = [self._session_key(user_id, session_id) for session_id in session_ids]
+        # MGET keeps listing set-based even when a user owns many sessions.
+        values = await self._require_client().mget(keys)
+        now = self._clock()
+        live: list[SessionRecord] = []
+        for raw in values:
+            if raw is None:
+                continue
+            record = _session_load(raw)
+            # Exclude expired idle sessions while keeping actively leased ones visible.
+            if _is_record_expired(record, now) and not self.session_active(
+                user_id=user_id, session_id=record.id
+            ):
+                continue
+            live.append(record)
+        return tuple(live)
 
     async def put_a2a_task(self, record: A2ATaskRecord) -> A2ATaskRecord:
         """Atomically update one A2A record and all of its query indexes."""
@@ -345,49 +576,225 @@ class RedisStore(_SessionActivity, HarnestStore, DurabilityDelegate):
         session_id: str,
         user_id: str,
         state_delta: Mapping[str, Any],
+        server_state_delta: Mapping[str, Any] | None = None,
+        ttl_seconds: float | None = None,
+        hidden: bool | None = None,
     ) -> SessionRecord | None:
-        """Atomically merge state while preserving session expiry policy."""
+        """Atomically merge state, server_state, TTL, and visibility updates under lock."""
 
+        validated_ttl, validated_server = _validate_update_options(
+            ttl_seconds=ttl_seconds,
+            hidden=hidden,
+            server_state_delta=server_state_delta,
+        )
+        filtered_delta = self.filter_client_state(state_delta)
         try:
-            async with self._mutation_lock(user_id, session_id):
-                raw = await self._eval(
-            scripts.UPDATE_SESSION,
-                    (
-                        self._session_key(user_id, session_id),
-                        self._user_key(user_id),
-                    ),
-                    (_json_dump(state_delta), _timestamp(), self._session_ttl),
+            async with self._mutation_lock(user_id, session_id) as token:
+                updated = await self._update_locked(
+                    user_id=user_id,
+                    session_id=session_id,
+                    token=token,
+                    state_delta=filtered_delta,
+                    server_state_delta=validated_server,
+                    ttl_seconds=validated_ttl,
+                    hidden=hidden,
                 )
         except Exception:
             _audit("session.update", "agent", "failed", "redis")
             raise
-        if raw is None:
+        if updated is None:
             return None
         _audit("session.update", "agent", "committed", "redis")
-        return _session_load(raw)
+        return updated
+
+    async def _update_locked(
+        self,
+        *,
+        user_id: str,
+        session_id: str,
+        token: str,
+        state_delta: Mapping[str, Any],
+        server_state_delta: Mapping[str, Any] | None,
+        ttl_seconds: float | None,
+        hidden: bool | None,
+    ) -> SessionRecord | None:
+        """Read, validate expiry, merge deltas, and persist under an active mutation lock."""
+
+        raw = await self._require_client().get(self._session_key(user_id, session_id))
+        if raw is None:
+            return None
+        current, current_ttl = _session_load_with_ttl(raw)
+        # Reclaim expired sessions rather than reviving them on update.
+        if _is_record_expired(current, self._clock()):
+            await self._purge_and_delete_locked(user_id, session_id, token)
+            return None
+        effective_ttl = current_ttl if ttl_seconds is None else ttl_seconds
+        effective_hidden = current.hidden if hidden is None else hidden
+        now = self._clock()
+        expires_epoch = None if effective_ttl is None else now + effective_ttl
+        merged_server = (
+            current.server_state
+            if server_state_delta is None
+            else {**dict(current.server_state), **server_state_delta}
+        )
+        updated = replace(
+            current,
+            state={**dict(current.state), **json_value(state_delta)},
+            server_state=merged_server,
+            updated_at=_timestamp_from_epoch(now),
+            expires_at=None if expires_epoch is None else _timestamp_from_epoch(expires_epoch),
+            hidden=effective_hidden,
+        )
+        saved = await self._save_locked_record(
+            updated,
+            lock_key=self._lease_key(user_id, session_id),
+            token=token,
+            ttl_seconds=effective_ttl,
+            expires_epoch=expires_epoch,
+        )
+        if not saved:
+            raise SessionConflictError("session execution lease was lost")
+        return _session_load(saved)
+
+    async def reap_expired(self, *, limit: int = 500) -> int:
+        """Delete up to limit expired inactive sessions tracked in the expiry ZSET."""
+
+        bounded = _require_positive_int(limit, "limit")
+        now = self._clock()
+        members = await self._require_client().zrangebyscore(
+            self._expiry_key(), "-inf", now, start=0, num=bounded
+        )
+        reaped = 0
+        for raw_member in members:
+            parsed = _parse_expiry_member(raw_member)
+            # Ignore malformed members rather than aborting the whole sweep.
+            if parsed is None:
+                continue
+            user_id, session_id = parsed
+            if await self._reclaim_expired_session(
+                user_id=user_id, session_id=session_id
+            ):
+                reaped += 1
+        return reaped
+
+    async def _reclaim_expired_session(
+        self, *, user_id: str, session_id: str
+    ) -> bool:
+        """Delete one expired session only when its lease lock is immediately available."""
+
+        # Never preempt a locally held execution lease.
+        if self.session_active(user_id=user_id, session_id=session_id):
+            return False
+        lock_key = self._lease_key(user_id, session_id)
+        token = secrets.token_hex(16)
+        # Non-blocking NX lock skips sessions actively leased on another replica.
+        acquired = await self._require_client().set(
+            lock_key, token, nx=True, px=self._lease_ms
+        )
+        if not acquired:
+            return False
+        try:
+            raw = await self._require_client().get(
+                self._session_key(user_id, session_id)
+            )
+            if raw is None:
+                # Remove any stale index or expiry ZSET pointers for an already-gone key.
+                await self._delete_session_keys(user_id, session_id, token)
+                return False
+            record, _ = _session_load_with_ttl(raw)
+            # Leave freshly touched sessions alone.
+            if not _is_record_expired(record, self._clock()):
+                return False
+            deleted = await self._purge_and_delete_locked(
+                user_id, session_id, token
+            )
+        finally:
+            await self._eval(scripts.COMPARE_DELETE, (lock_key,), (token,))
+        if deleted:
+            _audit("session.delete", "agent", "committed", "redis")
+        return deleted
+
+    async def _purge_and_delete_locked(
+        self, user_id: str, session_id: str, token: str
+    ) -> bool:
+        """Purge linked durability/A2A history and delete the session under its lease token."""
+
+        from ._session_cleanup import purge_history
+
+        await self._purge_linked_history(user_id, session_id)
+        if getattr(self, "_durability_records", None) is not None:
+            await purge_history(self, user_id, session_id, tasks=True)
+        deleted = await self._delete_session_keys(user_id, session_id, token)
+        if deleted == -1:
+            raise SessionConflictError("session deletion lease was lost")
+        return bool(deleted)
+
+    async def _delete_session_keys(
+        self, user_id: str, session_id: str, token: str
+    ) -> int:
+        """Atomically delete the session key and remove it from visible, hidden, and expiry ZSETs."""
+
+        return int(
+            await self._eval(
+                scripts.DELETE_SESSION,
+                (
+                    self._session_key(user_id, session_id),
+                    self._user_key(user_id),
+                    self._hidden_user_key(user_id),
+                    self._expiry_key(),
+                    self._lease_key(user_id, session_id),
+                ),
+                (session_id, _expiry_member(user_id, session_id), token),
+            )
+        )
+
+    async def _save_locked_record(
+        self,
+        record: SessionRecord,
+        *,
+        lock_key: str,
+        token: str,
+        ttl_seconds: float | None,
+        expires_epoch: float | None,
+    ) -> Any:
+        """Atomically write one session JSON and update visible/hidden/expiry ZSETs under lock."""
+
+        target_index = (
+            self._hidden_user_key(record.user_id)
+            if record.hidden
+            else self._user_key(record.user_id)
+        )
+        other_index = (
+            self._user_key(record.user_id)
+            if record.hidden
+            else self._hidden_user_key(record.user_id)
+        )
+        return await self._eval(
+            scripts.LEASE_REPLACE,
+            (
+                self._session_key(record.user_id, record.id),
+                lock_key,
+                target_index,
+                other_index,
+                self._expiry_key(),
+            ),
+            (
+                token,
+                _session_dump(record, ttl_seconds=ttl_seconds),
+                record.id,
+                _expiry_score_arg(expires_epoch),
+                _expiry_member(record.user_id, record.id),
+            ),
+        )
 
     async def _delete_session(self, *, session_id: str, user_id: str) -> bool:
         """Request cancellation before taking the lease and deleting session data."""
 
         try:
             async with self._mutation_lock(user_id, session_id, deleting=True) as token:
-                from ._session_cleanup import purge_history
-
-                await self._purge_linked_history(user_id, session_id)
-
-                if getattr(self, "_durability_records", None) is not None:
-                    await purge_history(self, user_id, session_id, tasks=True)
-                deleted = await self._eval(
-                    scripts.DELETE_SESSION,
-                    (
-                        self._session_key(user_id, session_id),
-                        self._user_key(user_id),
-                        self._lease_key(user_id, session_id),
-                    ),
-                    (session_id, token),
+                deleted = await self._purge_and_delete_locked(
+                    user_id, session_id, token
                 )
-                if deleted == -1:
-                    raise SessionConflictError("session deletion lease was lost")
         except Exception:
             _audit("session.delete", "user", "failed", "redis")
             raise
@@ -398,7 +805,7 @@ class RedisStore(_SessionActivity, HarnestStore, DurabilityDelegate):
 
     @asynccontextmanager
     async def _acquire_session(self, owner: _LeaseOwner) -> AsyncIterator[SessionLease]:
-        """Keep renewing through cancellation until the driver releases its lease."""
+        """Keep renewing through cancellation and refresh sliding idle TTL on release."""
         user_id, session_id = owner.user_id, owner.session_id
         lock_key = self._lease_key(user_id, session_id)
         token = secrets.token_hex(16)
@@ -411,12 +818,27 @@ class RedisStore(_SessionActivity, HarnestStore, DurabilityDelegate):
             # One batched read per active store. Never retain a caller's credentials
             # in a background task that can outlive its initiating request.
             self._watcher = asyncio.create_task(self._watch_deletes(), context=Context())
+        lease: _RedisLease | None = None
         try:
-            record = await self.get(session_id=session_id, user_id=user_id)
-            if record is None:
+            raw = await self._require_client().get(
+                self._session_key(user_id, session_id)
+            )
+            if raw is None:
                 raise KeyError("session not found")
-            yield _RedisLease(self, record, lock_key, token)
+            record, ttl_seconds = _session_load_with_ttl(raw)
+            # Reclaim an already-expired session instead of granting a lease.
+            if _is_record_expired(record, self._clock()):
+                await self._purge_and_delete_locked(user_id, session_id, token)
+                raise KeyError("session not found")
+            lease = _RedisLease(
+                self, record, lock_key, token, ttl_seconds=ttl_seconds
+            )
+            yield lease
         finally:
+            # Refresh sliding idle TTL while still holding the distributed lease token.
+            if lease is not None and lease._ttl_seconds is not None and not owner.revoked:
+                with suppress(Exception):
+                    await lease._touch_expiry()
             if self._executions.get(marker) == (token, owner):
                 del self._executions[marker]
             if not self._executions:
@@ -541,9 +963,19 @@ class RedisStore(_SessionActivity, HarnestStore, DurabilityDelegate):
         return self._key("session", _digest(user_id), _digest(session_id))
 
     def _user_key(self, user_id: str) -> str:
+        """Return the visible-sessions lex ZSET key for one user."""
         return self._key("sessions", _digest(user_id))
 
+    def _hidden_user_key(self, user_id: str) -> str:
+        """Return the hidden-sessions lex ZSET key for one user."""
+        return self._key("hidden_sessions", _digest(user_id))
+
+    def _expiry_key(self) -> str:
+        """Return the shared session-expiry score ZSET key in the store's cluster slot."""
+        return self._key("session_expiries")
+
     def _lease_key(self, user_id: str, session_id: str) -> str:
+        """Return the per-session execution lease lock key."""
         return self._key("lease", _digest(user_id), _digest(session_id))
 
     def _a2a_task_key(
@@ -617,23 +1049,31 @@ class RedisStore(_SessionActivity, HarnestStore, DurabilityDelegate):
         )
 
 class _RedisLease:
+    """Exclusive Redis session lease fencing state, application_data, and server_state."""
+
     def __init__(
         self,
         store: RedisStore,
         record: SessionRecord,
         lock_key: str,
         token: str,
+        *,
+        ttl_seconds: float | None = None,
     ) -> None:
+        """Bind the leased session snapshot, lock token, and idle TTL metadata."""
         self._store = store
         self._record = record
         self._lock_key = lock_key
         self._token = token
+        self._ttl_seconds = ttl_seconds
 
     @property
     def record(self) -> SessionRecord:
+        """Return the latest committed session snapshot held by this lease."""
         return self._record
 
     async def patch_state(self, delta: Mapping[str, Any]) -> SessionRecord:
+        """Merge a state delta into the leased session."""
         return await self.replace_state(
             {**dict(self._record.state), **json_value(delta)}
         )
@@ -647,31 +1087,73 @@ class _RedisLease:
     async def replace_application_data(
         self, data: Mapping[str, Any]
     ) -> SessionRecord:
-        """Replace app data without mixing it into native framework state."""
+        """Replace public app data while preserving server_state and framework state."""
 
-        updated = replace(self._record, application_data=json_value(data))
+        cleaned = json_value(dict(data))
+        cleaned.pop("_harnest_server_state", None)
+        updated = replace(self._record, application_data=cleaned)
         return await self._replace_record(updated)
 
-    async def _replace_record(self, updated: SessionRecord) -> SessionRecord:
-        """Use one token-checked write path for both protected session lanes."""
+    async def patch_server_state(self, delta: Mapping[str, Any]) -> SessionRecord:
+        """Merge trusted server_state keys without modifying public application data."""
 
-        updated = replace(updated, updated_at=_timestamp())
+        normalized = _validate_server_state(delta, name="server_state_delta")
+        merged = {**dict(self._record.server_state), **normalized}
+        updated = replace(self._record, server_state=merged)
+        return await self._replace_record(updated)
+
+    async def replace_server_state(
+        self, server_state: Mapping[str, Any]
+    ) -> SessionRecord:
+        """Replace trusted server_state while preserving public application data."""
+
+        normalized = _validate_server_state(server_state, name="server_state")
+        updated = replace(self._record, server_state=normalized)
+        return await self._replace_record(updated)
+
+    async def _touch_expiry(self) -> None:
+        """Refresh the sliding idle TTL on lease release while still holding the lock."""
+
+        if self._ttl_seconds is None:
+            return
+        expires_epoch = self._store._clock() + self._ttl_seconds
+        updated = replace(
+            self._record, expires_at=_timestamp_from_epoch(expires_epoch)
+        )
+        saved = await self._store._save_locked_record(
+            updated,
+            lock_key=self._lock_key,
+            token=self._token,
+            ttl_seconds=self._ttl_seconds,
+            expires_epoch=expires_epoch,
+        )
+        if saved:
+            self._record = _session_load(saved)
+
+    async def _replace_record(self, updated: SessionRecord) -> SessionRecord:
+        """Use one token-checked write path for state, app data, and server_state."""
+
+        now = self._store._clock()
+        expires_epoch = (
+            None if self._ttl_seconds is None else now + self._ttl_seconds
+        )
+        updated = replace(
+            updated,
+            updated_at=_timestamp_from_epoch(now),
+            expires_at=None if expires_epoch is None else _timestamp_from_epoch(expires_epoch),
+        )
         try:
-            raw = await self._store._eval(
-                scripts.LEASE_REPLACE,
-                (
-                    self._store._session_key(
-                        self._record.user_id, self._record.id
-                    ),
-                    self._lock_key,
-                    self._store._user_key(self._record.user_id),
-                ),
-                (self._token, _session_dump(updated), self._store._session_ttl),
+            raw = await self._store._save_locked_record(
+                updated,
+                lock_key=self._lock_key,
+                token=self._token,
+                ttl_seconds=self._ttl_seconds,
+                expires_epoch=expires_epoch,
             )
         except Exception:
             _audit("session.lease_update", "agent", "failed", "redis")
             raise
-        if raw is None:
+        if not raw:
             _audit("session.lease_update", "agent", "failed", "redis")
             raise SessionConflictError("session execution lease was lost")
         self._record = _session_load(raw)
@@ -691,24 +1173,92 @@ def _create_client(url: str, options: Mapping[str, Any]) -> Any:
     return module.Redis.from_url(url, **dict(options))
 
 
-def _session_dump(value: SessionRecord) -> str:
+def _session_dump(
+    value: SessionRecord, *, ttl_seconds: float | None = None
+) -> str:
+    """Serialize a SessionRecord and its private server_state/TTL metadata for Redis."""
+
+    packed_app = _pack_application_data(value.application_data, value.server_state)
     return _json_dump(
         {
             "id": value.id,
             "user_id": value.user_id,
             "state": value.state,
-            "application_data": value.application_data,
+            "application_data": packed_app,
             "created_at": value.created_at,
             "updated_at": value.updated_at,
+            "expires_at": value.expires_at,
+            "ttl_seconds": ttl_seconds,
+            "hidden": value.hidden,
         }
     )
 
 
-def _session_load(value: Any) -> SessionRecord:
+def _session_load_with_ttl(value: Any) -> tuple[SessionRecord, float | None]:
+    """Deserialize one Redis session payload into a SessionRecord and optional idle TTL."""
+
     data = _json_load(value)
-    # Records written before the protected lane was introduced remain readable.
-    data.setdefault("application_data", {})
-    return SessionRecord(**data)
+    # Records written before protected lanes or TTL fields remain readable.
+    raw_app = data.get("application_data", {})
+    application_data, server_state = _split_application_data(raw_app, serialize=False)
+    ttl_raw = data.get("ttl_seconds")
+    ttl_seconds = None if ttl_raw is None else float(ttl_raw)
+    record = SessionRecord(
+        id=data["id"],
+        user_id=data["user_id"],
+        state=data["state"],
+        application_data=application_data,
+        created_at=data.get("created_at"),
+        updated_at=data.get("updated_at"),
+        expires_at=data.get("expires_at"),
+        hidden=bool(data.get("hidden", False)),
+        server_state=server_state,
+    )
+    return record, ttl_seconds
+
+
+def _session_load(value: Any) -> SessionRecord:
+    """Deserialize one Redis session payload into a public-safe SessionRecord."""
+
+    record, _ = _session_load_with_ttl(value)
+    return record
+
+
+def _is_record_expired(record: SessionRecord, now: float) -> bool:
+    """Return True when a Redis session record carries an elapsed expires_at timestamp."""
+
+    epoch = _parse_epoch(record.expires_at)
+    return epoch is not None and epoch <= now
+
+
+def _expiry_member(user_id: str, session_id: str) -> str:
+    """Encode a (user_id, session_id) pair unambiguously for the expiry ZSET."""
+
+    return json.dumps([user_id, session_id], separators=(",", ":"))
+
+
+def _parse_expiry_member(raw: Any) -> tuple[str, str] | None:
+    """Decode one expiry ZSET member back into (user_id, session_id)."""
+
+    try:
+        parsed = json.loads(_text(raw))
+    except (TypeError, ValueError):
+        return None
+    # Reject unexpected payloads so corrupt index entries cannot crash reaping.
+    if (
+        isinstance(parsed, list)
+        and len(parsed) == 2
+        and isinstance(parsed[0], str)
+        and isinstance(parsed[1], str)
+    ):
+        return parsed[0], parsed[1]
+    return None
+
+
+def _expiry_score_arg(epoch: float | None) -> str:
+    """Format an optional expiry epoch for Lua ZADD or empty string for no expiry."""
+
+    return "" if epoch is None else repr(float(epoch))
 
 
 def _a2a_task_dump(value: A2ATaskRecord) -> str:

@@ -1,4 +1,4 @@
-"""Bind the example's shared in-memory storage to the managed runtime."""
+"""Bind the example's in-memory session storage to the managed runtime."""
 
 from harnest import lifecycle
 from harnest.lib.storage import store
@@ -7,10 +7,4 @@ from harnest.lib.storage import store
 @lifecycle.storage.sessions
 def session_store():
     """Use process-local sessions for this development example."""
-    return store
-
-
-@lifecycle.storage.durability
-def checkpointer():
-    """Keep checkpoints under the same lifecycle as committed sessions."""
     return store

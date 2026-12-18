@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Any, Sequence
+from typing import TYPE_CHECKING, Any, Sequence
 
 from .application import RuntimeCapabilities
 from .runtime_contract import RuntimeDriver
 from .lifecycle_runtime import LifecycleRuntimeDriver
-from .extension_runtime_driver import ExtensionHostRuntimeDriver
-from .extension_runtime_manager import ExtensionRuntimeManager
-from .runtime_session import StorageRuntimeDriver
 from .session import SessionStore
+
+if TYPE_CHECKING:
+    from .extension_runtime_manager import ExtensionRuntimeManager
 
 
 def build_runtime_pipeline(
@@ -28,10 +28,11 @@ def build_runtime_pipeline(
     if not isinstance(capabilities, RuntimeCapabilities):
         raise TypeError("capabilities must be RuntimeCapabilities")
     session_store = _session_context_store(driver, capabilities)
-    if extension_manager is not None and not isinstance(
-        extension_manager, ExtensionRuntimeManager
-    ):
-        raise TypeError("extension_manager must be ExtensionRuntimeManager")
+    if extension_manager is not None:
+        from .extension_runtime_manager import ExtensionRuntimeManager
+
+        if not isinstance(extension_manager, ExtensionRuntimeManager):
+            raise TypeError("extension_manager must be ExtensionRuntimeManager")
     # Every Harnest invocation owns identity and revocation context, even when
     # an agent declares no optional capabilities. Making this wrapper
     # conditional caused plain managed agents and MCP-only agents to observe
@@ -58,6 +59,8 @@ def build_runtime_pipeline(
         marked_calls=marked_calls,
     )
     if extension_manager is not None:
+        from .extension_runtime_driver import ExtensionHostRuntimeDriver
+
         current = ExtensionHostRuntimeDriver(current, extension_manager)
     # Storage is outermost so extension start contexts see live custom stores and
     # shutdown cannot close them before extensions release their handles.
@@ -89,6 +92,8 @@ def _with_storage(
         or capabilities.durability_store is not None
     ):
         return driver
+    from .runtime_session import StorageRuntimeDriver
+
     return StorageRuntimeDriver(
         driver,
         storage_registry=capabilities.storage_registry,

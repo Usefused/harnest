@@ -3,11 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from .assets import AssetScope, AssetStore
-from .content_validation import resolve_model_content
-from .stored_media import stage_stored_media
 from .runtime_contract import (
     AgentInfo,
     InvocationRequest,
@@ -17,6 +14,14 @@ from .runtime_contract import (
     SessionMessage,
     SessionRecord,
 )
+from .session import (
+    _forward_create_session,
+    _forward_list_sessions,
+    _forward_update_session,
+)
+
+if TYPE_CHECKING:
+    from .assets import AssetStore
 
 
 class ContentRuntimeDriver(RuntimeDriver):
@@ -39,10 +44,25 @@ class ContentRuntimeDriver(RuntimeDriver):
         return self._inner.info
 
     async def create_session(
-        self, *, session_id: str, user_id: str, state: Mapping[str, Any]
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        state: Mapping[str, Any],
+        ttl_seconds: float | None = None,
+        hidden: bool = False,
+        server_state: Mapping[str, Any] | None = None,
     ) -> SessionRecord:
-        return await self._inner.create_session(
-            session_id=session_id, user_id=user_id, state=state
+        """Forward session creation and optional policy fields to the inner driver."""
+
+        return await _forward_create_session(
+            self._inner,
+            session_id=session_id,
+            user_id=user_id,
+            state=state,
+            ttl_seconds=ttl_seconds,
+            hidden=hidden,
+            server_state=server_state,
         )
 
     async def create_session_with_plugins(
@@ -52,6 +72,9 @@ class ContentRuntimeDriver(RuntimeDriver):
         user_id: str,
         state: Mapping[str, Any],
         plugins: Sequence[Mapping[str, Any]],
+        ttl_seconds: float | None = None,
+        hidden: bool = False,
+        server_state: Mapping[str, Any] | None = None,
     ) -> SessionRecord:
         """Forward session plugin snapshots through output validation."""
 
@@ -63,6 +86,9 @@ class ContentRuntimeDriver(RuntimeDriver):
             user_id=user_id,
             state=state,
             plugins=plugins,
+            ttl_seconds=ttl_seconds,
+            hidden=hidden,
+            server_state=server_state,
         )
 
     async def get_session(
@@ -76,9 +102,16 @@ class ContentRuntimeDriver(RuntimeDriver):
         user_id: str,
         after: str | None = None,
         limit: int | None = None,
+        include_hidden: bool = False,
     ) -> Sequence[SessionRecord]:
-        return await self._inner.list_sessions(
-            user_id=user_id, after=after, limit=limit
+        """Forward keyset and visibility options to the inner driver."""
+
+        return await _forward_list_sessions(
+            self._inner,
+            user_id=user_id,
+            after=after,
+            limit=limit,
+            include_hidden=include_hidden,
         )
 
     async def get_session_messages(
@@ -94,9 +127,20 @@ class ContentRuntimeDriver(RuntimeDriver):
         session_id: str,
         user_id: str,
         state_delta: Mapping[str, Any],
+        server_state_delta: Mapping[str, Any] | None = None,
+        ttl_seconds: float | None = None,
+        hidden: bool | None = None,
     ) -> SessionRecord | None:
-        return await self._inner.update_session(
-            session_id=session_id, user_id=user_id, state_delta=state_delta
+        """Forward session state and policy updates to the inner driver."""
+
+        return await _forward_update_session(
+            self._inner,
+            session_id=session_id,
+            user_id=user_id,
+            state_delta=state_delta,
+            server_state_delta=server_state_delta,
+            ttl_seconds=ttl_seconds,
+            hidden=hidden,
         )
 
     async def delete_session(self, *, session_id: str, user_id: str) -> bool:
@@ -144,6 +188,11 @@ class ContentRuntimeDriver(RuntimeDriver):
         schema = self.info.output_schema
         if schema is None or value is None:
             return value
+        # Import media/content validation lazily only when a structured output schema is active.
+        from .assets import AssetScope
+        from .content_validation import resolve_model_content
+        from .stored_media import stage_stored_media
+
         model = value if isinstance(value, schema) else schema.model_validate(value)
         resolved = await resolve_model_content(
             model,

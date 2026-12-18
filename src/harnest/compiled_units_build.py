@@ -23,7 +23,8 @@ from typing import Any
 from .compiled_units_process import CompiledUnitError
 
 
-UNIT_FOLDERS = {"tools": "tool", "tasks": "task", "cron": "cron"}
+# Map conventional root agent folders to protocol unit kinds; hooks stay private to the host.
+UNIT_FOLDERS = {"tools": "tool", "tasks": "task", "cron": "cron", "hooks": "hook"}
 _UNIT_NAME = re.compile(r"^[a-z_][a-z0-9_]*$")
 
 
@@ -54,6 +55,7 @@ class UnitBuild:
     command: tuple[str, ...]
     units: tuple[dict[str, Any], ...]
     files: tuple[UnitFile, ...]
+    binary: Path | None = None
 
 
 def candidate_files(root: Path, suffixes: Iterable[str]) -> Iterator[tuple[str, str, Path]]:

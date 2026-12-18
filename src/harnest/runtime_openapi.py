@@ -42,7 +42,9 @@ def configure_openapi(app: Any, *, enabled: bool) -> None:
         )
 
 
-def announce_openapi(app: Any, *, host: str, port: int) -> None:
+def announce_openapi(
+    app: Any, *, host: str, port: int, scheme: str = "http"
+) -> None:
     """Print usable spec URLs using the actual listener configuration, never agent-card guesses."""
 
     if not getattr(getattr(app, "state", None), "openapi_enabled", False):
@@ -50,7 +52,8 @@ def announce_openapi(app: Any, *, host: str, port: int) -> None:
     # Wildcard binds are listener addresses, not useful client destinations.
     host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
     authority = f"[{host}]" if ":" in host else host
-    origin = f"http://{authority}:{port}"
+    # Preserve plain HTTP by default while emitting https:// when TLS serving is enabled.
+    origin = f"{scheme}://{authority}:{port}"
     print(f"Swagger UI: {origin}/docs", flush=True)
     for resource in openapi_resources():
         print(f"OpenAPI resource ({resource['mimeType']}): {origin}{resource['uri']}", flush=True)

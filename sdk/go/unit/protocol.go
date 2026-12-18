@@ -241,9 +241,17 @@ func options(definition *Definition) map[string]any {
 	if definition.timeout > 0 {
 		values["timeout_seconds"] = int(definition.timeout.Round(time.Second) / time.Second)
 	}
+	// Private hooks do not use approvals, queues, or schedules.
+	if definition.kind == KindHook {
+		return values
+	}
 	if definition.kind == KindTool {
 		if definition.approval != "" {
 			values["approval"] = definition.approval
+			// The default stays implicit so older runtimes accept the declaration.
+			if definition.endOnDeny {
+				values["on_deny"] = "end_run"
+			}
 		}
 		return values
 	}

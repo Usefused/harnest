@@ -124,6 +124,7 @@ class PackManifest(_Strict):
     extensions: list[str] = Field(default_factory=list, max_length=32)
     learning: LearningConfig | None = None
     units: UnitDefaults = Field(default_factory=dict)
+    python_mirror: str | None = None
     studio: dict[str, Any] | None = None
 
     _units = field_validator("units")(validate_languages)
@@ -169,6 +170,28 @@ class PackManifest(_Strict):
         if value is not None:
             validate_pack_name(value)
         return value
+
+    @field_validator("python_mirror")
+    @classmethod
+    def _python_mirror(cls, value: str | None) -> str | None:
+        """Validate an optional pack-wide CPython download mirror URL."""
+        if value is None:
+            return None
+        from urllib.parse import urlparse
+
+        trimmed = value.strip()
+        if not trimmed or any(ch.isspace() for ch in trimmed):
+            raise ValueError("python_mirror must be a non-empty URL without whitespace")
+        parsed = urlparse(trimmed)
+        scheme = parsed.scheme.lower()
+        # Allow HTTPS, local file mirrors, or loopback HTTP for local corporate/test mirrors.
+        if scheme == "https" and parsed.netloc:
+            return trimmed
+        if scheme == "file":
+            return trimmed
+        if scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1", "::1"}:
+            return trimmed
+        raise ValueError("python_mirror must use https://, file://, or loopback http://")
 
     @field_validator("version")
     @classmethod

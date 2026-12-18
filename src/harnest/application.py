@@ -5,32 +5,49 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import re
 from types import MappingProxyType
-from typing import Any, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
-from .frameworks.registry import framework_names
-from .agent import _AdvancedAgentDefinition
-from .assets import AssetStore
-from .checkpoint import CheckpointAuthority, FrameworkStorage, is_session_authority
-from .context import ContextValue
-from .context_sandboxes import SandboxRegistry
-from .credentials import CredentialProvider
-from .http_routes import HTTPRouteExtension
-from .lifecycle import LifecycleListener
-from .lifecycle_coverage import LifecycleCoverage, lifecycle_coverage
 from .output import OutputPolicy
-from .session import SessionStore
-from .skills import SkillRegistry
-from .learning import SkillLearning
-from .storage_registry import CustomStorage, StorageRegistry
-from ._record_work import RecordWork
-from ._local_work import LocalWork
-from ._mixed_work import MixedWork
-from .memory import MemoryStore
-from .durability import DurabilityCodec, DurabilityStore
-from .structured import PydanticModel, validate_output_schema
+
+if TYPE_CHECKING:
+    from ._local_work import LocalWork
+    from ._mixed_work import MixedWork
+    from ._record_work import RecordWork
+    from .agent import _AdvancedAgentDefinition
+    from .assets import AssetStore
+    from .checkpoint import CheckpointAuthority, FrameworkStorage
+    from .context import ContextValue
+    from .context_sandboxes import SandboxRegistry
+    from .credentials import CredentialProvider
+    from .durability import DurabilityCodec, DurabilityStore
+    from .http_routes import HTTPRouteExtension
+    from .learning import SkillLearning
+    from .lifecycle import LifecycleListener
+    from .lifecycle_coverage import LifecycleCoverage
+    from .memory import MemoryStore
+    from .session import SessionStore
+    from .skills import SkillRegistry
+    from .storage_registry import CustomStorage, StorageRegistry
+    from .structured import PydanticModel
 
 
 _ASSET_STORE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9._~-]{0,63}$")
+
+
+def _default_skill_registry() -> SkillRegistry:
+    """Instantiate an empty skill registry lazily when capabilities are constructed."""
+
+    from .skills import SkillRegistry
+
+    return SkillRegistry()
+
+
+def _default_sandbox_registry() -> SandboxRegistry:
+    """Instantiate an empty sandbox registry lazily when capabilities are constructed."""
+
+    from .context_sandboxes import SandboxRegistry
+
+    return SandboxRegistry()
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,17 +69,17 @@ class RuntimeCapabilities:
     memory_store: MemoryStore | None = field(default=None, repr=False)
     durability_store: DurabilityStore | None = field(default=None, repr=False)
     durability_codec: DurabilityCodec | None = field(default=None, repr=False)
-    skill_registry: SkillRegistry = field(default_factory=SkillRegistry, repr=False)
-    sandbox_registry: SandboxRegistry = field(default_factory=SandboxRegistry, repr=False)
+    skill_registry: SkillRegistry = field(default_factory=_default_skill_registry, repr=False)
+    sandbox_registry: SandboxRegistry = field(default_factory=_default_sandbox_registry, repr=False)
     storage_registry: StorageRegistry = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """Validate capability contracts and freeze repeatable collections."""
 
+        from .storage_registry import StorageRegistry
+
         _validate_session_store(self.session_store)
-        _validate_optional_type(
-            self.checkpointer, CheckpointAuthority, field_name="checkpointer"
-        )
+        _validate_checkpointer(self.checkpointer)
         stores = _asset_storage_capabilities(self.asset_store, self.asset_stores)
         registry = StorageRegistry(
             sessions=self.session_store,
@@ -80,11 +97,7 @@ class RuntimeCapabilities:
         object.__setattr__(self, "asset_stores", registry.assets)
         object.__setattr__(self, "asset_store", registry.default_assets)
         object.__setattr__(self, "custom_stores", registry.custom)
-        _validate_optional_type(
-            self.credential_provider,
-            CredentialProvider,
-            field_name="credential_provider",
-        )
+        _validate_credential_provider(self.credential_provider)
         if not isinstance(self.output_policy, OutputPolicy):
             raise TypeError("output_policy must be OutputPolicy")
         object.__setattr__(
@@ -98,10 +111,7 @@ class RuntimeCapabilities:
         object.__setattr__(
             self, "context_values", _context_capabilities(self.context_values)
         )
-        if not isinstance(self.skill_registry, SkillRegistry):
-            raise TypeError("skill_registry must be SkillRegistry")
-        if not isinstance(self.sandbox_registry, SandboxRegistry):
-            raise TypeError("sandbox_registry must be SandboxRegistry")
+        _validate_registries(self.skill_registry, self.sandbox_registry)
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,9 +158,10 @@ class CompiledApplication:
     memory_store: MemoryStore | None = field(default=None, repr=False)
     durability_store: DurabilityStore | None = field(default=None, repr=False)
     durability_codec: DurabilityCodec | None = field(default=None, repr=False)
-    skill_registry: SkillRegistry = field(default_factory=SkillRegistry, repr=False)
-    sandbox_registry: SandboxRegistry = field(default_factory=SandboxRegistry, repr=False)
+    skill_registry: SkillRegistry = field(default_factory=_default_skill_registry, repr=False)
+    sandbox_registry: SandboxRegistry = field(default_factory=_default_sandbox_registry, repr=False)
     skill_learning: SkillLearning | None = field(default=None, repr=False)
+    compiled_units: Any | None = field(default=None, repr=False)
     _child_definitions: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False, kw_only=True)
     _child_bindings: Any = field(default=None, repr=False, compare=False, kw_only=True)
     _child_config: Any = field(default=None, repr=False, compare=False, kw_only=True)
@@ -177,26 +188,61 @@ class CompiledApplication:
         store = self._configured_durability
         return store is not None and not isinstance(store, (MemoryCheckpointStore, MemoryDurabilityStore))
 
-    def _marked_calls(self, *, create: bool = False) -> Any:
+    def _has_declared_marked_work(self) -> bool:
+        """Report whether compiled tools, tasks, or static children opt into durability."""
+
+        from ._scoped_durability import marked_tools
+
+        # Static durable children need scoped durability during startup recovery.
+        if self._child_definitions:
+            return True
+        # Marked tasks carry their opt-in flag on each compiled task definition.
+        if any(getattr(getattr(task, "definition", None), "durable", False) for task in self.tasks):
+            return True
+        root = self.managed_definition if self.managed_definition is not None else self.target
+        # Scan the compiled agent or graph tree for @durable.tool declarations only.
+        return bool(marked_tools(root))
+
+    def _should_prepare_marked_calls(self) -> bool:
+        """Prepare scoped durability at startup only when declared durable work exists."""
+
+        # Whole-run checkpoints own journaling; absent stores are tier 0 and skip durability import.
+        if self.checkpointer is not None or self.durability_store is None:
+            return False
+        from .durability import durability_tier
+
+        if durability_tier(self.durability_store) < 2:
+            return False
+        # A shared session/durability pool alone must never start background purge loops.
+        return self._has_declared_marked_work()
+
+    def _marked_calls(self, *, create: bool = False, _eager: bool = False) -> Any:
         """Share one tool runtime, including tools first encountered at invocation."""
+
+        # Skip creation on read-only probes or when whole-run checkpoints own journaling.
         if create and self._scoped_durability is None and self.checkpointer is None:
             from ._scoped_durability import ScopedDurability
             from .durability import MemoryDurabilityStore
 
             store = self.durability_store
+            # Reuse the configured store only when it is in-memory or already opened for children.
             if store is None and (not self._restart_storage or getattr(self._child_runs, "records", None) is not None):
                 store = self._configured_durability
+            # Fall back to process-local memory when no persistent durability store was configured.
             if store is None:
                 store = MemoryDurabilityStore()
             calls = ScopedDurability(self, store)
-            # An inline declaration can arrive after lifecycle startup.
-            if self.durability_store is None:
+            # Start lazily created runtimes immediately when invoked after lifecycle startup.
+            if not _eager:
                 calls.start()
             object.__setattr__(self, "_scoped_durability", calls)
         return self._scoped_durability
 
     def __post_init__(self) -> None:
         """Freeze normalized metadata at the compiled framework boundary."""
+
+        from .frameworks.registry import framework_names
+        from .lifecycle_coverage import lifecycle_coverage
 
         if self.framework not in framework_names():
             raise ValueError(f"unsupported compiled framework: {self.framework}")
@@ -228,8 +274,9 @@ class CompiledApplication:
             from ._child_runs import ChildRuns
 
             object.__setattr__(self, "_child_runs", ChildRuns(self))
-        if self.durability_store is not None and self.checkpointer is None:
-            self._marked_calls(create=True)
+        # Only prepare scoped durability for declared durable work so shared pools stay idle.
+        if self._should_prepare_marked_calls():
+            self._marked_calls(create=True, _eager=True)
         _publish_compatibility_attributes(self, capabilities)
         object.__setattr__(
             self,
@@ -250,12 +297,7 @@ class CompiledApplication:
         object.__setattr__(
             self, "checkpoint_metadata", dict(self.checkpoint_metadata or {})
         )
-        validate_output_schema(
-            self.input_schema, field_name="compiled application input_schema"
-        )
-        validate_output_schema(
-            self.output_schema, field_name="compiled application output_schema"
-        )
+        _validate_application_schemas(self.input_schema, self.output_schema)
 
 
 def _publish_compatibility_attributes(
@@ -291,10 +333,63 @@ def _publish_compatibility_attributes(
 def _validate_session_store(value: Any) -> None:
     """Accept the portable protocol or framework-specific storage that owns sessions."""
 
-    if value is not None and not is_session_authority(value):
+    if value is None:
+        return
+    from .checkpoint import is_session_authority
+
+    if not is_session_authority(value):
         raise TypeError(
             "session_store must implement SessionStore or be native storage that owns sessions"
         )
+
+
+def _validate_checkpointer(value: Any) -> None:
+    """Validate an optional checkpoint authority lazily when configured."""
+
+    if value is None:
+        return
+    from .checkpoint import CheckpointAuthority
+
+    _validate_optional_type(value, CheckpointAuthority, field_name="checkpointer")
+
+
+def _validate_credential_provider(value: Any) -> None:
+    """Validate an optional credential provider lazily when configured."""
+
+    if value is None:
+        return
+    from .credentials import CredentialProvider
+
+    _validate_optional_type(
+        value, CredentialProvider, field_name="credential_provider"
+    )
+
+
+def _validate_registries(skill_registry: Any, sandbox_registry: Any) -> None:
+    """Validate skill and sandbox registries without top-level subsystem imports."""
+
+    from .context_sandboxes import SandboxRegistry
+    from .skills import SkillRegistry
+
+    if not isinstance(skill_registry, SkillRegistry):
+        raise TypeError("skill_registry must be SkillRegistry")
+    if not isinstance(sandbox_registry, SandboxRegistry):
+        raise TypeError("sandbox_registry must be SandboxRegistry")
+
+
+def _validate_application_schemas(input_schema: Any, output_schema: Any) -> None:
+    """Validate optional Pydantic schemas only when declared on the application."""
+
+    if input_schema is None and output_schema is None:
+        return
+    from .structured import validate_output_schema
+
+    validate_output_schema(
+        input_schema, field_name="compiled application input_schema"
+    )
+    validate_output_schema(
+        output_schema, field_name="compiled application output_schema"
+    )
 
 
 def _validate_optional_type(value: Any, expected: type[Any], *, field_name: str) -> None:
@@ -312,6 +407,11 @@ def _asset_storage_capabilities(
     if not isinstance(configured, Mapping):
         raise TypeError("asset_stores must be a mapping")
     stores = dict(configured)
+    # Skip importing AssetStore when neither default nor named asset stores are configured.
+    if not stores and legacy is None:
+        return MappingProxyType(stores)
+    from .assets import AssetStore
+
     for name, store in stores.items():
         if not isinstance(name, str) or not _ASSET_STORE_NAME.fullmatch(name):
             raise ValueError(
@@ -330,6 +430,11 @@ def _http_route_extensions(values: Sequence[Any]) -> tuple[HTTPRouteExtension, .
     """Freeze only compiler-created HTTP route extensions on the application."""
 
     normalized = tuple(values)
+    # Avoid importing http_routes when the application declares no custom routes.
+    if not normalized:
+        return ()
+    from .http_routes import HTTPRouteExtension
+
     if any(not isinstance(item, HTTPRouteExtension) for item in normalized):
         raise TypeError("http_routes must contain HTTPRouteExtension values")
     return normalized
@@ -341,6 +446,11 @@ def _telemetry_exporter_factories(
     """Freeze only discovered telemetry factories for runtime initialization."""
 
     normalized = tuple(values)
+    # Avoid importing lifecycle when no telemetry exporters are configured.
+    if not normalized:
+        return ()
+    from .lifecycle import LifecycleListener
+
     if any(not isinstance(item, LifecycleListener) for item in normalized):
         raise TypeError("telemetry_exporters must contain LifecycleListener values")
     if any(item.phase != "telemetry_exporter" for item in normalized):
@@ -352,6 +462,11 @@ def _context_capabilities(values: Sequence[Any]) -> tuple[ContextValue, ...]:
     """Freeze typed context resources and reject ambiguous lookup names."""
 
     normalized = tuple(values)
+    # Avoid importing context when no static context values are declared.
+    if not normalized:
+        return ()
+    from .context import ContextValue
+
     if any(not isinstance(item, ContextValue) for item in normalized):
         raise TypeError("context_values must contain ContextValue values")
     names = [item.name for item in normalized]
@@ -364,9 +479,12 @@ def _context_capabilities(values: Sequence[Any]) -> tuple[ContextValue, ...]:
 def _compiled_extensions(values: Sequence[Any]) -> tuple[Any, ...]:
     """Freeze only compiler-activated extension singletons on the application."""
 
+    normalized = tuple(values)
+    # Avoid loading extension runtime modules when no extensions are compiled.
+    if not normalized:
+        return ()
     from .extensions import ActivatedExtension
 
-    normalized = tuple(values)
     if any(not isinstance(item, ActivatedExtension) for item in normalized):
         raise TypeError(
             "CompiledApplication.extensions must contain ActivatedExtension values"
@@ -380,9 +498,12 @@ def _compiled_extensions(values: Sequence[Any]) -> tuple[Any, ...]:
 def _compiled_tasks(values: Sequence[Any]) -> tuple[Any, ...]:
     """Freeze compiler-created tasks without importing their queue backend."""
 
+    normalized = tuple(values)
+    # Avoid loading task modules when the application has no background tasks.
+    if not normalized:
+        return ()
     from .task import CompiledTask
 
-    normalized = tuple(values)
     if any(not isinstance(item, CompiledTask) for item in normalized):
         raise TypeError("tasks must contain CompiledTask values")
     names = tuple(item.name for item in normalized)
@@ -394,9 +515,12 @@ def _compiled_tasks(values: Sequence[Any]) -> tuple[Any, ...]:
 def _compiled_crons(values: Sequence[Any], tasks: Sequence[Any]) -> tuple[Any, ...]:
     """Freeze compiler-created schedules and enforce target ownership."""
 
+    normalized = tuple(values)
+    # Avoid loading cron modules (and croniter) when no schedules are compiled.
+    if not normalized:
+        return ()
     from .cron import CompiledCron
 
-    normalized = tuple(values)
     if any(not isinstance(item, CompiledCron) for item in normalized):
         raise TypeError("crons must contain CompiledCron values")
     names = tuple(item.name for item in normalized)

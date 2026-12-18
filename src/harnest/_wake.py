@@ -91,6 +91,7 @@ async def wait(
     public: dict[str, Any] | None = None,
     binding: str = "",
     schema: Any = None,
+    end_on_deny: bool = False,
 ) -> Any:
     """Fast-forward a completed boundary or release execution until a timer or signal."""
     if not isinstance(name, str) or not name.strip() or len(name) > 256:
@@ -104,7 +105,9 @@ async def wait(
         return await active.scoped.wait(active, key, kind, name, seconds)
     if active.parked is not None:
         raise Parked(active.parked)
-    data = await _prepare(active, key, kind, name, seconds, public, binding, schema)
+    data = await _prepare(
+        active, key, kind, name, seconds, public, binding, schema, end_on_deny
+    )
     if not active.task:
         await _suspend_run(active, data)
         # A local worker must see the waiting checkpoint before it claims the timer.
@@ -138,6 +141,7 @@ async def _prepare(
     public: dict[str, Any] | None,
     binding: str,
     schema: Any,
+    end_on_deny: bool = False,
 ) -> dict[str, Any]:
     """Write the timer before publishing a waiting status, tolerating early signals."""
     app = active.application.name
@@ -160,6 +164,7 @@ async def _prepare(
         "public": fields,
         "deadline": due,
         "schema": schema,
+        "end_on_deny": end_on_deny,
     }
     timer = _timer_owner(active, data)
     row = await active.records.put_record(timer, key, data, due_at=due, if_absent=True)
@@ -307,9 +312,11 @@ def _matches(
 
 
 def rejected(data: dict[str, Any]) -> bool:
-    """Stop before re-entering a tool after denial or an expired challenge."""
+    """Stop before re-entering a tool after an expired challenge or a final denial."""
     if data["type"] == "approval":
-        return data.get("payload") != "approve"
+        # Waits saved before this setting existed keep ending the run.
+        ends = "payload" not in data or data.get("end_on_deny", True)
+        return data.get("payload") != "approve" and ends
     return data["type"] == "client_tool" and "payload" not in data
 
 

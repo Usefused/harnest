@@ -15,6 +15,11 @@ from .runtime_contract import (
     SessionMessage,
     SessionRecord,
 )
+from .session import (
+    _forward_create_session,
+    _forward_list_sessions,
+    _forward_update_session,
+)
 
 
 class ExternalContinuationRuntimeDriver(RuntimeDriver):
@@ -40,10 +45,25 @@ class ExternalContinuationRuntimeDriver(RuntimeDriver):
             await starter()
 
     async def create_session(
-        self, *, session_id: str, user_id: str, state: Mapping[str, Any]
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        state: Mapping[str, Any],
+        ttl_seconds: float | None = None,
+        hidden: bool = False,
+        server_state: Mapping[str, Any] | None = None,
     ) -> SessionRecord:
-        return await self._driver.create_session(
-            session_id=session_id, user_id=user_id, state=state
+        """Forward session creation and optional policy fields through continuation ownership."""
+
+        return await _forward_create_session(
+            self._driver,
+            session_id=session_id,
+            user_id=user_id,
+            state=state,
+            ttl_seconds=ttl_seconds,
+            hidden=hidden,
+            server_state=server_state,
         )
 
     async def create_session_with_plugins(
@@ -53,6 +73,9 @@ class ExternalContinuationRuntimeDriver(RuntimeDriver):
         user_id: str,
         state: Mapping[str, Any],
         plugins: Sequence[Mapping[str, Any]],
+        ttl_seconds: float | None = None,
+        hidden: bool = False,
+        server_state: Mapping[str, Any] | None = None,
     ) -> SessionRecord:
         """Forward session capabilities through continuation ownership."""
 
@@ -64,6 +87,9 @@ class ExternalContinuationRuntimeDriver(RuntimeDriver):
             user_id=user_id,
             state=state,
             plugins=plugins,
+            ttl_seconds=ttl_seconds,
+            hidden=hidden,
+            server_state=server_state,
         )
 
     async def get_session(
@@ -77,13 +103,16 @@ class ExternalContinuationRuntimeDriver(RuntimeDriver):
         user_id: str,
         after: str | None = None,
         limit: int | None = None,
+        include_hidden: bool = False,
     ) -> Sequence[SessionRecord]:
         """Preserve the bounded session page contract of the wrapped pipeline."""
 
-        if after is None and limit is None:
-            return await self._driver.list_sessions(user_id=user_id)
-        return await self._driver.list_sessions(
-            user_id=user_id, after=after, limit=limit
+        return await _forward_list_sessions(
+            self._driver,
+            user_id=user_id,
+            after=after,
+            limit=limit,
+            include_hidden=include_hidden,
         )
 
     async def get_session_messages(
@@ -99,9 +128,20 @@ class ExternalContinuationRuntimeDriver(RuntimeDriver):
         session_id: str,
         user_id: str,
         state_delta: Mapping[str, Any],
+        server_state_delta: Mapping[str, Any] | None = None,
+        ttl_seconds: float | None = None,
+        hidden: bool | None = None,
     ) -> SessionRecord | None:
-        return await self._driver.update_session(
-            session_id=session_id, user_id=user_id, state_delta=state_delta
+        """Forward session state and policy updates through continuation ownership."""
+
+        return await _forward_update_session(
+            self._driver,
+            session_id=session_id,
+            user_id=user_id,
+            state_delta=state_delta,
+            server_state_delta=server_state_delta,
+            ttl_seconds=ttl_seconds,
+            hidden=hidden,
         )
 
     async def delete_session(self, *, session_id: str, user_id: str) -> bool:

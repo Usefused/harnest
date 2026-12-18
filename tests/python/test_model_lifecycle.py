@@ -5,11 +5,18 @@ import copy
 from harnest.frameworks.adk.lowering import build_agent
 import sys
 import types
+from typing import Any
 import unittest
 from unittest.mock import patch
 
 from harnest.agent import Agent
-from harnest.model import LiteLLMLifecycle, LiteLLMModel
+from harnest.model import (
+    DeferredModel,
+    LiteLLMLifecycle,
+    LiteLLMModel,
+    _FailClosedCompileLifecycle,
+    _LazyFactoryLifecycle,
+)
 from harnest.model_lifecycle import (
     _LifecycleLiteLLMClient,
     _annotate_anthropic_prompt_cache,
@@ -666,6 +673,203 @@ class PromptCacheControllerTests(unittest.TestCase):
                 {"role": "user", "content": "from-hook"},
             ],
         )
+
+
+class DeferredModelLifecycleTests(unittest.TestCase):
+    """Verify compile-time fail-closed and lazy-factory LiteLLM lifecycle contracts."""
+
+    def test_fail_closed_compile_lifecycle_rejects_sync_and_async_inference(self) -> None:
+        """Compile placeholders must fail before touching any delegate or transport."""
+
+        sync_delegate = _Delegate()
+        sync_client = _LifecycleLiteLLMClient(
+            sync_delegate,
+            _FailClosedCompileLifecycle(),
+            model="openai/deferred",
+            framework="adk",
+        )
+        with self.assertRaisesRegex(RuntimeError, "compile-time placeholder"):
+            sync_client.completion(model="openai/deferred", messages=[])
+        sync_client.close()
+        self.assertEqual(sync_delegate.calls, [])
+
+        async_delegate = _Delegate()
+        async_client = _LifecycleLiteLLMClient(
+            async_delegate,
+            _FailClosedCompileLifecycle(),
+            model="openai/deferred",
+            framework="langgraph",
+        )
+        with self.assertRaisesRegex(RuntimeError, "compile-time placeholder"):
+            asyncio.run(async_client.acompletion(model="openai/deferred", messages=[]))
+        # Closing a compile placeholder without ever invoking it must remain a clean no-op.
+        asyncio.run(async_client.aclose())
+        self.assertEqual(async_delegate.calls, [])
+
+    def test_lazy_lifecycle_close_before_inference_never_calls_factory(self) -> None:
+        """Startup followed by shutdown without inference must never invoke the factory."""
+
+        calls = 0
+
+        def factory() -> LiteLLMModel:
+            """Count factory calls to confirm shutdown stays lazy."""
+
+            nonlocal calls
+            calls += 1
+            return LiteLLMModel("openai/real", api_key="secret")
+
+        client = _LifecycleLiteLLMClient(
+            _Delegate(),
+            _LazyFactoryLifecycle(factory, placeholder="openai/deferred"),
+            model="openai/deferred",
+            framework="langgraph",
+        )
+        asyncio.run(client.aclose())
+        self.assertEqual(calls, 0)
+
+    def test_lazy_lifecycle_delegates_async_inner_lifecycle_and_rewrites_request(self) -> None:
+        """Lazy resolution must adopt model, endpoint, key, options, and inner hooks."""
+
+        inner = _AsyncLifecycle("gateway-transport")
+        factory_calls = 0
+
+        def factory() -> LiteLLMModel:
+            """Build a gateway-configured LiteLLMModel with an async lifecycle."""
+
+            nonlocal factory_calls
+            factory_calls += 1
+            return LiteLLMModel(
+                "openai/team/real",
+                api_base="https://gw.invalid/v1",
+                api_key="gw-key",
+                temperature=0.2,
+                extra_headers={"X-App": "demo"},
+                lifecycle=inner,
+            )
+
+        async def exercise() -> tuple[_Delegate, Any, Any]:
+            """Run two concurrent completions and close the lazy lifecycle client."""
+
+            delegate = _Delegate()
+            client = _LifecycleLiteLLMClient(
+                delegate,
+                _LazyFactoryLifecycle(factory, placeholder="openai/deferred"),
+                model="openai/deferred",
+                framework="adk",
+            )
+            first, second = await asyncio.gather(
+                client.acompletion(
+                    model="openai/deferred",
+                    api_key="unused",
+                    temperature=None,
+                    messages=[{"role": "user", "content": "hi"}],
+                ),
+                client.acompletion(
+                    model="openai/deferred",
+                    api_key="unused",
+                    temperature=None,
+                    messages=[{"role": "user", "content": "hi"}],
+                ),
+            )
+            await client.aclose()
+            return delegate, first, second
+
+        delegate, first, second = asyncio.run(exercise())
+        self.assertEqual(factory_calls, 1)
+        self.assertEqual(first, {"wrapped": {"answer": "raw"}})
+        self.assertEqual(second, first)
+        self.assertEqual([event[0] for event in inner.events], ["create", "before", "after", "before", "after", "close"])
+        for call in delegate.calls:
+            self.assertEqual(call["model"], "openai/team/real")
+            self.assertEqual(call["api_base"], "https://gw.invalid/v1")
+            self.assertEqual(call["api_key"], "gw-key")
+            self.assertEqual(call["temperature"], 0.2)
+            self.assertIs(call["client"], inner.transport)
+            self.assertEqual(call["extra_headers"], {"X-Team": "platform"})
+
+    def test_lazy_lifecycle_supports_sync_in_place_hooks_and_anthropic_prompt_cache(self) -> None:
+        """Sync inner hooks returning None must keep rewritten request and prompt-cache edits."""
+
+        inner = _SyncLifecycle()
+        delegate = _Delegate()
+        client = _LifecycleLiteLLMClient(
+            delegate,
+            _LazyFactoryLifecycle(
+                lambda: DeferredModel(
+                    lambda: LiteLLMModel(
+                        "anthropic/claude-sonnet-4-20250514",
+                        api_base="https://gw.invalid/v1",
+                        lifecycle=inner,
+                    )
+                ),
+                placeholder="openai/deferred",
+            ),
+            model="openai/deferred",
+            framework="langgraph",
+        )
+        result = client.completion(
+            model="openai/deferred",
+            api_key="unused",
+            messages=[
+                {"role": "system", "content": "be helpful"},
+                {"role": "user", "content": "hello"},
+            ],
+        )
+        client.close()
+        self.assertEqual(result, {"answer": "raw"})
+        self.assertEqual(inner.events, ["before", "after", "close"])
+        sent = delegate.calls[0]
+        self.assertEqual(sent["model"], "anthropic/claude-sonnet-4-20250514")
+        self.assertEqual(sent["api_base"], "https://gw.invalid/v1")
+        # The synthetic placeholder key must not leak when the resolved model omits api_key.
+        self.assertNotIn("api_key", sent)
+        self.assertEqual(sent["temperature"], 0)
+        self.assertEqual(sent["messages"][0]["content"][0]["cache_control"], {"type": "ephemeral"})
+
+    def test_lazy_lifecycle_supports_explicit_client_and_retries_after_factory_failure(self) -> None:
+        """Factory failures fail closed without poisoning state; explicit client is preserved."""
+
+        attempts = 0
+        explicit_client = object()
+
+        def flaky_factory() -> LiteLLMModel:
+            """Fail on the first attempt and return a model with an explicit client on retry."""
+
+            nonlocal attempts
+            attempts += 1
+            # Simulate missing runtime configuration on the first inference call.
+            if attempts == 1:
+                raise ValueError("missing GATEWAY_URL")
+            return LiteLLMModel("openai/real", client=explicit_client)
+
+        delegate = _Delegate()
+        client = _LifecycleLiteLLMClient(
+            delegate,
+            _LazyFactoryLifecycle(flaky_factory, placeholder="openai/deferred"),
+            model="openai/deferred",
+            framework="adk",
+        )
+        with self.assertRaisesRegex(ValueError, "missing GATEWAY_URL"):
+            asyncio.run(client.acompletion(model="openai/deferred", api_key="unused", messages=[]))
+        self.assertEqual(delegate.calls, [])
+
+        result = asyncio.run(client.acompletion(model="openai/deferred", api_key="unused", messages=[]))
+        self.assertEqual(result, {"answer": "raw"})
+        self.assertEqual(attempts, 2)
+        self.assertIs(delegate.calls[0]["client"], explicit_client)
+        self.assertEqual(delegate.calls[0]["model"], "openai/real")
+
+    def test_lazy_lifecycle_rejects_non_litellm_factory_return_value(self) -> None:
+        """Lazy mode rejects arbitrary non-LiteLLM objects with a clear TypeError."""
+
+        client = _LifecycleLiteLLMClient(
+            _Delegate(),
+            _LazyFactoryLifecycle(lambda: 123, placeholder="openai/deferred"),
+            model="openai/deferred",
+            framework="adk",
+        )
+        with self.assertRaisesRegex(TypeError, "LiteLLMModel or model name"):
+            asyncio.run(client.acompletion(model="openai/deferred", messages=[]))
 
 
 if __name__ == "__main__":

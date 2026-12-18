@@ -125,6 +125,23 @@ root_agent = Agent.advanced(LlmAgent(name="live_fixture", model="gemini-test"))
                             self.assertEqual(caught.exception.code, 1008)
                     self.assertEqual(calls, [])
 
+        # Framework-native ADK server also enforces disabled WebSocket policy on /run_live.
+        with tempfile.TemporaryDirectory() as directory:
+            app = self._server(
+                Path(directory),
+                "adk",
+                "advanced",
+                {"frameworkServer": True, "live": False},
+            )
+            with TestClient(app, base_url="http://127.0.0.1") as client:
+                self.assertEqual(client.get("/healthz").status_code, 200)
+                self.assertEqual(client.get("/list-apps").status_code, 200)
+                self.assertEqual(client.get("/agent").status_code, 404)
+                with self.assertRaises(WebSocketDisconnect) as caught:
+                    with client.websocket_connect("/run_live"):
+                        self.fail("disabled native WebSocket was accepted")
+                self.assertEqual(caught.exception.code, 1008)
+
     def test_agui_setting_controls_discovery_and_endpoint_on_every_backend(self):
         """Carry source configuration through compilation and the real server factory."""
         for framework, mode in (("adk", "managed"), ("langgraph", "managed"), ("adk", "advanced")):

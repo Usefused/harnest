@@ -357,7 +357,7 @@ func TestPyPIExtensionProjectOmitsCompilerOwnedDependencies(t *testing.T) {
 	downloaded := pypiExtensionPackage{
 		ProjectName: "harnest-extension-rag", Version: "0.1.1",
 		Dependencies: []string{
-			"asyncpg>=0.30,<1", "harnest>=0.18,<0.23", "redis>=6,<8", "httpx>=0.28,<1",
+			"google-adk>=2.8,<3", "harnest>=0.18,<0.23", "langgraph>=1.2,<2", "asyncpg>=0.30,<1", "httpx>=0.28,<1",
 		},
 		Resources: map[string][]byte{},
 	}
@@ -371,7 +371,8 @@ func TestPyPIExtensionProjectOmitsCompilerOwnedDependencies(t *testing.T) {
 		t.Fatal(err)
 	}
 	requirements, err := projectRuntimeRequirements(path, "installed extension")
-	if err != nil || fmt.Sprint(requirements) != "[httpx>=0.28,<1]" {
+	// Optional store drivers are no longer compiler-owned, so extensions retain them while framework pins stay stripped.
+	if err != nil || fmt.Sprint(requirements) != "[asyncpg>=0.30,<1 httpx>=0.28,<1]" {
 		t.Fatalf("materialized dependencies = %v, %v", requirements, err)
 	}
 }

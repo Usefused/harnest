@@ -64,7 +64,7 @@ applying the effects of one call twice never queues the same work twice.
 | Field | Type | Notes |
 | --- | --- | --- |
 | `name` | string | Unique snake_case name registered by the program |
-| `kind` | string | `tool`, `task`, or `cron` |
+| `kind` | string | `tool`, `task`, `cron`, or `hook` |
 | `description` | string | Required and non-empty |
 | `input_schema` | object | JSON Schema (`type: object`) for `input`. Cron units take no input |
 | `resumable` | boolean | True when the unit can handle `resume` |
@@ -73,13 +73,21 @@ applying the effects of one call twice never queues the same work twice.
 Options by kind:
 
 - tool: `approval` (string message, optional; Harnest asks a human before
-  every call), `timeout_seconds` (integer, optional).
+  every call), `on_deny` (`tell_model` or `end_run`, default `tell_model`; what
+  happens after the human denies `approval`), `timeout_seconds` (integer,
+  optional).
 - task: `queue` (string, default `default`), `max_retries` (integer 0–100,
   default 3), `timeout_seconds`.
 - cron: `schedule` (five-column UTC cron expression, required), `queue`,
   `max_retries`, `timeout_seconds`.
+- hook: `timeout_seconds` (integer, optional). Private host-invoked lifecycle
+  or sidecar callback (declared in `hooks/`). Hooks are never exposed to the
+  LLM as model-callable tools, never queued as tasks or scheduled as cron jobs,
+  and never suspend for approval (`resumable` is false). They receive the same
+  JSON `input`, `ctx` (`invocation_id`, `call_id`, `principal`, `deadline_ms`),
+  logging, host-service callbacks, and deadline semantics as tools.
 
-All three kinds accept the optional boolean `durable`. When true, the host
+All four kinds accept the optional boolean `durable`. When true, the host
 records each successful `invoke` and `resume` response before applying its
 effects. An approval suspension reuses the recorded message and state. The
 two operations share the same logical `call_id` across replay. Units must

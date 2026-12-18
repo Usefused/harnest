@@ -8,9 +8,102 @@ import functools
 import inspect
 import json
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import Any, Callable, Iterator, Mapping, TypeVar
 
-from opentelemetry import trace
+try:
+    from opentelemetry import trace
+except ImportError:
+    # OpenTelemetry is optional; fall back to zero-overhead no-op stubs when absent.
+    trace = None  # type: ignore[assignment]
+
+
+@dataclass(frozen=True, slots=True)
+class _NoOpSpanContext:
+    """Invalid span context matching OpenTelemetry's no-op contract when OTel is absent."""
+
+    trace_id: int = 0
+    span_id: int = 0
+    is_valid: bool = False
+    is_remote: bool = False
+
+
+_INVALID_SPAN_CONTEXT = _NoOpSpanContext()
+
+
+class _NoOpSpan:
+    """Zero-overhead span stub used when opentelemetry-api is not installed."""
+
+    def get_span_context(self) -> _NoOpSpanContext:
+        """Return an invalid span context when tracing is inactive."""
+
+        return _INVALID_SPAN_CONTEXT
+
+    def is_recording(self) -> bool:
+        """Report that no telemetry backend is recording this span."""
+
+        return False
+
+    def set_attribute(self, key: str, value: Any) -> None:
+        """Ignore single span attributes when OpenTelemetry is absent."""
+
+    def set_attributes(self, attributes: Mapping[str, Any]) -> None:
+        """Ignore bulk span attributes when OpenTelemetry is absent."""
+
+    def add_event(
+        self,
+        name: str,
+        attributes: Mapping[str, Any] | None = None,
+        timestamp: int | None = None,
+    ) -> None:
+        """Ignore span events when OpenTelemetry is absent."""
+
+    def set_status(self, status: Any, description: str | None = None) -> None:
+        """Ignore status updates when OpenTelemetry is absent."""
+
+    def record_exception(
+        self,
+        exception: BaseException,
+        attributes: Mapping[str, Any] | None = None,
+        timestamp: int | None = None,
+        escaped: bool = False,
+    ) -> None:
+        """Ignore recorded exceptions when OpenTelemetry is absent."""
+
+    def update_name(self, name: str) -> None:
+        """Ignore span renames when OpenTelemetry is absent."""
+
+    def end(self, end_time: int | None = None) -> None:
+        """No-op end matching OpenTelemetry's Span interface."""
+
+    def __enter__(self) -> "_NoOpSpan":
+        """Support direct context-manager usage without allocating state."""
+
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        """Exit the no-op span context without suppressing exceptions."""
+
+
+_NOOP_SPAN = _NoOpSpan()
+
+
+class _NoOpTracer:
+    """Zero-overhead tracer stub returned when opentelemetry-api is absent."""
+
+    @contextmanager
+    def start_as_current_span(self, name: str, **_kwargs: Any) -> Iterator[_NoOpSpan]:
+        """Yield the shared no-op span without touching OpenTelemetry."""
+
+        yield _NOOP_SPAN
+
+    def start_span(self, name: str, **_kwargs: Any) -> _NoOpSpan:
+        """Return the shared no-op span without touching OpenTelemetry."""
+
+        return _NOOP_SPAN
+
+
+_NOOP_TRACER = _NoOpTracer()
 
 
 _T = TypeVar("_T")
@@ -152,6 +245,9 @@ def traced(
 def current_trace_ids() -> tuple[str | None, str | None]:
     """Return zero-padded W3C trace and span identifiers when recording."""
 
+    # Skip OpenTelemetry lookup when the optional API package is not installed.
+    if trace is None:
+        return None, None
     context = trace.get_current_span().get_span_context()
     if not context.is_valid:
         return None, None

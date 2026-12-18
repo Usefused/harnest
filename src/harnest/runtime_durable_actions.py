@@ -7,7 +7,7 @@ from starlette.exceptions import HTTPException
 
 from ._journal import prefix
 from ._record_checkpoints import digest
-from ._wake import boundary, deliver
+from ._wake import boundary, deliver, rejected
 from .checkpoint import RunScope
 from .runtime_continuation import json_client_requires_action, json_requires_action
 
@@ -85,7 +85,7 @@ async def answer(
     if row is None:
         raise HTTPException(404, "Action not found")
     await runtime.wake_due()
-    if action == "approval" and value == "deny":
+    if action == "approval" and rejected(row.value):
         response, session = row.value["run"], row.value["session"]
         await coordinator.record_response(
             {

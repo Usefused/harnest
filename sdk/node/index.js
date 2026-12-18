@@ -95,6 +95,7 @@ function define(kind, options) {
     description: options.description ?? "",
     input: input ?? { type: "object", properties: {} },
     approval: options.approval,
+    onDeny: options.onDeny,
     durable: options.durable,
     timeoutSeconds: options.timeoutSeconds,
     queue: options.queue,
@@ -107,8 +108,11 @@ function define(kind, options) {
 }
 
 function checkKindOptions(kind, options, problems) {
-  if (kind !== "tool" && (options.approval !== undefined || options.onResume !== undefined)) {
-    problems.push("approval and onResume are only available on tools");
+  if (kind !== "tool" && [options.approval, options.onDeny, options.onResume].some((value) => value !== undefined)) {
+    problems.push("approval, onDeny, and onResume are only available on tools");
+  }
+  if (options.onDeny !== undefined && !["tell_model", "end_run"].includes(options.onDeny)) {
+    problems.push("onDeny must be \"tell_model\" or \"end_run\"");
   }
   if (kind === "tool" && (options.queue !== undefined || options.maxRetries !== undefined)) {
     problems.push("queue and maxRetries are only available on tasks and cron jobs");

@@ -1,12 +1,15 @@
 import asyncio
 from contextlib import asynccontextmanager
+import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
+from typing import Any
 import unittest
 from unittest.mock import patch
 
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from harnest._library import (
     LibraryConventionError,
@@ -17,14 +20,25 @@ from harnest.bundle import (
     BundleConventionError,
     compile_application,
     compile_artifact,
+    is_compiling as bundle_is_compiling,
 )
 from harnest.runtime import (
     AgentRuntimeError,
+    AppRuntime,
     create_fastapi_app,
+    is_compiling as runtime_is_compiling,
     load_compiled_application,
     run_agent_message,
 )
-from harnest.testing import run_agent_tests
+from harnest.testing import (
+    AgentTestError,
+    AppRuntime as RuntimeFromTesting,
+    SmokeClient,
+    inspect_app,
+    override_model,
+    replace_model,
+    run_agent_tests,
+)
 from _session_store_fixture import write_session_store
 
 
@@ -567,6 +581,398 @@ class AuthoredLibraryTests(unittest.TestCase):
         with patch("harnest.bundle._lowering_adapter", return_value=self._backend()):
             compile_artifact(root, artifact)
         return artifact
+
+
+def _adk_scripted_llm(reply: str) -> Any:
+    """Build a minimal deterministic ADK BaseLlm returning a fixed reply."""
+
+    from google.adk.models.base_llm import BaseLlm
+    from google.adk.models.llm_response import LlmResponse
+    from google.genai import types
+
+    class _ScriptedADKLlm(BaseLlm):
+        """Return one deterministic text response for offline smoke tests."""
+
+        model: str = "scripted-adk"
+
+        async def generate_content_async(
+            self, llm_request: Any, stream: bool = False
+        ) -> Any:
+            """Yield a single text LlmResponse ignoring provider network state."""
+
+            del llm_request, stream
+            yield LlmResponse(
+                content=types.Content(role="model", parts=[types.Part(text=reply)])
+            )
+
+    return _ScriptedADKLlm()
+
+
+def _langgraph_scripted_llm(*replies: str) -> Any:
+    """Build a minimal deterministic LangChain fake chat model returning replies."""
+
+    from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+    from langchain_core.messages import AIMessage
+
+    return GenericFakeChatModel(
+        messages=iter([AIMessage(content=text) for text in replies])
+    )
+
+
+def _write_deferred_model_agent(
+    root: Path, *, with_custom_store: bool = False
+) -> None:
+    """Author a portable agent whose DeferredModel fails if evaluated without override."""
+
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "instructions.md").write_text("Answer briefly.\n", encoding="utf-8")
+    (root / "agent-card.yaml").write_text(
+        "name: Runtime handle test\ndescription: Offline testing fixture.\nversion: 1.0.0\n",
+        encoding="utf-8",
+    )
+    (root / "agent.py").write_text(
+        "from harnest.agent import Agent\n"
+        "from harnest.model import DeferredModel\n"
+        "def _boom():\n"
+        "    raise RuntimeError('authored model factory must not run under override_model')\n"
+        "root_agent = Agent(name='demo_agent', model=DeferredModel(_boom))\n",
+        encoding="utf-8",
+    )
+    (root / "lifecycle").mkdir(parents=True, exist_ok=True)
+    custom_block = ""
+    # Attach a custom store when exercising AppRuntime.custom_stores projection.
+    if with_custom_store:
+        custom_block = (
+            "class _KVStore:\n"
+            "    def __init__(self):\n"
+            "        self.data = {'ready': True}\n"
+            "    async def start(self):\n"
+            "        return None\n"
+            "    async def close(self):\n"
+            "        return None\n"
+            "_kv = _KVStore()\n"
+            "@lifecycle.storage.custom('kv')\n"
+            "def kv():\n"
+            "    return _kv\n"
+        )
+    (root / "lifecycle" / "storage.py").write_text(
+        "from harnest import lifecycle\n"
+        "from harnest.store import MemoryStore\n"
+        "store = MemoryStore()\n"
+        "@lifecycle.storage.sessions\n"
+        "def sessions():\n"
+        "    return store\n"
+        "@lifecycle.storage.durability\n"
+        "def checkpoints():\n"
+        "    return store\n"
+        f"{custom_block}",
+        encoding="utf-8",
+    )
+
+
+@unittest.skipUnless(
+    importlib.util.find_spec("google.adk") and importlib.util.find_spec("langgraph"),
+    "both google-adk and langgraph dependencies are required",
+)
+class AppRuntimeAndModelTestingHelpersTests(unittest.TestCase):
+    """Verify AppRuntime inspection, SmokeClient/runtime fixture, model overrides, and unit binding."""
+
+    def test_public_reexports_and_inspect_app_validation(self) -> None:
+        """Verify is_compiling and AppRuntime identity plus fail-closed inspect_app errors."""
+
+        self.assertIs(runtime_is_compiling, bundle_is_compiling)
+        self.assertIs(RuntimeFromTesting, AppRuntime)
+
+        bare = FastAPI()
+        with self.assertRaises(AgentTestError):
+            inspect_app(bare)
+        with self.assertRaises(AgentTestError):
+            inspect_app(TestClient(bare))
+        bare.state.harnest = "not-an-app-runtime"
+        with self.assertRaises(AgentTestError):
+            inspect_app(bare)
+        with self.assertRaises(AgentTestError):
+            inspect_app(object())
+
+    def test_inspect_app_override_model_and_replace_model_across_adk_and_langgraph(
+        self,
+    ) -> None:
+        """Exercise inspect_app, override_model, and replace_model end-to-end on ADK and LangGraph."""
+
+        for framework in ("adk", "langgraph"):
+            with self.subTest(framework=framework), tempfile.TemporaryDirectory() as directory:
+                workspace = Path(directory)
+                source = workspace / "agent"
+                artifact = workspace / "artifact"
+                _write_deferred_model_agent(source, with_custom_store=True)
+                compile_artifact(source, artifact, framework=framework)
+
+                initial_model = (
+                    _adk_scripted_llm("initial-adk")
+                    if framework == "adk"
+                    else _langgraph_scripted_llm("initial-lg-1", "initial-lg-2")
+                )
+                swapped_model = (
+                    _adk_scripted_llm("replaced-adk")
+                    if framework == "adk"
+                    else _langgraph_scripted_llm("replaced-lg")
+                )
+
+                with override_model(initial_model):
+                    app = create_fastapi_app(artifact)
+
+                with TestClient(app) as client:
+                    smoke = SmokeClient(client)
+                    handle = inspect_app(app)
+                    self.assertIsInstance(handle, AppRuntime)
+                    self.assertIs(inspect_app(client), handle)
+                    self.assertIs(inspect_app(smoke), handle)
+                    self.assertIs(smoke.client, client)
+                    self.assertIs(smoke.app, app)
+                    self.assertIs(smoke.runtime, handle)
+                    self.assertEqual(handle.application.framework, framework)
+                    self.assertIsNotNone(handle.driver)
+                    self.assertIsNotNone(handle.base_driver)
+                    self.assertIsNot(handle.driver, handle.base_driver)
+                    self.assertIsNotNone(handle.root_agent)
+                    self.assertIs(handle.session_store, handle.application.session_store)
+                    self.assertIs(handle.durability_store, handle.application.durability_store)
+                    self.assertIs(handle.checkpointer, handle.application.checkpointer)
+                    self.assertIs(handle.storage_registry, handle.application.storage_registry)
+                    self.assertIn("kv", handle.custom_stores)
+                    with self.assertRaises(TypeError):
+                        handle.custom_stores["other"] = object()  # type: ignore[index]
+
+                    # Live /responses executes the model injected by override_model.
+                    first = smoke.respond("hello")
+                    expected_first = "initial-adk" if framework == "adk" else "initial-lg-1"
+                    self.assertEqual(first["outputText"], expected_first)
+
+                    # replace_model swaps the live model and restores it on context exit.
+                    with replace_model(client, swapped_model) as yielded:
+                        self.assertIs(yielded, handle)
+                        swapped = smoke.respond("second")
+                        expected_swapped = (
+                            "replaced-adk" if framework == "adk" else "replaced-lg"
+                        )
+                        self.assertEqual(swapped["outputText"], expected_swapped)
+
+                    restored = smoke.respond("third")
+                    expected_restored = (
+                        "initial-adk" if framework == "adk" else "initial-lg-2"
+                    )
+                    self.assertEqual(restored["outputText"], expected_restored)
+
+    def test_advanced_adk_app_exposes_app_runtime_and_supports_replace_model(
+        self,
+    ) -> None:
+        """Native ADK framework servers populate app.state.harnest and support live replace_model."""
+
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            source = workspace / "agent"
+            artifact = workspace / "artifact"
+            source.mkdir()
+            (source / "instructions.md").write_text("Answer.\n", encoding="utf-8")
+            (source / "agent-card.yaml").write_text(
+                "name: Advanced ADK\ndescription: Native server test.\nversion: 1.0.0\n",
+                encoding="utf-8",
+            )
+            (source / "agent.py").write_text(
+                "from google.adk.agents import LlmAgent\n"
+                "from google.adk.models.base_llm import BaseLlm\n"
+                "from google.adk.models.llm_response import LlmResponse\n"
+                "from google.genai import types\n"
+                "from harnest.agent import Agent\n"
+                "class _OriginalLlm(BaseLlm):\n"
+                "    model: str = 'orig'\n"
+                "    async def generate_content_async(self, llm_request, stream=False):\n"
+                "        yield LlmResponse(content=types.Content(role='model', parts=[types.Part(text='adv-orig')]))\n"
+                "root_agent = Agent.advanced(LlmAgent(name='adv_adk', model=_OriginalLlm()))\n",
+                encoding="utf-8",
+            )
+            write_session_store(source)
+            compile_artifact(source, artifact, framework="adk", mode="advanced")
+            app = create_fastapi_app(artifact, bind_host="127.0.0.1")
+            with TestClient(app, base_url="http://127.0.0.1") as client:
+                handle = inspect_app(client)
+                self.assertEqual(handle.application.mode, "advanced")
+                self.assertIsNotNone(handle.driver)
+                self.assertIsNotNone(handle.base_driver)
+                self.assertIs(handle.root_agent, handle.application.framework_app.root_agent)
+                self.assertIs(handle.session_store, handle.application.session_store)
+                smoke = SmokeClient(client)
+                self.assertEqual(smoke.respond("hi")["outputText"], "adv-orig")
+                with replace_model(smoke, _adk_scripted_llm("adv-swapped")):
+                    self.assertEqual(smoke.respond("hi")["outputText"], "adv-swapped")
+                self.assertEqual(smoke.respond("hi")["outputText"], "adv-orig")
+
+    def test_runtime_pytest_fixture_works_in_smoke_and_fails_in_unit_lane(self) -> None:
+        """Inject typed runtime fixture in smoke tests and reject it in unit tests without server start."""
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "agent"
+            root.mkdir()
+            (root / "instructions.md").write_text("Respond.\n", encoding="utf-8")
+            (root / "agent-card.yaml").write_text(
+                "name: Fixture test\ndescription: Smoke fixture test.\nversion: 1.0.0\n",
+                encoding="utf-8",
+            )
+            (root / "agent.py").write_text(
+                "from harnest.graph import START, Edge, Event, Graph\n"
+                "def answer(value):\n"
+                "    return Event(output=f'echo:{value}', message=f'echo:{value}')\n"
+                "root_agent = Graph(name='fx_agent', nodes={'answer': answer}, edges=(Edge(START, 'answer'),))\n",
+                encoding="utf-8",
+            )
+            write_session_store(root)
+            smoke_test = root / "tests" / "smoke" / "test_runtime_fixture.py"
+            smoke_test.parent.mkdir(parents=True)
+            smoke_test.write_text(
+                "from harnest.testing import AppRuntime, inspect_app\n"
+                "def test_runtime_and_smoke_properties(client, smoke, runtime):\n"
+                "    assert isinstance(runtime, AppRuntime)\n"
+                "    assert smoke.client is client\n"
+                "    assert smoke.app is client.app\n"
+                "    assert smoke.runtime is runtime\n"
+                "    assert inspect_app(client) is runtime\n"
+                "    assert runtime.session_store is not None\n"
+                "    assert smoke.respond('ping')['outputText'] == 'echo:ping'\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(run_agent_tests(root, include_smoke=True), 0)
+
+            # Unit tests requesting runtime must fail cleanly before constructing the app.
+            unit_test = root / "tests" / "unit" / "test_bad_runtime_fixture.py"
+            unit_test.parent.mkdir(parents=True)
+            unit_test.write_text(
+                "def test_unit_cannot_use_runtime(runtime):\n"
+                "    raise AssertionError('runtime fixture must be rejected in unit tests')\n",
+                encoding="utf-8",
+            )
+            with patch("harnest.testing.create_fastapi_app") as create_app:
+                self.assertNotEqual(run_agent_tests(root, include_smoke=False), 0)
+            create_app.assert_not_called()
+
+    def test_compiled_units_middleware_binds_active_units_for_http_hook_dispatch(
+        self,
+    ) -> None:
+        """HTTP routes calling harnest.units.ainvoke_hook reuse application.compiled_units automatically."""
+
+        from dataclasses import replace as dc_replace
+        from harnest.compiled_units_bindings import UnitDescriptor
+        from harnest.units import _active_units
+
+        calls: list[tuple[str, dict[str, Any]]] = []
+
+        class _FakeInvoker:
+            """Record hook calls dispatched through the active CompiledUnits middleware."""
+
+            async def invoke(
+                self,
+                descriptor: UnitDescriptor,
+                payload: dict[str, Any],
+                *,
+                approvals: bool = False,
+                timeout: float | None = None,
+            ) -> dict[str, Any]:
+                """Return a deterministic payload proving compiled units were bound."""
+
+                del approvals, timeout
+                calls.append((descriptor.name, dict(payload)))
+                return {"hook": descriptor.name, "seen": payload}
+
+        descriptor = UnitDescriptor(
+            name="audit_request",
+            kind="hook",
+            description="Test hook",
+            input_schema={"type": "object"},
+            resumable=False,
+            options={},
+            source="hooks/audit_request.unit",
+            language="sidecar",
+        )
+
+        class _FakeCompiledUnits:
+            """Minimal CompiledUnits stand-in exposing one private hook."""
+
+            def __init__(self, root: Path) -> None:
+                """Register the fake hook descriptor and invoker for one root."""
+
+                self.root = root
+                self.hooks = {"audit_request": _FakeInvoker()}
+                self.binaries: dict[str, Path] = {}
+
+            def hook_descriptor(self, name: str) -> UnitDescriptor | None:
+                """Return the registered descriptor for audit_request."""
+
+                return descriptor if name == "audit_request" else None
+
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            source = workspace / "agent"
+            artifact = workspace / "artifact"
+            source.mkdir()
+            (source / "instructions.md").write_text("Answer.\n", encoding="utf-8")
+            (source / "agent-card.yaml").write_text(
+                "name: Units HTTP test\ndescription: Active units middleware test.\nversion: 1.0.0\n",
+                encoding="utf-8",
+            )
+            (source / "agent.py").write_text(
+                "from harnest.graph import START, Edge, Event, Graph\n"
+                "def answer(value):\n"
+                "    return Event(output='ok', message='ok')\n"
+                "root_agent = Graph(name='units_http', nodes={'answer': answer}, edges=(Edge(START, 'answer'),))\n",
+                encoding="utf-8",
+            )
+            (source / "lifecycle").mkdir()
+            (source / "lifecycle" / "routes.py").write_text(
+                "from fastapi import APIRouter, Request\n"
+                "from harnest import lifecycle\n"
+                "from harnest.units import ainvoke_hook\n"
+                "@lifecycle.http.before\n"
+                "async def before_http(context, request):\n"
+                "    await ainvoke_hook('audit_request', {'stage': 'before', 'path': request.path})\n"
+                "    return context.next()\n"
+                "@lifecycle.http_routes\n"
+                "def routes(_agent):\n"
+                "    router = APIRouter()\n"
+                "    @router.post('/hook-check')\n"
+                "    async def hook_check(request: Request):\n"
+                "        return await ainvoke_hook('audit_request', {'stage': 'route', 'path': request.url.path})\n"
+                "    return router\n",
+                encoding="utf-8",
+            )
+            write_session_store(source)
+            compile_artifact(source, artifact, framework="langgraph")
+
+            fake_units = _FakeCompiledUnits(artifact / "source")
+            real_loader = load_compiled_application
+
+            def _load_with_units(path: Any) -> Any:
+                """Attach fake compiled_units onto the loaded CompiledApplication."""
+
+                return dc_replace(real_loader(path), compiled_units=fake_units)
+
+            with patch("harnest.runtime.load_compiled_application", side_effect=_load_with_units):
+                app = create_fastapi_app(artifact)
+
+            self.assertIsNone(_active_units())
+            with TestClient(app) as client:
+                response = client.post("/hook-check")
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(
+                    response.json(),
+                    {"hook": "audit_request", "seen": {"stage": "route", "path": "/hook-check"}},
+                )
+            self.assertEqual(
+                calls,
+                [
+                    ("audit_request", {"stage": "before", "path": "/hook-check"}),
+                    ("audit_request", {"stage": "route", "path": "/hook-check"}),
+                ],
+            )
+            self.assertIsNone(_active_units())
 
 
 if __name__ == "__main__":

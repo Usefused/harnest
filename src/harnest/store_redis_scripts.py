@@ -4,33 +4,27 @@ CREATE_SESSION = """
 if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
 redis.call('SET', KEYS[1], ARGV[1])
 redis.call('ZADD', KEYS[2], 0, ARGV[2])
-if tonumber(ARGV[3]) > 0 then
-  redis.call('EXPIRE', KEYS[1], ARGV[3])
-  redis.call('EXPIRE', KEYS[2], ARGV[3])
+if ARGV[3] ~= '' then
+  redis.call('ZADD', KEYS[3], tonumber(ARGV[3]), ARGV[4])
 end
 return 1
 """
 
-UPDATE_SESSION = """
-local raw = redis.call('GET', KEYS[1])
-if not raw then return nil end
-local record = cjson.decode(raw)
-local delta = cjson.decode(ARGV[1])
-for key, value in pairs(delta) do record['state'][key] = value end
-record['updated_at'] = ARGV[2]
-local encoded = cjson.encode(record)
-redis.call('SET', KEYS[1], encoded)
-if tonumber(ARGV[3]) > 0 then redis.call('EXPIRE', KEYS[1], ARGV[3]) end
-if tonumber(ARGV[3]) > 0 then redis.call('EXPIRE', KEYS[2], ARGV[3]) end
-return encoded
+TOUCH_SESSION_EXPIRY = """
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+redis.call('SET', KEYS[1], ARGV[2])
+redis.call('ZADD', KEYS[2], tonumber(ARGV[3]), ARGV[4])
+return 1
 """
 
 DELETE_SESSION = """
 -- A delayed cleanup must not remove a session after losing its lock.
-if redis.call('GET', KEYS[3]) ~= ARGV[2] then return -1 end
-if redis.call('DEL', KEYS[1]) == 0 then return 0 end
+if redis.call('GET', KEYS[5]) ~= ARGV[3] then return -1 end
+local existed = redis.call('DEL', KEYS[1])
 redis.call('ZREM', KEYS[2], ARGV[1])
-return 1
+redis.call('ZREM', KEYS[3], ARGV[1])
+redis.call('ZREM', KEYS[4], ARGV[2])
+return existed
 """
 
 PUT_A2A_TASK = """
@@ -59,8 +53,13 @@ LEASE_REPLACE = """
 if redis.call('GET', KEYS[2]) ~= ARGV[1] then return false end
 if redis.call('EXISTS', KEYS[1]) == 0 then return false end
 redis.call('SET', KEYS[1], ARGV[2])
-if tonumber(ARGV[3]) > 0 then redis.call('EXPIRE', KEYS[1], ARGV[3]) end
-if tonumber(ARGV[3]) > 0 then redis.call('EXPIRE', KEYS[3], ARGV[3]) end
+redis.call('ZADD', KEYS[3], 0, ARGV[3])
+redis.call('ZREM', KEYS[4], ARGV[3])
+if ARGV[4] ~= '' then
+  redis.call('ZADD', KEYS[5], tonumber(ARGV[4]), ARGV[5])
+else
+  redis.call('ZREM', KEYS[5], ARGV[5])
+end
 return ARGV[2]
 """
 

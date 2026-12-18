@@ -11,7 +11,7 @@ from .files import name
 from .runtime_templates import RUNTIME_TEMPLATES
 
 # CLI-owned scaffolds retain Harnest's framework, ownership, and collision rules.
-COMMANDS = {"tool", "subagent", "task", "lifecycle", "context", "mcp", "channel", "extension", "eval"}
+COMMANDS = {"tool", "subagent", "task", "lifecycle", "context", "mcp", "extension", "eval"}
 CATALOG = [
     ("agent", "Agent / graph", "Core", "Edit the root agent, model, instructions, or graph topology.", "agent.py"),
     ("instructions", "Instructions", "Core", "Give your agent its purpose, boundaries, and voice.", "instructions.md"),
@@ -26,7 +26,6 @@ CATALOG = [
     ("plugin", "Agent plugin", "Capabilities", "An Agent Plugins 1.0 package for skills and MCP connections.", ""),
     ("extension", "Harnest extension", "Capabilities", "Scaffold a reusable extension through the Harnest CLI.", ""),
     ("sandbox", "Sandbox", "Capabilities", "Install the local Docker example and assign the sandbox to an Agent.", ""),
-    ("channel", "Channel", "Capabilities", "Bind a messaging platform to its transport extension.", ""),
     ("task", "Durable task", "Runtime", "Queue work with retries outside the model's tool loop.", ""),
     ("cron", "Cron schedule", "Runtime", "Fixed UTC schedules, dynamic cron targets, or schedules for existing tasks.", ""),
     ("lifecycle", "Lifecycle hook", "Runtime", "Observe or customize agent execution.", ""),

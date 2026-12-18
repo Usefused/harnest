@@ -106,3 +106,30 @@ model history. Streamed emissions apply backpressure and arrive during tool work
 Use `Event(state_delta={...})` for authored graph state; UI events do not mutate
 session state. Playground displays JSON safely; application frontends own widgets.
 Studio's Custom UI event component scaffolds an async tool using this contract.
+
+## Session TTL, visibility, and protected state
+
+Built-in session stores (`MemoryStore`, `PostgresStore`, `RedisStore`) accept
+`default_ttl_seconds`, `reap_interval_seconds`, `protected_state_keys`, and
+`protected_state_prefixes`. Per-session `ttl_seconds` (sliding idle expiry),
+`hidden` visibility (filtered in the datastore on `GET /sessions`), and
+client-unwritable/hidden `server_state` can be set via
+`@lifecycle.session.before_create` / `@lifecycle.session.before_list` or
+`POST /sessions` (`ttlSeconds`, `hidden`). Client state keys starting with
+`_harnest` are rejected with HTTP 400. Local stores start their background
+reaper lazily when an expiring session or default TTL exists.
+
+## Embedded serving, TLS, pruning, and native hooks
+
+- `create_fastapi_app(artifact)` inherits omitted settings from compiled
+  `server.yaml` while deferring unresolved listener-only env vars (`http.port`,
+  `http.allowRemote`, `tls.*`).
+- Enable HTTPS or mutual TLS via `server.tls` (`certFile`, `keyFile`,
+  `caCerts`, `clientAuth`) or `--ssl-certfile`/`--ssl-keyfile`/`--ssl-ca-certs`/`--ssl-client-auth` on `harnest.runtime serve`.
+- Pass `--watch-stdin` (or `HARNEST_WATCH_STDIN=1`) to `harnest-agent serve` or
+  `harnest.runtime serve` so the embedded runtime terminates cleanly on stdin EOF.
+- Run `harnest runtime build --prune headless` to strip desktop/dev/UI bloat
+  from portable runtimes while preserving package metadata.
+- Declare private non-model-visible callbacks in compiled units using
+  `kind: "hook"` (`unit.Hook` in Go `hooks/` or `hooks/*.unit`) and invoke them
+  from Python via `harnest.units`.

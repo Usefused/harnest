@@ -9,15 +9,9 @@ from dataclasses import dataclass, replace
 import hashlib
 import io
 from pathlib import Path, PurePosixPath
-import shutil
 import stat
-import tempfile
-from typing import Any, Callable
-import zipfile
+from typing import TYPE_CHECKING, Any, Callable
 
-from .agent import AgentDefinition
-from .agent_plugin_loader import discover_portable_plugin
-from .plugin import PluginResources
 from .runtime_contract import (
     AgentInfo,
     InvocationRequest,
@@ -27,8 +21,19 @@ from .runtime_contract import (
     SessionMessage,
     SessionRecord,
 )
-from .session import _DYNAMIC_AGENT_PLUGINS_APPLICATION_KEY
-from .skills import create_skill_tools
+from .session import (
+    _DYNAMIC_AGENT_PLUGINS_APPLICATION_KEY,
+    _forward_create_session,
+    _forward_list_sessions,
+    _forward_update_session,
+)
+
+if TYPE_CHECKING:
+    import tempfile
+    import zipfile
+
+    from .agent import AgentDefinition
+    from .plugin import PluginResources
 
 
 MAX_PLUGIN_ARCHIVE_BYTES = 8 * 1024 * 1024
@@ -91,11 +96,20 @@ class DynamicAgentPluginRuntimeDriver(RuntimeDriver):
         session_id: str,
         user_id: str,
         state: Mapping[str, Any],
+        ttl_seconds: float | None = None,
+        hidden: bool = False,
+        server_state: Mapping[str, Any] | None = None,
     ) -> SessionRecord:
         """Create a session without dynamically supplied plugin capabilities."""
 
         return await self.create_session_with_plugins(
-            session_id=session_id, user_id=user_id, state=state, plugins=()
+            session_id=session_id,
+            user_id=user_id,
+            state=state,
+            plugins=(),
+            ttl_seconds=ttl_seconds,
+            hidden=hidden,
+            server_state=server_state,
         )
 
     async def create_session_with_plugins(
@@ -105,6 +119,9 @@ class DynamicAgentPluginRuntimeDriver(RuntimeDriver):
         user_id: str,
         state: Mapping[str, Any],
         plugins: Sequence[Mapping[str, Any]],
+        ttl_seconds: float | None = None,
+        hidden: bool = False,
+        server_state: Mapping[str, Any] | None = None,
     ) -> SessionRecord:
         """Validate plugins before creating a session and fix them for its lifetime."""
 
@@ -116,8 +133,14 @@ class DynamicAgentPluginRuntimeDriver(RuntimeDriver):
             )
         key = (user_id, session_id)
         try:
-            session = await self._driver.create_session(
-                session_id=session_id, user_id=user_id, state=state
+            session = await _forward_create_session(
+                self._driver,
+                session_id=session_id,
+                user_id=user_id,
+                state=state,
+                ttl_seconds=ttl_seconds,
+                hidden=hidden,
+                server_state=server_state,
             )
             await self._persist_plugins(session, plugins)
         except BaseException:
@@ -143,11 +166,16 @@ class DynamicAgentPluginRuntimeDriver(RuntimeDriver):
         user_id: str,
         after: str | None = None,
         limit: int | None = None,
+        include_hidden: bool = False,
     ) -> Sequence[SessionRecord]:
         """Decorate a backend-owned page without changing its pagination order."""
 
-        sessions = await self._driver.list_sessions(
-            user_id=user_id, after=after, limit=limit
+        sessions = await _forward_list_sessions(
+            self._driver,
+            user_id=user_id,
+            after=after,
+            limit=limit,
+            include_hidden=include_hidden,
         )
         for session in sessions:
             await self._restore_plugins(session)
@@ -169,9 +197,20 @@ class DynamicAgentPluginRuntimeDriver(RuntimeDriver):
         session_id: str,
         user_id: str,
         state_delta: Mapping[str, Any],
+        server_state_delta: Mapping[str, Any] | None = None,
+        ttl_seconds: float | None = None,
+        hidden: bool | None = None,
     ) -> SessionRecord | None:
-        session = await self._driver.update_session(
-            session_id=session_id, user_id=user_id, state_delta=state_delta
+        """Forward session state and policy updates while preserving plugin metadata."""
+
+        session = await _forward_update_session(
+            self._driver,
+            session_id=session_id,
+            user_id=user_id,
+            state_delta=state_delta,
+            server_state_delta=server_state_delta,
+            ttl_seconds=ttl_seconds,
+            hidden=hidden,
         )
         return self._decorate(session, user_id=user_id, session_id=session_id)
 
@@ -226,6 +265,9 @@ class DynamicAgentPluginRuntimeDriver(RuntimeDriver):
 
         if isinstance(plugins, (str, bytes)) or not isinstance(plugins, Sequence):
             raise DynamicAgentPluginError("plugins must be a list")
+        # Short-circuit empty plugin lists without acquiring the extraction lock.
+        if not plugins:
+            return ()
         if len(plugins) > MAX_SESSION_PLUGINS:
             raise DynamicAgentPluginError("a session may contain at most 16 plugins")
         # Extraction and cache publication share one lock so concurrent session
@@ -254,9 +296,13 @@ class DynamicAgentPluginRuntimeDriver(RuntimeDriver):
             _extract_archive(archive, destination)
             resources = _validated_plugin_resources(destination, expected_name)
         except DynamicAgentPluginError:
+            import shutil
+
             shutil.rmtree(destination, ignore_errors=True)
             raise
         except OSError as error:
+            import shutil
+
             shutil.rmtree(destination, ignore_errors=True)
             raise DynamicAgentPluginError(
                 "plugin ZIP does not contain a valid Agent Plugin"
@@ -269,6 +315,8 @@ class DynamicAgentPluginRuntimeDriver(RuntimeDriver):
         """Create private extraction storage only when a session supplies a plugin."""
 
         if self._root is None:
+            import tempfile
+
             self._temporary = tempfile.TemporaryDirectory(
                 prefix="harnest-session-plugins-"
             )
@@ -373,6 +421,10 @@ class DynamicAgentPluginRuntimeDriver(RuntimeDriver):
         if key in self._sessions:
             return
         stored = session.application_data.get(_SESSION_PLUGIN_KEY, ())
+        # Sessions without stored plugins need no extraction lock or archive imports.
+        if not stored:
+            self._sessions.setdefault(key, ())
+            return
         snapshots = await self._load_snapshots(stored)
         self._sessions.setdefault(
             key, tuple(snapshot.digest for snapshot in snapshots)
@@ -450,6 +502,8 @@ def _validated_plugin_resources(
 ) -> PluginResources:
     """Apply standard discovery and the dynamic no-process execution policy."""
 
+    from .agent_plugin_loader import discover_portable_plugin
+
     resources = discover_portable_plugin(destination)
     if resources is None:
         raise DynamicAgentPluginError("plugin ZIP has no valid root plugin.json")
@@ -464,6 +518,9 @@ def _validated_plugin_resources(
 
 def _extract_archive(archive: bytes, destination: Path) -> None:
     """Extract a bounded regular-file-only ZIP without path or link traversal."""
+
+    import shutil
+    import zipfile
 
     destination.mkdir(mode=0o700)
     try:
@@ -585,6 +642,8 @@ def _plugin_application(
 def _managed_root_definition(application: Any) -> AgentDefinition:
     """Require the composition boundary that Harnest can safely re-lower."""
 
+    from .agent import AgentDefinition
+
     definition = application.managed_definition
     supported = (
         application.mode == "managed"
@@ -604,6 +663,8 @@ def _dynamic_skill_tools(
     directories: Sequence[Path],
 ) -> tuple[Any, ...]:
     """Replace the one stable skill tool surface with a combined session scope."""
+
+    from .skills import create_skill_tools
 
     tools = tuple(
         tool
@@ -680,6 +741,9 @@ async def forward_session_plugins(
     user_id: str,
     state: Mapping[str, Any],
     plugins: Sequence[Mapping[str, Any]],
+    ttl_seconds: float | None = None,
+    hidden: bool = False,
+    server_state: Mapping[str, Any] | None = None,
 ) -> SessionRecord:
     """Forward the optional capability through wrappers or reject unsupported roots."""
 
@@ -690,12 +754,20 @@ async def forward_session_plugins(
         raise DynamicAgentPluginError(
             "dynamic Agent Plugins require a managed root Agent"
         )
-    return await creator(
-        session_id=session_id,
-        user_id=user_id,
-        state=state,
-        plugins=plugins,
-    )
+    kwargs: dict[str, Any] = {
+        "session_id": session_id,
+        "user_id": user_id,
+        "state": state,
+        "plugins": plugins,
+    }
+    # Forward optional session policy parameters only when non-default for legacy fakes.
+    if ttl_seconds is not None:
+        kwargs["ttl_seconds"] = ttl_seconds
+    if hidden:
+        kwargs["hidden"] = True
+    if server_state:
+        kwargs["server_state"] = server_state
+    return await creator(**kwargs)
 
 
 __all__ = [

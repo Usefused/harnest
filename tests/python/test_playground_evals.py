@@ -111,7 +111,9 @@ class PlaygroundEvalTests(unittest.TestCase):
             )
             self._write(root / "tests/evals" / "test_config.json", json.dumps({"criteria": {"response_match_score": 1.0}}))
             compile_artifact(root, artifact, framework="langgraph")
-            app = create_fastapi_app(artifact, bind_host="testserver")
+            app = create_fastapi_app(
+                artifact, bind_host="testserver", playground_enabled=True
+            )
 
             from fastapi.testclient import TestClient
 

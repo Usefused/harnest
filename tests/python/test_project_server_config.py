@@ -187,3 +187,65 @@ class ProjectServerConfigTests(unittest.TestCase):
             "apiVersion": "harnest.dev/v1alpha1", "kind": "Server", "http": {},
             "limits": {}, "playground": {},
         }))
+
+    def test_inline_tls_projection_and_schema_validation(self) -> None:
+        """Validate config.yaml server.tls projection and JSON schema invariants."""
+        from jsonschema import Draft202012Validator
+        from referencing import Registry, Resource
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "config.yaml").write_text(
+                "server:\n"
+                "  tls:\n"
+                "    certFile: ${TLS_CERT}\n"
+                "    keyFile: ${TLS_KEY}\n"
+                "    caCerts: ${TLS_CA}\n"
+                "    clientAuth: required\n",
+                encoding="utf-8",
+            )
+            projected = project_server_config_yaml(root)
+            self.assertIn("${TLS_CERT}", projected)
+            compiled = root / "server.yaml"
+            compiled.write_text(projected, encoding="utf-8")
+            loaded = load_server_config(
+                compiled,
+                environment={
+                    "TLS_CERT": "/certs/s.pem",
+                    "TLS_KEY": "/certs/s.key",
+                    "TLS_CA": "/certs/ca.pem",
+                },
+            )
+            self.assertTrue(loaded.tls.enabled)
+            self.assertEqual(loaded.tls.client_auth, "required")
+
+        schemas = Path(__file__).parents[2] / "schemas"
+        server_schema = json.loads((schemas / "server.schema.json").read_text())
+        config_schema = json.loads((schemas / "config.schema.json").read_text())
+        registry = Registry().with_resource(
+            server_schema["$id"], Resource.from_contents(server_schema)
+        )
+        validator = Draft202012Validator(config_schema, registry=registry)
+        project = yaml.safe_load(
+            (Path(__file__).parents[2] / "examples/self-serve/agents/helpdesk/config.yaml").read_text()
+        )
+        project["server"] = {
+            "tls": {
+                "certFile": "${TLS_CERT}",
+                "keyFile": "${TLS_KEY}",
+                "caCerts": "${TLS_CA}",
+                "clientAuth": "required",
+            }
+        }
+        validator.validate(project)
+        # Unpaired certFile, required clientAuth without caCerts, and bad env syntax fail schema validation.
+        for bad_tls in (
+            {"certFile": "/certs/s.pem"},
+            {"certFile": "/certs/s.pem", "keyFile": "/certs/s.key", "clientAuth": "required"},
+            {"clientAuth": "optional"},
+            {"certFile": "$TLS_CERT", "keyFile": "/certs/s.key"},
+            {"certFile": "/certs/s.pem", "keyFile": "/certs/s.key", "clientAuth": "bogus"},
+        ):
+            with self.subTest(bad_tls=bad_tls):
+                project["server"] = {"tls": bad_tls}
+                self.assertFalse(validator.is_valid(project))

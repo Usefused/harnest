@@ -123,8 +123,8 @@ func (f Framework) Supports(capability Capability) bool {
 	return slices.Contains(f.Capabilities, capability)
 }
 
-// RuntimeRequirements returns the framework's packages plus the store drivers
-// every compiled runtime installs.
+// RuntimeRequirements returns the framework's packages plus any shared runtime
+// requirements declared by the release catalogue.
 func (f Framework) RuntimeRequirements() []string {
 	requirements := slices.Clone(f.Requirements)
 	return append(requirements, metadata.SharedRuntimeRequirements...)

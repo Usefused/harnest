@@ -6,6 +6,7 @@ import re
 import struct
 from collections.abc import Callable, Iterator
 
+from ._pdf_pages import pdf_page_count
 from .assets import AssetMediaMetadata
 
 
@@ -17,10 +18,20 @@ _MEDIA_TYPE_PATTERN = re.compile(
 _MAX_ASSET_BYTES = 10 * 1024 * 1024
 _MAX_IMAGE_PIXELS = 16_000_000
 _MAX_MEDIA_DURATION_SECONDS = 300
-_ALLOWED_MEDIA_TYPES = frozenset(
+_UNKNOWN_MEDIA_TYPE = "application/octet-stream"
+# Recorders label the same container by what they put into it.
+_AUDIO_LABELS = {
+    "audio/mp3": "audio/mpeg",
+    "audio/mp4": "video/mp4",
+    "audio/x-m4a": "video/mp4",
+    "audio/webm": "video/webm",
+}
+# Bounded inspection recognizes these, but cannot establish how long they are.
+_UNMEASURED_MEDIA_TYPES = frozenset({"audio/mpeg", "video/webm"})
+INSPECTED_MEDIA_TYPES = frozenset(
     {
+        *_AUDIO_LABELS,
         "application/pdf",
-        "application/octet-stream",
         "audio/mpeg",
         "audio/wav",
         "image/gif",
@@ -41,18 +52,52 @@ def inspect_asset(
     content: bytes,
     declared_media_type: str,
 ) -> tuple[AssetMediaMetadata, str]:
-    """Inspect bounded bytes and return trusted metadata plus concrete MIME."""
+    """Inspect bounded bytes and return trusted metadata plus concrete MIME.
+
+    A format that Harnest does not know keeps its declared type and gets no
+    metadata. Nothing is claimed about it, so only a ``File`` field accepts it,
+    and the application's own code reads it.
+    """
 
     data = _require_content(content)
     declared = _normalize_declared_media_type(declared_media_type)
-    concrete, inspector = _detect_format(data, declared)
-    if concrete != declared:
+    if declared == _UNKNOWN_MEDIA_TYPE:
+        return _inspect_unlabelled(data)
+    detected = _detect_format(data)
+    if detected is None:
+        if declared in INSPECTED_MEDIA_TYPES:
+            raise AssetInspectionError("asset type does not match declared media type")
+        return AssetMediaMetadata(), declared
+    concrete, inspector = detected
+    if _AUDIO_LABELS.get(declared, declared) != concrete:
         raise AssetInspectionError("asset type does not match declared media type")
-    if concrete not in _ALLOWED_MEDIA_TYPES:
-        raise AssetInspectionError("asset media type is not allowed")
+    # "audio/mp3" is common but not a registered name, and providers refuse it.
+    label = concrete if concrete.startswith("audio/") else declared
+    return _measured(data, concrete, inspector), label
+
+
+def _inspect_unlabelled(data: bytes) -> tuple[AssetMediaMetadata, str]:
+    """Name a file that its sender could not name, or leave it unnamed."""
+
+    detected = _detect_format(data)
+    if detected is not None:
+        concrete, inspector = detected
+        try:
+            return _measured(data, concrete, inspector), concrete
+        except AssetInspectionError:
+            # It stays an opaque file, which never reaches a model.
+            pass
+    return AssetMediaMetadata(), _UNKNOWN_MEDIA_TYPE
+
+
+def _measured(
+    data: bytes, concrete: str, inspector: Callable[[bytes], AssetMediaMetadata]
+) -> AssetMediaMetadata:
+    """Read one known format and apply the server's own ceilings."""
+
     metadata = inspector(data)
     _enforce_metadata_policy(metadata, concrete)
-    return metadata, concrete
+    return metadata
 
 
 def _require_content(content: bytes) -> bytes:
@@ -78,8 +123,7 @@ def _normalize_declared_media_type(value: str) -> str:
 
 def _detect_format(
     data: bytes,
-    declared_media_type: str,
-) -> tuple[str, Callable[[bytes], AssetMediaMetadata]]:
+) -> tuple[str, Callable[[bytes], AssetMediaMetadata]] | None:
     """Choose an inspector solely from trusted file signatures."""
 
     detectors = (
@@ -89,16 +133,14 @@ def _detect_format(
         (_is_webp, "image/webp", _inspect_webp),
         (_is_pdf, "application/pdf", _inspect_pdf),
         (_is_wav, "audio/wav", _inspect_wav),
-        (_is_mp3, "audio/mpeg", _duration_unavailable),
+        (_is_mp3, "audio/mpeg", _unmeasured),
         (_is_mp4, "video/mp4", _inspect_mp4),
-        (_is_webm, "video/webm", _duration_unavailable),
+        (_is_webm, "video/webm", _unmeasured),
     )
     for detector, media_type, inspector in detectors:
         if detector(data):
             return media_type, inspector
-    if declared_media_type == "application/octet-stream":
-        return declared_media_type, _inspect_opaque
-    raise AssetInspectionError("asset format is unsupported")
+    return None
 
 
 def _enforce_metadata_policy(
@@ -111,7 +153,7 @@ def _enforce_metadata_policy(
         _enforce_pixel_policy(metadata, dimensions_required=True)
     elif media_type.startswith("video/"):
         _enforce_pixel_policy(metadata, dimensions_required=False)
-    if media_type.startswith(("audio/", "video/")):
+    if media_type.startswith(("audio/", "video/")) and media_type not in _UNMEASURED_MEDIA_TYPES:
         if metadata.duration_seconds is None:
             raise AssetInspectionError(
                 "asset media duration could not be established"
@@ -477,11 +519,11 @@ def _inspect_webp_lossless(payload: bytes) -> AssetMediaMetadata:
 
 
 def _inspect_pdf(data: bytes) -> AssetMediaMetadata:
-    """Recognize a bounded PDF while leaving non-authoritative counts unset."""
+    """Recognize a bounded PDF and count its pages when its structure allows."""
 
     if b"%%EOF" not in data[-1024:]:
         raise _malformed()
-    return AssetMediaMetadata()
+    return AssetMediaMetadata(page_count=pdf_page_count(data) or None)
 
 
 def _inspect_wav(data: bytes) -> AssetMediaMetadata:
@@ -694,12 +736,6 @@ def _parse_mp4_track_dimensions(
     return width, height
 
 
-def _inspect_opaque(_data: bytes) -> AssetMediaMetadata:
-    """Accept unknown bounded content only under its generic binary type."""
-
-    return AssetMediaMetadata()
-
-
 def _riff_chunks(data: bytes) -> Iterator[tuple[bytes, bytes]]:
     """Yield checked chunks from a RIFF container."""
 
@@ -734,10 +770,10 @@ def _parse_wav_format(payload: bytes) -> tuple[int, int, int, int]:
     return channels, sample_rate, byte_rate, block_align
 
 
-def _duration_unavailable(_data: bytes) -> AssetMediaMetadata:
-    """Fail closed where bounded inspection cannot establish duration."""
+def _unmeasured(_data: bytes) -> AssetMediaMetadata:
+    """Leave the duration empty, so an authored duration limit still refuses it."""
 
-    raise AssetInspectionError("asset media duration could not be established")
+    return AssetMediaMetadata()
 
 
 def _u16be(data: bytes, offset: int) -> int:

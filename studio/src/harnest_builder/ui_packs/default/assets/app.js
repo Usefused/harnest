@@ -4,7 +4,6 @@ import {AgentExperience, agentName} from "./experience.js";
 import {runtimeFields, evaluationFields, executionFields} from "./components.js";
 import {mcpPanel,reviewMCP} from "./mcp.js";
 import {$, el, on, error, status, button, field, select, modal, preference, sendDraft, renderDiff, renderCommandOutput, commandOutputText, copyCommandText, buildFileTree, renderFileTree} from "./ui.js";
-import {renderDeploymentControl} from "./features.js";
 import {Canvas, ICONS, kindOf} from "./canvas.js";
 import {attachDrawer} from "./drawer.js";
 import {commandText, initCommand, jobCommand} from "./commands.js";
@@ -100,7 +99,6 @@ async function start() {
 /** Refresh project discovery without resetting unsaved editor content or selected context. */
 async function refreshWorkspace() {
   state.workspace=await api("workspace");
-  renderDeploymentControl($("deployment"),state.workspace,state.project);
   const picker=$("project-select"), selected=state.project?.id || picker.value;
   picker.replaceChildren();
   if(!state.workspace.projects.length) { const option=el("option","No projects yet"); option.value=""; picker.append(option); }
@@ -125,13 +123,12 @@ async function openProject(identity, force=false) {
   const previous=state.project?.id;
   if(changed)selectConversation(previous,identity);
   state.project=project; studio.state.publish("project",{id:project.id,name:project.config.name,framework:project.config.framework}); preference("project",identity); preference("last-folder",project.path); $("project-select").value=identity;$("mobile-project-select").value=identity;
-  if(changed) { state.fileRequest++; state.inspectorRequest++; state.document=null; state.context=new Set(["agent.py","instructions.md","config.yaml","pyproject.toml","harnest-deployment.yaml"].filter(p=>project.files.includes(p))); resetEditor(); setView("canvas"); }
+  if(changed) { state.fileRequest++; state.inspectorRequest++; state.document=null; state.context=new Set(["agent.py","instructions.md","config.yaml","pyproject.toml"].filter(p=>project.files.includes(p))); resetEditor(); setView("canvas"); }
   $("project-title").textContent=project.config.name;
   $("framework-tag").textContent=project.config.framework.toUpperCase(); $("framework-tag").hidden=false;
   $("project-description").textContent=`${project.config.framework} · ${project.config.mode} · ${project.files.length} files`;
   for(const id of ["compile","run-menu","new-file","send-prompt","extensions","mcp-connections","deleted-capabilities","step-build","step-connect","step-run","run-agent","try-tab"]) $(id).disabled=false;
   $("send-prompt").disabled=state.prompting;
-  renderDeploymentControl($("deployment"),state.workspace,state.project);
   $("welcome").hidden=true; $("canvas-controls").hidden=false; $("canvas-legend").hidden=false;
   const workflowOption=$("canvas-mode").querySelector('option[value="workflow"]'); workflowOption.disabled=!project.graph.available;
   if(!project.graph.available) $("canvas-mode").value="architecture";
@@ -362,11 +359,11 @@ async function addComponent(kind,point) {
   const identity=state.project.id;
   const metrics=kind==="eval"?(await api("evaluation-metrics")).metrics:[];
   if(state.project?.id!==identity)return;
-  let name,url,tokenEnv,via,metric,options=()=>({});
+  let name,url,tokenEnv,metric,options=()=>({});
   const form=modal(`Add ${item.title.toLowerCase()}`,item.description,"Add component",async()=>{
     const createdName=name.value;
     if(item.command) {
-      const job=await command({action:"add",project:identity,kind,name:createdName,url:url?.value||"",token_env:tokenEnv?.value||"",via:via?.value||"",metric:metric?.value||"response_match_score"});
+      const job=await command({action:"add",project:identity,kind,name:createdName,url:url?.value||"",token_env:tokenEnv?.value||"",metric:metric?.value||"response_match_score"});
       state.callbacks.set(job.id,async()=>{placeComponent(identity,kind,createdName,point);if(state.project?.id===identity)await refreshProject();});
     } else {
       await api("component","POST",{project:identity,kind,name:createdName,options:options()});
@@ -374,9 +371,8 @@ async function addComponent(kind,point) {
       await refreshProject();status(`Created ${item.title.toLowerCase()}. Edit its source to customize it.`);
     }
   });
-  name=field(form,"Name","",{required:true,pattern:"[a-z][a-z0-9_-]{0,62}",maxLength:63,placeholder:kind==="channel"?"slack":kind==="tool"?"search":"my_"+kind});
+  name=field(form,"Name","",{required:true,pattern:"[a-z][a-z0-9_-]{0,62}",maxLength:63,placeholder:kind==="tool"?"search":"my_"+kind});
   if(kind==="mcp") {url=field(form,"MCP server URL","",{type:"url",required:true,placeholder:"https://your-server.example/mcp"});tokenEnv=field(form,"Token environment variable (optional)","",{placeholder:"MCP_API_TOKEN",hint:"Stores only the environment variable reference, never the secret."});}
-  if(kind==="channel") via=field(form,"Transport extension","fused",{required:true,hint:"The installed extension owns the platform transport and credentials."});
   options=runtimeFields(kind,form,state.project.files);
   if(kind==="eval")metric=evaluationFields(form,metrics);
   const notes={sandbox:"Use Run & test → Install extension with the absolute path to examples/extensions/docker in a Harnest checkout, then assign this sandbox name to an Agent. Docker is needed when it executes.",node:"This creates a subagent source file and adds it to Graph.nodes. Connect it in Workflow to include it in execution.",storage:"Only one provider may own each storage role. Replace an existing provider instead of creating duplicate authorities.",subagent:"The CLI adds discovered subagents to managed ADK agents. For a Graph, use Graph agent instead.",tool:"The CLI validates framework and authoring mode. Advanced agents wire tools explicitly in source."};
@@ -386,7 +382,7 @@ async function addComponent(kind,point) {
 /** Remember drop coordinates only for the created component's visual source identity. */
 function placeComponent(project,kind,name,point) {
   if(!point) return;
-  const directory={tool:"tools",subagent:"subagents",task:"tasks",lifecycle:"lifecycle",context:"lifecycle",mcp:"mcp",channel:"channels",node:"subagents",library:"lib",model:"models",storage:"lifecycle","task-storage":"lifecycle","client-input":"tools",sandbox:"sandbox",cron:"cron"}[kind];
+  const directory={tool:"tools",subagent:"subagents",task:"tasks",lifecycle:"lifecycle",context:"lifecycle",mcp:"mcp",node:"subagents",library:"lib",model:"models",storage:"lifecycle","task-storage":"lifecycle","client-input":"tools",sandbox:"sandbox",cron:"cron"}[kind];
   const mode=$("canvas-mode").value;
   const path=kind==="node"&&mode==="workflow"?name.replaceAll("-","_"):directory?`${directory}/${name.replaceAll("-","_")}.py`:null;
   if(!path) return;
@@ -821,7 +817,6 @@ function bind() {
   on($("step-run"),"click",()=>setView("try"));
   on($("studio-packs"),"click",showPacks);
   on($("open-project"),"click",openFolder);on($("extensions"),"click",extensionPanel);
-  on($("deployment"),"click",()=>studio.commands.execute("studio.deployment.open"));
   on($("mcp-connections"),"click",()=>{requireSavedForMCP();return mcpPanel(api,state.project,refreshProject);});
   on($("compile"),"click",()=>command({action:"compile"}));on($("run-menu"),"click",checksMenu);
   on($("deleted-capabilities"),"click",deletedCapabilities);

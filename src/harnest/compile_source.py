@@ -16,6 +16,9 @@ _SOURCE_SUFFIXES = frozenset({".py", ".pyi", ".go"})
 # JavaScript is common in UI assets, so it is only source inside unit folders.
 _UNIT_SCRIPT_SUFFIXES = frozenset({".ts", ".js"})
 _UNIT_FOLDERS = frozenset({"tools", "tasks", "cron", "lib"})
+# MCPClient.from_openapi reads its document when the connection opens, so a
+# document next to the client must be part of the artifact.
+_SPEC_SUFFIXES = frozenset({".json", ".yaml", ".yml"})
 
 
 def compile_source_paths(root: Path) -> frozenset[Path]:
@@ -68,9 +71,7 @@ def _included_file(path: Path, root: Path, scopes: frozenset[Path], trees: list[
         return True
     if path.parent == root and path.name in _PROJECT_FILES:
         return True
-    if path.name == "instructions.md" and path.parent in scopes:
-        return True
-    if _evaluation_file(path, scopes):
+    if _agent_file(path, scopes):
         return True
     return any(path == tree or tree in path.parents for tree in trees)
 
@@ -82,6 +83,19 @@ def _unit_script(path: Path, root: Path) -> bool:
         return False
     parts = path.relative_to(root).parts
     return len(parts) > 1 and parts[0] in _UNIT_FOLDERS
+
+
+def _agent_file(path: Path, scopes: frozenset[Path]) -> bool:
+    """Keep the data files that each agent folder owns by convention."""
+    if path.name == "instructions.md" and path.parent in scopes:
+        return True
+    return _evaluation_file(path, scopes) or _mcp_document(path, scopes)
+
+
+def _mcp_document(path: Path, scopes: frozenset[Path]) -> bool:
+    """Keep OpenAPI documents that an agent stores in its ``mcp/`` folder."""
+
+    return path.suffix in _SPEC_SUFFIXES and any(scope / "mcp" in path.parents for scope in scopes)
 
 
 def _evaluation_file(path: Path, scopes: frozenset[Path]) -> bool:

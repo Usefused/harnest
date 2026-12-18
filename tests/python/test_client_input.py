@@ -276,7 +276,9 @@ class PrivateInputAGUITests(unittest.TestCase):
         for transport in ("json", "live"):
             with self.subTest(transport=transport):
                 driver = PrivateDriver()
-                with TestClient(create_neutral_app(driver)) as client:
+                with TestClient(
+                    create_neutral_app(driver, live_enabled=True)
+                ) as client:
                     client.post("/sessions", json={"id": "private"})
                     completed = self.live_result(client) if transport == "live" else self.json_result(client)
                     self.assertEqual(completed["result"], {"status": "connected"})
@@ -313,7 +315,11 @@ class PrivateInputAGUITests(unittest.TestCase):
 
     def test_private_resumes_reject_transcripts_and_publish_only_authored_response(self):
         driver = PrivateDriver()
-        with TestClient(create_neutral_app(driver, authenticator=HeaderAuthenticator())) as client:
+        with TestClient(
+            create_neutral_app(
+                driver, authenticator=HeaderAuthenticator(), agui_enabled=True
+            )
+        ) as client:
             headers = {"x-test-user": "alice"}
             initial = client.post("/agui", headers=headers, json={
                 "threadId": "private", "messages": [{"role": "user", "content": "connect"}],

@@ -6,37 +6,48 @@ import asyncio
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import aclosing, contextmanager, nullcontext
 from contextvars import ContextVar, copy_context
-from typing import Any
+import sys
+from typing import TYPE_CHECKING, Any
 
-from .agent.approval import (
-    ApprovalExecution,
-    ApprovalRun,
-    InMemoryApprovalStore,
-    PendingApproval,
-    approval_execution,
-)
 from .runtime_auth import _principal_handoff
 from .response_status import InMemoryResponseStatusStore
 from .session import _SESSION_DISCARD
-from .client_tool import (
-    ClientToolExecution,
-    InMemoryClientToolStore,
-    PendingClientTool,
-    client_tool_execution,
-)
 from .runtime_contract import (
     InvocationRequest,
     InvocationResult,
     RuntimeDriver,
     RuntimeEvent,
 )
-from .external_continuation import PendingExternalContinuation
-from .durable import FrameworkDurableSuspended
-from ._wake import Parked, boundary as wait_boundary
 from .output import (
     _agent_metadata_from_runtime_event,
     _aggregate_token_usage,
 )
+
+if TYPE_CHECKING:
+    from ._wake import Action as DurableAction
+    from .agent.approval import ApprovalRun, InMemoryApprovalStore, PendingApproval
+    from .client_tool import InMemoryClientToolStore, PendingClientTool
+    from .external_continuation import PendingExternalContinuation
+
+
+def _is_loaded_exception(
+    exc: BaseException, module_name: str, class_name: str
+) -> bool:
+    """Match an optional exception class without importing its module when absent."""
+
+    module = sys.modules.get(module_name)
+    if module is None:
+        return False
+    cls = getattr(module, class_name, None)
+    return isinstance(cls, type) and isinstance(exc, cls)
+
+
+def _parked_wait_boundary(exc: BaseException) -> tuple[str, Any]:
+    """Build the boundary tuple for a Parked wait from the already-loaded _wake module."""
+
+    from ._wake import boundary as wait_boundary
+
+    return wait_boundary(getattr(exc, "wait"))
 
 
 _ACTIVE_WAIT_RUN: ContextVar[ApprovalRun | None] = ContextVar(
@@ -213,7 +224,7 @@ def completed_payload(
 
 
 def requires_action_payload(
-    pending: PendingApproval,
+    pending: PendingApproval | DurableAction,
     *,
     response_id: str,
     session_id: str,
@@ -239,7 +250,7 @@ def requires_action_payload(
 
 
 def client_requires_action_payload(
-    pending: PendingClientTool,
+    pending: PendingClientTool | DurableAction,
     *,
     response_id: str,
     session_id: str,
@@ -364,31 +375,35 @@ def start_approval_run(
                     if stream
                     else await driver.invoke(request)
                 )
-        except Parked as parked:
-            # The parent tool owns a nested agent's persisted wait.
-            if inherit_waits:
-                run.notifications.put_nowait(("error",parked))
-            else:
-                run.notifications.put_nowait(wait_boundary(parked.wait))
-        except FrameworkDurableSuspended:
-            # The framework adapter raises only after its native checkpoint is
-            # committed. Arming here closes the callback-before-checkpoint race
-            # without retaining the suspended Python coroutine.
-            if external_continuations is None:
-                run.notifications.put_nowait(
-                    ("error", RuntimeError("durable suspension is unavailable"))
-                )
-            else:
-                try:
-                    await external_continuations.arm(
-                        response_id=request.invocation_id,
-                        user_id=request.user_id,
-                        session_id=request.session_id,
-                    )
-                except BaseException as exc:
-                    run.notifications.put_nowait(("error", exc))
         except BaseException as exc:
-            run.notifications.put_nowait(("error", exc))
+            # Match durable wait/suspension exceptions only if their modules are loaded.
+            if _is_loaded_exception(exc, "harnest._wake", "Parked"):
+                # The parent tool owns a nested agent's persisted wait.
+                if inherit_waits:
+                    run.notifications.put_nowait(("error", exc))
+                else:
+                    run.notifications.put_nowait(_parked_wait_boundary(exc))
+            elif _is_loaded_exception(
+                exc, "harnest.durable", "FrameworkDurableSuspended"
+            ):
+                # The framework adapter raises only after its native checkpoint is
+                # committed. Arming here closes the callback-before-checkpoint race
+                # without retaining the suspended Python coroutine.
+                if external_continuations is None:
+                    run.notifications.put_nowait(
+                        ("error", RuntimeError("durable suspension is unavailable"))
+                    )
+                else:
+                    try:
+                        await external_continuations.arm(
+                            response_id=request.invocation_id,
+                            user_id=request.user_id,
+                            session_id=request.session_id,
+                        )
+                    except BaseException as arm_exc:
+                        run.notifications.put_nowait(("error", arm_exc))
+            else:
+                run.notifications.put_nowait(("error", exc))
         else:
             run.notifications.put_nowait(("result", result))
 
@@ -421,6 +436,9 @@ def _run_wait_scope(
         # channel. A child's timeout must not revoke these shared resources.
         yield
         return
+    from .agent.approval import ApprovalExecution, approval_execution
+    from .client_tool import ClientToolExecution, client_tool_execution
+
     execution = ClientToolExecution(client_tools, run)
     token = _ACTIVE_WAIT_RUN.set(run)
     try:
@@ -441,6 +459,10 @@ def _run_wait_scope(
 @contextmanager
 def recovered_wait_scope(request: InvocationRequest) -> Iterator[None]:
     """Rebuild the root call context so descendants inherit its authority on replay."""
+
+    from .agent.approval import InMemoryApprovalStore
+    from .client_tool import InMemoryClientToolStore
+
     store = InMemoryApprovalStore()
     run = store.create_run(user_id=request.user_id, session_id=request.session_id, call_id=request.invocation_id)
     run.task = asyncio.current_task()
@@ -467,7 +489,7 @@ async def next_non_event(run: ApprovalRun, *, deadline: float) -> tuple[str, Any
 
 
 def json_requires_action(
-    pending: PendingApproval, *, response_id: str, session_id: str
+    pending: PendingApproval | DurableAction, *, response_id: str, session_id: str
 ) -> dict[str, Any]:
     """Adapt a human-approval completion to the non-streaming JSON contract."""
 
@@ -484,7 +506,7 @@ def json_requires_action(
 
 
 def json_client_requires_action(
-    pending: PendingClientTool, *, response_id: str, session_id: str
+    pending: PendingClientTool | DurableAction, *, response_id: str, session_id: str
 ) -> dict[str, Any]:
     """Adapt a client-tool completion to the non-streaming JSON contract."""
 

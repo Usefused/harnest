@@ -12,7 +12,11 @@ import time
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from opentelemetry import trace
+try:
+    from opentelemetry import trace
+except ImportError:
+    # OpenTelemetry is optional; trace correlation yields (None, None) when absent.
+    trace = None  # type: ignore[assignment]
 
 from ._eval_components import selected_exporters
 from ._eval_delivery import ExportDispatcher
@@ -42,6 +46,9 @@ def _emit(dispatcher: ExportDispatcher, scope: str, index: int, **fields: Any) -
 
 def trace_ids() -> tuple[str | None, str | None]:
     """Capture only local span identifiers before detaching from the request context."""
+    # Return empty IDs cleanly when optional opentelemetry-api is not installed.
+    if trace is None:
+        return None, None
     span = trace.get_current_span().get_span_context()
     if span.is_valid and not span.is_remote:
         return f"{span.trace_id:032x}", f"{span.span_id:016x}"

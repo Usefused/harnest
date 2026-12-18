@@ -49,12 +49,11 @@ function fusedSettings(host,api,connection,project,applied) {
   host.append(actions);
 }
 
-/** Keep destination ownership and deployment target explicit for multi-agent projects. */
+/** Keep destination ownership explicit for projects with multiple agent files. */
 function destination(form,project){
   const resource=field(form,'Resource name','fused',{required:true,pattern:'[a-z][a-z0-9_]{0,62}'});
   const owner=select(form,'Agent owner',project.files.filter(path=>path==='agent.py'||path.endsWith('/agent.py')).map(path=>[path,path]),'agent.py');
-  const deployment=field(form,'Deployment agent name','',{hint:'Optional for a single-agent deployment; required when the manifest contains several agents.'});
-  return ()=>({project:project.id,resource:resource.value,owner:owner.value,deployment_agent:deployment.value});
+  return ()=>({project:project.id,resource:resource.value,owner:owner.value});
 }
 
 /** Keep an explicitly entered bearer token out of source previews and model conversations. */

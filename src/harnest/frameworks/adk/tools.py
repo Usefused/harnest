@@ -10,6 +10,7 @@ from typing import Any
 from google.adk.plugins.base_plugin import BasePlugin
 
 from ... import context
+from ...agent.approval import denial_result
 from ...context import activate_context, derive_agent_context
 from ...lifecycle import LifecycleListener
 from ...mcp_context import _is_governed_mcp_operation
@@ -151,17 +152,18 @@ class ADKPortableToolLifecyclePlugin(BasePlugin):
         tool_args: dict[str, Any],
         tool_context: Any,
         error: Exception,
-    ) -> None:
-        """Notify portable observers while leaving ADK's failure authoritative."""
+    ) -> dict[str, str] | None:
+        """Notify portable observers and keep every failure except a denial."""
 
         del tool_args
         set_tool_call_id(None)
-        if _already_governed(tool):
-            return
-        with _tool_agent_scope(tool_context):
-            await self._pipeline._notify(
-                _lifecycle_context(tool_context, _tool_name(tool)), error
-            )
+        if not _already_governed(tool):
+            with _tool_agent_scope(tool_context):
+                await self._pipeline._notify(
+                    _lifecycle_context(tool_context, _tool_name(tool)), error
+                )
+        # ADK calls this only for calls that the model made.
+        return denial_result(error)
 
 
 def adk_tool_lifecycle_plugin(

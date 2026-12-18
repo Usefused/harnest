@@ -305,7 +305,11 @@ class ServiceTests(unittest.TestCase):
 
 class RouteTests(unittest.TestCase):
     def client(self, service):
-        app = create_neutral_app(FakeDriver(), playground_connectors_service=service)
+        app = create_neutral_app(
+            FakeDriver(),
+            playground_enabled=True,
+            playground_connectors_service=service,
+        )
         client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 1234))
         self.addCleanup(client.close)
         return client
@@ -367,7 +371,11 @@ class RouteTests(unittest.TestCase):
     def test_add_route_rejects_non_local_callers(self):
         service = _configured_service()
         service._sessions["sess1"] = _session()
-        app = create_neutral_app(FakeDriver(), playground_connectors_service=service)
+        app = create_neutral_app(
+            FakeDriver(),
+            playground_enabled=True,
+            playground_connectors_service=service,
+        )
         client = TestClient(app, base_url="http://127.0.0.1", client=("203.0.113.5", 1234))
         self.addCleanup(client.close)
         response = client.post(

@@ -1,9 +1,9 @@
 """Python side of the ``harnest`` CLI.
 
 The Go binary (cmd/harnest) runs ``python -m harnest.cli <command>`` inside the
-agent's managed environment for ``compile``, ``test``, ``mcp``, ``channels``,
-``upgrade``, ``pack`` and ``plan`` (export an orchestrator as JSON). Results go
-to stdout; errors print as ``harnest: ...`` with exit code 2.
+agent's managed environment for ``compile``, ``test``, ``mcp``, ``upgrade``,
+``pack`` and ``plan`` (export an orchestrator as JSON). Results go to stdout;
+errors print as ``harnest: ...`` with exit code 2.
 """
 
 from __future__ import annotations
@@ -65,16 +65,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog=cli_name())
     subparsers = parser.add_subparsers(dest="command", required=True)
     from .mcp_cli import add_mcp_parser, run_mcp_command
-    from .channel_cli import add_channels_parser, run_channels_command
     from .units_cli import add_units_parser, run_units_command
 
     add_mcp_parser(subparsers)
-    add_channels_parser(subparsers)
     add_units_parser(subparsers)
     # Commands that own their own argument handling dispatch by name.
     delegated = {
         "mcp": run_mcp_command,
-        "channels": run_channels_command,
         "units": run_units_command,
     }
     plan_parser = subparsers.add_parser("plan", help="export a Python orchestrator as JSON")

@@ -69,10 +69,28 @@ class CompiledUnits:
     invokers: dict[str, UnitInvoker]
     effects: EffectApplier
     tools: tuple[Callable[..., Any], ...] = ()
+    hooks: dict[str, UnitInvoker] = field(default_factory=dict)
+    binaries: dict[str, Path] = field(default_factory=dict)
+    root: Path | None = None
     host: HostServices = field(default_factory=HostServices)
     _records: dict[str, tuple[tuple[CompiledTask, ...], tuple[CompiledCron, ...]]] = field(
         default_factory=dict
     )
+
+    @property
+    def runners(self) -> Mapping[str, UnitRunner]:
+        """Return each language's active process runner."""
+
+        return {language: invoker.runner for language, invoker in self.invokers.items()}
+
+    def hook_descriptor(self, name: str) -> UnitDescriptor | None:
+        """Return the descriptor for a private hook by name, or None if absent."""
+
+        # Restrict lookup to private hook descriptors so tools/tasks/crons stay isolated.
+        for item in self.descriptors:
+            if item.kind == "hook" and item.name == name:
+                return item
+        return None
 
     def invoker_for(self, name: str) -> UnitInvoker:
         """Return the invoker that runs the named unit's language program."""
@@ -182,6 +200,20 @@ def has_compiled_units(root: Path) -> bool:
         return bool(session.discover(root)) or has_custom_units(root, session.defaults)
 
 
+def loaded_compiled_units(root: Path) -> CompiledUnits | None:
+    """Return already-loaded compiled units for root without triggering a build."""
+
+    resolved = root.resolve()
+    with _LOCK:
+        return _LOADED.get(resolved)
+
+
+def current_unit_compilation() -> UnitCompilation | None:
+    """Return the active compile-time unit session, when one is bound."""
+
+    return _CURRENT.get()
+
+
 def load_compiled_units(root: Path) -> CompiledUnits | None:
     """Load all units in one agent, sharing effects and a runner per language."""
     with unit_compilation(root) as session:
@@ -205,6 +237,18 @@ def _reuse_or_load(root: Path, built: Sequence[tuple[UnitBuild, UnitSettings]]) 
         return loaded
 
 
+def _build_binary(build: UnitBuild) -> Path | None:
+    """Resolve the built program binary path for one language build."""
+
+    # Prefer the explicit binary path recorded by the builder over command heuristics.
+    if build.binary is not None:
+        return build.binary
+    # Fall back to the script/executable argument when a builder omits binary.
+    if build.command:
+        return Path(build.command[-1] if len(build.command) > 1 else build.command[0])
+    return None
+
+
 def _load(
     root: Path, built: Sequence[tuple[UnitBuild, UnitSettings]], signature: tuple[Any, ...]
 ) -> CompiledUnits:
@@ -212,6 +256,7 @@ def _load(
 
     effects, host = EffectApplier(), HostServices()
     invokers: dict[str, UnitInvoker] = {}
+    binaries: dict[str, Path] = {}
     descriptors: list[UnitDescriptor] = []
     for build, settings in built:
         runner = UnitRunner(
@@ -221,14 +266,21 @@ def _load(
         invokers[build.language] = UnitInvoker(
             runner=runner, effects=effects, default_timeout=float(settings.timeout_seconds), host=host
         )
+        binary = _build_binary(build)
+        # Track each language's materialized binary for host-side discovery via harnest.units.
+        if binary is not None:
+            binaries[build.language] = binary
         descriptors.extend(validate_units(build.units, build.files, build.language))
     ordered = tuple(sorted(descriptors, key=lambda item: item.name))
+    # Only model-callable tools enter tools; private hooks must never be exposed to the LLM.
     tools = tuple(
         tool_callable(item, invokers[item.language]) for item in ordered if item.kind == "tool"
     )
+    # Private hooks stay isolated in their own host-invoked mapping.
+    hooks = {item.name: invokers[item.language] for item in ordered if item.kind == "hook"}
     return CompiledUnits(
         signature=signature, descriptors=ordered, invokers=invokers, effects=effects, tools=tools,
-        host=host,
+        hooks=hooks, binaries=binaries, root=root, host=host,
     )
 
 
@@ -387,10 +439,12 @@ __all__ = [
     "UnitCompilation",
     "UnitSettings",
     "compiled_suffixes",
+    "current_unit_compilation",
     "unit_compilation",
     "copy_built_units",
     "has_compiled_units",
     "load_compiled_units",
+    "loaded_compiled_units",
     "read_settings",
     "reject_duplicate_names",
     "sync_libraries",

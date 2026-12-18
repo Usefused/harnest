@@ -9,10 +9,6 @@ framework_modules = json.loads(sys.argv[1])
 dependencies = [
     ("harnest", "harnest"),
     ("litellm", "litellm"),
-    ("opentelemetry.sdk", "opentelemetry-sdk"),
-    ("opentelemetry.exporter.otlp.proto.http.trace_exporter", "opentelemetry-exporter-otlp-proto-http"),
-    ("opentelemetry.instrumentation.fastapi", "opentelemetry-instrumentation-fastapi"),
-    ("opentelemetry.instrumentation.logging", "opentelemetry-instrumentation-logging"),
 ]
 dependencies.extend((item["module"], item["distribution"]) for item in framework_modules)
 

@@ -105,7 +105,7 @@ class DecisionFrameworkTests(unittest.TestCase):
             ''')
             compile_artifact(root, artifact, framework=framework)
             self.assertFalse(journal.exists(), "compile must not initialize decision clients")
-            with TestClient(create_fastapi_app(artifact)) as client:
+            with TestClient(create_fastapi_app(artifact, live_enabled=True)) as client:
                 session = client.post("/sessions", json={})
                 self.assertEqual(session.status_code, 201, session.text)
                 session_id = session.json()["id"]

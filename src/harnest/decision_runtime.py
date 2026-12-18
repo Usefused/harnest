@@ -9,7 +9,16 @@ import time
 from types import MappingProxyType
 from typing import Any, Mapping, Sequence
 
-from opentelemetry.trace import StatusCode
+try:
+    from opentelemetry.trace import StatusCode
+except ImportError:
+    # Preserve decision tracing calls when optional opentelemetry-api is absent.
+    class _FallbackStatusCode:
+        """Minimal status sentinel passed to no-op spans when OTel is not installed."""
+
+        ERROR = "ERROR"
+
+    StatusCode = _FallbackStatusCode  # type: ignore[assignment,misc]
 
 from .decision_policy import DecisionBinding, DecisionOutcome
 from .decision_types import (

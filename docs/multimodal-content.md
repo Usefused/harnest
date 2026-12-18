@@ -67,6 +67,37 @@ These are field contracts, not `server.yaml` settings. Harnest validates
 decoded bytes and trusted inspected metadata rather than trusting values
 claimed by a client.
 
+The authored field decides who reads a file:
+
+| Field | Reader | Formats | Fixed limits |
+|---|---|---|---|
+| `Image` | Model | JPEG, PNG, GIF, WebP | 16 million pixels |
+| `Audio` | Model | WAV, M4A, MP3, WebM | 5 minutes for WAV and M4A |
+| `Video` | Model | MP4, WebM | 5 minutes for MP4 |
+| `File` | Model for PDFs and images, otherwise an authored tool | Any | |
+
+Every file may have up to 10 MB. Known formats must match their declared type and
+pass the fixed limits, also in a `File` field. `application/octet-stream` means
+that the sender does not know the type: inspection names the file if it can, and
+otherwise accepts it as it is. A type outside the table gets no metadata, and a
+download of it carries `Content-Disposition: attachment`, because the uploader
+chose the type and a browser could otherwise run it as a page.
+
+A model call receives a text note in place of a file that only a tool can read.
+The note names the media type, the size, and the `assetId`, which the tool passes
+to `context.assets.get(asset_id)`. It stays the same on later calls. A `File`
+inside a message without `Stored` is not saved, so no tool can open it: the note
+says that the content is unavailable, and the server logs
+`stored_media.unreadable` with a hint. `stored_media_delivery.py` holds this rule.
+
+Inspection cannot establish the duration of MP3 and WebM. They are accepted, but
+any authored duration limit refuses them. PDF pages are counted from the page tree
+in `_pdf_pages.py`. The count stays empty for a damaged or misleading file and for
+an encrypted one that hides its structure, so `max_pages` refuses it. Frame rate,
+audio tracks in video, and archive contents are not inspected: setting
+`min_frame_rate`, `max_frame_rate`, `audio_allowed`, `archives_allowed`, or
+`max_expanded_bytes` refuses every file.
+
 ## Transient media is the default
 
 With no storage annotation, media is inline base64 for the current turn:
@@ -168,10 +199,24 @@ def media_assets() -> AssetStorage:
 
 An inline value accepted by a `Stored(...)` field is inspected and saved to
 that named store before it becomes framework-visible. At the immediate model
-boundary, a URL-capable storage receives the scoped reference and creates a
-fresh signed URL using `expires_in`; signed URLs are not created when the media
-is captured and are not persisted in history. The framework adapter then
-lowers the URL to the provider's media shape.
+boundary, Harnest resolves the scoped reference in one of three ways:
+
+- A storage with `signed_url` creates a fresh link using `expires_in`. Links are
+  not created when the media is captured and are not persisted in history.
+- Any other storage sends the bytes, up to 3 MB for images and 20 MB for other
+  files. They never enter history.
+- A larger file, or one that no longer exists, becomes a short text note, so an
+  expired file does not fail later messages of the conversation.
+
+The framework adapter then lowers the result to the provider's media shape.
+
+The model receives each file once, in the first call after it appears. Later
+calls keep only its `assetId`, because providers charge for a file every time it
+is sent, as a link or as bytes. Harnest adds the `view_stored_file` tool to agents
+with `Stored` fields, so that the model can open a file again. It is not added to
+an agent that returns a structured answer and has no other tools. Without the
+tool, for example when a principal lacks access to it, the model keeps receiving
+the file. `Stored(show="always")` adds no tool and sends the file with every call.
 
 An ordinary `@tool` whose output model contains `Stored(...)` must be declared
 with `async def`, because Harnest awaits the selected storage before returning
@@ -198,8 +243,15 @@ offers scoped `delete(...)`. Calls outside an active Harnest invocation fail.
 Application code outside that boundary must apply equivalent user-and-session
 ownership checks through its own storage API.
 
-Existing clients may also upload directly to
-`POST /sessions/{sessionId}/assets` and pass a matching `assetId`/`store`
-reference. `GET`, `HEAD`, and `DELETE
+## Uploads
+
+A message may have 1 MB by default (`limits.maxRequestBytes`), which is enough for
+a file of about 750 KB. Clients send larger ones to
+`POST /sessions/{sessionId}/assets`, with the bytes as the body and their type in
+`Content-Type`, and put the returned object into the message unchanged.
+
+The model sees an uploaded file once. In a field with `Stored` it can open the file
+again; in a plain media field it cannot, although the file stays in the store. A
+picture that the model itself produced remains visible to it. `GET`, `HEAD`, and `DELETE
 /sessions/{sessionId}/assets/{assetId}` remain the neutral asset endpoints for
 the default store, including bounded range downloads.

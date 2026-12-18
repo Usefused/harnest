@@ -25,7 +25,7 @@ def _adk_route(route: Any) -> Any:
     return list(route) if isinstance(route, tuple) else route
 
 
-def _adk_event(value: Event) -> Any:
+def _adk_event(value: Event, agent: str | None = None) -> Any:
     """Preserve authored state provenance separately from ADK's internal actions."""
 
     from google.adk.events import Event as AdkEvent
@@ -48,11 +48,14 @@ def _adk_event(value: Event) -> Any:
         # ADK adds private bookkeeping to actions.state_delta. Only this
         # explicitly authored copy is safe to project into public UI events.
         kwargs["custom_metadata"] = {"harnest.state_delta": dict(value.state_delta)}
+    if agent is not None:
+        # ADK reports every function node under the graph's name.
+        kwargs.setdefault("custom_metadata", {})["harnest.agent"] = agent
     return AdkEvent(**kwargs)
 
 
-def _lower_callable_result(value: Any) -> Any:
-    return _adk_event(value) if isinstance(value, Event) else value
+def _lower_callable_result(value: Any, agent: str | None = None) -> Any:
+    return _adk_event(value, agent) if isinstance(value, Event) else value
 
 
 def _neutral_callable_input(value: Any) -> Any:
@@ -72,6 +75,12 @@ def _neutral_callable_input(value: Any) -> Any:
 def _callable_adapter(value: Any, *, name: str) -> Any:
     """Adapt a neutral single-input callable to an ADK FunctionNode."""
 
+    from ...tool_lifecycle import awaitable_tool
+
+    value = awaitable_tool(value)
+    # A remote agent answers like any other agent in the graph.
+    agent = value.name if getattr(value, "__harnest_remote_agent__", False) else None
+
     async def invoke(ctx: Any, node_input: Any) -> AsyncGenerator[Any, None]:
         result = call_graph_node(
             value,
@@ -84,14 +93,14 @@ def _callable_adapter(value: Any, *, name: str) -> Any:
             result = await result
         if inspect.isasyncgen(result):
             async for item in result:
-                yield _lower_callable_result(item)
+                yield _lower_callable_result(item, agent)
             return
         if isinstance(result, Generator):
             for item in result:
-                yield _lower_callable_result(item)
+                yield _lower_callable_result(item, agent)
             return
         if result is not None:
-            yield _lower_callable_result(result)
+            yield _lower_callable_result(result, agent)
 
     invoke.__name__ = name
     invoke.__doc__ = inspect.getdoc(value)
@@ -141,10 +150,7 @@ def _lower_graph(graph: Graph, *, active: set[int]) -> Any:
                 propagate_litellm_lifecycles(nested, native)
                 propagate_mcp_lifecycles(nested, native)
             elif isinstance(value, AgentDefinition):
-                built_agent = _build_agent_node(
-                    value,
-                    direct_input=_receives_direct_input(graph, name),
-                )
+                built_agent = _build_agent_node(value, graph, name)
                 native = adk_node(built_agent, name=name)
                 propagate_litellm_lifecycles(built_agent, native)
                 propagate_mcp_lifecycles(built_agent, native)
@@ -203,7 +209,7 @@ def _receives_direct_input(graph: Graph, node_name: str) -> bool:
 
 
 def _build_agent_node(
-    definition: AgentDefinition, *, direct_input: bool
+    definition: AgentDefinition, graph: Graph, node_name: str
 ) -> Any:
     """Select ADK's workflow-only dispatch mode for a managed agent node."""
 
@@ -214,10 +220,12 @@ def _build_agent_node(
             mode="single_turn",
             include_contents="none",
         )
-    if not direct_input:
+    is_last = all(edge.source != node_name for edge in graph.edges)
+    if is_last and not _receives_direct_input(graph, node_name):
         return built
-    # ADK chat nodes reject non-START edges. Single-turn dispatch injects the
-    # direct node value, while explicit content inclusion retains this node's
+    # ADK chat nodes reject non-START edges and never emit an output, so the
+    # nodes after them would not run. Single-turn dispatch does both and injects
+    # the direct node value, while explicit content inclusion retains this node's
     # prior session events across invocations.
     return _copy_agent_mode(
         built,
@@ -389,8 +397,11 @@ def _adk_runtime_tool(tool: Tool, *, managed: bool = False) -> Tool:
     if not callable(tool):
         return tool
     from ..._journal import async_boundary
+    from ...tool_lifecycle import awaitable_tool
 
-    runtime_tool = _adk_serializing_tool(tool)
+    # Only agents that Harnest runs have hooks to await. A native agent built on
+    # its own keeps synchronous tools synchronous.
+    runtime_tool = _adk_serializing_tool(awaitable_tool(tool) if managed else tool)
     if managed:
         runtime_tool = async_boundary(runtime_tool)
     return adk_durable_tool(runtime_tool) if is_durable_tool(tool) else runtime_tool

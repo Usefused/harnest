@@ -1527,8 +1527,8 @@ async function decideApproval(approvalId, decision, panel) {
   const buttons = panel.querySelectorAll("button");
   for (const button of buttons) button.disabled = true;
   clearError();
-  const resumesRun = decision === "approve";
-  if (resumesRun) startAgentResume("Resuming agent after approval…");
+  // A denied run also continues: the model is told unless the tool says otherwise.
+  startAgentResume(decision === "approve" ? "Resuming agent after approval…" : "Resuming agent after denial…");
   try {
     const response = await api(`/approvals/${encodeURIComponent(approvalId)}`, {
       method: "POST",
@@ -1538,14 +1538,13 @@ async function decideApproval(approvalId, decision, panel) {
     await completeApprovalDecision(body, decision, panel);
   } catch (error) {
     if (approvalIsUnavailable(error)) {
-      if (resumesRun) stopAgentResume();
+      stopAgentResume();
       markApprovalUnavailable(panel);
       setStatus("Approval no longer available", "error");
       return;
     }
     for (const button of buttons) button.disabled = false;
-    if (resumesRun) finishFailedRequest(error);
-    else showError(error);
+    finishFailedRequest(error);
   }
 }
 
@@ -1568,7 +1567,8 @@ function stopAgentResume() {
 
 async function completeApprovalDecision(body, decision, panel) {
   markApprovalResolved(panel, decision);
-  if (decision === "deny") {
+  if (body.status === "denied") {
+    stopAgentResume();
     setStatus("Action denied", "ok");
     await loadSessionState();
     return;
@@ -1577,7 +1577,7 @@ async function completeApprovalDecision(body, decision, panel) {
   // boundary must resume through its HTTP endpoint even if the run began Live.
   renderCompleted(body, "response");
   await finishRequest(
-    body.status === "requires_action" ? "Another action is required" : "Approved response complete",
+    body.status === "requires_action" ? "Another action is required" : "Response complete",
   );
   if (body.status === "requires_action") {
     const message = body.requiredAction?.type === "client_tool"

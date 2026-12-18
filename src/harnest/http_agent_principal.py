@@ -13,11 +13,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 import inspect
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .agent_principal import AgentRuntimePrincipal, validate_agent_principal
-from .lifecycle import LifecycleListener
 from .runtime_auth import _connection_context, principal_for
+
+if TYPE_CHECKING:
+    from .lifecycle import LifecycleListener
 
 
 PHASE = "http_agent_principal"
@@ -42,8 +44,12 @@ class BuiltinPrincipalPolicy:
 
         if not isinstance(self.required, bool):
             raise TypeError("agent_principal_required must be boolean")
-        if self.grant is not None and not isinstance(self.grant, LifecycleListener):
-            raise TypeError("agent principal grant must be a LifecycleListener")
+        # Defer importing LifecycleListener unless a grant hook is actually supplied.
+        if self.grant is not None:
+            from .lifecycle import LifecycleListener
+
+            if not isinstance(self.grant, LifecycleListener):
+                raise TypeError("agent principal grant must be a LifecycleListener")
 
     @property
     def refuses_all(self) -> bool:
@@ -92,6 +98,11 @@ def builtin_principal_policy(
     listeners: Sequence[Any], *, required: bool
 ) -> BuiltinPrincipalPolicy:
     """Select the application's single grant hook from discovered listeners."""
+
+    # Skip importing lifecycle when no listeners are registered on the app.
+    if not listeners:
+        return BuiltinPrincipalPolicy(grant=None, required=required)
+    from .lifecycle import LifecycleListener
 
     selected = tuple(
         item

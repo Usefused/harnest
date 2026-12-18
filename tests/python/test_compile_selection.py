@@ -54,6 +54,24 @@ class CompileSelectionTests(unittest.TestCase):
         (self.root / 'instructions.md').write_text('changed instructions')
         self.assertNotEqual(first['digest'], self.compile()['digest'])
 
+    def test_openapi_documents_next_to_mcp_clients_are_compiled(self):
+        """A document read when the connection opens must exist on the server."""
+        kept = ("mcp/_specs/crm.yaml", "mcp/_billing.json", "subagents/helper/mcp/_specs/stock.yml")
+        for name in (*kept, "prompts/mcp.yaml", "mcp/_specs/notes.md"):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("openapi: 3.1.0\n")
+        helper = self.root / "subagents/helper"
+        (helper / "instructions.md").write_text("Help.")
+        (helper / "agent.py").write_text(
+            "from harnest.agent import Agent\nhelper = Agent(name='helper', description='Helps', model='gemini-test', instruction='Help')\n"
+        )
+        self.compile()
+        for name in kept:
+            self.assertTrue((self.output / "source" / name).is_file(), name)
+        for name in ("prompts/mcp.yaml", "mcp/_specs/notes.md"):
+            self.assertFalse((self.output / "source" / name).exists(), name)
+
     def test_compiled_suite_keeps_offline_cases_and_both_config_scopes(self):
         """An explicit compile selection still includes the complete evaluation suite."""
         folder = self.root / "tests/evals"
@@ -69,6 +87,9 @@ class CompileSelectionTests(unittest.TestCase):
 
     def test_online_packaging_follows_discovered_policies(self):
         """Deployment overrides must not strip registered response or tool workers."""
+        # Keep harnest.evals and _eval_policy loaded outside patch.dict(sys.modules) subtests.
+        import harnest.evals  # noqa: F401
+
         policy = self.root / "lifecycle" / "review.py"
         for decorator, rate in (("online", 0), ("online", 1.0), ("on_tool_call", 1)):
             with self.subTest(decorator=decorator, rate=rate):
@@ -160,3 +181,68 @@ def review(event):
                 self.manifest.write_text(f'version: 1\nresources: [{resource}]\n')
                 with self.assertRaisesRegex(BundleConventionError, 'unknown'):
                     self.compile()
+
+    def test_build_report_emits_full_capability_map_for_minimal_and_opted_in_agents(self):
+        """Emit deterministic capability booleans so executable packaging prunes safely."""
+        self.compile()
+        report = json.loads((self.output / "harnest-build-report.json").read_text())
+        expected_minimal = {
+            "onlineEvaluations": False,
+            "durability": False,
+            "compiledUnits": False,
+            "feedback": False,
+            "learning": False,
+            "a2a": False,
+            "agui": False,
+            "live": False,
+            "sandboxes": False,
+            "skills": False,
+            "mcp": False,
+            "tasks": False,
+            "playground": False,
+            "frameworkServer": False,
+            "neutralServer": True,
+        }
+        for key, value in expected_minimal.items():
+            self.assertIs(report[key], value, f"minimal capability {key!r}")
+
+        # Opt into server transports, Playground, skills, feedback, and native server flag.
+        (self.root / "server.yaml").write_text(
+            "apiVersion: harnest.dev/v1alpha1\n"
+            "kind: Server\n"
+            "openapi: true\n"
+            "a2a: true\n"
+            "agui: true\n"
+            "live: true\n"
+            "frameworkServer: true\n"
+            "agentPrincipal: optional\n"
+            "http:\n"
+            "  host: 127.0.0.1\n"
+            "  port: 1907\n"
+            "  allowRemote: false\n"
+            "  requestTimeoutSeconds: 300\n"
+            "  maxConcurrentRequests: 8\n"
+            "limits:\n"
+            "  maxRequestBytes: 1048576\n"
+            "playground:\n"
+            "  enabled: true\n",
+            encoding="utf-8",
+        )
+        skill = self.root / "skills" / "helper"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text(
+            "---\nname: helper\ndescription: Helper skill.\n---\nUse it.\n",
+            encoding="utf-8",
+        )
+        (self.root / "lifecycle" / "feedback.py").write_text(
+            "from harnest import feedback, lifecycle\n"
+            "@lifecycle.feedback.configure\n"
+            "def configure():\n"
+            "    return feedback.Feedback(enabled=True)\n",
+            encoding="utf-8",
+        )
+        self.compile()
+        opted_in = json.loads((self.output / "harnest-build-report.json").read_text())
+        for key in ("a2a", "agui", "live", "playground", "frameworkServer", "skills", "feedback"):
+            self.assertIs(opted_in[key], True, f"opted-in capability {key!r}")
+        self.assertIs(opted_in["neutralServer"], False)

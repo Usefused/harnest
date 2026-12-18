@@ -208,7 +208,9 @@ class PackTests(unittest.TestCase):
                 artifact = self.root / framework
                 with patch.dict(os.environ, HARNEST_EVAL_SELECTION='{"judges":{"invoice_steps":"strict"}}'):
                     compile_artifact(self.project, artifact, framework=framework)
-                    app = create_fastapi_app(artifact, bind_host="testserver")
+                    app = create_fastapi_app(
+                        artifact, bind_host="testserver", playground_enabled=True
+                    )
                 with TestClient(app) as client:
                     response = client.post("/responses", json={"input": "invoice"})
                     self.assertEqual(response.json()["outputText"], "Open Billing and select Invoices. Download PDF.")

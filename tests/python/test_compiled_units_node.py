@@ -104,6 +104,13 @@ class NodeUnitCompilerTests(_NodeTestCase):
         self.assertEqual((invoker.runner.mode, invoker.default_timeout), ("serve", 60))
         self.assertFalse((root / "package.json").exists())
 
+    def test_a_denied_approval_can_end_the_run(self) -> None:
+        source = TOOL.replace("description:", 'approval: "Continue?",\n  onDeny: "end_run",\n  description:', 1)
+        application = compile_agent(write_agent(self.temporary / "ending", {"tools/hello.ts": source}))
+        policy = approval_policy(application.managed_definition.tools[0])
+        assert policy is not None
+        self.assertEqual((policy.message, policy.on_deny), ("Continue?", "end_run"))
+
     def test_typescript_units_register_beside_python_ones(self) -> None:
         application = compile_agent(copy_example(self.temporary))
         tools = {tool.__name__: tool for tool in application.managed_definition.tools}
@@ -113,7 +120,7 @@ class NodeUnitCompilerTests(_NodeTestCase):
         self.assertIsNone(note.default, "s.string().optional() should become an optional argument")
         policy = approval_policy(tools["close_ticket"])
         assert policy is not None
-        self.assertEqual(policy.message, "Close ticket {ticket_id}?")
+        self.assertEqual((policy.message, policy.on_deny), ("Close ticket {ticket_id}?", "tell_model"))
         self.assertEqual(
             sorted((task.source, task.queue, task.max_retries) for task in application.tasks),
             [

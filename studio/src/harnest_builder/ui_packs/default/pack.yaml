@@ -11,11 +11,9 @@ studio:
     - assets/canvas.js
     - assets/components.js
     - assets/commands.js
-    - assets/deployment.js
     - assets/editor.LICENSE.txt
     - assets/editor.js
     - assets/experience.js
-    - assets/features.js
     - assets/index.html
     - assets/mcp.js
     - assets/style.css
@@ -24,8 +22,6 @@ studio:
     - assets/welcome.js
     - assets/appearance.js
     - assets/drawer.js
-    - assets/deployment-service.js
-    - assets/deployment-config.js
     styles:
     - assets/style.css
     themes:
@@ -239,9 +235,4 @@ studio:
       entry: assets/appearance.js
       mode: module
       title: Appearance
-    - id: deployment
-      title: Deployment
-      slot: service
-      mode: module
-      entry: assets/deployment-service.js
   resources: []

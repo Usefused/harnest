@@ -252,7 +252,15 @@ class AgentPluginRuntimeTests(unittest.TestCase):
     def _request_dynamic(self, artifact):
         """Attach a package after compilation and observe its skill over HTTP."""
 
-        application = create_fastapi_app(artifact, playground_enabled=False)
+        # Tracing wraps the runtime while the Playground is on.
+        for playground in (False, True):
+            with self.subTest(playground=playground):
+                self._create_dynamic_session(artifact, playground)
+
+    def _create_dynamic_session(self, artifact, playground):
+        """Create one session with its own plugin and read the plugin's skill."""
+
+        application = create_fastapi_app(artifact, playground_enabled=playground)
         with TestClient(application) as client:
             created = client.post(
                 "/sessions",

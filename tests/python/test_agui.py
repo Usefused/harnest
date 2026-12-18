@@ -112,6 +112,7 @@ class AGUITestCase(unittest.TestCase):
     def _client(self, driver, **options):
         """Keep ASGI lifespan and pending-run cleanup scoped to each test."""
 
+        options.setdefault("agui_enabled", True)
         return self.enterContext(TestClient(create_neutral_app(driver, **options)))
 
     def _post(self, client, *, headers=None, **payload):
@@ -219,7 +220,9 @@ class AGUIRuntimeTests(AGUITestCase):
 
         driver = FakeDriver()
         app = FastAPI()
-        app.include_router(create_neutral_router(driver, max_request_bytes=1024))
+        app.include_router(
+            create_neutral_router(driver, max_request_bytes=1024, agui_enabled=True)
+        )
         with TestClient(app) as client:
             response = self._run(client, text="hi", padding="x" * 2000)
         self.assertEqual(response.status_code, 413)
@@ -245,7 +248,9 @@ class AGUIRuntimeTests(AGUITestCase):
         """Timeout behavior and polling state are owned by the shared runner."""
 
         driver = CancellableLiveDriver()
-        with TestClient(create_neutral_app(driver, request_timeout=0.15)) as client:
+        with TestClient(
+            create_neutral_app(driver, request_timeout=0.15, agui_enabled=True)
+        ) as client:
             response = self._run(client)
             invocation = driver.invocations[-1]
             status = client.get(
@@ -356,7 +361,13 @@ class AGUIContinuationTests(AGUITestCase):
             with self.subTest(expired=expired):
                 now = [time.time()]
                 driver = ApprovalDriver()
-                with TestClient(create_neutral_app(driver, approval_store=InMemoryApprovalStore(clock=lambda: now[0]))) as client:
+                with TestClient(
+                    create_neutral_app(
+                        driver,
+                        approval_store=InMemoryApprovalStore(clock=lambda: now[0]),
+                        agui_enabled=True,
+                    )
+                ) as client:
                     interrupt = self._start(client)[-1]["outcome"]["interrupts"][0]
                     now[0] += 1000 if expired else 0
                     response = self._resume(client, interrupt, payload={"approved": expired})
@@ -388,7 +399,9 @@ class AGUIContinuationTests(AGUITestCase):
         for driver_type, expected_text in [(ClientToolDriver, "opened:Example"), (NativeClientToolDriver, "opened")]:
             with self.subTest(driver=driver_type.__name__):
                 driver = driver_type()
-                with TestClient(create_neutral_app(driver)) as client:
+                with TestClient(
+                    create_neutral_app(driver, agui_enabled=True)
+                ) as client:
                     initial = self._start(client)
                     action = self._client_action(initial)
                     starts = [e["toolCallId"] for e in initial if e["type"] == "TOOL_CALL_START"]

@@ -12,7 +12,12 @@ import uuid
 
 from ...context_session import invocation_session_context
 from ...runtime_contract import SessionConflictError, SessionRecord
-from ...session import SessionLease, SessionStore
+from ...session import (
+    SessionLease,
+    SessionStore,
+    _forward_create_session,
+    _forward_list_sessions,
+)
 
 
 _EVENTS_KEY = "_harnest_adk_events"
@@ -46,17 +51,48 @@ def create_adk_session_service(store: SessionStore) -> Any:
             user_id: str,
             state: dict[str, Any] | None = None,
             session_id: str | None = None,
+            ttl_seconds: float | None = None,
+            hidden: bool = False,
+            server_state: Mapping[str, Any] | None = None,
         ) -> Any:
+            """Create one ADK session backed by the configured Harnest SessionStore."""
             del app_name
             identifier = session_id or uuid.uuid4().hex
-            initial = _packed_state(state or {}, ())
             try:
-                record = await store.create(
-                    session_id=identifier, user_id=user_id, state=initial
+                record = await self.create_session_record(
+                    user_id=user_id,
+                    session_id=identifier,
+                    state=state or {},
+                    ttl_seconds=ttl_seconds,
+                    hidden=hidden,
+                    server_state=server_state,
                 )
             except SessionConflictError as exc:
                 raise ValueError(f"session already exists: {identifier}") from exc
             return _adk_session(record)
+
+        async def create_session_record(
+            self,
+            *,
+            user_id: str,
+            session_id: str,
+            state: Mapping[str, Any],
+            ttl_seconds: float | None = None,
+            hidden: bool = False,
+            server_state: Mapping[str, Any] | None = None,
+        ) -> SessionRecord:
+            """Create one Harnest SessionRecord directly with ADK event packing."""
+            initial = _packed_state(state, ())
+            return await _forward_create_session(
+                store,
+                session_id=session_id,
+                user_id=user_id,
+                state=initial,
+                ttl_seconds=ttl_seconds,
+                hidden=hidden,
+                server_state=server_state,
+                method="create",
+            )
 
         async def get_session(
             self,
@@ -88,11 +124,17 @@ def create_adk_session_service(store: SessionStore) -> Any:
             user_id: str,
             after: str | None,
             limit: int | None,
+            include_hidden: bool = False,
         ) -> Any:
-            """Expose Harnest keyset pagination beyond ADK's list contract."""
+            """Expose Harnest keyset pagination and visibility beyond ADK's list contract."""
 
-            records = await store.list(
-                user_id=user_id, after=after, limit=limit
+            records = await _forward_list_sessions(
+                store,
+                user_id=user_id,
+                after=after,
+                limit=limit,
+                include_hidden=include_hidden,
+                method="list",
             )
             return [_adk_session(item, app_name) for item in records]
 
@@ -109,10 +151,18 @@ def create_adk_session_service(store: SessionStore) -> Any:
             user_id: str,
             after: str | None,
             limit: int | None,
+            include_hidden: bool = False,
         ) -> Any:
             """Read one set-based page without N+1 application-data lookups."""
 
-            return await store.list(user_id=user_id, after=after, limit=limit)
+            return await _forward_list_sessions(
+                store,
+                user_id=user_id,
+                after=after,
+                limit=limit,
+                include_hidden=include_hidden,
+                method="list",
+            )
 
         async def delete_session(
             self, *, app_name: str, user_id: str, session_id: str

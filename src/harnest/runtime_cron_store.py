@@ -10,7 +10,7 @@ import uuid
 from . import context
 from .cron import (
     CronConflictError, CronJob, CronNotFoundError, CronRuntimeError, CronUnavailableError,
-    _UNSET, _validate_positive_limit, _validate_schedule, _validate_task_call,
+    _UNSET, _require_croniter, _validate_positive_limit, _validate_schedule, _validate_task_call,
     _registration_for,
 )
 from ._cron_storage import CronRecord, CronStoreConflictError
@@ -27,9 +27,8 @@ _STATUS_UPDATE_ATTEMPTS = 4
 def next_occurrence(expression: str, after: float) -> float:
     """Calculate the next UTC occurrence independently of the database driver."""
 
-    from croniter import croniter
-
     _validate_schedule(expression)
+    croniter = _require_croniter()
     return float(croniter(expression, after).get_next(float))
 
 

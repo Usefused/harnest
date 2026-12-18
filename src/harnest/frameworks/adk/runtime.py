@@ -7,31 +7,20 @@ wire formats belong to :mod:`harnest.neutral_runtime`.
 
 from __future__ import annotations
 
-from ..._run_recovery import recovery_id
-
 import asyncio
 import inspect
 import json
+import sys
 import uuid
 from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..._json import json_value
 from ...application import CompiledApplication
-from ...assets import AssetScope, AssetStore, AssetURLStorage
-from ...asset_inspection import inspect_asset
-from ...checkpoint import CheckpointRecord, CheckpointStore, HarnestStore, RunScope
-from ...client_tool import current_transient_media
-from ...durable import FrameworkDurableSuspended, FrameworkResumeInput
-from ...model_lifecycle import close_litellm_lifecycles
-from ...mcp_lifecycle import (
-    close_mcp_lifecycles,
-    mcp_lifecycle_bindings,
-    start_mcp_lifecycles,
-)
+from ...agent_principal import capability_is_available
 from ...runtime_contract import (
     _customer_facing_parts,
     AgentInfo,
@@ -42,7 +31,10 @@ from ...runtime_contract import (
     SessionMessage,
     SessionRecord,
 )
-from ...runtime_session import durable_completion_deferred
+from ...session import (
+    _forward_create_session,
+    _forward_update_session,
+)
 from ...output import (
     AgentMetadata,
     AgentMetadataMode,
@@ -53,22 +45,39 @@ from ...structured import (
     framework_metadata_field,
     validate_runtime_output,
 )
-from ...transient_media import (
-    TransientMediaAccess,
-    TransientMediaLease,
-    is_transient_media_placeholder,
-    matching_transient_leases,
-    sanitize_transient_media,
-    transient_media_lease_id,
-    transient_media_placeholder,
-    transient_media_placeholders,
-)
-from ...stored_media import (
-    sanitize_stored_media,
-    stored_media_reference,
-    stored_media_references,
-    stage_stored_media,
-)
+
+if TYPE_CHECKING:
+    from ...assets import AssetScope, AssetStore
+    from ...checkpoint import CheckpointStore, RunScope
+    from ...stored_media_view import FileView
+    from ...transient_media import TransientMediaAccess, TransientMediaLease
+
+
+def _is_framework_resume_input(value: Any) -> bool:
+    """Detect FrameworkResumeInput without importing durable modules when unused."""
+
+    module = sys.modules.get("harnest.durable")
+    if module is None:
+        return False
+    cls = getattr(module, "FrameworkResumeInput", None)
+    return isinstance(cls, type) and isinstance(value, cls)
+
+
+def current_transient_media() -> TransientMediaAccess | None:
+    """Resolve active transient media lazily without importing client_tool at startup."""
+
+    from ...client_tool import current_transient_media as _current_transient_media
+
+    return _current_transient_media()
+
+
+def _sanitize_media_value(value: Any) -> Any:
+    """Strip stored and transient media markers lazily on public event/session output."""
+
+    from ...stored_media import sanitize_stored_media
+    from ...transient_media import sanitize_transient_media
+
+    return sanitize_stored_media(sanitize_transient_media(value)[0])
 
 
 _CONTENT_KINDS = frozenset(
@@ -171,6 +180,11 @@ async def _adk_reference_part(
     if kind == "data":
         marker = {"type": "data", "value": part.get("value")}
         return _marker_part(marker, types)
+    from ...transient_media import (
+        is_transient_media_placeholder,
+        transient_media_lease_id,
+    )
+
     if transient_media_lease_id(part) is not None or is_transient_media_placeholder(part):
         return _marker_part(part, types)
     asset_id = part.get("assetId")
@@ -372,6 +386,8 @@ class ADKRuntimeDriver(RuntimeDriver):
         """Activate runtime-owned MCP listeners before the first user invocation."""
 
         self._ensure_open()
+        from ...mcp_lifecycle import mcp_lifecycle_bindings, start_mcp_lifecycles
+
         await start_mcp_lifecycles(mcp_lifecycle_bindings(self.application.target))
 
     def fork_application(self, application: CompiledApplication) -> "ADKRuntimeDriver":
@@ -408,8 +424,26 @@ class ADKRuntimeDriver(RuntimeDriver):
         user_id: str,
         session_id: str,
         state: Mapping[str, Any],
+        ttl_seconds: float | None = None,
+        hidden: bool = False,
+        server_state: Mapping[str, Any] | None = None,
     ) -> SessionRecord:
+        """Create one ADK session, preserving TTL, visibility, and server_state on Harnest stores."""
         self._ensure_open()
+        creator = getattr(self._runner.session_service, "create_session_record", None)
+        # Prefer the atomic Harnest session-store path when available so policy options persist.
+        if callable(creator):
+            record = await _forward_create_session(
+                self._runner.session_service,
+                session_id=session_id,
+                user_id=user_id,
+                state=dict(state),
+                ttl_seconds=ttl_seconds,
+                hidden=hidden,
+                server_state=server_state,
+                method="create_session_record",
+            )
+            return _stored_adk_session_record(record, self.app_name)
         existing = await self._runner.session_service.get_session(
             app_name=self.app_name,
             user_id=user_id,
@@ -455,32 +489,48 @@ class ADKRuntimeDriver(RuntimeDriver):
         user_id: str,
         after: str | None = None,
         limit: int | None = None,
+        include_hidden: bool = False,
     ) -> list[SessionRecord]:
-        """Use Harnest store pagination or bound ADK's complete session list."""
+        """Use Harnest store pagination and visibility filtering or bound ADK's session list."""
 
         self._ensure_open()
-        record_page = getattr(
-            self._runner.session_service, "list_session_records_page", None
-        )
+        service = self._runner.session_service
+        record_page = getattr(service, "list_session_records_page", None)
+        # Prefer the direct record-page helper to avoid N+1 metadata lookups.
         if callable(record_page):
-            records = await record_page(
+            records = await _call_adk_list_page(
+                record_page,
                 user_id=user_id,
                 after=after,
                 limit=limit,
+                include_hidden=include_hidden,
             )
-            return [
-                _stored_adk_session_record(item, self.app_name)
-                for item in records
-            ]
-        paged = getattr(self._runner.session_service, "list_sessions_page", None)
+            return [_stored_adk_session_record(item, self.app_name) for item in records]
+        paged = getattr(service, "list_sessions_page", None)
+        # Fall back to paged ADK sessions when record pages are unavailable.
         if callable(paged):
-            sessions = await paged(
+            sessions = await _call_adk_list_page(
+                paged,
                 app_name=self.app_name,
                 user_id=user_id,
                 after=after,
                 limit=limit,
+                include_hidden=include_hidden,
             )
             return [_session_record(session) for session in sessions]
+        return await self._list_native_sessions(
+            user_id=user_id, after=after, limit=limit
+        )
+
+    async def _list_native_sessions(
+        self,
+        *,
+        user_id: str,
+        after: str | None,
+        limit: int | None,
+    ) -> list[SessionRecord]:
+        """Project and bound a native ADK BaseSessionService session listing."""
+
         response = await self._runner.session_service.list_sessions(
             app_name=self.app_name,
             user_id=user_id,
@@ -512,7 +562,11 @@ class ADKRuntimeDriver(RuntimeDriver):
         session_id: str,
         user_id: str,
         state_delta: Mapping[str, Any],
+        server_state_delta: Mapping[str, Any] | None = None,
+        ttl_seconds: float | None = None,
+        hidden: bool | None = None,
     ) -> SessionRecord | None:
+        """Apply client/server state deltas and optional TTL/visibility updates."""
         self._ensure_open()
         session = await self._runner.session_service.get_session(
             app_name=self.app_name,
@@ -521,16 +575,25 @@ class ADKRuntimeDriver(RuntimeDriver):
         )
         if session is None:
             return None
-        try:
-            from google.adk.events import Event, EventActions
-        except ImportError as exc:  # pragma: no cover - optional dependency
-            raise RuntimeError("Google ADK is required to update a session") from exc
-        event = Event(
-            invocation_id=f"session-{uuid.uuid4().hex}",
-            author="user",
-            actions=EventActions(state_delta=dict(state_delta)),
-        )
-        await self._runner.session_service.append_event(session=session, event=event)
+        store = self.session_context_store
+        filtered_delta = _filter_adk_client_state(store, state_delta)
+        await self._append_state_delta_event(session, filtered_delta)
+        # Apply optional server_state, TTL, or visibility updates through the Harnest store.
+        if store is not None and (
+            server_state_delta is not None
+            or ttl_seconds is not None
+            or hidden is not None
+        ):
+            await _forward_update_session(
+                store,
+                session_id=session_id,
+                user_id=user_id,
+                state_delta={},
+                server_state_delta=server_state_delta,
+                ttl_seconds=ttl_seconds,
+                hidden=hidden,
+                method="update",
+            )
         updated = await self._runner.session_service.get_session(
             app_name=self.app_name,
             user_id=user_id,
@@ -541,6 +604,21 @@ class ADKRuntimeDriver(RuntimeDriver):
         return await _complete_session_record(
             self._runner.session_service, updated
         )
+
+    async def _append_state_delta_event(
+        self, session: Any, state_delta: Mapping[str, Any]
+    ) -> None:
+        """Commit one ADK state-delta event through the configured session service."""
+        try:
+            from google.adk.events import Event, EventActions
+        except ImportError as exc:  # pragma: no cover - optional dependency
+            raise RuntimeError("Google ADK is required to update a session") from exc
+        event = Event(
+            invocation_id=f"session-{uuid.uuid4().hex}",
+            author="user",
+            actions=EventActions(state_delta=dict(state_delta)),
+        )
+        await self._runner.session_service.append_event(session=session, event=event)
 
     async def delete_session(self, *, user_id: str, session_id: str) -> bool:
         """Let a managed store cancel its lease before borrowing another connection."""
@@ -647,6 +725,8 @@ class ADKRuntimeDriver(RuntimeDriver):
                 # The matching function call is now in ADK's session service.
                 # Keep the portable run waiting until a replica injects its
                 # FunctionResponse instead of misreporting an empty completion.
+                from ...durable import FrameworkDurableSuspended
+
                 raise FrameworkDurableSuspended
             await self._finish_checkpoint(request, "completed")
 
@@ -661,6 +741,9 @@ class ADKRuntimeDriver(RuntimeDriver):
         except ImportError as exc:  # pragma: no cover - optional dependency
             raise RuntimeError("Google ADK is required to run an ADK agent") from exc
 
+        from ..._run_recovery import recovery_id
+        from ...mcp_lifecycle import mcp_lifecycle_bindings, start_mcp_lifecycles
+
         await start_mcp_lifecycles(
             mcp_lifecycle_bindings(self.application.target)
         )
@@ -672,7 +755,7 @@ class ADKRuntimeDriver(RuntimeDriver):
         if native_id is not None:
             # An empty message resumes ADK without appending a duplicate user turn.
             return _ADKNativeRequest(None, run_config, native_id, None, True)
-        if isinstance(value, FrameworkResumeInput):
+        if _is_framework_resume_input(value):
             artifact = value.artifact
             if artifact.framework != "adk":
                 raise ValueError("ADK runtime requires an ADK resume artifact")
@@ -704,9 +787,12 @@ class ADKRuntimeDriver(RuntimeDriver):
                 is_resume=True,
             )
 
-        access = current_transient_media()
         schema = self.application.input_schema
         if schema is not None:
+            from ...assets import AssetScope
+            from ...stored_media import stage_stored_media
+
+            access = current_transient_media()
             authored = value if isinstance(value, schema) else schema.model_validate(value)
             authored = await stage_stored_media(
                 authored,
@@ -740,6 +826,9 @@ class ADKRuntimeDriver(RuntimeDriver):
 
     async def _close_application_lifecycles(self) -> None:
         """Close independent model and MCP resources even if one hook fails."""
+
+        from ...mcp_lifecycle import close_mcp_lifecycles, mcp_lifecycle_bindings
+        from ...model_lifecycle import close_litellm_lifecycles
 
         failure: BaseException | None = None
         try:
@@ -802,6 +891,8 @@ class ADKRuntimeDriver(RuntimeDriver):
         previous = await store.get_checkpoint(
             scope=self._run_scope(request), namespace="events"
         )
+        from ...checkpoint import CheckpointRecord
+
         record = CheckpointRecord(
             run_id=request.invocation_id,
             checkpoint_id=checkpoint_id,
@@ -829,6 +920,9 @@ class ADKRuntimeDriver(RuntimeDriver):
         store = self._portable_checkpoints()
         if store is None:
             return
+        from ..._run_recovery import recovery_id
+        from ...runtime_session import durable_completion_deferred
+
         # A failed recovery attempt can still be retried by the lease owner.
         if status == "failed" and recovery_id(request) is not None:
             return
@@ -848,6 +942,8 @@ class ADKRuntimeDriver(RuntimeDriver):
             )
 
     def _run_scope(self, request: InvocationRequest) -> RunScope:
+        from ...checkpoint import RunScope
+
         return RunScope(
             self.application.name,
             request.user_id,
@@ -859,6 +955,10 @@ class ADKRuntimeDriver(RuntimeDriver):
         """Use portable checkpoints only when Harnest, not ADK, owns storage."""
 
         provider = self.application.checkpointer
+        if provider is None:
+            return None
+        from ...checkpoint import HarnestStore
+
         return provider if isinstance(provider, HarnestStore) else None
 
 
@@ -934,7 +1034,7 @@ class _ADKEventNormalizer:
 
         if not self._pending_subagent_text:
             return
-        author = getattr(event, "author", None)
+        author = _event_author(event)
         has_message = any(item.get("type") == "message" for item in normalized)
         if author != self._pending_subagent_author and has_message:
             # Empty graph bookkeeping events do not supersede a child answer;
@@ -993,7 +1093,7 @@ class _ADKEventNormalizer:
     def _filters_subagent_event(self, event: Any) -> bool:
         """Limit buffering to child authors while preserving root token streaming."""
 
-        author = getattr(event, "author", None)
+        author = _event_author(event)
         return (
             not self._output_policy.subagent_messages
             and isinstance(author, str)
@@ -1012,7 +1112,7 @@ class _ADKEventNormalizer:
         self._pending_subagent_text += "".join(
             str(item.get("text", "")) for item in messages
         )
-        self._pending_subagent_author = getattr(event, "author", None)
+        self._pending_subagent_author = _event_author(event)
         if getattr(event, "partial", False):
             return visible
         has_tool_calls = any(item.get("type") == "tool_call" for item in visible)
@@ -1105,10 +1205,18 @@ def _thinking_items(parts: Any, output_policy: OutputPolicy) -> list[dict[str, A
     return []
 
 
+def _event_author(event: Any) -> Any:
+    """Prefer the remote agent that answered over the graph that ADK names."""
+
+    metadata = getattr(event, "custom_metadata", None)
+    agent = metadata.get("harnest.agent") if isinstance(metadata, Mapping) else None
+    return agent if isinstance(agent, str) and agent else getattr(event, "author", None)
+
+
 def _event_agent(event: Any) -> str | None:
     """Return ADK's public author identity while excluding synthetic user events."""
 
-    author = getattr(event, "author", None)
+    author = _event_author(event)
     return author if isinstance(author, str) and author and author != "user" else None
 
 
@@ -1229,9 +1337,7 @@ def _output_items(event: Any, text: str) -> list[dict[str, Any]]:
         # Graph outputs can contain a client-tool result when an authored graph
         # forwards child output. Keep private continuation markers out of every
         # public transport just as we do for ordinary function responses.
-        normalized_output = sanitize_stored_media(
-            sanitize_transient_media(json_value(output))[0]
-        )
+        normalized_output = _sanitize_media_value(json_value(output))
         items.append(
             {
                 "type": "graph_output",
@@ -1266,10 +1372,8 @@ def _function_response_items(event: Any) -> list[dict[str, Any]]:
                 "type": "tool_result",
                 "id": getattr(response, "id", None),
                 "name": getattr(response, "name", None),
-                "result": sanitize_stored_media(
-                    sanitize_transient_media(
-                        json_value(getattr(response, "response", None))
-                    )[0]
+                "result": _sanitize_media_value(
+                    json_value(getattr(response, "response", None))
                 ),
             }
         )
@@ -1299,7 +1403,7 @@ def _update_long_running_tools(pending: set[str], event: Any) -> None:
 
 
 async def _complete_session_record(service: Any, session: Any) -> SessionRecord:
-    """Attach the private lane without placing it on ADK's native Session."""
+    """Attach private app data, server_state, TTL, and visibility without mutating ADK's Session."""
 
     public = _session_record(session)
     reader = getattr(service, "get_session_record", None)
@@ -1308,7 +1412,13 @@ async def _complete_session_record(service: Any, session: Any) -> SessionRecord:
     stored = await reader(user_id=session.user_id, session_id=session.id)
     if stored is None:
         return public
-    return replace(public, application_data=json_value(stored.application_data))
+    return replace(
+        public,
+        application_data=json_value(stored.application_data),
+        expires_at=stored.expires_at,
+        hidden=stored.hidden,
+        server_state=stored.server_state,
+    )
 
 
 def _stored_adk_session_record(record: SessionRecord, app_name: str) -> SessionRecord:
@@ -1317,16 +1427,53 @@ def _stored_adk_session_record(record: SessionRecord, app_name: str) -> SessionR
     from .sessions import _adk_session
 
     public = _session_record(_adk_session(record, app_name))
-    return replace(public, application_data=json_value(record.application_data))
+    return replace(
+        public,
+        application_data=json_value(record.application_data),
+        expires_at=record.expires_at,
+        hidden=record.hidden,
+        server_state=record.server_state,
+    )
+
+
+def _filter_adk_client_state(
+    store: Any, state_delta: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Strip store-configured protected keys before appending ADK state deltas."""
+
+    filter_fn = getattr(store, "filter_client_state", None)
+    # Apply the store's client state protection policy when backed by a Harnest store.
+    if callable(filter_fn):
+        return filter_fn(state_delta)
+    return dict(state_delta)
+
+
+async def _call_adk_list_page(
+    page_fn: Any,
+    *,
+    user_id: str,
+    after: str | None,
+    limit: int | None,
+    include_hidden: bool,
+    app_name: str | None = None,
+) -> Any:
+    """Invoke a paged ADK session helper, passing include_hidden only when requested."""
+
+    kwargs: dict[str, Any] = {"user_id": user_id, "after": after, "limit": limit}
+    # Supply app_name only for ADK-native paged session helpers that require it.
+    if app_name is not None:
+        kwargs["app_name"] = app_name
+    # Pass include_hidden only when True so custom test doubles stay compatible.
+    if include_hidden:
+        kwargs["include_hidden"] = True
+    return await page_fn(**kwargs)
 
 
 def _session_record(session: Any) -> SessionRecord:
     """Preserve native ADK event metadata beside portable session state."""
 
     updated_at = _timestamp(getattr(session, "last_update_time", 0.0))
-    state = sanitize_stored_media(
-        sanitize_transient_media(json_value(session.state))[0]
-    )
+    state = _sanitize_media_value(json_value(session.state))
     return SessionRecord(
         id=session.id,
         user_id=session.user_id,
@@ -1414,6 +1561,12 @@ def _portable_adk_part(part: Any) -> dict[str, Any] | None:
         return None
     marker = _record_marker(part)
     if marker is not None:
+        from ...stored_media import sanitize_stored_media
+        from ...transient_media import (
+            is_transient_media_placeholder,
+            transient_media_lease_id,
+        )
+
         if transient_media_lease_id(marker) is not None:
             return None
         if is_transient_media_placeholder(marker):
@@ -1458,7 +1611,7 @@ def _adk_tool_response(parts: list[Any]) -> Any:
         and isinstance(part.get("functionResponse"), Mapping)
     ]
     value = responses[0] if len(responses) == 1 else responses
-    return sanitize_stored_media(sanitize_transient_media(value)[0])
+    return _sanitize_media_value(value)
 
 
 def _adk_turn_metadata(events: list[Any]) -> dict[str, Any]:
@@ -1683,6 +1836,11 @@ def _asset_content_plugin(
     """Create the optional ADK plugin that materializes only model requests."""
 
     from google.adk.plugins import BasePlugin
+    from ...assets import AssetScope, AssetStore
+    from ...transient_media import (
+        matching_transient_leases,
+        transient_media_placeholders,
+    )
 
     if stores is None:
         storage_registry: dict[str, AssetStore] = {}
@@ -1718,14 +1876,20 @@ def _asset_content_plugin(
 
             del tool, tool_args
             access = current_transient_media()
-            signatures = transient_media_placeholders(result)
+            if access is None:
+                return None
+            key = _adk_model_call_key(tool_context)
+            # Tools of one model turn share a branch, so each adds to the media
+            # of the others instead of replacing it.
+            _, bound = self._transient_branches.get(key, (access, ()))
             leases = matching_transient_leases(
-                signatures, access.pending() if access is not None else ()
+                transient_media_placeholders(result),
+                (lease for lease in access.pending() if lease.lease_id not in bound),
             )
-            if access is not None and leases:
-                self._transient_branches[_adk_model_call_key(tool_context)] = (
+            if leases:
+                self._transient_branches[key] = (
                     access,
-                    tuple(lease.lease_id for lease in leases),
+                    (*bound, *(lease.lease_id for lease in leases)),
                 )
             return None
 
@@ -1743,9 +1907,9 @@ def _asset_content_plugin(
             access = branch[0] if branch is not None else current_transient_media()
             candidates = _adk_branch_leases(branch)
             contents: list[Any] = []
-            for item in llm_request.contents:
+            for item, view in _adk_file_views(llm_request):
                 materialized, _ = await _materialized_content(
-                    item, storage_registry, scope
+                    item, storage_registry, scope, view=view
                 )
                 contents.append(materialized)
             leases = _adk_pending_leases(contents, access, candidates=candidates)
@@ -1863,7 +2027,10 @@ def _adk_transient_part(lease: TransientMediaLease) -> Any:
     """Translate one private lease into ADK's provider-facing blob shape."""
 
     from google.genai import types
+    from ...stored_media_delivery import model_can_read, unsaved_file_note
 
+    if not model_can_read(lease.kind, lease.media_type):
+        return types.Part(text=unsaved_file_note(lease.media_type, len(lease.data)))
     return types.Part(
         inline_data=types.Blob(mime_type=lease.media_type, data=lease.data)
     )
@@ -1879,6 +2046,8 @@ def _adk_pending_leases(
 
     if access is None:
         return ()
+    from ...transient_media import matching_transient_leases
+
     signatures = [
         signature
         for content in contents
@@ -1904,6 +2073,11 @@ def _adk_branch_leases(
 
 def _adk_content_transient_signatures(content: Any) -> tuple[tuple[str, str], ...]:
     """Read safe signatures from native parts without requiring correlation IDs."""
+
+    from ...transient_media import (
+        sanitize_transient_media,
+        transient_media_placeholders,
+    )
 
     signatures: list[tuple[str, str]] = []
     for part in getattr(content, "parts", None) or ():
@@ -1937,20 +2111,44 @@ def _attach_adk_pending(
     return contents
 
 
+def _adk_file_views(llm_request: Any) -> list[tuple[Any, FileView]]:
+    """Pair each content with what its files are to this agent's model.
+
+    ADK gives only this agent's own answers the model role, so a file that
+    another agent saw still counts as new.
+    """
+
+    from ...stored_media_view import VIEW_STORED_FILE, FileView
+
+    view_tool = (getattr(llm_request, "tools_dict", None) or {}).get(VIEW_STORED_FILE)
+    can_reopen = view_tool is not None and capability_is_available(view_tool)
+    roles = [getattr(content, "role", None) for content in llm_request.contents]
+    answered = len(roles) - roles[::-1].index("model") if "model" in roles else 0
+    return [
+        (content, FileView(index < answered, can_reopen, role == "model"))
+        for index, (content, role) in enumerate(zip(llm_request.contents, roles))
+    ]
+
+
 async def _materialized_content(
     content: Any,
     stores: Mapping[str, AssetStore],
     scope: AssetScope,
     transient: TransientMediaAccess | None = None,
+    *,
+    view: FileView | None = None,
 ) -> tuple[Any, list[str]]:
     """Copy one ADK content value and resolve model-only media bytes."""
 
+    from ...stored_media_view import FileView
+
+    effective_view = FileView() if view is None else view
     parts = getattr(content, "parts", None) or ()
     materialized: list[Any] = []
     lease_ids: list[str] = []
     for part in parts:
         projected, attached, discovered = await _materialized_parts(
-            part, stores, scope, transient
+            part, stores, scope, transient, effective_view
         )
         materialized.append(projected)
         materialized.extend(attached)
@@ -1967,8 +2165,16 @@ async def _materialized_parts(
     stores: Mapping[str, AssetStore],
     scope: AssetScope,
     transient: TransientMediaAccess | None,
+    view: FileView,
 ) -> tuple[Any, list[Any], list[str]]:
     """Materialize one native part plus transient function-result attachments."""
+
+    from ...stored_media import sanitize_stored_media, stored_media_references
+    from ...transient_media import (
+        sanitize_transient_media,
+        transient_media_lease_id,
+        transient_media_placeholder,
+    )
 
     marker = _part_marker(part)
     direct_id = transient_media_lease_id(marker)
@@ -1979,7 +2185,7 @@ async def _materialized_parts(
             str(marker["type"]), str(marker["mediaType"])
         )
         return _marker_part(safe, types), [], []
-    projected = await _materialized_part(part, stores, scope)
+    projected = await _materialized_part(part, stores, scope, view)
     response = getattr(part, "function_response", None)
     value = getattr(response, "response", None) if response is not None else None
     skeleton, discovered = sanitize_transient_media(value)
@@ -1990,14 +2196,17 @@ async def _materialized_parts(
     # leases still active for this invocation are attached to this model call.
     response = response.model_copy(update={"response": sanitize_stored_media(skeleton)})
     projected = part.model_copy(update={"function_response": response})
+    # The result itself still names the assetId of a file that was seen before.
     attached = [
-        await _adk_stored_part(reference, stores, scope) for reference in durable
+        await _adk_stored_part(reference, stores, scope)
+        for reference in durable
+        if not view.hides_stored(reference)
     ]
     return projected, attached, list(discovered)
 
 
 async def _materialized_part(
-    part: Any, stores: Mapping[str, AssetStore], scope: AssetScope
+    part: Any, stores: Mapping[str, AssetStore], scope: AssetScope, view: FileView
 ) -> Any:
     """Load bytes only for the detached part passed to the ADK model adapter."""
 
@@ -2011,16 +2220,44 @@ async def _materialized_part(
         return types.Part(
             text=json.dumps(marker.get("value"), ensure_ascii=False)
         )
+    from ...transient_media import is_transient_media_placeholder
+
     if is_transient_media_placeholder(marker):
         return part
+    return await _adk_reference_content(marker, kind, stores, scope, view)
+
+
+async def _adk_reference_content(
+    marker: Mapping[str, Any],
+    kind: str,
+    stores: Mapping[str, AssetStore],
+    scope: AssetScope,
+    view: FileView,
+) -> Any:
+    """Turn one asset reference into the file, a link, or a note about it."""
+
+    from google.genai import types
+    from ...stored_media import stored_media_reference
+    from ...stored_media_delivery import tool_only_note
+
     durable = stored_media_reference(marker)
     if durable is not None:
+        if view.hides_stored(durable):
+            note = await tool_only_note(
+                durable.kind, durable.asset_id, stores.get(durable.store), scope
+            )
+            return types.Part(text=note or view.note(durable.kind, durable.asset_id))
         return await _adk_stored_part(durable, stores, scope)
     asset_id = marker.get("assetId")
     store_name = marker.get("store", "default")
     store = stores.get(store_name) if isinstance(store_name, str) else None
     if not isinstance(asset_id, str) or store is None:
         raise RuntimeError("ADK content reference is invalid")
+    note = await tool_only_note(kind, asset_id, store, scope)
+    if note is None and view.hides_upload():
+        note = view.note(kind, asset_id)
+    if note is not None:
+        return types.Part(text=note)
     return await _adk_inline_asset_part(store, scope, asset_id, types)
 
 
@@ -2032,17 +2269,13 @@ async def _adk_inline_asset_part(
     record = await store.stat(scope=scope, asset_id=asset_id)
     if record is None:
         raise RuntimeError("ADK content asset is unavailable")
-    data = bytearray()
-    async for chunk in store.open(scope=scope, asset_id=asset_id):
-        data.extend(chunk)
-        if len(data) > record.size_bytes:
-            raise RuntimeError("ADK content asset changed while reading")
-    if len(data) != record.size_bytes:
-        raise RuntimeError("ADK content asset changed while reading")
+    from ...stored_media_delivery import read_asset_bytes
+
+    data = await read_asset_bytes(store, scope, record)
     return types.Part(
         inline_data=types.Blob(
             mime_type=record.media_type,
-            data=bytes(data),
+            data=data,
         )
     )
 
@@ -2052,25 +2285,22 @@ async def _adk_stored_part(
     stores: Mapping[str, AssetStore],
     scope: AssetScope,
 ) -> Any:
-    """Generate one explicit temporary URL immediately before an ADK call."""
+    """Turn one stored file into the part that this ADK model call receives."""
 
-    storage = stores.get(reference.store)
-    if storage is None or not isinstance(storage, AssetURLStorage):
-        raise RuntimeError("declared asset storage cannot generate model URLs")
-    record = await storage.stat(scope=scope, asset_id=reference.asset_id)
-    if record is None:
-        raise RuntimeError("ADK content asset is unavailable")
-    url = await storage.signed_url(
-        scope=scope,
-        asset_id=reference.asset_id,
-        expires_in=reference.expires_in,
-    )
-    if not isinstance(url, str) or not url.startswith("https://"):
-        raise RuntimeError("declared asset storage returned an invalid model URL")
     from google.genai import types
+    from ...stored_media_delivery import deliver_stored_media
 
+    delivery = await deliver_stored_media(reference, stores, scope)
+    if delivery.note is not None:
+        return types.Part(text=delivery.note)
+    if delivery.url is not None:
+        return types.Part(
+            file_data=types.FileData(
+                file_uri=delivery.url, mime_type=delivery.media_type
+            )
+        )
     return types.Part(
-        file_data=types.FileData(file_uri=url, mime_type=record.media_type)
+        inline_data=types.Blob(mime_type=delivery.media_type, data=delivery.data)
     )
 
 
@@ -2097,6 +2327,8 @@ async def _stored_output_part(part: Any, store: AssetStore, scope: AssetScope) -
     media_type = getattr(blob, "mime_type", None) if blob is not None else None
     if not isinstance(data, bytes) or not isinstance(media_type, str):
         return part
+    from ...asset_inspection import inspect_asset
+
     metadata, inspected_type = inspect_asset(data, media_type)
     record = await store.save(
         scope=scope,

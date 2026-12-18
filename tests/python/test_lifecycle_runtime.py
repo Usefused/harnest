@@ -834,5 +834,416 @@ class LifecycleAuthenticatorTests(unittest.IsolatedAsyncioTestCase):
             context.headers["x-user"] = "spoofed"
 
 
+class SessionPolicyRuntimeTests(unittest.IsolatedAsyncioTestCase):
+    """Exercise session policy hooks, HTTP CLI/browser workflows, and model-hook handoff."""
+
+    async def test_before_create_and_before_list_enforce_identity_and_support_next(
+        self,
+    ) -> None:
+        """Session policy hooks transform parameters via direct return or context.next while protecting identity."""
+        from dataclasses import replace
+
+        from typing import Any
+
+        from harnest.application import CompiledApplication
+        from harnest.checkpoint import MemoryStore
+        from harnest.frameworks.langgraph.runtime import LangGraphRuntimeDriver
+        from harnest.lifecycle import SessionCreateRequest, SessionListQuery
+        from harnest.runtime_auth import (
+            AuthPrincipal,
+            _activate_authenticated_principal,
+        )
+
+        class _NoOpGraph:
+            async def ainvoke(self, state: Any, **_kwargs: Any) -> dict[str, Any]:
+                """Return state unchanged."""
+                return dict(state)
+
+        store = MemoryStore()
+        app = CompiledApplication(
+            name="support",
+            framework="langgraph",
+            mode="advanced",
+            target=_NoOpGraph(),
+            kind="advanced",
+        )
+        backend = LangGraphRuntimeDriver(app, session_store=store)
+
+        def first_create(context: Any, req: SessionCreateRequest) -> Any:
+            """Stamp server_state from verified claims using context.next."""
+            return context.next(
+                replace(
+                    req,
+                    server_state={"client_type": context.claims.get("client_type")},
+                    ttl_seconds=300,
+                )
+            )
+
+        def second_create(context: Any, req: SessionCreateRequest) -> SessionCreateRequest | None:
+            """Hide CLI sessions while leaving browser sessions visible."""
+            if context.claims.get("client_type") == "cli":
+                return replace(req, hidden=True)
+            return None
+
+        def list_policy(context: Any, query: SessionListQuery) -> Any:
+            """Allow only admin callers to include hidden sessions."""
+            if context.claims.get("include_hidden"):
+                return context.next(replace(query, include_hidden=True))
+            return context.next()
+
+        driver = LifecycleRuntimeDriver(
+            backend,
+            [
+                listener("before_create_session", first_create, order=1, name="first"),
+                listener("before_create_session", second_create, order=2, name="second"),
+                listener("before_list_sessions", list_policy, order=1, name="list_policy"),
+            ],
+            session_store=store,
+        )
+        self.addAsyncCleanup(driver.close)
+
+        with _activate_authenticated_principal(
+            AuthPrincipal("alice", {"client_type": "web"})
+        ):
+            web_session = await driver.create_session(
+                session_id="web-1", user_id="alice", state={"hello": "web"}
+            )
+        with _activate_authenticated_principal(
+            AuthPrincipal("alice", {"client_type": "cli"})
+        ):
+            cli_session = await driver.create_session(
+                session_id="cli-1", user_id="alice", state={"hello": "cli"}
+            )
+
+        self.assertFalse(web_session.hidden)
+        self.assertEqual(dict(web_session.server_state), {"client_type": "web"})
+        self.assertIsNotNone(web_session.expires_at)
+        self.assertTrue(cli_session.hidden)
+        self.assertEqual(dict(cli_session.server_state), {"client_type": "cli"})
+
+        with _activate_authenticated_principal(AuthPrincipal("alice", {})):
+            visible = await driver.list_sessions(user_id="alice")
+        with _activate_authenticated_principal(
+            AuthPrincipal("alice", {"include_hidden": True})
+        ):
+            all_sessions = await driver.list_sessions(user_id="alice")
+
+        self.assertEqual([item.id for item in visible], ["web-1"])
+        self.assertEqual([item.id for item in all_sessions], ["cli-1", "web-1"])
+
+        # Reject session_id/user_id tampering and unsupported context.finish(...).
+        bad_create = LifecycleRuntimeDriver(
+            backend,
+            [
+                listener(
+                    "before_create_session",
+                    lambda _ctx, req: replace(req, user_id="mallory"),
+                    name="swap_user",
+                )
+            ],
+            session_store=store,
+        )
+        with self.assertRaisesRegex(ExtensionTransformError, "cannot replace"):
+            await bad_create.create_session(
+                session_id="bad-1", user_id="alice", state={}
+            )
+
+        bad_finish = LifecycleRuntimeDriver(
+            backend,
+            [
+                listener(
+                    "before_create_session",
+                    lambda ctx, req: ctx.finish(req),
+                    name="finish_create",
+                )
+            ],
+            session_store=store,
+        )
+        with self.assertRaisesRegex(ExtensionTransformError, "finish"):
+            await bad_finish.create_session(
+                session_id="bad-2", user_id="alice", state={}
+            )
+
+        bad_list = LifecycleRuntimeDriver(
+            backend,
+            [
+                listener(
+                    "before_list_sessions",
+                    lambda _ctx, query: replace(query, user_id="mallory"),
+                    name="swap_list_user",
+                )
+            ],
+            session_store=store,
+        )
+        with self.assertRaisesRegex(ExtensionTransformError, "cannot replace"):
+            await bad_list.list_sessions(user_id="alice")
+
+    def test_threadify_cli_vs_browser_http_workflow_and_model_server_state(
+        self,
+    ) -> None:
+        """End-to-end HTTP test: before_create stamps server_state/TTL/hidden and model hooks read it."""
+        from dataclasses import replace
+        from typing import Any
+
+        from fastapi.testclient import TestClient
+
+        from harnest.application import CompiledApplication
+        from harnest.checkpoint import MemoryStore
+        from harnest.frameworks.langgraph.runtime import LangGraphRuntimeDriver
+        from harnest.lifecycle import SessionCreateRequest, SessionListQuery
+        from harnest.model_hooks import current_model_context, current_server_state
+        from harnest.neutral_runtime import create_neutral_app
+        from harnest.runtime_auth import (
+            AuthPrincipal,
+            AuthenticationError,
+        )
+        from harnest.runtime_session import StorageRuntimeDriver
+
+        observed_server_states: list[dict[str, Any]] = []
+
+        class _HeaderClientAuth:
+            async def authenticate(self, connection: Any) -> AuthPrincipal:
+                """Mint claims from test headers to model browser vs CLI tokens."""
+                user_id = connection.headers.get("x-user")
+                if not user_id:
+                    raise AuthenticationError()
+                return AuthPrincipal(
+                    user_id,
+                    {
+                        "client_type": connection.headers.get("x-client", "web"),
+                        "include_hidden": connection.headers.get("x-include-hidden") == "true",
+                    },
+                )
+
+        class _AIMessage:
+            """Minimal LangGraph-compatible assistant message for test output."""
+
+            type = "ai"
+
+            def __init__(self, content: str) -> None:
+                """Store message text."""
+                self.content = content
+
+            def model_dump(self, **_kwargs: Any) -> dict[str, str]:
+                """Serialize message for JSON session storage."""
+                return {"type": self.type, "content": self.content}
+
+        class _InspectingGraph:
+            async def ainvoke(self, state: Any, **_kwargs: Any) -> dict[str, Any]:
+                """Capture ModelLifecycleContext.server_state as a before_model hook does."""
+                model_ctx = current_model_context("langgraph")
+                observed_server_states.append(dict(current_server_state(model_ctx)))
+                existing = list(state.get("messages", ())) if isinstance(state, Mapping) else []
+                return {"messages": [*existing, _AIMessage("ok")]}
+
+        def on_before_create(
+            context: Any, req: SessionCreateRequest
+        ) -> SessionCreateRequest:
+            """Stamp trusted client_type into server_state and make CLI sessions hidden/ephemeral."""
+            client_type = str(context.claims.get("client_type", "web"))
+            is_cli = client_type == "cli"
+            return replace(
+                req,
+                server_state={**req.server_state, "client_type": client_type},
+                ttl_seconds=600 if is_cli else None,
+                hidden=is_cli,
+            )
+
+        def on_before_list(
+            context: Any, query: SessionListQuery
+        ) -> SessionListQuery:
+            """Expose hidden CLI sessions only to callers carrying the include_hidden claim."""
+            if context.claims.get("include_hidden"):
+                return replace(query, include_hidden=True)
+            return query
+
+        store = MemoryStore()
+        application = CompiledApplication(
+            name="threadify",
+            framework="langgraph",
+            mode="advanced",
+            target=_InspectingGraph(),
+            kind="advanced",
+        )
+        backend = LangGraphRuntimeDriver(application, session_store=store)
+        lifecycle_driver = LifecycleRuntimeDriver(
+            backend,
+            [
+                listener("before_create_session", on_before_create, name="before_create"),
+                listener("before_list_sessions", on_before_list, name="before_list"),
+            ],
+            session_store=store,
+        )
+        pipeline = StorageRuntimeDriver(lifecycle_driver, store)
+        app = create_neutral_app(pipeline, authenticator=_HeaderClientAuth())
+
+        web_headers = {"x-user": "alice", "x-client": "web"}
+        cli_headers = {"x-user": "alice", "x-client": "cli"}
+        admin_headers = {"x-user": "alice", "x-client": "web", "x-include-hidden": "true"}
+
+        with TestClient(app) as client:
+            web_res = client.post("/sessions", headers=web_headers, json={"id": "web-1"})
+            cli_res = client.post("/sessions", headers=cli_headers, json={"id": "cli-1"})
+            self.assertEqual(web_res.status_code, 201)
+            self.assertEqual(cli_res.status_code, 201)
+            # Wire payloads expose hidden/expiresAt on CLI session and NEVER expose server_state.
+            self.assertNotIn("hidden", web_res.json())
+            self.assertNotIn("expiresAt", web_res.json())
+            self.assertIs(cli_res.json()["hidden"], True)
+            self.assertIsInstance(cli_res.json()["expiresAt"], str)
+            self.assertNotIn("server_state", cli_res.json())
+            self.assertNotIn("client_type", str(cli_res.json()))
+
+            # Browser listing hides CLI sessions; admin listing sees both.
+            browser_list = client.get("/sessions", headers=web_headers).json()
+            admin_list = client.get("/sessions", headers=admin_headers).json()
+            self.assertEqual([item["id"] for item in browser_list["sessions"]], ["web-1"])
+            self.assertEqual(
+                [item["id"] for item in admin_list["sessions"]], ["cli-1", "web-1"]
+            )
+
+            # Invoking on the CLI session delivers server_state to ModelLifecycleContext.
+            resp = client.post(
+                "/responses",
+                headers=cli_headers,
+                json={"input": "hello", "sessionId": "cli-1"},
+            )
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(observed_server_states, [{"client_type": "cli"}])
+
+    async def test_adk_before_create_stamps_server_state_visible_to_model_hooks(
+        self,
+    ) -> None:
+        """End-to-end ADK path: @lifecycle.session.before_create server_state reaches model hooks."""
+        from dataclasses import replace
+        from types import SimpleNamespace
+        from typing import Any
+
+        from harnest.checkpoint import MemoryStore
+        from harnest.frameworks.adk.model_hooks import _adk_context
+        from harnest.frameworks.adk.runtime import ADKRuntimeDriver
+        from harnest.frameworks.adk.sessions import create_adk_session_service
+        from harnest.lifecycle import SessionCreateRequest
+        from harnest.model_hooks import current_model_context
+        from harnest.runtime_auth import (
+            AuthPrincipal,
+            _activate_authenticated_principal,
+        )
+
+        store = MemoryStore()
+        await store.start()
+        self.addAsyncCleanup(store.close)
+        service = create_adk_session_service(store)
+
+        observed: list[dict[str, Any]] = []
+
+        class _FakeADKRunner:
+            def __init__(self, session_service: Any) -> None:
+                """Bind the Harnest-backed ADK session service."""
+                self.session_service = session_service
+
+            async def run_async(self, **_kwargs: Any) -> AsyncIterator[Any]:
+                """Simulate one ADK model callback reading ModelLifecycleContext.server_state."""
+                callback_ctx = SimpleNamespace(
+                    agent_name="support",
+                    invocation_id="inv-adk",
+                    state={"k": 1},
+                    user_id="alice",
+                    session=SimpleNamespace(id="adk-cli", user_id="alice", state={"k": 1}),
+                )
+                model_ctx = _adk_context(callback_ctx)
+                observed.append(dict(model_ctx.server_state))
+                # Also verify direct lookup matches the active invocation context.
+                assert current_model_context("adk").session_id == "adk-cli"
+                yield SimpleNamespace(
+                    author="support",
+                    partial=False,
+                    content=SimpleNamespace(
+                        role="model",
+                        parts=[SimpleNamespace(text="hello from adk", thought=False)],
+                    ),
+                    actions=None,
+                    usage_metadata=None,
+                    long_running_tool_ids=None,
+                    custom_metadata=None,
+                    error_code=None,
+                    error_message=None,
+                )
+
+        from harnest.output import OutputPolicy
+
+        adk_driver = ADKRuntimeDriver.__new__(ADKRuntimeDriver)
+        adk_driver.application = SimpleNamespace(
+            name="support",
+            framework="adk",
+            mode="managed",
+            target=SimpleNamespace(tools=(), sub_agents=()),
+            framework_app=SimpleNamespace(name="support"),
+            checkpointer=None,
+            input_schema=None,
+            output_schema=None,
+            lifecycle_extensions=(),
+            output_policy=OutputPolicy(),
+        )
+        adk_driver._runner = _FakeADKRunner(service)
+        adk_driver._info = AgentInfo(
+            id="support",
+            name="support",
+            description="Support",
+            card={},
+            framework="adk",
+            mode="managed",
+        )
+        adk_driver._closed = False
+        adk_driver._asset_store = None
+        adk_driver._asset_stores = {}
+        adk_driver._extension_manager = None
+        adk_driver._extra_endpoints = {}
+        adk_driver._card = {}
+        adk_driver._mcp_lifecycles = []
+
+        def stamp_adk(context: Any, req: SessionCreateRequest) -> SessionCreateRequest:
+            """Stamp client_type into server_state and hide CLI sessions."""
+            return replace(
+                req,
+                server_state={"client_type": context.claims.get("client_type")},
+                ttl_seconds=300,
+                hidden=True,
+            )
+
+        driver = LifecycleRuntimeDriver(
+            adk_driver,
+            [listener("before_create_session", stamp_adk, name="stamp_adk")],
+            session_store=store,
+        )
+
+        with _activate_authenticated_principal(
+            AuthPrincipal("alice", {"client_type": "cli"})
+        ):
+            created = await driver.create_session(
+                session_id="adk-cli", user_id="alice", state={"k": 1}
+            )
+            self.assertTrue(created.hidden)
+            self.assertIsNotNone(created.expires_at)
+            self.assertEqual(dict(created.server_state), {"client_type": "cli"})
+            self.assertEqual(await driver.list_sessions(user_id="alice"), [])
+            self.assertEqual(
+                [item.id for item in await driver.list_sessions(user_id="alice", include_hidden=True)],
+                ["adk-cli"],
+            )
+            result = await driver.invoke(
+                InvocationRequest(
+                    input="ping",
+                    user_id="alice",
+                    session_id="adk-cli",
+                    invocation_id="inv-adk",
+                    metadata={},
+                    state_delta={},
+                )
+            )
+        self.assertEqual(result.text, "hello from adk")
+        self.assertEqual(observed, [{"client_type": "cli"}])
+
+
 if __name__ == "__main__":
     unittest.main()

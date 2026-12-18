@@ -82,7 +82,13 @@ Define reusable policies with `Annotated`, for example
 `Annotated[Image, ImageConstraints(media_types=frozenset({"image/png"}),
 max_bytes=5 * 1024 * 1024, max_width=4096, max_height=4096)]`. Audio, video,
 file, and custom data have corresponding constraint classes. The constraints
-appear as `x-harnest-media` in JSON Schema.
+appear as `x-harnest-media` in JSON Schema. `Image`, `Audio`, and `Video` fields
+go to the model. A `File` field accepts any format; the model reads PDFs and images
+from it and gets a note with the `asset_id` for the rest. Write an async `@tool`
+that takes `asset_id: str`, calls `await context.assets.get(asset_id)`, and names
+the media type it reads in its docstring. Use `Annotated[File, Stored()]`, or the
+tool cannot open a file sent inside a message. Do not set frame-rate, `audio_allowed`, or archive limits: Harnest
+cannot inspect them, so they refuse every file.
 
 Without storage metadata, `Image`, `Audio`, `Video`, and `File` accept canonical
 base64 in `data` plus a concrete `mediaType`. Harnest inspects and leases those
@@ -103,11 +109,16 @@ For deliberate durability, annotate the field with
 retention=timedelta(days=7))` and configure the named storage with
 `@lifecycle.storage.assets(name="media")`. An inline value is saved before it
 becomes framework-visible; the durable value carries scoped `assetId` and
-`store` fields. A URL-capable storage generates a fresh signed URL only at the
-model-call boundary. Agent code can use `context.assets.stat/get/open/delete`
-and `context.assets.url` within the active user-and-session scope. Existing
-clients may still upload to `POST /sessions/{sessionId}/assets` and send a
-reference. See the [multimodal data guide](https://usefused.com/docs/harnest/build/models-and-libraries/typed-multimodal-contracts)
+`store` fields. At the model-call boundary, a storage with `signed_url` gives
+the model a fresh link; any other storage sends the bytes, up to 3 MB for images
+and 20 MB for other files. The model sees a stored file once and can reopen it
+with the `view_stored_file` tool, which Harnest adds; `Stored(show="always")`
+sends it with every later call and costs its tokens each time. Agent code can use
+`context.assets.stat/get/open/delete` and `context.assets.url` within the active
+user-and-session scope. A message may have 1 MB by default, so clients upload
+larger files to `POST /sessions/{sessionId}/assets` and send the returned object in
+the message. Put `Stored()` on fields that receive uploads, so the model can
+reopen them. See the [multimodal data guide](https://usefused.com/docs/harnest/build/models-and-libraries/typed-multimodal-contracts)
 and [media storage guide](https://usefused.com/docs/harnest/build/models-and-libraries/store-and-retrieve-media)
 for the complete two-policy lifecycle.
 
@@ -244,13 +255,26 @@ authorities and are never returned by `context.storage`.
 Use `context.session.get/set/update/delete` for JSON-safe application data that
 must persist with the current session without entering prompts, framework state,
 or model-visible history. Use `.namespace("plugin")` to avoid key collisions.
+For server-trusted data that clients must neither write nor read (excluded from
+HTTP `session` responses and client mutations), use
+`context.session.get_server/set_server/delete_server/server_snapshot` (or stamp
+initial values in `@lifecycle.session.before_create` via `server_state`).
 Use `context.storage("users")` or `.resource("users", ExpectedRepository)` for
 an explicitly named custom store. Custom stores should expose domain repository
 methods rather than leaking SQL connections into agent code.
 
 Portable lifecycle namespaces include `lifecycle.agent`, `lifecycle.model`,
-`lifecycle.tool`, `lifecycle.mcp`, and `lifecycle.http`. New tool, MCP, and HTTP
-interceptors must return
+`lifecycle.tool`, `lifecycle.mcp`, `lifecycle.session`, and `lifecycle.http`.
+`@lifecycle.model.before` receives `ModelLifecycleContext` (`claims`,
+`metadata`, `state`, `server_state`) and `ModelCallRequest` (`model`,
+`messages`, `tools`, `system_directives`, plus `.with_model(...)`,
+`.hide_tools(...)`, `.allow_tools(...)`, and `.append_directive(...)`). Tool
+filtering is strictly monotonic and enforces defense-in-depth tool-execution
+blocking across ADK and LangGraph. `@lifecycle.session.before_create` and
+`@lifecycle.session.before_list` receive `SessionPolicyContext` (with verified
+`claims`) and `SessionCreateRequest` / `SessionListQuery` to apply sliding idle
+TTLs, hidden visibility, and `server_state` without subclassing built-in stores.
+New tool, MCP, and HTTP interceptors must return
 `context.next()`, `context.next(replacement)`, or `context.finish(result)`;
 omitting a transition is an error. Model and legacy flat invocation hooks retain
 their existing `None` compatibility. HTTP request replacements use
@@ -262,7 +286,9 @@ store and an optional domain label. `context.credentials` remains a private
 typed resolver. `context.mcp("billing")` exposes no raw transport and is
 available only when the runtime can dispatch through the governed tool path.
 Implement changing catalogs as `SkillSource` classes under `harnest.lib`, then
-register them once with `@lifecycle.skills.source("name")`. Filesystem and
+register them once with `@lifecycle.skills.source("name")`. Custom in-memory or
+embedded sources can reuse `harnest.skills.rank_skill_descriptors(descriptors, query)`
+for Harnest's lexical and typo-tolerant scoring. Filesystem and
 dynamic sources share `context.skills` plus the model's progressive list, load,
 and resource tools. Sources must filter by `SkillContext` identity and paginate
 before returning descriptors; never fetch remote catalogs during construction.
@@ -314,12 +340,33 @@ Third-party dependencies used by library code still belong in
 
 New agents use `harnest.model.LiteLLMModel.from_openai_environment()`, reading
 required `OPENAI_MODEL` and `OPENAI_BASE_URL` settings and optional `OPENAI_API_KEY`.
-Replace the generated placeholders before live calls. Harnest selects neither
+Pass `defer_on_compile=True` when offline `harnest compile` runs without those
+environment variables, or wrap a runtime-only model factory in
+`harnest.model.DeferredModel(factory, lazy=True)` (which uses a fail-closed
+compile placeholder while `harnest.runtime.is_compiling()` is `True` and defers
+factory evaluation until runtime startup or first inference). Replace the
+generated placeholders before live calls. Harnest selects neither
 a provider endpoint nor a model automatically;
 `harnest.model.LiteLLMModel(provider/model, **completion_args)` remains the
 explicit provider-neutral connector. Pass provider options such as `api_base` and `api_key`
 through the connector or runtime environment. Managed ADK and LangGraph both
 resolve a `ModelConnector` lazily without contacting the model during compile.
+
+## Compiled units, testing helpers, and embedding
+
+- `harnest.units`: `invoke_hook`, `ainvoke_hook`, `unit_binary`,
+  `registered_hooks`, and `UnitHookError` invoke private non-model-visible
+  `kind: "hook"` compiled units (`hooks/` or `hooks/*.unit`) and resolve
+  packaged unit binaries cleanly.
+- `harnest.runtime`: `create_fastapi_app` inherits omitted settings from the
+  compiled artifact's `server.yaml`, attaches `AppRuntime` on
+  `app.state.harnest`, and exports `is_compiling()`.
+- `harnest.server`: `TLSServerConfig` configures listener TLS and mutual TLS
+  (`tls:` in `server.yaml` or `--ssl-*` flags).
+- `harnest.testing`: `inspect_app`, `override_model`, `replace_model`,
+  `AppRuntime`, `SmokeClient` (`.app`, `.client`, `.runtime`), and the `runtime`
+  pytest fixture inspect live stores and inject fake models in smoke tests
+  without reaching into private closures.
 
 Set `thinking=True` to enable model reasoning, `thinking=False` to disable it,
 or omit the option for the provider default. Use `reasoning_effort="low"`,
@@ -477,6 +524,11 @@ evaluated operation with serializable `arguments`; Harnest retains only their
 hash. The message is public to the approver. Only the block is approved, and
 leaving it records success or failure. Dynamic approval therefore requires an
 async callable and a managed Harnest invocation.
+
+After a denial the protected code does not run. By default the model is told, so
+it can answer the user. Pass `on_deny="end_run"` to either function to end the
+run with status `denied` instead. Code that calls a denied tool itself receives
+`ApprovalDenied`; do not catch it and continue as if the tool had run.
 
 `@client_tool` can be combined with `@require_human_approval` in either
 decorator order. The approval boundary runs first; after approval, the host

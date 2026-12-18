@@ -1,0 +1,9 @@
+module {{.Module}}
+
+go 1.22
+
+require github.com/usefused/harnest/sdk/go v0.0.0
+
+// Harnest writes the unit library matching its version here. Run
+// `harnest units sync` after cloning so editors can resolve the import.
+replace github.com/usefused/harnest/sdk/go => ./.harnest/sdk/go

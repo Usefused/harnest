@@ -7,44 +7,31 @@ from dataclasses import dataclass, field
 import ipaddress
 import re
 from types import MappingProxyType
-from typing import Any, AsyncIterator, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, AsyncIterator, ClassVar, Mapping, Sequence
 from urllib.parse import urlsplit
 
 import httpx
-from google.protobuf import json_format
-
-from a2a import helpers
-from a2a.client import Client, ClientCallContext, ClientConfig, create_client
-from a2a.types import (
-    AgentCard,
-    CancelTaskRequest,
-    GetTaskRequest,
-    ListTasksRequest,
-    ListTasksResponse,
-    Message,
-    Role,
-    SendMessageConfiguration,
-    SendMessageRequest,
-    StreamResponse,
-    SubscribeToTaskRequest,
-    Task,
-    TaskState,
-)
-from a2a.utils.constants import TransportProtocol
 
 from .credentials import Credential, CredentialUnavailableError, credentials
 from .graph import Event, GraphContext
 
+if TYPE_CHECKING:
+    from a2a.client import Client, ClientCallContext
+    from a2a.types import (
+        AgentCard,
+        ListTasksResponse,
+        Message,
+        SendMessageRequest,
+        StreamResponse,
+        Task,
+    )
+
 
 MAX_AGENT_CARD_BYTES = 512 * 1024
 _REMOTE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
-_TERMINAL_STATES = frozenset(
-    {
-        TaskState.TASK_STATE_COMPLETED,
-        TaskState.TASK_STATE_FAILED,
-        TaskState.TASK_STATE_CANCELED,
-        TaskState.TASK_STATE_REJECTED,
-    }
+_A2A_INSTALL_MESSAGE = (
+    "A2A client operations require the optional 'a2a' extra (a2a-sdk); "
+    "install harnest[a2a] or add a2a-sdk[http-server]."
 )
 
 
@@ -54,6 +41,105 @@ class A2AClientError(RuntimeError):
 
 class RemoteAgentError(A2AClientError):
     """A remote agent reached a terminal failure state."""
+
+
+@dataclass(frozen=True, slots=True)
+class _A2ASDK:
+    """Lazily loaded official A2A SDK types and helpers."""
+
+    json_format: Any
+    helpers: Any
+    ClientCallContext: Any
+    ClientConfig: Any
+    create_client: Any
+    AgentCard: Any
+    CancelTaskRequest: Any
+    GetTaskRequest: Any
+    ListTasksRequest: Any
+    Message: Any
+    Role: Any
+    SendMessageConfiguration: Any
+    SendMessageRequest: Any
+    StreamResponse: Any
+    SubscribeToTaskRequest: Any
+    Task: Any
+    TaskState: Any
+    TransportProtocol: Any
+    terminal_states: frozenset[int]
+    state_names: Mapping[int, str]
+
+
+_SDK_CACHE: _A2ASDK | None = None
+
+
+def _require_a2a() -> _A2ASDK:
+    """Import optional a2a-sdk dependencies on first use or raise an actionable error."""
+
+    global _SDK_CACHE
+    if _SDK_CACHE is not None:
+        return _SDK_CACHE
+    try:
+        from google.protobuf import json_format
+
+        from a2a import helpers
+        from a2a.client import ClientCallContext, ClientConfig, create_client
+        from a2a.types import (
+            AgentCard,
+            CancelTaskRequest,
+            GetTaskRequest,
+            ListTasksRequest,
+            Message,
+            Role,
+            SendMessageConfiguration,
+            SendMessageRequest,
+            StreamResponse,
+            SubscribeToTaskRequest,
+            Task,
+            TaskState,
+        )
+        from a2a.utils.constants import TransportProtocol
+    except ImportError as exc:
+        raise A2AClientError(_A2A_INSTALL_MESSAGE) from exc
+    _SDK_CACHE = _A2ASDK(
+        json_format=json_format,
+        helpers=helpers,
+        ClientCallContext=ClientCallContext,
+        ClientConfig=ClientConfig,
+        create_client=create_client,
+        AgentCard=AgentCard,
+        CancelTaskRequest=CancelTaskRequest,
+        GetTaskRequest=GetTaskRequest,
+        ListTasksRequest=ListTasksRequest,
+        Message=Message,
+        Role=Role,
+        SendMessageConfiguration=SendMessageConfiguration,
+        SendMessageRequest=SendMessageRequest,
+        StreamResponse=StreamResponse,
+        SubscribeToTaskRequest=SubscribeToTaskRequest,
+        Task=Task,
+        TaskState=TaskState,
+        TransportProtocol=TransportProtocol,
+        terminal_states=frozenset(
+            {
+                TaskState.TASK_STATE_COMPLETED,
+                TaskState.TASK_STATE_FAILED,
+                TaskState.TASK_STATE_CANCELED,
+                TaskState.TASK_STATE_REJECTED,
+            }
+        ),
+        state_names={
+            TaskState.TASK_STATE_UNSPECIFIED: "unspecified",
+            TaskState.TASK_STATE_SUBMITTED: "submitted",
+            TaskState.TASK_STATE_WORKING: "working",
+            TaskState.TASK_STATE_COMPLETED: "completed",
+            TaskState.TASK_STATE_FAILED: "failed",
+            TaskState.TASK_STATE_CANCELED: "canceled",
+            TaskState.TASK_STATE_INPUT_REQUIRED: "input_required",
+            TaskState.TASK_STATE_REJECTED: "rejected",
+            TaskState.TASK_STATE_AUTH_REQUIRED: "auth_required",
+        },
+    )
+    return _SDK_CACHE
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,21 +190,23 @@ class _ResponseAccumulator:
 
     task: Task | None = None
     message: Message | None = None
-    state: int = TaskState.TASK_STATE_UNSPECIFIED
+    # Protobuf TaskState.TASK_STATE_UNSPECIFIED is 0; avoid eager enum import.
+    state: int = 0
     text: list[str] = field(default_factory=list)
     data: list[Any] = field(default_factory=list)
 
     def apply(self, response: StreamResponse) -> A2AUpdate:
         """Update the local projection from one discriminated protocol event."""
 
+        sdk = _require_a2a()
         kind = response.WhichOneof("payload")
         if kind == "message":
-            self.message = Message()
+            self.message = sdk.Message()
             self.message.CopyFrom(response.message)
-            self.state = TaskState.TASK_STATE_COMPLETED
+            self.state = sdk.TaskState.TASK_STATE_COMPLETED
             self._parts(response.message.parts)
         elif kind == "task":
-            self.task = Task()
+            self.task = sdk.Task()
             self.task.CopyFrom(response.task)
             self.state = response.task.status.state
             # A Task is an authoritative snapshot. Reset accumulated content so
@@ -161,8 +249,9 @@ class _ResponseAccumulator:
     def _parts(self, parts: Sequence[Any]) -> None:
         """Collect only text and structured data; raw and URL parts stay referenced."""
 
-        self.text.extend(helpers.get_text_parts(parts))
-        self.data.extend(helpers.get_data_parts(parts))
+        sdk = _require_a2a()
+        self.text.extend(sdk.helpers.get_text_parts(parts))
+        self.data.extend(sdk.helpers.get_data_parts(parts))
 
     def _identifiers(self) -> tuple[str | None, str | None]:
         """Prefer task identity while preserving direct-message contexts."""
@@ -244,19 +333,20 @@ class A2AClient:
         async with self._connect_lock:
             if self._client is not None and self._card is not None:
                 return self._card
+            sdk = _require_a2a()
             card = await self._resolve_card()
             self._validate_interfaces(card)
-            config = ClientConfig(
+            config = sdk.ClientConfig(
                 streaming=self._streaming,
                 polling=False,
                 httpx_client=self._http,
                 supported_protocol_bindings=[
-                    TransportProtocol.JSONRPC,
-                    TransportProtocol.HTTP_JSON,
+                    sdk.TransportProtocol.JSONRPC,
+                    sdk.TransportProtocol.HTTP_JSON,
                 ],
             )
             try:
-                client = await create_client(card, client_config=config)
+                client = await sdk.create_client(card, client_config=config)
             except Exception as exc:
                 raise A2AClientError("Agent Card has no supported interface") from exc
             self._card = card
@@ -353,8 +443,9 @@ class A2AClient:
     ) -> Task:
         """Fetch one task only after an explicit caller request."""
 
+        sdk = _require_a2a()
         client = await self._require_client()
-        request = GetTaskRequest(id=_required_text(task_id, "task_id"))
+        request = sdk.GetTaskRequest(id=_required_text(task_id, "task_id"))
         request.history_length = _history_length(history_length)
         return await client.get_task(
             request, context=_call_context(self._timeout, credential)
@@ -373,8 +464,9 @@ class A2AClient:
 
         if isinstance(page_size, bool) or not isinstance(page_size, int) or not 1 <= page_size <= 100:
             raise ValueError("page_size must be between 1 and 100")
+        sdk = _require_a2a()
         client = await self._require_client()
-        request = ListTasksRequest(
+        request = sdk.ListTasksRequest(
             page_size=page_size,
             page_token=page_token,
             context_id=context_id,
@@ -390,9 +482,10 @@ class A2AClient:
     ) -> Task:
         """Cancel one task only in response to explicit local cancellation."""
 
+        sdk = _require_a2a()
         client = await self._require_client()
         return await client.cancel_task(
-            CancelTaskRequest(id=_required_text(task_id, "task_id")),
+            sdk.CancelTaskRequest(id=_required_text(task_id, "task_id")),
             context=_call_context(self._timeout, credential),
         )
 
@@ -401,10 +494,11 @@ class A2AClient:
     ) -> AsyncIterator[A2AUpdate]:
         """Subscribe to an existing task without fetching or listing others."""
 
+        sdk = _require_a2a()
         client = await self._require_client()
         accumulator = _ResponseAccumulator()
         stream = client.subscribe(
-            SubscribeToTaskRequest(id=_required_text(task_id, "task_id")),
+            sdk.SubscribeToTaskRequest(id=_required_text(task_id, "task_id")),
             context=_call_context(self._timeout, credential),
         )
         async for response in stream:
@@ -454,8 +548,9 @@ class A2AClient:
                 raise A2AClientError("Remote Agent Card is not valid JSON") from exc
         if not isinstance(value, Mapping):
             raise A2AClientError("Remote Agent Card must be a JSON object")
+        sdk = _require_a2a()
         try:
-            return json_format.ParseDict(dict(value), AgentCard())
+            return sdk.json_format.ParseDict(dict(value), sdk.AgentCard())
         except (TypeError, ValueError) as exc:
             raise A2AClientError("Remote Agent Card does not match A2A 1.x") from exc
 
@@ -499,14 +594,16 @@ class A2AClient:
     ) -> None:
         """Poll only a non-terminal Task returned from an explicit waiting send."""
 
+        sdk = _require_a2a()
         while _needs_poll(accumulator):
             remaining = _remaining(deadline)
             await asyncio.sleep(min(self._poll_interval, remaining))
+            assert accumulator.task is not None
             task = await client.get_task(
-                GetTaskRequest(id=accumulator.task.id, history_length=0),
+                sdk.GetTaskRequest(id=accumulator.task.id, history_length=0),
                 context=_bounded_call_context(context, _remaining(deadline)),
             )
-            update = StreamResponse()
+            update = sdk.StreamResponse()
             update.task.CopyFrom(task)
             accumulator.apply(update)
 
@@ -518,11 +615,12 @@ class A2AClient:
     ) -> None:
         """Best-effort remote cancellation without masking the local exception."""
 
-        if accumulator.task is None or accumulator.state in _TERMINAL_STATES:
+        sdk = _require_a2a()
+        if accumulator.task is None or accumulator.state in sdk.terminal_states:
             return
         try:
             await client.cancel_task(
-                CancelTaskRequest(id=accumulator.task.id), context=context
+                sdk.CancelTaskRequest(id=accumulator.task.id), context=context
             )
         except Exception:
             return
@@ -531,6 +629,9 @@ class A2AClient:
 @dataclass(frozen=True, slots=True)
 class RemoteAgent:
     """A first-class remote A2A participant usable as a portable graph node."""
+
+    # Adapters recognize remote agents without importing the optional A2A package.
+    __harnest_remote_agent__: ClassVar[bool] = True
 
     name: str
     card_url: str
@@ -641,21 +742,22 @@ def _send_request(
 ) -> SendMessageRequest:
     """Build one official request without assigning a server-owned task ID."""
 
+    sdk = _require_a2a()
     message = (
-        helpers.new_text_message(value, role=Role.ROLE_USER)
+        sdk.helpers.new_text_message(value, role=sdk.Role.ROLE_USER)
         if isinstance(value, str)
-        else helpers.new_data_message(value, role=Role.ROLE_USER)
+        else sdk.helpers.new_data_message(value, role=sdk.Role.ROLE_USER)
     )
     if context_id is not None:
         message.context_id = _required_text(context_id, "context_id")
     if task_id is not None:
         message.task_id = _required_text(task_id, "task_id")
-    configuration = SendMessageConfiguration(
+    configuration = sdk.SendMessageConfiguration(
         accepted_output_modes=list(accepted_output_modes),
         return_immediately=return_immediately,
         history_length=0,
     )
-    return SendMessageRequest(
+    return sdk.SendMessageRequest(
         message=message,
         configuration=configuration,
         metadata=dict(metadata or {}),
@@ -665,7 +767,8 @@ def _send_request(
 def _call_context(timeout: float, credential: Credential | None) -> ClientCallContext:
     """Reveal credentials only into the final outbound service-parameter map."""
 
-    return ClientCallContext(
+    sdk = _require_a2a()
+    return sdk.ClientCallContext(
         timeout=timeout,
         service_parameters=_credential_headers(credential),
     )
@@ -676,7 +779,8 @@ def _bounded_call_context(
 ) -> ClientCallContext:
     """Preserve service authority while bounding one poll by the total deadline."""
 
-    return ClientCallContext(
+    sdk = _require_a2a()
+    return sdk.ClientCallContext(
         state=context.state,
         timeout=timeout,
         service_parameters=context.service_parameters,
@@ -773,11 +877,12 @@ def _loopback_host(host: str) -> bool:
 def _needs_poll(accumulator: _ResponseAccumulator) -> bool:
     """Poll only a returned Task whose latest state is not terminal or interrupted."""
 
+    sdk = _require_a2a()
     return accumulator.task is not None and accumulator.state not in (
-        _TERMINAL_STATES
+        sdk.terminal_states
         | {
-            TaskState.TASK_STATE_INPUT_REQUIRED,
-            TaskState.TASK_STATE_AUTH_REQUIRED,
+            sdk.TaskState.TASK_STATE_INPUT_REQUIRED,
+            sdk.TaskState.TASK_STATE_AUTH_REQUIRED,
         }
     )
 
@@ -785,18 +890,7 @@ def _needs_poll(accumulator: _ResponseAccumulator) -> bool:
 def _state_name(state: int) -> str:
     """Translate protocol enum names into compact portable status values."""
 
-    names = {
-        TaskState.TASK_STATE_UNSPECIFIED: "unspecified",
-        TaskState.TASK_STATE_SUBMITTED: "submitted",
-        TaskState.TASK_STATE_WORKING: "working",
-        TaskState.TASK_STATE_COMPLETED: "completed",
-        TaskState.TASK_STATE_FAILED: "failed",
-        TaskState.TASK_STATE_CANCELED: "canceled",
-        TaskState.TASK_STATE_INPUT_REQUIRED: "input_required",
-        TaskState.TASK_STATE_REJECTED: "rejected",
-        TaskState.TASK_STATE_AUTH_REQUIRED: "auth_required",
-    }
-    return names.get(state, "unspecified")
+    return _require_a2a().state_names.get(state, "unspecified")
 
 
 def _history_length(value: int) -> int:

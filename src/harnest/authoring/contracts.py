@@ -121,8 +121,8 @@ _NAME = re.compile(r"[a-z][a-z0-9-]{0,62}")
 # A branded pack command forwards everything else to Harnest, so a custom
 # command may never hide a Harnest command of the same name.
 RESERVED_COMMANDS = frozenset({
-    "add", "agent-plugins", "channels", "compile", "completion", "doctor", "env",
-    "extensions", "help", "init", "mcp", "mode", "pack", "provision", "run",
+    "add", "agent-plugins", "compile", "completion", "doctor", "env",
+    "extensions", "help", "init", "mcp", "mode", "pack", "run",
     "runtime", "serve", "skills", "studio", "template", "test", "upgrade", "version",
 })
 

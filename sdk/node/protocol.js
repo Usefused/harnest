@@ -195,7 +195,11 @@ function options(definition) {
   if (definition.durable) values.durable = true;
   if (definition.timeoutSeconds !== undefined) values.timeout_seconds = definition.timeoutSeconds;
   if (definition.kind === "tool") {
-    if (definition.approval) values.approval = definition.approval;
+    if (definition.approval) {
+      values.approval = definition.approval;
+      // The default stays implicit so older runtimes accept the declaration.
+      if (definition.onDeny === "end_run") values.on_deny = definition.onDeny;
+    }
     return values;
   }
   values.queue = definition.queue;

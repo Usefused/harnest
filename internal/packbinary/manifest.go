@@ -4,6 +4,7 @@ package packbinary
 
 import (
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -64,6 +65,7 @@ type Manifest struct {
 	Requirements      []string         `json:"requirements"`
 	ProtectedPackages []string         `json:"protectedPackages"`
 	Extensions        []ExtensionEntry `json:"extensions"`
+	PythonMirror      string           `json:"pythonMirror,omitempty"`
 	Digest            string           `json:"digest"`
 }
 
@@ -87,7 +89,56 @@ func (m Manifest) Validate() error {
 	if strings.TrimSpace(m.Version) == "" || !sha256Pattern.MatchString(m.Digest) {
 		return fmt.Errorf("invalid embedded pack version or digest")
 	}
+	if m.PythonMirror != "" {
+		if err := ValidatePythonMirror(m.PythonMirror); err != nil {
+			return err
+		}
+	}
 	return m.validateEntries()
+}
+
+// ValidatePythonMirror ensures a CPython download mirror uses https://, file://, or loopback http://.
+func ValidatePythonMirror(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n") {
+		return fmt.Errorf("python mirror URL must not be empty or contain whitespace")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return fmt.Errorf("invalid python mirror URL %q: %w", trimmed, err)
+	}
+	return validateMirrorScheme(trimmed, parsed)
+}
+
+// validateMirrorScheme restricts plaintext HTTP mirrors to loopback hosts while allowing HTTPS and file mirrors.
+func validateMirrorScheme(raw string, parsed *url.URL) error {
+	switch strings.ToLower(parsed.Scheme) {
+	case "https":
+		if parsed.Host == "" {
+			return fmt.Errorf("python mirror URL %q must include a host", raw)
+		}
+		return nil
+	case "file":
+		return nil
+	case "http":
+		// Restrict plaintext HTTP mirrors to loopback hosts so corporate TLS policy is not weakened.
+		if isLoopbackHost(parsed.Hostname()) {
+			return nil
+		}
+		return fmt.Errorf("python mirror URL %q must use https:// (http:// is allowed only for loopback)", raw)
+	default:
+		return fmt.Errorf("python mirror URL %q must use https://, file://, or loopback http://", raw)
+	}
+}
+
+// isLoopbackHost reports whether host names the local machine.
+func isLoopbackHost(host string) bool {
+	switch strings.ToLower(host) {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	default:
+		return false
+	}
 }
 
 // validateEntries checks every declared skill, wheel, and extension path stays contained.

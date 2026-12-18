@@ -63,11 +63,13 @@ class _Pool:
 
 
 class _PostgresConnection:
-    def __init__(self):
+    def __init__(self) -> None:
+        """Initialize mock query recorders and default v7 schema version."""
         self.executed = []
         self.fetched = []
         self.rows = []
-        self.schema_version = 6
+        self.schema_version = 7
+        self.try_lock_result = True
 
     def transaction(self):
         return _Transaction()
@@ -81,16 +83,23 @@ class _PostgresConnection:
         assert self.listener == (channel, callback)
         self.listener = None
 
-    async def execute(self, query, *arguments):
+    async def execute(self, query: str, *arguments: object) -> str:
+        """Record SQL execution and simulate additive schema migration to version 7."""
         self.executed.append((query, arguments))
-        if "VALUES ('store', 6)" in query:
-            self.schema_version = 6
+        # Simulate the migration upsert advancing schema_version to 7.
+        if "VALUES ('store', 7)" in query:
+            self.schema_version = 7
         return "INSERT 0 1"
 
-    async def fetchval(self, query, *arguments):
+    async def fetchval(self, query: str, *arguments: object) -> object:
+        """Simulate count(*), pg_try_advisory_lock, and schema_version scalar queries."""
         self.fetched.append((query, arguments))
+        # Return row count for A2A count queries.
         if "count(*)" in query:
             return len(self.rows)
+        # Return configurable try-lock result for non-blocking reaper tests.
+        if "pg_try_advisory_lock" in query:
+            return self.try_lock_result
         return self.schema_version
 
     async def fetch(self, query, *arguments):
@@ -488,6 +497,158 @@ class BuiltInStoreContractTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsInstance(store, ContinuationStore)
             self.assertIsInstance(store, A2ATaskPersistence)
 
+    async def test_memory_store_ttl_sliding_refresh_active_lease_and_reap_history(
+        self,
+    ) -> None:
+        """Verify idle TTL sliding refresh, active-lease protection, and linked history purge."""
+        now = [1000.0]
+        store = MemoryStore(clock=lambda: now[0])
+        await store.start()
+        self.addAsyncCleanup(store.close)
+
+        with self.assertRaises(ValueError):
+            await store.create(session_id="bad", user_id="u-1", state={}, ttl_seconds=0)
+        with self.assertRaises(ValueError):
+            await store.create(
+                session_id="bad", user_id="u-1", state={}, ttl_seconds=float("inf")
+            )
+
+        created = await store.create(
+            session_id="s-1", user_id="u-1", state={"step": 1}, ttl_seconds=10
+        )
+        self.assertIsNotNone(created.expires_at)
+        await store.begin_run(
+            application_id="support",
+            user_id="u-1",
+            session_id="s-1",
+            run_id="run-1",
+            framework="langgraph",
+        )
+        await store.put_a2a_task(replace(_a2a_task(), context_id="s-1"))
+
+        # Reading at t=1008 refreshes sliding TTL to t=1018.
+        now[0] = 1008.0
+        refreshed = await store.get(session_id="s-1", user_id="u-1")
+        self.assertIsNotNone(refreshed)
+        self.assertGreater(refreshed.expires_at, created.expires_at)
+
+        # Updating at t=1015 refreshes sliding TTL to t=1025.
+        now[0] = 1015.0
+        updated = await store.update(
+            session_id="s-1", user_id="u-1", state_delta={"step": 2}
+        )
+        self.assertIsNotNone(updated)
+
+        # Active lease protects the session even after t=1030 and refreshes TTL on release.
+        async with store.acquire(session_id="s-1", user_id="u-1") as lease:
+            now[0] = 1030.0
+            self.assertEqual(await store.reap_expired(), 0)
+            self.assertIsNotNone(await store.get(session_id="s-1", user_id="u-1"))
+            await lease.patch_state({"step": 3})
+
+        # After lease exit at t=1030, sliding TTL expires at t=1040.
+        now[0] = 1035.0
+        self.assertEqual(await store.reap_expired(), 0)
+        now[0] = 1041.0
+        self.assertEqual(await store.reap_expired(), 1)
+        self.assertIsNone(await store.get(session_id="s-1", user_id="u-1"))
+        self.assertIsNone(await store.get_run(scope=_scope()))
+        self.assertIsNone(
+            await store.get_a2a_task(
+                application_id="support", user_id="u-1", task_id="task-1"
+            )
+        )
+
+        # Expired sessions are reclaimed transparently on re-create and reject acquire().
+        await store.create(session_id="s-2", user_id="u-1", state={}, ttl_seconds=5)
+        now[0] = 1050.0
+        with self.assertRaises(KeyError):
+            async with store.acquire(session_id="s-2", user_id="u-1"):
+                pass
+        recreated = await store.create(
+            session_id="s-2", user_id="u-1", state={"fresh": True}, ttl_seconds=5
+        )
+        self.assertEqual(recreated.state, {"fresh": True})
+
+    async def test_memory_store_hidden_visibility_keyset_pagination_and_server_state(
+        self,
+    ) -> None:
+        """Verify hidden exclusion with exact keyset pages, server_state, and protected keys."""
+        store = MemoryStore(
+            protected_state_keys=("role",),
+            protected_state_prefixes=("_secret_",),
+        )
+        await store.start()
+        self.addAsyncCleanup(store.close)
+
+        await store.create(
+            session_id="a",
+            user_id="u-1",
+            state={"ok": 1, "role": "admin", "_secret_key": "drop"},
+            server_state={"client_type": "web"},
+        )
+        await store.create(
+            session_id="b",
+            user_id="u-1",
+            state={"ok": 2},
+            hidden=True,
+            server_state={"client_type": "cli"},
+        )
+        await store.create(session_id="c", user_id="u-1", state={"ok": 3})
+        await store.create(session_id="d", user_id="u-1", state={"ok": 4}, hidden=True)
+        await store.create(session_id="e", user_id="u-1", state={"ok": 5})
+
+        # Default list excludes hidden sessions before applying limit.
+        first_visible = await store.list(user_id="u-1", limit=2)
+        second_visible = await store.list(
+            user_id="u-1", after=first_visible[-1].id, limit=2
+        )
+        self.assertEqual([item.id for item in first_visible], ["a", "c"])
+        self.assertEqual([item.id for item in second_visible], ["e"])
+
+        # include_hidden=True returns all sessions in exact lexicographical order.
+        all_first = await store.list(user_id="u-1", limit=3, include_hidden=True)
+        all_rest = await store.list(
+            user_id="u-1", after=all_first[-1].id, limit=3, include_hidden=True
+        )
+        self.assertEqual([item.id for item in all_first], ["a", "b", "c"])
+        self.assertEqual([item.id for item in all_rest], ["d", "e"])
+
+        # Hidden sessions remain accessible by direct get/update/delete.
+        hidden_record = await store.get(session_id="b", user_id="u-1")
+        self.assertIsNotNone(hidden_record)
+        self.assertTrue(hidden_record.hidden)
+        self.assertEqual(dict(hidden_record.server_state), {"client_type": "cli"})
+        self.assertEqual(dict(hidden_record.application_data), {})
+
+        # Protected keys are stripped on create and update without affecting server_state.
+        visible_a = await store.get(session_id="a", user_id="u-1")
+        self.assertEqual(visible_a.state, {"ok": 1})
+        updated_a = await store.update(
+            session_id="a",
+            user_id="u-1",
+            state_delta={"ok": 10, "role": "root", "_secret_x": "nope"},
+            server_state_delta={"plan": "pro"},
+        )
+        self.assertEqual(updated_a.state, {"ok": 10})
+        self.assertEqual(
+            dict(updated_a.server_state), {"client_type": "web", "plan": "pro"}
+        )
+
+        # Lease mutations keep server_state and application_data isolated from each other.
+        async with store.acquire(session_id="a", user_id="u-1") as lease:
+            await lease.replace_application_data({"draft": 1})
+            await lease.patch_server_state({"verified": True})
+            await lease.replace_state({"ok": 11})
+            self.assertEqual(dict(lease.record.application_data), {"draft": 1})
+            self.assertEqual(
+                dict(lease.record.server_state),
+                {"client_type": "web", "plan": "pro", "verified": True},
+            )
+            await lease.replace_server_state({"fresh": True})
+            self.assertEqual(dict(lease.record.application_data), {"draft": 1})
+            self.assertEqual(dict(lease.record.server_state), {"fresh": True})
+
 
 class PostgresStoreTests(unittest.IsolatedAsyncioTestCase):
     async def test_default_start_reuses_one_pool_for_lease_connections(self):
@@ -604,16 +765,34 @@ class PostgresStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("harnest_checkpoints", statements)
         self.assertIn("harnest_durable_records", statements)
 
-    async def test_start_migrates_additive_postgres_schema_version_two(self):
+    async def test_start_migrates_additive_postgres_schema_version_two(self) -> None:
+        """Verify additive migration upgrades legacy schema versions to version 7."""
         connection = _PostgresConnection()
         connection.schema_version = 2
         store = PostgresStore("postgres://example", _pool=_Pool(connection))
 
         await store.start()
 
-        self.assertEqual(connection.schema_version, 6)
+        self.assertEqual(connection.schema_version, 7)
         statements = "\n".join(query for query, _ in connection.executed)
         self.assertIn("CREATE TABLE IF NOT EXISTS harnest_durable_records", statements)
+        self.assertIn("ADD COLUMN IF NOT EXISTS expires_at timestamptz", statements)
+        self.assertIn("ADD COLUMN IF NOT EXISTS ttl_seconds double precision", statements)
+        self.assertIn("ADD COLUMN IF NOT EXISTS hidden boolean NOT NULL DEFAULT false", statements)
+        self.assertIn("idx_harnest_sessions_expires_at", statements)
+
+    async def test_start_migrates_postgres_schema_version_six_to_seven(self) -> None:
+        """Verify v6->v7 migration adds TTL/visibility columns and partial expiry index."""
+        connection = _PostgresConnection()
+        connection.schema_version = 6
+        store = PostgresStore("postgres://example", _pool=_Pool(connection))
+
+        await store.start()
+
+        self.assertEqual(connection.schema_version, 7)
+        statements = "\n".join(query for query, _ in connection.executed)
+        self.assertIn("ADD COLUMN IF NOT EXISTS expires_at timestamptz", statements)
+        self.assertIn("idx_harnest_sessions_expires_at", statements)
 
     async def test_a2a_list_pushes_filters_order_cursor_and_limit_to_sql(self):
         connection = _PostgresConnection()
@@ -643,7 +822,8 @@ class PostgresStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("LIMIT $8", query)
         self.assertEqual(arguments[-1], 6)
 
-    async def test_session_list_filters_and_orders_in_postgres(self):
+    async def test_session_list_filters_and_orders_in_postgres(self) -> None:
+        """Push tenant, expiry, visibility, keyset, and limit predicates directly to SQL."""
         connection = _PostgresConnection()
         connection.rows = [_session_row("a"), _session_row("b")]
         store = PostgresStore(
@@ -655,14 +835,153 @@ class PostgresStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item.id for item in sessions], ["a", "b"])
         query, arguments = connection.fetched[-1]
         self.assertIn("WHERE user_id=$1", query)
+        self.assertIn("(expires_at IS NULL OR expires_at > now())", query)
+        self.assertIn("($4::boolean OR NOT hidden)", query)
         self.assertIn("session_id > $2", query)
         self.assertIn("ORDER BY session_id", query)
         self.assertIn("LIMIT $3", query)
-        self.assertEqual(arguments, ("u-1", None, None))
+        self.assertEqual(arguments, ("u-1", None, None, False))
 
-        await store.list(user_id="u-1", after="a", limit=2)
+        await store.list(user_id="u-1", after="a", limit=2, include_hidden=True)
         _, arguments = connection.fetched[-1]
-        self.assertEqual(arguments, ("u-1", "a", 2))
+        self.assertEqual(arguments, ("u-1", "a", 2, True))
+
+    async def test_postgres_ttl_hidden_server_state_protected_keys_and_reaper(self) -> None:
+        """Verify Postgres SQL bindings for TTL, hidden, server_state, protected keys, and reaping."""
+        now = datetime(2026, 9, 1, 12, 0, 0, tzinfo=timezone.utc)
+        future = datetime(2026, 9, 1, 12, 5, 0, tzinfo=timezone.utc)
+        past = datetime(2026, 9, 1, 11, 55, 0, tzinfo=timezone.utc)
+        connection = _PostgresConnection()
+        created_row = {
+            **_session_row("s-1"),
+            "state": json.dumps({"ok": 1}),
+            "application_data": json.dumps({"_harnest_server_state": {"tier": "cli"}}),
+            "ttl_seconds": 300.0,
+            "expires_at": future,
+            "hidden": True,
+        }
+        connection.rows = [created_row]
+        store = PostgresStore(
+            "postgres://example",
+            _pool=_Pool(connection),
+            setup_schema=False,
+            protected_state_keys=("role",),
+            protected_state_prefixes=("secret_",),
+            clock=lambda: now.timestamp(),
+        )
+
+        created = await store.create(
+            session_id="s-1",
+            user_id="u-1",
+            state={"ok": 1, "role": "admin", "secret_x": "drop"},
+            ttl_seconds=300,
+            hidden=True,
+            server_state={"tier": "cli"},
+        )
+        self.assertTrue(created.hidden)
+        self.assertEqual(created.expires_at, future.isoformat())
+        self.assertEqual(dict(created.server_state), {"tier": "cli"})
+        self.assertEqual(dict(created.application_data), {})
+        _, create_args = connection.fetched[-1]
+        self.assertEqual(json.loads(create_args[2]), {"ok": 1})
+        self.assertEqual(
+            json.loads(create_args[3]), {"_harnest_server_state": {"tier": "cli"}}
+        )
+        self.assertEqual(create_args[4], 300.0)
+        self.assertIs(create_args[5], True)
+
+        # Sliding TTL refresh on get() issues an UPDATE when ttl_seconds is non-null.
+        connection.rows = [
+            {**created_row, "is_expired": False},
+            {**created_row, "expires_at": future},
+        ]
+        fetched = await store.get(session_id="s-1", user_id="u-1")
+        self.assertIsNotNone(fetched)
+        self.assertIn("SET expires_at=now() + (ttl_seconds", connection.fetched[-1][0])
+
+        # update() binds filtered client state, server_state_delta, ttl_seconds, and hidden.
+        updated_row = {
+            **created_row,
+            "application_data": json.dumps(
+                {"_harnest_server_state": {"tier": "cli", "mode": "fast"}}
+            ),
+            "hidden": False,
+        }
+        connection.rows = [updated_row]
+        updated = await store.update(
+            session_id="s-1",
+            user_id="u-1",
+            state_delta={"ok": 2, "role": "forged"},
+            server_state_delta={"mode": "fast"},
+            ttl_seconds=600,
+            hidden=False,
+        )
+        self.assertIsNotNone(updated)
+        self.assertFalse(updated.hidden)
+        self.assertEqual(dict(updated.server_state), {"tier": "cli", "mode": "fast"})
+        update_sql, update_args = connection.fetched[-1]
+        self.assertIn("jsonb_set", update_sql)
+        self.assertEqual(json.loads(update_args[2]), {"ok": 2})
+        self.assertEqual(json.loads(update_args[3]), {"mode": "fast"})
+        self.assertEqual(update_args[4], 600.0)
+        self.assertIs(update_args[5], False)
+
+        # reap_expired skips sessions whose advisory lock is busy on another replica.
+        connection.try_lock_result = False
+        connection.rows = [{"user_id": "u-1", "session_id": "expired-busy"}]
+        self.assertEqual(await store.reap_expired(limit=10), 0)
+        reap_select = next(
+            sql for sql, _ in connection.fetched if "ORDER BY expires_at ASC" in sql
+        )
+        self.assertIn("WHERE expires_at IS NOT NULL AND expires_at <= now()", reap_select)
+
+        # reap_expired reclaims unlocked expired rows using non-blocking pg_try_advisory_lock.
+        connection.try_lock_result = True
+        connection.rows = [
+            {"user_id": "u-1", "session_id": "expired-idle"},
+            {"expires_at": past, "is_expired": True},
+            {"session_id": "expired-idle"},
+        ]
+        # Fetch returns the candidate list; subsequent fetchrow calls pop the next two items.
+        orig_fetch = connection.fetch
+
+        async def _reap_fetch(query: str, *arguments: object) -> list[dict[str, object]]:
+            """Return only the first row for the candidate scan while keeping fetchrow queue intact."""
+            connection.fetched.append((query, arguments))
+            return [connection.rows.pop(0)]
+
+        connection.fetch = _reap_fetch  # type: ignore[method-assign]
+        try:
+            self.assertEqual(await store.reap_expired(limit=10), 1)
+        finally:
+            connection.fetch = orig_fetch  # type: ignore[method-assign]
+
+    async def test_postgres_lease_preserves_server_state_and_application_data(self) -> None:
+        """Ensure Postgres lease server_state and application_data writes never clobber each other."""
+        connection = _OverlappingPostgresConnection()
+        # Allow the first lease write to proceed immediately without pausing on the overlap barrier.
+        connection.release_first_write.set()
+        connection.row["application_data"] = json.dumps(
+            {"_harnest_server_state": {"origin": "cli"}}
+        )
+        store = PostgresStore(
+            "postgres://example", _pool=_Pool(connection), setup_schema=False
+        )
+
+        async with store.acquire(session_id="s-1", user_id="u-1") as lease:
+            self.assertEqual(dict(lease.record.server_state), {"origin": "cli"})
+            self.assertEqual(dict(lease.record.application_data), {})
+            await lease.replace_application_data({"note": "public"})
+            self.assertEqual(dict(lease.record.application_data), {"note": "public"})
+            self.assertEqual(dict(lease.record.server_state), {"origin": "cli"})
+            await lease.patch_server_state({"step": 2})
+            self.assertEqual(
+                dict(lease.record.server_state), {"origin": "cli", "step": 2}
+            )
+            self.assertEqual(dict(lease.record.application_data), {"note": "public"})
+            await lease.replace_server_state({"only": True})
+            self.assertEqual(dict(lease.record.server_state), {"only": True})
+            self.assertEqual(dict(lease.record.application_data), {"note": "public"})
 
     async def test_checkpoint_payloads_use_one_batched_lookup(self):
         """History and provider reconciliation must avoid per-item SQL reads."""
@@ -944,6 +1263,136 @@ class RedisStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(set(deadlines)), 1)
         self.assertEqual(await store.purge_expired_records(now=deadlines[0] + 1, limit=10), 4)
         self.assertIsNone(await store.get_run(scope=_scope()))
+
+    async def test_redis_ttl_hidden_server_state_protected_keys_and_reaper(
+        self,
+    ) -> None:
+        """Exercise real Lua for Redis TTL, hidden ZSETs, server_state, and reaping."""
+        now = [2000.0]
+        client = FakeRedis()
+        self.addAsyncCleanup(client.aclose)
+        store = RedisStore(
+            "redis://unused",
+            protected_state_keys=("role",),
+            protected_state_prefixes=("_priv_",),
+            clock=lambda: now[0],
+            _client=client,
+        )
+        await store.start()
+        self.addAsyncCleanup(store.close)
+
+        await store.create(
+            session_id="a",
+            user_id="u-1",
+            state={"v": 1, "role": "admin", "_priv_token": "drop"},
+            server_state={"client_type": "web"},
+        )
+        created_b = await store.create(
+            session_id="b",
+            user_id="u-1",
+            state={"v": 2},
+            ttl_seconds=10,
+            hidden=True,
+            server_state={"client_type": "cli"},
+        )
+        await store.create(session_id="c", user_id="u-1", state={"v": 3})
+        await store.create(session_id="d", user_id="u-1", state={"v": 4}, hidden=True)
+
+        # Hidden sessions live only in hidden_sessions ZSET, never in visible sessions ZSET.
+        visible_members = [
+            item.decode() for item in await client.zrange(store._user_key("u-1"), 0, -1)
+        ]
+        hidden_members = [
+            item.decode()
+            for item in await client.zrange(store._hidden_user_key("u-1"), 0, -1)
+        ]
+        self.assertEqual(visible_members, ["a", "c"])
+        self.assertEqual(hidden_members, ["b", "d"])
+
+        # Visible and merged keyset pagination are both exact.
+        self.assertEqual(
+            [item.id for item in await store.list(user_id="u-1", limit=1)], ["a"]
+        )
+        self.assertEqual(
+            [item.id for item in await store.list(user_id="u-1", after="a", limit=2)],
+            ["c"],
+        )
+        merged_first = await store.list(user_id="u-1", limit=2, include_hidden=True)
+        merged_next = await store.list(
+            user_id="u-1", after=merged_first[-1].id, limit=2, include_hidden=True
+        )
+        self.assertEqual([item.id for item in merged_first], ["a", "b"])
+        self.assertEqual([item.id for item in merged_next], ["c", "d"])
+
+        # Protected client state was stripped while server_state persisted cleanly.
+        record_a = await store.get(session_id="a", user_id="u-1")
+        self.assertEqual(record_a.state, {"v": 1})
+        self.assertEqual(dict(record_a.server_state), {"client_type": "web"})
+        self.assertEqual(dict(record_a.application_data), {})
+
+        # Attach durability + A2A records to expiring session b.
+        scope_b = RunScope("support", "u-1", "b", "run-1")
+        await store.begin_run(
+            application_id="support",
+            user_id="u-1",
+            session_id="b",
+            run_id="run-1",
+            framework="langgraph",
+        )
+        await store.put_a2a_task(replace(_a2a_task(), context_id="b"))
+
+        # Sliding TTL refreshes on get(), update(), and lease release.
+        now[0] = 2006.0
+        touched = await store.get(session_id="b", user_id="u-1")
+        self.assertIsNotNone(touched)
+        self.assertGreater(touched.expires_at, created_b.expires_at)
+
+        now[0] = 2012.0
+        updated_b = await store.update(
+            session_id="b",
+            user_id="u-1",
+            state_delta={"v": 20, "role": "forged"},
+            server_state_delta={"scoped": True},
+        )
+        self.assertEqual(updated_b.state, {"v": 20})
+        self.assertEqual(
+            dict(updated_b.server_state), {"client_type": "cli", "scoped": True}
+        )
+
+        # Active lease protects b from reaping at t=2030 and refreshes TTL on exit.
+        async with store.acquire(session_id="b", user_id="u-1") as lease:
+            now[0] = 2030.0
+            self.assertEqual(await store.reap_expired(), 0)
+            await lease.replace_application_data({"note": "keep"})
+            await lease.patch_server_state({"leased": True})
+            self.assertEqual(dict(lease.record.application_data), {"note": "keep"})
+            self.assertEqual(
+                dict(lease.record.server_state),
+                {"client_type": "cli", "scoped": True, "leased": True},
+            )
+
+        # After lease exit at t=2030, b expires at t=2040 and reaping purges linked history.
+        now[0] = 2035.0
+        self.assertEqual(await store.reap_expired(), 0)
+        now[0] = 2041.0
+        self.assertEqual(await store.reap_expired(), 1)
+        self.assertIsNone(await store.get(session_id="b", user_id="u-1"))
+        self.assertIsNone(await store.get_run(scope=scope_b))
+        self.assertIsNone(
+            await store.get_a2a_task(
+                application_id="support", user_id="u-1", task_id="task-1"
+            )
+        )
+
+        # Toggling hidden via update() moves a session between visible and hidden ZSETs.
+        toggled = await store.update(
+            session_id="d", user_id="u-1", state_delta={}, hidden=False
+        )
+        self.assertIsNotNone(toggled)
+        self.assertFalse(toggled.hidden)
+        self.assertEqual(
+            [item.id for item in await store.list(user_id="u-1")], ["a", "c", "d"]
+        )
 
     async def test_missing_redis_has_actionable_error(self):
         with patch(

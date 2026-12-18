@@ -65,7 +65,7 @@ class FrameworkArtifactTests(unittest.TestCase):
 
         from fastapi.testclient import TestClient
 
-        with TestClient(create_fastapi_app(artifact)) as client:
+        with TestClient(create_fastapi_app(artifact, live_enabled=True)) as client:
             session = client.post("/sessions", json={})
             self.assertEqual(session.status_code, 201)
             session_id = session.json()["id"]

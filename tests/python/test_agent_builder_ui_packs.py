@@ -228,18 +228,40 @@ class StudioUIPackTests(unittest.TestCase):
         self.assertEqual(before["digest"], after["digest"])
         self.assertEqual(json.dumps(before["ui_assets"]), json.dumps(after["ui_assets"]))
 
-    def test_deployment_service_replacement_requires_trust_and_recovers_default(self):
-        """Replacement removes the default service alone while backend deployment remains gated."""
-        packs = Packs([ROOT / "examples/packs/team-deployment"])
+    def test_service_replacement_requires_trust_and_recovers_default(self):
+        """Trusted service replacement swaps only the target contribution and recovers cleanly in safe mode."""
+        service_pack = self.root / "team-appearance"
+        (service_pack / "assets").mkdir(parents=True)
+        (service_pack / "assets/appearance.js").write_text("export function activate() { return () => {}; }\n")
+        (service_pack / "pack.yaml").write_text(yaml.safe_dump({
+            "apiVersion": "harnest.dev/pack/v1",
+            "name": "team-appearance",
+            "version": "1.0.0",
+            "title": "Team appearance",
+            "studio": {
+                "ui": {
+                    "apiVersion": "harnest.dev/studio-ui/v1",
+                    "assets": ["assets/appearance.js"],
+                    "contributions": [{
+                        "id": "appearance",
+                        "title": "Team appearance",
+                        "slot": "service",
+                        "mode": "module",
+                        "entry": "assets/appearance.js",
+                        "replaces": "fused-studio/appearance",
+                    }],
+                },
+                "resources": [],
+            },
+        }))
+        packs = Packs([service_pack])
         untrusted = self.client(packs)
         original = untrusted.get("/api/ui").json()["contributions"]
-        self.assertIn("fused-studio/deployment", [item["id"] for item in original])
-        trusted = self.client(packs, trusted_ui=["team-deployment"])
+        self.assertIn("fused-studio/appearance", [item["id"] for item in original])
+        trusted = self.client(packs, trusted_ui=["team-appearance"])
         replaced = trusted.get("/api/ui").json()["contributions"]
-        self.assertIn("team-deployment/deployment", [item["id"] for item in replaced])
-        self.assertEqual([item for item in original if item["id"] != "fused-studio/deployment"],
-                         [item for item in replaced if item["id"] != "team-deployment/deployment"])
+        self.assertIn("team-appearance/appearance", [item["id"] for item in replaced])
+        self.assertEqual([item for item in original if item["id"] != "fused-studio/appearance"],
+                         [item for item in replaced if item["id"] != "team-appearance/appearance"])
         safe = trusted.get("/api/ui?safe=true").json()["contributions"]
-        self.assertIn("fused-studio/deployment", [item["id"] for item in safe])
-        with patch.dict("os.environ", {"HARNEST_ENABLE_DEPLOYMENT": "false"}):
-            self.assertEqual(trusted.get("/api/deployment/inspect?project=.").status_code, 403)
+        self.assertIn("fused-studio/appearance", [item["id"] for item in safe])

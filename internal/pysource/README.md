@@ -9,7 +9,7 @@ binary at build time, so to change one, edit the file and rebuild.
 | `files/init/` | `harnest init`: the starter agent, its `examples/` (written with `--example`), the advanced-mode test in `advanced/`, and `shared/` snippets also used in the folder guides |
 | `files/init/frameworks/<name>/` | What differs by framework: `advanced/` holds the files `--mode advanced` writes, and the optional `starter/` replaces shared starter files in every mode. Every file in these folders is written, so adding a file needs no Go change |
 | `files/managed/` | The minimal managed agent shared by `harnest init` and agent templates (`internal/agentscaffold`) |
-| `files/add/` | `harnest add` for tools, subagents, tasks, lifecycle hooks, context providers, MCP clients, cron jobs and channels, plus custom metrics from `harnest add eval` |
+| `files/add/` | `harnest add` for tools, subagents, tasks, lifecycle hooks, context providers, MCP clients and cron jobs, plus custom metrics from `harnest add eval` |
 | `files/extension/` | `harnest extensions init` |
 | `files/pack/` | `harnest pack init` |
 | `files/probes/` | Scripts the CLI runs with `python -c` (`harnest doctor`, the environment check) |

@@ -1,10 +1,9 @@
-"""Install the same lifecycle-owned storage for both runtime adapters."""
+"""Provide in-memory session storage for the CopilotKit demo."""
 from harnest import lifecycle
 from harnest.lib.storage import store
 
 
 @lifecycle.storage.sessions
-@lifecycle.storage.durability
 def storage():
-    """Own and close the demo's in-memory sessions and checkpoints together."""
+    """Own and close the demo's in-memory session store."""
     return store

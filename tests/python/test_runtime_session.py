@@ -1,6 +1,8 @@
+import asyncio
+from dataclasses import replace
 import unittest
 
-from harnest.frameworks import RuntimeSessions
+from harnest.frameworks import RuntimeSessions, get_framework
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -328,6 +330,75 @@ class SessionStoreRuntimeTests(unittest.IsolatedAsyncioTestCase):
             },
         )
 
+    async def test_background_reaper_expires_in_memory_sessions_and_stops_on_close(
+        self,
+    ) -> None:
+        """StorageRuntimeDriver starts a deadline-driven reaper and drains it cleanly on close."""
+        store = MemoryStore()
+        driver = StorageRuntimeDriver(_driver(), store)
+        await driver.start()
+        # Local stores without a default TTL avoid idle background tasks until an expiry is scheduled.
+        self.assertIsNone(driver._reaper)
+        await store.create(
+            session_id="ephemeral",
+            user_id="user",
+            state={"ok": True},
+            ttl_seconds=0.04,
+        )
+        self.assertIsNotNone(driver._reaper)
+        await store.begin_run(
+            application_id="root",
+            user_id="user",
+            session_id="ephemeral",
+            run_id="run-1",
+            framework="langgraph",
+        )
+        # Poll internal membership without calling get() (which refreshes sliding TTL).
+        for _ in range(50):
+            if ("user", "ephemeral") not in store._sessions:
+                break
+            await asyncio.sleep(0.02)
+        self.assertNotIn(("user", "ephemeral"), store._sessions)
+        self.assertIsNone(await store.get(session_id="ephemeral", user_id="user"))
+        self.assertIsNone(
+            await store.get_run(scope=RunScope("root", "user", "ephemeral", "run-1"))
+        )
+        reaper = driver._reaper
+        await driver.close()
+        self.assertIsNone(driver._reaper)
+        self.assertTrue(reaper.done())
+
+    async def test_background_reaper_runs_periodic_sweeps_for_shared_stores(
+        self,
+    ) -> None:
+        """Stores without local expiry events still receive bounded periodic reap sweeps."""
+        sweeps = asyncio.Event()
+        calls: list[int] = []
+
+        class _SharedStore:
+            _reap_interval_seconds = 0.02
+
+            async def start(self) -> None:
+                """No-op start hook for fake shared store."""
+
+            async def close(self) -> None:
+                """No-op close hook for fake shared store."""
+
+            async def reap_expired(self, *, limit: int = 500) -> int:
+                """Record each bounded sweep and signal the test."""
+                calls.append(limit)
+                sweeps.set()
+                return 0
+
+        driver = StorageRuntimeDriver(_driver(), _SharedStore())
+        await driver.start()
+        try:
+            await asyncio.wait_for(sweeps.wait(), timeout=1.0)
+            self.assertEqual(calls[0], 500)
+        finally:
+            await driver.close()
+        self.assertIsNone(driver._reaper)
+
 
 class SessionStoreRuntimeSelectionTests(unittest.TestCase):
     def test_native_adk_store_uses_one_service_and_one_owned_resource(self):
@@ -353,6 +424,29 @@ class SessionStoreRuntimeSelectionTests(unittest.TestCase):
         self.assertIsInstance(selected._driver, LifecycleRuntimeDriver)
         self.assertEqual(selected._resources, (store,))
         self.assertIs(constructor.call_args.kwargs["session_service"], service)
+
+    def test_native_adk_store_accepts_only_its_own_session_service(self):
+        store = ADKStore(object())
+        application = CompiledApplication(
+            name="root", framework="adk", mode="advanced", target=object(),
+            framework_app=object(), session_store=store, checkpointer=store,
+        )
+        adapter = get_framework("adk")
+        # Without run recovery, the store is declared for sessions only.
+        sessions_only = replace(application, checkpointer=None)
+        self.assertIs(
+            adapter.host_sessions(".", sessions_only, framework_storage=None, store=None).framework_service,
+            store.session_service,
+        )
+        selected = adapter.host_sessions(".", application, framework_storage=None, store=None)
+        options = {"card": None, "extra_endpoints": None, "extension_manager": None}
+        with patch("harnest.frameworks.adk.runtime.ADKRuntimeDriver") as constructor:
+            adapter.create_runtime_driver(application, sessions=selected, **options)
+            self.assertIs(constructor.call_args.kwargs["session_service"], store.session_service)
+            with self.assertRaisesRegex(AgentRuntimeError, "cannot be combined"):
+                adapter.create_runtime_driver(
+                    application, sessions=RuntimeSessions(framework_service=object()), **options
+                )
 
     def test_lifecycle_store_conflicts_with_host_injection(self):
         store = RecordingStore()

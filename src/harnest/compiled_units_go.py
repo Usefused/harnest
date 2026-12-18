@@ -1,7 +1,7 @@
-"""Build an agent's Go tools, tasks, and cron jobs into one unit binary.
+"""Build an agent's Go tools, tasks, cron jobs, and private hooks into one unit binary.
 
-Go files live beside Python ones in ``tools/``, ``tasks/``, and ``cron/`` and
-share code through ``lib/``. Harnest generates the program's ``main`` package,
+Go files live beside Python ones in ``tools/``, ``tasks/``, ``cron/``, and
+``hooks/`` and share code through ``lib/``. Harnest generates the program's ``main`` package,
 places it in the user's module with ``go build -overlay``, and builds with a
 private ``-modfile`` so the bundled unit library is always the one that matches
 this Harnest version. Standalone units use a private module when the agent
@@ -79,7 +79,8 @@ def build_units(
         units = tuple(described["describe"].get("units") or ())
         write_record(units_dir, key, units)
     return UnitBuild(
-        language=LANGUAGE, key=key, command=(str(binary),), units=units, files=tuple(files)
+        language=LANGUAGE, key=key, command=(str(binary),), units=units, files=tuple(files),
+        binary=binary,
     )
 
 

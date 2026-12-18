@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 
 import tomllib
@@ -23,7 +24,7 @@ PROJECT_VERSION = re.compile(r'(?m)^(version = ")[^"]+("\s*)$')
 SOURCE_VERSION = re.compile(r'(?m)^(_SOURCE_VERSION = ")[^"]+(".*)$')
 
 
-def parse_arguments() -> argparse.Namespace:
+def parse_arguments(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """Parse the release version and isolated output boundary."""
 
     parser = argparse.ArgumentParser()
@@ -31,7 +32,12 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--outdir", required=True, type=Path)
     parser.add_argument("--allow-version-override", action="store_true")
     parser.add_argument("--no-isolation", action="store_true")
-    return parser.parse_args()
+    parser.add_argument(
+        "--no-studio",
+        action="store_true",
+        help="Build a standalone runtime wheel without bundling Studio (harnest_builder).",
+    )
+    return parser.parse_args(argv)
 
 
 def source_versions(root: Path) -> tuple[str, str]:
@@ -104,7 +110,9 @@ def build_wheel(arguments: argparse.Namespace) -> None:
         # Snapshot names are GoReleaser state, so they belong only in disposable
         # build inputs; real releases must already carry their reviewed version.
         stage_source(ROOT, staged, arguments.version)
-        bundle_studio(ROOT, staged, arguments.version)
+        # Release builds bundle Studio by default; embedders can pass --no-studio for a lean wheel.
+        if not arguments.no_studio:
+            bundle_studio(ROOT, staged, arguments.version)
         command = [sys.executable, "-m", "build", "--wheel"]
         if arguments.no_isolation:
             command.append("--no-isolation")

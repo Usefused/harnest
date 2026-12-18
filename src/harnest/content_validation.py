@@ -10,7 +10,7 @@ from typing import Annotated, Any, Mapping, get_args, get_origin
 
 from pydantic import BaseModel
 
-from .asset_inspection import inspect_asset
+from .asset_inspection import INSPECTED_MEDIA_TYPES, inspect_asset
 from .assets import AssetMediaMetadata, AssetRecord, AssetScope, AssetStore
 from .content import (
     AssetRef,
@@ -368,8 +368,14 @@ def _validate_media_family(kind: str, media_type: str) -> None:
 
     expected = {"image": "image/", "audio": "audio/", "video": "video/"}
     prefix = expected.get(kind)
-    if prefix is not None and not media_type.startswith(prefix):
+    if prefix is None:
+        return
+    if not media_type.startswith(prefix):
         raise ContentValidationError("content kind does not match its media type")
+    # These fields go to the model. A File field takes formats that only the
+    # application's own code understands.
+    if media_type not in INSPECTED_MEDIA_TYPES:
+        raise ContentValidationError("content format is supported only in a File field")
 
 
 def _validate_constraint(

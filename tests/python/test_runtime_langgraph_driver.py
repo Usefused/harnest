@@ -37,6 +37,7 @@ from harnest.frameworks.langgraph.runtime import (
     _SESSION_STATE_KEY,
     _StreamState,
     _langgraph_asset_middleware,
+    _reference_safe_output_message,
     _langgraph_state_delta,
     _message_thinking,
     _message_tool_events,
@@ -1219,6 +1220,30 @@ class LangGraphRuntimeDriverTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(
             await store.stat(scope=scope, asset_id=output[1]["assetId"])
         )
+
+    async def test_model_output_keeps_reasoning_and_tool_blocks_beside_media(self):
+        store, scope = MemoryAssetStore(), AssetScope("user-1", "session-1")
+        native = [
+            {"type": "thinking", "thinking": "plan", "signature": "signed"},
+            {"type": "tool_use", "id": "call-1", "name": "draw", "input": {}},
+        ]
+        picture = {
+            "type": "image",
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=",
+            "mime_type": "image/png",
+        }
+
+        unchanged = _CopyMessage(content=list(native))
+        self.assertIs(
+            await _reference_safe_output_message(unchanged, store=store, scope=scope),
+            unchanged,
+        )
+        mixed = await _reference_safe_output_message(
+            _CopyMessage(content=[*native, picture]), store=store, scope=scope
+        )
+        self.assertEqual(mixed.content[:2], native)
+        self.assertIn("assetId", mixed.content[2])
+        self.assertNotIn("base64", mixed.content[2])
 
     async def test_client_tool_media_is_private_retry_safe_model_content(self):
         scope = TransientMediaScope("user-1", "session-1", "call-1")

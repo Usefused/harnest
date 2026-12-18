@@ -455,6 +455,9 @@ def _build_binary_manifest(
         "protectedPackages": protected,
         "extensions": extensions,
     }
+    # Preserve identical manifest digests for packs that do not declare a Python mirror.
+    if pack.manifest.python_mirror:
+        manifest["pythonMirror"] = pack.manifest.python_mirror
     manifest["digest"] = _payload_digest(staging, manifest)
     return manifest
 

@@ -104,8 +104,11 @@ Optional hooks either default to a neutral no-op (`wrap_managed`,
 `is_injected_tool_context`, `is_framework_code_executor`) or raise
 `UnsupportedFrameworkFeature` naming the missing feature (`lower_graph`,
 `build_framework_server`, `suspend_durable`, `evaluator`, `run_builtin_evals`,
-`playground_eval_agent_module`, and `attach_advanced_extensions` when
-extensions exist).
+`playground_eval_agent_module`, `replace_model`, and `attach_advanced_extensions` when
+extensions exist). `replace_model(self, target, model) -> Callable[[], None]` is
+an optional non-abstract hook used by `harnest.testing.replace_model` to swap
+and restore the active model on a live compiled app without framework-name
+checks in shared code.
 
 Class attributes describe behavior shared code reads directly:
 `framework_extension_label`, `framework_session_store_label`,

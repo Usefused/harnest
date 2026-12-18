@@ -38,7 +38,10 @@ class PlaygroundStudioTests(unittest.TestCase):
     def client(self, *, host="127.0.0.1", base="http://127.0.0.1", **options):
         """Construct the real neutral app with selectable network and authentication policy."""
 
-        app = create_neutral_app(FakeDriver(), playground_studio_service=self.service, **options)
+        options.setdefault("playground_enabled", True)
+        app = create_neutral_app(
+            FakeDriver(), playground_studio_service=self.service, **options
+        )
         client = TestClient(app, base_url=base, client=(host, 1234))
         self.addCleanup(client.close)
         return client
@@ -160,7 +163,11 @@ class PlaygroundStudioTests(unittest.TestCase):
                 artifact = self.root / f"build-{framework}-{mode}"
                 compile_artifact(authored, artifact, framework=framework, mode=mode)
                 (authored / "instructions.md").write_text("Uncompiled changes", encoding="utf-8")
-                with TestClient(create_fastapi_app(artifact), base_url="http://127.0.0.1", client=("127.0.0.1", 1234)) as client:
+                with TestClient(
+                    create_fastapi_app(artifact, playground_enabled=True),
+                    base_url="http://127.0.0.1",
+                    client=("127.0.0.1", 1234),
+                ) as client:
                     response = client.get("/_harnest/studio")
                     self.assertEqual(response.status_code, 200, response.text)
                     self.assertTrue(any(block["name"] == "root_agent" for block in response.json()["blocks"]))
@@ -185,7 +192,7 @@ class PlaygroundStudioTests(unittest.TestCase):
         from harnest.runtime import create_fastapi_app
 
         with authoring_workspace(authored):
-            app = create_fastapi_app(artifact)
+            app = create_fastapi_app(artifact, playground_enabled=True)
         with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 1234)) as client:
             generation = client.get("/_harnest/generation")
             self.assertRegex(generation.text, r"^[0-9a-f]{32}$")

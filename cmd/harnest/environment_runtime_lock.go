@@ -217,7 +217,7 @@ func runtimeLockInputFingerprint(
 	); err != nil {
 		return "", err
 	}
-	digest.Write([]byte{0, byte(boolByte(plan.HasMCP))})
+	digest.Write(plan.capabilityFingerprintBytes())
 	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 

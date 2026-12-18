@@ -17,7 +17,13 @@ def main():
     # Keep generated runtime files outside the authored example tree.
     artifact = root.parents[1] / ".harnest" / "copilotkit" / args.framework
     compile_artifact(root / "agent", artifact, framework=args.framework)
-    app = create_fastapi_app(artifact, playground_enabled=False, live_enabled=False)
+    # CopilotKit connects to POST /agui, which is now explicitly opt-in.
+    app = create_fastapi_app(
+        artifact,
+        playground_enabled=False,
+        live_enabled=False,
+        agui_enabled=True,
+    )
     uvicorn.run(app, host="127.0.0.1", port=args.port)
 
 

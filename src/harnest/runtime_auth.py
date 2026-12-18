@@ -9,9 +9,10 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from threading import Lock
 from types import MappingProxyType
-from typing import Any, Mapping, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Mapping, Protocol, runtime_checkable
 
-from .credentials import Credential
+if TYPE_CHECKING:
+    from .credentials import Credential
 
 
 ANONYMOUS_USER_ID = "_harnest_neutral"
@@ -59,13 +60,17 @@ class AuthPrincipal:
             raise TypeError("authenticated claims must be a mapping")
         if not isinstance(self.credentials, Mapping):
             raise TypeError("authenticated credentials must be a mapping")
-        for name, credential in self.credentials.items():
-            if not isinstance(name, str) or not name.strip():
-                raise ValueError("authenticated credential names must be non-empty strings")
-            if not isinstance(credential, Credential):
-                raise TypeError(
-                    "authenticated credential values must be Credential instances"
-                )
+        # Defer importing Credential until an authenticated principal carries credentials.
+        if self.credentials:
+            from .credentials import Credential
+
+            for name, credential in self.credentials.items():
+                if not isinstance(name, str) or not name.strip():
+                    raise ValueError("authenticated credential names must be non-empty strings")
+                if not isinstance(credential, Credential):
+                    raise TypeError(
+                        "authenticated credential values must be Credential instances"
+                    )
         object.__setattr__(self, "claims", MappingProxyType(dict(self.claims)))
         object.__setattr__(
             self, "credentials", MappingProxyType(dict(self.credentials))
@@ -294,6 +299,17 @@ def _active_authenticated_principal() -> AuthPrincipal | None:
     return binding.principal
 
 
+def active_principal() -> AuthPrincipal | None:
+    """Return the active verified principal without exposing raw credentials."""
+
+    principal = _active_authenticated_principal()
+    # Outside an authenticated request or after revocation, never manufacture a fallback.
+    if principal is None:
+        return None
+    # Strip private Credential objects so secrets stay inside the CredentialProvider boundary.
+    return AuthPrincipal(principal.user_id, claims=principal.claims)
+
+
 @contextmanager
 def _activate_task_principal(principal: AuthPrincipal) -> Iterator[None]:
     """Grant one explicitly requested background task its own authority lifetime.
@@ -394,6 +410,7 @@ __all__ = [
     "Authenticator",
     "AnonymousAuthenticator",
     "ConnectionContext",
+    "active_principal",
     "install_authentication",
     "principal_for",
 ]

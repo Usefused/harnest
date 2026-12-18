@@ -25,6 +25,11 @@ type runtimeDependencyPlan struct {
 	ProjectFiles          []string
 	CompileRequirements   []string
 	HasMCP                bool
+	HasCron               bool
+	HasPostgres           bool
+	HasRedis              bool
+	HasA2A                bool
+	HasTelemetry          bool
 	CustomEvalOnly        bool
 	EvalGroup             bool
 	PackDigest            string
@@ -34,6 +39,19 @@ type runtimeDependencyPlan struct {
 	PackExtensionProjects []string
 	// rootDocument is the agent's decoded pyproject.toml, read once per plan.
 	rootDocument map[string]any
+}
+
+// capabilityFingerprintBytes encodes detected optional extra flags for cache and lock digests.
+func (p runtimeDependencyPlan) capabilityFingerprintBytes() []byte {
+	return []byte{
+		0,
+		byte(boolByte(p.HasMCP)),
+		byte(boolByte(p.HasCron)),
+		byte(boolByte(p.HasPostgres)),
+		byte(boolByte(p.HasRedis)),
+		byte(boolByte(p.HasA2A)),
+		byte(boolByte(p.HasTelemetry)),
+	}
 }
 
 // attachEmbeddedPackPlan binds pack-owned wheels, requirements, and extension projects to a dependency plan.
@@ -73,9 +91,18 @@ func inspectRuntimeDependencyPlan(bundle engine.Bundle) (runtimeDependencyPlan, 
 	if err != nil {
 		return runtimeDependencyPlan{}, err
 	}
+	features, err := detectOptionalRuntimeFeatures(bundle, document, projectFiles)
+	if err != nil {
+		return runtimeDependencyPlan{}, err
+	}
 	return runtimeDependencyPlan{
 		ProjectFiles: append([]string{rootProject}, projectFiles...),
 		HasMCP:       hasMCP,
+		HasCron:      features.HasCron,
+		HasPostgres:  features.HasPostgres,
+		HasRedis:     features.HasRedis,
+		HasA2A:       features.HasA2A,
+		HasTelemetry: features.HasTelemetry,
 		rootDocument: document,
 	}, nil
 }

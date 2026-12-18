@@ -1,0 +1,8 @@
+package cron
+
+import "github.com/usefused/harnest/sdk/go/unit"
+
+// Perform the scheduled {{words .Name}} work.
+var {{pascal .Name}} = unit.Cron({{quote .Schedule}}, func(ctx *unit.Ctx) (any, error) {
+	return map[string]string{"status": "completed"}, nil
+}).Queue("default").MaxRetries(3)

@@ -235,6 +235,29 @@ class LearningTests(unittest.IsolatedAsyncioTestCase):
         with _activate_authenticated_principal(AuthPrincipal("ada", {"team_id": "team2"})):
             await self._assert_hidden(draft)
 
+    async def test_plain_agent_keeps_learned_skills_in_the_configured_store(self):
+        """A store is used for drafts without opting the agent into run recovery."""
+        database = self.root.parent / "learned.db"
+        self.addCleanup(database.unlink, missing_ok=True)
+        (self.root / "lifecycle/checkpoints.py").write_text(
+            "from harnest import lifecycle\n"
+            "from harnest.durability import SQLiteDurabilityStore\n"
+            "@lifecycle.storage.durability\n"
+            f"def store(): return SQLiteDurabilityStore({str(database)!r})\n"
+        )
+        for run in (0, 1):
+            app = self._compile({"minSuccessfulRuns": 2})
+            self.assertIsNone(app.checkpointer)
+            # The runtime starts and closes every store that the application owns.
+            self.assertIn(app.skill_learning._records.store, app.storage_registry.owned_resources())
+            await app.durability_store.start()
+            review = app.skill_learning.review()
+            await review._observe(("check",), f"run-{run}", None, None, verified=True)
+            drafts = (await review._read())[0].versions
+            await app.durability_store.close()
+        # Only a catalog that survived the first process has seen two runs.
+        self.assertEqual(len(drafts), 1)
+
     def test_disabled_and_unsafe_configuration(self):
         app = self._compile(False)
         self.assertIsNone(app.skill_learning)

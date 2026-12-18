@@ -797,6 +797,14 @@ class ReleaseWorkflowTests(unittest.TestCase):
             "--outdir internal/runtimewheel/assets",
         )
         self.assertEqual(config["release"]["mode"], "keep-existing")
+        self.assertEqual(
+            config["release"]["extra_files"],
+            [{"glob": "internal/runtimewheel/assets/harnest-*.whl"}],
+        )
+        self.assertEqual(
+            config["checksum"]["extra_files"],
+            [{"glob": "internal/runtimewheel/assets/harnest-*.whl"}],
+        )
         self.assertNotIn("github", config["release"])
         self.assertEqual(config["archives"][0]["ids"], ["harnest"])
         self.assertEqual(config["builds"][0]["tags"], ["harnest_release"])
@@ -888,7 +896,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("harnest_builder/py.typed", archived_paths)
         self.assertIn("harnest_builder/ui_sdk/index.d.ts", archived_paths)
         self.assertIn("harnest_builder/ui_sdk/package.json", archived_paths)
-        self.assertIn("harnest_builder/ui_packs/default/assets/deployment.js", archived_paths)
+        self.assertIn("harnest_builder/ui_packs/default/assets/appearance.js", archived_paths)
         self.assertIn("harnest_builder/_assistant/__main__.py", archived_paths)
         self.assertNotIn("harnest_builder/assistant_source/agent.py", archived_paths)
         self.assertEqual(assistant["harnestVersion"], snapshot_version)
@@ -969,6 +977,46 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("does not match source", result.stderr)
 
+    def test_no_studio_wheel_skips_studio_bundle(self) -> None:
+        """The --no-studio flag parses cleanly and builds a standalone runtime wheel without Studio."""
+        with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
+            import build_runtime_wheel
+
+        default_args = build_runtime_wheel.parse_arguments(
+            ["--version", "9.8.7.dev0", "--outdir", "/tmp/out"]
+        )
+        self.assertFalse(default_args.no_studio)
+        standalone_args = build_runtime_wheel.parse_arguments(
+            ["--version", "9.8.7.dev0", "--outdir", "/tmp/out", "--no-studio"]
+        )
+        self.assertTrue(standalone_args.no_studio)
+
+        snapshot_version = "9.8.7.dev0"
+        with tempfile.TemporaryDirectory() as temporary:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/build_runtime_wheel.py"),
+                    "--version",
+                    snapshot_version,
+                    "--outdir",
+                    temporary,
+                    "--allow-version-override",
+                    "--no-isolation",
+                    "--no-studio",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            wheel = next(Path(temporary).glob("harnest-*.whl"))
+            with zipfile.ZipFile(wheel) as archive:
+                archived_paths = set(archive.namelist())
+        self.assertIn("harnest/__init__.py", archived_paths)
+        self.assertIn("harnest/units.py", archived_paths)
+        self.assertFalse(any(name.startswith("harnest_builder/") for name in archived_paths))
+
     def test_goreleaser_changelog_omits_commit_identity(self):
         config = load_yaml(".goreleaser.yaml")
 
@@ -1000,17 +1048,41 @@ class ReleaseWorkflowTests(unittest.TestCase):
         # The Go binary owns `harnest`; the bundled wheel is an internal runtime.
         self.assertNotIn("[project.scripts]", project)
 
-    def test_compiled_framework_extras_include_builtin_store_drivers(self):
-        project = tomllib.loads(
-            (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-        )["project"]["optional-dependencies"]
+    def test_optional_runtime_extras_are_isolated_from_minimal_framework_installs(self):
+        """Minimal framework extras omit optional store drivers, protocol SDKs, and OTel."""
 
-        # The CLI installs exactly one framework extra into every compiled
-        # environment, so both extras must carry all built-in store drivers.
-        for extra in ("adk", "langgraph", "all"):
-            requirements = project[extra]
-            self.assertTrue(any(value.startswith("asyncpg") for value in requirements))
-            self.assertTrue(any(value.startswith("redis") for value in requirements))
+        parsed = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        core_dependencies = parsed["project"]["dependencies"]
+        extras = parsed["project"]["optional-dependencies"]
+
+        def has_prefix(requirements: list[str], prefix: str) -> bool:
+            """Report whether any requirement string starts with the given distribution prefix."""
+
+            return any(value.startswith(prefix) for value in requirements)
+
+        # Core dependencies must not unconditionally pull optional protocol or telemetry stacks.
+        for package in ("a2a-sdk", "croniter", "opentelemetry-", "asyncpg", "redis"):
+            self.assertFalse(
+                has_prefix(core_dependencies, package),
+                f"unexpected core dependency prefix {package}",
+            )
+
+        # Default framework extras stay lean; store drivers live in their own extras.
+        for extra in ("adk", "langgraph"):
+            self.assertFalse(has_prefix(extras[extra], "asyncpg"))
+            self.assertFalse(has_prefix(extras[extra], "redis"))
+
+        # Dedicated extras carry each optional stack and are aggregated by the all extra.
+        expected = {
+            "postgres": "asyncpg",
+            "redis": "redis",
+            "a2a": "a2a-sdk",
+            "cron": "croniter",
+            "telemetry": "opentelemetry-sdk",
+        }
+        for extra, prefix in expected.items():
+            self.assertTrue(has_prefix(extras[extra], prefix))
+        self.assertIn("harnest[a2a,cron,telemetry,postgres,redis]", extras["all"])
 
     def test_base_runtime_includes_httpx_socks_transport(self):
         """Released installs support operator-provided SOCKS proxy environments."""

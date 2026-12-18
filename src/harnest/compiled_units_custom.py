@@ -144,8 +144,9 @@ def _declaration(root: Path, language: str, item: dict[str, Any]) -> UnitFile:
         raise CompiledUnitError(f"{language} unit descriptor needs a name")
     name = item["name"]
     kind = item.get("kind")
+    # Reject unknown unit kinds before writing declarations or binding callables.
     if not isinstance(kind, str) or kind not in _FOLDERS:
-        raise CompiledUnitError(f"{language} unit {name!r} must be a tool, task or cron")
+        raise CompiledUnitError(f"{language} unit {name!r} must be a tool, task, cron or hook")
     folder = _FOLDERS[kind]
     path = root / folder / (name + DESCRIPTOR_SUFFIX)
     unit_name(path, folder, name)
@@ -246,5 +247,5 @@ def programs(
         files = tuple(_declaration(root, language, item) for item in descriptors)
         command = _command(settings, program)
         key = json.dumps([digest, command, descriptors], sort_keys=True)
-        build = UnitBuild(language, key, command, tuple(descriptors), files)
+        build = UnitBuild(language, key, command, tuple(descriptors), files, binary=program)
         yield CustomProgram(build, program, relative, digest)

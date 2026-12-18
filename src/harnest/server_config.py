@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import math
 import os
 from pathlib import Path
@@ -55,7 +55,24 @@ class ServerLimits:
 class PlaygroundConfig:
     """Control whether the local agent playground is exposed."""
 
-    enabled: bool = True
+    # Compiled production artifacts keep Playground disabled unless explicitly opted in.
+    enabled: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class TLSServerConfig:
+    """Configure optional TLS and mutual-TLS settings for the standalone server."""
+
+    cert_file: str | None = None
+    key_file: str | None = None
+    ca_certs: str | None = None
+    client_auth: Literal["none", "optional", "required"] = "none"
+
+    @property
+    def enabled(self) -> bool:
+        """Report whether TLS serving is enabled by a configured certificate pair."""
+
+        return self.cert_file is not None and self.key_file is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,10 +82,13 @@ class ServerConfig:
     http: HTTPServerConfig = HTTPServerConfig()
     limits: ServerLimits = ServerLimits()
     playground: PlaygroundConfig = PlaygroundConfig()
+    tls: TLSServerConfig = field(default_factory=TLSServerConfig)
     live: bool = False
     agent_principal: Literal["optional", "required"] = "optional"
     openapi: bool = True
-    agui: bool = True
+    agui: bool = False
+    a2a: bool = False
+    framework_server: bool = False
 
     def with_overrides(
         self,
@@ -78,6 +98,10 @@ class ServerConfig:
         request_timeout_seconds: float | None = None,
         max_concurrent_requests: int | None = None,
         allow_remote: bool | None = None,
+        tls_cert_file: str | None = None,
+        tls_key_file: str | None = None,
+        tls_ca_certs: str | None = None,
+        tls_client_auth: Literal["none", "optional", "required"] | None = None,
     ) -> "ServerConfig":
         """Apply the compiled launcher's explicit operational overrides."""
 
@@ -97,15 +121,36 @@ class ServerConfig:
             ),
             allow_remote=self.http.allow_remote if allow_remote is None else allow_remote,
         )
-        return replace(self, http=_validate_http(http))
+        tls = _merge_tls_overrides(
+            self.tls,
+            cert_file=tls_cert_file,
+            key_file=tls_key_file,
+            ca_certs=tls_ca_certs,
+            client_auth=tls_client_auth,
+        )
+        return replace(self, http=_validate_http(http), tls=_validate_tls(tls))
 
 
 DEFAULT_SERVER_CONFIG = ServerConfig()
+_EMBEDDED_DEFAULT_SERVER_CONFIG = ServerConfig(live=True)
+_OPTIONAL_TLS_MISSING: Any = object()
+_LISTENER_ONLY_FIELDS = frozenset(
+    {
+        "http.port",
+        "http.allowRemote",
+        "tls.certFile",
+        "tls.keyFile",
+        "tls.caCerts",
+        "tls.clientAuth",
+    }
+)
 DEFAULT_SERVER_YAML = """apiVersion: harnest.dev/v1alpha1
 kind: Server
 openapi: true
-agui: true
+a2a: false
+agui: false
 live: false
+frameworkServer: false
 agentPrincipal: optional
 http:
   host: 127.0.0.1
@@ -116,7 +161,7 @@ http:
 limits:
   maxRequestBytes: 1MiB
 playground:
-  enabled: true
+  enabled: false
 """
 
 
@@ -155,6 +200,30 @@ def load_server_config(
 
     effective_environment = os.environ if environment is None else environment
     return _load_server_config(path, effective_environment)
+
+
+def load_app_server_config(
+    path: str | Path,
+    *,
+    environment: Mapping[str, str] | None = None,
+    explicit_fields: frozenset[str] = frozenset(),
+) -> ServerConfig:
+    """Load compiled server.yaml for in-process app embedding without listener-only env failures."""
+
+    config_path = Path(path)
+    # Artifacts compiled without server.yaml preserve the historical embedding defaults.
+    if not config_path.exists() and not config_path.is_symlink():
+        return _EMBEDDED_DEFAULT_SERVER_CONFIG
+    effective_environment = os.environ if environment is None else environment
+    # Listener-only fields and explicit caller overrides still pass template syntax
+    # validation without requiring unrelated deployment environment variables.
+    deferred_fields = _LISTENER_ONLY_FIELDS | frozenset(explicit_fields)
+    return _decode_config(
+        _read_yaml(config_path),
+        config_path,
+        effective_environment,
+        deferred_fields=deferred_fields,
+    )
 
 
 def validate_server_config_template(path: str | Path) -> None:
@@ -220,15 +289,35 @@ def _project_server_document(value: Any) -> dict[str, Any]:
 
     settings = _mapping(value, "config.yaml server")
     document = yaml.safe_load(DEFAULT_SERVER_YAML)
-    sections = {"http", "limits", "playground", "live", "agentPrincipal", "openapi", "agui"}
+    sections = {
+        "http",
+        "limits",
+        "playground",
+        "tls",
+        "live",
+        "agentPrincipal",
+        "openapi",
+        "agui",
+        "a2a",
+        "frameworkServer",
+    }
     _require_keys(dict.fromkeys(sections) | dict(settings), sections, "server")
-    for name, value in settings.items():
+    for name, item in settings.items():
         # Scalar policies replace defaults; structured sections merge supplied fields.
-        if name in {"live", "agentPrincipal", "openapi", "agui"}:
-            document[name] = value
+        if name in {
+            "live",
+            "agentPrincipal",
+            "openapi",
+            "agui",
+            "a2a",
+            "frameworkServer",
+        }:
+            document[name] = item
             continue
-        overrides = _mapping(value, f"server.{name}")
-        document[name] = document[name] | dict(overrides)
+        overrides = _mapping(item, f"server.{name}")
+        # Optional sections like tls are emitted only when explicitly configured.
+        base = document.get(name, {})
+        document[name] = base | dict(overrides)
     return document
 
 
@@ -278,20 +367,39 @@ def _read_config(path: Path, *, max_bytes: int | None = _MAX_CONFIG_BYTES) -> st
         raise ServerConfigError(f"read {path}: {exc}") from exc
 
 
+def _field_environment(
+    environment: Mapping[str, str] | None,
+    name: str,
+    deferred_fields: frozenset[str],
+) -> Mapping[str, str] | None:
+    """Withhold environment lookup for template-only or caller-overridden fields."""
+
+    # Returning None still validates exact ${NAME} syntax and literal types
+    # while skipping env resolution for fields this caller does not consume.
+    if environment is None or name in deferred_fields:
+        return None
+    return environment
+
+
 def _decode_config(
     value: Any,
     path: Path,
     environment: Mapping[str, str] | None,
+    *,
+    deferred_fields: frozenset[str] = frozenset(),
 ) -> ServerConfig:
     """Validate compiled policy while preserving defaults for existing documents."""
 
-    # Older compiled/authored server files exposed WebSockets unconditionally.
-    # New defaults explicitly include live: false and do not take this fallback.
+    # Older compiled/authored server files exposed WebSockets unconditionally;
+    # optional A2A, AG-UI, and native framework servers now require explicit opt-in.
     root = {
         "live": True,
         "agentPrincipal": "optional",
         "openapi": True,
-        "agui": True,
+        "agui": False,
+        "a2a": False,
+        "frameworkServer": False,
+        "tls": _OPTIONAL_TLS_MISSING,
         **_mapping(value, "server.yaml"),
     }
     _require_keys(
@@ -302,10 +410,13 @@ def _decode_config(
             "http",
             "limits",
             "playground",
+            "tls",
             "live",
             "agentPrincipal",
             "openapi",
             "agui",
+            "a2a",
+            "frameworkServer",
         },
         "server.yaml",
     )
@@ -316,13 +427,40 @@ def _decode_config(
             f"{root['apiVersion']!r}/{root['kind']!r}"
         )
     return ServerConfig(
-        http=_decode_http(root["http"], environment),
-        limits=_decode_limits(root["limits"], environment),
-        playground=_decode_playground(root["playground"], environment),
-        live=_resolved_boolean(root["live"], "live", environment),
+        http=_decode_http(root["http"], environment, deferred_fields=deferred_fields),
+        limits=_decode_limits(
+            root["limits"], environment, deferred_fields=deferred_fields
+        ),
+        playground=_decode_playground(
+            root["playground"], environment, deferred_fields=deferred_fields
+        ),
+        tls=_decode_tls(root["tls"], environment, deferred_fields=deferred_fields),
+        live=_resolved_boolean(
+            root["live"],
+            "live",
+            _field_environment(environment, "live", deferred_fields),
+        ),
         agent_principal=_agent_principal_mode(root["agentPrincipal"]),
-        openapi=_resolved_boolean(root["openapi"], "openapi", environment),
-        agui=_resolved_boolean(root["agui"], "agui", environment),
+        openapi=_resolved_boolean(
+            root["openapi"],
+            "openapi",
+            _field_environment(environment, "openapi", deferred_fields),
+        ),
+        agui=_resolved_boolean(
+            root["agui"],
+            "agui",
+            _field_environment(environment, "agui", deferred_fields),
+        ),
+        a2a=_resolved_boolean(
+            root["a2a"],
+            "a2a",
+            _field_environment(environment, "a2a", deferred_fields),
+        ),
+        framework_server=_resolved_boolean(
+            root["frameworkServer"],
+            "frameworkServer",
+            _field_environment(environment, "frameworkServer", deferred_fields),
+        ),
     )
 
 
@@ -339,7 +477,11 @@ def _agent_principal_mode(value: Any) -> Literal["optional", "required"]:
 def _decode_http(
     value: Any,
     environment: Mapping[str, str] | None,
+    *,
+    deferred_fields: frozenset[str] = frozenset(),
 ) -> HTTPServerConfig:
+    """Decode and validate the http section with per-field environment deferral."""
+
     data = _mapping(value, "http")
     _require_keys(
         data,
@@ -354,27 +496,37 @@ def _decode_http(
     )
     return _validate_http(
         HTTPServerConfig(
-            host=_resolved_text(data["host"], "http.host", environment),
+            host=_resolved_text(
+                data["host"],
+                "http.host",
+                _field_environment(environment, "http.host", deferred_fields),
+            ),
             port=_resolved_integer(
                 data["port"],
                 "http.port",
-                environment,
+                _field_environment(environment, "http.port", deferred_fields),
                 minimum=1,
                 maximum=65535,
             ),
             allow_remote=_resolved_boolean(
-                data["allowRemote"], "http.allowRemote", environment
+                data["allowRemote"],
+                "http.allowRemote",
+                _field_environment(environment, "http.allowRemote", deferred_fields),
             ),
             request_timeout_seconds=_resolved_number(
                 data["requestTimeoutSeconds"],
                 "http.requestTimeoutSeconds",
-                environment,
+                _field_environment(
+                    environment, "http.requestTimeoutSeconds", deferred_fields
+                ),
                 maximum=86400,
             ),
             max_concurrent_requests=_resolved_integer(
                 data["maxConcurrentRequests"],
                 "http.maxConcurrentRequests",
-                environment,
+                _field_environment(
+                    environment, "http.maxConcurrentRequests", deferred_fields
+                ),
                 minimum=1,
                 maximum=100000,
             ),
@@ -403,12 +555,20 @@ def _validate_http(config: HTTPServerConfig) -> HTTPServerConfig:
 def _decode_limits(
     value: Any,
     environment: Mapping[str, str] | None,
+    *,
+    deferred_fields: frozenset[str] = frozenset(),
 ) -> ServerLimits:
+    """Decode and validate the limits section with per-field environment deferral."""
+
     data = _mapping(value, "limits")
     _require_keys(data, {"maxRequestBytes"}, "limits")
     return ServerLimits(
         _resolved_byte_size(
-            data["maxRequestBytes"], "limits.maxRequestBytes", environment
+            data["maxRequestBytes"],
+            "limits.maxRequestBytes",
+            _field_environment(
+                environment, "limits.maxRequestBytes", deferred_fields
+            ),
         )
     )
 
@@ -416,11 +576,172 @@ def _decode_limits(
 def _decode_playground(
     value: Any,
     environment: Mapping[str, str] | None,
+    *,
+    deferred_fields: frozenset[str] = frozenset(),
 ) -> PlaygroundConfig:
+    """Decode and validate the playground section with per-field environment deferral."""
+
     data = _mapping(value, "playground")
     _require_keys(data, {"enabled"}, "playground")
     return PlaygroundConfig(
-        _resolved_boolean(data["enabled"], "playground.enabled", environment)
+        _resolved_boolean(
+            data["enabled"],
+            "playground.enabled",
+            _field_environment(
+                environment, "playground.enabled", deferred_fields
+            ),
+        )
+    )
+
+
+def _merge_tls_overrides(
+    current: TLSServerConfig,
+    *,
+    cert_file: str | None,
+    key_file: str | None,
+    ca_certs: str | None,
+    client_auth: Literal["none", "optional", "required"] | None,
+) -> TLSServerConfig:
+    """Merge explicit CLI TLS overrides on top of server.yaml TLS settings."""
+
+    return replace(
+        current,
+        cert_file=current.cert_file if cert_file is None else cert_file,
+        key_file=current.key_file if key_file is None else key_file,
+        ca_certs=current.ca_certs if ca_certs is None else ca_certs,
+        client_auth=current.client_auth if client_auth is None else client_auth,
+    )
+
+
+def _decode_tls(
+    value: Any,
+    environment: Mapping[str, str] | None,
+    *,
+    deferred_fields: frozenset[str] = frozenset(),
+) -> TLSServerConfig:
+    """Decode and validate the optional tls section with per-field environment deferral."""
+
+    # Omitted tls blocks default to plain HTTP without requiring an empty mapping.
+    if value is _OPTIONAL_TLS_MISSING:
+        return TLSServerConfig()
+    data = _mapping(value, "tls")
+    allowed = {"certFile", "keyFile", "caCerts", "clientAuth"}
+    unknown = sorted(set(data) - allowed)
+    # Fail closed on unrecognized keys so misspelled TLS settings are never ignored.
+    if unknown:
+        raise ServerConfigError(f"tls fields are invalid: unknown {unknown}")
+    cert_file = (
+        _resolved_text(
+            data["certFile"],
+            "tls.certFile",
+            _field_environment(environment, "tls.certFile", deferred_fields),
+        )
+        if "certFile" in data
+        else None
+    )
+    key_file = (
+        _resolved_text(
+            data["keyFile"],
+            "tls.keyFile",
+            _field_environment(environment, "tls.keyFile", deferred_fields),
+        )
+        if "keyFile" in data
+        else None
+    )
+    ca_certs = (
+        _resolved_text(
+            data["caCerts"],
+            "tls.caCerts",
+            _field_environment(environment, "tls.caCerts", deferred_fields),
+        )
+        if "caCerts" in data
+        else None
+    )
+    client_auth: Literal["none", "optional", "required"] = (
+        _resolved_client_auth(
+            data["clientAuth"],
+            "tls.clientAuth",
+            _field_environment(environment, "tls.clientAuth", deferred_fields),
+        )
+        if "clientAuth" in data
+        else "none"
+    )
+    return _validate_tls(
+        TLSServerConfig(
+            cert_file=cert_file,
+            key_file=key_file,
+            ca_certs=ca_certs,
+            client_auth=client_auth,
+        )
+    )
+
+
+def _resolved_client_auth(
+    value: Any,
+    name: str,
+    environment: Mapping[str, str] | None,
+) -> Literal["none", "optional", "required"]:
+    """Resolve a TLS clientAuth literal or exact ${ENV} reference."""
+
+    return _resolve_scalar(
+        value,
+        name,
+        environment,
+        placeholder="none",
+        expected="'none', 'optional', or 'required'",
+        parser=lambda item, _from_environment: _client_auth_mode(item, name),
+    )
+
+
+def _client_auth_mode(
+    value: Any, name: str
+) -> Literal["none", "optional", "required"]:
+    """Validate a TLS client authentication policy mode."""
+
+    # Narrow strictly to the three supported SSL verify modes.
+    if value == "none":
+        return "none"
+    if value == "optional":
+        return "optional"
+    if value == "required":
+        return "required"
+    raise ServerConfigError(f"{name} must be 'none', 'optional', or 'required'")
+
+
+def _optional_text(value: Any, name: str) -> str | None:
+    """Validate an optional string path field when supplied."""
+
+    # Preserve omitted TLS path fields while rejecting empty or non-string values.
+    if value is None:
+        return None
+    return _text(value, name)
+
+
+def _validate_tls(config: TLSServerConfig) -> TLSServerConfig:
+    """Enforce certificate pairing and mTLS invariants across YAML and CLI settings."""
+
+    cert_file = _optional_text(config.cert_file, "tls.certFile")
+    key_file = _optional_text(config.key_file, "tls.keyFile")
+    ca_certs = _optional_text(config.ca_certs, "tls.caCerts")
+    client_auth = _client_auth_mode(config.client_auth, "tls.clientAuth")
+    # Certificate and private key must always be paired so partial TLS fails closed.
+    if (cert_file is None) != (key_file is None):
+        raise ServerConfigError(
+            "tls.certFile and tls.keyFile must be configured together"
+        )
+    # Client certificate verification settings are meaningless without server TLS enabled.
+    if cert_file is None and (ca_certs is not None or client_auth != "none"):
+        raise ServerConfigError(
+            "tls.caCerts and tls.clientAuth require tls.certFile and tls.keyFile"
+        )
+    # Mandatory mTLS requires an explicit CA bundle to validate peer certificates.
+    if client_auth == "required" and ca_certs is None:
+        raise ServerConfigError("tls.clientAuth 'required' requires tls.caCerts")
+    return TLSServerConfig(
+        cert_file=cert_file,
+        key_file=key_file,
+        ca_certs=ca_certs,
+        client_auth=client_auth,
     )
 
 
@@ -650,7 +971,9 @@ __all__ = [
     "ServerConfig",
     "ServerConfigError",
     "ServerLimits",
+    "TLSServerConfig",
     "format_byte_size",
+    "load_app_server_config",
     "load_server_config",
     "materialize_server_config",
     "project_server_config_yaml",

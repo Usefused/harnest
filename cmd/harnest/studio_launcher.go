@@ -54,7 +54,7 @@ func (a *application) newStudioCommand() *cobra.Command {
 				return server.Process.Signal(os.Interrupt)
 			}
 			server.WaitDelay = 15 * time.Second
-			// Provisioning uses this interpreter; agent builds retain their locked runtimes.
+			// Studio CLI subcommands inherit this interpreter while agent builds retain their locked runtimes.
 			overrides := map[string]string{"HARNEST_PYTHON": python.Executable, "PYTHONDONTWRITEBYTECODE": "1"}
 			if python.Source == "Studio environment" {
 				overrides["PYTHONPATH"] = ""

@@ -1043,6 +1043,185 @@ class AgentRuntimePrincipalTests(unittest.IsolatedAsyncioTestCase):
             ["crm_get_customer", "crm_update_customer", "crm_export_customers"],
         )
 
+    async def test_adk_principal_and_before_model_compose_monotonically(self) -> None:
+        """Ensure ADK before_model sees only principal-allowed tools and cannot widen them."""
+        from dataclasses import replace
+        from harnest.lifecycle import LifecycleListener, ModelCallRequest, ModelLifecycleContext
+        from harnest.model_hooks import ModelLifecycleError, portable_model_extension
+
+        @tool
+        def public() -> str:
+            """Return public data."""
+            return "public"
+
+        @tool(permission="records.read")
+        def read_record() -> str:
+            """Read one record."""
+            return "read"
+
+        @tool(permission="records.write")
+        def write_record() -> str:
+            """Write one record."""
+            return "write"
+
+        seen_tools: list[tuple[str, ...] | None] = []
+
+        def narrow(ctx: ModelLifecycleContext, req: ModelCallRequest) -> ModelCallRequest:
+            """Record principal-filtered tools and hide write_record further."""
+            del ctx
+            seen_tools.append(req.tools)
+            return req.hide_tools("write_record")
+
+        _ADKProjectionModel.observed_tools.clear()
+        hooks = (LifecycleListener("before_model", narrow, 0, "narrow.py", 1, "narrow"),)
+        plugin = portable_model_extension(hooks, framework="adk")
+        agent = LlmAgent(
+            name="composed",
+            model=_ADKProjectionModel(model="composed"),
+            instruction="Answer without calling tools.",
+            tools=[public, read_record, write_record],
+        )
+        application = CompiledApplication(
+            name="composed",
+            framework="adk",
+            mode="managed",
+            target=agent,
+            framework_app=App(name="composed", root_agent=agent, plugins=[plugin]),
+        )
+        principal = AgentRuntimePrincipal.create(
+            permissions={"records.read", "records.write"}
+        )
+        driver = LifecycleRuntimeDriver(ADKRuntimeDriver(application), hooks)
+        try:
+            await driver.create_session(session_id="session-1", user_id="user-1", state={})
+            await driver.invoke(_request(principal))
+        finally:
+            await driver.close()
+
+        # before_model must never see principal-denied 'public', and the model sees only 'read_record'.
+        self.assertEqual(seen_tools, [("read_record", "write_record")])
+        self.assertEqual(_ADKProjectionModel.observed_tools, [("read_record",)])
+
+        # Attempting to re-expose principal-denied 'public' must fail closed with ModelLifecycleError.
+        widen_hooks = (
+            LifecycleListener(
+                "before_model",
+                lambda _ctx, req: replace(req, tools=("read_record", "public")),
+                0,
+                "widen.py",
+                1,
+                "widen",
+            ),
+        )
+        widen_plugin = portable_model_extension(widen_hooks, framework="adk")
+        widen_app = CompiledApplication(
+            name="composed",
+            framework="adk",
+            mode="managed",
+            target=agent,
+            framework_app=App(name="composed", root_agent=agent, plugins=[widen_plugin]),
+        )
+        widen_driver = LifecycleRuntimeDriver(ADKRuntimeDriver(widen_app), widen_hooks)
+        try:
+            await widen_driver.create_session(session_id="session-1", user_id="user-1", state={})
+            with self.assertRaises(RuntimeError) as raised:
+                await widen_driver.invoke(_request(principal))
+            # ADK PluginManager wraps plugin exceptions in RuntimeError preserving __cause__.
+            self.assertIsInstance(raised.exception.__cause__, ModelLifecycleError)
+            self.assertIn("public", str(raised.exception.__cause__))
+        finally:
+            await widen_driver.close()
+
+    async def test_langgraph_principal_and_before_model_compose_monotonically(self) -> None:
+        """Ensure LangGraph before_model sees only principal-allowed tools and cannot widen them."""
+        from dataclasses import replace
+        from harnest.lifecycle import LifecycleListener, ModelCallRequest, ModelLifecycleContext
+        from harnest.model_hooks import ModelLifecycleError, portable_model_extension
+
+        @tool
+        def public() -> str:
+            """Return public data."""
+            return "public"
+
+        @tool(permission="records.read")
+        def read_record() -> str:
+            """Read one record."""
+            return "read"
+
+        @tool(permission="records.write")
+        def write_record() -> str:
+            """Write one record."""
+            return "write"
+
+        seen_tools: list[tuple[str, ...] | None] = []
+
+        def narrow(ctx: ModelLifecycleContext, req: ModelCallRequest) -> ModelCallRequest:
+            """Record principal-filtered tools and hide write_record further."""
+            del ctx
+            seen_tools.append(req.tools)
+            return req.hide_tools("write_record")
+
+        _LangGraphProjectionModel.observed_tools.clear()
+        hooks = (LifecycleListener("before_model", narrow, 0, "narrow.py", 1, "narrow"),)
+        middleware = portable_model_extension(hooks, framework="langgraph")
+        definition = Agent(
+            name="composed",
+            model=_LangGraphProjectionModel(),
+            instruction="Answer without calling tools.",
+            tools=(public, read_record, write_record),
+        )
+        application = CompiledApplication(
+            name="composed",
+            framework="langgraph",
+            mode="managed",
+            target=build_agent(
+                definition, middleware=(middleware,), checkpointer=MemorySaver()
+            ),
+        )
+        principal = AgentRuntimePrincipal.create(
+            permissions={"records.read", "records.write"}
+        )
+        driver = LifecycleRuntimeDriver(LangGraphRuntimeDriver(application), hooks)
+        try:
+            await driver.create_session(session_id="session-1", user_id="user-1", state={})
+            await driver.invoke(_request(principal))
+        finally:
+            await driver.close()
+
+        # before_model must never see principal-denied 'public', and the model sees only 'read_record'.
+        self.assertEqual(seen_tools, [("read_record", "write_record")])
+        self.assertEqual(_LangGraphProjectionModel.observed_tools, [("read_record",)])
+
+        # Attempting to re-expose principal-denied 'public' must fail closed with ModelLifecycleError.
+        widen_hooks = (
+            LifecycleListener(
+                "before_model",
+                lambda _ctx, req: replace(req, tools=("read_record", "public")),
+                0,
+                "widen.py",
+                1,
+                "widen",
+            ),
+        )
+        widen_mw = portable_model_extension(widen_hooks, framework="langgraph")
+        widen_app = CompiledApplication(
+            name="composed",
+            framework="langgraph",
+            mode="managed",
+            target=build_agent(
+                definition, middleware=(widen_mw,), checkpointer=MemorySaver()
+            ),
+        )
+        widen_driver = LifecycleRuntimeDriver(
+            LangGraphRuntimeDriver(widen_app), widen_hooks
+        )
+        try:
+            await widen_driver.create_session(session_id="session-1", user_id="user-1", state={})
+            with self.assertRaisesRegex(ModelLifecycleError, "public"):
+                await widen_driver.invoke(_request(principal))
+        finally:
+            await widen_driver.close()
+
 
 if __name__ == "__main__":
     unittest.main()

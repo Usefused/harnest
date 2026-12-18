@@ -13,12 +13,14 @@ import (
 	"strings"
 
 	"harnest.dev/harnest/engine"
+	"harnest.dev/harnest/internal/agentpack"
 	"harnest.dev/harnest/internal/packbinary"
 )
 
 type runtimePackPlan struct {
 	Owners                []engine.Bundle
 	Python                string
+	Prune                 agentpack.PruneProfile
 	Requirements          []string
 	CompileRequirements   []string
 	Pins                  []string
@@ -113,10 +115,22 @@ func runtimePackInput(bundle engine.Bundle, plan runtimeDependencyPlan) (string,
 		return "", err
 	}
 	value := struct {
-		Python, Framework, Lock, Pack string
-		MCP                           bool
-		Requirements                  []string
-	}{bundle.Config.Spec.Runtime.Version, bundle.Config.Spec.Framework.Name, lock, plan.PackDigest, plan.HasMCP, uniqueSorted(requirements)}
+		Python, Framework, Lock, Pack              string
+		MCP, Cron, Postgres, Redis, A2A, Telemetry bool
+		Requirements                               []string
+	}{
+		bundle.Config.Spec.Runtime.Version,
+		bundle.Config.Spec.Framework.Name,
+		lock,
+		plan.PackDigest,
+		plan.HasMCP,
+		plan.HasCron,
+		plan.HasPostgres,
+		plan.HasRedis,
+		plan.HasA2A,
+		plan.HasTelemetry,
+		uniqueSorted(requirements),
+	}
 	data, err := json.Marshal(value)
 	if err != nil {
 		return "", err

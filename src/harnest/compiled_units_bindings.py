@@ -99,12 +99,21 @@ class UnitInvoker:
     host: HostServices | None = None
 
     async def invoke(
-        self, descriptor: UnitDescriptor, arguments: dict[str, Any], *, approvals: bool
+        self,
+        descriptor: UnitDescriptor,
+        arguments: dict[str, Any],
+        *,
+        approvals: bool,
+        timeout: float | None = None,
     ) -> Any:
         """Run one call, pausing for a human when the unit asks for approval."""
 
-        call = _call_context(descriptor, self._timeout(descriptor))
-        response = await self._send("invoke", descriptor, call, input=arguments)
+        effective_timeout = self._resolve_timeout(descriptor, timeout)
+        call = _call_context(descriptor, effective_timeout)
+        response = await self._send(
+            "invoke", descriptor, call, timeout=effective_timeout, input=arguments
+        )
+        # Only model-callable tools may pause for human approval; tasks, crons, and hooks fail fast.
         if "suspend" in response:
             if not approvals:
                 raise CompiledUnitError(
@@ -168,15 +177,23 @@ class UnitInvoker:
         return response["done"]
 
     async def _send(
-        self, op: str, descriptor: UnitDescriptor, call: dict[str, Any], **fields: Any
+        self,
+        op: str,
+        descriptor: UnitDescriptor,
+        call: dict[str, Any],
+        *,
+        timeout: float | None = None,
+        **fields: Any,
     ) -> dict[str, Any]:
         """Journal the unit reply before applying effects or parking for approval."""
         from ._journal import current
         from ._record_checkpoints import digest
 
+        effective_timeout = self._resolve_timeout(descriptor, timeout)
         active = current()
+        # Non-durable units or calls outside an active durability run talk to the runner directly.
         if active is None or not descriptor.options.get("durable"):
-            return await self._exchange(op, descriptor, call, fields)
+            return await self._exchange(op, descriptor, call, fields, effective_timeout)
         name = f"{descriptor.kind}.{descriptor.name}.{op}"
         key = active.position("unit", name)
         # Deferred effects use call_id as their idempotency key across process loss.
@@ -186,7 +203,7 @@ class UnitInvoker:
 
         async def exchange() -> dict[str, Any]:
             """Only commit a completed protocol boundary, leaving failures retryable."""
-            response = await self._exchange(op, descriptor, call, fields)
+            response = await self._exchange(op, descriptor, call, fields, effective_timeout)
             if "failed" in response or not ("done" in response or "suspend" in response):
                 await self._finish(descriptor, call, response)
             return response
@@ -194,14 +211,53 @@ class UnitInvoker:
         return await active.call("unit", key, name, exchange)
 
     async def _exchange(
-        self, op: str, descriptor: UnitDescriptor, call: dict[str, Any], fields: dict[str, Any]
+        self,
+        op: str,
+        descriptor: UnitDescriptor,
+        call: dict[str, Any],
+        fields: dict[str, Any],
+        timeout: float | None = None,
     ) -> dict[str, Any]:
         """Use the configured timeout for a live request to the language process."""
         request = make_request(op, descriptor.name, ctx=call, **fields)
         host = self.host.handle if self.host is not None else None
-        return await self.runner.call(request, self._timeout(descriptor), host)
+        return await self.runner.call(request, self._resolve_timeout(descriptor, timeout), host)
+
+    def with_exec_runner(self) -> UnitInvoker:
+        """Return an exec-mode invoker sharing command, env, and callbacks for sync one-shot calls."""
+
+        # Reuse the current invoker directly when it already runs in stateless exec mode.
+        if self.runner.mode == "exec":
+            return self
+        environment = dict(self.runner._environment)
+        environment["HARNEST_UNIT_MODE"] = "exec"
+        exec_runner = UnitRunner(
+            self.runner.command,
+            mode="exec",
+            max_concurrency=1,
+            environment=environment,
+            root=self.runner._root,
+        )
+        return UnitInvoker(
+            runner=exec_runner,
+            effects=self.effects,
+            default_timeout=self.default_timeout,
+            host=self.host,
+        )
+
+    def _resolve_timeout(self, descriptor: UnitDescriptor, override: float | None) -> float:
+        """Prefer an explicit per-call timeout over descriptor and runner defaults."""
+
+        # An explicit caller timeout wins when provided and strictly positive.
+        if override is not None:
+            if override <= 0:
+                raise CompiledUnitError("unit call timeout must be positive")
+            return float(override)
+        return self._timeout(descriptor)
 
     def _timeout(self, descriptor: UnitDescriptor) -> float:
+        """Return the descriptor's timeout_seconds option or the runner default."""
+
         configured = descriptor.options.get("timeout_seconds")
         return (
             float(configured)
@@ -322,7 +378,8 @@ def tool_callable(descriptor: UnitDescriptor, invoker: UnitInvoker) -> Callable[
     governed = register(description=descriptor.description)(_callable(descriptor, invoker, approvals=True))
     approval = descriptor.options.get("approval")
     if isinstance(approval, str) and approval.strip():
-        return require_human_approval(message=approval)(governed)
+        on_deny = descriptor.options.get("on_deny", "tell_model")
+        return require_human_approval(message=approval, on_deny=on_deny)(governed)
     return governed
 
 

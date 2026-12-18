@@ -13,7 +13,7 @@ from typing import Any, Mapping
 
 from ... import runtime as _runtime
 from ...runtime import AgentRuntimeError
-from ...runtime_auth import Authenticator, install_authentication
+from ...runtime_auth import Authenticator
 from ..base import RuntimeSessions
 
 
@@ -212,6 +212,50 @@ def _build_adk_api_server(
     )
     return app
 
+def _ensure_healthz_route(app: Any) -> None:
+    """Expose /healthz on native framework servers that do not already register it."""
+
+    if any(getattr(route, "path", None) == "/healthz" for route in app.routes):
+        return
+
+    @app.get("/healthz", include_in_schema=False)
+    async def health() -> dict[str, str]:
+        """Expose a dependency-free process liveness signal."""
+
+        return {"status": "ok"}
+
+
+def _attach_native_driver_lifecycle(app: Any, driver: Any) -> None:
+    """Start and close the compiled pipeline inside the native framework's lifespan."""
+
+    # Record the runtime driver so _build_fastapi_app populates app.state.harnest.
+    if hasattr(app, "state"):
+        app.state._harnest_driver = driver
+    original_lifespan = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def lifespan(application: Any) -> AsyncIterator[None]:
+        """Own pipeline startup and cleanup around the native server lifespan."""
+
+        from ...runtime_pipeline import start_runtime_pipeline
+
+        try:
+            await start_runtime_pipeline(driver)
+            async with original_lifespan(application):
+                try:
+                    yield
+                finally:
+                    # FastAPI skips shutdown handlers when a custom lifespan
+                    # owns the app, so cleanup must occur before it exits.
+                    await driver.close()
+        except BaseException:
+            # Startup failures before yield must still reclaim partial acquisitions.
+            await driver.close()
+            raise
+
+    app.router.lifespan_context = lifespan
+
+
 def _build_native_adk_app(
     artifact: str | Path,
     *,
@@ -219,25 +263,32 @@ def _build_native_adk_app(
     bind_host: str,
     card: Mapping[str, Any],
     sessions: RuntimeSessions,
-    request_timeout: float,
-    max_concurrency: int,
-    max_request_bytes: int,
-    playground_enabled: bool,
-    openapi_enabled: bool,
-    live_enabled: bool,
-    agui_enabled: bool,
-    agent_principal_required: bool,
-    authenticator: Authenticator | None,
-    telemetry_exporter_factories: Any,
+    request_timeout: float = 300,
+    max_concurrency: int = 8,
+    max_request_bytes: int = 1024 * 1024,
+    playground_enabled: bool = False,
+    openapi_enabled: bool = True,
+    live_enabled: bool = False,
+    agui_enabled: bool = False,
+    a2a_enabled: bool = False,
+    agent_principal_required: bool = False,
+    authenticator: Authenticator | None = None,
+    telemetry_exporter_factories: Any = (),
 ) -> tuple[Any, Any]:
-    """Apply neutral transport and API-documentation policy to native ADK routes."""
+    """Serve ADK's native FastAPI app with process safety, auth, and lifecycle only.
 
-    from ...neutral_runtime import create_neutral_router
-    from ...feedback_runtime import configure_feedback
+    Opting into ``frameworkServer: true`` replaces Harnest's modular neutral
+    server rather than merging both route tables, so ``harnest._http``,
+    Playground, A2A, AG-UI, feedback, and online eval routes are never imported
+    or mounted here.
+    """
+
+    # Neutral-only transport, UI, and principal flags do not apply to framework-native servers.
+    del request_timeout, max_concurrency, playground_enabled
+    del agui_enabled, a2a_enabled, agent_principal_required
+
+    from ...runtime_auth import install_authentication
     from ...runtime_openapi import configure_openapi
-    from ...http_lifecycle import install_http_lifecycle
-    from ...playground import create_playground_router
-    from ...playground_studio import PlaygroundStudioService
     from ...server_limits import install_request_size_limit
     from ...server_transports import install_live_policy
     from ...telemetry import configure_observability
@@ -250,71 +301,19 @@ def _build_native_adk_app(
         session_service=sessions.framework_service,
         manage_credential_provider=False,
     )
+    _ensure_healthz_route(app)
     driver = _runtime._runtime_driver(
         application,
         card=card,
-        extra_endpoints={"adkRun": "/run", "adkRunSse": "/run_sse"},
         sessions=sessions,
     )
-    pipeline_driver = driver
-    from ..._eval_components import production_driver
-    from ..._learning_runtime import with_skill_learning
+    _attach_native_driver_lifecycle(app, driver)
+    if application.lifecycle_extensions:
+        from ...http_lifecycle import install_http_lifecycle
 
-    # Capture wraps the request path only; evals and startup keep the raw
-    # driver so eval runs are never captured as production traffic.
-    driver, online = production_driver(
-        with_skill_learning(driver, application), application.lifecycle_extensions, application.custom_stores
-    )
-    trace_store = None
-    if playground_enabled:
-        from ...playground_trace import (
-            PlaygroundTraceRuntimeDriver,
-            PlaygroundTraceStore,
-        )
-
-        trace_store = PlaygroundTraceStore()
-        driver = PlaygroundTraceRuntimeDriver(driver, trace_store)
-        from ...playground_connectors import PlaygroundConnectorsService
-        from ...playground_eval import PlaygroundEvalService
-        from ...playground_mcp import PlaygroundMCPService
-
-        eval_service = PlaygroundEvalService(
-            artifact,
-            application,
-            pipeline_driver,
-        )
-        app.router.routes.extend(
-            create_playground_router(
-                trace_store, eval_service, openapi_enabled=openapi_enabled,
-                mcp_service=PlaygroundMCPService(Path(artifact) / "source", application.framework),
-                studio_service=PlaygroundStudioService(Path(artifact) / "source", mode=application.mode, framework=application.framework),
-                connectors_service=PlaygroundConnectorsService(),
-                work_driver=pipeline_driver,
-            ).routes
-        )
-    neutral = create_neutral_router(
-        driver,
-        request_timeout=request_timeout,
-        max_concurrency=max_concurrency,
-        max_request_bytes=max_request_bytes,
-        live_enabled=live_enabled,
-        agui_enabled=agui_enabled,
-        agent_principal_required=agent_principal_required,
-        asset_store=application.asset_store,
-        asset_stores=application.asset_stores,
-        a2a_task_store=_runtime._a2a_task_store(application),
-        http_routes=application.http_routes,
-        lifecycle_extensions=application.lifecycle_extensions,
-        online=online,
-        feedback=configure_feedback(
-            app, driver.info.id, application.lifecycle_extensions, application.custom_stores,
-            authenticator, playground_enabled,
-        ),
-    )
-    # ADK owns a flat public route table, so preserve it when adding neutral APIs.
-    app.router.routes.extend(neutral.routes)
-    _runtime._attach_driver_lifecycle(app, driver, startup_driver=pipeline_driver, online=online)
-    install_http_lifecycle(app, application.lifecycle_extensions)
+        install_http_lifecycle(app, application.lifecycle_extensions)
+    # Install security middleware innermost-to-outermost: auth wraps HTTP lifecycle,
+    # while request size limits and disabled-WebSocket policy wrap outermost.
     install_authentication(app, authenticator)
     install_request_size_limit(app, max_request_bytes)
     install_live_policy(app, live_enabled)

@@ -40,9 +40,9 @@ _NATIVE_CONTENT_FIELD_NAMES = _BINARY_FIELD_NAMES | {
 
 
 def session_payload(session: SessionRecord) -> dict[str, Any]:
-    """Render the complete neutral record without flattening native metadata."""
+    """Render the complete neutral record without flattening native metadata or leaking server_state."""
 
-    return {
+    payload: dict[str, Any] = {
         "id": session.id,
         "userId": session.user_id,
         "state": dict(session.state),
@@ -55,6 +55,13 @@ def session_payload(session: SessionRecord) -> dict[str, Any]:
         "updatedAt": session.updated_at,
         "metadata": dict(session.metadata),
     }
+    # Omit expiresAt for non-expiring sessions to preserve exact JSON payloads for legacy callers.
+    if session.expires_at is not None:
+        payload["expiresAt"] = session.expires_at
+    # Omit hidden when false to preserve exact JSON payloads for visible sessions.
+    if session.hidden:
+        payload["hidden"] = True
+    return payload
 
 
 def session_message_payload(message: SessionMessage) -> dict[str, Any]:

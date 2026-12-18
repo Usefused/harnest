@@ -164,7 +164,7 @@ func TestMergedEnvironmentForOSHandlesWindowsCaseAndDriveVars(t *testing.T) {
 	}
 }
 
-// TestUVEnvironmentForOSEnablesWindowsSystemCertsByDefault verifies Windows defaults UV_SYSTEM_CERTS=true without clobbering opt-outs.
+// TestUVEnvironmentForOSEnablesWindowsSystemCertsByDefault verifies Windows and macOS default UV_SYSTEM_CERTS=true without clobbering opt-outs.
 func TestUVEnvironmentForOSEnablesWindowsSystemCertsByDefault(t *testing.T) {
 	env := map[string]string{}
 	sys := defaultSystem()
@@ -175,15 +175,23 @@ func TestUVEnvironmentForOSEnablesWindowsSystemCertsByDefault(t *testing.T) {
 	if !strings.Contains(winDefault, "UV_SYSTEM_CERTS=true") {
 		t.Fatalf("expected UV_SYSTEM_CERTS=true on Windows, got:\n%s", winDefault)
 	}
+	macDefault := strings.Join(app.uvEnvironmentForOS("darwin", nil, nil), "\n")
+	if !strings.Contains(macDefault, "UV_SYSTEM_CERTS=true") {
+		t.Fatalf("expected UV_SYSTEM_CERTS=true on macOS, got:\n%s", macDefault)
+	}
 	linuxDefault := strings.Join(app.uvEnvironmentForOS("linux", nil, nil), "\n")
 	if strings.Contains(linuxDefault, "UV_SYSTEM_CERTS=") {
 		t.Fatalf("unexpected UV_SYSTEM_CERTS on Linux:\n%s", linuxDefault)
 	}
-	// Honor an explicit caller opt-out cleanly.
+	// Honor an explicit caller opt-out cleanly on both Windows and macOS.
 	env["UV_SYSTEM_CERTS"] = "false"
 	winOptOut := strings.Join(app.uvEnvironmentForOS("windows", []string{"UV_SYSTEM_CERTS=false"}, nil), "\n")
 	if !strings.Contains(winOptOut, "UV_SYSTEM_CERTS=false") || strings.Contains(winOptOut, "UV_SYSTEM_CERTS=true") {
-		t.Fatalf("expected explicit UV_SYSTEM_CERTS=false to be preserved, got:\n%s", winOptOut)
+		t.Fatalf("expected explicit UV_SYSTEM_CERTS=false to be preserved on Windows, got:\n%s", winOptOut)
+	}
+	macOptOut := strings.Join(app.uvEnvironmentForOS("darwin", []string{"UV_SYSTEM_CERTS=false"}, nil), "\n")
+	if !strings.Contains(macOptOut, "UV_SYSTEM_CERTS=false") || strings.Contains(macOptOut, "UV_SYSTEM_CERTS=true") {
+		t.Fatalf("expected explicit UV_SYSTEM_CERTS=false to be preserved on macOS, got:\n%s", macOptOut)
 	}
 }
 

@@ -23,7 +23,7 @@ from .skills import (
     SkillPage,
     SkillSource,
     SkillValidationError,
-    _rank_skill_descriptors,
+    rank_skill_descriptors,
 )
 from .tool_lifecycle import ToolCallRequest, ToolLifecycleContext
 from .tracing import current_trace_ids
@@ -92,7 +92,7 @@ class LearnedSource(SkillSource):
             item.document().descriptor for item in await self._visible(context)
         )
         if query:
-            items = _rank_skill_descriptors(items, query)
+            items = rank_skill_descriptors(items, query)
         end = index + limit
         return SkillPage(items[index:end], str(end) if end < len(items) else None)
 

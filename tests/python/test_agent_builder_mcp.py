@@ -143,23 +143,6 @@ class StudioMCPTests(unittest.TestCase):
         self.assertTrue((owner / 'mcp/fused.py').exists())
         self.assertEqual(ManagementClient.tokens, 0)
 
-    def test_deployment_bindings_preserve_unrelated_services(self):
-        """Generated connections add secret references without changing service topology."""
-        import yaml
-        manifest = {"version": 1, "name": "sample", "backend": "local", "agents": {
-            "main": {"image": "example:latest", "healthcheck": {"command": ["true"]},
-                     "environment": {"EXISTING": "kept"}}}, "services": {}}
-        (self.project / "harnest-deployment.yaml").write_text(yaml.safe_dump(manifest))
-        response = self.plan(kind="http", url="https://example.test/mcp", bearer="deployment-secret")
-        self.assertEqual(response.status_code, 200, response.text)
-        review = response.json()
-        after = yaml.safe_load(review["files"][1]["text"])
-        environment = after["agents"]["main"]["environment"]
-        self.assertEqual(environment["EXISTING"], "kept")
-        for name in review["connection"]["credential_variables"]:
-            self.assertEqual(environment[name], {"secret": name})
-        self.assertNotIn("deployment-secret", json.dumps(review))
-
     def test_owner_change_and_symlink_storage_fail_closed(self):
         """Review ownership and credential paths remain bound to their original local objects."""
         review = self.plan().json()

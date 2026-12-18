@@ -53,6 +53,15 @@ Authentication listeners form an ordered pipeline. A later listener receives
 the current principal and may return a replacement with the same `user_id`.
 Changing an established identity fails closed.
 
+To read verified caller identity inside lifecycle hooks or custom `SessionStore`
+implementations where no HTTP connection is passed, call
+`harnest.auth.active_principal()`. Unlike `principal_for(connection)` (which
+defaults to `ANONYMOUS_USER_ID` and carries the route principal),
+`active_principal()` returns `None` outside an active authenticated
+request/continuation and returns a credential-stripped `AuthPrincipal`
+containing only `user_id` and frozen `claims` so secret `Credential` objects
+remain scoped to `CredentialProvider` and `context.credentials`.
+
 ## Resolve a downstream credential
 
 Declare one optional root provider:

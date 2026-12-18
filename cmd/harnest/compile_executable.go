@@ -21,6 +21,14 @@ import (
 type executableOptions struct {
 	runtime, format string
 	embed           bool
+	python          packPythonOptions
+}
+
+// hasPythonOverrides reports whether any local CPython or mirror flag was passed explicitly.
+func (o executableOptions) hasPythonOverrides() bool {
+	return strings.TrimSpace(o.python.root) != "" ||
+		strings.TrimSpace(o.python.archive) != "" ||
+		strings.TrimSpace(o.python.mirror) != ""
 }
 
 // enabled keeps existing directory compilation backward compatible.
@@ -36,7 +44,11 @@ func (o executableOptions) validate() error {
 	if o.format == "directory" && (o.runtime != "" || o.embed) {
 		return fmt.Errorf("--runtime and --embed-runtime require executable output")
 	}
-	return nil
+	// Reject CPython pack-building flags when building a directory or attaching a prebuilt runtime pack.
+	if o.hasPythonOverrides() && (!o.enabled() || o.runtime != "") {
+		return fmt.Errorf("--python-root, --python-archive, and --python-mirror require --format executable without --runtime")
+	}
+	return o.python.validate()
 }
 
 // compileExecutable validates the agent against an attached pack without copying dependencies by default.
@@ -193,9 +205,11 @@ func (a *application) compileWithNewPack(command *cobra.Command, source, output,
 	if err != nil {
 		return err
 	}
-	if err = a.buildRuntimePack(command, runtimePackOptions{agents: []string{source}, output: options.runtime, store: store}); err != nil {
+	if err = a.buildRuntimePack(command, runtimePackOptions{agents: []string{source}, output: options.runtime, store: store, python: options.python}); err != nil {
 		return err
 	}
+	// Clear pack-only Python overrides before recursing into compileExecutable with the freshly built pack.
+	options.python = packPythonOptions{}
 	return a.compileExecutable(command, source, output, entrypoint, options)
 }
 

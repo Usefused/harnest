@@ -198,6 +198,46 @@ class SessionContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("never-log-this", rendered)
         self.assertFalse(any(hasattr(record, "user_id") for record in logs.records))
 
+    async def test_server_state_accessors_audit_and_reject_private_key_via_public_api(
+        self,
+    ) -> None:
+        """Verify context.session server_state helpers remain isolated from public app data."""
+        active = _agent_context()
+        with activate_context(active), self.assertLogs(
+            "harnest.agent.session.audit", level="INFO"
+        ) as logs:
+            async with self.store.acquire(
+                session_id="session-1", user_id="user-1"
+            ) as lease:
+                with activate_session_context(
+                    lease,
+                    framework="langgraph",
+                    invocation_id="invocation-1",
+                ):
+                    await session.set("public_note", "visible")
+                    await session.set_server("client_type", "cli")
+                    await session.set_server("secret_tag", "never-log-me")
+                    self.assertEqual(await session.get_server("client_type"), "cli")
+                    self.assertEqual(
+                        dict(await session.server_snapshot()),
+                        {"client_type": "cli", "secret_tag": "never-log-me"},
+                    )
+                    self.assertTrue(await session.delete_server("secret_tag"))
+                    self.assertFalse(await session.delete_server("secret_tag"))
+                    self.assertIsNone(await session.get_server("secret_tag"))
+                    # Public session APIs must still block the private server_state key.
+                    with self.assertRaisesRegex(SessionDataError, "reserved"):
+                        await session.get("_harnest_server_state")
+                    with self.assertRaisesRegex(SessionDataError, "reserved"):
+                        await session.set("_harnest_server_state", {})
+        revoke_context(active)
+
+        stored = await self.store.get(session_id="session-1", user_id="user-1")
+        self.assertEqual(dict(stored.application_data), {"public_note": "visible"})
+        self.assertEqual(dict(stored.server_state), {"client_type": "cli"})
+        rendered = " ".join(record.getMessage() for record in logs.records)
+        self.assertNotIn("never-log-me", rendered)
+
 
 class FrameworkSessionIsolationTests(unittest.IsolatedAsyncioTestCase):
     async def test_adk_event_replacement_preserves_application_data(self):
@@ -236,6 +276,36 @@ class FrameworkSessionIsolationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stored.application_data["private-note"], "not-for-the-model")
         self.assertEqual(projected.state, {"count": 2})
         self.assertNotIn("private-note", projected.state)
+        await store.close()
+
+    async def test_adk_append_event_preserves_server_state(self) -> None:
+        """ADK event commits must never clobber or project server_state."""
+        store = InMemorySessionStore()
+        await store.start()
+        service = create_adk_session_service(store)
+        native = await service.create_session(
+            app_name="support",
+            user_id="user-1",
+            session_id="session-1",
+            state={"count": 1},
+            server_state={"client_type": "cli"},
+        )
+        await service.append_event(
+            native,
+            Event(
+                invocation_id="invocation-1",
+                author="agent",
+                actions=EventActions(state_delta={"count": 2}),
+            ),
+        )
+        stored = await store.get(session_id="session-1", user_id="user-1")
+        projected = await service.get_session(
+            app_name="support", user_id="user-1", session_id="session-1"
+        )
+        self.assertEqual(dict(stored.server_state), {"client_type": "cli"})
+        self.assertEqual(dict(stored.application_data), {})
+        self.assertEqual(projected.state, {"count": 2})
+        self.assertNotIn("_harnest_server_state", projected.state)
         await store.close()
 
     async def test_langgraph_replacement_preserves_unprojected_application_data(self):
@@ -282,6 +352,54 @@ class FrameworkSessionIsolationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("private-result", target.inputs[0])
         self.assertEqual(stored.state["counter"], 2)
+        await driver.close()
+
+    async def test_langgraph_invoke_preserves_server_state_and_omits_from_metadata(
+        self,
+    ) -> None:
+        """LangGraph state replacement must preserve server_state and never expose it in metadata."""
+        langchain_core = ModuleType("langchain_core")
+        langchain_core.__path__ = []
+        messages = ModuleType("langchain_core.messages")
+        messages.HumanMessage = _HumanMessage
+        target = _SessionWritingGraph()
+        application = CompiledApplication(
+            name="support",
+            framework="langgraph",
+            mode="advanced",
+            target=target,
+            kind="advanced",
+        )
+        store = InMemorySessionStore()
+        driver = LangGraphRuntimeDriver(application, session_store=store)
+        await driver.create_session(
+            session_id="session-1",
+            user_id="user-1",
+            state={"counter": 1},
+            server_state={"client_type": "cli"},
+        )
+        active = _agent_context()
+        request = InvocationRequest(
+            input="hello",
+            user_id="user-1",
+            session_id="session-1",
+            invocation_id="invocation-1",
+            metadata={},
+            state_delta={},
+        )
+
+        with patch.dict(
+            "sys.modules",
+            {"langchain_core": langchain_core, "langchain_core.messages": messages},
+        ), activate_context(active):
+            await driver.invoke(request)
+        revoke_context(active)
+
+        public = await driver.get_session(session_id="session-1", user_id="user-1")
+        self.assertEqual(dict(public.server_state), {"client_type": "cli"})
+        self.assertEqual(dict(public.application_data), {"private-result": {"status": "ready"}})
+        self.assertNotIn("_harnest_server_state", public.metadata.get("langgraph", {}))
+        self.assertNotIn("client_type", str(public.metadata))
         await driver.close()
 
 

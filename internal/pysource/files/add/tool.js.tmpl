@@ -1,0 +1,11 @@
+import { s, tool } from "@harnest/unit";
+
+export default tool({
+  description: "Handle one {{words .Name}} request.",
+  input: {
+    request: s.string("What to handle"),
+  },
+  async run(ctx, input) {
+    return { result: input.request };
+  },
+});

@@ -178,12 +178,14 @@ class StreamingTransportTests(unittest.TestCase):
 
     def test_agui_refuses_or_grants_like_responses(self):
         refused = FakeDriver()
-        with TestClient(_app(refused, required=True)) as client:
+        with TestClient(_app(refused, required=True, agui_enabled=True)) as client:
             self.assertEqual(self._agui(client).status_code, 403)
         self.assertEqual(refused.sessions, {})
 
         granted = _projecting(FakeDriver())
-        with TestClient(_app(granted, grant=_grant_by_user, required=True)) as client:
+        with TestClient(
+            _app(granted, grant=_grant_by_user, required=True, agui_enabled=True)
+        ) as client:
             self.assertEqual(self._agui(client).status_code, 200)
         self.assertEqual(
             granted.invocations[-1].agent_principal.permissions,
@@ -237,7 +239,7 @@ class A2ARouteTests(unittest.TestCase):
 
     def test_a2a_refuses_when_nothing_can_grant(self):
         driver = _a2a_driver(binding="JSONRPC")
-        with TestClient(_app(driver, required=True)) as client:
+        with TestClient(_app(driver, required=True, a2a_enabled=True)) as client:
             response = self._send(client)
 
         self.assertEqual(response.status_code, 403)
@@ -245,7 +247,9 @@ class A2ARouteTests(unittest.TestCase):
 
     def test_a2a_tasks_carry_the_granted_principal(self):
         driver = _projecting(_a2a_driver(binding="JSONRPC"))
-        with TestClient(_app(driver, grant=_grant_by_user, required=True)) as client:
+        with TestClient(
+            _app(driver, grant=_grant_by_user, required=True, a2a_enabled=True)
+        ) as client:
             response = self._send(client)
 
         self.assertEqual(response.status_code, 200, response.text)
@@ -257,7 +261,12 @@ class A2ARouteTests(unittest.TestCase):
 
     def test_a2a_hook_denial_never_invokes_the_agent(self):
         driver = _a2a_driver(binding="JSONRPC")
-        app = _app(driver, grant=lambda connection, principal: None, required=True)
+        app = _app(
+            driver,
+            grant=lambda connection, principal: None,
+            required=True,
+            a2a_enabled=True,
+        )
         with TestClient(app) as client:
             response = self._send(client)
 

@@ -293,6 +293,7 @@ class OnlineTests(unittest.TestCase):
                 custom_stores={"quality": self.store},
                 authenticator=Auth(),
                 playground_enabled=False,
+                live_enabled=True,
             )
 
     def test_discovery_and_invalid_settings(self):

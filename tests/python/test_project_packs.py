@@ -631,7 +631,8 @@ class ProjectPackIntegrationTests(unittest.TestCase):
         self.assertEqual(preview.returncode, 0, preview.stderr)
         plan = json.loads(preview.stdout)
         self.assertTrue(plan['changes'])
-        self.assertTrue(any('Breaking change' in warning for warning in plan['warnings']))
+        # This agent was created with the current pack system.
+        self.assertFalse(any('Breaking change' in warning for warning in plan['warnings']))
         self.assertIn('owner:', (self.root / 'acme-agent.yaml').read_text())
         applied = subprocess.run([*harnest, 'upgrade', str(self.root), '--pack', str(EXAMPLE), '--apply'], env=env, capture_output=True, text=True)
         self.assertEqual(applied.returncode, 0, applied.stderr)

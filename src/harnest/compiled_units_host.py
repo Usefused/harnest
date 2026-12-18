@@ -26,7 +26,9 @@ class HostServices:
     def bind_tools(self, tools: Mapping[str, Callable[..., Any]]) -> None:
         """Let units call the agent's tools by name, in any language."""
 
-        self._tools = dict(tools)
+        from .tool_lifecycle import awaitable_tool
+
+        self._tools = {name: awaitable_tool(function) for name, function in tools.items()}
 
     async def handle(self, call: Mapping[str, Any]) -> Any:
         """Run one call and return its JSON-serialisable result."""

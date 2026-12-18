@@ -20,7 +20,7 @@ import re
 import shutil
 import sys
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import wraps
 from importlib.machinery import ModuleSpec
@@ -30,11 +30,17 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping, Sequence, Ty
 
 if TYPE_CHECKING:
     from ._learning_config import SkillPolicy
+    from .compiled_units import CompiledUnits, UnitCompilation
     from .durability import DurabilityStore
     from ._durability_config import RunPolicy
     from .learning import SkillLearning
     from .lifecycle import LifecycleListener
 
+from ._compile_state import (
+    _COMPILING as _COMPILING,
+    _compile_scope as _compile_scope,
+    is_compiling as is_compiling,
+)
 from .agent import AgentDefinition, _AdvancedAgentDefinition
 from .authoring_errors import authoring_guidance, folder_entry_error, inactive_entry_hint
 from .application import CompiledApplication
@@ -51,15 +57,6 @@ from .cron import CompiledCron, Cron
 from .cron import _registration_for as cron_registration_for
 from .compile_selection import read_compile_selection, write_compile_report
 from .compile_source import compile_source_paths
-from .compiled_units import (
-    CompiledUnitError,
-    CompiledUnits,
-    UnitCompilation,
-    compiled_suffixes,
-    copy_built_units,
-    load_compiled_units,
-    unit_compilation,
-)
 from .frameworks.base import (
     AdvancedTargetError,
     Capability,
@@ -108,7 +105,11 @@ from .sandbox_catalog import (
     SandboxCatalogError, current_sandbox_catalog, independent_sandbox_catalog, resolve_sandbox_assignments,
     sandbox_catalog_scope,
 )
-from .server_config import SERVER_CONFIG_FILENAME, project_server_config_yaml
+from .server_config import (
+    SERVER_CONFIG_FILENAME,
+    load_server_config,
+    project_server_config_yaml,
+)
 from .skills import (
     FilesystemSkillSource,
     SkillRegistry,
@@ -119,6 +120,7 @@ from .skills import (
     scoped_skill_sources,
 )
 from .source_tree import ignored_source_path
+from .stored_media_view import VIEW_STORED_FILE, view_tool_for
 from .application_layout import ApplicationLayoutError, lifecycle_directory
 from .task import CompiledTask, registration_for as task_registration_for
 
@@ -158,6 +160,8 @@ _EXTENSION_PHASE_CAPABILITIES = {
     "after_tool": "lifecycle.tool",
     "on_tool_error": "lifecycle.tool",
     "http_scope": "lifecycle.http",
+    "before_create_session": "lifecycle.session",
+    "before_list_sessions": "lifecycle.session",
     "session_created": "lifecycle.session",
     "before_http": "lifecycle.http",
     "after_http": "lifecycle.http",
@@ -322,35 +326,39 @@ def compile_application(
             _bundle_library(anchor.parent),
             independent_sandbox_catalog(),
         ):
-            # Extensions share the agent interpreter and may import application
-            # helpers, so the authored namespace must exist before extension.py.
-            activated_extensions = _activate_bundle_extensions(extension_descriptors)
-            module, value = _load_export(anchor, export_name)
-            if mode == "advanced":
-                return _compile_advanced_application(
+            # Bind loaded compiled units before importing extensions or agent.py so
+            # private hook calls and binary lookups work at module import time.
+            compiled_units = _load_initial_units(anchor.parent, mode=mode)
+            with _optional_bind_active_units(compiled_units):
+                # Extensions share the agent interpreter and may import application
+                # helpers, so the authored namespace must exist before extension.py.
+                activated_extensions = _activate_bundle_extensions(extension_descriptors)
+                module, value = _load_export(anchor, export_name)
+                if mode == "advanced":
+                    return _compile_advanced_application(
+                        anchor,
+                        module,
+                        value,
+                        export_name,
+                        framework,
+                        backend,
+                        compatibility,
+                        extension_descriptors,
+                        activated_extensions,
+                    )
+                return _compile_managed_application(
                     anchor,
                     module,
                     value,
                     export_name,
                     framework,
+                    mode,
                     backend,
                     compatibility,
                     extension_descriptors,
                     activated_extensions,
+                    bindings,
                 )
-            return _compile_managed_application(
-                anchor,
-                module,
-                value,
-                export_name,
-                framework,
-                mode,
-                backend,
-                compatibility,
-                extension_descriptors,
-                activated_extensions,
-                bindings,
-            )
     except Exception:
         # A successful compilation transfers this acquisition to the runtime
         # manager; failed compilation has no later owner that could release it.
@@ -360,17 +368,64 @@ def compile_application(
 
 
 @contextmanager
+def _optional_unit_compilation(bundle_root: Path) -> Iterator[Any | None]:
+    """Enter unit_compilation lazily, skipping cleanly when compiled units were pruned."""
+
+    try:
+        from .compiled_units import CompiledUnitError, unit_compilation
+    except ModuleNotFoundError:
+        yield None
+        return
+    try:
+        with unit_compilation(bundle_root) as session:
+            yield session
+    except CompiledUnitError as exc:
+        raise BundleConventionError(str(exc)) from exc
+
+
+def _optional_bind_active_units(compiled_units: CompiledUnits | None) -> Any:
+    """Bind compiled units into ContextVar scope only when compiled units exist."""
+
+    # Skip importing units.py when no compiled units are present (e.g., pruned executables).
+    if compiled_units is None:
+        return nullcontext()
+    from .units import _bind_active_units
+
+    return _bind_active_units(compiled_units)
+
+
+def _compiled_suffixes() -> frozenset[str]:
+    """Return compiled-unit file suffixes, or empty set when compiled units were pruned."""
+
+    try:
+        from .compiled_units import compiled_suffixes
+    except ModuleNotFoundError:
+        return frozenset()
+    return frozenset(compiled_suffixes())
+
+
+@contextmanager
 def _bundle_library(bundle_root: Path) -> Iterator[None]:
     """Resolve judge selections before loading authored packages or extensions."""
     from ._eval_components import evaluation_scope
 
     try:
-        with unit_compilation(bundle_root), evaluation_scope(bundle_root), authored_library(bundle_root):
+        with _optional_unit_compilation(bundle_root), evaluation_scope(bundle_root), authored_library(bundle_root):
             yield
-    except (LibraryConventionError, CompiledUnitError) as exc:
+    except LibraryConventionError as exc:
         raise BundleConventionError(str(exc)) from exc
     except AuthoredLibraryImportError as exc:
         raise BundleImportError(str(exc)) from exc
+
+
+def _load_initial_units(bundle_root: Path, *, mode: str) -> CompiledUnits | None:
+    """Load compiled units ahead of module imports without shadowing advanced layout checks."""
+
+    # In advanced mode, defer loading when tools/ has entries so the advanced
+    # filesystem-resource guard reports the clearer convention error first.
+    if mode == "advanced" and _has_public_entries(bundle_root / "tools", kind="tools"):
+        return None
+    return _compiled_units(bundle_root)
 
 
 def _activate_bundle_extensions(
@@ -488,6 +543,7 @@ def _compile_advanced_application(
         tasks=tasks,
         crons=crons,
         extensions=activated_extensions,
+        compiled_units=_compiled_units(anchor.parent),
         harnest_version=compatibility.harnest_version,
         framework_distribution=compatibility.distribution,
         framework_version=compatibility.distribution_version,
@@ -543,7 +599,7 @@ def _compile_managed_application(
     )
     store, provider, recovery = _execution_storage(discovered_extensions, value)
     learning, sources, portable_extensions = _learning_sources(
-        anchor.parent, value, discovered_extensions, store if provider is not None else None
+        anchor.parent, value, discovered_extensions, store
     )
     model_extension = portable_model_extension(
         portable_extensions, framework=framework, journal=recovery.journal_models
@@ -608,7 +664,7 @@ def _compile_managed_application(
     tasks, crons = _discover_tasks_and_crons(anchor.parent, application_name)
     store = _selected_store(
         store, provider, tasks, sandbox_definition, children=bool(child_definitions),
-        sessions=discovered_extensions.session_store,
+        sessions=discovered_extensions.session_store, learning=learning is not None,
     )
     work = _work_store(
         tasks, store, discovered_extensions.storage_registry.durability_codec,
@@ -667,6 +723,7 @@ def _compile_managed_application(
         tasks=tasks,
         crons=crons,
         extensions=activated_extensions,
+        compiled_units=_compiled_units(anchor.parent),
         harnest_version=compatibility.harnest_version,
         framework_distribution=compatibility.distribution,
         framework_version=compatibility.distribution_version,
@@ -676,6 +733,16 @@ def _compile_managed_application(
 def _learning_policy(root: Path, *, managed_root: bool) -> SkillPolicy | None:
     """Require a managed root with an enumerable, governed set of tools."""
 
+    config = root / "config.yaml"
+    # Skip importing _learning_config when config.yaml is absent or omits learning.
+    if not config.is_symlink():
+        if not config.is_file():
+            return None
+        try:
+            if "learning" not in config.read_text(encoding="utf-8", errors="ignore"):
+                return None
+        except OSError:
+            pass
     from ._learning_config import read_skill_policy
 
     try:
@@ -706,7 +773,7 @@ def _learning_sources(
     if "learned" in sources:
         raise BundleDuplicateError("skill source 'learned' conflicts with spec.learning.skills")
     if durable is None:
-        # The learned catalog has its own opt-in and does not enable run replay.
+        # Without a configured store, drafts last as long as the process.
         from .durability import MemoryDurabilityStore
 
         durable = MemoryDurabilityStore()
@@ -874,6 +941,8 @@ def _artifact_application(
     anchor: Path, entrypoint: str, framework: str, mode: str,
 ) -> tuple[CompiledApplication, UnitCompilation]:
     """Retain the same unit programs for artifact staging and framework registration."""
+    from .compiled_units import CompiledUnitError, unit_compilation
+
     try:
         with unit_compilation(anchor.parent) as session:
             built = compile_application(anchor, entrypoint=entrypoint, framework=framework, mode=mode)
@@ -923,7 +992,10 @@ def compile_artifact(
     # Reject conflicting or invalid server settings before importing authored Python.
     server_contents = project_server_config_yaml(source_directory)
     selection = _compile_selection(source_directory, bundle_selection)
-    built, unit_build = _artifact_application(anchor, entrypoint, framework, mode)
+    # Mark only offline artifact compilation so DeferredModel and defer_on_compile
+    # bypass runtime credentials here while still resolving normally on app startup.
+    with _compile_scope():
+        built, unit_build = _artifact_application(anchor, entrypoint, framework, mode)
     try:
         # Keep warning-as-error failures inside extension cleanup. The loader
         # recompiles on startup, so emit this warning only when building artifacts.
@@ -937,6 +1009,8 @@ def compile_artifact(
         )
         try:
             _copy_selected_source(source_directory, staging / "source", selection)
+            from .compiled_units import copy_built_units
+
             copy_built_units(source_directory, staging / "source", unit_build)
             _copy_pack_extensions(source_directory, staging / "source")
             # Runtime policy stays mutable beside the launcher; source remains hashed.
@@ -944,7 +1018,13 @@ def compile_artifact(
                 server_contents, encoding="utf-8"
             )
             _write_artifact_loader(staging, entrypoint, framework, mode, source_directory)
-            write_compile_report(staging, selection, built.lifecycle_extensions)
+            write_compile_report(
+                staging,
+                selection,
+                built.lifecycle_extensions,
+                application=built,
+                server=load_server_config(staging / SERVER_CONFIG_FILENAME),
+            )
             file_records = _artifact_file_records(staging)
             extension_records = _compiled_extension_records(
                 built.extensions
@@ -1731,6 +1811,7 @@ def _compose_definition(
         skill_sources=skill_sources,
         skill_scopes=skill_scopes,
     )
+    tools = _attach_view_tool(replace(root, mcp=mcp), tools)
     return replace(
         root,
         instruction=instruction,
@@ -1990,6 +2071,22 @@ def _attach_skill_tools(
     return (*tools, *create_skill_tools(scope))
 
 
+def _attach_view_tool(
+    definition: AgentDefinition, tools: tuple[Any, ...]
+) -> tuple[Any, ...]:
+    """Let the model reopen stored files, only for agents that have some."""
+
+    view_tool = view_tool_for(definition, tools)
+    if view_tool is None:
+        return tools
+    if VIEW_STORED_FILE in {_tool_name(item) for item in tools}:
+        raise BundleDuplicateError(
+            f"tool {VIEW_STORED_FILE!r} conflicts with the tool that Harnest adds "
+            'for Stored fields; rename it, or use Stored(show="always")'
+        )
+    return (*tools, view_tool)
+
+
 def _register_skill_scope(
     agent_name: str,
     skill_directories: Sequence[Path],
@@ -2161,17 +2258,17 @@ def _shared_record_pool(store: Any, sessions: Any) -> bool:
 
 
 def _selected_store(
-    store: Any, provider: Any, tasks: Sequence[CompiledTask], root: Any, *, children: bool = False, sessions: Any = None
+    store: Any, provider: Any, tasks: Sequence[CompiledTask], root: Any, *,
+    children: bool = False, sessions: Any = None, learning: bool = False,
 ) -> Any:
     """Activate one store for declared work only. A store alone never opts in."""
     if provider is not None and store is not None:
         return store
     if _shared_record_pool(store, sessions):
         return store
-    from ._scoped_durability import marked_tools
-
-    if not children and not any(t.definition.durable for t in tasks) and not marked_tools(root):
-        return None
+    if not children and not _marked_work(tasks, root):
+        # Learned skills need the configured store started, but do not replay runs.
+        return store if learning else None
     from .durability import MemoryDurabilityStore, durability_tier
 
     if store is None:
@@ -2179,6 +2276,13 @@ def _selected_store(
     if durability_tier(store) < 2:
         raise BundleConventionError("Marked recovery requires a tier 2 durability store")
     return store
+
+
+def _marked_work(tasks: Sequence[CompiledTask], root: Any) -> bool:
+    """Report whether any task or tool asks for its own recovery."""
+    from ._scoped_durability import marked_tools
+
+    return any(task.definition.durable for task in tasks) or bool(marked_tools(root))
 
 
 def _checkpoint_provider(registry: Any, store: Any, retention: int) -> CheckpointAuthority | None:
@@ -2265,6 +2369,8 @@ def _with_compiled_tasks(
     units = _compiled_units(bundle_root)
     if units is None:
         return tasks, crons
+    from .compiled_units import CompiledUnitError
+
     try:
         compiled_tasks, compiled_crons = units.tasks_and_crons(application_name)
     except CompiledUnitError as exc:
@@ -2282,6 +2388,10 @@ def _with_compiled_tasks(
 def _compiled_units(bundle_root: Path) -> CompiledUnits | None:
     """Build or reuse the agent's compiled units with compiler-style errors."""
 
+    try:
+        from .compiled_units import CompiledUnitError, load_compiled_units
+    except ModuleNotFoundError:
+        return None
     try:
         return load_compiled_units(bundle_root)
     except CompiledUnitError as exc:
@@ -2301,7 +2411,9 @@ def _local_tools(bundle_root: Path, is_root: bool) -> tuple[Callable[..., Any], 
     tools = _discover_tools(bundle_root / "tools", compiled=is_root)
     if not is_root:
         return tools
-    with unit_compilation(bundle_root) as session:
+    with _optional_unit_compilation(bundle_root) as session:
+        if session is None:
+            return tools
         units = session.load()
         session.root_tools = tools + units.tools if units is not None else tools
         return session.root_tools
@@ -2661,7 +2773,7 @@ def _compose_explicit_subagent_skills(
         skill_scopes=skill_scopes,
     )
     return replace(
-        value, tools=tools, subagents=children,
+        value, tools=_attach_view_tool(value, tools), subagents=children,
         _sandbox_bindings=resolve_sandbox_assignments(value.name, value.sandboxes),
     )
 
@@ -3204,7 +3316,7 @@ def _resource_files(
 def _compiled_unit_file(path: Path, *, kind: str, allowed: bool) -> bool:
     """Leave compiled unit files to compiled-unit discovery, at the root only."""
 
-    if not path.is_file() or path.suffix not in compiled_suffixes():
+    if not path.is_file() or path.suffix not in _compiled_suffixes():
         return False
     if not allowed:
         raise BundleConventionError(

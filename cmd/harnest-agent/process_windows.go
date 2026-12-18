@@ -7,6 +7,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -20,6 +21,11 @@ import (
 // alive to reap it and clean up. A non-inherited job owns the child tree, so
 // forced termination of the launcher also closes the job and kills descendants.
 func waitAgent(command *exec.Cmd) (int, error) {
+	return waitAgentWithWatchdog(command, nil)
+}
+
+// waitAgentWithWatchdog terminates the Windows job object when parent stdin closes.
+func waitAgentWithWatchdog(command *exec.Cmd, stdin io.Reader) (int, error) {
 	job, err := newAgentJob()
 	if err != nil {
 		return 1, err
@@ -31,7 +37,17 @@ func waitAgent(command *exec.Cmd) (int, error) {
 	if err = startAgentInJob(command, job); err != nil {
 		return 1, err
 	}
-	return windowsExitStatus(command.Wait())
+	done := make(chan error, 1)
+	go func() { done <- command.Wait() }()
+	stdinClosed := watchStdin(stdin)
+	select {
+	case <-stdinClosed:
+		// Embedding parent closed stdin or died; terminate every process inside the job object.
+		_ = windows.TerminateJobObject(job, 1)
+		return windowsExitStatus(<-done)
+	case err := <-done:
+		return windowsExitStatus(err)
+	}
 }
 
 // newAgentJob makes descendant cleanup independent of normal launcher shutdown.

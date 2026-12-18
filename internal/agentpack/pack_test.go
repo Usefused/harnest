@@ -293,3 +293,100 @@ func TestVerifiedCopyFallbackPublishesCompleteBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestScanTreeHeadlessPruning verifies headless pruning strips desktop and test bloat while retaining metadata.
+func TestScanTreeHeadlessPruning(t *testing.T) {
+	if _, err := ParsePruneProfile("invalid"); err == nil {
+		t.Fatal("unsupported prune profile accepted")
+	}
+	source := filepath.Join(t.TempDir(), "runtime")
+	keep := []string{
+		"python/bin/python3",
+		"python/lib/python3.14/os.py",
+		"python/lib/python3.14/lib-dynload/_json.so",
+		"python/lib/libpython3.14.dylib",
+		"packages/harnest/__init__.py",
+		"packages/harnest-0.4.0.dist-info/METADATA",
+		"packages/harnest-0.4.0.dist-info/RECORD",
+		"packages/botocore/data/endpoints.json",
+		"packages/litellm/proxy/proxy_server.py",
+		"packages/google/adk/cli/cli.py",
+	}
+	prune := []string{
+		"python/lib/python3.14/test/test_os.py",
+		"python/lib/python3.14/idlelib/idle.py",
+		"python/lib/python3.14/tkinter/__init__.py",
+		"python/lib/python3.14/turtledemo/demo.py",
+		"python/lib/python3.14/turtle.py",
+		"python/lib/python3.14/ensurepip/__init__.py",
+		"python/lib/libtcl8.6.dylib",
+		"python/lib/tcl8.6/init.tcl",
+		"python/lib/tk8.6/tk.tcl",
+		"python/lib/python3.14/lib-dynload/_tkinter.cpython-314.so",
+		"python/include/python3.14/Python.h",
+		"python/Include/Python.h",
+		"python/libs/python314.lib",
+		"python/share/man/man1/python3.1",
+		"python/share/doc/README",
+		"python/tcl/init.tcl",
+		"python/DLLs/_tkinter.pyd",
+		"python/DLLs/tcl86t.dll",
+		"python/DLLs/tk86t.dll",
+		"python/lib/libpython3.14.a",
+		"python/lib/pkgconfig/python3.pc",
+		"python/lib/python3.14/__pycache__/os.cpython-314.pyc",
+		"python/lib/python3.14/os.pyc",
+		"packages/google/adk/cli/browser/index.html",
+		"packages/litellm/proxy/_experimental/out/bundle.js",
+		"packages/litellm/proxy/swagger/swagger-ui.js",
+		"packages/litellm/proxy/_lazy_openapi_snapshot.json",
+		"packages/botocore/data/s3/2006-03-01/service-2.json",
+		"packages/httpx/tests/test_client.py",
+		"packages/urllib3/test/test_pool.py",
+		"packages/pkg/.pytest_cache/state",
+		"packages/pkg/.mypy_cache/state",
+		"packages/pkg/.ruff_cache/state",
+	}
+	for _, rel := range append(append([]string{}, keep...), prune...) {
+		writeFixture(t, source, rel, []byte("data:"+rel), 0644)
+	}
+	store := filepath.Join(t.TempDir(), "store")
+	full, err := ScanTree(source, "", store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fullPaths := scannedPathSet(full)
+	if !fullPaths["python/lib/python3.14/tkinter/__init__.py"] || !fullPaths["packages/httpx/tests/test_client.py"] {
+		t.Fatal("default ScanTree pruned files unexpectedly")
+	}
+	pruned, err := ScanTreeWithOptions(source, "", store, ScanOptions{Prune: PruneHeadless})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prunedPaths := scannedPathSet(pruned)
+	assertPruneOutcome(t, prunedPaths, keep, prune)
+}
+
+// scannedPathSet indexes scanned files by normalized manifest path for test assertions.
+func scannedPathSet(files []File) map[string]bool {
+	paths := make(map[string]bool, len(files))
+	for _, file := range files {
+		paths[file.Path] = true
+	}
+	return paths
+}
+
+// assertPruneOutcome verifies every required runtime file survived and every bloat path was excluded.
+func assertPruneOutcome(t *testing.T, actual map[string]bool, keep, prune []string) {
+	t.Helper()
+	for _, path := range keep {
+		if !actual[path] {
+			t.Errorf("headless prune removed required path %q", path)
+		}
+	}
+	for _, path := range prune {
+		if actual[path] {
+			t.Errorf("headless prune kept bloat path %q", path)
+		}
+	}
+}

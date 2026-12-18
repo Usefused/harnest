@@ -431,18 +431,28 @@ def _validate_schedule_id(value: Any) -> None:
         raise ValueError("cron schedule id is invalid")
 
 
+def _require_croniter() -> Any:
+    """Load the optional croniter parser or fail with an actionable install hint."""
+
+    try:
+        from croniter import croniter
+    except ImportError:
+        # CronUnavailableError subclasses RuntimeError so both runtime callers
+        # and schedule validators surface a clear missing-extra diagnostic.
+        raise CronUnavailableError(
+            "cron schedule evaluation requires the optional 'cron' extra (croniter); "
+            "install harnest[cron] or add croniter."
+        ) from None
+    return croniter
+
+
 def _matches_schedule(expression: str, timestamp: int) -> bool:
     """Match one UTC minute through the parser used by static task schedules."""
 
     _validate_schedule(expression)
     if not isinstance(timestamp, int) or isinstance(timestamp, bool) or timestamp < 0:
         raise ValueError("cron timestamp must be a non-negative integer")
-    try:
-        from croniter import croniter
-    except ImportError:
-        raise CronUnavailableError(
-            "dynamic cron requires the durable task runtime dependencies"
-        ) from None
+    croniter = _require_croniter()
     previous = croniter(expression, timestamp + 1).get_prev(ret_type=float)
     return round(previous) == timestamp
 

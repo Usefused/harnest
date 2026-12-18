@@ -352,33 +352,37 @@ func (a *application) resolveUVWithOrigin() (string, bool, func(), error) {
 	return stagedPath, true, cleanup, nil
 }
 
-// uvEnvironment builds subprocess env vars for uv, preserving user uv.toml, Windows system certs, and legacy PIP_INDEX_URL.
+// uvEnvironment builds subprocess env vars for uv, preserving user uv.toml, platform system certs, Python mirror, and legacy PIP_INDEX_URL.
 func (a *application) uvEnvironment(overrides map[string]string) []string {
 	return a.uvEnvironmentForOS(runtime.GOOS, os.Environ(), overrides)
 }
 
 // uvEnvironmentForOS applies platform-aware uv environment defaults over base without overwriting explicit caller settings.
 func (a *application) uvEnvironmentForOS(goos string, base []string, overrides map[string]string) []string {
-	merged := make(map[string]string, len(overrides)+3)
+	merged := make(map[string]string, len(overrides)+4)
 	for key, value := range overrides {
 		merged[key] = value
 	}
 	merged["UV_NO_PROGRESS"] = "1"
-	// Enable the Windows native certificate store by default so corporate proxies and root CAs do not break uv downloads.
-	if a.shouldEnableWindowsSystemCerts(goos, merged) {
+	// Enable the platform native certificate store on Windows and macOS so corporate proxies and root CAs do not break uv downloads.
+	if a.shouldEnablePlatformSystemCerts(goos, merged) {
 		merged["UV_SYSTEM_CERTS"] = "true"
 	}
 	// Bridge legacy PIP_INDEX_URL to UV_DEFAULT_INDEX only when no explicit UV index env var is set.
 	if a.shouldBridgePIPIndex(merged) {
 		merged["UV_DEFAULT_INDEX"] = strings.TrimSpace(a.system.getenv("PIP_INDEX_URL"))
 	}
+	// Bridge HARNEST_PYTHON_MIRROR or a company pack pythonMirror to UV_PYTHON_INSTALL_MIRROR when the caller did not set one.
+	if mirror := a.defaultPythonMirror(merged); mirror != "" {
+		merged["UV_PYTHON_INSTALL_MIRROR"] = mirror
+	}
 	return mergedEnvironmentForOS(goos, base, merged)
 }
 
-// shouldEnableWindowsSystemCerts reports whether uv should default to the Windows native TLS certificate store.
-func (a *application) shouldEnableWindowsSystemCerts(goos string, overrides map[string]string) bool {
-	// Only default to system certs on Windows where enterprise root CAs are installed in the OS trust store.
-	if goos != "windows" {
+// shouldEnablePlatformSystemCerts reports whether uv should default to the OS native TLS certificate store.
+func (a *application) shouldEnablePlatformSystemCerts(goos string, overrides map[string]string) bool {
+	// Default to platform certs on Windows (Cert Store) and macOS (Keychain) where enterprise root CAs are installed.
+	if goos != "windows" && goos != "darwin" {
 		return false
 	}
 	// Preserve any explicit caller or override TLS setting so users can opt out cleanly.
@@ -388,6 +392,23 @@ func (a *application) shouldEnableWindowsSystemCerts(goos string, overrides map[
 	}
 	return strings.TrimSpace(overrides["UV_SYSTEM_CERTS"]) == "" &&
 		strings.TrimSpace(overrides["UV_NATIVE_TLS"]) == ""
+}
+
+// defaultPythonMirror resolves an explicit Harnest or embedded pack Python download mirror without clobbering UV_PYTHON_INSTALL_MIRROR.
+func (a *application) defaultPythonMirror(overrides map[string]string) string {
+	// Always honor an explicit override or uv's own mirror variable first.
+	if strings.TrimSpace(overrides["UV_PYTHON_INSTALL_MIRROR"]) != "" ||
+		strings.TrimSpace(a.system.getenv("UV_PYTHON_INSTALL_MIRROR")) != "" {
+		return ""
+	}
+	if mirror := strings.TrimSpace(a.system.getenv("HARNEST_PYTHON_MIRROR")); mirror != "" {
+		return mirror
+	}
+	// Fall back to a company pack's declared Python mirror when running a branded pack binary.
+	if a.embeddedPack != nil {
+		return strings.TrimSpace(a.embeddedPack.Manifest.PythonMirror)
+	}
+	return ""
 }
 
 // shouldBridgePIPIndex reports whether PIP_INDEX_URL should populate UV_DEFAULT_INDEX for uv commands.

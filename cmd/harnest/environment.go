@@ -344,7 +344,7 @@ func environmentFingerprint(
 	}
 	// Task backends belong to declared project dependencies. Adding task code
 	// or changing a storage factory must not inject a queue library into a lock.
-	digest.Write([]byte{byte(0), byte(boolByte(plan.HasMCP))})
+	digest.Write(plan.capabilityFingerprintBytes())
 	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 

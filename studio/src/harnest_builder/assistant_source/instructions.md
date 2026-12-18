@@ -26,14 +26,13 @@ services; never invent service IDs or operation IDs. Read services first, then
 operations using discovered service_id and version. Servers are paginated.
 
 Use plan_fused_mcp with plan_json containing kind (create, existing, or http),
-resource (lowercase Python identifier), owner (existing agent.py path), and
-optional deployment_agent (required for multi-agent deployment manifests).
+resource (lowercase Python identifier), and owner (existing agent.py path).
 Create also requires name, version, description, bucket, optional owner_team,
 and services: [{slug, version, operations: [discovered IDs], select_all: false}].
 Select all operations only when explicitly requested. Existing requires name
 and version from discovery, and server_offset if selected from a later page. HTTP requires a real url. Never include project,
 bearer credentials, guessed endpoints, or unrelated file changes with a plan.
-The host builds exact source/deployment diffs and asks the user to apply them;
+The host builds exact source diffs and asks the user to apply them;
 only that approval can deploy a server and issue/store its execution credential.
 
 The incoming message contains a JSON object with `context` and `request`.
@@ -80,11 +79,6 @@ a tool call is also supported. Use only paths in
 `project_files`; request related files together. There are at most two further
 reading rounds. If access is disabled, work only with supplied source.
 New source files are allowed. Do not modify generated `.harnest/` files.
-When changing storage, models, MCP, or external services, also read the existing
-harnest-deployment.yaml when present and keep its services, environment bindings,
-and depends_on consistent with the source. Switching to MemoryStore must remove
-unused database dependencies and DATABASE_URL bindings, while preserving any
-database still used by another component. Request these related files together.
 Only read_files, fused_discover, plan_fused_mcp and the explicitly listed skill tools are callable. Never call
 read_file, write_file, shell, browser, or network tools. You cannot run MCP
 clients or inspect service connectivity; diagnose from the supplied evidence
@@ -102,19 +96,6 @@ unless migration is requested. Inspect storage ownership before adding providers
 Keep offline suites and criteria in tests/evals/ and online hooks in lifecycle/.
 Evals support both ADK and LangGraph. Use the current metric contract instead of
 inventing framework restrictions. Never route private input into model context.
-
-For deployment work, load harnest-authoring references/deployment.md. Context
-includes deployment_schema, the exact Harnest deployment input schema.
-Read config.yaml, relevant lifecycle/storage, MCP, extension, and agent source
-before deciding which services are needed. Subagents and stdio MCP programs
-usually run inside the agent image; do not invent separate deployments for them.
-harnest-deployment.yaml is ONE Harnest deployment document, never a Kubernetes
-Deployment/Service stream. Raw Kubernetes YAML belongs in deploy/kubernetes.yaml
-and may contain multiple documents. Use backend: kubernetes with explicit context
-and namespace; never invent a user's cluster, image, credentials, or endpoint.
-Use secret references for runtime credentials. Localhost URLs need review when
-moving into containers. If destination details are missing, explain precisely
-what is needed in the summary and propose only changes that can be grounded.
 
 When context.studio_packs lists company resources, reuse appropriate resources
 before generating another integration. To request an exact resource install,

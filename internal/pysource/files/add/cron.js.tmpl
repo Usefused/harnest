@@ -1,0 +1,9 @@
+import { cron } from "@harnest/unit";
+
+export default cron({
+  description: "Perform the scheduled {{words .Name}} work.",
+  schedule: {{quote .Schedule}},
+  async run(ctx) {
+    return { status: "completed" };
+  },
+});

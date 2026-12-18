@@ -925,7 +925,9 @@ class AuthoringTests(unittest.TestCase):
                 json.dumps({"name": "Root", "description": "Test agent"}),
             )
             compile_artifact(root, output)
-            app = create_fastapi_app(output, bind_host="testserver")
+            app = create_fastapi_app(
+                output, bind_host="testserver", playground_enabled=True
+            )
 
             from fastapi.testclient import TestClient
 
@@ -969,16 +971,46 @@ class AuthoringTests(unittest.TestCase):
                 self._write(root / "instructions.md", "Answer clearly.\n")
                 self._write(root / "agent-card.yaml", json.dumps({"name": "Root", "description": "Test agent"}))
                 compile_artifact(root, output, mode="advanced" if advanced else "managed")
-                with TestClient(create_fastapi_app(output, bind_host="testserver")) as client:
+                with TestClient(
+                    create_fastapi_app(
+                        output, bind_host="testserver", framework_server=advanced
+                    )
+                ) as client:
                     self.assertEqual(yaml.safe_load(client.get("/openapi.yaml").text), client.get("/openapi.json").json())
-                with TestClient(create_fastapi_app(output, bind_host="testserver", openapi_enabled=False)) as client:
+                with TestClient(
+                    create_fastapi_app(
+                        output,
+                        bind_host="testserver",
+                        openapi_enabled=False,
+                        framework_server=advanced,
+                    )
+                ) as client:
                     for path in ("/docs", "/openapi.json", "/openapi.yaml", "/redoc"):
                         self.assertEqual(client.get(path).status_code, 404)
-                    self.assertEqual(client.get("/agent").json()["resources"], [])
-                    self.assertEqual(client.post("/responses", json={"input": "hello"}).status_code, 200)
+                    if not advanced:
+                        self.assertEqual(client.get("/agent").json()["resources"], [])
+                        self.assertEqual(client.post("/responses", json={"input": "hello"}).status_code, 200)
+                    else:
+                        # Native framework servers do not bundle Harnest's neutral routes.
+                        self.assertEqual(client.get("/agent").status_code, 404)
+                        session = client.post(
+                            "/apps/root/users/test-user/sessions",
+                            json={"sessionId": "docs-off"},
+                        )
+                        self.assertEqual(session.status_code, 200, session.text)
+                        native_run = client.post(
+                            "/run",
+                            json={
+                                "appName": "root",
+                                "userId": "test-user",
+                                "sessionId": "docs-off",
+                                "newMessage": {"role": "user", "parts": [{"text": "hello"}]},
+                            },
+                        )
+                        self.assertEqual(native_run.status_code, 200, native_run.text)
 
     def test_required_grants_apply_to_harnest_routes_on_native_adk_server(self):
-        """The same server requires a Harnest grant and accepts a native ADK run."""
+        """Neutral serving enforces grants; native framework_server exposes only ADK routes."""
         from fastapi.testclient import TestClient
 
         with tempfile.TemporaryDirectory() as directory:
@@ -988,9 +1020,27 @@ class AuthoringTests(unittest.TestCase):
             self._write(root / "instructions.md", "Answer clearly.\n")
             self._write(root / "agent-card.yaml", json.dumps({"name": "Root", "description": "Test agent"}))
             compile_artifact(root, output, mode="advanced")
-            app = create_fastapi_app(output, bind_host="testserver", agent_principal_required=True)
+            # Default neutral server enforces agent_principal_required on /responses.
+            with TestClient(
+                create_fastapi_app(
+                    output,
+                    bind_host="testserver",
+                    agent_principal_required=True,
+                )
+            ) as neutral_client:
+                self.assertEqual(
+                    neutral_client.post("/responses", json={"input": "hi"}).status_code,
+                    403,
+                )
+            # Explicit framework_server=True serves ADK's native surface without neutral routes.
+            app = create_fastapi_app(
+                output,
+                bind_host="testserver",
+                agent_principal_required=True,
+                framework_server=True,
+            )
             with TestClient(app) as client:
-                self.assertEqual(client.post("/responses", json={"input": "hi"}).status_code, 403)
+                self.assertEqual(client.post("/responses", json={"input": "hi"}).status_code, 404)
                 session = client.post(
                     "/apps/root/users/test-user/sessions", json={"sessionId": "native"}
                 )
@@ -1019,22 +1069,25 @@ class AuthoringTests(unittest.TestCase):
                 json.dumps({"name": "Root", "description": "Test agent"}),
             )
             compile_artifact(root, output, mode="advanced")
-            app = create_fastapi_app(
+            # Opt-in framework_server=True serves ADK's official routes without Harnest neutral routes.
+            native_app = create_fastapi_app(
                 output,
                 bind_host="testserver",
                 max_request_bytes=1024,
+                playground_enabled=True,
+                live_enabled=True,
+                a2a_enabled=True,
+                framework_server=True,
             )
             routes = {
                 (method, route.path)
-                for route in app.routes
+                for route in native_app.routes
                 for method in (getattr(route, "methods", None) or {"WEBSOCKET"})
             }
             expected = {
-                ("GET", "/"),
-                ("GET", "/_harnest/playground.css"),
-                ("GET", "/_harnest/playground.js"),
                 ("GET", "/docs"),
                 ("GET", "/health"),
+                ("GET", "/healthz"),
                 ("GET", "/version"),
                 ("GET", "/list-apps"),
                 ("POST", "/apps/{app_name}/users/{user_id}/sessions"),
@@ -1056,26 +1109,24 @@ class AuthoringTests(unittest.TestCase):
                 ("POST", "/run"),
                 ("POST", "/run_sse"),
                 ("WEBSOCKET", "/run_live"),
-                ("GET", "/agent"),
-                ("POST", "/sessions"),
-                ("GET", "/sessions"),
-                ("GET", "/sessions/{session_id}"),
-                ("PATCH", "/sessions/{session_id}"),
-                ("DELETE", "/sessions/{session_id}"),
-                ("POST", "/responses"),
-                ("WEBSOCKET", "/live"),
-                ("GET", "/healthz"),
-                ("GET", "/.well-known/agent-card.json"),
             }
             self.assertTrue(expected <= routes, expected - routes)
-            self.assertNotIn(("POST", "/v1/messages"), routes)
+            for forbidden in (
+                ("GET", "/"),
+                ("GET", "/agent"),
+                ("POST", "/sessions"),
+                ("POST", "/responses"),
+                ("WEBSOCKET", "/live"),
+                ("GET", "/.well-known/agent-card.json"),
+                ("POST", "/v1/messages"),
+            ):
+                self.assertNotIn(forbidden, routes)
 
             from fastapi.testclient import TestClient
 
-            with TestClient(app) as client:
-                playground_response = client.get("/")
-                self.assertEqual(playground_response.status_code, 200)
-                self.assertIn("Harnest Playground", playground_response.text)
+            with TestClient(native_app) as client:
+                self.assertEqual(client.get("/").status_code, 404)
+                self.assertEqual(client.get("/agent").status_code, 404)
                 oversized_native = client.post(
                     "/run",
                     content=b"x" * 1025,
@@ -1117,16 +1168,29 @@ class AuthoringTests(unittest.TestCase):
                 )
                 self.assertIn("data:", stream_response.text)
                 self.assertIn("official response", stream_response.text)
+                openapi_paths = client.get("/openapi.json").json()["paths"]
+                self.assertIn("/run", openapi_paths)
+                self.assertNotIn("/responses", openapi_paths)
 
+            # Default framework_server=False serves the same advanced ADK app on Harnest's neutral server.
+            neutral_app = create_fastapi_app(
+                output,
+                bind_host="testserver",
+                playground_enabled=True,
+                live_enabled=True,
+                a2a_enabled=True,
+            )
+            with TestClient(neutral_app) as client:
+                playground_response = client.get("/")
+                self.assertEqual(playground_response.status_code, 200)
+                self.assertIn("Harnest Playground", playground_response.text)
                 agent_response = client.get("/agent")
                 self.assertEqual(agent_response.status_code, 200)
                 self.assertEqual(agent_response.json()["id"], "root")
                 self.assertEqual(agent_response.json()["mode"], "advanced")
-                self.assertEqual(
-                    agent_response.json()["endpoints"]["adkRun"], "/run"
-                )
+                self.assertNotIn("adkRun", agent_response.json()["endpoints"])
                 openapi_paths = client.get("/openapi.json").json()["paths"]
-                self.assertIn("/run", openapi_paths)
+                self.assertNotIn("/run", openapi_paths)
                 self.assertIn("/responses", openapi_paths)
                 self.assertNotIn("/", openapi_paths)
 
@@ -1143,11 +1207,6 @@ class AuthoringTests(unittest.TestCase):
                 self.assertIsNone(neutral_record["createdAt"])
                 self.assertIsNotNone(neutral_record["updatedAt"])
                 self.assertIn("adk", neutral_record["metadata"])
-                native_session = client.get(
-                    "/apps/root/users/_harnest_neutral/sessions/neutral-session"
-                )
-                self.assertEqual(native_session.status_code, 200)
-                self.assertEqual(native_session.json()["state"], {"ready": True})
 
                 neutral_run = client.post(
                     "/responses",
@@ -1293,13 +1352,29 @@ class AuthoringTests(unittest.TestCase):
                 "    return AuthPrincipal(user)\n",
             )
             compile_artifact(root, output, mode="advanced")
-            app = create_fastapi_app(output, bind_host="testserver")
+            native_app = create_fastapi_app(
+                output,
+                bind_host="testserver",
+                live_enabled=True,
+                framework_server=True,
+            )
+            neutral_app = create_fastapi_app(
+                output,
+                bind_host="testserver",
+                live_enabled=True,
+            )
 
             from fastapi.testclient import TestClient
             from starlette.websockets import WebSocketDisconnect
 
-            with TestClient(app) as client:
-                self.assertEqual(client.post("/run", json={}).status_code, 401)
+            with TestClient(native_app) as native_client:
+                self.assertEqual(native_client.post("/run", json={}).status_code, 401)
+                self.assertEqual(native_client.get("/list-apps").status_code, 401)
+                self.assertEqual(
+                    native_client.get("/list-apps", headers={"x-user": "alice"}).status_code,
+                    200,
+                )
+            with TestClient(neutral_app) as client:
                 self.assertEqual(
                     client.post(
                         "/responses", json={"input": "hello", "stream": True}

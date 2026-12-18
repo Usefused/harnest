@@ -1,4 +1,5 @@
-// Package pysource holds the Python files the Harnest CLI writes into agents or runs, kept as real files under files/.
+// Package pysource holds the Python files the Harnest CLI writes into agents or runs, kept as real files under files/,
+// plus the Go, TypeScript, and JavaScript unit templates `harnest add --lang` writes.
 //
 // A file ending in .py is used exactly as written. A file ending in .py.tmpl is
 // a Go text/template: the CLI fills its {{.Field}} placeholders when it writes
@@ -32,6 +33,8 @@ var (
 		"words": func(name string) string { return strings.ReplaceAll(name, "_", " ") },
 		// file inserts another plain .py file from files/.
 		"file": File,
+		// pascal turns snake_case into the exported Go name a unit file declares.
+		"pascal": pascal,
 	})
 )
 
@@ -65,6 +68,19 @@ func init() {
 	if err != nil {
 		panic(fmt.Sprintf("load embedded Python sources: %v", err))
 	}
+}
+
+// pascal maps a snake_case unit name to its exported Go identifier, matching
+// the compiler's file-to-declaration rule (refund_order -> RefundOrder).
+func pascal(name string) string {
+	var output strings.Builder
+	for _, part := range strings.Split(name, "_") {
+		// Skip empty segments from repeated underscores before capitalizing.
+		if part != "" {
+			output.WriteString(strings.ToUpper(part[:1]) + part[1:])
+		}
+	}
+	return output.String()
 }
 
 // ignored reports local clutter that all: would otherwise embed: hidden files

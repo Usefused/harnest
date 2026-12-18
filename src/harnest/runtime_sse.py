@@ -8,8 +8,10 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Mapping
 
 from starlette.exceptions import HTTPException
 
+from ._wake import Action as DurableAction
 from .agent.approval import (
     ApprovalEnforcementError,
+    Decision,
     ApprovalRun,
     InMemoryApprovalStore,
     PendingApproval,
@@ -157,7 +159,7 @@ _SIMPLE_FRAME_BUILDERS = {
 
 
 def approval_payload(
-    pending: PendingApproval,
+    pending: PendingApproval | DurableAction,
     *,
     response_id: str,
     session_id: str,
@@ -179,7 +181,7 @@ def approval_payload(
 
 
 def client_tool_payload(
-    pending: PendingClientTool,
+    pending: PendingClientTool | DurableAction,
     *,
     response_id: str,
     session_id: str,
@@ -505,10 +507,12 @@ async def _sse_run_frames(
 def _resolved_notification(kind: str, value: Any) -> bool:
     """Skip a queued wait announcement already resolved by a batch resume."""
 
+    # Durable wake actions are already parked on storage without in-memory status
+    # or futures, so only local pending objects can be skipped as batch-resolved.
     if kind == "approval":
-        return value.status != "pending"
+        return isinstance(value, PendingApproval) and value.status != "pending"
     if kind == "client_tool":
-        return value.future.done()
+        return isinstance(value, PendingClientTool) and value.future.done()
     return False
 
 
@@ -550,11 +554,12 @@ async def resume_approval_run(
     *,
     semaphore: asyncio.Semaphore,
     request_timeout: float,
+    decision: Decision = "approve",
 ) -> tuple[str, Any]:
-    """Deliver approval and await the next non-streaming continuation boundary."""
+    """Deliver one decision and await the next non-streaming continuation boundary."""
 
     async with semaphore:
-        store.deliver_decision(pending, "approve")
+        store.deliver_decision(pending, decision)
         deadline = asyncio.get_running_loop().time() + request_timeout
         return await next_non_event(run, deadline=deadline)
 
@@ -584,7 +589,8 @@ def commit_approval_decision(
             approval_id,
             user_id=user_id,
             decision=decision,  # type: ignore[arg-type]
-            deliver=decision == "deny",
+            # The caller delivers once it holds the slot that the run continues in.
+            deliver=False,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Approval not found") from exc

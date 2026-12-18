@@ -7,8 +7,6 @@ the public Harnest session state authoritative.
 
 from __future__ import annotations
 
-from ..._run_recovery import recovery_id
-
 from collections.abc import Iterator
 
 import asyncio
@@ -17,48 +15,19 @@ import binascii
 import contextvars
 import inspect
 import json
+import sys
 import uuid
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import aclosing, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
 from ..._exception_notes import add_exception_note
 from ..._json import json_value
-from ...agent.approval import ApprovalPolicy
 from ...application import CompiledApplication
-from ...assets import AssetScope, AssetStore, AssetURLStorage
-from ...asset_inspection import inspect_asset
-from .lowering import (
-    ManagedGraphPlan,
-    _AGENT_PRINCIPAL_PROJECTION_COMPLETE,
-    _graph_agent_principal_projection_complete,
-)
-from ...checkpoint import CheckpointStore, HarnestStore, RunScope
-from .checkpoint import managed_run_config
-from ...client_tool import current_transient_media
 from ...context_session import current_session_lease, invocation_session_context
-from ...durable import FrameworkDurableSuspended, FrameworkResumeInput
-from ...model_lifecycle import close_litellm_lifecycles
-from ...mcp import (
-    _invoke_governed_mcp_call,
-    _mcp_result_failed,
-    _validate_approval_tools,
-    _validate_mcp_permission_tools,
-)
-from ...mcp_context import (
-    MCPToolCallError,
-    _activate_mcp_context,
-    _managed_mcp_tool,
-    _mark_governed_mcp_operation,
-)
-from ...mcp_lifecycle import (
-    _MCPClientLifecycleBinding,
-    close_mcp_lifecycles,
-    start_mcp_lifecycles,
-)
 from ...runtime_contract import (
     AgentInfo,
     InvocationRequest,
@@ -67,8 +36,6 @@ from ...runtime_contract import (
     SessionMessage,
     SessionRecord,
 )
-from ...runtime_session import durable_completion_deferred
-from .runtime_content import portable_input_content as _portable_input_content
 from ...output import (
     AgentMetadata,
     AgentMetadataMode,
@@ -76,30 +43,56 @@ from ...output import (
     TokenUsage,
     _reported_token_usage,
 )
-from ...session import InMemorySessionStore, SessionLease, SessionStore
+from ...session import (
+    InMemorySessionStore,
+    SessionLease,
+    SessionStore,
+    _SERVER_STATE_APPLICATION_KEY,
+    _forward_create_session,
+    _forward_list_sessions,
+    _forward_update_session,
+)
 from ...structured import validate_runtime_output
-from ...transient_media import (
-    TransientMediaAccess,
-    TransientMediaLease,
-    matching_transient_leases,
-    sanitize_transient_media,
-    transient_media_placeholders,
-)
-from ...stored_media import (
-    sanitize_stored_media,
-    stored_media_reference,
-    stored_media_references,
-    stage_stored_media,
-)
+
+if TYPE_CHECKING:
+    from ...agent.approval import ApprovalPolicy
+    from ...assets import AssetScope, AssetStore
+    from ...checkpoint import CheckpointStore, RunScope
+    from ...durable import FrameworkResumeInput
+    from ...mcp_lifecycle import _MCPClientLifecycleBinding
+    from ...stored_media_view import FileView
+    from ...transient_media import TransientMediaAccess, TransientMediaLease
+
+
+def current_transient_media() -> TransientMediaAccess | None:
+    """Resolve active transient media lazily without importing client_tool at startup."""
+
+    from ...client_tool import current_transient_media as _current_transient_media
+
+    return _current_transient_media()
+
+
+def _is_framework_durable_suspended(exc: BaseException) -> bool:
+    """Detect FrameworkDurableSuspended without importing durable modules when unused."""
+
+    module = sys.modules.get("harnest.durable")
+    if module is None:
+        return False
+    cls = getattr(module, "FrameworkDurableSuspended", None)
+    return isinstance(cls, type) and isinstance(exc, cls)
 
 
 _TURN_START_KEY = "_harnest_turn_start"
 _SESSION_STATE_KEY = "_harnest_state"
+_BRANCHES_KEY = "_harnest_branches"
 _GRAPH_RUNTIME_KEYS = frozenset(
     {"messages", "value", "route", _TURN_START_KEY, _SESSION_STATE_KEY}
 )
 _MODEL_ASSET_SCOPE: contextvars.ContextVar[AssetScope | None] = (
     contextvars.ContextVar("harnest_langgraph_asset_scope", default=None)
+)
+_MODEL_ASSET_STORES: contextvars.ContextVar[Mapping[str, AssetStore]] = (
+    contextvars.ContextVar("harnest_langgraph_model_asset_stores", default={})
 )
 _MCP_NATIVE_CALL_SCOPE: contextvars.ContextVar[
     tuple[object, Any, Any, Mapping[str, Any]] | None
@@ -163,10 +156,11 @@ class LangGraphRuntimeDriver(RuntimeDriver):
             if asset_store is not None
             else getattr(application, "asset_store", None)
         )
-        if configured_assets is not None and not isinstance(
-            configured_assets, AssetStore
-        ):
-            raise TypeError("asset_store must implement AssetStore")
+        if configured_assets is not None:
+            from ...assets import AssetStore
+
+            if not isinstance(configured_assets, AssetStore):
+                raise TypeError("asset_store must implement AssetStore")
         stores = dict(getattr(application, "asset_stores", {}))
         stores.update(asset_stores or {})
         if configured_assets is not None:
@@ -206,12 +200,21 @@ class LangGraphRuntimeDriver(RuntimeDriver):
         session_id: str,
         user_id: str,
         state: Mapping[str, Any],
+        ttl_seconds: float | None = None,
+        hidden: bool = False,
+        server_state: Mapping[str, Any] | None = None,
     ) -> SessionRecord:
+        """Create one LangGraph session with optional TTL, visibility, and server_state."""
         self._ensure_open()
-        record = await self._session_store.create(
+        record = await _forward_create_session(
+            self._session_store,
             session_id=session_id,
             user_id=user_id,
             state=state,
+            ttl_seconds=ttl_seconds,
+            hidden=hidden,
+            server_state=server_state,
+            method="create",
         )
         return self._public_session(record)
 
@@ -231,16 +234,19 @@ class LangGraphRuntimeDriver(RuntimeDriver):
         user_id: str,
         after: str | None = None,
         limit: int | None = None,
+        include_hidden: bool = False,
     ) -> Sequence[SessionRecord]:
         """Project an ordered store-level keyset page into public records."""
 
         self._ensure_open()
-        if after is None and limit is None:
-            records = await self._session_store.list(user_id=user_id)
-        else:
-            records = await self._session_store.list(
-                user_id=user_id, after=after, limit=limit
-            )
+        records = await _forward_list_sessions(
+            self._session_store,
+            user_id=user_id,
+            after=after,
+            limit=limit,
+            include_hidden=include_hidden,
+            method="list",
+        )
         return tuple(self._public_session(record) for record in records)
 
     async def get_session_messages(
@@ -261,21 +267,49 @@ class LangGraphRuntimeDriver(RuntimeDriver):
         session_id: str,
         user_id: str,
         state_delta: Mapping[str, Any],
+        server_state_delta: Mapping[str, Any] | None = None,
+        ttl_seconds: float | None = None,
+        hidden: bool | None = None,
     ) -> SessionRecord | None:
+        """Apply client/server state deltas and optional TTL/visibility updates."""
         self._ensure_open()
         if self._application.kind != "graph":
-            return await self._session_store.update(
+            return await _forward_update_session(
+                self._session_store,
                 session_id=session_id,
                 user_id=user_id,
                 state_delta=state_delta,
+                server_state_delta=server_state_delta,
+                ttl_seconds=ttl_seconds,
+                hidden=hidden,
+                method="update",
             )
+        filtered = _filter_client_state(self._session_store, state_delta)
         async with self._session_store.acquire(
             session_id=session_id, user_id=user_id
         ) as session:
             state = _managed_graph_user_state(session.record.state)
-            state.update(state_delta)
+            state.update(filtered)
             internal = _managed_graph_internal_state(session.record.state, state)
             record = await session.replace_state(internal)
+        # Apply optional server_state, TTL, or visibility mutations after releasing the lease.
+        if (
+            server_state_delta is not None
+            or ttl_seconds is not None
+            or hidden is not None
+        ):
+            updated = await _forward_update_session(
+                self._session_store,
+                session_id=session_id,
+                user_id=user_id,
+                state_delta={},
+                server_state_delta=server_state_delta,
+                ttl_seconds=ttl_seconds,
+                hidden=hidden,
+                method="update",
+            )
+            if updated is not None:
+                record = updated
         return self._public_session(record)
 
     async def delete_session(self, *, session_id: str, user_id: str) -> bool:
@@ -293,6 +327,9 @@ class LangGraphRuntimeDriver(RuntimeDriver):
         async with _invocation_session(
             self._session_store, request, session_id
         ) as session:
+            from ..._run_recovery import recovery_id
+            from ...assets import AssetScope
+
             scope = AssetScope(user_id=request.user_id, session_id=session_id)
             config = self._execution_config(request, session_id)
             if recovery_id(request) is not None:
@@ -317,6 +354,7 @@ class LangGraphRuntimeDriver(RuntimeDriver):
                 graph_input = _resume_command(native_resume, config)
             target = await self._target_for_run()
             scope_token = _MODEL_ASSET_SCOPE.set(scope)
+            stores_token = _MODEL_ASSET_STORES.set(self._asset_stores)
             try:
                 with _isolated_runnable_context(), self._mcp_invocation_scope():
                     result = await _target_invoke(target, graph_input, config)
@@ -324,13 +362,16 @@ class LangGraphRuntimeDriver(RuntimeDriver):
                 if _has_native_interrupt(result):
                     # Pregel returns interrupts only after its sync checkpoint
                     # write, so another replica can safely consume the signal.
+                    from ...durable import FrameworkDurableSuspended
+
                     raise FrameworkDurableSuspended
-            except FrameworkDurableSuspended:
-                raise
-            except BaseException:
+            except BaseException as exc:
+                if _is_framework_durable_suspended(exc):
+                    raise
                 await self._finish_checkpoint(request, session_id, "failed")
                 raise
             finally:
+                _MODEL_ASSET_STORES.reset(stores_token)
                 _MODEL_ASSET_SCOPE.reset(scope_token)
             await self._finish_checkpoint(request, session_id, "completed")
 
@@ -370,6 +411,8 @@ class LangGraphRuntimeDriver(RuntimeDriver):
         async with _invocation_session(
             self._session_store, request, session_id
         ) as session:
+            from ...assets import AssetScope
+
             scope = AssetScope(user_id=request.user_id, session_id=session_id)
             config = self._execution_config(request, session_id)
             if native_resume is None:
@@ -392,6 +435,7 @@ class LangGraphRuntimeDriver(RuntimeDriver):
             # resumed native checkpoint still reports an accurate first delta.
             state = _StreamState(state_snapshot=dict(session.record.state))
             scope_token = _MODEL_ASSET_SCOPE.set(scope)
+            stores_token = _MODEL_ASSET_STORES.set(self._asset_stores)
             try:
                 with _isolated_runnable_context(), self._mcp_invocation_scope():
                     async for event in _target_stream(
@@ -407,13 +451,16 @@ class LangGraphRuntimeDriver(RuntimeDriver):
                 )
                 await self._store_result(session, state.final_state, scope=scope)
                 if _has_native_interrupt(state.final_state):
+                    from ...durable import FrameworkDurableSuspended
+
                     raise FrameworkDurableSuspended
-            except FrameworkDurableSuspended:
-                raise
-            except BaseException:
+            except BaseException as exc:
+                if _is_framework_durable_suspended(exc):
+                    raise
                 await self._finish_checkpoint(request, session_id, "failed")
                 raise
             finally:
+                _MODEL_ASSET_STORES.reset(stores_token)
                 _MODEL_ASSET_SCOPE.reset(scope_token)
             await self._finish_checkpoint(request, session_id, "completed")
 
@@ -478,19 +525,14 @@ class LangGraphRuntimeDriver(RuntimeDriver):
                 else managed_graph_mcp_clients(plan)
             )
             tool_groups = await self._resolve_tool_groups(configured)
-            runtime_plan = _plan_with_asset_middleware(
-                plan,
-                self._asset_stores,
-                structured_input=self._application.input_schema is not None,
-            )
             from ..._journal import lowering_policy
 
             # MCP discovery postpones lowering until after compiler scope exits.
             with lowering_policy(self._application.checkpointer is not None):
                 self._target = (
-                    materialize_agent(runtime_plan, tool_groups[0])
+                    materialize_agent(plan, tool_groups[0])
                     if isinstance(plan, ManagedAgentPlan)
-                    else materialize_graph(runtime_plan, tool_groups)
+                    else materialize_graph(plan, tool_groups)
                 )
         except BaseException as error:
             try:
@@ -599,6 +641,8 @@ class LangGraphRuntimeDriver(RuntimeDriver):
             # capability context; marker invocation still fails closed there.
             yield
             return
+        from ...mcp_context import _activate_mcp_context
+
         with _activate_mcp_context(
             self._mcp_context_clients, self._application.lifecycle_extensions
         ):
@@ -616,6 +660,10 @@ class LangGraphRuntimeDriver(RuntimeDriver):
                 if id(binding.controller) not in owned:
                     owned.add(id(binding.controller))
                     new_bindings.append(binding)
+        if not new_bindings:
+            return
+        from ...mcp_lifecycle import start_mcp_lifecycles
+
         await start_mcp_lifecycles(new_bindings)
         self._mcp_lifecycles.extend(new_bindings)
 
@@ -654,14 +702,17 @@ class LangGraphRuntimeDriver(RuntimeDriver):
                     failure = error
         self._mcp_clients.clear()
         self._mcp_context_clients.clear()
-        try:
-            await close_mcp_lifecycles(
-                self._mcp_lifecycles, reset=reset_lifecycles
-            )
-        except BaseException as error:
-            if failure is None:
-                failure = error
-        self._mcp_lifecycles.clear()
+        if self._mcp_lifecycles:
+            from ...mcp_lifecycle import close_mcp_lifecycles
+
+            try:
+                await close_mcp_lifecycles(
+                    self._mcp_lifecycles, reset=reset_lifecycles
+                )
+            except BaseException as error:
+                if failure is None:
+                    failure = error
+            self._mcp_lifecycles.clear()
         if failure is not None:
             raise failure
 
@@ -761,6 +812,9 @@ class LangGraphRuntimeDriver(RuntimeDriver):
         store = self._portable_checkpoints()
         if store is None:
             return
+        from ..._run_recovery import recovery_id
+        from ...runtime_session import durable_completion_deferred
+
         # A failed recovery attempt can still be retried by the lease owner.
         if status == "failed" and recovery_id(request) is not None:
             return
@@ -783,11 +837,17 @@ class LangGraphRuntimeDriver(RuntimeDriver):
         """Use portable checkpoints only when Harnest owns the native adapter."""
 
         provider = self._application.checkpointer
+        if provider is None:
+            return None
+        from ...checkpoint import HarnestStore
+
         return provider if isinstance(provider, HarnestStore) else None
 
     def _run_scope(
         self, request: InvocationRequest, session_id: str
     ) -> RunScope:
+        from ...checkpoint import RunScope
+
         return RunScope(
             self._application.name,
             request.user_id,
@@ -804,6 +864,8 @@ class LangGraphRuntimeDriver(RuntimeDriver):
         # graph. The authored target carries the saver even while it is a plan.
         if self._application.checkpointer is None and not getattr(self._application.target, "checkpointer", None):
             return {"recursion_limit": self._recursion_limit}
+        from .checkpoint import managed_run_config
+
         # A thread represents one invocation. SessionStore remains the
         # committed multi-turn authority across these isolated runs.
         return {
@@ -818,9 +880,15 @@ class LangGraphRuntimeDriver(RuntimeDriver):
     def _public_session(self, record: SessionRecord) -> SessionRecord:
         """Separate portable state from lossless framework-owned session data."""
 
+        from ...stored_media import sanitize_stored_media
+
+        langgraph_state = sanitize_stored_media(json_value(record.state))
+        # Ensure server-only session keys can never leak into metadata["langgraph"].
+        if isinstance(langgraph_state, dict):
+            langgraph_state.pop(_SERVER_STATE_APPLICATION_KEY, None)
         metadata = {
             **dict(record.metadata),
-            "langgraph": sanitize_stored_media(json_value(record.state)),
+            "langgraph": langgraph_state,
         }
         if self._application.kind == "advanced":
             return replace(record, metadata=metadata)
@@ -829,6 +897,18 @@ class LangGraphRuntimeDriver(RuntimeDriver):
             state=_managed_graph_user_state(record.state),
             metadata=metadata,
         )
+
+
+def _filter_client_state(
+    store: Any, state_delta: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Apply store-level protected client state filters when supported."""
+
+    filter_fn = getattr(store, "filter_client_state", None)
+    # Delegate to the store's configured key/prefix filter when available.
+    if callable(filter_fn):
+        return filter_fn(state_delta)
+    return dict(state_delta)
 
 
 def _runtime_plan(application: Any, recursion_limit: int) -> Any | None:
@@ -847,71 +927,21 @@ def _runtime_plan(application: Any, recursion_limit: int) -> Any | None:
     return None
 
 
-def _plan_with_asset_middleware(
-    plan: Any,
-    stores: Mapping[str, AssetStore] | AssetStore | None,
-    *,
-    structured_input: bool = False,
-) -> Any:
-    """Attach byte materialization as the innermost managed-model boundary."""
-
-    if not stores and not structured_input and not _plan_has_typed_tools(plan):
-        return plan
-    middleware = tuple(getattr(plan, "middleware", ()))
-    # Appending keeps extension middleware outside this adapter so hooks and
-    # telemetry observe references, while only the provider sees byte content.
-    return replace(
-        plan,
-        middleware=(*middleware, _langgraph_asset_middleware(stores)),
-    )
-
-
-def _plan_has_typed_tools(plan: Any) -> bool:
-    """Detect tools whose Pydantic output may declare transient media."""
-
-    definition = getattr(plan, "definition", None)
-    if definition is not None:
-        return any(
-            getattr(tool, "__harnest_output_schema__", None) is not None
-            for tool in getattr(definition, "tools", ())
-        )
-    graph = getattr(plan, "graph", None)
-    nodes = getattr(graph, "nodes", None)
-    if not isinstance(nodes, Mapping):
-        return False
-    return any(
-        _plan_node_has_typed_tools(node) for node in nodes.values()
-    )
-
-
-def _plan_node_has_typed_tools(node: Any) -> bool:
-    """Inspect nested portable graph definitions without materializing them."""
-
-    if any(
-        getattr(tool, "__harnest_output_schema__", None) is not None
-        for tool in getattr(node, "tools", ())
-    ):
-        return True
-    nodes = getattr(node, "nodes", None)
-    return isinstance(nodes, Mapping) and any(
-        _plan_node_has_typed_tools(child) for child in nodes.values()
-    )
-
-
 def _langgraph_asset_middleware(
-    stores: Mapping[str, AssetStore] | AssetStore | None,
+    store: AssetStore | None = None, *, agent_name: str | None = None
 ) -> Any:
-    """Build middleware that swaps scoped references only around model I/O."""
+    """Build middleware that swaps scoped references only around model I/O.
+
+    Agents are built before the runtime knows its stores, so each model call
+    reads them from the active invocation. ``store`` overrides the default one.
+    """
 
     from langchain.agents.middleware import AgentMiddleware
-
-    if stores is None:
-        storage_registry: dict[str, AssetStore] = {}
-    elif isinstance(stores, AssetStore):
-        storage_registry = {"default": stores}
-    else:
-        storage_registry = dict(stores)
-    default_store = storage_registry.get("default")
+    from ...transient_media import (
+        capture_transient_media,
+        matching_transient_leases,
+        transient_media_placeholders,
+    )
 
     class AssetBoundaryMiddleware(AgentMiddleware):
         def __init__(self) -> None:
@@ -923,13 +953,14 @@ def _langgraph_asset_middleware(
         async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
             """Bind safe tool placeholders to their private native tool-call ID."""
 
-            result = await handler(request)
+            with capture_transient_media() as captured:
+                result = await handler(request)
             access = current_transient_media()
             content = getattr(result, "content", None)
             sanitized, _, _ = _message_transient_value(content)
             leases = matching_transient_leases(
                 transient_media_placeholders(sanitized),
-                access.pending() if access is not None else (),
+                _captured_leases(access, captured),
             )
             tool_call_id = getattr(result, "tool_call_id", None)
             if access is not None and leases and isinstance(tool_call_id, str):
@@ -939,8 +970,14 @@ def _langgraph_asset_middleware(
                 )
             return result
 
+        def wrap_tool_call(self, request: Any, handler: Any) -> Any:
+            """Keep direct synchronous use working; it has no leases to bind."""
+
+            return handler(request)
+
         async def awrap_model_call(self, request: Any, handler: Any) -> Any:
             scope = _MODEL_ASSET_SCOPE.get()
+            stores = {"default": store} if store is not None else _MODEL_ASSET_STORES.get()
             if scope is None:
                 if _messages_have_asset_references(request.messages):
                     raise RuntimeError("asset model call requires invocation scope")
@@ -950,11 +987,13 @@ def _langgraph_asset_middleware(
             )
             messages: list[Any] = []
             lease_ids: list[str] = []
-            for index, message in enumerate(request.messages):
+            views = _langgraph_file_views(request, agent_name)
+            for index, (message, view) in enumerate(zip(request.messages, views)):
                 projected, discovered = await _materialize_model_message(
                     message,
-                    stores=storage_registry,
+                    stores=stores,
                     scope=scope,
+                    view=view,
                     transient_leases=transient_by_message.get(index, ()),
                 )
                 messages.append(projected)
@@ -965,6 +1004,7 @@ def _langgraph_asset_middleware(
             if access is not None and lease_ids:
                 access.commit(lease_ids)
                 _forget_langgraph_tools(self._transient_tools, lease_ids)
+            default_store = stores.get("default")
             if default_store is None or scope is None:
                 return response
             return await _reference_safe_model_response(
@@ -983,6 +1023,42 @@ def _langgraph_asset_middleware(
     return AssetBoundaryMiddleware()
 
 
+def _langgraph_file_views(request: Any, agent_name: str | None) -> list[FileView]:
+    """Say for each message what its files are to this agent's model.
+
+    Agents of one graph share messages, so only answers under this agent's own
+    name count, and a file that another agent saw is still new.
+    """
+
+    from ...stored_media_view import VIEW_STORED_FILE, FileView
+
+    tools = getattr(request, "tools", None) or ()
+    can_reopen = any(getattr(item, "name", None) == VIEW_STORED_FILE for item in tools)
+    own = [
+        getattr(message, "type", None) == "ai"
+        and getattr(message, "name", None) in (None, agent_name)
+        for message in request.messages
+    ]
+    answered = len(own) - own[::-1].index(True) if True in own else 0
+    return [
+        FileView(index < answered, can_reopen, getattr(message, "type", None) == "ai")
+        for index, message in enumerate(request.messages)
+    ]
+
+
+def _captured_leases(
+    access: TransientMediaAccess | None, captured: Sequence[str]
+) -> tuple[TransientMediaLease, ...]:
+    """Resolve what one tool call staged, including from its own task."""
+
+    if access is None:
+        return ()
+    leases = tuple(
+        lease for item in captured if (lease := access.peek(item)) is not None
+    )
+    return leases or access.pending()
+
+
 def _messages_have_asset_references(messages: Sequence[Any]) -> bool:
     """Detect portable references without inspecting or reflecting their IDs."""
 
@@ -994,6 +1070,8 @@ def _messages_have_asset_references(messages: Sequence[Any]) -> bool:
 
 def _messages_have_transient_markers(messages: Sequence[Any]) -> bool:
     """Detect legacy markers or safe placeholders requiring async lowering."""
+
+    from ...transient_media import transient_media_placeholders
 
     for message in messages:
         value, lease_ids, _ = _message_transient_value(
@@ -1032,6 +1110,8 @@ def _message_transient_value(content: Any) -> tuple[Any, tuple[str, ...], bool]:
         except (TypeError, ValueError):
             return content, (), False
         was_json = True
+    from ...transient_media import sanitize_transient_media
+
     sanitized, lease_ids = sanitize_transient_media(value)
     return sanitized, lease_ids, was_json
 
@@ -1056,6 +1136,11 @@ def _langgraph_pending_messages(
     ] | None = None,
 ) -> dict[int, tuple[TransientMediaLease, ...]]:
     """Bind pending bytes to newest matching messages in the current branch."""
+
+    from ...transient_media import (
+        matching_transient_leases,
+        transient_media_placeholders,
+    )
 
     remaining = list(access.pending()) if access is not None else []
     matched: dict[int, tuple[TransientMediaLease, ...]] = {}
@@ -1130,6 +1215,10 @@ def _forget_langgraph_tools(
 def _langgraph_transient_block(lease: TransientMediaLease) -> dict[str, Any]:
     """Translate one lease into LangChain's provider-neutral media block."""
 
+    from ...stored_media_delivery import model_can_read, unsaved_file_note
+
+    if not model_can_read(lease.kind, lease.media_type):
+        return {"type": "text", "text": unsaved_file_note(lease.media_type, len(lease.data))}
     return {
         "type": lease.kind,
         "base64": base64.b64encode(lease.data).decode("ascii"),
@@ -1143,20 +1232,23 @@ async def _materialize_model_message(
     stores: Mapping[str, AssetStore],
     scope: AssetScope | None,
     transient_leases: Sequence[TransientMediaLease] = (),
+    view: FileView | None = None,
 ) -> tuple[Any, list[str]]:
     """Clone a message with provider-ready bytes for this model call only."""
 
+    from ...stored_media import stored_media_references
+    from ...stored_media_view import FileView
+
+    effective_view = FileView() if view is None else view
     content = getattr(message, "content", None)
     sanitized, discovered, _ = _message_transient_value(content)
-    durable = stored_media_references(sanitized)
-    direct_assets = _direct_asset_blocks(content)
-    if not direct_assets and not discovered and not durable and not transient_leases:
+    durable = stored_media_references(_without_direct_assets(sanitized))
+    native = _native_media_blocks(sanitized)
+    if not native and not discovered and not durable and not transient_leases:
         return message, []
-    blocks = await _langgraph_base_blocks(
-        content, sanitized, direct_assets, stores, scope
-    )
+    blocks = await _langgraph_base_blocks(sanitized, stores, scope, effective_view)
     blocks.extend(_langgraph_transient_block(lease) for lease in transient_leases)
-    blocks.extend(await _langgraph_durable_blocks(durable, stores, scope))
+    blocks.extend(await _langgraph_durable_blocks(durable, stores, scope, effective_view))
     copier = getattr(message, "model_copy", None)
     if not callable(copier):
         raise TypeError("LangChain messages must support model_copy")
@@ -1165,42 +1257,79 @@ async def _materialize_model_message(
     ]
 
 
-def _direct_asset_blocks(content: Any) -> bool:
-    """Detect a native content-block list containing direct asset references."""
+def _is_direct_asset(block: Any) -> bool:
+    """Detect a content block that is itself a reference to one asset."""
 
-    return isinstance(content, (list, tuple)) and any(
-        isinstance(block, Mapping)
-        and isinstance(block.get("assetId") or block.get("asset_id"), str)
+    return isinstance(block, Mapping) and isinstance(
+        block.get("assetId") or block.get("asset_id"), str
+    )
+
+
+def _native_media_blocks(content: Any) -> bool:
+    """Detect a content list with blocks that no provider would understand."""
+
+    if not isinstance(content, (list, tuple)):
+        return False
+    from ...transient_media import is_transient_media_placeholder
+
+    return any(
+        _is_direct_asset(block) or is_transient_media_placeholder(block)
         for block in content
     )
 
 
+def _without_direct_assets(content: Any) -> Any:
+    """Leave out blocks that are resolved in place, so none is sent twice."""
+
+    if not isinstance(content, (list, tuple)):
+        return content
+    return [block for block in content if not _is_direct_asset(block)]
+
+
 async def _langgraph_base_blocks(
-    content: Any,
     sanitized: Any,
-    direct_assets: bool,
     stores: Mapping[str, AssetStore],
     scope: AssetScope | None,
+    view: FileView,
 ) -> list[Any]:
-    """Build the detached ordinary or reference-backed message blocks."""
+    """Build the detached blocks that stand before any attached media."""
 
-    if not direct_assets:
+    from ...stored_media import sanitize_stored_media
+    from ...transient_media import is_transient_media_placeholder
+
+    if not isinstance(sanitized, (list, tuple)) or not all(
+        isinstance(block, (str, Mapping)) for block in sanitized
+    ):
         return _langgraph_skeleton_blocks(sanitize_stored_media(sanitized))
-    if not stores or scope is None:
-        raise RuntimeError("asset model call requires invocation scope")
-    return [
-        await _materialize_model_block(block, stores=stores, scope=scope)
-        for block in content
-    ]
+    blocks: list[Any] = []
+    for block in sanitized:
+        if is_transient_media_placeholder(block):
+            # The bytes follow as their own block, and only for one model call.
+            # Later calls keep this text, as on ADK.
+            blocks.append({"type": "text", "text": f"[Harnest {block['type']} content]"})
+        elif _is_direct_asset(block):
+            if not stores or scope is None:
+                raise RuntimeError("asset model call requires invocation scope")
+            blocks.append(
+                await _materialize_model_block(
+                    block, stores=stores, scope=scope, view=view
+                )
+            )
+        else:
+            blocks.append(sanitize_stored_media(block))
+    return blocks
 
 
 async def _langgraph_durable_blocks(
     references: tuple[Any, ...],
     stores: Mapping[str, AssetStore],
     scope: AssetScope | None,
+    view: FileView,
 ) -> list[dict[str, Any]]:
     """Resolve nested durable tool references for one model attempt."""
 
+    # The result itself still names the assetId of a file that was seen before.
+    references = tuple(item for item in references if not view.hides_stored(item))
     if not references:
         return []
     if scope is None:
@@ -1211,7 +1340,7 @@ async def _langgraph_durable_blocks(
 
 
 async def _materialize_model_block(
-    block: Any, *, stores: Mapping[str, AssetStore], scope: AssetScope
+    block: Any, *, stores: Mapping[str, AssetStore], scope: AssetScope, view: FileView
 ) -> Any:
     """Resolve one opaque asset into a standard LangChain content block."""
 
@@ -1220,13 +1349,29 @@ async def _materialize_model_block(
     asset_id = block.get("assetId") or block.get("asset_id")
     if not isinstance(asset_id, str):
         return dict(block)
+    from ...stored_media import stored_media_reference
+    from ...stored_media_delivery import tool_only_note
+
     durable = stored_media_reference(block)
     if durable is not None:
-        return await _langgraph_stored_block(durable, stores, scope)
+        return await _langgraph_stored_block(durable, stores, scope, view)
     store_name = block.get("store", "default")
     store = stores.get(store_name) if isinstance(store_name, str) else None
     if store is None:
         raise ValueError("content asset storage is unavailable")
+    note = await tool_only_note(str(block.get("type")), asset_id, store, scope)
+    if note is None and view.hides_upload():
+        note = view.note(str(block.get("type")), asset_id)
+    if note is not None:
+        return {"type": "text", "text": note}
+    return await _langgraph_uploaded_block(block, store, scope, asset_id)
+
+
+async def _langgraph_uploaded_block(
+    block: Mapping[str, Any], store: AssetStore, scope: AssetScope, asset_id: str
+) -> dict[str, Any]:
+    """Read one ordinary reference into a LangChain media block."""
+
     record = await store.stat(scope=scope, asset_id=asset_id)
     if record is None:
         raise ValueError("content asset is unavailable")
@@ -1243,27 +1388,32 @@ async def _langgraph_stored_block(
     reference: Any,
     stores: Mapping[str, AssetStore],
     scope: AssetScope,
+    view: FileView | None = None,
 ) -> dict[str, Any]:
-    """Generate one explicit temporary URL immediately before a model call."""
+    """Turn one stored file into the block that this model call receives."""
 
-    storage = stores.get(reference.store)
-    if storage is None or not isinstance(storage, AssetURLStorage):
-        raise RuntimeError("declared asset storage cannot generate model URLs")
-    record = await storage.stat(scope=scope, asset_id=reference.asset_id)
-    if record is None:
-        raise ValueError("content asset is unavailable")
-    url = await storage.signed_url(
-        scope=scope,
-        asset_id=reference.asset_id,
-        expires_in=reference.expires_in,
-    )
-    if not isinstance(url, str) or not url.startswith("https://"):
-        raise RuntimeError("declared asset storage returned an invalid model URL")
-    return {
-        "type": _provider_content_kind(reference.kind, record.media_type),
-        "url": url,
-        "mime_type": record.media_type,
+    from ...stored_media_delivery import deliver_stored_media, tool_only_note
+    from ...stored_media_view import FileView
+
+    effective_view = FileView() if view is None else view
+    if effective_view.hides_stored(reference):
+        note = await tool_only_note(
+            reference.kind, reference.asset_id, stores.get(reference.store), scope
+        )
+        return {
+            "type": "text",
+            "text": note or effective_view.note(reference.kind, reference.asset_id),
+        }
+    delivery = await deliver_stored_media(reference, stores, scope)
+    if delivery.note is not None:
+        return {"type": "text", "text": delivery.note}
+    block = {
+        "type": _provider_content_kind(reference.kind, delivery.media_type),
+        "mime_type": delivery.media_type,
     }
+    if delivery.url is not None:
+        return {**block, "url": delivery.url}
+    return {**block, "base64": base64.b64encode(delivery.data or b"").decode("ascii")}
 
 
 def _provider_content_kind(kind: str, media_type: str) -> str:
@@ -1296,13 +1446,26 @@ async def _reference_safe_output_message(
     """Replace inline output media while preserving the LangChain message type."""
 
     content = getattr(message, "content", None)
-    if not isinstance(content, list):
+    if not isinstance(content, list) or not any(_is_inline_media(item) for item in content):
         return message
-    blocks = await _reference_safe_blocks(content, store=store, scope=scope)
+    blocks: list[Any] = []
+    for block in content:
+        # Only media changes. Reasoning signatures and tool-call blocks must
+        # return to the provider exactly as it sent them.
+        if _is_inline_media(block):
+            blocks.extend(await _reference_safe_blocks([block], store=store, scope=scope))
+        else:
+            blocks.append(block)
     copier = getattr(message, "model_copy", None)
     if not callable(copier):
         raise TypeError("LangChain messages must support model_copy")
     return copier(update={"content": blocks})
+
+
+def _is_inline_media(block: Any) -> bool:
+    """Detect model output that carries file bytes instead of a reference."""
+
+    return isinstance(block, Mapping) and _inline_asset(block) is not None
 
 
 def _agent_info(application: CompiledApplication, card: dict[str, Any]) -> AgentInfo:
@@ -1310,6 +1473,12 @@ def _agent_info(application: CompiledApplication, card: dict[str, Any]) -> Agent
 
     projection_complete = application.mode == "managed"
     if projection_complete and application.kind == "graph":
+        from .lowering import (
+            ManagedGraphPlan,
+            _AGENT_PRINCIPAL_PROJECTION_COMPLETE,
+            _graph_agent_principal_projection_complete,
+        )
+
         target = application.target
         projection_complete = (
             _graph_agent_principal_projection_complete(target.graph)
@@ -1336,7 +1505,12 @@ def _agent_info(application: CompiledApplication, card: dict[str, Any]) -> Agent
 def _native_resume(value: Any) -> FrameworkResumeInput | None:
     """Separate compiler-owned resume input from ordinary authored input."""
 
-    return value if isinstance(value, FrameworkResumeInput) else None
+    # Avoid importing durable modules on ordinary turns when no resume artifact exists.
+    module = sys.modules.get("harnest.durable")
+    if module is None:
+        return None
+    cls = getattr(module, "FrameworkResumeInput", None)
+    return value if isinstance(cls, type) and isinstance(value, cls) else None
 
 
 def _resume_command(
@@ -1810,6 +1984,11 @@ def _langgraph_mcp_marker(
         return _context_mcp_tool_result(result)
 
     from ...agent_principal import required_permissions
+    from ...mcp_context import (
+        MCPToolCallError,
+        _managed_mcp_tool,
+        _mark_governed_mcp_operation,
+    )
 
     marker = _managed_mcp_tool(
         client_name,
@@ -1884,6 +2063,9 @@ def _context_mcp_tool_result(result: Any) -> Any:
 
 def _checked_mcp_tool_result(result: Any) -> Any:
     """Detach provider error results before authored lifecycle observers see them."""
+
+    from ...mcp import _mcp_result_failed
+    from ...mcp_context import MCPToolCallError
 
     if _mcp_result_failed(result):
         # ToolMessage content may contain an arbitrary provider response. The
@@ -2029,6 +2211,8 @@ def _validate_mcp_approval(
     remote_names = tuple(
         str(getattr(tool, "name", "")).removeprefix(prefix) for tool in tools
     )
+    from ...mcp import _validate_approval_tools
+
     _validate_approval_tools(policy, remote_names, capability_id=server_name)
 
 
@@ -2038,7 +2222,7 @@ def _apply_mcp_permissions(
     """Attach declared MCP requirements to discovered native tool objects."""
 
     from ...agent_principal import attach_required_permissions
-    from ...mcp import mcp_tool_info_from_remote
+    from ...mcp import _validate_mcp_permission_tools, mcp_tool_info_from_remote
 
     prefix = f"{server_name}_"
     named = [
@@ -2077,6 +2261,8 @@ def mcp_approval_interceptor(
         tool_name = str(request.name)
         if not policy.applies_to(tool_name):
             return await handler(request)
+        from ...mcp import _invoke_governed_mcp_call
+
         return await _invoke_governed_mcp_call(
             lambda: handler(request),
             client_name=client_name,
@@ -2133,6 +2319,8 @@ async def _close_resource(resource: Any) -> None:
             if inspect.isawaitable(result):
                 await result
     finally:
+        from ...model_lifecycle import close_litellm_lifecycles
+
         await close_litellm_lifecycles(resource)
 
 
@@ -2152,12 +2340,16 @@ async def _graph_input(
         from langchain_core.messages import HumanMessage
     except ImportError as exc:  # pragma: no cover - optional backend dependency
         raise RuntimeError("LangGraph serving requires langchain-core") from exc
+    from .runtime_content import portable_input_content as _portable_input_content
+
     previous_messages = state.get("messages", ())
     if not isinstance(previous_messages, (list, tuple)):
         previous_messages = ()
     authored = _managed_authored_input(application, text_value)
-    access = current_transient_media()
     if isinstance(authored, BaseModel):
+        from ...stored_media import stage_stored_media
+
+        access = current_transient_media()
         authored = await stage_stored_media(
             authored, stores=stores, scope=scope
         )
@@ -2246,7 +2438,7 @@ def _langgraph_turn_metadata(result: Any, *, turn_start: int) -> dict[str, Any]:
     native = {
         key: value
         for key, value in result.items()
-        if key not in {_TURN_START_KEY, _SESSION_STATE_KEY}
+        if key not in {_TURN_START_KEY, _SESSION_STATE_KEY, _BRANCHES_KEY}
     }
     messages = result.get("messages")
     if isinstance(messages, (list, tuple)):
@@ -2267,7 +2459,7 @@ def _mapping_output(result: Mapping[str, Any]) -> tuple[str, Any]:
         {
             key: value
             for key, value in result.items()
-            if key not in {"messages", _TURN_START_KEY, _SESSION_STATE_KEY}
+            if key not in {"messages", _TURN_START_KEY, _SESSION_STATE_KEY, _BRANCHES_KEY}
         }
     )
     public_result = structured or None
@@ -2616,10 +2808,18 @@ async def _reference_safe_blocks(
             continue
         reference = _safe_reference_block(value)
         if reference is not None:
+            from ...stored_media import stored_media_marker, stored_media_reference
+
+            durable = stored_media_reference(value)
+            if durable is not None:
+                # Later turns need the delivery policy; transcripts leave it out.
+                reference.update(stored_media_marker(durable.policy))
             blocks.append(reference)
             continue
         inline = _inline_asset(value)
         if inline is not None and store is not None:
+            from ...asset_inspection import inspect_asset
+
             kind, media_type, payload = inline
             metadata, inspected_type = inspect_asset(payload, media_type)
             record = await store.save(
@@ -2660,6 +2860,7 @@ def _safe_reference_block(value: Mapping[str, Any]) -> dict[str, Any] | None:
         return None
     result: dict[str, Any] = {"type": kind, "assetId": asset_id}
     aliases = {
+        "store": ("store",),
         "mediaType": ("mediaType", "media_type", "mime_type"),
         "sizeBytes": ("sizeBytes", "size_bytes"),
         "width": ("width",),
@@ -2817,6 +3018,9 @@ def _langgraph_message_content(message: Mapping[str, Any], *, role: str) -> Any:
             parsed = json.loads(content)
         except (TypeError, ValueError):
             return content
+        from ...stored_media import sanitize_stored_media
+        from ...transient_media import sanitize_transient_media
+
         safe = sanitize_stored_media(sanitize_transient_media(parsed)[0])
         return json.dumps(safe, ensure_ascii=False, separators=(",", ":"))
     if content is None:
@@ -2886,6 +3090,8 @@ def _message_tool_events(message: Any) -> list[dict[str, Any]]:
     if getattr(message, "type", None) == "tool":
         result = json_value(getattr(message, "content", None))
         sanitized, lease_ids, was_json = _message_transient_value(result)
+        from ...stored_media import sanitize_stored_media
+
         sanitized = sanitize_stored_media(sanitized)
         if was_json:
             result = (

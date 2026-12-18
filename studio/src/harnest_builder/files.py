@@ -59,27 +59,11 @@ def validate(path: Path, text: str) -> None:
     """Validate text formats without importing or running authored Python."""
     if len(text.encode()) > LIMIT:
         raise HTTPException(413, "Source files are limited to 1 MiB.")
-    if path.name == "harnest-deployment.yaml":
-        validate_deployment(text)
-        return
     parsers = {".py": ast.parse, ".json": json.loads, ".yaml": lambda value: list(yaml.safe_load_all(value)), ".yml": lambda value: list(yaml.safe_load_all(value)), ".toml": tomllib.loads}
     try:
         parsers.get(path.suffix, str)(text)
     except (ValueError, SyntaxError, yaml.YAMLError) as error:
         raise HTTPException(422, f"Invalid {path.name}: {error}") from error
-
-
-def validate_deployment(text: str) -> None:
-    """Explain the manifest boundary before model or editor changes reach disk."""
-    from harnest.provisioner_config import parse_manifest, ProvisionError
-
-    try:
-        documents = list(yaml.safe_load_all(text))
-        if len(documents) != 1 or isinstance(documents[0], dict) and "apiVersion" in documents[0]:
-            raise HTTPException(422, "harnest-deployment.yaml requires one Harnest deployment document (version, name, backend, agents, services). Save Kubernetes Deployment/Service documents to deploy/kubernetes.yaml instead, or use Deploy → Configure from project.")
-        parse_manifest(text)
-    except (yaml.YAMLError, ProvisionError) as error:
-        raise HTTPException(422, "Invalid harnest-deployment.yaml: " + str(error)) from error
 
 
 def read(root: Path, relative: str) -> dict:

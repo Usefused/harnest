@@ -607,7 +607,14 @@ class ApprovedClientToolDriver(FakeDriver):
 class NeutralRuntimeTests(unittest.TestCase):
     def setUp(self) -> None:
         self.driver = FakeDriver()
-        self.client_context = TestClient(create_neutral_app(self.driver))
+        self.client_context = TestClient(
+            create_neutral_app(
+                self.driver,
+                playground_enabled=True,
+                live_enabled=True,
+                a2a_enabled=True,
+            )
+        )
         self.client = self.client_context.__enter__()
 
     def tearDown(self) -> None:
@@ -859,7 +866,9 @@ class NeutralRuntimeTests(unittest.TestCase):
     def test_production_runtime_without_assets_has_no_playground_routes(self):
         """Missing production assets disable UI, traces, and eval routes together."""
         with patch("harnest.playground.playground_available", return_value=False):
-            client = TestClient(create_neutral_app(FakeDriver()))
+            client = TestClient(
+                create_neutral_app(FakeDriver(), playground_enabled=True)
+            )
         for path in ("/", "/_harnest/playground.js", "/_harnest/markdown.js", "/_harnest/traces", "/_harnest/evals"):
             self.assertEqual(client.get(path).status_code, 404, path)
         self.assertEqual(client.get("/agent").status_code, 200)
@@ -873,7 +882,11 @@ class NeutralRuntimeTests(unittest.TestCase):
             for directory, content in ((first, "first UI"), (second, "second UI")):
                 (Path(directory) / "index.html").write_text(content)
                 with playground_assets(Path(directory)):
-                    clients.append(TestClient(create_neutral_app(FakeDriver())))
+                    clients.append(
+                        TestClient(
+                            create_neutral_app(FakeDriver(), playground_enabled=True)
+                        )
+                    )
             self.assertEqual(clients[0].get("/").text, "first UI")
             self.assertEqual(clients[1].get("/").text, "second UI")
 
@@ -1156,7 +1169,9 @@ class NeutralRuntimeTests(unittest.TestCase):
                 return await super().invoke(request)
 
         driver = LoggingDriver()
-        with TestClient(create_neutral_app(driver)) as client:
+        with TestClient(
+            create_neutral_app(driver, playground_enabled=True)
+        ) as client:
             client.post("/sessions", json={"id": "logged"})
             response = client.post(
                 "/responses",
@@ -1272,7 +1287,9 @@ class NeutralRuntimeTests(unittest.TestCase):
                 ]
 
         driver = ActivityDriver()
-        with TestClient(create_neutral_app(driver)) as client:
+        with TestClient(
+            create_neutral_app(driver, playground_enabled=True, live_enabled=True)
+        ) as client:
             client.post("/sessions", json={"id": "activity-json"})
             response = client.post(
                 "/responses",
@@ -1614,7 +1631,7 @@ class NeutralRuntimeTests(unittest.TestCase):
         """Cancel an external wait, then resume one on the same live socket."""
 
         driver = ExternalLiveDriver(complete=False)
-        app = create_neutral_app(driver)
+        app = create_neutral_app(driver, live_enabled=True, playground_enabled=True)
         with (
             TestClient(app) as client,
             self.assertLogs("harnest.agent.live.audit", level="INFO") as audit,
@@ -1682,7 +1699,7 @@ class NeutralRuntimeTests(unittest.TestCase):
 
     def test_live_cancel_rejects_a_stale_response_id(self):
         driver = CancellableLiveDriver()
-        with TestClient(create_neutral_app(driver)) as client:
+        with TestClient(create_neutral_app(driver, live_enabled=True)) as client:
             client.post("/sessions", json={"id": "stale-cancel"})
             with client.websocket_connect("/live") as websocket:
                 websocket.send_json(
@@ -1787,7 +1804,11 @@ class NeutralRuntimeTests(unittest.TestCase):
 
     def test_disabled_openapi_removes_routes_links_and_discovery_not_invocation(self):
         """Hiding docs must remove access to the specs, not merely hide navigation."""
-        with TestClient(create_neutral_app(FakeDriver(), openapi_enabled=False)) as client:
+        with TestClient(
+            create_neutral_app(
+                FakeDriver(), openapi_enabled=False, playground_enabled=True
+            )
+        ) as client:
             for path in ("/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json", "/openapi.yaml"):
                 with self.subTest(path=path):
                     self.assertEqual(client.get(path).status_code, 404)
@@ -1821,7 +1842,7 @@ class NeutralRuntimeTests(unittest.TestCase):
 
     def test_structured_input_is_shared_by_json_sse_and_websocket(self):
         driver = StructuredInputDriver()
-        with TestClient(create_neutral_app(driver)) as client:
+        with TestClient(create_neutral_app(driver, live_enabled=True)) as client:
             client.post("/sessions", json={"id": "structured"})
             input_value = {"query": "status", "limit": 2}
 
@@ -1867,7 +1888,12 @@ class NeutralRuntimeTests(unittest.TestCase):
 
     def test_injected_authentication_scopes_sessions_and_invocations(self):
         driver = FakeDriver()
-        app = create_neutral_app(driver, authenticator=HeaderAuthenticator())
+        app = create_neutral_app(
+            driver,
+            authenticator=HeaderAuthenticator(),
+            playground_enabled=True,
+            live_enabled=True,
+        )
         with TestClient(app) as client:
             self.assertEqual(client.get("/").status_code, 200)
             self.assertEqual(
@@ -1970,7 +1996,9 @@ class NeutralRuntimeTests(unittest.TestCase):
 @unittest.skipUnless(FASTAPI_AVAILABLE, "fastapi is not installed")
 class ApprovalTransportTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.context = TestClient(create_neutral_app(ApprovalDriver()))
+        self.context = TestClient(
+            create_neutral_app(ApprovalDriver(), live_enabled=True)
+        )
         self.client = self.context.__enter__()
         self.client.post("/sessions", json={"id": "approval-session"})
 
@@ -2574,7 +2602,9 @@ class SSECancellationTests(unittest.IsolatedAsyncioTestCase):
 @unittest.skipUnless(FASTAPI_AVAILABLE, "fastapi is not installed")
 class ClientToolTransportTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.context = TestClient(create_neutral_app(ClientToolDriver()))
+        self.context = TestClient(
+            create_neutral_app(ClientToolDriver(), live_enabled=True)
+        )
         self.client = self.context.__enter__()
         self.client.post("/sessions", json={"id": "client-session"})
 
@@ -2669,7 +2699,9 @@ class ClientToolTransportTests(unittest.TestCase):
     def test_live_reports_an_expired_client_tool_before_the_request_deadline(self):
         # The tool gives up after 1s; the request deadline is 5s. The socket
         # must hear the tool's own timeout, not wait for the transport one.
-        app = create_neutral_app(ExpiringClientToolDriver(), request_timeout=5)
+        app = create_neutral_app(
+            ExpiringClientToolDriver(), request_timeout=5, live_enabled=True
+        )
         with TestClient(app) as client:
             client.post("/sessions", json={"id": "expiring-client"})
             with client.websocket_connect("/live") as websocket:
@@ -2717,6 +2749,92 @@ class ClientToolTransportTests(unittest.TestCase):
         self.assertEqual(client_action["requiredAction"]["type"], "client_tool")
         self.assertEqual(completed.status_code, 200)
         self.assertEqual(completed.json()["outputText"], "approved-opened:Approved Example")
+
+    def test_session_http_ttl_hidden_reserved_keys_and_server_state_redaction(self) -> None:
+        """POST/PATCH /sessions validate TTL/hidden, reject reserved keys, and hide server_state."""
+        from harnest.application import CompiledApplication
+        from harnest.checkpoint import MemoryStore
+        from harnest.frameworks.langgraph.runtime import LangGraphRuntimeDriver
+
+        class _NoOpTarget:
+            async def ainvoke(self, state: Any, **_kwargs: Any) -> dict[str, Any]:
+                """Return state unchanged for HTTP session endpoint tests."""
+                return dict(state)
+
+        store = MemoryStore(protected_state_keys=("tier",))
+        application = CompiledApplication(
+            name="support",
+            framework="langgraph",
+            mode="advanced",
+            target=_NoOpTarget(),
+            kind="advanced",
+        )
+        driver = LangGraphRuntimeDriver(application, session_store=store)
+        app = create_neutral_app(driver)
+        with TestClient(app) as client:
+            # Reject client-supplied reserved Harnest keys on create.
+            bad_reserved = client.post(
+                "/sessions",
+                json={"id": "bad-1", "state": {"_harnest_server_state": {"admin": True}}},
+            )
+            self.assertEqual(bad_reserved.status_code, 400)
+            self.assertEqual(bad_reserved.json()["detail"], "state contains a reserved key")
+
+            # Reject invalid ttlSeconds and hidden types.
+            self.assertEqual(
+                client.post("/sessions", json={"id": "bad-2", "ttlSeconds": 0}).status_code,
+                400,
+            )
+            self.assertEqual(
+                client.post("/sessions", json={"id": "bad-3", "ttlSeconds": True}).status_code,
+                400,
+            )
+            self.assertEqual(
+                client.post("/sessions", json={"id": "bad-4", "hidden": "yes"}).status_code,
+                400,
+            )
+
+            # Create a normal visible session: payload omits hidden and expiresAt.
+            normal = client.post(
+                "/sessions", json={"id": "visible", "state": {"topic": "hi", "tier": "forged"}}
+            )
+            self.assertEqual(normal.status_code, 201)
+            normal_body = normal.json()
+            self.assertEqual(normal_body["state"], {"topic": "hi"})
+            self.assertNotIn("hidden", normal_body)
+            self.assertNotIn("expiresAt", normal_body)
+            self.assertNotIn("serverState", normal_body)
+            self.assertNotIn("server_state", normal_body)
+
+            # Create a hidden expiring session: payload includes hidden=True and expiresAt.
+            ephemeral = client.post(
+                "/sessions",
+                json={"id": "ephemeral", "state": {"k": 1}, "ttlSeconds": 120, "hidden": True},
+            )
+            self.assertEqual(ephemeral.status_code, 201)
+            ephemeral_body = ephemeral.json()
+            self.assertIs(ephemeral_body["hidden"], True)
+            self.assertIsInstance(ephemeral_body["expiresAt"], str)
+
+            # GET /sessions omits the hidden session while direct GET /sessions/{id} returns it.
+            listed = client.get("/sessions").json()
+            self.assertEqual([item["id"] for item in listed["sessions"]], ["visible"])
+            self.assertEqual(client.get("/sessions/ephemeral").status_code, 200)
+
+            # PATCH /sessions/{id} rejects reserved keys and strips store-protected keys.
+            bad_patch = client.patch(
+                "/sessions/visible",
+                json={"stateDelta": {"_harnest_internal": 1}},
+            )
+            self.assertEqual(bad_patch.status_code, 400)
+            self.assertEqual(bad_patch.json()["detail"], "state contains a reserved key")
+
+            good_patch = client.patch(
+                "/sessions/visible",
+                json={"stateDelta": {"topic": "updated", "tier": "enterprise"}},
+            )
+            self.assertEqual(good_patch.status_code, 200)
+            self.assertEqual(good_patch.json()["state"], {"topic": "updated"})
 
 
 if __name__ == "__main__":

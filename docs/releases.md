@@ -160,15 +160,22 @@ Releases use GoReleaser v2.18 or newer. Each platform archive contains:
 - the Apache 2.0 `LICENSE`.
 
 GoReleaser also publishes `checksums.txt` with SHA-256 checksums for every
-archive. Releases are explicitly targeted at `Usefused/harnest`, matching
-the installer's default source.
+archive and attaches the built universal Python wheel
+(`internal/runtimewheel/assets/harnest-*.whl`) to the GitHub Release and
+`checksums.txt` via `extra_files`. Releases are explicitly targeted at
+`Usefused/harnest`, matching the installer's default source.
 
 Release Please derives semantic versions from Conventional Commit messages and
 maintains a reviewable release PR. `fix:` produces a patch, `feat:` produces a
 minor, and a `!` or `BREAKING CHANGE:` produces a major. Documentation, tests,
 and maintenance commits do not release by themselves. The release PR updates
 `pyproject.toml`, `src/harnest/compatibility.py`, the release manifest, and the
-changelog together. Merging it creates the matching tag and GitHub Release.
+changelog together. `scripts/finalize_release_changelog.py` folds authored
+`## Unreleased` notes into the proposed release heading and validates tags
+against the active release line (stopping at upward semver restarts such as
+`0.3.1 -> 2.9.0` so archived history never blocks new releases, while still
+rejecting duplicate headings in the active line). Merging the release PR creates
+the matching tag and GitHub Release.
 
 GoReleaser refuses to package a tag unless both checked-in version sources match
 it. It builds the embedded wheel from disposable staged inputs; this preserves
@@ -183,7 +190,9 @@ from `.[adk,quality]` with `requirements/frameworks.txt` constraints, GoReleaser
 publish to the GitHub repository.
 
 The embedded wheel also contains `harnest_builder`, its fixed browser asset set,
-and the compiled Studio assistant with the release's authoring skills. The wheel
+and the compiled Studio assistant with the release's authoring skills. Pass
+`--no-studio` to `scripts/build_runtime_wheel.py` when building a lean
+standalone runtime wheel without Studio assets. The wheel
 staging script compiles against staged release sources and pins the `studio`
 extra to the assistant's framework version. No assistant compilation occurs on
 first use. Keep Studio's environment separate from authored agent environments;

@@ -38,12 +38,28 @@ CONTRACTS = {
             "ToolLifecycleError",
         ],
     },
-    "auth": {"runtime_auth": ["AuthPrincipal", "AuthenticationError", "Authenticator", "principal_for"]},
+    "auth": {
+        "runtime_auth": [
+            "AuthPrincipal",
+            "AuthenticationError",
+            "Authenticator",
+            "active_principal",
+            "principal_for",
+        ]
+    },
     "http": {
         "http_routes": ["AgentInvoker", "AgentResponse", "HTTPRouteError"],
         "http_lifecycle": ["HTTPCallRequest", "HTTPLifecycleContext", "HTTPLifecycleError", "HTTPResponseHead"],
     },
-    "server": {"server_config": ["ServerConfig", "ServerConfigError", "ServerLimits", "load_server_config"]},
+    "server": {
+        "server_config": [
+            "ServerConfig",
+            "ServerConfigError",
+            "ServerLimits",
+            "TLSServerConfig",
+            "load_server_config",
+        ]
+    },
     "mcp": {"mcp_context": ["MCPContext", "MCPToolCallRequest", "MCPToolCallError", "ManagedMCPClient"]},
     "model": {"model_lifecycle": ["LiteLLMContext"], "model_hooks": ["ModelLifecycleError"]},
     "lifecycle": {"lifecycle_coverage": ["LifecycleCoverage", "CoverageLevel", "lifecycle_coverage"]},
@@ -79,6 +95,7 @@ CONTRACTS = {
         "_cron_storage": ["CronRecord", "CronStoreConflictError"],
         "cron_storage": ["CronRecord", "CronStoreConflictError"],
     },
+    "testing": {"runtime": ["AppRuntime"]},
 }
 
 

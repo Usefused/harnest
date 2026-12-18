@@ -16,7 +16,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
 
-from opentelemetry import trace
+try:
+    from opentelemetry import trace
+except ImportError:
+    # OpenTelemetry is an optional extra; tracing and observability degrade cleanly when absent.
+    trace = None  # type: ignore[assignment]
 
 from harnest.frameworks.registry import require_framework
 
@@ -24,6 +28,9 @@ from harnest.frameworks.registry import require_framework
 _LOCK = threading.Lock()
 _STATE: "TelemetryState | None" = None
 _STANDARD_RECORD_FIELDS = frozenset(logging.makeLogRecord({}).__dict__)
+_TELEMETRY_INSTALL_HINT = (
+    "install the optional 'telemetry' extra (harnest[telemetry]) or add opentelemetry-sdk"
+)
 
 
 class TelemetryExporterError(RuntimeError):
@@ -55,14 +62,19 @@ def _validate_signal_exporter(exporter: Any | None, *, signal: str) -> None:
 
     if exporter is None:
         return
-    if signal == "traces":
-        from opentelemetry.sdk.trace.export import SpanExporter
+    try:
+        if signal == "traces":
+            from opentelemetry.sdk.trace.export import SpanExporter
 
-        expected = SpanExporter
-    else:
-        from opentelemetry.sdk._logs.export import LogRecordExporter
+            expected: type[Any] = SpanExporter
+        else:
+            from opentelemetry.sdk._logs.export import LogRecordExporter
 
-        expected = LogRecordExporter
+            expected = LogRecordExporter
+    except ImportError:
+        raise TelemetryExporterError(
+            f"telemetry {signal} exporter requires opentelemetry-sdk; {_TELEMETRY_INSTALL_HINT}"
+        ) from None
     if not isinstance(exporter, expected):
         raise TypeError(
             f"telemetry {signal} exporter must implement {expected.__name__}; "
@@ -106,7 +118,11 @@ def _level() -> int:
 
 class _JSONFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
-        context = trace.get_current_span().get_span_context()
+        """Serialize structured agent logs and correlate trace IDs when OpenTelemetry is installed."""
+
+        context = (
+            trace.get_current_span().get_span_context() if trace is not None else None
+        )
         value: dict[str, Any] = {
             "timestamp": datetime.fromtimestamp(
                 record.created, tz=timezone.utc
@@ -115,7 +131,7 @@ class _JSONFormatter(logging.Formatter):
             "event": record.getMessage(),
             "logger": record.name,
         }
-        if context.is_valid:
+        if context is not None and context.is_valid:
             value["traceId"] = f"{context.trace_id:032x}"
             value["spanId"] = f"{context.span_id:016x}"
         attributes = {
@@ -242,6 +258,13 @@ def _shutdown_exporters(exporters: Sequence[TelemetryExporter]) -> None:
                 shutdown()
 
 
+def _is_missing_otel_package(error: ImportError) -> bool:
+    """Distinguish a missing opentelemetry-* distribution from unrelated import errors."""
+
+    missing = error.name or ""
+    return missing == "opentelemetry" or missing.startswith("opentelemetry.")
+
+
 def _call_telemetry_factory(factory: Any) -> TelemetryExporter:
     """Resolve one factory without retaining a potentially sensitive failure."""
 
@@ -254,6 +277,19 @@ def _call_telemetry_factory(factory: Any) -> TelemetryExporter:
     failure: TelemetryExporterError | None = None
     try:
         value = callback()
+    except ImportError as error:
+        # Surface missing optional telemetry SDK packages with an actionable install hint.
+        if _is_missing_otel_package(error):
+            failure = TelemetryExporterError(
+                f"telemetry exporter factory {identity} requires optional OpenTelemetry "
+                f"dependencies ({error.name}); {_TELEMETRY_INSTALL_HINT}"
+            )
+        else:
+            failure = TelemetryExporterError(
+                f"telemetry exporter factory {identity} failed with "
+                f"{type(error).__name__}"
+            )
+        value = None
     except Exception as error:
         failure = TelemetryExporterError(
             f"telemetry exporter factory {identity} failed with "
@@ -297,11 +333,17 @@ def _exporter_name(signal: str) -> str:
 
 
 def _trace_exporter(name: str) -> Any | None:
+    """Build the configured built-in trace exporter, failing clearly if OTel extras are absent."""
+
     if name == "none":
         return None
     if name == "console":
-        from opentelemetry.sdk.trace.export import ConsoleSpanExporter
-
+        try:
+            from opentelemetry.sdk.trace.export import ConsoleSpanExporter
+        except ImportError:
+            raise TelemetryExporterError(
+                f"console trace export requires opentelemetry-sdk; {_TELEMETRY_INSTALL_HINT}"
+            ) from None
         return ConsoleSpanExporter()
     if name != "otlp":
         raise ValueError(f"unsupported OTEL_TRACES_EXPORTER: {name}")
@@ -314,19 +356,30 @@ def _trace_exporter(name: str) -> Any | None:
             "Harnest's bundled exporter supports OTLP http/protobuf; set "
             "OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf"
         )
-    from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
-        OTLPSpanExporter,
-    )
-
+    try:
+        from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
+            OTLPSpanExporter,
+        )
+    except ImportError:
+        raise TelemetryExporterError(
+            "OTLP trace export requires opentelemetry-exporter-otlp-proto-http; "
+            f"{_TELEMETRY_INSTALL_HINT}"
+        ) from None
     return OTLPSpanExporter()
 
 
 def _log_exporter(name: str) -> Any | None:
+    """Build the configured built-in log exporter, failing clearly if OTel extras are absent."""
+
     if name == "none":
         return None
     if name == "console":
-        from opentelemetry.sdk._logs.export import ConsoleLogRecordExporter
-
+        try:
+            from opentelemetry.sdk._logs.export import ConsoleLogRecordExporter
+        except ImportError:
+            raise TelemetryExporterError(
+                f"console log export requires opentelemetry-sdk; {_TELEMETRY_INSTALL_HINT}"
+            ) from None
         return ConsoleLogRecordExporter()
     if name != "otlp":
         raise ValueError(f"unsupported OTEL_LOGS_EXPORTER: {name}")
@@ -339,8 +392,13 @@ def _log_exporter(name: str) -> Any | None:
             "Harnest's bundled exporter supports OTLP http/protobuf; set "
             "OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf"
         )
-    from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
-
+    try:
+        from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
+    except ImportError:
+        raise TelemetryExporterError(
+            "OTLP log export requires opentelemetry-exporter-otlp-proto-http; "
+            f"{_TELEMETRY_INSTALL_HINT}"
+        ) from None
     return OTLPLogExporter()
 
 
@@ -518,23 +576,43 @@ def _providers(
 
     if not options["enabled"]:
         return None, None, False, False, (), ()
-    resource = _telemetry_resource(options)
-    tracer_provider, owns_tracer = _select_tracer_provider(resource, options)
-    logger_provider, owns_logger = _select_logger_provider(resource, options)
+    # Explicit Harnest telemetry export requires opentelemetry-api at minimum.
+    if trace is None:
+        raise TelemetryExporterError(
+            f"Harnest OpenTelemetry export requires opentelemetry-api; {_TELEMETRY_INSTALL_HINT}"
+        )
+    resource_cache: list[Any] = []
+
+    def get_resource() -> Any:
+        """Lazily construct the SDK Resource only when Harnest creates a provider."""
+
+        if not resource_cache:
+            resource_cache.append(_telemetry_resource(options))
+        return resource_cache[0]
+
+    tracer_provider, owns_tracer = _select_tracer_provider(get_resource, options)
+    logger_provider, owns_logger = _select_logger_provider(
+        get_resource, options, adopted_tracer=not owns_tracer
+    )
+    span_exporters = _signal_exporters(
+        options, "traces", include_environment=owns_tracer
+    )
+    log_exporters = _signal_exporters(
+        options, "logs", include_environment=owns_logger
+    )
     span_processors, log_processors = _attach_exporters(
         tracer_provider,
         logger_provider,
-        _signal_exporters(
-            options, "traces", include_environment=owns_tracer
-        ),
-        _signal_exporters(options, "logs", include_environment=owns_logger),
+        span_exporters,
+        log_exporters,
     )
-    if options["set_global_providers"] and owns_tracer:
-        trace.set_tracer_provider(tracer_provider)
-    if options["set_global_providers"] and owns_logger:
-        from opentelemetry import _logs
-
-        _logs.set_logger_provider(logger_provider)
+    _publish_global_providers(
+        options,
+        tracer_provider=tracer_provider,
+        logger_provider=logger_provider,
+        owns_tracer=owns_tracer,
+        owns_logger=owns_logger,
+    )
     return (
         tracer_provider,
         logger_provider,
@@ -545,10 +623,37 @@ def _providers(
     )
 
 
+def _publish_global_providers(
+    options: Mapping[str, Any],
+    *,
+    tracer_provider: Any | None,
+    logger_provider: Any | None,
+    owns_tracer: bool,
+    owns_logger: bool,
+) -> None:
+    """Publish Harnest-owned providers globally without overwriting user-configured providers."""
+
+    if not options["set_global_providers"]:
+        return
+    if owns_tracer and tracer_provider is not None and trace is not None:
+        # Never replace a non-proxy TracerProvider already registered by user/BYO-OTel code.
+        if not _is_user_configured_tracer_provider(trace.get_tracer_provider()):
+            trace.set_tracer_provider(tracer_provider)
+    if owns_logger and logger_provider is not None:
+        from opentelemetry import _logs
+
+        _logs.set_logger_provider(logger_provider)
+
+
 def _telemetry_resource(options: Mapping[str, Any]) -> Any:
     """Build the shared resource used by providers Harnest creates."""
 
-    from opentelemetry.sdk.resources import Resource
+    try:
+        from opentelemetry.sdk.resources import Resource
+    except ImportError:
+        raise TelemetryExporterError(
+            f"Harnest OpenTelemetry providers require opentelemetry-sdk; {_TELEMETRY_INSTALL_HINT}"
+        ) from None
 
     attributes = {
         "service.name": os.getenv("OTEL_SERVICE_NAME", options["service_name"]).strip(),
@@ -559,31 +664,80 @@ def _telemetry_resource(options: Mapping[str, Any]) -> Any:
     return Resource.create(attributes)
 
 
+def _has_explicit_signal_exporters(options: Mapping[str, Any], signal: str) -> bool:
+    """Report whether the caller explicitly registered Harnest exporters for one signal."""
+
+    key = "span_exporter" if signal == "traces" else "log_exporter"
+    if options[key] is not None:
+        return True
+    return any(getattr(item, signal) is not None for item in options["exporters"])
+
+
+def _is_user_configured_tracer_provider(provider: Any) -> bool:
+    """Detect a non-proxy global TracerProvider installed by user or BYO-OTel code."""
+
+    if trace is None or provider is None:
+        return False
+    proxy_type = getattr(trace, "ProxyTracerProvider", None)
+    noop_type = getattr(trace, "NoOpTracerProvider", None)
+    ignored = tuple(item for item in (proxy_type, noop_type) if isinstance(item, type))
+    if ignored and isinstance(provider, ignored):
+        return False
+    return callable(getattr(provider, "get_tracer", None))
+
+
 def _select_tracer_provider(
-    resource: Any, options: Mapping[str, Any]
+    resource_factory: Any, options: Mapping[str, Any]
 ) -> tuple[Any, bool]:
-    """Adopt only a capable tracer provider or create a signal-local provider."""
+    """Adopt a user-configured or capable tracer provider, or create a signal-local SDK provider."""
 
-    from opentelemetry.sdk.trace import TracerProvider
-
+    assert trace is not None
     current = trace.get_tracer_provider()
     if _can_adopt(current, "add_span_processor", options):
         return current, False
-    return TracerProvider(resource=resource, shutdown_on_exit=False), True
+    # Respect an existing BYO-OTel provider even without add_span_processor or opentelemetry-sdk.
+    adoption_enabled = (
+        options["use_global_providers"] or options["set_global_providers"]
+    )
+    if (
+        adoption_enabled
+        and _is_user_configured_tracer_provider(current)
+        and not _has_explicit_signal_exporters(options, "traces")
+    ):
+        return current, False
+    try:
+        from opentelemetry.sdk.trace import TracerProvider
+    except ImportError:
+        raise TelemetryExporterError(
+            f"Harnest OpenTelemetry tracing requires opentelemetry-sdk; {_TELEMETRY_INSTALL_HINT}"
+        ) from None
+    return TracerProvider(resource=resource_factory(), shutdown_on_exit=False), True
 
 
 def _select_logger_provider(
-    resource: Any, options: Mapping[str, Any]
-) -> tuple[Any, bool]:
-    """Adopt only a capable logger provider or create a signal-local provider."""
+    resource_factory: Any, options: Mapping[str, Any], *, adopted_tracer: bool
+) -> tuple[Any | None, bool]:
+    """Adopt a capable logger provider or create a signal-local SDK provider when needed."""
 
-    from opentelemetry import _logs
-    from opentelemetry.sdk._logs import LoggerProvider
-
-    current = _logs.get_logger_provider()
-    if _can_adopt(current, "add_log_record_processor", options):
-        return current, False
-    return LoggerProvider(resource=resource, shutdown_on_exit=False), True
+    try:
+        from opentelemetry import _logs
+    except ImportError:
+        _logs = None
+    if _logs is not None:
+        current = _logs.get_logger_provider()
+        if _can_adopt(current, "add_log_record_processor", options):
+            return current, False
+    try:
+        from opentelemetry.sdk._logs import LoggerProvider
+    except ImportError:
+        # Pure BYO-OTel setups with an adopted tracer provider and no Harnest log exporters
+        # should not fail solely because opentelemetry-sdk is absent.
+        if adopted_tracer and not _has_explicit_signal_exporters(options, "logs"):
+            return None, False
+        raise TelemetryExporterError(
+            f"Harnest OpenTelemetry logging requires opentelemetry-sdk; {_TELEMETRY_INSTALL_HINT}"
+        ) from None
+    return LoggerProvider(resource=resource_factory(), shutdown_on_exit=False), True
 
 
 def _can_adopt(provider: Any, method: str, options: Mapping[str, Any]) -> bool:
@@ -618,6 +772,38 @@ def _signal_exporters(
     return tuple(values)
 
 
+def _load_batch_processors() -> tuple[Any, Any]:
+    """Import OpenTelemetry SDK batch processors or raise an actionable install hint."""
+
+    try:
+        from opentelemetry.sdk.trace.export import BatchSpanProcessor
+        from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
+    except ImportError:
+        raise TelemetryExporterError(
+            f"attaching telemetry exporters requires opentelemetry-sdk; {_TELEMETRY_INSTALL_HINT}"
+        ) from None
+    return BatchSpanProcessor, BatchLogRecordProcessor
+
+
+def _attach_signal_processors(
+    provider: Any,
+    method: str,
+    exporters: Sequence[Any],
+    processor_type: Any,
+    label: str,
+) -> tuple[Any, ...]:
+    """Create and validate batch processors for one telemetry signal."""
+
+    if not exporters:
+        return ()
+    adder = getattr(provider, method, None)
+    if not callable(adder):
+        raise TelemetryExporterError(
+            f"the active {label} provider cannot accept telemetry exporters"
+        )
+    return tuple(processor_type(item) for item in exporters)
+
+
 def _attach_exporters(
     tracer_provider: Any,
     logger_provider: Any,
@@ -626,26 +812,21 @@ def _attach_exporters(
 ) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
     """Attach one batch processor per destination and return owned additions."""
 
-    from opentelemetry.sdk.trace.export import BatchSpanProcessor
-    from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
-
-    add_span = getattr(tracer_provider, "add_span_processor", None)
-    add_log = getattr(logger_provider, "add_log_record_processor", None)
-    if span_exporters and not callable(add_span):
-        raise TelemetryExporterError(
-            "the active tracer provider cannot accept telemetry exporters"
-        )
-    if log_exporters and not callable(add_log):
-        raise TelemetryExporterError(
-            "the active logger provider cannot accept telemetry exporters"
-        )
-    span_processors = tuple(BatchSpanProcessor(item) for item in span_exporters)
-    log_processors = tuple(BatchLogRecordProcessor(item) for item in log_exporters)
+    # Skip SDK processor imports altogether when BYO-OTel owns export and no Harnest exporters exist.
+    if not span_exporters and not log_exporters:
+        return (), ()
+    batch_span, batch_log = _load_batch_processors()
+    span_processors = _attach_signal_processors(
+        tracer_provider, "add_span_processor", span_exporters, batch_span, "tracer"
+    )
+    log_processors = _attach_signal_processors(
+        logger_provider, "add_log_record_processor", log_exporters, batch_log, "logger"
+    )
     try:
         for processor in span_processors:
-            add_span(processor)
+            tracer_provider.add_span_processor(processor)
         for processor in log_processors:
-            add_log(processor)
+            logger_provider.add_log_record_processor(processor)
     except BaseException:
         _shutdown_processors((*log_processors, *span_processors))
         raise
@@ -662,23 +843,32 @@ def _shutdown_processors(processors: Sequence[Any]) -> None:
 
 
 def get_tracer(name: str, *, version: str | None = None) -> Any:
-    """Return a tracer from Harnest's configured or global telemetry provider."""
+    """Return a tracer from Harnest's configured, global, or no-op telemetry provider."""
 
     state = _STATE
     if state is not None and state.tracer_provider is not None:
         return state.tracer_provider.get_tracer(name, version)
+    # Fall back to a zero-overhead stub when opentelemetry-api is not installed.
+    if trace is None:
+        from .tracing import _NOOP_TRACER
+
+        return _NOOP_TRACER
     return trace.get_tracer(name, version)
 
 
 def instrument_fastapi(app: Any, state: TelemetryState) -> None:
-    """Attach server request spans to one FastAPI application."""
+    """Attach server request spans to one FastAPI application when instrumentation is installed."""
 
     if not state.enabled or state.tracer_provider is None:
         return
     _attach_telemetry_lifecycle(app, state)
     if getattr(app, "_is_instrumented_by_opentelemetry", False):
         return
-    from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+    try:
+        from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+    except ImportError:
+        # Teams bringing their own OTel setup may intentionally omit FastAPI auto-instrumentation.
+        return
 
     excluded_urls = os.getenv("HARNEST_OTEL_EXCLUDED_URLS")
     if excluded_urls is None:

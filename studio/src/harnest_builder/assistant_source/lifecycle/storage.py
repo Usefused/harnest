@@ -5,7 +5,6 @@ from harnest.store import MemoryStore
 
 
 @lifecycle.storage.sessions
-@lifecycle.storage.durability
 def state_store():
-    """Share transient storage and let the Studio delete each completed proposal session."""
+    """Keep transient sessions in memory so Studio can delete each completed proposal session."""
     return MemoryStore()

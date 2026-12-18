@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import hashlib
 import importlib
 import json
+import time
 from typing import Any
 
 from ._json import json_value
@@ -25,7 +26,24 @@ from ._durability_delegate import DurabilityDelegate
 from .durability_store_postgres import PostgresDurabilityStore
 from .logging import get_logger
 from .runtime_contract import SessionConflictError, SessionRecord
-from .session import SessionLease, _LeaseOwner, _SessionActivity, _require_list_options
+from .session import (
+    SessionLease,
+    _LeaseOwner,
+    _SessionActivity,
+    _filter_protected_state,
+    _pack_application_data,
+    _parse_epoch,
+    _require_bool,
+    _require_list_options,
+    _require_positive_int,
+    _resolve_ttl_seconds,
+    _split_application_data,
+    _validate_protected_state_config,
+    _validate_reap_interval_seconds,
+    _validate_server_state,
+    _validate_ttl_seconds,
+    _validate_update_options,
+)
 from .store_postgres_schema import SCHEMA_LOCK, SCHEMA_SQL, SCHEMA_VERSION
 
 
@@ -84,10 +102,15 @@ class PostgresStore(_SessionActivity, HarnestStore, DurabilityDelegate):
         pool_options: Mapping[str, Any] | None = None,
         lease_pool_options: Mapping[str, Any] | None = None,
         setup_schema: bool = True,
+        default_ttl_seconds: float | None = None,
+        reap_interval_seconds: float | None = None,
+        protected_state_keys: Collection[str] = (),
+        protected_state_prefixes: Collection[str] = (),
+        clock: Callable[[], float] = time.time,
         _pool: Any = None,
         _lease_pool: Any = None,
     ) -> None:
-        """Configure schema ownership and optional session-lease isolation."""
+        """Configure schema ownership, idle TTL defaults, protected keys, and lease pools."""
 
         super().__init__()
         _require_text(dsn, "dsn")
@@ -97,6 +120,18 @@ class PostgresStore(_SessionActivity, HarnestStore, DurabilityDelegate):
             None if lease_pool_options is None else dict(lease_pool_options)
         )
         self._setup_schema = setup_schema
+        self._default_ttl_seconds = _validate_ttl_seconds(
+            default_ttl_seconds, name="default_ttl_seconds"
+        )
+        self._reap_interval_seconds = _validate_reap_interval_seconds(
+            reap_interval_seconds
+        )
+        self._protected_state_keys, self._protected_state_prefixes = (
+            _validate_protected_state_config(
+                protected_state_keys, protected_state_prefixes
+            )
+        )
+        self._clock = clock
         self._pool = _pool
         self._owns_pool = _pool is None
         # Absence preserves the single-pool contract. Supplying options creates
@@ -108,6 +143,12 @@ class PostgresStore(_SessionActivity, HarnestStore, DurabilityDelegate):
         )
         self._owns_lease_pool = (
             _lease_pool is None and lease_pool_options is not None
+        )
+
+    def filter_client_state(self, state: Mapping[str, Any]) -> dict[str, Any]:
+        """Strip configured protected keys from untrusted client state writes."""
+        return _filter_protected_state(
+            state, self._protected_state_keys, self._protected_state_prefixes
         )
 
     async def start(self) -> None:
@@ -134,22 +175,43 @@ class PostgresStore(_SessionActivity, HarnestStore, DurabilityDelegate):
         await self._durability_records.start()
 
     async def create(
-        self, *, session_id: str, user_id: str, state: Mapping[str, Any]
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        state: Mapping[str, Any],
+        ttl_seconds: float | None = None,
+        hidden: bool = False,
+        server_state: Mapping[str, Any] | None = None,
     ) -> SessionRecord:
-        """Create one tenant-scoped session without overwriting conflicts."""
+        """Create one tenant-scoped session, reclaiming expired conflicts cleanly."""
 
         _require_text(session_id, "session_id")
         _require_text(user_id, "user_id")
-        query = """
-        INSERT INTO harnest_sessions(user_id, session_id, state)
-        VALUES ($1, $2, $3::jsonb)
-        ON CONFLICT DO NOTHING
-        RETURNING *
-        """
+        _require_bool(hidden, "hidden")
+        effective_ttl = _resolve_ttl_seconds(ttl_seconds, self._default_ttl_seconds)
+        packed_app = _pack_application_data({}, server_state)
+        filtered_state = self.filter_client_state(state)
         try:
-            async with self._connection() as connection:
-                row = await connection.fetchrow(
-                    query, user_id, session_id, _json_dump(state)
+            row = await self._insert_session_row(
+                user_id=user_id,
+                session_id=session_id,
+                state=filtered_state,
+                application_data=packed_app,
+                ttl_seconds=effective_ttl,
+                hidden=hidden,
+            )
+            # Reclaim an expired inactive conflict once before reporting a conflict error.
+            if row is None and await self._reclaim_expired_session(
+                user_id=user_id, session_id=session_id
+            ):
+                row = await self._insert_session_row(
+                    user_id=user_id,
+                    session_id=session_id,
+                    state=filtered_state,
+                    application_data=packed_app,
+                    ttl_seconds=effective_ttl,
+                    hidden=hidden,
                 )
         except Exception:
             _audit("session.create", "user", "failed", "postgres")
@@ -160,17 +222,83 @@ class PostgresStore(_SessionActivity, HarnestStore, DurabilityDelegate):
         _audit("session.create", "user", "committed", "postgres")
         return _session_from_row(row)
 
+    async def _insert_session_row(
+        self,
+        *,
+        user_id: str,
+        session_id: str,
+        state: Mapping[str, Any],
+        application_data: Mapping[str, Any],
+        ttl_seconds: float | None,
+        hidden: bool,
+    ) -> Mapping[str, Any] | None:
+        """Attempt one conflict-safe SQL session insert with server-computed expiry."""
+
+        query = """
+        INSERT INTO harnest_sessions(
+            user_id, session_id, state, application_data,
+            ttl_seconds, expires_at, hidden
+        )
+        VALUES (
+            $1, $2, $3::jsonb, $4::jsonb,
+            $5::double precision,
+            CASE
+                WHEN $5::double precision IS NULL THEN NULL
+                ELSE now() + ($5::double precision * interval '1 second')
+            END,
+            $6::boolean
+        )
+        ON CONFLICT DO NOTHING
+        RETURNING *
+        """
+        async with self._connection() as connection:
+            return await connection.fetchrow(
+                query,
+                user_id,
+                session_id,
+                _json_dump(state),
+                _json_dump(application_data),
+                ttl_seconds,
+                hidden,
+            )
+
     async def get(
         self, *, session_id: str, user_id: str
     ) -> SessionRecord | None:
-        """Read one tenant-scoped session from PostgreSQL."""
+        """Read one tenant-scoped session, reclaiming expired entries and refreshing TTL."""
 
         async with self._connection() as connection:
             row = await connection.fetchrow(
-                "SELECT * FROM harnest_sessions WHERE user_id=$1 AND session_id=$2",
+                """
+                SELECT *, (expires_at IS NOT NULL AND expires_at <= now()) AS is_expired
+                FROM harnest_sessions
+                WHERE user_id=$1 AND session_id=$2
+                """,
                 user_id,
                 session_id,
             )
+            if row is None:
+                return None
+            # Reclaim expired idle rows instead of returning stale sessions.
+            if _is_row_expired(row, self._clock()) and not self.session_active(
+                user_id=user_id, session_id=session_id
+            ):
+                await self._reclaim_expired_session(
+                    user_id=user_id, session_id=session_id
+                )
+                return None
+            # Refresh sliding idle TTL in PostgreSQL only for expiring sessions.
+            if row.get("ttl_seconds") is not None:
+                row = await connection.fetchrow(
+                    """
+                    UPDATE harnest_sessions
+                    SET expires_at=now() + (ttl_seconds * interval '1 second')
+                    WHERE user_id=$1 AND session_id=$2
+                    RETURNING *
+                    """,
+                    user_id,
+                    session_id,
+                )
         return None if row is None else _session_from_row(row)
 
     async def list(
@@ -179,16 +307,20 @@ class PostgresStore(_SessionActivity, HarnestStore, DurabilityDelegate):
         user_id: str,
         after: str | None = None,
         limit: int | None = None,
+        include_hidden: bool = False,
     ) -> Sequence[SessionRecord]:
-        """Apply tenant filtering and optional keyset pagination in PostgreSQL."""
+        """Apply tenant, expiry, visibility, and keyset pagination directly in PostgreSQL."""
 
         _require_text(user_id, "user_id")
         _require_list_options(after, limit)
+        _require_bool(include_hidden, "include_hidden")
         async with self._connection() as connection:
             rows = await connection.fetch(
                 """
                 SELECT * FROM harnest_sessions
                 WHERE user_id=$1
+                  AND (expires_at IS NULL OR expires_at > now())
+                  AND ($4::boolean OR NOT hidden)
                   AND ($2::text IS NULL OR session_id > $2)
                 ORDER BY session_id
                 LIMIT $3
@@ -196,6 +328,7 @@ class PostgresStore(_SessionActivity, HarnestStore, DurabilityDelegate):
                 user_id,
                 after,
                 limit,
+                include_hidden,
             )
         return tuple(_session_from_row(row) for row in rows)
 
@@ -324,22 +457,58 @@ class PostgresStore(_SessionActivity, HarnestStore, DurabilityDelegate):
         session_id: str,
         user_id: str,
         state_delta: Mapping[str, Any],
+        server_state_delta: Mapping[str, Any] | None = None,
+        ttl_seconds: float | None = None,
+        hidden: bool | None = None,
     ) -> SessionRecord | None:
-        """Atomically merge a state delta in PostgreSQL."""
+        """Atomically merge state, server_state, TTL, and visibility updates in PostgreSQL."""
 
+        validated_ttl, validated_server = _validate_update_options(
+            ttl_seconds=ttl_seconds,
+            hidden=hidden,
+            server_state_delta=server_state_delta,
+        )
+        filtered_delta = self.filter_client_state(state_delta)
         query = """
         UPDATE harnest_sessions
-        SET state=state || $3::jsonb, updated_at=now()
+        SET state=state || $3::jsonb,
+            application_data=CASE
+                WHEN $4::jsonb IS NULL THEN application_data
+                ELSE jsonb_set(
+                    application_data,
+                    '{_harnest_server_state}',
+                    COALESCE(application_data->'_harnest_server_state', '{}'::jsonb) || $4::jsonb,
+                    true
+                )
+            END,
+            ttl_seconds=COALESCE($5::double precision, ttl_seconds),
+            expires_at=CASE
+                WHEN COALESCE($5::double precision, ttl_seconds) IS NULL THEN NULL
+                ELSE now() + (COALESCE($5::double precision, ttl_seconds) * interval '1 second')
+            END,
+            hidden=COALESCE($6::boolean, hidden),
+            updated_at=now()
         WHERE user_id=$1 AND session_id=$2
+          AND (expires_at IS NULL OR expires_at > now())
         RETURNING *
         """
+        server_json = None if validated_server is None else _json_dump(validated_server)
         try:
             async with self._locked_session_connection(
                 user_id, session_id
             ) as connection:
                 row = await connection.fetchrow(
-                    query, user_id, session_id, _json_dump(state_delta)
+                    query,
+                    user_id,
+                    session_id,
+                    _json_dump(filtered_delta),
+                    server_json,
+                    validated_ttl,
+                    hidden,
                 )
+                # Reclaim an expired row when the active-row UPDATE matched nothing.
+                if row is None:
+                    await self._purge_if_expired_locked(connection, user_id, session_id)
         except Exception:
             _audit("session.update", "agent", "failed", "postgres")
             raise
@@ -348,6 +517,104 @@ class PostgresStore(_SessionActivity, HarnestStore, DurabilityDelegate):
             return _session_from_row(row)
         return None
 
+    async def reap_expired(self, *, limit: int = 500) -> int:
+        """Reap up to limit expired inactive sessions without preempting active leases."""
+
+        bounded = _require_positive_int(limit, "limit")
+        async with self._connection() as connection:
+            rows = await connection.fetch(
+                """
+                SELECT user_id, session_id
+                FROM harnest_sessions
+                WHERE expires_at IS NOT NULL AND expires_at <= now()
+                ORDER BY expires_at ASC
+                LIMIT $1
+                """,
+                bounded,
+            )
+        reaped = 0
+        for row in rows:
+            user_id, session_id = row["user_id"], row["session_id"]
+            # Skip locally active leases before taking a database connection.
+            if self.session_active(user_id=user_id, session_id=session_id):
+                continue
+            if await self._reclaim_expired_session(
+                user_id=user_id, session_id=session_id
+            ):
+                reaped += 1
+        return reaped
+
+    async def _reclaim_expired_session(
+        self, *, user_id: str, session_id: str
+    ) -> bool:
+        """Delete one expired row only when its advisory lock is immediately free."""
+
+        # Never preempt an active local execution lease.
+        if self.session_active(user_id=user_id, session_id=session_id):
+            return False
+        key = _lock_key(user_id, session_id)
+        async with self._lease_connection() as connection:
+            # Non-blocking try-lock skips sessions leased by another replica.
+            locked = await connection.fetchval("SELECT pg_try_advisory_lock($1)", key)
+            if not locked:
+                return False
+            try:
+                deleted = await self._purge_if_expired_locked(
+                    connection, user_id, session_id
+                )
+            finally:
+                await connection.execute("SELECT pg_advisory_unlock($1)", key)
+        if deleted:
+            _audit("session.delete", "agent", "committed", "postgres")
+        return deleted
+
+    async def _purge_if_expired_locked(
+        self, connection: Any, user_id: str, session_id: str
+    ) -> bool:
+        """Re-check expiry under the advisory lock before purging history and deleting."""
+
+        row = await connection.fetchrow(
+            """
+            SELECT expires_at, (expires_at IS NOT NULL AND expires_at <= now()) AS is_expired
+            FROM harnest_sessions
+            WHERE user_id=$1 AND session_id=$2
+            """,
+            user_id,
+            session_id,
+        )
+        # Leave missing or freshly refreshed sessions untouched.
+        if row is None or not _is_row_expired(row, self._clock()):
+            return False
+        return await self._purge_and_delete_locked(connection, user_id, session_id)
+
+    async def _purge_and_delete_locked(
+        self, connection: Any, user_id: str, session_id: str
+    ) -> bool:
+        """Purge linked durability/A2A history and delete the session under its lock."""
+
+        from ._session_cleanup import purge_history
+
+        await self._purge_linked_history(user_id, session_id)
+        # Reuse the advisory-lock connection even for a one-slot pool.
+        durable = getattr(self, "_durability_records", None)
+        if durable is not None:
+            with durable._borrow(connection):
+                await purge_history(self, user_id, session_id)
+        await connection.execute(
+            "DELETE FROM harnest_a2a_tasks WHERE user_id=$1 AND context_id=$2",
+            user_id,
+            session_id,
+        )
+        row = await connection.fetchrow(
+            """
+            DELETE FROM harnest_sessions
+            WHERE user_id=$1 AND session_id=$2 RETURNING session_id
+            """,
+            user_id,
+            session_id,
+        )
+        return row is not None
+
     async def _delete_session(self, *, session_id: str, user_id: str) -> bool:
         """Ask any remote owner to release execution before purging the locked session."""
 
@@ -355,43 +622,28 @@ class PostgresStore(_SessionActivity, HarnestStore, DurabilityDelegate):
             async with self._locked_session_connection(
                 user_id, session_id, deleting=True
             ) as connection:
-                from ._session_cleanup import purge_history
-
-                await self._purge_linked_history(user_id, session_id)
-
-                # Reuse the advisory-lock connection even for a one-slot pool.
-                durable = getattr(self, "_durability_records", None)
-                if durable is not None:
-                    with durable._borrow(connection):
-                        await purge_history(self, user_id, session_id)
-                await connection.execute(
-                    "DELETE FROM harnest_a2a_tasks WHERE user_id=$1 AND context_id=$2",
-                    user_id, session_id,
-                )
-                row = await connection.fetchrow(
-                    """
-                    DELETE FROM harnest_sessions
-                    WHERE user_id=$1 AND session_id=$2 RETURNING session_id
-                    """,
-                    user_id,
-                    session_id,
+                deleted = await self._purge_and_delete_locked(
+                    connection, user_id, session_id
                 )
         except Exception:
             _audit("session.delete", "user", "failed", "postgres")
             raise
-        if row is None:
+        if not deleted:
             return False
         _audit("session.delete", "user", "committed", "postgres")
         return True
 
     @asynccontextmanager
     async def _acquire_session(self, owner: _LeaseOwner) -> AsyncIterator[SessionLease]:
-        """Listen for deletion on the same connection that holds the advisory lock."""
+        """Listen for deletion on the locked connection and refresh sliding TTL on exit."""
         user_id, session_id = owner.user_id, owner.session_id
         async with self._locked_session_connection(user_id, session_id) as connection:
             row = await connection.fetchrow(
                 f"""
-                SELECT *, {_DELETE_CHANNEL} AS delete_channel FROM harnest_sessions
+                SELECT *,
+                       (expires_at IS NOT NULL AND expires_at <= now()) AS is_expired,
+                       {_DELETE_CHANNEL} AS delete_channel
+                FROM harnest_sessions
                 WHERE user_id=$1 AND session_id=$2
                 """,
                 user_id,
@@ -400,7 +652,12 @@ class PostgresStore(_SessionActivity, HarnestStore, DurabilityDelegate):
             )
             if row is None:
                 raise KeyError("session not found")
+            # Reclaim expired rows instead of leasing stale sessions.
+            if _is_row_expired(row, self._clock()):
+                await self._purge_and_delete_locked(connection, user_id, session_id)
+                raise KeyError("session not found")
             channel = row["delete_channel"]
+            has_ttl = row.get("ttl_seconds") is not None
             listening = True
 
             def requested(*_: Any) -> None:
@@ -414,6 +671,17 @@ class PostgresStore(_SessionActivity, HarnestStore, DurabilityDelegate):
             finally:
                 listening = False
                 await connection.remove_listener(channel, requested)
+                # Refresh sliding idle TTL on lease release for expiring sessions.
+                if has_ttl:
+                    await connection.execute(
+                        """
+                        UPDATE harnest_sessions
+                        SET expires_at=now() + (ttl_seconds * interval '1 second')
+                        WHERE user_id=$1 AND session_id=$2 AND ttl_seconds IS NOT NULL
+                        """,
+                        user_id,
+                        session_id,
+                    )
 
     async def close(self) -> None:
         """Close only pools created and owned by this store."""
@@ -536,9 +804,30 @@ class _PostgresLease:
     async def replace_application_data(
         self, data: Mapping[str, Any]
     ) -> SessionRecord:
-        """Commit app data independently from framework-owned session state."""
+        """Commit public app data independently while preserving server_state."""
 
-        return await self._replace_lane("application_data", data)
+        async with self._operation_lock:
+            packed = _pack_application_data(data, self._record.server_state)
+            return await self._replace_lane_locked("application_data", packed)
+
+    async def patch_server_state(self, delta: Mapping[str, Any]) -> SessionRecord:
+        """Merge trusted server_state keys without modifying public application data."""
+
+        normalized = _validate_server_state(delta, name="server_state_delta")
+        async with self._operation_lock:
+            merged = {**dict(self._record.server_state), **normalized}
+            packed = _pack_application_data(self._record.application_data, merged)
+            return await self._replace_lane_locked("application_data", packed)
+
+    async def replace_server_state(
+        self, server_state: Mapping[str, Any]
+    ) -> SessionRecord:
+        """Replace trusted server_state while preserving public application data."""
+
+        normalized = _validate_server_state(server_state, name="server_state")
+        async with self._operation_lock:
+            packed = _pack_application_data(self._record.application_data, normalized)
+            return await self._replace_lane_locked("application_data", packed)
 
     async def _replace_lane(
         self, column: str, value: Mapping[str, Any]
@@ -558,7 +847,13 @@ class _PostgresLease:
         if column not in {"state", "application_data"}:
             raise ValueError("unknown session data lane")
         query = f"""
-        UPDATE harnest_sessions SET {column}=$3::jsonb, updated_at=now()
+        UPDATE harnest_sessions SET {column}=$3::jsonb,
+            updated_at=now(),
+            expires_at=CASE
+                WHEN ttl_seconds IS NOT NULL
+                THEN now() + (ttl_seconds * interval '1 second')
+                ELSE expires_at
+            END
         WHERE user_id=$1 AND session_id=$2 RETURNING *
         """
         try:
@@ -606,14 +901,39 @@ async def _validate_postgres_version(connection: Any) -> None:
 
 
 def _session_from_row(row: Mapping[str, Any]) -> SessionRecord:
+    """Build a SessionRecord from one PostgreSQL row with separated server_state."""
+    raw_app = _json_load(row.get("application_data", {}))
+    application_data, server_state = _split_application_data(raw_app, serialize=False)
+    raw_expires = row.get("expires_at")
     return SessionRecord(
         id=row["session_id"],
         user_id=row["user_id"],
         state=_json_load(row["state"]),
-        application_data=_json_load(row.get("application_data", {})),
+        application_data=application_data,
         created_at=_iso(row["created_at"]),
         updated_at=_iso(row["updated_at"]),
+        expires_at=None if raw_expires is None else _iso(raw_expires),
+        hidden=bool(row.get("hidden", False)),
+        server_state=server_state,
     )
+
+
+def _is_row_expired(row: Mapping[str, Any], now: float) -> bool:
+    """Evaluate SQL expiry projection first, falling back to row timestamp vs clock."""
+    # Prefer the PostgreSQL now()-evaluated boolean when projected by SQL.
+    projected = row.get("is_expired")
+    if isinstance(projected, bool):
+        return projected
+    raw_expires = row.get("expires_at")
+    # Non-expiring rows have NULL expires_at.
+    if raw_expires is None:
+        return False
+    # Support both asyncpg datetime objects and ISO strings in test mocks.
+    if isinstance(raw_expires, datetime):
+        epoch = raw_expires.astimezone(timezone.utc).timestamp()
+    else:
+        epoch = _parse_epoch(str(raw_expires))
+    return epoch is not None and epoch <= now
 
 
 def _a2a_task_from_row(row: Mapping[str, Any]) -> A2ATaskRecord:

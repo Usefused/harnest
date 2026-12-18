@@ -404,7 +404,7 @@ class SubAgentRuntimeTests(unittest.TestCase):
                 self.assertFalse(handle.is_open)
 
     def test_subagent_approval_denial_prevents_protected_work(self) -> None:
-        """Keep the parent's denial contract without executing protected child work."""
+        """Tell the child's model about a denial without executing protected work."""
 
         for framework in FRAMEWORKS:
             with self.subTest(framework=framework), tempfile.TemporaryDirectory() as tmp:
@@ -416,12 +416,8 @@ class SubAgentRuntimeTests(unittest.TestCase):
                         json={"decision": "deny"},
                     )
                     self.assertEqual(completed.status_code, 200, completed.text)
-                    # Denial replies immediately; join cleanup before shutting
-                    # down the test server and its framework event loop.
-                    client.portal.call(
-                        asyncio.wait_for, fixture.entries("approval_run")[0].task, 5,
-                    )
-                self.assertEqual(completed.json()["status"], "denied")
+                self.assertEqual(completed.json()["status"], "completed")
+                self.assertIn("did not approve", completed.json()["outputText"])
                 self.assertEqual(fixture.entries("approved_work"), [])
                 self.assertFalse(fixture.entries("approval_handle")[0].is_open)
 
