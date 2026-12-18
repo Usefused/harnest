@@ -15,7 +15,9 @@ from packaging.version import Version, InvalidVersion
 
 from .frameworks.registry import default_adapter_names, framework_metadata, framework_names
 from .compatibility import FrameworkCompatibilityError, validate_framework_compatibility
-from .upgrade import PROJECT_SCHEMA
+
+# Current project lock schema version owned here so pruned runtimes never import harnest.upgrade.
+PROJECT_SCHEMA = 8
 
 # Same shapes the Go CLI and project-lock.schema.json accept for plugin pins.
 _PLUGIN_NAME = re.compile(r"[a-z][a-z0-9_-]{0,62}")

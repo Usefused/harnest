@@ -2029,10 +2029,13 @@ def _agent_sources(
 
     if sources is None:
         return {}
+    source = sources.get("learned")
+    # Skip importing _learning_runtime (pruned when learning is disabled) if no learned source exists.
+    if source is None:
+        return sources
     from ._learning_runtime import LearnedSource
     from .agent_principal import required_permissions
 
-    source = sources.get("learned")
     if not isinstance(source, LearnedSource):
         return sources
     if source.learning.agent != agent_name:

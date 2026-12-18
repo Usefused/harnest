@@ -22,7 +22,7 @@ from .application_layout import ApplicationLayoutError, lifecycle_directory
 from .lifecycle import _decorator_path_for_phase
 
 
-PROJECT_SCHEMA = 8
+from .project_lock import PROJECT_SCHEMA
 PROJECT_LOCK = """apiVersion: harnest.dev/v1alpha1
 kind: ProjectLock
 projectSchema: 8
