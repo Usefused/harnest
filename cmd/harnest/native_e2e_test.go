@@ -24,7 +24,7 @@ import (
 func TestNativeGoZeroPythonE2EAndBenchmark(t *testing.T) {
 	tmp := t.TempDir()
 	agentDir := filepath.Join(tmp, "zero-py-agent")
-	if err := os.MkdirAll(filepath.Join(agentDir, "units"), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Join(agentDir, "tools"), 0755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -175,7 +175,7 @@ func main() {
 `), 0644); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("go", "build", "-ldflags=-s -w", "-o", filepath.Join(agentDir, "units", "double.wasm"), ".")
+	cmd := exec.Command("go", "build", "-ldflags=-s -w", "-o", filepath.Join(agentDir, "tools", "double.wasm"), ".")
 	cmd.Dir = srcDir
 	cmd.Env = append(os.Environ(), "GOOS=wasip1", "GOARCH=wasm")
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -278,7 +278,7 @@ tools:
           type: integer
     runtime:
       kind: wasm
-      module: units/double.wasm
+      module: tools/double.wasm
 mcpServers:
   local_sh:
     transport: stdio
@@ -525,10 +525,14 @@ func assertNativeScaffoldLayout(t *testing.T, dir string, expectGuides, expectEx
 	assertNativeExampleAssets(t, dir, expectExamples)
 }
 
-// assertNativeStandardDirs verifies every managedResourceDirectories entry plus lib/models/tests/units matches profile expectations.
+// assertNativeStandardDirs verifies every managedResourceDirectories entry plus lib/models/tests matches profile expectations and rejects units/.
 func assertNativeStandardDirs(t *testing.T, dir string, expectGuides bool) {
 	t.Helper()
-	dirs := append([]string{"lib", "models", "tests/unit", "tests/smoke", "units"}, managedResourceDirectories...)
+	// Ensure no top-level units/ folder is ever generated in any scaffold profile.
+	if _, err := os.Stat(filepath.Join(dir, "units")); err == nil {
+		t.Fatalf("unexpected units/ directory in scaffold %s", dir)
+	}
+	dirs := append([]string{"lib", "models", "tests/unit", "tests/smoke"}, managedResourceDirectories...)
 	for _, rel := range dirs {
 		readmeExists := fileExists(filepath.Join(dir, rel, "_README.md"))
 		if readmeExists != expectGuides {
@@ -551,5 +555,120 @@ func assertNativeExampleAssets(t *testing.T, dir string, expectExamples bool) {
 		if fileExists(filepath.Join(dir, rel)) != expectExamples {
 			t.Fatalf("example %s exists=%t, want %t", rel, !expectExamples, expectExamples)
 		}
+	}
+}
+
+// TestNativeBuildTOMLPolyglotToolE2E compiles and runs a Go sdk/go/unit tool discovered purely via tools/greeter/build.toml.
+func TestNativeBuildTOMLPolyglotToolE2E(t *testing.T) {
+	tmp := t.TempDir()
+	agentDir := filepath.Join(tmp, "polyglot-agent")
+	runCLICommand(t, "init", agentDir, "--framework", "harnest")
+	assertNativeScaffoldLayout(t, agentDir, true, false)
+
+	mockLLM := newPolyglotMockLLM(t)
+	defer mockLLM.Close()
+	writePolyglotGreeterTool(t, agentDir)
+
+	// Configure only name and mock model in agent.yaml; greet is discovered solely via tools/greeter/build.toml.
+	baseYAML := fmt.Sprintf("name: polyglot-agent\nmodel:\n  provider: openai_compatible\n  model: mock-gpt\n  baseUrl: %s\n  apiKeyEnv: OPENAI_API_KEY\n  apiStyle: responses\n", mockLLM.URL)
+	if err := os.WriteFile(filepath.Join(agentDir, "agent.yaml"), []byte(baseYAML), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	outBin := filepath.Join(tmp, "polyglot-bin")
+	runCLICommand(t, "compile", agentDir, "--output", outBin, "--format", "executable")
+	assertNativeBuildReportZeroPython(t, outBin)
+
+	// Start the standalone binary with PATH=/nonexistent (zero Go/Python toolchain at runtime) and verify live tool execution.
+	_, port := startCompiledNativeServe(t, outBin, mockLLM.URL)
+	verifyPolyglotGreetResponse(t, fmt.Sprintf("http://127.0.0.1:%d", port))
+}
+
+// writePolyglotGreeterTool creates tools/greeter/{build.toml,go.mod,main.go} using Harnest's sdk/go/unit library.
+func writePolyglotGreeterTool(t *testing.T, agentDir string) {
+	t.Helper()
+	toolDir := filepath.Join(agentDir, "tools", "greeter")
+	if err := os.MkdirAll(toolDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	sdkGoDir := filepath.Join(sourceCheckoutRoot(), "sdk", "go")
+	buildTOML := `build = ["go", "build", "-ldflags=-s -w", "-o", "bin/greeter", "."]
+artifact = "bin/greeter"
+mode = "serve"
+`
+	goMod := fmt.Sprintf("module example.com/polyglot_greeter\n\ngo 1.22\n\nrequire github.com/usefused/harnest/sdk/go v0.0.0\n\nreplace github.com/usefused/harnest/sdk/go => %s\n", sdkGoDir)
+	mainGo := `package main
+
+import "github.com/usefused/harnest/sdk/go/unit"
+
+type GreetIn struct {
+	Name string ` + "`json:\"name\"`" + `
+}
+
+var Greet = unit.Tool(func(_ *unit.Ctx, in GreetIn) (any, error) {
+	return map[string]string{"greeting": "Hello " + in.Name + " from build.toml!"}, nil
+}).Description("Greet a user by name via compiled unit protocol.")
+
+func main() {
+	unit.Run(unit.Named("greet", Greet))
+}
+`
+	for name, body := range map[string]string{"build.toml": buildTOML, "go.mod": goMod, "main.go": mainGo} {
+		if err := os.WriteFile(filepath.Join(toolDir, name), []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// newPolyglotMockLLM calls the build.toml-discovered greet tool on turn 1 and returns its output on turn 2.
+func newPolyglotMockLLM(t *testing.T) *httptest.Server {
+	t.Helper()
+	var mu sync.Mutex
+	var calls int
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		calls++
+		step := calls
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		if step%2 == 1 {
+			writeCLISSE(w, map[string]any{"type": "response.output_item.added", "output_index": 0, "item": map[string]any{"type": "function_call", "call_id": "c1", "name": "greet", "arguments": `{"name":"Ada"}`}})
+			writeCLISSE(w, map[string]any{"type": "response.completed", "response": map[string]any{"usage": map[string]any{"input_tokens": 10, "output_tokens": 5}}})
+			return
+		}
+		msg := "Hello Ada from build.toml!"
+		if !strings.Contains(string(body), "Hello Ada from build.toml!") {
+			msg = "Missing compiled-unit output in prompt: " + string(body)
+		}
+		writeCLISSE(w, map[string]any{"type": "response.output_text.delta", "delta": msg})
+		writeCLISSE(w, map[string]any{"type": "response.completed", "response": map[string]any{"usage": map[string]any{"input_tokens": 12, "output_tokens": 6}}})
+	}))
+}
+
+// verifyPolyglotGreetResponse sends JSON and SSE requests to the standalone binary and asserts compiled-unit output.
+func verifyPolyglotGreetResponse(t *testing.T, baseURL string) {
+	t.Helper()
+	resp, err := http.Post(baseURL+"/responses", "application/json", strings.NewReader(`{"input":"Greet Ada"}`))
+	if err != nil {
+		t.Fatalf("POST /responses: %v", err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), "Hello Ada from build.toml!") {
+		t.Fatalf("unexpected JSON response (%d): %s", resp.StatusCode, string(raw))
+	}
+
+	req, _ := http.NewRequest(http.MethodPost, baseURL+"/responses", strings.NewReader(`{"input":"Greet Ada SSE","stream":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	sseResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("SSE POST /responses: %v", err)
+	}
+	sseRaw, _ := io.ReadAll(sseResp.Body)
+	sseResp.Body.Close()
+	if sseResp.StatusCode != 200 || !strings.Contains(string(sseRaw), "Hello Ada from build.toml!") {
+		t.Fatalf("unexpected SSE response (%d): %s", sseResp.StatusCode, string(sseRaw))
 	}
 }

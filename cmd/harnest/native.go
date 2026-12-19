@@ -58,6 +58,10 @@ func (a *application) compileNativeBundleDirectory(
 	if err != nil {
 		return nil, err
 	}
+	// Compile any polyglot tools/**/build.toml or spec.units binaries and register them into agent-ir.json.
+	if err := a.compileNativeBuildUnits(command.Context(), bundle, output, doc, irPath); err != nil {
+		return nil, err
+	}
 	if err := applyPackagingAndCopySDK(doc, irPath, output, embedPython); err != nil {
 		return nil, err
 	}
@@ -992,21 +996,27 @@ func addNativeFolderGuides(files map[string]string, agentName string, includeExa
 func overrideNativeFolderGuides(files map[string]string) {
 	files["tools/_README.md"] = `# Tools (auto-discovered)
 
-Drop files here and Harnest wires them to your agent automatically — no agent.yaml edits needed:
+Add tools here in any language — Harnest discovers, builds, and wires them to your agent
+automatically with no agent.yaml edits needed:
 
-- *.wasm: Compiled WebAssembly tools (TS/JS/Rust/Go) running in pure-Go wazero (zero Python).
-  Optional sibling <name>.yaml or <name>.json adds description, inputSchema, and options.
-- *.yaml / *.yml: Declarative HTTP or native tool specifications.
-- *.py: Top-level public Python functions running via the stdlib python_unit worker
-  (automatically sets runtime.python.required = true with host Python by default).
+- Polyglot tool folder (tools/<name>/build.toml or tools/build.toml):
+  Write your tool in any language (Go, TypeScript/JS, Rust, Java, C#, etc.) using Harnest's
+  unit libraries (sdk/protocol v1) and include a build.toml telling Harnest how to compile it:
 
-Files starting with "_" or "." are ignored.
-`
-	files["units/_README.md"] = `# Compiled WASM Units (auto-discovered)
+    build = ["go", "build", "-ldflags=-s -w", "-o", "bin/my_tool", "."]
+    artifact = "bin/my_tool"
+    # command = ["node", "{artifact}"]  # optional; defaults to ["{artifact}"]
+    # mode = "serve"                    # optional: "exec" (default) or "serve"
 
-Drop compiled *.wasm guest modules here (for example GOOS=wasip1 GOARCH=wasm Go builds,
-Rust wasm32-wasip1, or TS/JS Javy modules). Harnest auto-registers them as zero-Python tools.
-Optional sibling <name>.yaml or <name>.json files supply description and inputSchema.
+  Harnest compiles the tool, queries describe for its schema and options, bundles the artifact,
+  and runs it over the Harnest unit protocol automatically.
+- Python (tools/<name>.py): Public functions auto-discovered and run via the Python unit worker.
+- Declarative HTTP (tools/<name>.yaml / *.yml): HTTP tools declared directly in YAML.
+- Optional WebAssembly: A build.toml targeting a *.wasm artifact (or a tools/<name>.wasm file
+  with optional sibling <name>.yaml metadata) runs in-process via wazero.
+
+You can also scaffold tools with "harnest add tool <name> --lang python|go|ts|js".
+Files and folders starting with "_" or "." are ignored.
 `
 	files["mcp/_README.md"] = `# MCP Servers (auto-discovered)
 

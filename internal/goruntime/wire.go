@@ -14,6 +14,7 @@ import (
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/loopclient"
 	"harnest.dev/harnest/internal/goruntime/mcp"
+	"harnest.dev/harnest/internal/goruntime/procunit"
 	"harnest.dev/harnest/internal/goruntime/pyunit"
 	"harnest.dev/harnest/internal/goruntime/wasm"
 )
@@ -117,7 +118,7 @@ func defaultToolFactory(
 	}
 }
 
-// buildBuiltinToolExecutor constructs a wazero WASM, pyunit Python, or HTTP executor for compiled IR tools.
+// buildBuiltinToolExecutor constructs a wazero WASM, process_unit, pyunit Python, or HTTP executor for compiled IR tools.
 func buildBuiltinToolExecutor(
 	ctx context.Context,
 	doc *agentir.Document,
@@ -131,7 +132,7 @@ func buildBuiltinToolExecutor(
 	if spec.Options != nil && spec.Options.ClientTool {
 		return nil, nil
 	}
-	// Dispatch by IR runtime.kind into pure-Go wazero, supervised Python unit, or HTTP execution.
+	// Dispatch by IR runtime.kind into pure-Go wazero, compiled process_unit, Python unit, or HTTP execution.
 	switch spec.Runtime.Kind {
 	case "wasm":
 		exec, err := wasm.NewExecutorFromToolSpec(ctx, spec, baseDir, cb, 0)
@@ -139,6 +140,17 @@ func buildBuiltinToolExecutor(
 			return nil, err
 		}
 		*closers = append(*closers, wasmCloser{exec: exec})
+		return exec, nil
+	case "process_unit":
+		exec, err := procunit.NewExecutor(procunit.Config{
+			Tool:      spec,
+			BaseDir:   baseDir,
+			Callbacks: cb,
+		})
+		if err != nil {
+			return nil, err
+		}
+		*closers = append(*closers, exec)
 		return exec, nil
 	case "python_unit":
 		exec, err := pyunit.NewExecutor(pyunit.Config{

@@ -427,13 +427,11 @@ func attachAgentMCP(doc *Document, rootID, mcpID string) {
 	doc.Agents[rootID] = agent
 }
 
-// discoverTools scans units/*.wasm, tools/*.wasm, tools/*.{yaml,yml}, and tools/*.py.
+// discoverTools scans tools/*.wasm, tools/*.{yaml,yml}, and tools/*.py.
 func discoverTools(doc *Document, rootID, absBase string) error {
 	wasmStems := map[string]bool{}
-	for _, folder := range []string{"units", "tools"} {
-		if err := scanWasmTools(doc, rootID, absBase, folder, wasmStems); err != nil {
-			return err
-		}
+	if err := scanWasmTools(doc, rootID, absBase, "tools", wasmStems); err != nil {
+		return err
 	}
 	if err := scanYAMLTools(doc, rootID, absBase, wasmStems); err != nil {
 		return err
