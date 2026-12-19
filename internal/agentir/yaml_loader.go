@@ -219,6 +219,9 @@ func decodeDeclarativeYAML(raw []byte, baseDir string) (*Document, error) {
 	lowerDeclarativeGraph(doc, &decl)
 	normalizeDocumentMaps(doc)
 	doc.Entrypoint = resolveDeclarativeEntrypoint(doc, &decl)
+	if err := discoverBundleResources(doc, baseDir); err != nil {
+		return nil, err
+	}
 	if decl.Runtime != nil {
 		doc.Runtime = *decl.Runtime
 	}

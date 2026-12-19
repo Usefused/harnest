@@ -723,6 +723,7 @@ Small helpers used across areas.
 
 ### internal/agentir/
 
+- [`discover.go`](../../internal/agentir/discover.go): Package agentir provides declarative agent.yaml folder auto-discovery for Fused native bundles.
 - [`types.go`](../../internal/agentir/types.go): Package agentir defines the canonical Harnest agent-ir schema types, loader, and validator.
 - [`validate.go`](../../internal/agentir/validate.go): Package agentir provides deep semantic and cross-reference validation for compiled agent-ir documents.
 - [`yaml_loader.go`](../../internal/agentir/yaml_loader.go): Package agentir provides declarative agent.yaml loading and lowering into validated Document IR.

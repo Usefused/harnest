@@ -212,7 +212,7 @@ func (a *application) initFromProfile(
 		if selection.frameworkPackage != "" {
 			return fmt.Errorf("--framework-package cannot be combined with built-in framework %q", nativeFrameworkName)
 		}
-		if err := createNativeStarterScaffold(absolute, name); err != nil {
+		if err := createNativeStarterScaffold(absolute, name, profile); err != nil {
 			return err
 		}
 		fmt.Fprintf(command.OutOrStdout(), "Initialized native Go agent %s in %s\n", name, absolute)

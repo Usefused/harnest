@@ -467,3 +467,89 @@ func findExistingRepoPython() (string, bool) {
 	candidate := filepath.Join(root, ".venv", "bin", "python")
 	return candidate, fileExists(candidate)
 }
+
+// TestNativeInitFileBasedAutoDiscoveryE2E verifies harnest init --framework harnest scaffolds standard folders and auto-discovers dropped files without agent.yaml edits.
+func TestNativeInitFileBasedAutoDiscoveryE2E(t *testing.T) {
+	tmp := t.TempDir()
+	agentDir := filepath.Join(tmp, "file-based-agent")
+	runCLICommand(t, "init", agentDir, "--framework", "harnest")
+	assertNativeScaffoldLayout(t, agentDir, true, false)
+
+	// Verify --minimal omits optional folders and --example includes underscore reference files.
+	minDir := filepath.Join(tmp, "min-scaffold")
+	runCLICommand(t, "init", minDir, "--framework", "harnest", "--minimal")
+	assertNativeScaffoldLayout(t, minDir, false, false)
+
+	exDir := filepath.Join(tmp, "ex-scaffold")
+	runCLICommand(t, "init", exDir, "--framework", "harnest", "--example")
+	assertNativeScaffoldLayout(t, exDir, true, true)
+
+	// Drop a compiled WASM tool, an MCP YAML, and a skill WITHOUT modifying agent.yaml.
+	mockLLM := newNativeE2EMockLLM(t)
+	defer mockLLM.Close()
+	buildTestWASITool(t, agentDir)
+	mcpScript := writeTestStdioMCPServer(t, tmp)
+	mcpYAML := fmt.Sprintf("transport: stdio\ncommand: [\"/bin/sh\", %q]\n", mcpScript)
+	if err := os.WriteFile(filepath.Join(agentDir, "mcp", "local_sh.yaml"), []byte(mcpYAML), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(agentDir, "skills", "extra-tip"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agentDir, "skills", "extra-tip", "SKILL.md"), []byte("---\nname: extra-tip\ndescription: Extra tip\n---\nExtra body.\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// Point agent.yaml at the mock LLM while leaving skills/tools/mcp completely omitted.
+	baseYAML := fmt.Sprintf("name: file-based-agent\nmodel:\n  provider: openai_compatible\n  model: mock-gpt\n  baseUrl: %s\n  apiKeyEnv: OPENAI_API_KEY\n  apiStyle: responses\n", mockLLM.URL)
+	if err := os.WriteFile(filepath.Join(agentDir, "agent.yaml"), []byte(baseYAML), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	outBin := filepath.Join(tmp, "file-based-bin")
+	runCLICommand(t, "compile", agentDir, "--output", outBin, "--format", "executable")
+	assertNativeBuildReportZeroPython(t, outBin)
+
+	_, port := startCompiledNativeServe(t, outBin, mockLLM.URL)
+	verifyNativeServeEndpoints(t, fmt.Sprintf("http://127.0.0.1:%d", port))
+}
+
+// assertNativeScaffoldLayout checks required files, full standard Harnest directories, and profile-specific guides/examples.
+func assertNativeScaffoldLayout(t *testing.T, dir string, expectGuides, expectExamples bool) {
+	t.Helper()
+	for _, rel := range []string{"config.yaml", "agent.yaml", "instructions.md", "agent-card.yaml"} {
+		if !fileExists(filepath.Join(dir, rel)) {
+			t.Fatalf("missing required scaffold file %s", rel)
+		}
+	}
+	assertNativeStandardDirs(t, dir, expectGuides)
+	assertNativeExampleAssets(t, dir, expectExamples)
+}
+
+// assertNativeStandardDirs verifies every managedResourceDirectories entry plus lib/models/tests/units matches profile expectations.
+func assertNativeStandardDirs(t *testing.T, dir string, expectGuides bool) {
+	t.Helper()
+	dirs := append([]string{"lib", "models", "tests/unit", "tests/smoke", "units"}, managedResourceDirectories...)
+	for _, rel := range dirs {
+		readmeExists := fileExists(filepath.Join(dir, rel, "_README.md"))
+		if readmeExists != expectGuides {
+			t.Fatalf("guide %s/_README.md exists=%t, want %t", rel, readmeExists, expectGuides)
+		}
+	}
+}
+
+// assertNativeExampleAssets verifies default guided scaffolds stay inert while --example installs starter assets.
+func assertNativeExampleAssets(t *testing.T, dir string, expectExamples bool) {
+	t.Helper()
+	for _, rel := range []string{
+		"skills/getting-started/SKILL.md",
+		"agent-plugins/starter/plugin.json",
+		"agent-plugins/starter/skills/starter-guidance/SKILL.md",
+		"tests/evals/starter.evalset.json",
+		"tools/_example.py",
+		"mcp/_example.yaml",
+	} {
+		if fileExists(filepath.Join(dir, rel)) != expectExamples {
+			t.Fatalf("example %s exists=%t, want %t", rel, !expectExamples, expectExamples)
+		}
+	}
+}
