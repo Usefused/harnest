@@ -1,4 +1,4 @@
-// Compiles polyglot build.toml and spec.units tools, runs protocol describe, and registers them in agent-ir.json.
+// Compiles built-in Go/Node units and config.yaml spec.units.<lang> programs, runs protocol describe, and registers them into agent-ir.json.
 package main
 
 import (
@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -20,20 +21,39 @@ import (
 )
 
 const (
-	// unitBuildTimeout caps one build.toml compilation command to five minutes.
+	// unitBuildTimeout caps one compiled-unit build command.
 	unitBuildTimeout = 5 * time.Minute
-	// maxBuildErrorTail bounds compiler stderr/stdout included in build failure diagnostics.
+	// maxBuildErrorTail bounds compiler output surfaced in build errors.
 	maxBuildErrorTail = 2000
+	// defaultUnitTimeoutSeconds mirrors v0.5.1 compiled unit timeout default.
+	defaultUnitTimeoutSeconds = 60
 )
 
-// buildUnitTarget pairs one discovered build manifest with the IR agent ID that owns its tools.
-type buildUnitTarget struct {
-	agentID string
-	slug    string
-	unit    agentir.DiscoveredBuildUnit
+var (
+	unitFolders = []struct {
+		folder string
+		kind   string
+	}{
+		{"tools", "tool"},
+		{"tasks", "task"},
+		{"cron", "cron"},
+		{"hooks", "hook"},
+	}
+	unitNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+)
+
+// discoveredUnitFile represents one single-file Go or Node unit in tools/, tasks/, cron/, or hooks/.
+type discoveredUnitFile struct {
+	name     string
+	kind     string
+	folder   string
+	path     string
+	relPath  string
+	variable string
+	doc      string
 }
 
-// compileNativeBuildUnits builds discovered tools/**/build.toml and spec.units entries and registers them into doc.
+// compileNativeBuildUnits compiles built-in Go/Node units and custom spec.units.<lang> programs into output and updates doc.
 func (a *application) compileNativeBuildUnits(
 	ctx context.Context,
 	bundle engine.Bundle,
@@ -41,21 +61,24 @@ func (a *application) compileNativeBuildUnits(
 	doc *agentir.Document,
 	irPath string,
 ) error {
-	targets, err := collectNativeBuildUnitTargets(bundle, doc)
+	rootID := resolveNativeRootAgentID(doc)
+	changed := false
+
+	rootBuilt, err := compileDirectoryUnits(ctx, bundle.Directory, output, doc, rootID, "", bundle.Config.Spec.Units)
 	if err != nil {
 		return err
 	}
-	// Skip compilation and IR rewrite when the bundle declares no build.toml or custom compiled units.
-	if len(targets) == 0 {
+	changed = changed || rootBuilt
+
+	subBuilt, err := compileSubagentUnits(ctx, bundle.Directory, output, doc)
+	if err != nil {
+		return err
+	}
+	changed = changed || subBuilt
+
+	// Rewrite agent-ir.json only when compiled units added tools to the document.
+	if !changed {
 		return nil
-	}
-	if doc.Tools == nil {
-		doc.Tools = make(map[string]agentir.ToolSpec)
-	}
-	for _, target := range targets {
-		if err := buildAndRegisterNativeUnit(ctx, output, doc, target); err != nil {
-			return err
-		}
 	}
 	if err := doc.ValidateDeep(); err != nil {
 		return err
@@ -63,118 +86,306 @@ func (a *application) compileNativeBuildUnits(
 	return writeIRFile(doc, irPath)
 }
 
-// collectNativeBuildUnitTargets gathers root build.toml, config spec.units, and subagent build.toml manifests.
-func collectNativeBuildUnitTargets(bundle engine.Bundle, doc *agentir.Document) ([]buildUnitTarget, error) {
-	rootID := resolveNativeRootAgentID(doc)
-	var targets []buildUnitTarget
-
-	rootManifests, err := agentir.DiscoverToolBuildManifests(bundle.Directory)
-	if err != nil {
-		return nil, err
-	}
-	for _, u := range rootManifests {
-		targets = append(targets, buildUnitTarget{agentID: rootID, slug: u.ID, unit: u})
-	}
-	cfgTargets, err := collectConfigSpecUnitTargets(bundle, rootID)
-	if err != nil {
-		return nil, err
-	}
-	targets = append(targets, cfgTargets...)
-
-	subTargets, err := collectSubagentBuildUnitTargets(bundle.Directory, doc)
-	if err != nil {
-		return nil, err
-	}
-	return append(targets, subTargets...), nil
-}
-
-// collectConfigSpecUnitTargets converts custom spec.units.<lang> entries with explicit artifacts into build targets.
-func collectConfigSpecUnitTargets(bundle engine.Bundle, rootID string) ([]buildUnitTarget, error) {
-	if len(bundle.Config.Spec.Units) == 0 {
-		return nil, nil
-	}
-	names := make([]string, 0, len(bundle.Config.Spec.Units))
-	for name := range bundle.Config.Spec.Units {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	var targets []buildUnitTarget
-	for _, name := range names {
-		settings := bundle.Config.Spec.Units[name]
-		// Only custom unit programs declaring an artifact are compiled via the polyglot pipeline.
-		if strings.TrimSpace(settings.Artifact) == "" {
-			continue
-		}
-		target, err := buildTargetFromSpecUnit(bundle.Directory, rootID, name, settings)
+// compileDirectoryUnits builds built-in Go/Node units and custom spec.units programs for one agent directory.
+func compileDirectoryUnits(
+	ctx context.Context,
+	dir string,
+	output string,
+	doc *agentir.Document,
+	agentID string,
+	slugPrefix string,
+	configured engine.CompiledUnits,
+) (bool, error) {
+	changed := false
+	// Use the built-in Go builder unless spec.units.go supplies a custom artifact override.
+	if !hasCustomArtifact(configured, "go") {
+		built, err := buildBuiltinGoUnits(ctx, dir, output, doc, agentID, slugPrefix, configured["go"])
 		if err != nil {
-			return nil, err
+			return false, err
 		}
-		targets = append(targets, target)
+		changed = changed || built
 	}
-	return targets, nil
+	// Use the built-in Node builder unless spec.units.node supplies a custom artifact override.
+	if !hasCustomArtifact(configured, "node") {
+		built, err := buildBuiltinNodeUnits(ctx, dir, output, doc, agentID, slugPrefix, configured["node"])
+		if err != nil {
+			return false, err
+		}
+		changed = changed || built
+	}
+	customBuilt, err := buildCustomSpecUnits(ctx, dir, output, doc, agentID, slugPrefix, configured)
+	if err != nil {
+		return false, err
+	}
+	return changed || customBuilt, nil
 }
 
-// buildTargetFromSpecUnit validates and adapts one config.yaml spec.units entry into a buildUnitTarget.
-func buildTargetFromSpecUnit(bundleDir, rootID, name string, settings engine.CompiledUnitProcess) (buildUnitTarget, error) {
-	manifest := agentir.BuildManifest{
-		Build:     settings.Build,
-		Artifact:  settings.Artifact,
-		Command:   settings.Command,
-		Mode:      settings.Mode,
-		SourceDir: settings.SourceDir,
-	}
-	if err := agentir.NormalizeAndValidateBuildManifest(&manifest); err != nil {
-		return buildUnitTarget{}, fmt.Errorf("spec.units.%s: %w", name, err)
-	}
-	workDir := bundleDir
-	if manifest.SourceDir != "" {
-		workDir = filepath.Join(bundleDir, filepath.FromSlash(manifest.SourceDir))
-	}
-	return buildUnitTarget{
-		agentID: rootID,
-		slug:    "spec_" + name,
-		unit: agentir.DiscoveredBuildUnit{
-			ID:       name,
-			WorkDir:  workDir,
-			RelDir:   "spec.units." + name,
-			Manifest: manifest,
-		},
-	}, nil
-}
-
-// collectSubagentBuildUnitTargets discovers tools/**/build.toml inside subagents/<name> directories.
-func collectSubagentBuildUnitTargets(bundleDir string, doc *agentir.Document) ([]buildUnitTarget, error) {
+// compileSubagentUnits builds single-file Go and Node units declared inside subagents/<name> folders.
+func compileSubagentUnits(ctx context.Context, bundleDir, output string, doc *agentir.Document) (bool, error) {
 	subRoot := filepath.Join(bundleDir, "subagents")
 	entries, err := os.ReadDir(subRoot)
 	if err != nil {
-		return nil, nil
+		return false, nil
 	}
-	var targets []buildUnitTarget
+	changed := false
 	for _, entry := range entries {
 		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || strings.HasPrefix(entry.Name(), "_") {
 			continue
 		}
 		subName := entry.Name()
-		// Attach subagent tools only when the subagent was registered in doc.Agents.
 		if _, exists := doc.Agents[subName]; !exists {
 			continue
 		}
-		found, err := agentir.DiscoverToolBuildManifests(filepath.Join(subRoot, subName))
+		built, err := compileDirectoryUnits(ctx, filepath.Join(subRoot, subName), output, doc, subName, "subagent_"+subName+"_", nil)
 		if err != nil {
-			return nil, err
+			return false, err
 		}
-		for _, u := range found {
-			targets = append(targets, buildUnitTarget{
-				agentID: subName,
-				slug:    "subagent_" + subName + "_" + u.ID,
-				unit:    u,
-			})
-		}
+		changed = changed || built
 	}
-	return targets, nil
+	return changed, nil
 }
 
-// resolveNativeRootAgentID returns the entrypoint or sole agent ID that owns root-level tools.
+// hasCustomArtifact reports whether spec.units.<lang> declares a user-owned artifact override.
+func hasCustomArtifact(configured engine.CompiledUnits, lang string) bool {
+	settings, ok := configured[lang]
+	return ok && strings.TrimSpace(settings.Artifact) != ""
+}
+
+// buildCustomSpecUnits builds every active config.yaml spec.units.<lang> program declaring an artifact.
+func buildCustomSpecUnits(
+	ctx context.Context,
+	dir string,
+	output string,
+	doc *agentir.Document,
+	agentID string,
+	slugPrefix string,
+	configured engine.CompiledUnits,
+) (bool, error) {
+	if len(configured) == 0 {
+		return false, nil
+	}
+	names := make([]string, 0, len(configured))
+	for name := range configured {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	changed := false
+	for _, lang := range names {
+		settings := configured[lang]
+		if strings.TrimSpace(settings.Artifact) == "" || !isCustomUnitActive(dir, lang, settings) {
+			continue
+		}
+		if err := buildOneCustomSpecUnit(ctx, dir, output, doc, agentID, slugPrefix+lang, lang, settings); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+	return changed, nil
+}
+
+// isCustomUnitActive matches v0.5.1 activation rules for config.yaml spec.units.<lang> entries.
+func isCustomUnitActive(root, lang string, settings engine.CompiledUnitProcess) bool {
+	if strings.TrimSpace(settings.SourceDir) != "" {
+		info, err := os.Stat(filepath.Join(root, filepath.FromSlash(settings.SourceDir)))
+		return err == nil && info.IsDir()
+	}
+	if len(settings.Build) == 0 {
+		return true
+	}
+	suffixes := customUnitSuffixes(lang, settings)
+	return hasCandidateUnitFiles(root, suffixes)
+}
+
+// customUnitSuffixes resolves source extensions owned by a custom spec.units.<lang> entry.
+func customUnitSuffixes(lang string, settings engine.CompiledUnitProcess) []string {
+	if len(settings.Suffixes) > 0 {
+		return settings.Suffixes
+	}
+	switch lang {
+	case "go":
+		return []string{".go"}
+	case "node":
+		return []string{".ts", ".js"}
+	default:
+		return []string{"." + lang}
+	}
+}
+
+// hasCandidateUnitFiles reports whether tools/, tasks/, cron/, or hooks/ contains any public file matching suffixes.
+func hasCandidateUnitFiles(root string, suffixes []string) bool {
+	for _, spec := range unitFolders {
+		entries, err := os.ReadDir(filepath.Join(root, spec.folder))
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if entry.IsDir() || !isPublicUnitFilename(entry.Name()) {
+				continue
+			}
+			if slices.Contains(suffixes, strings.ToLower(filepath.Ext(entry.Name()))) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// buildOneCustomSpecUnit stages, compiles, describes, and registers one custom spec.units.<lang> program.
+func buildOneCustomSpecUnit(
+	ctx context.Context,
+	root string,
+	output string,
+	doc *agentir.Document,
+	agentID string,
+	slug string,
+	lang string,
+	settings engine.CompiledUnitProcess,
+) error {
+	relArtifact, err := materializeCustomArtifact(ctx, root, output, slug, lang, settings)
+	if err != nil {
+		return err
+	}
+	template := settings.Command
+	if len(template) == 0 {
+		template = []string{"{artifact}"}
+	}
+	cmd := expandUnitCommand(template, relArtifact)
+	mode := effectiveUnitMode(settings.Mode, "exec")
+	timeout := effectiveUnitTimeout(settings.TimeoutSeconds)
+	return describeAndRegisterUnitProgram(ctx, output, doc, agentID, "spec.units."+lang, cmd, mode, timeout)
+}
+
+// materializeCustomArtifact builds a custom spec.units program in a secret-free temp copy and copies its artifact.
+func materializeCustomArtifact(
+	ctx context.Context,
+	root string,
+	output string,
+	slug string,
+	lang string,
+	settings engine.CompiledUnitProcess,
+) (string, error) {
+	destRel := filepath.ToSlash(filepath.Join("compiled_units", slug, filepath.Base(filepath.FromSlash(settings.Artifact))))
+	destAbs := filepath.Join(output, filepath.FromSlash(destRel))
+
+	// Copy prebuilt artifacts directly when no build command is configured.
+	if len(settings.Build) == 0 {
+		srcAbs, err := verifySafeUnitArtifact(root, settings.Artifact)
+		if err != nil {
+			return "", fmt.Errorf("spec.units.%s: %w", lang, err)
+		}
+		return destRel, copyExecutableArtifact(srcAbs, destAbs)
+	}
+	stageDir, err := os.MkdirTemp("", "harnest-unit-build-*")
+	if err != nil {
+		return "", fmt.Errorf("create unit staging dir: %w", err)
+	}
+	defer os.RemoveAll(stageDir)
+
+	skipArtifact := filepath.Join(root, filepath.FromSlash(settings.Artifact))
+	if err := copyUnitBuildTree(root, stageDir, skipArtifact); err != nil {
+		return "", fmt.Errorf("stage spec.units.%s: %w", lang, err)
+	}
+	if err := runUnitBuildCommand(ctx, stageDir, "spec.units."+lang, settings.Build); err != nil {
+		return "", err
+	}
+	builtAbs, err := verifySafeUnitArtifact(stageDir, settings.Artifact)
+	if err != nil {
+		return "", fmt.Errorf("spec.units.%s build succeeded but %w", lang, err)
+	}
+	return destRel, copyExecutableArtifact(builtAbs, destAbs)
+}
+
+// describeAndRegisterUnitProgram queries a compiled unit program via protocol v1 describe and wires tool descriptors into doc.
+func describeAndRegisterUnitProgram(
+	ctx context.Context,
+	output string,
+	doc *agentir.Document,
+	agentID string,
+	label string,
+	cmd []string,
+	mode string,
+	defaultTimeout int,
+) error {
+	descriptors, err := procunit.Describe(ctx, cmd, output, nil)
+	if err != nil {
+		return fmt.Errorf("describe %s: %w", label, err)
+	}
+	if doc.Tools == nil {
+		doc.Tools = make(map[string]agentir.ToolSpec)
+	}
+	for _, desc := range descriptors {
+		// Register model-callable tool descriptors; tasks, cron jobs, and hooks are non-tool units.
+		if desc.Kind != "" && desc.Kind != "tool" {
+			continue
+		}
+		if err := registerOneDescribedTool(doc, agentID, cmd, mode, defaultTimeout, desc); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// registerOneDescribedTool inserts one protocol v1 tool descriptor into doc.Tools and attaches it to agentID.
+func registerOneDescribedTool(
+	doc *agentir.Document,
+	agentID string,
+	cmd []string,
+	mode string,
+	defaultTimeout int,
+	desc procunit.UnitDescriptor,
+) error {
+	toolKey := chooseCompiledToolKey(doc, agentID, desc.Name)
+	// Reject duplicate tool names declared across Python and compiled languages for the same agent.
+	if existing, exists := doc.Tools[toolKey]; exists && existing.Runtime.Kind != "process_unit" {
+		return fmt.Errorf("duplicate tool name %q declared in both %s and compiled unit", desc.Name, existing.Runtime.Kind)
+	}
+	sym := desc.Name
+	entryMode := mode
+	spec := agentir.ToolSpec{
+		Name:        desc.Name,
+		InputSchema: desc.InputSchema,
+		Options:     mapDescriptorToolOptions(desc, defaultTimeout),
+		Runtime: agentir.ToolRuntimeSpec{
+			Kind:       "process_unit",
+			Symbol:     &sym,
+			Entrypoint: &entryMode,
+			Command:    append([]string(nil), cmd...),
+		},
+	}
+	if text := strings.TrimSpace(desc.Description); text != "" {
+		spec.Description = &text
+	}
+	doc.Tools[toolKey] = spec
+	attachCompiledToolToAgent(doc, agentID, toolKey)
+	return nil
+}
+
+// mapDescriptorToolOptions translates protocol v1 descriptor options and language timeout defaults into IR ToolOptionsSpec.
+func mapDescriptorToolOptions(desc procunit.UnitDescriptor, defaultTimeout int) *agentir.ToolOptionsSpec {
+	approval := desc.OptionString("approval")
+	onDeny := desc.OptionString("on_deny")
+	durable := desc.OptionBool("durable")
+	timeout := desc.OptionInt("timeout_seconds")
+	if timeout <= 0 && defaultTimeout > 0 {
+		timeout = defaultTimeout
+	}
+	if approval == "" && onDeny == "" && !durable && timeout <= 0 {
+		return nil
+	}
+	opts := &agentir.ToolOptionsSpec{Durable: durable}
+	if approval != "" {
+		opts.Approval = &approval
+	}
+	if onDeny != "" {
+		opts.OnDeny = &onDeny
+	}
+	if timeout > 0 {
+		opts.TimeoutSeconds = &timeout
+	}
+	return opts
+}
+
+// resolveNativeRootAgentID returns the entrypoint or sole agent ID owning root-level tools.
 func resolveNativeRootAgentID(doc *agentir.Document) string {
 	if doc.Entrypoint.Kind == "agent" {
 		if _, ok := doc.Agents[doc.Entrypoint.ID]; ok {
@@ -189,62 +400,70 @@ func resolveNativeRootAgentID(doc *agentir.Document) string {
 	return ""
 }
 
-// buildAndRegisterNativeUnit compiles one target, packages its artifact under compiled_units/, and wires IR tools.
-func buildAndRegisterNativeUnit(ctx context.Context, output string, doc *agentir.Document, target buildUnitTarget) error {
-	relArtifact, err := materializeBuildArtifact(ctx, output, target)
-	if err != nil {
-		return err
-	}
-	// Register .wasm targets directly for in-process wazero execution without protocol describe.
-	if target.unit.Manifest.Runtime == "wasm" {
-		registerCompiledWasmTool(doc, target, relArtifact)
-		return nil
-	}
-	cmd := expandUnitCommand(target.unit.Manifest.Command, relArtifact)
-	descriptors, err := procunit.Describe(ctx, cmd, output, nil)
-	if err != nil {
-		return fmt.Errorf("describe compiled unit %s: %w", target.unit.RelDir, err)
-	}
-	registerDescribedUnitTools(doc, target, cmd, descriptors)
-	return nil
-}
-
-// materializeBuildArtifact builds in an isolated staging copy and copies the artifact into output/compiled_units/.
-func materializeBuildArtifact(ctx context.Context, output string, target buildUnitTarget) (string, error) {
-	manifest := target.unit.Manifest
-	destRel := filepath.ToSlash(filepath.Join("compiled_units", target.slug, filepath.Base(filepath.FromSlash(manifest.Artifact))))
-	destAbs := filepath.Join(output, filepath.FromSlash(destRel))
-
-	// Copy prebuilt artifacts directly without staging a full directory copy when build is omitted.
-	if len(manifest.Build) == 0 {
-		srcAbs, err := verifySafeUnitArtifact(target.unit.WorkDir, manifest.Artifact)
-		if err != nil {
-			return "", fmt.Errorf("%s: %w", target.unit.RelDir, err)
+// chooseCompiledToolKey avoids key collisions when a subagent defines a tool matching a root tool name.
+func chooseCompiledToolKey(doc *agentir.Document, agentID, toolName string) string {
+	rootID := resolveNativeRootAgentID(doc)
+	if agentID != "" && agentID != rootID {
+		if _, exists := doc.Tools[toolName]; exists {
+			return agentID + "_" + toolName
 		}
-		return destRel, copyExecutableArtifact(srcAbs, destAbs)
 	}
-
-	stageDir, err := os.MkdirTemp("", "harnest-unit-build-*")
-	if err != nil {
-		return "", fmt.Errorf("create unit build staging dir: %w", err)
-	}
-	defer os.RemoveAll(stageDir)
-
-	skipArtifact := filepath.Join(target.unit.WorkDir, filepath.FromSlash(manifest.Artifact))
-	if err := copyUnitBuildTree(target.unit.WorkDir, stageDir, skipArtifact); err != nil {
-		return "", fmt.Errorf("stage %s: %w", target.unit.RelDir, err)
-	}
-	if err := runUnitBuildCommand(ctx, stageDir, target.unit.RelDir, manifest.Build); err != nil {
-		return "", err
-	}
-	builtAbs, err := verifySafeUnitArtifact(stageDir, manifest.Artifact)
-	if err != nil {
-		return "", fmt.Errorf("%s build succeeded but %w", target.unit.RelDir, err)
-	}
-	return destRel, copyExecutableArtifact(builtAbs, destAbs)
+	return toolName
 }
 
-// copyUnitBuildTree copies source files for compilation while excluding VCS/cache dirs, symlinks, and stale artifacts.
+// attachCompiledToolToAgent appends toolKey onto the target agent's Tools list without duplicates.
+func attachCompiledToolToAgent(doc *agentir.Document, agentID, toolKey string) {
+	if agentID == "" {
+		return
+	}
+	agent, ok := doc.Agents[agentID]
+	if !ok {
+		return
+	}
+	if !slices.Contains(agent.Tools, toolKey) {
+		agent.Tools = append(agent.Tools, toolKey)
+		doc.Agents[agentID] = agent
+	}
+}
+
+// effectiveUnitMode returns the configured exec/serve mode or the language's default mode.
+func effectiveUnitMode(configured, fallback string) string {
+	if strings.EqualFold(strings.TrimSpace(configured), "serve") {
+		return "serve"
+	}
+	if strings.EqualFold(strings.TrimSpace(configured), "exec") {
+		return "exec"
+	}
+	return fallback
+}
+
+// effectiveUnitTimeout returns the configured timeout or defaultUnitTimeoutSeconds.
+func effectiveUnitTimeout(configured int) int {
+	if configured > 0 {
+		return configured
+	}
+	return defaultUnitTimeoutSeconds
+}
+
+// isPublicUnitFilename filters out dotfiles and underscore-prefixed examples or helpers.
+func isPublicUnitFilename(name string) bool {
+	return name != "" && !strings.HasPrefix(name, ".") && !strings.HasPrefix(name, "_")
+}
+
+// expandUnitCommand replaces {artifact} tokens with the bundle-relative compiled_units artifact path.
+func expandUnitCommand(template []string, relArtifact string) []string {
+	out := make([]string, len(template))
+	for i, arg := range template {
+		if arg == "{artifact}" {
+			out[i] = relArtifact
+		} else {
+			out[i] = arg
+		}
+	}
+	return out
+}
+
+// copyUnitBuildTree copies source files into an isolated staging dir while skipping secrets, caches, symlinks, and stale artifacts.
 func copyUnitBuildTree(srcDir, dstDir, skipPath string) error {
 	entries, err := os.ReadDir(srcDir)
 	if err != nil {
@@ -255,7 +474,6 @@ func copyUnitBuildTree(srcDir, dstDir, skipPath string) error {
 	}
 	for _, entry := range entries {
 		srcPath := filepath.Join(srcDir, entry.Name())
-		// Skip stale build outputs, symlinks, and VCS/virtual-env caches during isolated staging.
 		if srcPath == skipPath || isSkippedBuildEntry(entry) {
 			continue
 		}
@@ -273,19 +491,24 @@ func copyUnitBuildTree(srcDir, dstDir, skipPath string) error {
 	return nil
 }
 
-// isSkippedBuildEntry reports whether a directory entry should be excluded from an isolated unit build copy.
+// isSkippedBuildEntry excludes symlinks, dotfiles like .env, and VCS/cache directories from staging copies.
 func isSkippedBuildEntry(entry os.DirEntry) bool {
 	if entry.Type()&os.ModeSymlink != 0 {
 		return true
 	}
-	switch entry.Name() {
-	case ".git", ".harnest", ".venv", "__pycache__", ".pytest_cache", "compiled_units":
+	name := entry.Name()
+	// Leave behind .env files, .git, .harnest, .venv, caches, and previous compiled outputs.
+	if strings.HasPrefix(name, ".") {
+		return true
+	}
+	switch name {
+	case "__pycache__", "node_modules", "compiled_units":
 		return true
 	}
 	return false
 }
 
-// copyPlainUnitFile copies one regular source file into the isolated build staging directory.
+// copyPlainUnitFile copies one regular file into the isolated build staging directory.
 func copyPlainUnitFile(srcPath, dstPath string) error {
 	info, err := os.Lstat(srcPath)
 	if err != nil || !info.Mode().IsRegular() {
@@ -307,7 +530,7 @@ func copyPlainUnitFile(srcPath, dstPath string) error {
 	return out.Close()
 }
 
-// runUnitBuildCommand executes a build.toml command directly (without a shell) using a clean secret-free environment.
+// runUnitBuildCommand executes a unit build command directly (without a shell) using a clean secret-free environment.
 func runUnitBuildCommand(ctx context.Context, workDir, label string, argv []string) error {
 	buildCtx, cancel := context.WithTimeout(ctx, unitBuildTimeout)
 	defer cancel()
@@ -366,7 +589,7 @@ func verifySafeUnitArtifact(workDir, relArtifact string) (string, error) {
 	return cur, nil
 }
 
-// copyExecutableArtifact writes the compiled artifact to dst with 0755/0644 permissions and no setuid bits.
+// copyExecutableArtifact writes a compiled artifact to dst with 0755/0644 permissions and no setuid bits.
 func copyExecutableArtifact(srcPath, dstPath string) error {
 	info, err := os.Stat(srcPath)
 	if err != nil {
@@ -397,126 +620,6 @@ func copyExecutableArtifact(srcPath, dstPath string) error {
 		return err
 	}
 	return out.Close()
-}
-
-// expandUnitCommand replaces {artifact} tokens with the bundle-relative compiled_units artifact path.
-func expandUnitCommand(template []string, relArtifact string) []string {
-	out := make([]string, len(template))
-	for i, arg := range template {
-		if arg == "{artifact}" {
-			out[i] = relArtifact
-		} else {
-			out[i] = arg
-		}
-	}
-	return out
-}
-
-// registerCompiledWasmTool wires a build.toml .wasm artifact into doc.Tools and attaches it to the target agent.
-func registerCompiledWasmTool(doc *agentir.Document, target buildUnitTarget, relArtifact string) {
-	manifest := target.unit.Manifest
-	name := strings.TrimSpace(manifest.Name)
-	if name == "" {
-		name = target.unit.ID
-		if name == "tools" {
-			base := filepath.Base(filepath.FromSlash(manifest.Artifact))
-			name = strings.TrimSuffix(base, filepath.Ext(base))
-		}
-	}
-	toolKey := chooseCompiledToolKey(doc, target.agentID, name)
-	if _, exists := doc.Tools[toolKey]; !exists {
-		mod := relArtifact
-		spec := agentir.ToolSpec{
-			Name:        name,
-			InputSchema: manifest.InputSchema,
-			Runtime:     agentir.ToolRuntimeSpec{Kind: "wasm", Module: &mod},
-		}
-		if desc := strings.TrimSpace(manifest.Description); desc != "" {
-			spec.Description = &desc
-		}
-		doc.Tools[toolKey] = spec
-	}
-	attachCompiledToolToAgent(doc, target.agentID, toolKey)
-}
-
-// registerDescribedUnitTools converts protocol v1 describe units into process_unit ToolSpecs in doc.
-func registerDescribedUnitTools(doc *agentir.Document, target buildUnitTarget, cmd []string, descriptors []procunit.UnitDescriptor) {
-	mode := target.unit.Manifest.Mode
-	for _, desc := range descriptors {
-		// Expose only tool units as model-callable tools (tasks, cron jobs, and hooks are non-tool units).
-		if desc.Kind != "" && desc.Kind != "tool" {
-			continue
-		}
-		toolKey := chooseCompiledToolKey(doc, target.agentID, desc.Name)
-		if _, exists := doc.Tools[toolKey]; !exists {
-			sym := desc.Name
-			entryMode := mode
-			spec := agentir.ToolSpec{
-				Name:        desc.Name,
-				InputSchema: desc.InputSchema,
-				Options:     mapDescriptorToolOptions(desc),
-				Runtime: agentir.ToolRuntimeSpec{
-					Kind:       "process_unit",
-					Symbol:     &sym,
-					Entrypoint: &entryMode,
-					Command:    append([]string(nil), cmd...),
-				},
-			}
-			if text := strings.TrimSpace(desc.Description); text != "" {
-				spec.Description = &text
-			}
-			doc.Tools[toolKey] = spec
-		}
-		attachCompiledToolToAgent(doc, target.agentID, toolKey)
-	}
-}
-
-// mapDescriptorToolOptions translates protocol v1 descriptor options into canonical IR ToolOptionsSpec.
-func mapDescriptorToolOptions(desc procunit.UnitDescriptor) *agentir.ToolOptionsSpec {
-	approval := desc.OptionString("approval")
-	onDeny := desc.OptionString("on_deny")
-	durable := desc.OptionBool("durable")
-	timeout := desc.OptionInt("timeout_seconds")
-	if approval == "" && onDeny == "" && !durable && timeout <= 0 {
-		return nil
-	}
-	opts := &agentir.ToolOptionsSpec{Durable: durable}
-	if approval != "" {
-		opts.Approval = &approval
-	}
-	if onDeny != "" {
-		opts.OnDeny = &onDeny
-	}
-	if timeout > 0 {
-		opts.TimeoutSeconds = &timeout
-	}
-	return opts
-}
-
-// chooseCompiledToolKey avoids key collisions when a subagent defines a tool with the same name as a root tool.
-func chooseCompiledToolKey(doc *agentir.Document, agentID, toolName string) string {
-	rootID := resolveNativeRootAgentID(doc)
-	if agentID != "" && agentID != rootID {
-		if _, exists := doc.Tools[toolName]; exists {
-			return agentID + "_" + toolName
-		}
-	}
-	return toolName
-}
-
-// attachCompiledToolToAgent appends toolKey onto the target agent's Tools list without duplicates.
-func attachCompiledToolToAgent(doc *agentir.Document, agentID, toolKey string) {
-	if agentID == "" {
-		return
-	}
-	agent, ok := doc.Agents[agentID]
-	if !ok {
-		return
-	}
-	if !slices.Contains(agent.Tools, toolKey) {
-		agent.Tools = append(agent.Tools, toolKey)
-		doc.Agents[agentID] = agent
-	}
 }
 
 // tailString returns the last maxLen bytes of trimmed text for concise error reporting.

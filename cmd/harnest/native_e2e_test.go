@@ -484,10 +484,12 @@ func TestNativeInitFileBasedAutoDiscoveryE2E(t *testing.T) {
 	runCLICommand(t, "init", exDir, "--framework", "harnest", "--example")
 	assertNativeScaffoldLayout(t, exDir, true, true)
 
-	// Drop a compiled WASM tool, an MCP YAML, and a skill WITHOUT modifying agent.yaml.
+	// Drop a single-file Go tool, an MCP YAML, and a skill WITHOUT modifying agent.yaml tools/mcp/skills.
 	mockLLM := newNativeE2EMockLLM(t)
 	defer mockLLM.Close()
-	buildTestWASITool(t, agentDir)
+	writeSingleFileGoDoubleTool(t, agentDir)
+	runCLICommand(t, "units", "sync", "--project", agentDir)
+	assertSyncedNativeSDKs(t, agentDir)
 	mcpScript := writeTestStdioMCPServer(t, tmp)
 	mcpYAML := fmt.Sprintf("transport: stdio\ncommand: [\"/bin/sh\", %q]\n", mcpScript)
 	if err := os.WriteFile(filepath.Join(agentDir, "mcp", "local_sh.yaml"), []byte(mcpYAML), 0644); err != nil {
@@ -513,6 +515,37 @@ func TestNativeInitFileBasedAutoDiscoveryE2E(t *testing.T) {
 	verifyNativeServeEndpoints(t, fmt.Sprintf("http://127.0.0.1:%d", port))
 }
 
+// writeSingleFileGoDoubleTool drops a standalone tools/double.go file (no go.mod, no main.go) matching v0.5.1 conventions.
+func writeSingleFileGoDoubleTool(t *testing.T, agentDir string) {
+	t.Helper()
+	body := `package tools
+
+import "github.com/usefused/harnest/sdk/go/unit"
+
+type DoubleInput struct {
+	N int ` + "`json:\"n\"`" + `
+}
+
+// Double a number.
+var Double = unit.Tool(func(_ *unit.Ctx, in DoubleInput) (any, error) {
+	return map[string]int{"wasi": in.N * 2}, nil
+})
+`
+	if err := os.WriteFile(filepath.Join(agentDir, "tools", "double.go"), []byte(body), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// assertSyncedNativeSDKs verifies harnest units sync wrote both Go and Node unit SDKs into .harnest/sdk without Python.
+func assertSyncedNativeSDKs(t *testing.T, agentDir string) {
+	t.Helper()
+	for _, rel := range []string{".harnest/sdk/go/go.mod", ".harnest/sdk/go/unit/unit.go", ".harnest/sdk/node/index.js"} {
+		if !fileExists(filepath.Join(agentDir, rel)) {
+			t.Fatalf("missing synced SDK file %s", rel)
+		}
+	}
+}
+
 // assertNativeScaffoldLayout checks required files, full standard Harnest directories, and profile-specific guides/examples.
 func assertNativeScaffoldLayout(t *testing.T, dir string, expectGuides, expectExamples bool) {
 	t.Helper()
@@ -523,6 +556,29 @@ func assertNativeScaffoldLayout(t *testing.T, dir string, expectGuides, expectEx
 	}
 	assertNativeStandardDirs(t, dir, expectGuides)
 	assertNativeExampleAssets(t, dir, expectExamples)
+	if expectGuides {
+		assertToolsGuideFollows051Model(t, dir)
+	}
+}
+
+// assertToolsGuideFollows051Model verifies tools/_README.md documents Go/TS/Python/spec.units and never mentions build.toml or .wasm.
+func assertToolsGuideFollows051Model(t *testing.T, dir string) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, "tools", "_README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, mustHave := range []string{"harnest add tool", "spec.units", "@harnest/unit", "sdk/go/unit"} {
+		if !strings.Contains(text, mustHave) {
+			t.Fatalf("tools/_README.md missing %q", mustHave)
+		}
+	}
+	for _, mustNotHave := range []string{"build.toml", ".wasm"} {
+		if strings.Contains(text, mustNotHave) {
+			t.Fatalf("tools/_README.md must not mention %q", mustNotHave)
+		}
+	}
 }
 
 // assertNativeStandardDirs verifies every managedResourceDirectories entry plus lib/models/tests matches profile expectations and rejects units/.
@@ -558,70 +614,147 @@ func assertNativeExampleAssets(t *testing.T, dir string, expectExamples bool) {
 	}
 }
 
-// TestNativeBuildTOMLPolyglotToolE2E compiles and runs a Go sdk/go/unit tool discovered purely via tools/greeter/build.toml.
-func TestNativeBuildTOMLPolyglotToolE2E(t *testing.T) {
+// TestNativePolyglotGoAndSpecUnitsE2E verifies single-file Go units (serve mode) and custom config.yaml spec.units.<lang> end-to-end.
+func TestNativePolyglotGoAndSpecUnitsE2E(t *testing.T) {
+	t.Run("builtin_go_single_file", func(t *testing.T) {
+		runBuiltinGoUnitE2E(t)
+	})
+	t.Run("custom_spec_units_program", func(t *testing.T) {
+		runCustomSpecUnitsE2E(t)
+	})
+}
+
+// runBuiltinGoUnitE2E tests dropping tools/greet.go with spec.units.go.mode=serve and executing from a standalone binary with PATH=/nonexistent.
+func runBuiltinGoUnitE2E(t *testing.T) {
+	t.Helper()
 	tmp := t.TempDir()
-	agentDir := filepath.Join(tmp, "polyglot-agent")
+	agentDir := filepath.Join(tmp, "go-unit-agent")
 	runCLICommand(t, "init", agentDir, "--framework", "harnest")
-	assertNativeScaffoldLayout(t, agentDir, true, false)
 
-	mockLLM := newPolyglotMockLLM(t)
+	expected := "Hello Ada from Go unit!"
+	mockLLM := newPolyglotMockLLM(t, expected)
 	defer mockLLM.Close()
-	writePolyglotGreeterTool(t, agentDir)
 
-	// Configure only name and mock model in agent.yaml; greet is discovered solely via tools/greeter/build.toml.
-	baseYAML := fmt.Sprintf("name: polyglot-agent\nmodel:\n  provider: openai_compatible\n  model: mock-gpt\n  baseUrl: %s\n  apiKeyEnv: OPENAI_API_KEY\n  apiStyle: responses\n", mockLLM.URL)
-	if err := os.WriteFile(filepath.Join(agentDir, "agent.yaml"), []byte(baseYAML), 0644); err != nil {
-		t.Fatal(err)
-	}
+	writePolyglotConfig(t, agentDir, "go-unit-agent", "  units:\n    go:\n      mode: serve\n")
+	writeSingleFileGoGreeter(t, agentDir, expected)
+	writeMockModelAgentYAML(t, agentDir, "go-unit-agent", mockLLM.URL)
 
-	outBin := filepath.Join(tmp, "polyglot-bin")
+	outBin := filepath.Join(tmp, "go-unit-bin")
 	runCLICommand(t, "compile", agentDir, "--output", outBin, "--format", "executable")
 	assertNativeBuildReportZeroPython(t, outBin)
 
-	// Start the standalone binary with PATH=/nonexistent (zero Go/Python toolchain at runtime) and verify live tool execution.
 	_, port := startCompiledNativeServe(t, outBin, mockLLM.URL)
-	verifyPolyglotGreetResponse(t, fmt.Sprintf("http://127.0.0.1:%d", port))
+	verifyPolyglotGreetResponse(t, fmt.Sprintf("http://127.0.0.1:%d", port), expected)
 }
 
-// writePolyglotGreeterTool creates tools/greeter/{build.toml,go.mod,main.go} using Harnest's sdk/go/unit library.
-func writePolyglotGreeterTool(t *testing.T, agentDir string) {
+// runCustomSpecUnitsE2E tests config.yaml spec.units.custom compiling in a secret-free staging copy and running from a standalone binary.
+func runCustomSpecUnitsE2E(t *testing.T) {
 	t.Helper()
-	toolDir := filepath.Join(agentDir, "tools", "greeter")
-	if err := os.MkdirAll(toolDir, 0755); err != nil {
+	tmp := t.TempDir()
+	agentDir := filepath.Join(tmp, "custom-unit-agent")
+	runCLICommand(t, "init", agentDir, "--framework", "harnest")
+
+	expected := "Hello Ada from spec.units!"
+	mockLLM := newPolyglotMockLLM(t, expected)
+	defer mockLLM.Close()
+
+	// Write a .env file to confirm custom build staging never copies dotfiles/secrets into the build tree.
+	if err := os.WriteFile(filepath.Join(agentDir, ".env"), []byte("PRIVATE_SECRET=1\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	sdkGoDir := filepath.Join(sourceCheckoutRoot(), "sdk", "go")
-	buildTOML := `build = ["go", "build", "-ldflags=-s -w", "-o", "bin/greeter", "."]
-artifact = "bin/greeter"
-mode = "serve"
+	unitsYAML := `  units:
+    custom:
+      build: ["go", "build", "-ldflags=-s -w", "-o", "out/custom_units", "./custom_src"]
+      artifact: out/custom_units
+      sourceDir: custom_src
+      mode: serve
 `
-	goMod := fmt.Sprintf("module example.com/polyglot_greeter\n\ngo 1.22\n\nrequire github.com/usefused/harnest/sdk/go v0.0.0\n\nreplace github.com/usefused/harnest/sdk/go => %s\n", sdkGoDir)
-	mainGo := `package main
+	writePolyglotConfig(t, agentDir, "custom-unit-agent", unitsYAML)
+	writeCustomSpecUnitProgram(t, agentDir, expected)
+	writeMockModelAgentYAML(t, agentDir, "custom-unit-agent", mockLLM.URL)
+
+	outBin := filepath.Join(tmp, "custom-unit-bin")
+	runCLICommand(t, "compile", agentDir, "--output", outBin, "--format", "executable")
+	assertNativeBuildReportZeroPython(t, outBin)
+
+	_, port := startCompiledNativeServe(t, outBin, mockLLM.URL)
+	verifyPolyglotGreetResponse(t, fmt.Sprintf("http://127.0.0.1:%d", port), expected)
+}
+
+// writePolyglotConfig writes config.yaml targeting the native harnest framework with custom spec.units YAML.
+func writePolyglotConfig(t *testing.T, agentDir, name, unitsBlock string) {
+	t.Helper()
+	body := fmt.Sprintf("apiVersion: harnest.dev/v1alpha1\nkind: Agent\nmetadata:\n  name: %s\nspec:\n  entrypoint: agent.yaml\n  framework:\n    name: harnest\n  interfaces:\n    cli: true\n%s", name, unitsBlock)
+	if err := os.WriteFile(filepath.Join(agentDir, "config.yaml"), []byte(body), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeMockModelAgentYAML configures only name and mock LLM endpoint so tools come purely from discovery.
+func writeMockModelAgentYAML(t *testing.T, agentDir, name, llmURL string) {
+	t.Helper()
+	body := fmt.Sprintf("name: %s\nmodel:\n  provider: openai_compatible\n  model: mock-gpt\n  baseUrl: %s\n  apiKeyEnv: OPENAI_API_KEY\n  apiStyle: responses\n", name, llmURL)
+	if err := os.WriteFile(filepath.Join(agentDir, "agent.yaml"), []byte(body), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeSingleFileGoGreeter creates tools/greet.go with no go.mod and no main.go.
+func writeSingleFileGoGreeter(t *testing.T, agentDir, expected string) {
+	t.Helper()
+	body := fmt.Sprintf(`package tools
 
 import "github.com/usefused/harnest/sdk/go/unit"
 
 type GreetIn struct {
-	Name string ` + "`json:\"name\"`" + `
+	Name string `+"`json:\"name\"`"+`
+}
+
+// Greet a user by name.
+var Greet = unit.Tool(func(_ *unit.Ctx, in GreetIn) (any, error) {
+	return map[string]string{"greeting": %q}, nil
+})
+`, expected)
+	if err := os.WriteFile(filepath.Join(agentDir, "tools", "greet.go"), []byte(body), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeCustomSpecUnitProgram creates a self-contained custom-language protocol v1 program under custom_src/.
+func writeCustomSpecUnitProgram(t *testing.T, agentDir, expected string) {
+	t.Helper()
+	srcDir := filepath.Join(agentDir, "custom_src")
+	if err := os.MkdirAll(srcDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	sdkGoDir := filepath.Join(sourceCheckoutRoot(), "sdk", "go")
+	goMod := fmt.Sprintf("module example.com/custom_unit\n\ngo 1.22\n\nrequire github.com/usefused/harnest/sdk/go v0.0.0\n\nreplace github.com/usefused/harnest/sdk/go => %s\n", sdkGoDir)
+	mainGo := fmt.Sprintf(`package main
+
+import "github.com/usefused/harnest/sdk/go/unit"
+
+type GreetIn struct {
+	Name string `+"`json:\"name\"`"+`
 }
 
 var Greet = unit.Tool(func(_ *unit.Ctx, in GreetIn) (any, error) {
-	return map[string]string{"greeting": "Hello " + in.Name + " from build.toml!"}, nil
-}).Description("Greet a user by name via compiled unit protocol.")
+	return map[string]string{"greeting": %q}, nil
+}).Description("Greet a user via custom spec.units program.")
 
 func main() {
 	unit.Run(unit.Named("greet", Greet))
 }
-`
-	for name, body := range map[string]string{"build.toml": buildTOML, "go.mod": goMod, "main.go": mainGo} {
-		if err := os.WriteFile(filepath.Join(toolDir, name), []byte(body), 0644); err != nil {
-			t.Fatal(err)
-		}
+`, expected)
+	if err := os.WriteFile(filepath.Join(agentDir, "go.mod"), []byte(goMod), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "main.go"), []byte(mainGo), 0644); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// newPolyglotMockLLM calls the build.toml-discovered greet tool on turn 1 and returns its output on turn 2.
-func newPolyglotMockLLM(t *testing.T) *httptest.Server {
+// newPolyglotMockLLM calls the discovered greet tool on turn 1 and returns its output on turn 2.
+func newPolyglotMockLLM(t *testing.T, expected string) *httptest.Server {
 	t.Helper()
 	var mu sync.Mutex
 	var calls int
@@ -637,8 +770,8 @@ func newPolyglotMockLLM(t *testing.T) *httptest.Server {
 			writeCLISSE(w, map[string]any{"type": "response.completed", "response": map[string]any{"usage": map[string]any{"input_tokens": 10, "output_tokens": 5}}})
 			return
 		}
-		msg := "Hello Ada from build.toml!"
-		if !strings.Contains(string(body), "Hello Ada from build.toml!") {
+		msg := expected
+		if !strings.Contains(string(body), expected) {
 			msg = "Missing compiled-unit output in prompt: " + string(body)
 		}
 		writeCLISSE(w, map[string]any{"type": "response.output_text.delta", "delta": msg})
@@ -647,7 +780,7 @@ func newPolyglotMockLLM(t *testing.T) *httptest.Server {
 }
 
 // verifyPolyglotGreetResponse sends JSON and SSE requests to the standalone binary and asserts compiled-unit output.
-func verifyPolyglotGreetResponse(t *testing.T, baseURL string) {
+func verifyPolyglotGreetResponse(t *testing.T, baseURL, expected string) {
 	t.Helper()
 	resp, err := http.Post(baseURL+"/responses", "application/json", strings.NewReader(`{"input":"Greet Ada"}`))
 	if err != nil {
@@ -655,7 +788,7 @@ func verifyPolyglotGreetResponse(t *testing.T, baseURL string) {
 	}
 	raw, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != 200 || !strings.Contains(string(raw), "Hello Ada from build.toml!") {
+	if resp.StatusCode != 200 || !strings.Contains(string(raw), expected) {
 		t.Fatalf("unexpected JSON response (%d): %s", resp.StatusCode, string(raw))
 	}
 
@@ -668,7 +801,7 @@ func verifyPolyglotGreetResponse(t *testing.T, baseURL string) {
 	}
 	sseRaw, _ := io.ReadAll(sseResp.Body)
 	sseResp.Body.Close()
-	if sseResp.StatusCode != 200 || !strings.Contains(string(sseRaw), "Hello Ada from build.toml!") {
+	if sseResp.StatusCode != 200 || !strings.Contains(string(sseRaw), expected) {
 		t.Fatalf("unexpected SSE response (%d): %s", sseResp.StatusCode, string(sseRaw))
 	}
 }

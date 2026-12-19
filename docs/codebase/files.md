@@ -653,7 +653,9 @@ Small helpers used across areas.
 - [`mcp.go`](../../cmd/harnest/mcp.go): `harnest mcp`: forwards MCP operations to the Python runtime.
 - [`mode.go`](../../cmd/harnest/mode.go): `harnest mode advanced --check`: reports what moving an agent from managed to advanced mode would change.
 - [`native.go`](../../cmd/harnest/native.go): Implements Go-native IR compilation, self-contained executable bundling, serve, and run in the CLI.
-- [`native_units.go`](../../cmd/harnest/native_units.go): Compiles polyglot build.toml and spec.units tools, runs protocol describe, and registers them in agent-ir.json.
+- [`native_units.go`](../../cmd/harnest/native_units.go): Compiles built-in Go/Node units and config.yaml spec.units.<lang> programs, runs protocol describe, and registers them into agent-ir.json.
+- [`native_units_go.go`](../../cmd/harnest/native_units_go.go): Builds single-file Go units (tools/*.go, tasks/*.go, cron/*.go, hooks/*.go) into one static binary matching v0.5.1.
+- [`native_units_node.go`](../../cmd/harnest/native_units_node.go): Bundles single-file TypeScript and JavaScript units (tools|tasks|cron|hooks/*.{ts,js}) into one ESM module matching v0.5.1.
 - [`pack_binary.go`](../../cmd/harnest/pack_binary.go): Builds and loads standalone branded pack binaries that embed Harnest plus company pack payloads.
 - [`pack_commands.go`](../../cmd/harnest/pack_commands.go): `harnest pack validate|build|run|types`: pack commands that run pack code in Python.
 - [`playground.go`](../../cmd/harnest/playground.go): Stages the embedded development playground UI used by `harnest serve`.
@@ -724,7 +726,6 @@ Small helpers used across areas.
 
 ### internal/agentir/
 
-- [`build_toml.go`](../../internal/agentir/build_toml.go): Package agentir parses and discovers polyglot tools/<name>/build.toml manifests for Fused bundles.
 - [`discover.go`](../../internal/agentir/discover.go): Package agentir provides declarative agent.yaml folder auto-discovery for Fused native bundles.
 - [`types.go`](../../internal/agentir/types.go): Package agentir defines the canonical Harnest agent-ir schema types, loader, and validator.
 - [`validate.go`](../../internal/agentir/validate.go): Package agentir provides deep semantic and cross-reference validation for compiled agent-ir documents.
@@ -881,6 +882,10 @@ Small helpers used across areas.
 
 - [`schemas.go`](../../schemas/schemas.go): Package schemas gives Go code the same published JSON schemas users validate their files against, so the CLI and engine never keep their own copies.
 
+### sdk/go/
+
+- [`embed.go`](../../sdk/go/embed.go): Package sdkgo embeds the Fused Go unit library files for zero-Python compilation and editor sync.
+
 ### sdk/go/conformance/
 
 - [`main.go`](../../sdk/go/conformance/main.go): Command conformance serves the protocol conformance units so the shared fixtures in sdk/protocol/conformance can run against the Go library.
@@ -899,6 +904,10 @@ Small helpers used across areas.
 - [`run.go`](../../sdk/go/unit/run.go): The newline-delimited JSON loop used in both exec and serve mode.
 - [`schema.go`](../../sdk/go/unit/schema.go): JSON Schema generation from Go input types.
 - [`unit.go`](../../sdk/go/unit/unit.go): Package unit declares Harnest tools, tasks, cron jobs, and private hooks written in Go.
+
+### sdk/node/
+
+- [`embed.go`](../../sdk/node/embed.go): Package sdknode embeds the Fused Node/TypeScript @harnest/unit library files for zero-Python bundling and editor sync.
 
 ### sdk/python/unit/
 

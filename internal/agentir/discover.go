@@ -427,95 +427,16 @@ func attachAgentMCP(doc *Document, rootID, mcpID string) {
 	doc.Agents[rootID] = agent
 }
 
-// discoverTools scans tools/*.wasm, tools/*.{yaml,yml}, and tools/*.py.
+// discoverTools scans declarative tools/*.{yaml,yml} and Python tools/*.py files.
 func discoverTools(doc *Document, rootID, absBase string) error {
-	wasmStems := map[string]bool{}
-	if err := scanWasmTools(doc, rootID, absBase, "tools", wasmStems); err != nil {
-		return err
-	}
-	if err := scanYAMLTools(doc, rootID, absBase, wasmStems); err != nil {
+	if err := scanYAMLTools(doc, rootID, absBase); err != nil {
 		return err
 	}
 	return scanPythonTools(doc, rootID, absBase)
 }
 
-// scanWasmTools registers compiled .wasm tools and merges optional sibling metadata files.
-func scanWasmTools(doc *Document, rootID, absBase, folder string, wasmStems map[string]bool) error {
-	dir, ok := resolveContainedEntry(absBase, filepath.Join(absBase, folder))
-	if !ok {
-		return nil
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil
-	}
-	for _, entry := range entries {
-		if entry.IsDir() || !isPublicEntryName(entry.Name()) || strings.ToLower(filepath.Ext(entry.Name())) != ".wasm" {
-			continue
-		}
-		stem := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
-		wasmStems[folder+"/"+stem] = true
-		registerWasmTool(doc, rootID, absBase, dir, folder, entry.Name(), stem)
-	}
-	return nil
-}
-
-// registerWasmTool adds a discovered WASM module tool unless explicit YAML already defined its ID.
-func registerWasmTool(doc *Document, rootID, absBase, dir, folder, filename, stem string) {
-	resolved, ok := resolveContainedEntry(absBase, filepath.Join(dir, filename))
-	if !ok {
-		return
-	}
-	if _, exists := doc.Tools[stem]; !exists {
-		rel, err := filepath.Rel(absBase, resolved)
-		if err != nil {
-			return
-		}
-		modPath := filepath.ToSlash(rel)
-		spec := ToolSpec{Name: stem, Runtime: ToolRuntimeSpec{Kind: "wasm", Module: &modPath}}
-		applyWasmMetadataSibling(&spec, absBase, filepath.Join(dir, stem))
-		doc.Tools[stem] = spec
-	}
-	attachAgentTool(doc, rootID, stem)
-}
-
-// applyWasmMetadataSibling overlays optional <stem>.yaml or <stem>.json metadata onto a discovered WASM tool.
-func applyWasmMetadataSibling(spec *ToolSpec, absBase, stemPath string) {
-	for _, ext := range []string{".yaml", ".yml", ".json"} {
-		resolved, ok := resolveContainedEntry(absBase, stemPath+ext)
-		if !ok {
-			continue
-		}
-		meta, err := decodeToolMetadataFile(resolved, ext)
-		if err != nil {
-			continue
-		}
-		mergeToolMetadata(spec, meta)
-		return
-	}
-}
-
-// mergeToolMetadata copies optional description, schemas, and execution options from sidecar metadata.
-func mergeToolMetadata(dst *ToolSpec, meta ToolSpec) {
-	if meta.Name != "" {
-		dst.Name = meta.Name
-	}
-	if meta.Description != nil {
-		dst.Description = meta.Description
-	}
-	if meta.InputSchema != nil {
-		dst.InputSchema = meta.InputSchema
-	}
-	if meta.OutputSchema != nil {
-		dst.OutputSchema = meta.OutputSchema
-	}
-	if meta.Options != nil {
-		dst.Options = meta.Options
-	}
-}
-
 // scanYAMLTools registers standalone declarative tools/*.yaml tool definitions.
-func scanYAMLTools(doc *Document, rootID, absBase string, wasmStems map[string]bool) error {
+func scanYAMLTools(doc *Document, rootID, absBase string) error {
 	dir, ok := resolveContainedEntry(absBase, filepath.Join(absBase, "tools"))
 	if !ok {
 		return nil
@@ -525,24 +446,20 @@ func scanYAMLTools(doc *Document, rootID, absBase string, wasmStems map[string]b
 		return nil
 	}
 	for _, entry := range entries {
-		if err := maybeRegisterYAMLTool(doc, rootID, absBase, dir, entry, wasmStems); err != nil {
+		if err := maybeRegisterYAMLTool(doc, rootID, absBase, dir, entry); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// maybeRegisterYAMLTool decodes one tools/*.yaml file unless it serves as metadata for a sibling .wasm file.
-func maybeRegisterYAMLTool(doc *Document, rootID, absBase, dir string, entry os.DirEntry, wasmStems map[string]bool) error {
+// maybeRegisterYAMLTool decodes one tools/*.yaml file into doc.Tools if not explicitly defined.
+func maybeRegisterYAMLTool(doc *Document, rootID, absBase, dir string, entry os.DirEntry) error {
 	ext := strings.ToLower(filepath.Ext(entry.Name()))
 	if entry.IsDir() || !isPublicEntryName(entry.Name()) || (ext != ".yaml" && ext != ".yml") {
 		return nil
 	}
 	stem := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
-	// Skip sidecar metadata files already merged onto a sibling .wasm tool.
-	if wasmStems["tools/"+stem] {
-		return nil
-	}
 	resolved, ok := resolveContainedEntry(absBase, filepath.Join(dir, entry.Name()))
 	if !ok {
 		return nil

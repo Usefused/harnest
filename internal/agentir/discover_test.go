@@ -39,8 +39,6 @@ func writeDiscoveryFixture(t *testing.T, dir string) {
 	writeFixtureFile(t, dir, "mcp/billing.yaml", "transport: streamable_http\nurl: https://mcp.example.com/billing\n")
 	writeFixtureFile(t, dir, "mcp/_example.yaml", "transport: streamable_http\nurl: https://ignored.example.com\n")
 	writeFixtureFile(t, dir, "agent-plugins/acme/mcp.json", `{"mcpServers":{"crm":{"transport":"streamable_http","url":"https://mcp.example.com/crm"}}}`)
-	writeFixtureFile(t, dir, "tools/calc.wasm", "\x00asm\x01\x00\x00\x00")
-	writeFixtureFile(t, dir, "tools/calc.yaml", "description: Calculator WASM\n")
 	writeFixtureFile(t, dir, "tools/http_lookup.yaml", "description: HTTP lookup\nruntime:\n  kind: http\n  url: https://api.example.com/lookup\n")
 	writeFixtureFile(t, dir, "tools/refund.py", "def issue_refund(order_id: str, cents: int) -> dict:\n    \"\"\"Issue an order refund.\"\"\"\n    return {'order_id': order_id, 'cents': cents}\n")
 	writeFixtureFile(t, dir, "tools/_example.py", "def ignored() -> str:\n    return 'nope'\n")
@@ -94,20 +92,10 @@ func assertDiscoveredMCP(t *testing.T, doc *Document, root AgentSpec) {
 	}
 }
 
-// assertDiscoveredTools checks WASM sibling metadata, YAML HTTP tools, and Python unit auto-binding.
+// assertDiscoveredTools checks declarative YAML HTTP tools and Python unit auto-binding.
 func assertDiscoveredTools(t *testing.T, doc *Document, root AgentSpec) {
 	t.Helper()
-	assertDiscoveredWasmTool(t, doc)
 	assertDiscoveredPyAndYAMLTools(t, doc, root)
-}
-
-// assertDiscoveredWasmTool checks that calc.wasm merged sibling calc.yaml metadata.
-func assertDiscoveredWasmTool(t *testing.T, doc *Document) {
-	t.Helper()
-	calc, ok := doc.Tools["calc"]
-	if !ok || calc.Runtime.Kind != "wasm" || calc.Description == nil || *calc.Description != "Calculator WASM" {
-		t.Fatalf("expected calc WASM tool with sibling metadata, got %+v", calc)
-	}
 }
 
 // assertDiscoveredPyAndYAMLTools verifies HTTP YAML and Python unit tools bind cleanly while ignoring underscore files.
@@ -156,13 +144,13 @@ func writeFixtureFile(t *testing.T, root, rel, content string) {
 	}
 }
 
-// TestLoadAgentYAMLZeroPythonWhenNoPyTools verifies pure WASM + MCP + skill bundles stay python.required=false.
+// TestLoadAgentYAMLZeroPythonWhenNoPyTools verifies pure declarative HTTP + MCP + skill bundles stay python.required=false.
 func TestLoadAgentYAMLZeroPythonWhenNoPyTools(t *testing.T) {
 	dir := t.TempDir()
 	writeFixtureFile(t, dir, "agent.yaml", "name: pure-go\nmodel: openai/gpt-4o-mini\n")
 	writeFixtureFile(t, dir, "instructions.md", "Pure Go.")
 	writeFixtureFile(t, dir, "skills/guide/SKILL.md", "---\nname: guide\ndescription: Guide\n---\nBody\n")
-	writeFixtureFile(t, dir, "tools/echo.wasm", "\x00asm\x01\x00\x00\x00")
+	writeFixtureFile(t, dir, "tools/status.yaml", "description: Status HTTP endpoint\nruntime:\n  kind: http\n  url: https://api.example.com/status\n")
 	writeFixtureFile(t, dir, "mcp/remote.yaml", "transport: streamable_http\nurl: https://mcp.example.com/api\n")
 
 	doc, err := LoadAgentYAML(filepath.Join(dir, "agent.yaml"))

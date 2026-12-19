@@ -992,49 +992,216 @@ func addNativeFolderGuides(files map[string]string, agentName string, includeExa
 	}
 }
 
-// overrideNativeFolderGuides explains zero-config agent.yaml auto-discovery for Go-native folders.
+// overrideNativeFolderGuides explains zero-config file-based discovery and v0.5.1 multi-language authoring for native folders.
 func overrideNativeFolderGuides(files map[string]string) {
-	files["tools/_README.md"] = `# Tools (auto-discovered)
+	files["tools/_README.md"] = nativeToolsFolderGuide()
+	files["tasks/_README.md"] = nativeTasksFolderGuide()
+	files["cron/_README.md"] = nativeCronFolderGuide()
+	files["mcp/_README.md"] = nativeMCPFolderGuide()
+	files["skills/_README.md"] = nativeSkillsFolderGuide()
+	files["subagents/_README.md"] = nativeSubagentsFolderGuide()
+}
 
-Add tools here in any language — Harnest discovers, builds, and wires them to your agent
-automatically with no agent.yaml edits needed:
+// nativeToolsFolderGuide documents multi-language tool authoring (Go, TS/JS, Python, custom spec.units, and declarative HTTP).
+func nativeToolsFolderGuide() string {
+	return `# Model tools
 
-- Polyglot tool folder (tools/<name>/build.toml or tools/build.toml):
-  Write your tool in any language (Go, TypeScript/JS, Rust, Java, C#, etc.) using Harnest's
-  unit libraries (sdk/protocol v1) and include a build.toml telling Harnest how to compile it:
+Optional: Yes. Delete this folder if the agent does not need authored tools.
 
-    build = ["go", "build", "-ldflags=-s -w", "-o", "bin/my_tool", "."]
-    artifact = "bin/my_tool"
-    # command = ["node", "{artifact}"]  # optional; defaults to ["{artifact}"]
-    # mode = "serve"                    # optional: "exec" (default) or "serve"
+Drop tool files here and Harnest discovers, builds, and wires them to your agent
+automatically — no agent.yaml edits needed. Create a starter with:
 
-  Harnest compiles the tool, queries describe for its schema and options, bundles the artifact,
-  and runs it over the Harnest unit protocol automatically.
-- Python (tools/<name>.py): Public functions auto-discovered and run via the Python unit worker.
-- Declarative HTTP (tools/<name>.yaml / *.yml): HTTP tools declared directly in YAML.
-- Optional WebAssembly: A build.toml targeting a *.wasm artifact (or a tools/<name>.wasm file
-  with optional sibling <name>.yaml metadata) runs in-process via wazero.
+` + "```bash" + `
+harnest add tool lookup            # Python (default)
+harnest add tool lookup --lang go  # Go (compiled into one static binary; zero Python)
+harnest add tool lookup --lang ts  # TypeScript (bundled into one Node ESM file)
+` + "```" + `
 
-You can also scaffold tools with "harnest add tool <name> --lang python|go|ts|js".
-Files and folders starting with "_" or "." are ignored.
+## Go (` + "`tools/lookup.go`" + `)
+
+Write one exported variable matching the snake_case filename (` + "`lookup.go`" + ` -> ` + "`Lookup`" + `).
+No ` + "`main()`" + ` is needed — Harnest generates the entry point and compiles all Go units together.
+Run ` + "`harnest units sync`" + ` once so your editor resolves the unit library import.
+
+` + "```go" + `
+package tools
+
+import "github.com/usefused/harnest/sdk/go/unit"
+
+type LookupInput struct {
+	Topic string ` + "`json:\"topic\" desc:\"Topic to look up\"`" + `
+}
+
+// Return locally available information for a topic.
+var Lookup = unit.Tool(func(ctx *unit.Ctx, in LookupInput) (any, error) {
+	return map[string]string{"topic": in.Topic, "status": "ok"}, nil
+})
+` + "```" + `
+
+## TypeScript / JavaScript (` + "`tools/lookup.ts`" + ` or ` + "`tools/lookup.js`" + `)
+
+Default-export one ` + "`tool({ ... })`" + ` from ` + "`@harnest/unit`" + `. Harnest bundles all TS/JS units
+and npm dependencies with esbuild into a single file.
+
+` + "```ts" + `
+import { s, tool } from "@harnest/unit";
+
+export default tool({
+  description: "Return locally available information for a topic.",
+  input: { topic: s.string("Topic to look up") },
+  async run(ctx, input) {
+    return { topic: input.topic, status: "ok" };
+  },
+});
+` + "```" + `
+
+## Python (` + "`tools/lookup.py`" + `)
+
+Add public Python functions; Harnest runs them through the Python unit worker.
+
+` + "```python" + `
+def lookup(topic: str) -> dict[str, str]:
+    """Return locally available information for a topic."""
+    return {"topic": topic, "status": "ok"}
+` + "```" + `
+
+## Any other language (Rust, Java, C#, etc.)
+
+Configure ` + "`spec.units.<language>`" + ` in ` + "`config.yaml`" + ` for any program speaking the
+Harnest unit protocol (` + "`sdk/protocol/PROTOCOL.md`" + `):
+
+` + "```yaml" + `
+spec:
+  units:
+    rust:
+      build: ["cargo", "build", "--release"]
+      artifact: target/release/my_units
+      command: ["{artifact}"]   # optional; defaults to ["{artifact}"]
+      sourceDir: rust           # or suffixes: [".rs"]
+      mode: serve               # exec (default) or serve
+` + "```" + `
+
+## Declarative HTTP (` + "`tools/lookup.yaml`" + `)
+
+For simple HTTP endpoints without code, drop a YAML tool spec:
+
+` + "```yaml" + `
+description: Look up a topic via HTTP.
+runtime:
+  kind: http
+  url: https://api.example.com/lookup
+` + "```" + `
+
+The filename (in ` + "`snake_case`" + `) is the tool name; do not claim the same name in two
+languages in the same folder. Files starting with ` + "`_`" + ` or ` + "`.`" + ` are ignored.
 `
-	files["mcp/_README.md"] = `# MCP Servers (auto-discovered)
+}
 
-Drop one *.yaml, *.yml, or *.json file per MCP server (filename stem becomes the server ID),
-or package them under agent-plugins/<name>/mcp.json. Harnest connects them automatically.
-Use headersEnv with ${ENV_VAR} references — never commit plaintext secrets.
+// nativeTasksFolderGuide documents queued task authoring across Python, Go, TS/JS, and custom unit programs.
+func nativeTasksFolderGuide() string {
+	return `# Queued tasks
+
+Optional: Yes. Delete this folder if the agent has no background jobs.
+
+Create a starter with ` + "`harnest add task prepare-report`" + ` (or ` + "`--lang go|ts|js`" + `).
+- **Go (` + "`tasks/prepare_report.go`" + `):** ` + "`package tasks`" + ` with ` + "`var PrepareReport = unit.Task(...)`" + `.
+- **TypeScript / JavaScript (` + "`tasks/prepare_report.ts`" + `):** ` + "`export default task({ ... })`" + ` from ` + "`@harnest/unit`" + `.
+- **Python (` + "`tasks/prepare_report.py`" + `):** ` + "`@task(queue=\"reports\", max_retries=3)`" + `.
+- **Other languages:** declared via ` + "`spec.units.<language>`" + ` in ` + "`config.yaml`" + `.
+
+Files starting with ` + "`_`" + ` or ` + "`.`" + ` are ignored.
 `
-	files["skills/_README.md"] = `# Progressive Skills (auto-discovered)
+}
 
-Add one folder per skill containing SKILL.md (with YAML frontmatter name and description)
-plus optional companion files. Harnest discovers skills/ and agent-plugins/*/skills/
-automatically and exposes them via progressive disclosure without editing agent.yaml.
+// nativeCronFolderGuide documents scheduled cron jobs across Python, Go, and TS/JS.
+func nativeCronFolderGuide() string {
+	return `# Scheduled tasks
+
+Optional: Yes. Delete this folder if the agent has no recurring schedules.
+
+Create a starter with ` + "`harnest add cron daily-report`" + ` (or ` + "`--lang go|ts|js`" + `).
+- **Go (` + "`cron/daily_report.go`" + `):** ` + "`package cron`" + ` with ` + "`var DailyReport = unit.Cron(\"0 9 * * 1-5\", ...)`" + `.
+- **TypeScript / JavaScript (` + "`cron/daily_report.ts`" + `):** ` + "`export default cron({ schedule: \"0 9 * * 1-5\", ... })`" + `.
+- **Python (` + "`cron/daily_report.py`" + `):** ` + "`@cron(\"0 9 * * 1-5\")`" + `.
+
+Files starting with ` + "`_`" + ` or ` + "`.`" + ` are ignored.
 `
-	files["subagents/_README.md"] = `# Subagents (auto-discovered)
+}
 
-Add subagents/<name>/agent.yaml (plus optional instructions.md, skills/, tools/, and mcp/).
-Harnest discovers and wires each subagent onto your root agent automatically, inheriting
-the root model when a subagent omits its own model field.
+// nativeMCPFolderGuide documents zero-config YAML/JSON MCP server discovery and secret env placeholders.
+func nativeMCPFolderGuide() string {
+	return `# MCP clients
+
+Optional: Yes. Delete this folder if the agent has no direct MCP connections.
+
+Drop one ` + "`*.yaml`" + `, ` + "`*.yml`" + `, or ` + "`*.json`" + ` file per MCP server here (the filename stem
+becomes the server ID), or bundle them in ` + "`agent-plugins/<name>/mcp.json`" + `.
+Harnest connects and wires them automatically without editing ` + "`agent.yaml`" + `.
+
+For example, ` + "`mcp/knowledge.yaml`" + ` can contain:
+
+` + "```yaml" + `
+transport: streamable_http
+url: https://mcp.example.com/mcp
+headersEnv:
+  Authorization: "Bearer ${KNOWLEDGE_MCP_TOKEN}"
+allowTools: []
+denyTools: []
+` + "```" + `
+
+Use ` + "`headersEnv`" + ` with ` + "`${ENV_VAR}`" + ` placeholders — never commit plaintext credentials.
+Files starting with ` + "`_`" + ` or ` + "`.`" + ` are ignored.
+`
+}
+
+// nativeSkillsFolderGuide documents progressive SKILL.md discovery across skills/ and agent-plugins/.
+func nativeSkillsFolderGuide() string {
+	return `# Agent Skills
+
+Optional: Yes. Delete this folder if the agent needs no progressively loaded guidance.
+
+Add one directory per skill containing ` + "`SKILL.md`" + ` (the directory name must match the
+frontmatter ` + "`name`" + `) plus optional ` + "`references/`" + ` files. Harnest discovers ` + "`skills/`" + `
+and ` + "`agent-plugins/*/skills/`" + ` automatically without editing ` + "`agent.yaml`" + `.
+
+For example, ` + "`skills/refunds/SKILL.md`" + ` can contain:
+
+` + "```markdown" + `
+---
+name: refunds
+description: Apply the refund policy when a user asks to reverse a charge.
+---
+
+# Refunds
+
+1. Verify the order before proposing a refund.
+2. Request approval before committing a reversal.
+` + "```" + `
+
+Keep ` + "`SKILL.md`" + ` at 400 words or fewer and move detailed tables into ` + "`references/`" + `.
+Folders starting with ` + "`_`" + ` or ` + "`.`" + ` are ignored.
+`
+}
+
+// nativeSubagentsFolderGuide documents zero-config subagent folder structure and model inheritance.
+func nativeSubagentsFolderGuide() string {
+	return `# Subagents
+
+Optional: Yes. Delete this folder if the root agent does not delegate work.
+
+Add one folder per subagent containing ` + "`agent.yaml`" + ` plus optional ` + "`instructions.md`" + `,
+` + "`skills/`" + `, ` + "`tools/`" + `, and ` + "`mcp/`" + `. Harnest discovers and attaches each subagent to the
+root agent automatically. When a subagent omits ` + "`model`" + `, it inherits the root model.
+
+For example, ` + "`subagents/billing/agent.yaml`" + `:
+
+` + "```yaml" + `
+name: billing
+description: Handle billing questions, invoices, and refunds.
+` + "```" + `
+
+With sibling ` + "`subagents/billing/instructions.md`" + ` containing its system prompt.
+Folders starting with ` + "`_`" + ` or ` + "`.`" + ` are ignored.
 `
 }
 
