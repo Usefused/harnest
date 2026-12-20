@@ -635,7 +635,7 @@ func assertNativeStandardDirs(t *testing.T, dir string, expectGuides bool) {
 	}
 }
 
-// assertNativeExampleAssets verifies default guided scaffolds stay inert while --example installs starter assets.
+// assertNativeExampleAssets verifies default guided scaffolds stay inert while --example installs Go-first starter assets.
 func assertNativeExampleAssets(t *testing.T, dir string, expectExamples bool) {
 	t.Helper()
 	for _, rel := range []string{
@@ -643,7 +643,7 @@ func assertNativeExampleAssets(t *testing.T, dir string, expectExamples bool) {
 		"agent-plugins/starter/plugin.json",
 		"agent-plugins/starter/skills/starter-guidance/SKILL.md",
 		"tests/evals/starter.evalset.json",
-		"tools/_example.py",
+		"tools/_example.go",
 		"mcp/_example.yaml",
 	} {
 		if fileExists(filepath.Join(dir, rel)) != expectExamples {

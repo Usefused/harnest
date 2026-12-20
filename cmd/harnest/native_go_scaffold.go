@@ -80,11 +80,11 @@ var RootAgent = harnest.NewAgent(harnest.AgentConfig{
 // addNativeExampleAssetsForLanguage populates --example assets, adding Go tools, lifecycle, and extension samples for --lang go.
 func addNativeExampleAssetsForLanguage(files map[string]string, agentName, lang string) {
 	addNativeExampleAssets(files, agentName)
-	// Leave non-Go example profiles with the inert _example.py and _example.yaml hints.
+	// Leave non-Go example profiles with the inert _example.go and _example.yaml hints.
 	if lang != "go" {
 		return
 	}
-	delete(files, "tools/_example.py")
+	delete(files, "tools/_example.go")
 	files["tools/echo.go"] = renderNativeExampleEchoToolGo()
 	files["lifecycle/starter.go"] = renderGoLifecycleSource("starter")
 	files["extensions/_example/extension.yaml"] = extensionManifestScaffoldForLanguage("_example", "go", nil, nil)
@@ -282,15 +282,22 @@ func addNativeFolderGuidesForLanguage(files map[string]string, agentName, lang s
 	}
 }
 
-// overrideNativeFolderGuides explains zero-config file-based discovery and multi-language authoring for native folders.
+// overrideNativeFolderGuides overrides every Python-centric folder guide with Go-first native Harnest guidance.
 func overrideNativeFolderGuides(files map[string]string) {
+	files["lib/_README.md"] = nativeLibraryFolderGuide()
+	files["models/_README.md"] = nativeModelsFolderGuide()
 	files["tools/_README.md"] = nativeToolsFolderGuide()
 	files["tasks/_README.md"] = nativeTasksFolderGuide()
 	files["cron/_README.md"] = nativeCronFolderGuide()
 	files["lifecycle/_README.md"] = nativeLifecycleFolderGuide()
+	files["sandbox/_README.md"] = nativeSandboxFolderGuide()
+	files["extensions/_README.md"] = nativeExtensionsFolderGuide()
 	files["mcp/_README.md"] = nativeMCPFolderGuide()
 	files["skills/_README.md"] = nativeSkillsFolderGuide()
 	files["subagents/_README.md"] = nativeSubagentsFolderGuide()
+	files["tests/unit/_README.md"] = nativeUnitTestsFolderGuide()
+	files["tests/smoke/_README.md"] = nativeSmokeTestsFolderGuide()
+	files["tests/evals/_README.md"] = nativeEvalsFolderGuide()
 }
 
 // nativeLifecycleFolderGuide documents native Go lifecycle hooks (HTTP, Auth, Agent, Model, Tool, MCP, Session, Feedback, and OnlineEval).
@@ -560,9 +567,20 @@ description: Answer clearly, distinguish verified facts from assumptions, and id
   ]
 }
 `, agentName)
-	files["tools/_example.py"] = `def lookup_status(order_id: str) -> dict[str, str]:
-    """Return a fictional order status (rename without leading underscore to enable)."""
-    return {"order_id": order_id, "status": "shipped"}
+	files["tools/_example.go"] = `// Rename without leading underscore (e.g. tools/lookup_status.go) to enable this Go tool.
+package tools
+
+import "github.com/usefused/harnest/sdk/go/harnest"
+
+// LookupStatusInput specifies the order ID to inspect.
+type LookupStatusInput struct {
+	OrderID string ` + "`json:\"order_id\" desc:\"Order identifier\"`" + `
+}
+
+// LookupStatus returns a fictional order status.
+var LookupStatus = harnest.NewTool(func(ctx *harnest.Ctx, in LookupStatusInput) (any, error) {
+	return map[string]string{"order_id": in.OrderID, "status": "shipped"}, nil
+})
 `
 	files["mcp/_example.yaml"] = `# Rename without leading underscore to enable this MCP server.
 transport: streamable_http
@@ -571,5 +589,219 @@ headersEnv:
   Authorization: "Bearer ${EXAMPLE_MCP_TOKEN}"
 allowTools: []
 denyTools: []
+`
+}
+
+// nativeSandboxFolderGuide documents Go and declarative YAML sandbox profiles for native Harnest bundles.
+func nativeSandboxFolderGuide() string {
+	return `# Sandboxes
+
+Optional: Yes. Delete this folder if no tool executes isolated code.
+
+Declare isolated execution profiles in Go (` + "`sandbox/<name>.go`" + `) or declarative YAML (` + "`sandbox/<name>.yaml`" + `).
+For example, ` + "`sandbox/calculations.go`" + ` can contain:
+
+` + "```go" + `
+package sandbox
+
+import "github.com/usefused/harnest/sdk/go/harnest"
+
+var Calculations = harnest.DockerSandbox("python:3.12-alpine").
+	Language("python").
+	NetworkNone().
+	TimeoutSeconds(20)
+` + "```" + `
+
+Or use zero-code YAML in ` + "`sandbox/calculations.yaml`" + `:
+
+` + "```yaml" + `
+provider: docker
+language: python
+image: python:3.12-alpine
+networkPolicy: none
+timeoutSeconds: 20
+` + "```" + `
+
+Tools can then execute code inside the named sandbox via ` + "`ctx.Sandbox(\"calculations\").Run(code)`" + `.
+Files starting with ` + "`_`" + ` or ` + "`.`" + ` are ignored.
+`
+}
+
+// nativeExtensionsFolderGuide documents native Go Harnest Extensions under extensions/<name>/.
+func nativeExtensionsFolderGuide() string {
+	return `# Harnest Extensions
+
+Optional: Yes. Delete this folder if the application needs no reusable extensions.
+
+Scaffold a Go extension with ` + "`harnest extensions init audit --lang go`" + ` (` + "`extensions/audit/extension.yaml`" + ` + ` + "`extension.go`" + `):
+
+` + "```yaml" + `
+apiVersion: harnest.dev/v1alpha1
+kind: Extension
+metadata:
+  name: audit
+  version: 0.1.0
+runtime:
+  language: go
+  entrypoint: extension.go
+capabilities: []
+` + "```" + `
+
+Its ` + "`extension.go`" + ` registers reusable tools, MCP servers, subagents, or lifecycle hooks in Go:
+
+` + "```go" + `
+package extension
+
+import "github.com/usefused/harnest/sdk/go/harnest"
+
+var Extension = harnest.NewExtension("audit", "0.1.0")
+
+func init() {
+	harnest.DefaultRegistry().RegisterExtension(Extension)
+}
+` + "```" + `
+
+Agent Plugins belong in ` + "`agent-plugins/`" + ` instead. Folders starting with ` + "`_`" + ` or ` + "`.`" + ` are ignored.
+`
+}
+
+// nativeLibraryFolderGuide documents shared Go helper packages under lib/.
+func nativeLibraryFolderGuide() string {
+	return `# Reusable Go helpers
+
+Optional: Yes. Delete this folder if the agent has no shared Go helpers.
+
+Add ordinary Go files (` + "`package lib`" + `) here when multiple tools, tasks, crons, or lifecycle
+hooks share helper logic. Harnest compiles ` + "`lib/`" + ` into your agent binary without exposing it
+as a model-callable capability. For example, ` + "`lib/audit.go`" + ` can contain:
+
+` + "```go" + `
+package lib
+
+// RecordChange builds a structured audit map.
+func RecordChange(action string) map[string]string {
+	return map[string]string{"action": action}
+}
+` + "```" + `
+
+Import it using your module path from ` + "`go.mod`" + ` (for example, ` + "`import \"<module>/lib\"`" + `).
+`
+}
+
+// nativeModelsFolderGuide documents Go struct schemas and declarative JSON Schema contracts under models/.
+func nativeModelsFolderGuide() string {
+	return `# Data contracts & schemas
+
+Optional: Yes. Delete this folder if the agent has no shared data models.
+
+Store shared Go request, response, and tool input/output structs (` + "`models/*.go`" + `, ` + "`package models`" + `)
+or language-neutral JSON Schema / YAML data models (` + "`models/*.yaml`" + `). For example, ` + "`models/support.go`" + `:
+
+` + "```go" + `
+package models
+
+type SupportRequest struct {
+	Message string ` + "`json:\"message\" desc:\"Customer message\"`" + `
+}
+
+type SupportResponse struct {
+	Answer string ` + "`json:\"answer\" desc:\"Normalized support answer\"`" + `
+}
+` + "```" + `
+
+Reflect Go structs into JSON Schema anywhere via ` + "`harnest.SchemaFor[models.SupportResponse]()`" + `.
+`
+}
+
+// nativeUnitTestsFolderGuide documents native Go unit tests executed by `harnest test .`.
+func nativeUnitTestsFolderGuide() string {
+	return `# Unit tests
+
+Optional: Yes. Delete this folder if the agent has no authored unit tests.
+
+Add offline Go unit tests (` + "`*_test.go`" + `) here or alongside your ` + "`tools/`" + `, ` + "`tasks/`" + `, and ` + "`lib/`" + ` packages:
+
+` + "```go" + `
+package unit_test
+
+import "testing"
+
+func TestSanity(t *testing.T) {
+	// Test local Go helpers and tool handlers offline without live model calls.
+}
+` + "```" + `
+
+Run unit tests from the agent root with ` + "`harnest test .`" + `.
+`
+}
+
+// nativeSmokeTestsFolderGuide documents live Go smoke tests executed by `harnest test . --smoke`.
+func nativeSmokeTestsFolderGuide() string {
+	return `# Smoke tests
+
+Optional: Yes. Delete this folder if the agent has no live integration tests.
+
+Add opt-in Go smoke tests (` + "`tests/smoke/*_test.go`" + `) exercising live HTTP routes against
+` + "`os.Getenv(\"HARNEST_SMOKE_BASE_URL\")`" + `:
+
+` + "```go" + `
+package smoke_test
+
+import (
+	"net/http"
+	"os"
+	"testing"
+)
+
+func TestHealthz(t *testing.T) {
+	base := os.Getenv("HARNEST_SMOKE_BASE_URL")
+	if base == "" {
+		t.Skip("HARNEST_SMOKE_BASE_URL not set")
+	}
+	resp, err := http.Get(base + "/healthz")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("healthz failed: err=%v resp=%v", err, resp)
+	}
+}
+` + "```" + `
+
+Run smoke probes explicitly with ` + "`harnest test . --smoke`" + `.
+`
+}
+
+// nativeEvalsFolderGuide documents `tests/evals/*.evalset.json` evaluation suites for native Harnest bundles.
+func nativeEvalsFolderGuide() string {
+	return `# Evaluations
+
+Optional: Yes. Delete this folder if the agent has no shared evaluation suites.
+
+Add ` + "`*.evalset.json`" + ` files and optional ` + "`test_config.json`" + ` metrics. For example,
+` + "`tests/evals/starter.evalset.json`" + ` begins with:
+
+` + "```json" + `
+{
+  "eval_set_id": "starter",
+  "name": "Starter evaluation",
+  "eval_cases": [
+    {
+      "evalId": "answers_greeting",
+      "conversation": [
+        {
+          "userContent": {"role": "user", "parts": [{"text": "Say hello."}]},
+          "finalResponse": {"role": "model", "parts": [{"text": "Hello!"}]}
+        }
+      ],
+      "sessionInput": {
+        "appName": "my_agent",
+        "userId": "eval-user",
+        "state": {}
+      }
+    }
+  ]
+}
+` + "```" + `
+
+Run suites explicitly with ` + "`harnest test . --evals`" + ` from the agent folder. The filename stem must
+match ` + "`eval_set_id`" + `; set ` + "`appName`" + ` to ` + "`metadata.name`" + ` from ` + "`config.yaml`" + `.
 `
 }

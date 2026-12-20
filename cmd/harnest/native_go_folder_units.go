@@ -26,6 +26,17 @@ const (
 var (
 	goPackageLinePattern = regexp.MustCompile(`(?m)^package\s+(\w+)`)
 	goModuleLinePattern  = regexp.MustCompile(`(?m)^module\s+(\S+)`)
+	goFolderUnitSpecs    = []struct {
+		folder string
+		kind   string
+	}{
+		{"tools", "tool"},
+		{"tasks", "task"},
+		{"cron", "cron"},
+		{"hooks", "hook"},
+		{"sandbox", "sandbox"},
+		{"mcp", "mcp"},
+	}
 )
 
 // goModReplaceEntry captures one replace entry from `go mod edit -json`.
@@ -78,9 +89,9 @@ func hasAnyGoFolderUnits(bundleDir string) bool {
 	return false
 }
 
-// hasDirGoUnitFiles reports whether dir/{tools,tasks,cron,hooks} contains at least one public non-test .go file.
+// hasDirGoUnitFiles reports whether dir/{tools,tasks,cron,hooks,sandbox,mcp} contains at least one public non-test .go file.
 func hasDirGoUnitFiles(dir string) bool {
-	for _, spec := range unitFolders {
+	for _, spec := range goFolderUnitSpecs {
 		if hasPublicGoFilesInDir(filepath.Join(dir, spec.folder)) {
 			return true
 		}
@@ -183,7 +194,7 @@ func writeFolderUnitBindings(b *strings.Builder, units []scopedGoFolderUnit) {
 	}
 }
 
-// attachScopedFolderToolsToIR ensures root and subagent folder Go tools are attached to their owning IR AgentSpecs.
+// attachScopedFolderToolsToIR ensures root and subagent folder Go tools, sandboxes, and MCP servers attach onto their owning IR AgentSpecs.
 func attachScopedFolderToolsToIR(doc *agentir.Document, units []scopedGoFolderUnit) {
 	// Skip when no folder units were discovered or doc has no agents.
 	if doc == nil || len(units) == 0 || len(doc.Agents) == 0 {
@@ -191,23 +202,44 @@ func attachScopedFolderToolsToIR(doc *agentir.Document, units []scopedGoFolderUn
 	}
 	rootID := resolveNativeRootAgentID(doc)
 	for _, u := range units {
-		// Only tool units attach onto AgentSpec.Tools.
-		if u.file.kind != "tool" {
-			continue
-		}
 		targetAgent := u.agentID
+		// Default root-scoped folder declarations onto the root agent.
 		if targetAgent == "" {
 			targetAgent = rootID
 		}
 		if targetAgent == "" {
 			continue
 		}
-		toolKey := chooseCompiledToolKey(doc, targetAgent, u.file.name)
+		attachOneScopedFolderUnitToIR(doc, targetAgent, u.file)
+	}
+}
+
+// attachOneScopedFolderUnitToIR links a single discovered Go tool, sandbox, or MCP server onto targetAgent.
+func attachOneScopedFolderUnitToIR(doc *agentir.Document, targetAgent string, file discoveredUnitFile) {
+	switch file.kind {
+	case "tool":
+		toolKey := chooseCompiledToolKey(doc, targetAgent, file.name)
 		if _, exists := doc.Tools[toolKey]; !exists {
-			toolKey = u.file.name
+			toolKey = file.name
 		}
 		if _, exists := doc.Tools[toolKey]; exists {
 			attachCompiledToolToAgent(doc, targetAgent, toolKey)
+		}
+	case "sandbox":
+		// Attach discovered Go sandboxes onto the owning agent spec when lowered in doc.Sandboxes.
+		if _, exists := doc.Sandboxes[file.name]; exists {
+			if spec, ok := doc.Agents[targetAgent]; ok {
+				spec.Sandboxes = appendUniqueStrings(spec.Sandboxes, file.name)
+				doc.Agents[targetAgent] = spec
+			}
+		}
+	case "mcp":
+		// Attach discovered Go MCP servers onto the owning agent spec when lowered in doc.MCPServers.
+		if _, exists := doc.MCPServers[file.name]; exists {
+			if spec, ok := doc.Agents[targetAgent]; ok {
+				spec.MCP = appendUniqueStrings(spec.MCP, file.name)
+				doc.Agents[targetAgent] = spec
+			}
 		}
 	}
 }
@@ -352,10 +384,10 @@ func renderInProcessAgentOverlay(
 	return b.String()
 }
 
-// discoverGoUnitFiles scans tools/, tasks/, cron/, and hooks/ for public *.go unit files and validates declarations.
+// discoverGoUnitFiles scans tools/, tasks/, cron/, hooks/, sandbox/, and mcp/ for public *.go unit files and validates declarations.
 func discoverGoUnitFiles(agentDir string) ([]discoveredUnitFile, error) {
 	var found []discoveredUnitFile
-	for _, spec := range unitFolders {
+	for _, spec := range goFolderUnitSpecs {
 		entries, err := os.ReadDir(filepath.Join(agentDir, spec.folder))
 		// Treat missing optional unit directories as empty rather than errors.
 		if err != nil {

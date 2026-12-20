@@ -190,3 +190,32 @@ func invokeInProcessTool(t *testing.T, handler http.Handler, name string, input 
 	}
 	return res
 }
+
+// TestFolderSandboxAndMCPBindings verifies DockerSandbox (`sandbox/*.go`) and NewMCP (`mcp/*.go`) bind and attach to root IR.
+func TestFolderSandboxAndMCPBindings(t *testing.T) {
+	reg := harnest.NewRegistry()
+	sbx := harnest.DockerSandbox("python:3.12-alpine").Language("python").NetworkNone().TimeoutSeconds(20).MaxOutputBytes(65536)
+	// Confirm folder sandbox binding populates Name and attaches to Registry.
+	if err := reg.BindFolderUnit("", "sandbox", "py_calc", "", sbx); err != nil {
+		t.Fatalf("BindFolderUnit sandbox failed: %v", err)
+	}
+	mcpSrv := harnest.NewMCP(harnest.MCPConfig{URL: "https://mcp.example.com/mcp"})
+	// Confirm folder MCP binding populates Name and attaches to Registry.
+	if err := reg.BindFolderUnit("", "mcp", "knowledge", "", mcpSrv); err != nil {
+		t.Fatalf("BindFolderUnit mcp failed: %v", err)
+	}
+	root := harnest.NewAgent(harnest.AgentConfig{Name: "sbx_demo"})
+	_, manifest, cleanup, err := reg.StartInProcess(context.Background(), root, nil)
+	// Require clean manifest lowering with attached sandbox and MCP server.
+	if err != nil {
+		t.Fatalf("StartInProcess failed: %v", err)
+	}
+	defer func() { _ = cleanup(context.Background()) }()
+	agentSpec := manifest.IR.Agents["sbx_demo"]
+	if len(agentSpec.Sandboxes) != 1 || agentSpec.Sandboxes[0] != "py_calc" || manifest.IR.Sandboxes["py_calc"].Provider != "docker" {
+		t.Fatalf("expected py_calc sandbox attached to agent, got agent=%+v sandboxes=%+v", agentSpec, manifest.IR.Sandboxes)
+	}
+	if len(agentSpec.MCP) != 1 || agentSpec.MCP[0] != "knowledge" || manifest.IR.MCPServers["knowledge"].Transport != "streamable_http" {
+		t.Fatalf("expected knowledge MCP attached to agent, got agent=%+v mcp=%+v", agentSpec, manifest.IR.MCPServers)
+	}
+}

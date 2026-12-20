@@ -625,6 +625,8 @@ type Registry struct {
 	hookUnits                map[string]*HookUnitDef
 	folderTools              []string
 	subagentTools            map[string][]string
+	folderSandboxes          []string
+	folderMCP                []string
 	mcpServers               map[string]*MCPServer
 	extensions               map[string]*Extension
 	subagents                map[string]*Agent

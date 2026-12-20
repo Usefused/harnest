@@ -939,12 +939,14 @@ func (r *Registry) populateRegisteredIR(doc *IRDocument, hasRoot bool) {
 	r.populateRuntimeAndSandboxesLocked(doc)
 }
 
-// attachFolderToolsLocked attaches folder-discovered Go tools (tools/*.go) onto the root or subagent specs.
+// attachFolderToolsLocked attaches folder-discovered Go tools, sandboxes, and MCP servers onto root or subagent specs.
 func (r *Registry) attachFolderToolsLocked(doc *IRDocument) {
-	// Attach root folder tools onto the root agent when entrypoint targets an agent.
-	if len(r.folderTools) > 0 && doc.Entrypoint != nil && doc.Entrypoint.Kind == "agent" {
+	// Attach root folder tools, sandboxes, and MCP servers onto the root agent when entrypoint targets an agent.
+	if doc.Entrypoint != nil && doc.Entrypoint.Kind == "agent" {
 		if root, ok := doc.Agents[doc.Entrypoint.ID]; ok {
 			root.Tools = appendUniqueNonEmpty(root.Tools, r.folderTools...)
+			root.Sandboxes = appendUniqueNonEmpty(root.Sandboxes, r.folderSandboxes...)
+			root.MCP = appendUniqueNonEmpty(root.MCP, r.folderMCP...)
 			doc.Agents[doc.Entrypoint.ID] = root
 		}
 	}

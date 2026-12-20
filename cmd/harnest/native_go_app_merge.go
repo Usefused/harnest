@@ -36,7 +36,7 @@ func mergeEmittedGoAppManifest(
 	return doc, nil
 }
 
-// mergeGoResourcesIntoDeclarativeDoc overlays Go extension tools, tasks, crons, MCP servers, models, and subagents onto declDoc.
+// mergeGoResourcesIntoDeclarativeDoc overlays Go extension/folder tools, tasks, crons, sandboxes, MCP servers, models, and subagents onto declDoc.
 func mergeGoResourcesIntoDeclarativeDoc(declDoc, appDoc *agentir.Document) *agentir.Document {
 	copyAbsentMapEntries(&declDoc.Models, appDoc.Models)
 	copyAbsentMapEntries(&declDoc.Agents, appDoc.Agents)
@@ -44,6 +44,7 @@ func mergeGoResourcesIntoDeclarativeDoc(declDoc, appDoc *agentir.Document) *agen
 	copyAbsentMapEntries(&declDoc.Tasks, appDoc.Tasks)
 	copyAbsentMapEntries(&declDoc.Crons, appDoc.Crons)
 	copyAbsentMapEntries(&declDoc.Hooks, appDoc.Hooks)
+	copyAbsentMapEntries(&declDoc.Sandboxes, appDoc.Sandboxes)
 	copyAbsentMapEntries(&declDoc.MCPServers, appDoc.MCPServers)
 	mergeGoExtensionsMap(declDoc, appDoc.Extensions)
 	rootID := resolveNativeRootAgentID(declDoc)

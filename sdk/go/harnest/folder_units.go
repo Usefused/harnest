@@ -213,6 +213,100 @@ func (h *HookUnitDef) unitRegistration() (unit.Registration, bool) {
 	return unit.Named(h.name, h.unitDef).WithDoc(nonEmptyText(h.description, h.name)), true
 }
 
+// SandboxDef declares a folder-discovered isolated sandbox profile (`sandbox/<name>.go`).
+type SandboxDef struct {
+	cfg SandboxConfig
+}
+
+// NewSandbox declares a folder-discovered sandbox profile (`sandbox/<name>.go`) from cfg.
+func NewSandbox(cfg SandboxConfig) *SandboxDef {
+	normalized := cfg
+	// Default omitted sandbox provider to "docker" when an image is set, otherwise "local".
+	if strings.TrimSpace(normalized.Provider) == "" {
+		if strings.TrimSpace(normalized.Image) != "" {
+			normalized.Provider = "docker"
+		} else {
+			normalized.Provider = "local"
+		}
+	}
+	return &SandboxDef{cfg: normalized}
+}
+
+// DockerSandbox declares a folder-discovered Docker sandbox profile (`sandbox/<name>.go`) using image.
+func DockerSandbox(image string) *SandboxDef {
+	return NewSandbox(SandboxConfig{
+		Provider: "docker",
+		Image:    strings.TrimSpace(image),
+	})
+}
+
+// Language sets the execution runtime language (e.g. "python", "bash", "node") on a SandboxDef.
+func (s *SandboxDef) Language(lang string) *SandboxDef {
+	// Guard against nil receivers in fluent chains.
+	if s == nil {
+		return nil
+	}
+	s.cfg.Language = strings.TrimSpace(lang)
+	return s
+}
+
+// NetworkNone disables all outbound network access inside the sandbox container.
+func (s *SandboxDef) NetworkNone() *SandboxDef {
+	// Guard against nil receivers in fluent chains.
+	if s == nil {
+		return nil
+	}
+	s.cfg.Network = &SandboxNetworkPolicy{Mode: "none"}
+	return s
+}
+
+// NetworkAllowlist restricts outbound sandbox network access to the specified hosts.
+func (s *SandboxDef) NetworkAllowlist(hosts ...string) *SandboxDef {
+	// Guard against nil receivers in fluent chains.
+	if s == nil {
+		return nil
+	}
+	s.cfg.Network = &SandboxNetworkPolicy{
+		Mode:         "allowlist",
+		AllowedHosts: appendUniqueNonEmpty(nil, hosts...),
+	}
+	return s
+}
+
+// TimeoutSeconds sets the maximum per-run execution timeout in seconds on a SandboxDef.
+func (s *SandboxDef) TimeoutSeconds(seconds int) *SandboxDef {
+	// Ignore nil receivers or non-positive durations safely.
+	if s == nil || seconds <= 0 {
+		return s
+	}
+	s.cfg.TimeoutSeconds = seconds
+	return s
+}
+
+// MaxOutputBytes caps captured stdout/stderr bytes per sandbox run.
+func (s *SandboxDef) MaxOutputBytes(maxBytes int64) *SandboxDef {
+	// Ignore nil receivers or non-positive byte limits safely.
+	if s == nil || maxBytes <= 0 {
+		return s
+	}
+	s.cfg.MaxOutputBytes = maxBytes
+	return s
+}
+
+// NewMCP declares a folder-discovered MCP client connection (`mcp/<name>.go`) whose name comes from the filename stem.
+func NewMCP(cfg MCPConfig) *MCPServer {
+	normalized := cfg
+	// Infer transport automatically when omitted so Command-based stdio and URL-based HTTP stay ergonomic.
+	if strings.TrimSpace(normalized.Transport) == "" {
+		if len(normalized.Command) > 0 {
+			normalized.Transport = "stdio"
+		} else {
+			normalized.Transport = "streamable_http"
+		}
+	}
+	return &MCPServer{cfg: normalized}
+}
+
 // MustBindFolderUnit binds a discovered folder Go unit onto DefaultRegistry and panics on invalid declarations.
 func MustBindFolderUnit(agentID, kind, name, doc string, def any) {
 	// Fail fast during generated init() startup when a folder unit declaration is malformed.
@@ -221,7 +315,7 @@ func MustBindFolderUnit(agentID, kind, name, doc string, def any) {
 	}
 }
 
-// BindFolderUnit binds a discovered native folder Go unit (*ToolDef, *TaskDef, *CronDef, or *HookUnitDef) onto r.
+// BindFolderUnit binds a discovered native folder Go unit (*ToolDef, *TaskDef, *CronDef, *HookUnitDef, *SandboxDef, or *MCPServer) onto r.
 func (r *Registry) BindFolderUnit(agentID, kind, name, doc string, def any) error {
 	// Reject nil registries or empty unit names.
 	if r == nil || strings.TrimSpace(name) == "" {
@@ -237,6 +331,10 @@ func (r *Registry) BindFolderUnit(agentID, kind, name, doc string, def any) erro
 		return r.bindFolderCron(kind, name, doc, v)
 	case *HookUnitDef:
 		return r.bindFolderHook(kind, name, doc, v)
+	case *SandboxDef:
+		return r.bindFolderSandbox(kind, name, v)
+	case *MCPServer:
+		return r.bindFolderMCP(kind, name, v)
 	default:
 		return fmt.Errorf("harnest: %s %q has unsupported Go unit type %T", kind, name, def)
 	}
@@ -334,6 +432,36 @@ func (r *Registry) bindFolderHook(kind, name, doc string, h *HookUnitDef) error 
 	h.name = strings.TrimSpace(name)
 	h.description = resolveFolderUnitDesc(h.description, doc, name, h.unitDef)
 	r.RegisterHookUnit(h)
+	return nil
+}
+
+// bindFolderSandbox validates kind=="sandbox", populates cfg.Name from the filename stem, and registers s.
+func (r *Registry) bindFolderSandbox(kind, name string, s *SandboxDef) error {
+	// Reject non-sandbox folder declarations.
+	if kind != "sandbox" || s == nil {
+		return fmt.Errorf("harnest: sandbox/%s.go must declare a sandbox (got %s)", name, kind)
+	}
+	trimmed := strings.TrimSpace(name)
+	s.cfg.Name = trimmed
+	r.RegisterSandbox(s.cfg)
+	r.mu.Lock()
+	r.folderSandboxes = appendUniqueNonEmpty(r.folderSandboxes, trimmed)
+	r.mu.Unlock()
+	return nil
+}
+
+// bindFolderMCP validates kind=="mcp", populates s.name from the filename stem, and registers s.
+func (r *Registry) bindFolderMCP(kind, name string, s *MCPServer) error {
+	// Reject non-MCP folder declarations.
+	if kind != "mcp" || s == nil {
+		return fmt.Errorf("harnest: mcp/%s.go must declare an MCP server (got %s)", name, kind)
+	}
+	trimmed := strings.TrimSpace(name)
+	s.name = trimmed
+	r.RegisterMCPServer(s)
+	r.mu.Lock()
+	r.folderMCP = appendUniqueNonEmpty(r.folderMCP, trimmed)
+	r.mu.Unlock()
 	return nil
 }
 
