@@ -69,7 +69,7 @@ func selectUnitAssets(doc *agentir.Document, files map[string]bool, resourceDirs
 func runtimeFileFilter(files map[string]bool, resourceDirs []string, dynamic, inProcessGo bool) func(string) bool {
 	return func(name string) bool {
 		// Always exclude sidecar Go binaries when user Go code was already linked into the launcher binary.
-		if inProcessGo && (name == ".harnest/go-app.json" || name == ".harnest/bin/agent-app" || name == ".harnest/bin/agent-app.exe") {
+		if inProcessGo && isSidecarGoArtifact(name) {
 			return false
 		}
 		if files[name] {
@@ -79,13 +79,26 @@ func runtimeFileFilter(files map[string]bool, resourceDirs []string, dynamic, in
 		if name == "sdk/python/unit/describe.py" || strings.HasPrefix(name, "compiled_units/") {
 			return false
 		}
-		for _, dir := range resourceDirs {
-			if dir == "." || strings.HasPrefix(name, dir+"/") {
-				return true
-			}
-		}
-		return dynamic
+		return inResourceDirs(name, resourceDirs) || dynamic
 	}
+}
+
+// isSidecarGoArtifact reports whether a relative bundle path is a linked-away Go sidecar output.
+func isSidecarGoArtifact(name string) bool {
+	return name == ".harnest/go-app.json" ||
+		name == ".harnest/bin/agent-app" ||
+		name == ".harnest/bin/agent-app.exe"
+}
+
+// inResourceDirs reports whether a relative path falls inside any declared runtime resource directory.
+func inResourceDirs(name string, resourceDirs []string) bool {
+	for _, dir := range resourceDirs {
+		// A dot entry keeps the entire project tree for opaque runtime lookups.
+		if dir == "." || strings.HasPrefix(name, dir+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // recordCompiledCommand recognizes generated Go, Node and custom unit artifacts in command arguments.

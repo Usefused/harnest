@@ -19,7 +19,6 @@ import (
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 
-	"harnest.dev/harnest/internal/pysource"
 	"harnest.dev/harnest/schemas"
 )
 
@@ -94,18 +93,14 @@ type installedExtension struct {
 	Path string
 }
 
-// installExtension keeps local-path compatibility while treating bare names as PyPI projects.
+// installExtension installs local extension directories and directs PyPI names to harnest-python.
 func (a *application) installExtension(
-	ctx context.Context, source, project string, force bool,
+	_ context.Context, source, project string, force bool,
 ) (installedExtension, error) {
 	if localExtensionInstallSource(source) {
 		return installLocalExtension(source, project, force)
 	}
-	// Reject PyPI extension installation on pure-Go native bundles so Python framework errors are avoided.
-	if isNativeProjectRoot(project) {
-		return installedExtension{}, fmt.Errorf("PyPI extensions are Python-only; install local path extensions or use Go/TS/WASM units for native Go (harnest) bundles")
-	}
-	return a.installPyPIExtension(ctx, source, project, force)
+	return installedExtension{}, fmt.Errorf("PyPI extensions are Python-only (available in harnest-python); pass a local extension directory path")
 }
 
 // localExtensionInstallSource prevents a missing path from becoming an unintended network lookup.
@@ -208,20 +203,16 @@ func printGoExtensionInitFollowUp(
 	return nil
 }
 
-// newExtensionInstallCommand installs a verified local or PyPI package without importing it.
+// newExtensionInstallCommand installs a verified local Harnest Extension package without importing it.
 func (a *application) newExtensionInstallCommand() *cobra.Command {
 	var project string
 	var force bool
 	command := &cobra.Command{
 		Use:   "install SOURCE",
-		Short: "Install a local or PyPI Harnest Extension",
-		Long: `Install a Harnest Extension from a local directory, a complete PyPI
-project name such as harnest-extension-threadify, or its short slug such as threadify.
-
-PyPI installs verify the published wheel digest and extension contract without
-executing package code. Harnest materializes that exact release and preserves
-its dependency metadata; run harnest env sync afterwards to lock the agent
-environment.`,
+		Short: "Install a local Harnest Extension",
+		Long: `Install a Harnest Extension from a local directory into an agent's
+extensions/ directory without executing package code. PyPI Python extension
+discovery and installation live in the harnest-python branch.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, arguments []string) error {
 			installed, err := a.installExtension(
@@ -231,7 +222,7 @@ environment.`,
 				return err
 			}
 			fmt.Fprintf(command.OutOrStdout(), "Installed Harnest Extension %q at %s\n", installed.Name, installed.Path)
-			fmt.Fprintf(command.OutOrStdout(), "Run `harnest env sync %s` to refresh harnest-runtime.lock.\n", extensionProjectRoot(installed.Path))
+			fmt.Fprintf(command.OutOrStdout(), "Run `%s test %s` to verify the installed extension.\n", a.cliName(), extensionProjectRoot(installed.Path))
 			return nil
 		},
 	}
@@ -310,11 +301,8 @@ func resolveExtensionInitLanguage(language, project string, targetKind extension
 		}
 		return trimmed, nil
 	}
-	// Auto-select Go when initializing inside a native Go project that has no Python root.
-	if targetKind == extensionInitTargetAgent && isNativeGoExtensionDefaultProject(project) {
-		return "go", nil
-	}
-	return "python", nil
+	// Default Harnest Loop extensions to Go when --lang is omitted.
+	return "go", nil
 }
 
 // isNativeGoExtensionDefaultProject reports whether project is a native Harnest bundle without agent.py or pyproject.toml.
@@ -481,19 +469,18 @@ func writeStagedExtensionScaffoldForLanguage(staged, name, lang string, capabili
 	return nil
 }
 
-// stagedExtensionFilesForLanguage builds the manifest and language entrypoint files for Python or Go extensions.
+// stagedExtensionFilesForLanguage builds Go extension manifest and source files.
 func stagedExtensionFilesForLanguage(name, lang string, capabilities, contributions []string) map[string]string {
-	// Emit Go extension.yaml + extension.go without Python packaging manifests when lang is go.
-	if lang == "go" {
+	// Native Harnest extensions use Go runtime entrypoints exclusively.
+	if lang != "" && lang != "go" {
 		return map[string]string{
 			"extension.yaml": extensionManifestScaffoldForLanguage(name, "go", capabilities, contributions),
 			"extension.go":   extensionGoScaffold(name),
 		}
 	}
 	return map[string]string{
-		"extension.yaml": extensionManifestScaffoldForLanguage(name, "python", capabilities, contributions),
-		"extension.py":   extensionPythonScaffold(name),
-		"pyproject.toml": extensionProjectScaffold(name),
+		"extension.yaml": extensionManifestScaffoldForLanguage(name, "go", capabilities, contributions),
+		"extension.go":   extensionGoScaffold(name),
 	}
 }
 
@@ -525,25 +512,7 @@ func extensionManifestScaffoldForLanguage(name, lang string, capabilities, contr
 	return content.String()
 }
 
-// extensionProjectScaffold keeps provider SDK requirements in the root environment solve.
-func extensionProjectScaffold(name string) string {
-	return fmt.Sprintf(`[project]
-name = "harnest-extension-%s"
-version = "0.1.0"
-requires-python = ">=3.11"
-dependencies = []
-
-[tool.uv]
-package = false
-`, strings.ReplaceAll(name, "_", "-"))
-}
-
-// extensionPythonScaffold gives the package a local public class and singleton.
-func extensionPythonScaffold(name string) string {
-	return pysource.Render("extension/extension.py.tmpl", map[string]any{"Name": name, "ClassName": extensionClassName(name)})
-}
-
-// extensionClassName maps snake-case package identity to a readable Python type.
+// extensionClassName maps snake-case package identity to a readable type name.
 func extensionClassName(name string) string {
 	parts := strings.FieldsFunc(name, func(character rune) bool { return character == '_' })
 	for index, part := range parts {

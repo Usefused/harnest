@@ -49,7 +49,7 @@ func (a *application) newMCPCommand() *cobra.Command {
 	return command
 }
 
-// newMCPOperation binds flags and dispatches MCP queries to the native Go client or Python runtime.
+// newMCPOperation binds flags and dispatches MCP queries directly to the native Go client.
 func (a *application) newMCPOperation(use string, validator cobra.PositionalArgs) *cobra.Command {
 	var opts mcpOperationFlags
 	command := &cobra.Command{
@@ -62,11 +62,7 @@ func (a *application) newMCPOperation(use string, validator cobra.PositionalArgs
 			if err != nil {
 				return err
 			}
-			// Execute MCP discovery, resource reads, and prompt rendering natively in Go for Harnest bundles.
-			if isNativeGoBundle(bundle) {
-				return a.runNativeMCPOperation(command, bundle, opts, arguments)
-			}
-			return a.runPythonMCPOperation(command, bundle, opts, arguments)
+			return a.runNativeMCPOperation(command, bundle, opts, arguments)
 		},
 	}
 	bindMCPOperationFlags(command, &opts)
@@ -87,73 +83,6 @@ func bindMCPOperationFlags(command *cobra.Command, opts *mcpOperationFlags) {
 		command.Flags().StringVar(&opts.catalog, "catalog", "", "list one catalog: tools, resources, resource-templates, or prompts")
 		command.Flags().StringVar(&opts.cursor, "cursor", "", "nextCursor from the selected catalog")
 	}
-}
-
-// runPythonMCPOperation preserves existing Python CLI forwarding for non-native frameworks.
-func (a *application) runPythonMCPOperation(
-	command *cobra.Command,
-	bundle engine.Bundle,
-	opts mcpOperationFlags,
-	arguments []string,
-) error {
-	forwarded, err := resolvePythonMCPArguments(command.Name(), opts.server, arguments)
-	// Enforce exact client and target identifiers before launching a Python interpreter.
-	if err != nil {
-		return err
-	}
-	python, err := a.agentPython(command, bundle, runtimeEnvironmentProfile)
-	// Propagate Python environment resolution failures directly.
-	if err != nil {
-		return err
-	}
-	defer python.releaseLease()
-	args := buildPythonMCPCLIArgs(command.Name(), bundle, opts, forwarded)
-	return runPythonCLI(command.Context(), a, python, args, configuredEnvironment(bundle), command.InOrStdin(), command.OutOrStdout(), command.ErrOrStderr())
-}
-
-// resolvePythonMCPArguments normalizes optional --server and positional arguments into Python CLI positional order.
-func resolvePythonMCPArguments(operation, serverFlag string, arguments []string) ([]string, error) {
-	trimmedServer := strings.TrimSpace(serverFlag)
-	// Inspect requires a single CLIENT argument on Python bundles.
-	if operation == "inspect" {
-		clientName, err := resolveSingleServerTarget(trimmedServer, arguments)
-		// Reject missing or conflicting server identifiers on Python inspect calls.
-		if err != nil || clientName == "" {
-			if err != nil {
-				return nil, err
-			}
-			return nil, fmt.Errorf("mcp inspect requires CLIENT or --server")
-		}
-		return []string{clientName}, nil
-	}
-	clientName, identifier, err := resolveServerAndIdentifier(trimmedServer, arguments, nil)
-	// Surface missing CLIENT or conflicting --server flags on read/prompt calls.
-	if err != nil {
-		return nil, err
-	}
-	return []string{clientName, identifier}, nil
-}
-
-// buildPythonMCPCLIArgs assembles the argv slice forwarded to `python -m harnest.cli mcp ...`.
-func buildPythonMCPCLIArgs(operation string, bundle engine.Bundle, opts mcpOperationFlags, forwarded []string) []string {
-	args := append([]string{"mcp", operation}, forwarded...)
-	args = append(args, "--project", bundle.Directory, "--framework", bundle.Config.Spec.Framework.Name)
-	// Forward compact JSON toggle when requested.
-	if opts.jsonOutput {
-		args = append(args, "--json")
-	}
-	for _, value := range opts.promptArgs {
-		args = append(args, "--arg", value)
-	}
-	// Forward catalog filter when non-empty.
-	if opts.catalog != "" {
-		args = append(args, "--catalog", opts.catalog)
-	}
-	// Forward pagination cursor when non-empty.
-	if opts.cursor != "" {
-		args = append(args, "--cursor", opts.cursor)
-	}
-	return args
 }
 
 // runNativeMCPOperation loads declared MCP servers from a native Go bundle and executes inspect, read, or prompt live.

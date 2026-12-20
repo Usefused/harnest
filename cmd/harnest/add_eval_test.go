@@ -51,8 +51,8 @@ func TestAddEvalCreatesPresets(t *testing.T) {
 				t.Fatal(err)
 			}
 			if choice.ID == "custom" {
-				source := string(mustReadTestFile(t, filepath.Join(root, "lib", "my_eval.py")))
-				assertContainsAll(t, "custom scorer", source, []string{"@metric", "async def my_eval", "NotImplementedError"})
+				source := string(mustReadTestFile(t, filepath.Join(root, "lib", "my_eval.go")))
+				assertContainsAll(t, "custom scorer", source, []string{"package lib", "func ScoreMyEval"})
 				if _, err := os.Stat(filepath.Join(root, "tests", "evals")); !os.IsNotExist(err) {
 					t.Fatalf("custom wrote evals: %v", err)
 				}
@@ -104,7 +104,7 @@ func TestAddEvalInteractiveAliases(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertContainsAll(t, "picker", output.String(), []string{"Response text similarity", "Vertex evaluation service", "Custom metric"})
-		assertFilesExist(t, root, []string{"lib/quality.py"})
+		assertFilesExist(t, root, []string{"lib/quality.go"})
 	}
 	for _, input := range []string{"", "q\n", "99\n", "made-up\n"} {
 		root := filepath.Join(t.TempDir(), "agent")

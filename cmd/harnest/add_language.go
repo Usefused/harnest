@@ -12,7 +12,7 @@ import (
 	"sort"
 	"strings"
 
-	"harnest.dev/harnest/internal/pysource"
+	"harnest.dev/harnest/internal/unitscaffold"
 )
 
 // unitLanguage describes one compiled language `harnest add --lang` supports.
@@ -82,7 +82,7 @@ func scaffoldForLanguage(scaffold agentResourceScaffold, language string) (agent
 
 // renderUnitTemplate fills one compiled-language template.
 func renderUnitTemplate(kind string, language unitLanguage, name, schedule string) string {
-	return pysource.Render("add/"+kind+language.Template, map[string]any{"Name": name, "Schedule": schedule})
+	return unitscaffold.Render("add/"+kind+language.Template, map[string]any{"Name": name, "Schedule": schedule})
 }
 
 // addUnitResource creates the unit file and, for a language's first unit, its
@@ -128,7 +128,7 @@ func ensureFiles(root string, files map[string]string) ([]string, error) {
 		} else if !os.IsNotExist(err) {
 			return created, fmt.Errorf("inspect %s: %w", name, err)
 		}
-		source := pysource.Render(files[name], map[string]any{"Module": packageName(filepath.Base(root))})
+		source := unitscaffold.Render(files[name], map[string]any{"Module": packageName(filepath.Base(root))})
 		if err := createScaffoldFile(path, source); err != nil {
 			return created, err
 		}

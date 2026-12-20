@@ -2,12 +2,10 @@
 package main
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
-	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 	"harnest.dev/harnest/engine"
 	"harnest.dev/harnest/internal/agentir"
@@ -398,99 +396,4 @@ func shouldUseDeclarativeBundle(bundle engine.Bundle, hasExplicit bool) bool {
 		return false
 	}
 	return fileExists(filepath.Join(bundle.Directory, "instructions.md"))
-}
-
-// nativePythonRequirements mirrors the Python pack's base requirements and explicitly selected extras.
-func nativePythonRequirements(bundleDir string) ([]string, error) {
-	selection, err := readCompileSelection(bundleDir)
-	if err != nil {
-		return nil, err
-	}
-	project := filepath.Join(bundleDir, "pyproject.toml")
-	// Plain stdlib workers can run without a Python project manifest.
-	if !fileExists(project) && len(selection.Extras) == 0 {
-		return nil, nil
-	}
-	document, err := readProjectDocument(project, "native agent")
-	if err != nil {
-		return nil, err
-	}
-	base, err := projectDocumentRequirements(document, "native agent")
-	if err != nil {
-		return nil, err
-	}
-	extras, err := compileExtraRequirements(document, selection.Extras)
-	if err != nil {
-		return nil, err
-	}
-	return uniqueSorted(append(base, extras...)), nil
-}
-
-// stagePythonProjectDeps installs third-party pyproject.toml dependencies into the staged embedded CPython runtime.
-func (a *application) stagePythonProjectDeps(
-	command *cobra.Command,
-	bundleDir, runtimeDir, uv string,
-	options packPythonOptions,
-) error {
-	requirements, err := nativePythonRequirements(bundleDir)
-	if err != nil || len(requirements) == 0 {
-		return err
-	}
-	pyBin := findStagedPythonBinary(filepath.Join(runtimeDir, "python"))
-	if pyBin == "" {
-		return fmt.Errorf("embedded Python interpreter missing")
-	}
-	siteDir := filepath.Join(runtimeDir, "site-packages")
-	if err := os.MkdirAll(siteDir, 0755); err != nil {
-		return err
-	}
-	args := buildPythonDepsInstallArgs(requirements, pyBin, siteDir, uv, options)
-	tool := uv
-	if tool == "" {
-		tool = pyBin
-	}
-	proc := a.system.commandContext(command.Context(), tool, args...)
-	proc.Dir = bundleDir
-	// A self-contained executable must never silently ship with missing dependencies.
-	if err := runCommand(proc, command.InOrStdin(), command.OutOrStdout(), command.ErrOrStderr()); err != nil {
-		return fmt.Errorf("stage embedded Python dependencies: %w", err)
-	}
-	return nil
-}
-
-// findStagedPythonBinary locates the Python executable inside a dereferenced embedded CPython tree.
-func findStagedPythonBinary(pythonRoot string) string {
-	candidates := []string{
-		filepath.Join(pythonRoot, "bin", "python3"),
-		filepath.Join(pythonRoot, "bin", "python"),
-		filepath.Join(pythonRoot, "python.exe"),
-	}
-	for _, c := range candidates {
-		if fileExists(c) {
-			return c
-		}
-	}
-	return ""
-}
-
-// buildPythonDepsInstallArgs constructs uv or pip target install arguments honoring offline mirrors when supplied.
-func buildPythonDepsInstallArgs(requirements []string, pyBin, siteDir, uv string, options packPythonOptions) []string {
-	// Resolve the declared runtime requirements and their transitive dependencies,
-	// without building a second copy of the agent as an installed wheel.
-	args := []string{"-m", "pip", "install", "--target", siteDir}
-	flag := "--index-url"
-	if uv != "" {
-		args = []string{"pip", "install", "--python", pyBin, "--target", siteDir}
-		flag = "--default-index"
-	}
-	args = appendMirrorFlag(args, flag, options.mirror)
-	return append(append(args, "--"), requirements...)
-}
-
-// appendMirrorFlag attaches an explicit package index URL when provided.
-func appendMirrorFlag(args []string, flag, mirror string) []string {
-	if trimmed := strings.TrimSpace(mirror); trimmed != "" {
-		return append(args, flag, trimmed)
-	}
-	return args
 }

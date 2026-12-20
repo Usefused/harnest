@@ -25,9 +25,9 @@ func TestAddGoUnitsScaffoldsFilesAndModule(t *testing.T) {
 		}
 	}
 	expectations := map[string]string{
-		"tools/fetch_invoice.go":   "var FetchInvoice = unit.Tool(",
-		"tasks/archive_invoice.go": "var ArchiveInvoice = unit.Task(",
-		"cron/weekly_digest.go":    `var WeeklyDigest = unit.Cron("0 8 * * 1",`,
+		"tools/fetch_invoice.go":   "var FetchInvoice = harnest.NewTool(",
+		"tasks/archive_invoice.go": "var ArchiveInvoice = harnest.NewTask(",
+		"cron/weekly_digest.go":    `var WeeklyDigest = harnest.NewCron("0 8 * * 1",`,
 		"go.mod":                   "module billing-agent",
 	}
 	for relative, want := range expectations {

@@ -1,11 +1,8 @@
 package main
 
 import (
-	"archive/zip"
-	"bytes"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -21,11 +18,9 @@ func TestExtensionInitCreatesCanonicalLocalPackage(t *testing.T) {
 	}
 	destination := filepath.Join(project, "extensions", "docker_provider")
 	assertContainsAll(t, "extension init", stdout, []string{"docker_provider", destination})
-	assertContainsAll(t, "extension init next step", stdout, []string{"harnest env sync", project})
 	assertFilesContain(t, destination, map[string]string{
 		"extension.yaml": "  - sandbox.provider",
-		"extension.py":   "class DockerProviderExtension(Extension)",
-		"pyproject.toml": `name = "harnest-extension-docker-provider"`,
+		"extension.go":   "package extension",
 	})
 	manifest, err := readLocalExtensionManifest(destination)
 	if err != nil {
@@ -50,13 +45,13 @@ func TestExtensionInitSupportsOutputPackRootAndContributions(t *testing.T) {
 		t.Fatalf("standalone extension init failed: %v", err)
 	}
 	destination := filepath.Join(outParent, "company_adk")
-	// Standalone output must guide users to attach IDE packages via env sync without mentioning agent lockfiles.
-	if !strings.Contains(stdout, "env sync") || strings.Contains(stdout, "harnest-runtime.lock") {
+	// Standalone output must guide users to install into a native Harnest agent without mentioning agent lockfiles.
+	if !strings.Contains(stdout, "extensions install") || strings.Contains(stdout, "harnest-runtime.lock") {
 		t.Fatalf("standalone output had unexpected follow-up hint: %q", stdout)
 	}
 	assertFilesContain(t, destination, map[string]string{
 		"extension.yaml": "  - content.tools",
-		"extension.py":   "class CompanyAdkExtension(Extension)",
+		"extension.go":   "package extension",
 	})
 	manifest, err := readLocalExtensionManifest(destination)
 	if err != nil {
@@ -80,130 +75,6 @@ func TestExtensionInitSupportsOutputPackRootAndContributions(t *testing.T) {
 	}
 	if _, _, err := executeForTest(t, defaultSystem(), "extensions", "init", "bad_contrib", "--output", outParent, "--contribute", "bogus"); err == nil {
 		t.Fatal("expected error for unknown --contribute kind")
-	}
-}
-
-// TestExtensionInitAutoDetectsPackRoot verifies `extensions init` inside a pack folder writes into <pack>/extensions/<name>.
-func TestExtensionInitAutoDetectsPackRoot(t *testing.T) {
-	// Running inside a pack directory (pack.yaml without config.yaml) scaffolds into <pack>/extensions/<name>.
-	packDir := filepath.Join(t.TempDir(), "acme-pack")
-	if err := createProjectPackScaffold(packDir, "acme"); err != nil {
-		t.Fatal(err)
-	}
-	originalWD, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chdir(originalWD) })
-	if err := os.Chdir(packDir); err != nil {
-		t.Fatal(err)
-	}
-	packOut, _, err := executeForTest(
-		t, defaultSystem(), "extensions", "init", "acme_guard",
-		"--capability", "policy.output", "--contribute", "lifecycle",
-	)
-	if err != nil {
-		t.Fatalf("pack-root extension init failed: %v", err)
-	}
-	assertContainsAll(t, "pack-root hint", packOut, []string{"extensions/acme_guard", "pack.yaml"})
-	if _, err := os.Stat(filepath.Join(packDir, "extensions", "acme_guard", "lifecycle")); err != nil {
-		t.Fatalf("expected lifecycle directory inside pack extension: %v", err)
-	}
-}
-
-// TestExtensionWheelUsesCanonicalIdentity verifies static packaging without executing Python.
-func TestExtensionWheelUsesCanonicalIdentity(t *testing.T) {
-	var buffer bytes.Buffer
-	writer := zip.NewWriter(&buffer)
-	files := map[string]string{
-		"clock-1.0.0.dist-info/entry_points.txt": "[harnest.extensions]\nclock = clock.extension:extension\n",
-		"clock/extension.yaml":                   "apiVersion: harnest.dev/v1alpha1\nkind: Extension\nmetadata:\n  name: clock\n  version: 1.0.0\nruntime:\n  entrypoint: extension:extension\n",
-		"clock/extension.py":                     "raise AssertionError('search must not execute this')\n",
-	}
-	for name, source := range files {
-		file, err := writer.Create(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = file.Write([]byte(source)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := inspectExtensionWheel(buffer.Bytes(), "harnest-extension-clock", "1.0.0"); err != nil {
-		t.Fatal(err)
-	}
-	if err := inspectExtensionWheel(buffer.Bytes(), "harnest-extension-clock", "2.0.0"); err == nil {
-		t.Fatal("release identity mismatch accepted")
-	}
-}
-
-// TestExtensionSearchCommandPreservesLegacyCatalog proves the command is functional.
-func TestExtensionSearchCommandPreservesLegacyCatalog(t *testing.T) {
-	var catalogs, metadata, wheels int
-	sys := extensionSearchTestSystem(extensionCatalogFixture(t, &catalogs, &metadata, &wheels), t.TempDir())
-	output, _, err := executeForTest(t, sys, "extensions", "search", "postgres")
-	if err != nil || !strings.Contains(output, "Harnest_Extension_Postgres") {
-		t.Fatalf("search: %v %s", err, output)
-	}
-}
-
-// TestExtensionDependenciesJoinRootEnvironment keeps SDK dependencies in the existing solve.
-func TestExtensionDependenciesJoinRootEnvironment(t *testing.T) {
-	root := t.TempDir()
-	project := filepath.Join(root, "extensions", "clock", "pyproject.toml")
-	if err := os.MkdirAll(filepath.Dir(project), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	mustWriteEnvironmentFixture(t, filepath.Join(root, "extensions", "clock", "extension.yaml"), "kind: Extension\n")
-	mustWriteEnvironmentFixture(t, project, "[project]\nname = 'clock'\nversion = '1.0.0'\ndependencies = ['httpx>=0.28']\n")
-	values, files, err := extensionRuntimeRequirements(root)
-	if err != nil || len(files) != 1 || files[0] != project || len(values) != 1 || values[0] != "httpx>=0.28" {
-		t.Fatalf("extension dependency solve: %v %v %v", values, files, err)
-	}
-}
-
-func TestOfficialExtensionsJoinRuntimeDependencyPlan(t *testing.T) {
-	// Exercise the same filesystem-only collection used by env sync so the
-	// official catalog cannot drift from installable extension metadata.
-	extensions := filepath.Join("..", "..", "official-extensions")
-	requirements, projects, err := packageRuntimeRequirements(extensions)
-	if err != nil {
-		t.Fatalf("inspect bundled extensions: %v", err)
-	}
-	if !slices.Contains(requirements, "threadify-sdk>=0.6.0,<0.7") {
-		t.Errorf("missing Threadify SDK in %v", requirements)
-	}
-	if !slices.Equal(projects, []string{filepath.Join(extensions, "threadify", "pyproject.toml")}) {
-		t.Fatalf("unexpected official catalog: %v", projects)
-	}
-}
-
-// TestExtensionsInstallFromCheckout checks that official packages and examples
-// both work with the local installer, without a published wheel.
-func TestExtensionsInstallFromCheckout(t *testing.T) {
-	for _, folder := range []string{
-		"official-extensions/threadify",
-		"examples/extensions/docker", "examples/extensions/hatchet", "examples/rag-agent/extensions/rag",
-	} {
-		name := filepath.Base(folder)
-		t.Run(name, func(t *testing.T) {
-			project := extensionTestProject(t)
-			source := filepath.Join("..", "..", folder)
-			if _, _, err := executeForTest(
-				t, defaultSystem(), "extensions", "install", source, "--project", project,
-			); err != nil {
-				t.Fatalf("install %s extension: %v", name, err)
-			}
-			destination := filepath.Join(project, "extensions", name)
-			for _, required := range []string{"README.md", "extension.py", "extension.yaml", "pyproject.toml"} {
-				if info, err := os.Stat(filepath.Join(destination, required)); err != nil || !info.Mode().IsRegular() {
-					t.Errorf("installed %s/%s is not a regular file: %v", name, required, err)
-				}
-			}
-		})
 	}
 }
 
@@ -271,7 +142,7 @@ func TestExtensionInstallCopiesCanonicalPackageByManifestIdentity(t *testing.T) 
 	}
 	destination := filepath.Join(project, "extensions", "docker_provider")
 	assertContainsAll(t, "extension install", stdout, []string{"docker_provider", destination})
-	assertContainsAll(t, "extension install next step", stdout, []string{"harnest env sync", project})
+	assertContainsAll(t, "extension install next step", stdout, []string{"harnest test", project})
 	info, err := os.Stat(filepath.Join(destination, "lib", "helper.py"))
 	if err != nil || info.Mode().Perm()&0o111 == 0 {
 		t.Fatalf("executable mode was not preserved: %v, %v", info, err)

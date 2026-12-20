@@ -43,7 +43,7 @@ func (a *application) runNativeTests(command *cobra.Command, bundle engine.Bundl
 	}
 	defer cleanup()
 
-	doc, err := a.compileNativeBundleDirectory(command, bundle, artifact, "", false)
+	doc, err := a.compileNativeBundleDirectory(command, bundle, artifact, "")
 	if err != nil {
 		return err
 	}

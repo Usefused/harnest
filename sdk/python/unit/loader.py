@@ -180,12 +180,41 @@ def _unwrap_approval(fn: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def _unwrap_unit_handlers(unit_def: UnitDefinition) -> UnitDefinition:
-    """Unwrap approval gate decorators attached to a UnitDefinition's handlers."""
+    """Unwrap approval gate decorators and adapt typed signatures on a UnitDefinition's handlers."""
     if unit_def.run is not None:
-        unit_def.run = _unwrap_approval(unit_def.run)
+        target = _unwrap_approval(unit_def.run)
+        # Adapt direct parameter signatures such as `@tool def greet(name: str)` to `(ctx, input_data)`.
+        unit_def.run, inferred_schema = _adapt_run_handler(target)
+        # Fill inferred schema when the decorator did not supply an explicit input schema.
+        if inferred_schema is not None and not (unit_def.input_schema or {}).get("properties"):
+            unit_def.input_schema = inferred_schema
     if unit_def.on_resume is not None:
         unit_def.on_resume = _unwrap_approval(unit_def.on_resume)
     return unit_def
+
+
+def _adapt_run_handler(target: Callable[..., Any]) -> tuple[Callable[..., Any], dict[str, Any] | None]:
+    """Wrap handlers that do not accept raw `(ctx, input_data)` using `_bind_arguments`."""
+    sig = inspect.signature(target)
+    hints = _safe_type_hints(target)
+    takes_ctx, raw_dict_mode, param_specs = _analyze_signature(sig, hints)
+    # Preserve handlers that already match the protocol `(ctx, input_data)` signature directly.
+    if takes_ctx and raw_dict_mode:
+        return target, None
+    schema = _schema_from_params(param_specs)
+    # Preserve async execution when wrapping coroutine functions.
+    if inspect.iscoroutinefunction(target):
+        async def _async_runner(ctx: UnitContext, input_data: dict[str, Any]) -> Any:
+            args, kwargs = _bind_arguments(ctx, input_data, takes_ctx, raw_dict_mode, param_specs, sig)
+            return await target(*args, **kwargs)
+
+        return _async_runner, schema
+
+    def _sync_runner(ctx: UnitContext, input_data: dict[str, Any]) -> Any:
+        args, kwargs = _bind_arguments(ctx, input_data, takes_ctx, raw_dict_mode, param_specs, sig)
+        return target(*args, **kwargs)
+
+    return _sync_runner, schema
 
 
 def _coerce_unit_object(obj: Any, *, fallback_name: str) -> UnitDefinition | None:

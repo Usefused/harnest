@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 
@@ -108,10 +107,10 @@ func (a *application) buildNativePlaygroundRoutes(
 	if doc == nil || !doc.Runtime.Server.Playground {
 		return nil
 	}
-	isSourceWorkspace := bundle.Compiled == nil && strings.TrimSpace(bundle.Directory) != ""
+	isSourceWorkspace := strings.TrimSpace(bundle.Directory) != ""
 	editable := reload && isSourceWorkspace
 	evalWorkspace := ""
-	// Match v0.5.1 plain `harnest serve`: root eval suite capture remains writable even outside `--reload`.
+	// Match plain `harnest serve`: root eval suite capture remains writable even outside `--reload`.
 	if !editable && isSourceWorkspace {
 		evalWorkspace = bundle.Directory
 	}
@@ -120,7 +119,6 @@ func (a *application) buildNativePlaygroundRoutes(
 		Editable:      editable,
 		EvalWorkspace: evalWorkspace,
 		Document:      doc,
-		Python:        resolvePlaygroundPython(a, bundle.Directory),
 	})
 	var writer connectors.ProjectWriter
 	// Expose the revision-checked project writer to Connectors only when full workspace editing is active.
@@ -137,56 +135,6 @@ func (a *application) buildNativePlaygroundRoutes(
 	routes = append(routes, buildDynamicCronRoutes(holder)...)
 	routes = append(routes, buildSkillLearningRoutes(holder)...)
 	return routes
-}
-
-// resolvePlaygroundPython finds an existing local host Python interpreter for agent.py workspaces without downloading one.
-func resolvePlaygroundPython(a *application, bundleDir string) string {
-	// Pure declarative YAML projects never require a Python subprocess bridge for Studio or Builder forms.
-	if strings.TrimSpace(bundleDir) == "" || !fileExists(filepath.Join(bundleDir, "agent.py")) {
-		return ""
-	}
-	candidates := localHostPythonCandidates(a, bundleDir)
-	// Return the highest-priority local interpreter when available so AST form editing works out of the box.
-	if len(candidates) > 0 {
-		return candidates[0]
-	}
-	return ""
-}
-
-// localHostPythonCandidates lists explicit overrides, project .venv, and PATH Python interpreters in priority order.
-func localHostPythonCandidates(a *application, bundleDir string) []string {
-	raw := []string{
-		strings.TrimSpace(a.pythonFlag),
-		strings.TrimSpace(a.system.getenv("HARNEST_PYTHON")),
-		filepath.Join(bundleDir, ".venv", "bin", "python"),
-		filepath.Join(bundleDir, ".venv", "bin", "python3"),
-		filepath.Join(bundleDir, ".venv", "Scripts", "python.exe"),
-	}
-	var out []string
-	seen := make(map[string]struct{})
-	for _, c := range raw {
-		// Skip empty or nonexistent candidate paths.
-		if c != "" && fileExists(c) {
-			addUniqueCandidate(&out, seen, c)
-		}
-	}
-	for _, name := range []string{"python3", "python"} {
-		// Append PATH-resolved Python executables after explicit and venv paths.
-		if p, err := a.system.lookPath(name); err == nil && p != "" {
-			addUniqueCandidate(&out, seen, p)
-		}
-	}
-	return out
-}
-
-// addUniqueCandidate appends path to out only once.
-func addUniqueCandidate(out *[]string, seen map[string]struct{}, path string) {
-	// Deduplicate repeated interpreter paths across env, venv, and PATH lookups.
-	if _, exists := seen[path]; exists {
-		return
-	}
-	seen[path] = struct{}{}
-	*out = append(*out, path)
 }
 
 // mergePlaygroundCustomRoutes converts devstudio and connectors route slices into httpserver.CustomRoute entries.

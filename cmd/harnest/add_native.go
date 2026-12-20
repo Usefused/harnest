@@ -11,10 +11,10 @@ import (
 	"harnest.dev/harnest/engine"
 )
 
-// isNativeProjectRoot reports whether project points to a valid bundle targeting the native Go runtime.
+// isNativeProjectRoot reports whether project points to a valid Harnest loop bundle.
 func isNativeProjectRoot(project string) bool {
-	bundle, err := engine.LoadBundle(project)
-	return err == nil && isNativeGoBundle(bundle)
+	_, err := engine.LoadBundle(project)
+	return err == nil
 }
 
 // resolveDefaultUnitLanguage keeps explicit --lang flags intact and auto-detects the default language for native projects.
@@ -120,20 +120,16 @@ func runAddLifecycleResource(
 	return nil
 }
 
-// resolveAddLifecycleLanguage honors explicit --lang flags and defaults native Go bundles without agent.py to Go.
-func resolveAddLifecycleLanguage(command *cobra.Command, project, language string) (string, error) {
+// resolveAddLifecycleLanguage validates lifecycle hook language selection (Go-only in the pure-Go loop engine).
+func resolveAddLifecycleLanguage(command *cobra.Command, _ string, language string) (string, error) {
 	resolved := strings.ToLower(strings.TrimSpace(language))
-	// Auto-select Go for native Go projects without Python manifests when --lang was omitted.
-	if !command.Flags().Changed("lang") && isNativeGoExtensionDefaultProject(project) {
+	// Default lifecycle hooks to Go in this native Go CLI.
+	if !command.Flags().Changed("lang") {
 		resolved = "go"
 	}
-	// Restrict lifecycle hooks to Python or Go runtimes.
-	if resolved != "python" && resolved != "go" {
-		return "", fmt.Errorf("--lang for lifecycle must be python or go, got %q", language)
-	}
-	// Reject Go lifecycle hooks on Python-only framework projects.
-	if resolved == "go" && !isNativeProjectRoot(project) {
-		return "", fmt.Errorf("--lang go for lifecycle is only supported for native Go (harnest) bundles")
+	// Reject unsupported lifecycle languages clearly.
+	if resolved != "go" {
+		return "", fmt.Errorf("--lang for lifecycle must be go, got %q (Python lifecycle hooks live in harnest-python)", language)
 	}
 	return resolved, nil
 }

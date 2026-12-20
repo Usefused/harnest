@@ -423,10 +423,6 @@ func TestMergeProtectedStatePrefixesIntoIR(t *testing.T) {
 	if len(doc.Runtime.Server.ProtectedStatePrefixes) != 2 || doc.Runtime.Server.ProtectedStatePrefixes[0] != "auth_" {
 		t.Fatalf("unexpected ProtectedStatePrefixes from config.yaml: %+v", doc.Runtime.Server.ProtectedStatePrefixes)
 	}
-	emitted := buildServerYAMLMap(doc.Runtime.Server)
-	if _, ok := emitted["protectedStatePrefixes"].([]string); !ok {
-		t.Fatalf("expected protectedStatePrefixes emitted in server.yaml map, got %+v", emitted)
-	}
 	// Verify legacy server.yaml snake_case fallback when config.yaml omits the field.
 	legacyDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(legacyDir, "server.yaml"), []byte("protected_state_prefixes:\n  - internal_\n"), 0o600); err != nil {

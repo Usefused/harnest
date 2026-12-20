@@ -150,7 +150,7 @@ func TestNativeExecutablePythonAuthoring(t *testing.T) {
 		t.Fatal(err)
 	}
 	bare := filepath.Join(root, "bare.exe")
-	runCLICommand(t, "compile", dir, "-o", bare, "--format", "executable", "--embed-python")
+	runCLICommand(t, "compile", dir, "-o", bare, "--format", "executable")
 	assertMinimalExecutable(t, bare)
 	if names := nativeInventory(t, bare); !slices.Equal(names, []string{"executable.json", "agent/agent-ir.json", "agent/instructions.md"}) {
 		t.Fatalf("unexpected files: %v", names)
@@ -163,7 +163,7 @@ func TestNativeExecutablePythonAuthoring(t *testing.T) {
 // checkPythonToolBinary executes a decorated Python tool and a local helper after relocation.
 func checkPythonToolBinary(t *testing.T, root, dir, python, url string) {
 	t.Helper()
-	source := `from harnest.agent import tool
+	source := `from unit import tool
 from helper import ping
 
 @tool
@@ -191,63 +191,10 @@ def greet(name: str) -> str:
 	}
 	cmd := exec.Command(bin, "run", "--output", "json", "greet Ada")
 	cmd.Dir = t.TempDir()
-	cmd.Env = append(os.Environ(), "HARNEST_PYTHON="+python, "OPENAI_BASE_URL="+url, "OPENAI_API_KEY=test-key", "PYTHONPATH="+filepath.Join(sourceCheckoutRoot(), "src"))
+	cmd.Env = append(os.Environ(), "HARNEST_PYTHON="+python, "OPENAI_BASE_URL="+url, "OPENAI_API_KEY=test-key")
 	out, err := cmd.CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "worker-Ada") {
 		t.Fatalf("Python worker failed: %v\n%s", err, out)
-	}
-}
-
-// TestNativeExecutableEmbeddedPython runs a relocatable CPython distribution without a host interpreter.
-func TestNativeExecutableEmbeddedPython(t *testing.T) {
-	pythonRoot := os.Getenv(envPythonRoot)
-	if pythonRoot == "" {
-		t.Skip("set HARNEST_PYTHON_ROOT to an extracted relocatable CPython distribution")
-	}
-	root := t.TempDir()
-	dir := writeMinimalHybridCLIProject(t, root)
-	mock := newPolyglotMockLLM(t, "embedded-Ada")
-	defer mock.Close()
-	// The host needs the unit SDK even when Python is absent from PATH.
-	if python, ok := findExistingRepoPython(); ok && os.Getenv("HARNEST_PYTHON") == "" {
-		t.Setenv("HARNEST_PYTHON", python)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "tools", "echo.py"), []byte("def greet(name: str) -> str:\n    \"\"\"Greet a visitor.\"\"\"\n    return 'embedded-' + name\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	bin := filepath.Join(root, "embedded.exe")
-	runCLICommand(t, "compile", dir, "-o", bin, "--format", "executable", "--embed-python", "--python-root", pythonRoot)
-	if err := os.Rename(dir, filepath.Join(root, "moved")); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(bin, "run", "--output", "json", "greet Ada")
-	cmd.Dir = t.TempDir()
-	cmd.Env = []string{"PATH=" + cmd.Dir, "OPENAI_API_KEY=test-key", "OPENAI_BASE_URL=" + mock.URL}
-	out, err := cmd.CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "embedded-Ada") {
-		t.Fatalf("embedded worker failed: %v\n%s", err, out)
-	}
-}
-
-// TestNativeExecutableRequirements ensures embedded workers avoid unselected optional dependencies.
-func TestNativeExecutableRequirements(t *testing.T) {
-	root := t.TempDir()
-	project := `[project]
-name="test"
-dependencies=["common"]
-[project.optional-dependencies]
-reports=["chart"]
-unused=["huge"]
-`
-	if err := os.WriteFile(filepath.Join(root, "pyproject.toml"), []byte(project), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, compileSelectionFile), []byte("version: 1\nextras: [reports]\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	requirements, err := nativePythonRequirements(root)
-	if err != nil || !slices.Equal(requirements, []string{"chart", "common"}) {
-		t.Fatalf("unexpected worker requirements: %v, %v", requirements, err)
 	}
 }
 

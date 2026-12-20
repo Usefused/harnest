@@ -13,8 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"harnest.dev/harnest/engine"
-	"harnest.dev/harnest/internal/frameworks"
-	"harnest.dev/harnest/internal/pysource"
+	"harnest.dev/harnest/internal/unitscaffold"
 )
 
 var agentResourceNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
@@ -36,10 +35,8 @@ type agentResourceScaffold struct {
 	Directory   string
 	Description string
 	ManagedOnly bool
-	// RequiresCapability names a framework capability the scaffold needs.
-	RequiresCapability frameworks.Capability
-	Source             func(string) string
-	Next               func(string) string
+	Source      func(string) string
+	Next        func(string) string
 	// Extension is the source file suffix; empty means Python (.py).
 	Extension string
 }
@@ -178,21 +175,9 @@ func validateRemoteMCPURL(raw string) error {
 	return nil
 }
 
-// addMCPResource reuses the standard project, mode, path, and collision policy.
-func addMCPResource(
-	options addMCPOptions, requestedName string,
-) (string, string, error) {
-	// Scaffold declarative YAML configs for native Go bundles; keep Python modules for Python bundles.
-	if isNativeProjectRoot(options.Project) {
-		return addNativeMCPResource(options, requestedName)
-	}
-	scaffold := agentResourceScaffold{
-		Kind: "mcp", Directory: "mcp", ManagedOnly: true,
-		Source: func(name string) string {
-			return mcpResourceSource(name, options)
-		},
-	}
-	return addAgentResource(options.Project, requestedName, scaffold)
+// addMCPResource writes a secret-free declarative mcp/<name>.yaml connection file.
+func addMCPResource(options addMCPOptions, requestedName string) (string, string, error) {
+	return addNativeMCPResource(options, requestedName)
 }
 
 // newAddResourceCommand binds shared project and collision policy to one kind.
@@ -325,25 +310,7 @@ func validateAgentResourceCompatibility(
 	}
 	mode := bundle.Config.Spec.Framework.EffectiveMode()
 	if scaffold.ManagedOnly && mode != "managed" {
-		return fmt.Errorf(
-			"harnest add %s requires managed mode; advanced mode owns this wiring in agent.py",
-			scaffold.Kind,
-		)
-	}
-	if scaffold.RequiresCapability == "" {
-		return nil
-	}
-	// Resolve metadata only for capability-gated scaffolds: a plugin's comes
-	// from harnest.lock, which exists only after harnest env sync.
-	selected, err := frameworkMetadataForBundle(bundle)
-	if err != nil {
-		return err
-	}
-	if !scaffoldSupportedBy(scaffold, selected) {
-		return fmt.Errorf(
-			"harnest add %s requires a framework that declares %s; %s does not (managed graphs wire subagents as explicit Graph nodes in agent.py)",
-			scaffold.Kind, scaffold.RequiresCapability, selected.Name,
-		)
+		return fmt.Errorf("harnest add %s requires managed mode", scaffold.Kind)
 	}
 	return nil
 }
@@ -418,11 +385,11 @@ func agentResourceScaffolds() []agentResourceScaffold {
 			},
 		},
 		{
-			Kind: "subagent", Directory: "subagents", ManagedOnly: true, RequiresCapability: frameworks.RootAgentSubagents,
-			Description: "Add a managed subagent (frameworks that declare root-agent-subagents)",
-			Source:      subagentResourceSource,
+			Kind: "subagent", Directory: "subagents", ManagedOnly: true,
+			Description: "Add a managed subagent folder",
+			Source:      func(name string) string { return fmt.Sprintf("Handle delegated tasks for %s concisely and accurately.\n", name) },
 			Next: func(string) string {
-				return "customize its instruction; the managed root agent discovers and attaches it automatically"
+				return "customize instructions.md; Harnest discovers and attaches it automatically"
 			},
 		},
 		{
@@ -430,67 +397,26 @@ func agentResourceScaffolds() []agentResourceScaffold {
 			Description: "Add a queued application task",
 			Source:      taskResourceSource,
 			Next: func(string) string {
-				return "queue work with `.defer(...)` from a running agent. Use @durable.task for replay"
+				return "run `harnest test .` to validate the task unit"
 			},
 		},
 		{
 			Kind: "lifecycle", Directory: "lifecycle",
-			Description: "Add an application lifecycle hook",
-			Source:      lifecycleResourceSource,
+			Description: "Add a Go application lifecycle hook",
+			Source:      renderGoLifecycleSource,
 			Next: func(string) string {
-				return "choose the grouped lifecycle phase that owns this hook"
-			},
-		},
-		{
-			Kind: "context", Directory: "lifecycle",
-			Description: "Add an invocation-scoped context provider",
-			Source:      contextResourceSource,
-			Next: func(name string) string {
-				return fmt.Sprintf("resolve the value during invocation with `context.resource(%q)`", name)
+				return "customize the lifecycle phase in lifecycle/ and run `harnest test .`"
 			},
 		},
 	}
 }
 
-// toolResourceSource returns a safe managed tool that authors can refine.
+// toolResourceSource returns a stdlib-only Python unit tool scaffold.
 func toolResourceSource(name string) string {
-	return pysource.Render("add/tool.py.tmpl", map[string]any{"Name": name})
+	return unitscaffold.Render("add/tool.py.tmpl", map[string]any{"Name": name})
 }
 
-// subagentResourceSource keeps delegated agents on the shared model configuration as their root.
-func subagentResourceSource(name string) string {
-	return pysource.Render("add/subagent.py.tmpl", map[string]any{"Name": name})
-}
-
-// taskResourceSource returns a local task with a serializable result.
+// taskResourceSource returns a stdlib-only Python unit task scaffold.
 func taskResourceSource(name string) string {
-	return pysource.Render("add/task.py.tmpl", map[string]any{"Name": name})
-}
-
-// lifecycleResourceSource returns an observational agent completion hook.
-func lifecycleResourceSource(name string) string {
-	return pysource.Render("add/lifecycle.py.tmpl", map[string]any{"Name": name})
-}
-
-// contextResourceSource returns an explicit invocation-scoped provider.
-func contextResourceSource(name string) string {
-	return pysource.Render("add/context.py.tmpl", map[string]any{"Name": name})
-}
-
-// mcpResourceSource emits only configuration and an environment placeholder.
-func mcpResourceSource(name string, options addMCPOptions) string {
-	return pysource.Render("add/mcp.py.tmpl", map[string]any{
-		"Name":        name,
-		"Constructor": strings.ReplaceAll(options.Transport, "-", "_"),
-		"URL":         options.URL,
-		"TokenEnv":    options.TokenEnv,
-		"TokenHeader": options.TokenHeader,
-		"TokenValue":  options.TokenPrefix + "${" + options.TokenEnv + "}",
-	})
-}
-
-// scaffoldSupportedBy reports whether the selected framework declares the
-// capability a scaffold needs; scaffolds without a requirement fit every framework.
-func scaffoldSupportedBy(scaffold agentResourceScaffold, framework frameworks.Framework) bool {
-	return scaffold.RequiresCapability == "" || framework.Supports(scaffold.RequiresCapability)
+	return unitscaffold.Render("add/task.py.tmpl", map[string]any{"Name": name})
 }

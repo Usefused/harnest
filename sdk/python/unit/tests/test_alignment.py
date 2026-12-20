@@ -214,6 +214,30 @@ class PythonUnitAlignmentTests(unittest.TestCase):
         self.assertEqual(host.calls[0], ("credential.get", {"name": "oauth", "scopes": ["read", "write"]}))
         self.assertEqual(host.calls[1], ("credential.get", {"name": "plain"}))
 
+    def test_decorated_typed_tool_loads_and_invokes(self) -> None:
+        """@tool functions with typed direct parameters adapt cleanly to (ctx, input_data)."""
+        from unit.loader import load_units
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tool_file = Path(tmp) / "greet.py"
+            tool_file.write_text(
+                "from unit import tool\n\n"
+                "@tool\n"
+                "def greet(name: str) -> str:\n"
+                "    \"\"\"Greet a visitor.\"\"\"\n"
+                "    return 'hi ' + name\n",
+                encoding="utf-8",
+            )
+            units = load_units([str(tool_file)])
+            dispatcher = Dispatcher(units)
+            resp = asyncio.run(
+                dispatcher.handle_line(
+                    json.dumps({"v": 1, "id": "inv-1", "op": "invoke", "unit": "greet", "input": {"name": "Ada"}}),
+                    None,
+                )
+            )
+            self.assertEqual(resp.get("done"), "hi Ada")
+
 
 if __name__ == "__main__":
     unittest.main()

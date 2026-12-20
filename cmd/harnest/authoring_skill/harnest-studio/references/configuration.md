@@ -50,7 +50,7 @@ An optional pack-relative `ca_bundle: certificates/company-ca.pem` snapshots tru
 
 `studio.resources` entries use `id`, `kind`, `title`, and a `files` mapping from **destination in the agent** to **source in the pack**. Supported kinds are `component`, `extension`, `template`, `agent-skill`, `builder-skill`, `profile`, `service`, and `bundle`.
 
-- Templates include `agent.py` and `config.yaml`, plus required dependencies and instructions.
+- Templates include `config.yaml` and `instructions.md`, plus optional `agent.go` and `go.mod`.
 - Profiles alone use `config` overlays for agent `config.yaml`; they do not configure Studio's builder.
 - Bundles use `includes` instead of `files` or `config`. Place a template before its profile. Unqualified IDs name resources in the same pack; `pack-name/resource-id` names another loaded pack.
 - Builder skills contain Markdown guidance. Agent Skills remain agent-owned runtime resources.

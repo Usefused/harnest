@@ -35,7 +35,7 @@ func TestNativeEvalLaneRealLoopAgentE2E(t *testing.T) {
 	outPass := filepath.Join(t.TempDir(), "pass.eval.json")
 	runEvalCLICheck(t, agentDir, outPass, true)
 	assertEvalRunResultEnvelope(t, outPass, evals.MetricPassed, 1, 0)
-	assertEvalRunnerSummaryFile(t, outPass+".runners.json", "adk", evals.MetricPassed)
+	assertEvalRunnerSummaryFile(t, outPass+".runners.json", "harnest", evals.MetricPassed)
 	if exporter.attemptCount() != 2 || exporter.acceptedCount() != 1 {
 		t.Fatalf("expected retrying exporter attempts=2 accepted=1, got attempts=%d accepted=%d", exporter.attemptCount(), exporter.acceptedCount())
 	}
@@ -64,7 +64,7 @@ func runEvalCLICheck(t *testing.T, agentDir, outPath string, enableExport bool) 
 		"--evals",
 		"--eval-output", outPath,
 		"--eval-judge", "quality=strict",
-		"--eval-runner", "adk",
+		"--eval-runner", "harnest",
 	}
 	if enableExport {
 		args = append(args, "--eval-exporter", "http-sink")
@@ -176,7 +176,7 @@ func writeEvalE2EAgentProject(t *testing.T, agentDir, llmURL, exporterURL string
 		"            options:\n" +
 		"              threshold: 0.8\n" +
 		"    runners:\n" +
-		"      - name: adk\n" +
+		"      - name: harnest\n" +
 		"    exporters:\n" +
 		"      - name: http-sink\n" +
 		"        sources: [offline]\n" +

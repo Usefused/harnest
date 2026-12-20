@@ -8,8 +8,23 @@ import (
 
 	sdkgo "github.com/usefused/harnest/sdk/go"
 	"harnest.dev/harnest/internal/agentscaffold"
-	"harnest.dev/harnest/internal/pysource"
+	"harnest.dev/harnest/internal/unitscaffold"
 )
+
+// managedResourceDirectories lists every optional capability folder created in guided/example scaffolds.
+var managedResourceDirectories = []string{
+	"tools",
+	"tasks",
+	"cron",
+	"subagents",
+	"mcp",
+	"extensions",
+	"lifecycle",
+	"agent-plugins",
+	"sandbox",
+	"skills",
+	"tests/evals",
+}
 
 // renderNativeStarterConfigYAML renders config.yaml for zero-boilerplate native agents or Go agent.go bundles.
 func renderNativeStarterConfigYAML(name, title, lang string) string {
@@ -56,7 +71,7 @@ skills:
 
 // addNativeGoRootFiles adds go.mod and agent.go to the init file map when --lang go is requested.
 func addNativeGoRootFiles(files map[string]string, name string) {
-	files["go.mod"] = pysource.Render("add/go.mod.tmpl", map[string]any{"Module": packageName(name)})
+	files["go.mod"] = unitscaffold.Render("add/go.mod.tmpl", map[string]any{"Module": packageName(name)})
 	files["agent.go"] = renderNativeStarterAgentGo(agentscaffold.Identifier(name))
 }
 
@@ -265,16 +280,8 @@ func createNativeStarterScaffoldWithLanguage(directory, name, lang string, profi
 	return nil
 }
 
-// addNativeFolderGuidesForLanguage populates standard Harnest resource folders and language-appropriate --example assets.
+// addNativeFolderGuidesForLanguage populates standard Harnest resource folder guides and optional --example assets.
 func addNativeFolderGuidesForLanguage(files map[string]string, agentName, lang string, includeExamples bool) {
-	files["lib/_README.md"] = scaffoldLibraryGuide()
-	files["models/_README.md"] = scaffoldModelsGuide()
-	files["tests/unit/_README.md"] = scaffoldTestGuide("unit")
-	files["tests/smoke/_README.md"] = scaffoldTestGuide("smoke")
-	// Populate every managedResourceDirectories entry so native and Python scaffolds share one layout.
-	for _, directory := range managedResourceDirectories {
-		files[directory+"/_README.md"] = optionalFolderGuide(directory, "managed")
-	}
 	overrideNativeFolderGuides(files)
 	// Keep default guided scaffolds inert; only --example installs starter skills/plugins/evals/code samples.
 	if includeExamples {
@@ -293,6 +300,7 @@ func overrideNativeFolderGuides(files map[string]string) {
 	files["sandbox/_README.md"] = nativeSandboxFolderGuide()
 	files["extensions/_README.md"] = nativeExtensionsFolderGuide()
 	files["mcp/_README.md"] = nativeMCPFolderGuide()
+	files["agent-plugins/_README.md"] = nativeAgentPluginsFolderGuide()
 	files["skills/_README.md"] = nativeSkillsFolderGuide()
 	files["subagents/_README.md"] = nativeSubagentsFolderGuide()
 	files["tests/unit/_README.md"] = nativeUnitTestsFolderGuide()
@@ -466,6 +474,17 @@ denyTools: []
 
 Use ` + "`headersEnv`" + ` with ` + "`${ENV_VAR}`" + ` placeholders — never commit plaintext credentials.
 Files starting with ` + "`_`" + ` or ` + "`.`" + ` are ignored.
+`
+}
+
+// nativeAgentPluginsFolderGuide documents portable Agent Plugins 1.0 discovery under agent-plugins/.
+func nativeAgentPluginsFolderGuide() string {
+	return `# Agent Plugins
+
+Optional: Yes. Delete this folder if the agent does not bundle Agent Plugins 1.0 packages.
+
+Place portable plugin folders at ` + "`agent-plugins/<name>/plugin.json`" + ` with optional
+` + "`mcp.json`" + ` and ` + "`skills/`" + `. Install packages with ` + "`harnest agent-plugins install`" + `.
 `
 }
 

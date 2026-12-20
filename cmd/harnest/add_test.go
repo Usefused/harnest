@@ -19,19 +19,18 @@ func TestAddResourcesBuildsUpMinimalAgent(t *testing.T) {
 		name     string
 		path     string
 		expected string
+		extra    []string
 	}{
-		{"tool", "customer-lookup", "tools/customer_lookup.py", "@tool"},
-		{"subagent", "researcher", "subagents/researcher.py", "researcher = Agent("},
-		{"task", "prepare-report", "tasks/prepare_report.py", "@task(queue=\"default\""},
-		{"cron", "daily-report", "cron/daily_report.py", "@cron(\"0 9 * * *\""},
-		{"lifecycle", "audit", "lifecycle/audit.py", "@lifecycle.agent.after"},
-		{"context", "request-cache", "lifecycle/request_cache.py", "@context.provider(\"request_cache\")"},
+		{"tool", "customer-lookup", "tools/customer_lookup.py", "from unit import tool", []string{"--lang", "python"}},
+		{"subagent", "researcher", "subagents/researcher/instructions.md", "researcher", nil},
+		{"task", "prepare-report", "tasks/prepare_report.py", "from unit import task", []string{"--lang", "python"}},
+		{"cron", "daily-report", "cron/daily_report.py", "from unit import cron", []string{"--lang", "python", "--schedule", "0 9 * * *"}},
+		{"lifecycle", "audit", "lifecycle/audit.go", "package lifecycle", nil},
 	}
 	for _, item := range cases {
 		t.Run(item.kind, func(t *testing.T) {
-			stdout, _, err := executeForTest(
-				t, defaultSystem(), "add", item.kind, item.name, "--project", root,
-			)
+			args := append([]string{"add", item.kind, item.name, "--project", root}, item.extra...)
+			stdout, _, err := executeForTest(t, defaultSystem(), args...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -44,9 +43,6 @@ func TestAddResourcesBuildsUpMinimalAgent(t *testing.T) {
 			}
 		})
 	}
-	assertContainsAll(t, "added subagent model", string(mustReadTestFile(t, filepath.Join(root, "subagents", "researcher.py"))), []string{
-		"from harnest.model import LiteLLMModel", "model=LiteLLMModel.from_openai_environment()",
-	})
 
 	_, _, err := executeForTest(
 		t, defaultSystem(), "add", "tool", "customer-lookup", "--project", root,
@@ -73,13 +69,12 @@ func TestAddMCPScaffoldsAuthChoices(t *testing.T) {
 	assertContainsAll(t, "default MCP output", stdout, []string{
 		`Added mcp "orders"`, "export ORDERS_MCP_TOKEN", "harnest test .",
 	})
-	orders := string(mustReadTestFile(t, filepath.Join(root, "mcp", "orders.py")))
+	orders := string(mustReadTestFile(t, filepath.Join(root, "mcp", "orders.yaml")))
 	assertContainsAll(t, "default MCP source", orders, []string{
-		"from harnest.mcp import MCPClient",
-		"MCPClient.streamable_http(",
-		`"http://127.0.0.1:28081/mcp/orders"`,
-		`headers={"Authorization": "Bearer ${ORDERS_MCP_TOKEN}"}`,
-		`prefix="orders"`,
+		"transport: streamable_http",
+		"http://127.0.0.1:28081/mcp/orders",
+		"headersEnv:",
+		`Authorization: "Bearer ${ORDERS_MCP_TOKEN}"`,
 	})
 
 	_, _, err = executeForTest(
@@ -91,9 +86,9 @@ func TestAddMCPScaffoldsAuthChoices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	internal := string(mustReadTestFile(t, filepath.Join(root, "mcp", "internal.py")))
+	internal := string(mustReadTestFile(t, filepath.Join(root, "mcp", "internal.yaml")))
 	assertContainsAll(t, "custom MCP source", internal, []string{
-		"MCPClient.sse(", `headers={"X-API-Key": "${INTERNAL_KEY}"}`,
+		"transport: sse", `X-API-Key: "${INTERNAL_KEY}"`,
 	})
 
 	_, _, err = executeForTest(
@@ -103,8 +98,8 @@ func TestAddMCPScaffoldsAuthChoices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	public := string(mustReadTestFile(t, filepath.Join(root, "mcp", "public.py")))
-	if strings.Contains(public, "headers=") {
+	public := string(mustReadTestFile(t, filepath.Join(root, "mcp", "public.yaml")))
+	if strings.Contains(public, "headers:") {
 		t.Fatalf("unauthenticated MCP source unexpectedly contains headers:\n%s", public)
 	}
 
@@ -136,9 +131,16 @@ func TestAddResourceDefaultsToCurrentAgent(t *testing.T) {
 	if _, _, err := executeForTest(t, defaultSystem(), "add", "tool", "lookup"); err != nil {
 		t.Fatal(err)
 	}
-	source := string(mustReadTestFile(t, filepath.Join(root, "tools", "lookup.py")))
-	if !strings.Contains(source, "from harnest.agent import tool") {
-		t.Fatalf("generated tool uses a stale public import:\n%s", source)
+	source := string(mustReadTestFile(t, filepath.Join(root, "tools", "lookup.go")))
+	if !strings.Contains(source, "harnest.NewTool(") {
+		t.Fatalf("generated Go tool uses a stale API:\n%s", source)
+	}
+	if _, _, err := executeForTest(t, defaultSystem(), "add", "tool", "py_lookup", "--lang", "python"); err != nil {
+		t.Fatal(err)
+	}
+	pySource := string(mustReadTestFile(t, filepath.Join(root, "tools", "py_lookup.py")))
+	if !strings.Contains(pySource, "from unit import tool") {
+		t.Fatalf("generated Python tool uses a stale public import:\n%s", pySource)
 	}
 }
 
@@ -167,35 +169,19 @@ func TestAddResourceRejectsUnsafeNamesAndLinkedDirectories(t *testing.T) {
 	}
 }
 
-// TestAddResourceHonorsFrameworkOwnership avoids generating ignored resources.
+// TestAddResourceHonorsFrameworkOwnership rejects retired Python frameworks and modes.
 func TestAddResourceHonorsFrameworkOwnership(t *testing.T) {
 	advanced := filepath.Join(t.TempDir(), "advanced-agent")
 	if _, _, err := executeForTest(
 		t, defaultSystem(), "init", advanced, "--minimal", "--mode", "advanced",
-	); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := executeForTest(
-		t, defaultSystem(), "add", "tool", "lookup", "--project", advanced,
-	); err == nil || !strings.Contains(err.Error(), "requires managed mode") {
-		t.Fatalf("expected advanced ownership error, got %v", err)
-	}
-	if _, _, err := executeForTest(
-		t, defaultSystem(), "add", "mcp", "catalog", "--project", advanced,
-		"--url", "https://mcp.example.com/mcp",
-	); err == nil || !strings.Contains(err.Error(), "requires managed mode") {
-		t.Fatalf("expected advanced MCP ownership error, got %v", err)
+	); err == nil {
+		t.Fatal("expected --mode advanced to be rejected in pure-Go Harnest Loop")
 	}
 
 	langgraph := filepath.Join(t.TempDir(), "langgraph-agent")
 	if _, _, err := executeForTest(
 		t, defaultSystem(), "init", langgraph, "--minimal", "--framework", "langgraph",
-	); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := executeForTest(
-		t, defaultSystem(), "add", "subagent", "researcher", "--project", langgraph,
-	); err == nil || !strings.Contains(err.Error(), "explicit Graph nodes") {
-		t.Fatalf("expected LangGraph ownership error, got %v", err)
+	); err == nil {
+		t.Fatal("expected --framework langgraph to be rejected in pure-Go Harnest Loop")
 	}
 }

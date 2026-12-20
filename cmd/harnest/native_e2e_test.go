@@ -106,34 +106,6 @@ func assertMinimalBinaryColdStart(t *testing.T, tmp, llmURL string) {
 	}
 }
 
-// TestNativeEmbedPythonFlagOffline verifies --embed-python attaches a local CPython root without downloading.
-func TestNativeEmbedPythonFlagOffline(t *testing.T) {
-	pythonExe, ok := findExistingRepoPython()
-	if !ok {
-		t.Skip(".venv/bin/python not present")
-	}
-	tmp := t.TempDir()
-	agentDir := writeMinimalHybridCLIProject(t, tmp)
-	fakePyRoot := filepath.Join(tmp, "standalone-py")
-	writeFakeRelocatableCPython(t, fakePyRoot)
-
-	outBin := filepath.Join(tmp, "hybrid-embedded-binary")
-	t.Setenv("HARNEST_PYTHON", pythonExe)
-	runCLICommand(t, "compile", agentDir, "--output", outBin, "--format", "executable", "--embed-python", "--python-root", fakePyRoot)
-
-	raw, err := os.ReadFile(outBin + ".build-report.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var report map[string]any
-	if err := json.Unmarshal(raw, &report); err != nil {
-		t.Fatal(err)
-	}
-	if report["packaging"] != "embedded" || report["embeddedPython"] != true || report["pythonRequired"] != true {
-		t.Fatalf("unexpected --embed-python build report: %v", report)
-	}
-}
-
 // runCLICommand executes the Harnest Cobra CLI root command cleanly in tests.
 func runCLICommand(t *testing.T, args ...string) {
 	t.Helper()

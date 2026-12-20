@@ -39,19 +39,12 @@ const (
 	maxSymlinkCopyDepth         = 16
 )
 
-// isNativeGoBundle reports whether the bundle explicitly selects Fused's Go harnest-loop engine (beta).
-func isNativeGoBundle(bundle engine.Bundle) bool {
-	// Opt-in only: omitted spec.framework keeps resolving to the Python engine contract.
-	return bundle.Config.Spec.Framework.IsLoopEngine()
-}
-
 // compileNativeBundleDirectory emits agent-ir.json and runtime assets into output without downloading CPython.
 func (a *application) compileNativeBundleDirectory(
 	command *cobra.Command,
 	bundle engine.Bundle,
 	output string,
 	entrypoint string,
-	embedPython bool,
 ) (*agentir.Document, error) {
 	if err := os.MkdirAll(output, 0755); err != nil {
 		return nil, err
@@ -69,7 +62,7 @@ func (a *application) compileNativeBundleDirectory(
 	if err := a.compileNativeBuildUnits(command.Context(), bundle, output, doc, irPath); err != nil {
 		return nil, err
 	}
-	if err := applyPackagingAndCopySDK(doc, irPath, output, embedPython); err != nil {
+	if err := applyPackagingAndCopySDK(doc, output); err != nil {
 		return nil, err
 	}
 	return doc, nil
@@ -169,19 +162,13 @@ func fileExists(path string) bool {
 	return err == nil && !info.IsDir()
 }
 
-// applyPackagingAndCopySDK updates packaging metadata on disk and extracts embedded sdk/python/unit when needed.
-func applyPackagingAndCopySDK(doc *agentir.Document, irPath, output string, embedPython bool) error {
-	// Switch host packaging to embedded only when --embed-python was requested and Python is required.
-	if embedPython && doc.Runtime.Python.Required {
-		doc.Runtime.Python.Packaging = "embedded"
-		if err := writeIRFile(doc, irPath); err != nil {
-			return err
-		}
-	}
+// applyPackagingAndCopySDK extracts the embedded stdlib sdk/python/unit when Python units are declared.
+func applyPackagingAndCopySDK(doc *agentir.Document, output string) error {
+	// Skip extraction when no Python unit tools, tasks, cron jobs, or hooks are present.
 	if !doc.UnitKinds()["python_unit"] {
 		return nil
 	}
-	// Fail closed if the embedded stdlib unit SDK cannot be extracted into a Python-requiring bundle.
+	// Fail closed if the embedded stdlib unit SDK cannot be extracted into a Python-unit bundle.
 	if err := unitpy.ExtractTo(filepath.Join(output, "sdk", "python", "unit")); err != nil {
 		return fmt.Errorf("extract embedded Python unit SDK: %w", err)
 	}
@@ -385,11 +372,7 @@ func (a *application) compileNativeExecutable(
 	defer os.RemoveAll(temporary)
 
 	artifact := filepath.Join(temporary, "agent")
-	doc, err := a.compileNativeBundleDirectory(command, bundle, artifact, entrypoint, options.embedPython)
-	if err != nil {
-		return err
-	}
-	runtimeDir, err := a.stageOptionalEmbeddedPython(command, bundle.Directory, temporary, doc, options)
+	doc, err := a.compileNativeBundleDirectory(command, bundle, artifact, entrypoint)
 	if err != nil {
 		return err
 	}
@@ -397,61 +380,7 @@ func (a *application) compileNativeExecutable(
 	if err != nil {
 		return err
 	}
-	return a.writeAndSignNativeBinary(command, output, artifact, runtimeDir, doc, bundle.Config.Spec.Environment, goApp)
-}
-
-// stageOptionalEmbeddedPython bundles standalone CPython when --embed-python or packaging=embedded is set and Python is required.
-func (a *application) stageOptionalEmbeddedPython(
-	command *cobra.Command,
-	bundleDir string,
-	temporary string,
-	doc *agentir.Document,
-	options executableOptions,
-) (string, error) {
-	wantsEmbed := options.embedPython || doc.Runtime.Python.Packaging == "embedded"
-	if !wantsEmbed || !doc.Runtime.Python.Required {
-		return "", nil
-	}
-	staging := filepath.Join(temporary, "py-stage")
-	if err := os.MkdirAll(staging, 0755); err != nil {
-		return "", err
-	}
-	uv, cleanupUV, err := a.optionalPackUV(options.python)
-	if err != nil {
-		return "", err
-	}
-	defer cleanupUV()
-	payload, _, err := a.packInterpreter(command, uv, staging, resolvePythonMinor(doc.Runtime.Python.Version), options.python)
-	if err != nil {
-		return "", err
-	}
-	runtimeDir := filepath.Join(temporary, "runtime")
-	// Dereference CPython symlinks into real regular files so agentpack ZIP verification accepts them.
-	if err := copyTreeDereference(payload.Base, filepath.Join(runtimeDir, "python"), 0); err != nil {
-		return "", err
-	}
-	// Stage third-party dependencies from pyproject.toml when present alongside embedded CPython.
-	if err := a.stagePythonProjectDeps(command, bundleDir, runtimeDir, uv, options.python); err != nil {
-		return "", err
-	}
-	return runtimeDir, nil
-}
-
-// optionalPackUV locates uv only when neither --python-root nor --python-archive supplies CPython offline.
-func (a *application) optionalPackUV(python packPythonOptions) (string, func(), error) {
-	resolved := resolvePackPythonOptions(python, a.system.getenv)
-	if resolved.root != "" || resolved.archive != "" {
-		return "", func() {}, nil
-	}
-	return a.packUV()
-}
-
-// resolvePythonMinor returns a normalized Python minor version string, defaulting to 3.12.
-func resolvePythonMinor(version *string) string {
-	if version != nil && strings.TrimSpace(*version) != "" {
-		return strings.TrimSpace(*version)
-	}
-	return "3.12"
+	return a.writeAndSignNativeBinary(command, output, artifact, "", doc, bundle.Config.Spec.Environment, goApp)
 }
 
 // writeAndSignNativeBinary stages, signs, and atomically moves the executable into output.
@@ -708,7 +637,7 @@ func (a *application) serveNativeBundle(command *cobra.Command, bundle engine.Bu
 	}
 	defer cleanup()
 
-	doc, err := a.compileNativeBundleDirectory(command, bundle, artifact, "", false)
+	doc, err := a.compileNativeBundleDirectory(command, bundle, artifact, "")
 	// Surface IR or compiled-unit build errors before binding a network socket.
 	if err != nil {
 		return err
@@ -845,7 +774,7 @@ func (a *application) runNativeBundle(command *cobra.Command, bundle engine.Bund
 	}
 	defer cleanup()
 
-	doc, err := a.compileNativeBundleDirectory(command, bundle, artifact, "", false)
+	doc, err := a.compileNativeBundleDirectory(command, bundle, artifact, "")
 	if err != nil {
 		return err
 	}

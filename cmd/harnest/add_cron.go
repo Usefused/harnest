@@ -7,7 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"harnest.dev/harnest/engine"
-	"harnest.dev/harnest/internal/pysource"
+	"harnest.dev/harnest/internal/unitscaffold"
 )
 
 // newAddCronCommand creates one scheduled function without a separate task file.
@@ -63,22 +63,20 @@ Use --dynamic to set the schedule later with harnest.cron.create.`,
 	return command
 }
 
-// cronScaffoldForProject enables yaml and wasm cron scaffolds on native Go bundles without altering Python behavior.
+// cronScaffoldForProject selects the cron unit scaffold and enforces static schedules outside Python.
 func cronScaffoldForProject(project, schedule string, dynamic bool, language string) (agentResourceScaffold, error) {
+	// Only Python cron units support dynamic runtime scheduling without a fixed expression.
+	if dynamic && language != "python" {
+		return agentResourceScaffold{}, fmt.Errorf("--dynamic is only available for Python cron jobs; give a --schedule")
+	}
 	if language == "yaml" || language == "wasm" {
 		if !isNativeProjectRoot(project) {
 			return agentResourceScaffold{}, fmt.Errorf("--lang %s is only supported for native Go (harnest) bundles", language)
-		}
-		if dynamic {
-			return agentResourceScaffold{}, fmt.Errorf("--dynamic is only available for Python cron jobs; give a --schedule")
 		}
 		base := agentResourceScaffold{Kind: "cron", Directory: "cron"}
 		return nativeScaffoldForLanguage(base, language)
 	}
 	if language == "go" && isNativeProjectRoot(project) {
-		if dynamic {
-			return agentResourceScaffold{}, fmt.Errorf("--dynamic is only available for Python cron jobs; give a --schedule")
-		}
 		base := agentResourceScaffold{Kind: "cron", Directory: "cron"}
 		return nativeScaffoldForProjectLanguage(project, base, language, schedule)
 	}
@@ -106,5 +104,5 @@ func cronScaffold(schedule string, dynamic bool, language string) (agentResource
 
 // cronResourceSource keeps fixed and dynamic targets on the same task contract.
 func cronResourceSource(name, schedule string, dynamic bool) string {
-	return pysource.Render("add/cron.py.tmpl", map[string]any{"Name": name, "Schedule": schedule, "Dynamic": dynamic})
+	return unitscaffold.Render("add/cron.py.tmpl", map[string]any{"Name": name, "Schedule": schedule, "Dynamic": dynamic})
 }
