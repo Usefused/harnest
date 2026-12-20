@@ -2,8 +2,7 @@
 package harnest
 
 import (
-	"bytes"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -25,6 +24,34 @@ type Sandbox = unit.Sandbox
 
 // SandboxFile represents an input or output file exchanged with a Sandbox run.
 type SandboxFile = unit.SandboxFile
+
+// Retryable marks err as a transient failure eligible for task or cron retry backoff.
+func Retryable(err error) error {
+	return unit.Retryable(err)
+}
+
+// RetryableError aliases Retryable so folder unit authors never need to import sdk/go/unit.
+func RetryableError(err error) error {
+	return unit.Retryable(err)
+}
+
+// NonRetryable marks err as a permanent failure that will not be retried automatically.
+func NonRetryable(err error) error {
+	// Preserve nil errors without wrapping.
+	if err == nil {
+		return nil
+	}
+	// Strip any inner retryable marker so unit protocol reporting treats the failure as permanent.
+	if unit.IsRetryable(err) {
+		return errors.New(err.Error())
+	}
+	return err
+}
+
+// IsRetryable reports whether err (or a wrapped cause) was marked transient via Retryable.
+func IsRetryable(err error) bool {
+	return unit.IsRetryable(err)
+}
 
 // NewTool declares a folder-discovered Go tool (`tools/<name>.go`) whose name and fallback description come from the file and doc comment.
 func NewTool[In any](fn func(*Ctx, In) (any, error)) *ToolDef {
@@ -194,12 +221,13 @@ func MustBindFolderUnit(agentID, kind, name, doc string, def any) {
 	}
 }
 
-// BindFolderUnit binds a discovered folder Go unit (*ToolDef, *TaskDef, *CronDef, *HookUnitDef, or *unit.Definition) onto r.
+// BindFolderUnit binds a discovered native folder Go unit (*ToolDef, *TaskDef, *CronDef, or *HookUnitDef) onto r.
 func (r *Registry) BindFolderUnit(agentID, kind, name, doc string, def any) error {
 	// Reject nil registries or empty unit names.
 	if r == nil || strings.TrimSpace(name) == "" {
 		return fmt.Errorf("harnest: invalid folder unit binding %q", name)
 	}
+	// Dispatch native Go folder definitions by their concrete authoring builder type.
 	switch v := def.(type) {
 	case *ToolDef:
 		return r.bindFolderTool(agentID, kind, name, doc, v)
@@ -209,11 +237,19 @@ func (r *Registry) BindFolderUnit(agentID, kind, name, doc string, def any) erro
 		return r.bindFolderCron(kind, name, doc, v)
 	case *HookUnitDef:
 		return r.bindFolderHook(kind, name, doc, v)
-	case *unit.Definition:
-		return r.bindLegacyUnitDefinition(agentID, kind, name, doc, v)
 	default:
 		return fmt.Errorf("harnest: %s %q has unsupported Go unit type %T", kind, name, def)
 	}
+}
+
+// resolveFolderUnitDesc selects explicit description, doc comment, or unit name and syncs server-backed units.
+func resolveFolderUnitDesc(explicit, doc, name string, u *unit.Definition) string {
+	desc := nonEmptyText(explicit, nonEmptyText(doc, name))
+	// Ensure server-backed unit definitions carry a non-empty description for describe checks.
+	if u != nil {
+		u.Description(desc)
+	}
+	return desc
 }
 
 // bindFolderTool validates kind=="tool", populates name/description, registers t, and records folder attachment.
@@ -224,11 +260,7 @@ func (r *Registry) bindFolderTool(agentID, kind, name, doc string, t *ToolDef) e
 	}
 	key := r.chooseFolderToolKey(agentID, name)
 	t.name = key
-	t.description = nonEmptyText(t.description, nonEmptyText(doc, name))
-	// Ensure the underlying unit definition carries a non-empty description for describe checks.
-	if t.unitDef != nil {
-		t.unitDef.Description(t.description)
-	}
+	t.description = resolveFolderUnitDesc(t.description, doc, name, t.unitDef)
 	r.RegisterTool(t)
 	r.recordFolderToolAttachment(agentID, key)
 	return nil
@@ -237,18 +269,19 @@ func (r *Registry) bindFolderTool(agentID, kind, name, doc string, t *ToolDef) e
 // chooseFolderToolKey disambiguates subagent folder tools when a root tool already uses the same name.
 func (r *Registry) chooseFolderToolKey(agentID, name string) string {
 	trimmedAgent := strings.TrimSpace(agentID)
+	trimmedName := strings.TrimSpace(name)
 	// Root-level tools always keep their exact stem name.
 	if trimmedAgent == "" {
-		return strings.TrimSpace(name)
+		return trimmedName
 	}
 	r.mu.RLock()
-	_, exists := r.tools[strings.TrimSpace(name)]
+	_, exists := r.tools[trimmedName]
 	r.mu.RUnlock()
 	// Prefix subagent tool key only when it collides with an existing tool registration.
 	if exists {
-		return trimmedAgent + "_" + strings.TrimSpace(name)
+		return trimmedAgent + "_" + trimmedName
 	}
-	return strings.TrimSpace(name)
+	return trimmedName
 }
 
 // recordFolderToolAttachment remembers folder-discovered tools for root or subagent attachment during IR synthesis.
@@ -261,6 +294,7 @@ func (r *Registry) recordFolderToolAttachment(agentID, toolKey string) {
 		r.folderTools = appendUniqueNonEmpty(r.folderTools, toolKey)
 		return
 	}
+	// Allocate subagent attachment map lazily on first subagent tool binding.
 	if r.subagentTools == nil {
 		r.subagentTools = make(map[string][]string)
 	}
@@ -274,11 +308,7 @@ func (r *Registry) bindFolderTask(kind, name, doc string, t *TaskDef) error {
 		return fmt.Errorf("harnest: tasks/%s.go must declare a task (got %s)", name, kind)
 	}
 	t.name = strings.TrimSpace(name)
-	t.description = nonEmptyText(t.description, nonEmptyText(doc, name))
-	// Ensure backing unit carries non-empty description.
-	if t.unitDef != nil {
-		t.unitDef.Description(t.description)
-	}
+	t.description = resolveFolderUnitDesc(t.description, doc, name, t.unitDef)
 	r.RegisterTask(t)
 	return nil
 }
@@ -290,11 +320,7 @@ func (r *Registry) bindFolderCron(kind, name, doc string, c *CronDef) error {
 		return fmt.Errorf("harnest: cron/%s.go must declare a cron schedule (got %s)", name, kind)
 	}
 	c.name = strings.TrimSpace(name)
-	c.description = nonEmptyText(c.description, nonEmptyText(doc, name))
-	// Sync description onto inline cron unit definitions.
-	if c.unitDef != nil {
-		c.unitDef.Description(c.description)
-	}
+	c.description = resolveFolderUnitDesc(c.description, doc, name, c.unitDef)
 	r.RegisterCron(c)
 	return nil
 }
@@ -306,11 +332,7 @@ func (r *Registry) bindFolderHook(kind, name, doc string, h *HookUnitDef) error 
 		return fmt.Errorf("harnest: hooks/%s.go must declare a hook (got %s)", name, kind)
 	}
 	h.name = strings.TrimSpace(name)
-	h.description = nonEmptyText(h.description, nonEmptyText(doc, name))
-	// Sync description onto backing hook unit definitions.
-	if h.unitDef != nil {
-		h.unitDef.Description(h.description)
-	}
+	h.description = resolveFolderUnitDesc(h.description, doc, name, h.unitDef)
 	r.RegisterHookUnit(h)
 	return nil
 }
@@ -323,142 +345,9 @@ func (r *Registry) RegisterHookUnit(h *HookUnitDef) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// Allocate hookUnits map lazily on first registration.
 	if r.hookUnits == nil {
 		r.hookUnits = make(map[string]*HookUnitDef)
 	}
 	r.hookUnits[h.name] = h
-}
-
-type describedLegacyUnit struct {
-	Name        string         `json:"name"`
-	Kind        string         `json:"kind"`
-	Description string         `json:"description"`
-	InputSchema map[string]any `json:"input_schema"`
-	Options     struct {
-		Approval                 string `json:"approval"`
-		OnDeny                   string `json:"on_deny"`
-		Durable                  bool   `json:"durable"`
-		TimeoutSeconds           int    `json:"timeout_seconds"`
-		ClientTool               bool   `json:"client_tool"`
-		Permission               string `json:"permission"`
-		PrivateInput             bool   `json:"private_input"`
-		ApprovalTimeoutSeconds   int    `json:"approval_timeout_seconds"`
-		ClientToolTimeoutSeconds int    `json:"client_tool_timeout_seconds"`
-		Queue                    string `json:"queue"`
-		MaxRetries               int    `json:"max_retries"`
-		Schedule                 string `json:"schedule"`
-	} `json:"options"`
-}
-
-// inspectLegacyUnitDefinition runs an in-memory unit.Serve describe call to extract metadata and validate def.
-func inspectLegacyUnitDefinition(name, doc string, def *unit.Definition) (describedLegacyUnit, error) {
-	// Reject nil *unit.Definition pointers upfront.
-	if def == nil {
-		return describedLegacyUnit{}, fmt.Errorf("harnest: unit %q is nil", name)
-	}
-	reg := unit.Named(name, def).WithDoc(nonEmptyText(doc, name))
-	in := bytes.NewReader([]byte(`{"v":1,"id":"1","op":"describe"}` + "\n"))
-	var out bytes.Buffer
-	// Execute unit.Serve purely in memory with zero OS pipes or subprocesses.
-	if err := unit.Serve(in, &out, nil, reg); err != nil {
-		return describedLegacyUnit{}, err
-	}
-	var env struct {
-		Describe *struct {
-			Units []describedLegacyUnit `json:"units"`
-		} `json:"describe"`
-		Failed *struct {
-			Message string `json:"message"`
-		} `json:"failed"`
-	}
-	if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &env); err != nil {
-		return describedLegacyUnit{}, fmt.Errorf("harnest: decode unit %q metadata: %w", name, err)
-	}
-	// Surface declaration validation errors reported by sdk/go/unit.
-	if env.Failed != nil {
-		return describedLegacyUnit{}, fmt.Errorf("harnest: %s", env.Failed.Message)
-	}
-	if env.Describe == nil || len(env.Describe.Units) != 1 {
-		return describedLegacyUnit{}, fmt.Errorf("harnest: unit %q returned no descriptor", name)
-	}
-	return env.Describe.Units[0], nil
-}
-
-// bindLegacyUnitDefinition promotes a sdk/go/unit *unit.Definition into a native in-process Registry entry.
-func (r *Registry) bindLegacyUnitDefinition(agentID, expectedKind, name, doc string, def *unit.Definition) error {
-	meta, err := inspectLegacyUnitDefinition(name, doc, def)
-	// Abort if unit validation or metadata inspection failed.
-	if err != nil {
-		return err
-	}
-	// Enforce folder-to-unit-kind correspondence (e.g. tools/*.go must declare unit.Tool).
-	if meta.Kind != expectedKind {
-		return fmt.Errorf("harnest: %s/%s.go declares %s instead of %s", expectedKind, name, meta.Kind, expectedKind)
-	}
-	return r.registerPromotedLegacyUnit(agentID, name, def, meta)
-}
-
-// registerPromotedLegacyUnit converts validated legacy unit metadata into a native ToolDef, TaskDef, CronDef, or HookUnitDef.
-func (r *Registry) registerPromotedLegacyUnit(agentID, name string, def *unit.Definition, meta describedLegacyUnit) error {
-	timeout := time.Duration(meta.Options.TimeoutSeconds) * time.Second
-	switch meta.Kind {
-	case "tool":
-		key := r.chooseFolderToolKey(agentID, name)
-		var unitPtr *unit.Definition
-		// Keep server-side unitDef only for non-client tools.
-		if !meta.Options.ClientTool {
-			unitPtr = def
-		}
-		r.RegisterTool(&ToolDef{
-			name:                   key,
-			description:            meta.Description,
-			inputSchema:            meta.InputSchema,
-			approval:               meta.Options.Approval,
-			onDeny:                 meta.Options.OnDeny,
-			durable:                meta.Options.Durable,
-			timeout:                timeout,
-			clientTool:             meta.Options.ClientTool,
-			privateInput:           meta.Options.PrivateInput,
-			permission:             meta.Options.Permission,
-			approvalTimeoutSeconds: meta.Options.ApprovalTimeoutSeconds,
-			clientToolTimeoutSecs:  meta.Options.ClientToolTimeoutSeconds,
-			unitDef:                unitPtr,
-		})
-		r.recordFolderToolAttachment(agentID, key)
-		return nil
-	case "task":
-		r.RegisterTask(&TaskDef{
-			name:        name,
-			description: meta.Description,
-			inputSchema: meta.InputSchema,
-			queue:       nonEmptyText(meta.Options.Queue, "default"),
-			maxRetries:  meta.Options.MaxRetries,
-			durable:     meta.Options.Durable,
-			timeout:     timeout,
-			unitDef:     def,
-		})
-		return nil
-	case "cron":
-		r.RegisterCron(&CronDef{
-			name:        name,
-			description: meta.Description,
-			schedule:    meta.Options.Schedule,
-			queue:       nonEmptyText(meta.Options.Queue, "default"),
-			maxRetries:  meta.Options.MaxRetries,
-			durable:     meta.Options.Durable,
-			timeout:     timeout,
-			unitDef:     def,
-		})
-		return nil
-	case "hook":
-		r.RegisterHookUnit(&HookUnitDef{
-			name:        name,
-			description: meta.Description,
-			timeout:     timeout,
-			unitDef:     def,
-		})
-		return nil
-	default:
-		return fmt.Errorf("harnest: unsupported unit kind %q", meta.Kind)
-	}
 }

@@ -1,7 +1,7 @@
-// Tool defer_task queues background_note using the unit effect protocol.
+// Tool defer_task queues background_note using the native Harnest effect protocol.
 package tools
 
-import "github.com/usefused/harnest/sdk/go/unit"
+import "github.com/usefused/harnest/sdk/go/harnest"
 
 // DeferTaskInput carries the note text forwarded to the background task.
 type DeferTaskInput struct {
@@ -9,7 +9,7 @@ type DeferTaskInput struct {
 }
 
 // DeferTask asks Harnest to queue background_note after this tool succeeds.
-var DeferTask = unit.Tool(func(ctx *unit.Ctx, in DeferTaskInput) (any, error) {
+var DeferTask = harnest.NewTool(func(ctx *harnest.Ctx, in DeferTaskInput) (any, error) {
 	ctx.DeferTask("background_note", map[string]string{"note": in.Note})
 	return map[string]string{"status": "queued"}, nil
 })

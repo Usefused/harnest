@@ -132,16 +132,9 @@ func (ac *AgentContext) Finish(result any) {
 
 // SetServerStateDelta merges server-private state updates into ac.ServerStateDelta.
 func (ac *AgentContext) SetServerStateDelta(delta map[string]any) {
-	// Ignore nil receivers or empty delta maps.
-	if ac == nil || len(delta) == 0 {
-		return
-	}
-	// Initialize ServerStateDelta lazily before writing keys.
-	if ac.ServerStateDelta == nil {
-		ac.ServerStateDelta = make(map[string]any, len(delta))
-	}
-	for k, v := range delta {
-		ac.ServerStateDelta[k] = v
+	// Guard against nil receivers before merging server-state deltas.
+	if ac != nil {
+		mergeIntoAnyMap(&ac.ServerStateDelta, delta)
 	}
 }
 
@@ -337,15 +330,9 @@ func (r *ModelCallResponse) Finish(result any) {
 
 // SetServerStateDelta merges server-private state updates into r.ServerStateDelta.
 func (r *ModelCallResponse) SetServerStateDelta(delta map[string]any) {
-	// Ignore nil receivers or empty delta maps.
-	if r == nil || len(delta) == 0 {
-		return
-	}
-	if r.ServerStateDelta == nil {
-		r.ServerStateDelta = make(map[string]any, len(delta))
-	}
-	for k, v := range delta {
-		r.ServerStateDelta[k] = v
+	// Guard against nil receivers before merging server-state deltas.
+	if r != nil {
+		mergeIntoAnyMap(&r.ServerStateDelta, delta)
 	}
 }
 
@@ -396,15 +383,9 @@ func (tc *ToolHookContext) Finish(result any) {
 
 // SetServerStateDelta merges server-private state updates into tc.ServerStateDelta.
 func (tc *ToolHookContext) SetServerStateDelta(delta map[string]any) {
-	// Ignore nil receivers or empty delta maps.
-	if tc == nil || len(delta) == 0 {
-		return
-	}
-	if tc.ServerStateDelta == nil {
-		tc.ServerStateDelta = make(map[string]any, len(delta))
-	}
-	for k, v := range delta {
-		tc.ServerStateDelta[k] = v
+	// Guard against nil receivers before merging server-state deltas.
+	if tc != nil {
+		mergeIntoAnyMap(&tc.ServerStateDelta, delta)
 	}
 }
 
@@ -577,20 +558,14 @@ type Registry struct {
 	hooks                    map[string][]registeredHook
 	nextSeq                  int
 	models                   map[string]*Model
-	modelOrder               []string
 	tools                    map[string]*ToolDef
-	toolOrder                []string
 	tasks                    map[string]*TaskDef
-	taskOrder                []string
 	crons                    map[string]*CronDef
-	cronOrder                []string
 	hookUnits                map[string]*HookUnitDef
 	folderTools              []string
 	subagentTools            map[string][]string
 	mcpServers               map[string]*MCPServer
-	mcpOrder                 []string
 	extensions               map[string]*Extension
-	extensionOrder           []string
 	subagents                map[string]*Agent
 	sessionStore             SessionStore
 	protectedStateKeys       []string
@@ -664,12 +639,7 @@ func (r *Registry) RegisterModel(m *Model) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	id := m.ID()
-	// Track insertion order once per unique model ID.
-	if _, exists := r.models[id]; !exists {
-		r.modelOrder = append(r.modelOrder, id)
-	}
-	r.models[id] = m
+	r.models[m.ID()] = m
 }
 
 // RegisterTool records a ToolDef in the registry for IR emission and --serve-app execution.
@@ -680,10 +650,6 @@ func (r *Registry) RegisterTool(t *ToolDef) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	// Track deterministic insertion order for unique tool names.
-	if _, exists := r.tools[t.name]; !exists {
-		r.toolOrder = append(r.toolOrder, t.name)
-	}
 	r.tools[t.name] = t
 }
 
@@ -695,10 +661,6 @@ func (r *Registry) RegisterTask(t *TaskDef) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	// Track deterministic insertion order for unique task names.
-	if _, exists := r.tasks[t.name]; !exists {
-		r.taskOrder = append(r.taskOrder, t.name)
-	}
 	r.tasks[t.name] = t
 }
 
@@ -710,10 +672,6 @@ func (r *Registry) RegisterCron(c *CronDef) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	// Track deterministic insertion order for unique cron names.
-	if _, exists := r.crons[c.name]; !exists {
-		r.cronOrder = append(r.cronOrder, c.name)
-	}
 	r.crons[c.name] = c
 }
 
@@ -725,10 +683,6 @@ func (r *Registry) RegisterMCPServer(s *MCPServer) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	// Track deterministic insertion order for unique server names.
-	if _, exists := r.mcpServers[s.name]; !exists {
-		r.mcpOrder = append(r.mcpOrder, s.name)
-	}
 	r.mcpServers[s.name] = s
 }
 
@@ -746,10 +700,6 @@ func (r *Registry) RegisterExtension(ext *Extension) {
 func (r *Registry) storeExtensionEntry(ext *Extension) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	// Record unique extension order before releasing lock for contribution callbacks.
-	if _, exists := r.extensions[ext.name]; !exists {
-		r.extensionOrder = append(r.extensionOrder, ext.name)
-	}
 	r.extensions[ext.name] = ext
 	for _, sub := range ext.subagents {
 		// Index named subagents so manifest compilation includes contributed subagents.
@@ -820,6 +770,29 @@ func (r *Registry) addHook(phase string, opts []HookOption, fn hookListenerFunc)
 	})
 }
 
+// addUnaryHook registers a non-nil single-context lifecycle callback on phase.
+func addUnaryHook[C any](r *Registry, phase string, opts []HookOption, fn func(context.Context, C) error, run func(context.Context, *hookRunState, func(context.Context, C) error) error) {
+	// Ignore nil callbacks so callers never register empty listeners.
+	if fn == nil {
+		return
+	}
+	r.addHook(phase, opts, func(ctx context.Context, st *hookRunState) error {
+		return run(ctx, st, fn)
+	})
+}
+
+// addErrorHook registers a non-nil error-observer lifecycle callback on phase using payload["error"].
+func addErrorHook[C any](r *Registry, phase string, opts []HookOption, fn func(context.Context, C, error) error, build func(*hookRunState) C, fallback string) {
+	// Ignore nil error observers so callers never register empty listeners.
+	if fn == nil {
+		return
+	}
+	r.addHook(phase, opts, func(ctx context.Context, st *hookRunState) error {
+		msg := stringFromMap(st.req.Payload, "error")
+		return fn(ctx, build(st), errors.New(nonEmptyText(msg, fallback)))
+	})
+}
+
 // OnAuthenticate registers an authentication listener returning caller identity, claims, and ephemeral credentials.
 func (r *Registry) OnAuthenticate(fn func(ctx context.Context, req AuthRequest) (*AuthPrincipal, error), opts ...HookOption) {
 	// Guard against nil callbacks.
@@ -833,24 +806,12 @@ func (r *Registry) OnAuthenticate(fn func(ctx context.Context, req AuthRequest) 
 
 // BeforeAgent registers a listener invoked before an agent turn begins (phase "before_invoke").
 func (r *Registry) BeforeAgent(fn func(ctx context.Context, ac *AgentContext) error, opts ...HookOption) {
-	// Guard against nil callbacks.
-	if fn == nil {
-		return
-	}
-	r.addHook(PhaseBeforeInvoke, opts, func(ctx context.Context, st *hookRunState) error {
-		return runAgentHook(ctx, st, fn)
-	})
+	addUnaryHook(r, PhaseBeforeInvoke, opts, fn, runAgentHook)
 }
 
 // AfterAgent registers a listener invoked after an agent turn completes (phase "after_invoke").
 func (r *Registry) AfterAgent(fn func(ctx context.Context, ac *AgentContext) error, opts ...HookOption) {
-	// Guard against nil callbacks.
-	if fn == nil {
-		return
-	}
-	r.addHook(PhaseAfterInvoke, opts, func(ctx context.Context, st *hookRunState) error {
-		return runAgentHook(ctx, st, fn)
-	})
+	addUnaryHook(r, PhaseAfterInvoke, opts, fn, runAgentHook)
 }
 
 // OnEvent registers a listener for incremental streaming events (return DropEvent to omit an event).
@@ -921,123 +882,57 @@ func (r *Registry) HookCount(phase string) int {
 
 // OnModelError registers a listener invoked when a model step fails.
 func (r *Registry) OnModelError(fn func(ctx context.Context, mc ModelContext, modelErr error) error, opts ...HookOption) {
-	// Guard against nil callbacks.
-	if fn == nil {
-		return
-	}
-	r.addHook(PhaseOnModelError, opts, func(ctx context.Context, st *hookRunState) error {
-		return runOnModelErrorHook(ctx, st, fn)
-	})
+	addErrorHook(r, PhaseOnModelError, opts, fn, buildModelContext, "model error")
 }
 
 // BeforeTool registers a listener invoked before each tool execution.
 func (r *Registry) BeforeTool(fn func(ctx context.Context, tc *ToolHookContext) error, opts ...HookOption) {
-	// Guard against nil callbacks.
-	if fn == nil {
-		return
-	}
-	r.addHook(PhaseBeforeTool, opts, func(ctx context.Context, st *hookRunState) error {
-		return runToolHook(ctx, st, fn)
-	})
+	addUnaryHook(r, PhaseBeforeTool, opts, fn, runToolHook)
 }
 
 // AfterTool registers a listener invoked after a tool execution completes without error.
 func (r *Registry) AfterTool(fn func(ctx context.Context, tc *ToolHookContext) error, opts ...HookOption) {
-	// Guard against nil callbacks.
-	if fn == nil {
-		return
-	}
-	r.addHook(PhaseAfterTool, opts, func(ctx context.Context, st *hookRunState) error {
-		return runToolHook(ctx, st, fn)
-	})
+	addUnaryHook(r, PhaseAfterTool, opts, fn, runToolHook)
 }
 
 // OnToolError registers a listener invoked when a tool execution fails.
 func (r *Registry) OnToolError(fn func(ctx context.Context, tc *ToolHookContext, toolErr error) error, opts ...HookOption) {
-	// Guard against nil callbacks.
-	if fn == nil {
-		return
-	}
-	r.addHook(PhaseOnToolError, opts, func(ctx context.Context, st *hookRunState) error {
-		return runToolErrorHook(ctx, st, fn)
-	})
+	addErrorHook(r, PhaseOnToolError, opts, fn, buildToolHookContext, "tool error")
 }
 
 // BeforeMCP registers a listener invoked before calling a remote MCP tool.
 func (r *Registry) BeforeMCP(fn func(ctx context.Context, mc *MCPHookContext) error, opts ...HookOption) {
-	// Guard against nil callbacks.
-	if fn == nil {
-		return
-	}
-	r.addHook(PhaseBeforeMCP, opts, func(ctx context.Context, st *hookRunState) error {
-		return runMCPHook(ctx, st, fn)
-	})
+	addUnaryHook(r, PhaseBeforeMCP, opts, fn, runMCPHook)
 }
 
 // AfterMCP registers a listener invoked after a remote MCP tool call succeeds.
 func (r *Registry) AfterMCP(fn func(ctx context.Context, mc *MCPHookContext) error, opts ...HookOption) {
-	// Guard against nil callbacks.
-	if fn == nil {
-		return
-	}
-	r.addHook(PhaseAfterMCP, opts, func(ctx context.Context, st *hookRunState) error {
-		return runMCPHook(ctx, st, fn)
-	})
+	addUnaryHook(r, PhaseAfterMCP, opts, fn, runMCPHook)
 }
 
 // OnMCPError registers a listener invoked when a remote MCP operation fails.
 func (r *Registry) OnMCPError(fn func(ctx context.Context, mc *MCPHookContext, mcpErr error) error, opts ...HookOption) {
-	// Guard against nil callbacks.
-	if fn == nil {
-		return
-	}
-	r.addHook(PhaseOnMCPError, opts, func(ctx context.Context, st *hookRunState) error {
-		return runMCPErrorHook(ctx, st, fn)
-	})
+	addErrorHook(r, PhaseOnMCPError, opts, fn, buildMCPHookContext, "mcp error")
 }
 
 // HTTPScope registers an outer HTTP request scope listener (phase "http_scope").
 func (r *Registry) HTTPScope(fn func(ctx context.Context, hc *HTTPHookContext) error, opts ...HookOption) {
-	// Guard against nil callbacks.
-	if fn == nil {
-		return
-	}
-	r.addHook(PhaseHTTPScope, opts, func(ctx context.Context, st *hookRunState) error {
-		return runHTTPHook(ctx, st, fn)
-	})
+	addUnaryHook(r, PhaseHTTPScope, opts, fn, runHTTPHook)
 }
 
 // BeforeHTTP registers an HTTP middleware listener invoked before handling server requests (phase "before_http").
 func (r *Registry) BeforeHTTP(fn func(ctx context.Context, hc *HTTPHookContext) error, opts ...HookOption) {
-	// Guard against nil callbacks.
-	if fn == nil {
-		return
-	}
-	r.addHook(PhaseBeforeHTTP, opts, func(ctx context.Context, st *hookRunState) error {
-		return runHTTPHook(ctx, st, fn)
-	})
+	addUnaryHook(r, PhaseBeforeHTTP, opts, fn, runHTTPHook)
 }
 
 // AfterHTTP registers an HTTP middleware listener invoked after handling server requests (phase "after_http").
 func (r *Registry) AfterHTTP(fn func(ctx context.Context, hc *HTTPHookContext) error, opts ...HookOption) {
-	// Guard against nil callbacks.
-	if fn == nil {
-		return
-	}
-	r.addHook(PhaseAfterHTTP, opts, func(ctx context.Context, st *hookRunState) error {
-		return runHTTPHook(ctx, st, fn)
-	})
+	addUnaryHook(r, PhaseAfterHTTP, opts, fn, runHTTPHook)
 }
 
 // OnHTTPError registers an HTTP error observer listener (phase "on_http_error").
 func (r *Registry) OnHTTPError(fn func(ctx context.Context, hc *HTTPHookContext, httpErr error) error, opts ...HookOption) {
-	// Guard against nil callbacks.
-	if fn == nil {
-		return
-	}
-	r.addHook(PhaseOnHTTPError, opts, func(ctx context.Context, st *hookRunState) error {
-		return runHTTPErrorHook(ctx, st, fn)
-	})
+	addErrorHook(r, PhaseOnHTTPError, opts, fn, buildHTTPHookContext, "http error")
 }
 
 // HTTPAgentPrincipal registers a listener that derives runtime agent permissions for built-in HTTP invocation routes.
@@ -1064,68 +959,32 @@ func (r *Registry) HTTPAgentRuntimePrincipal(fn func(ctx context.Context, hc *HT
 
 // BeforeCreateSession registers a listener that can mutate ServerState, StateDelta, Hidden, and TTLSeconds on new sessions.
 func (r *Registry) BeforeCreateSession(fn func(ctx context.Context, req *SessionCreateHookRequest) error, opts ...HookOption) {
-	// Guard against nil callbacks.
-	if fn == nil {
-		return
-	}
-	r.addHook(PhaseBeforeCreateSession, opts, func(ctx context.Context, st *hookRunState) error {
-		return runSessionCreateHook(ctx, st, fn)
-	})
+	addUnaryHook(r, PhaseBeforeCreateSession, opts, fn, runSessionCreateHook)
 }
 
 // BeforeListSessions registers a listener that can mutate IncludeHidden on tenant session list queries.
 func (r *Registry) BeforeListSessions(fn func(ctx context.Context, q *SessionListHookQuery) error, opts ...HookOption) {
-	// Guard against nil callbacks.
-	if fn == nil {
-		return
-	}
-	r.addHook(PhaseBeforeListSessions, opts, func(ctx context.Context, st *hookRunState) error {
-		return runSessionListHook(ctx, st, fn)
-	})
+	addUnaryHook(r, PhaseBeforeListSessions, opts, fn, runSessionListHook)
 }
 
 // OnSessionCreated registers a post-commit observer invoked after a new session is persisted (phase "session_created").
 func (r *Registry) OnSessionCreated(fn func(ctx context.Context, req *SessionCreateHookRequest) error, opts ...HookOption) {
-	// Guard against nil callbacks.
-	if fn == nil {
-		return
-	}
-	r.addHook(PhaseSessionCreated, opts, func(ctx context.Context, st *hookRunState) error {
-		return runSessionCreateHook(ctx, st, fn)
-	})
+	addUnaryHook(r, PhaseSessionCreated, opts, fn, runSessionCreateHook)
 }
 
 // BeforeFeedback registers a listener invoked before persisting user feedback (phase "feedback_before").
 func (r *Registry) BeforeFeedback(fn func(ctx context.Context, fc *FeedbackHookContext) error, opts ...HookOption) {
-	// Guard against nil callbacks.
-	if fn == nil {
-		return
-	}
-	r.addHook(PhaseFeedbackBefore, opts, func(ctx context.Context, st *hookRunState) error {
-		return runFeedbackHook(ctx, st, fn)
-	})
+	addUnaryHook(r, PhaseFeedbackBefore, opts, fn, runFeedbackHook)
 }
 
 // AfterFeedback registers a listener invoked after user feedback is saved (phase "feedback_after").
 func (r *Registry) AfterFeedback(fn func(ctx context.Context, fc *FeedbackHookContext) error, opts ...HookOption) {
-	// Guard against nil callbacks.
-	if fn == nil {
-		return
-	}
-	r.addHook(PhaseFeedbackAfter, opts, func(ctx context.Context, st *hookRunState) error {
-		return runFeedbackHook(ctx, st, fn)
-	})
+	addUnaryHook(r, PhaseFeedbackAfter, opts, fn, runFeedbackHook)
 }
 
 // OnFeedbackError registers a listener invoked when feedback processing fails (phase "feedback_on_error").
 func (r *Registry) OnFeedbackError(fn func(ctx context.Context, fc *FeedbackHookContext, fbErr error) error, opts ...HookOption) {
-	// Guard against nil callbacks.
-	if fn == nil {
-		return
-	}
-	r.addHook(PhaseFeedbackOnError, opts, func(ctx context.Context, st *hookRunState) error {
-		return runFeedbackErrorHook(ctx, st, fn)
-	})
+	addErrorHook(r, PhaseFeedbackOnError, opts, fn, buildFeedbackHookContext, "feedback error")
 }
 
 // OnlineEval registers an online evaluation scorer returning metric scores for completed responses (phase "online_eval").
@@ -1327,4 +1186,19 @@ func cloneAnyMap(src map[string]any) map[string]any {
 		dst[k] = v
 	}
 	return dst
+}
+
+// mergeIntoAnyMap copies non-empty delta entries into *dst, allocating *dst lazily on first write.
+func mergeIntoAnyMap(dst *map[string]any, delta map[string]any) {
+	// Skip allocation when no updates were provided.
+	if dst == nil || len(delta) == 0 {
+		return
+	}
+	// Allocate target map lazily before writing keys.
+	if *dst == nil {
+		*dst = make(map[string]any, len(delta))
+	}
+	for k, v := range delta {
+		(*dst)[k] = v
+	}
 }

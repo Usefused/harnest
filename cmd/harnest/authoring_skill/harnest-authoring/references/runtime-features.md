@@ -131,5 +131,5 @@ reaper lazily when an expiring session or default TTL exists.
 - Run `harnest runtime build --prune headless` to strip desktop/dev/UI bloat
   from portable runtimes while preserving package metadata.
 - Declare private non-model-visible callbacks in compiled units using
-  `kind: "hook"` (`unit.Hook` in Go `hooks/` or `hooks/*.unit`) and invoke them
-  from Python via `harnest.units`.
+  `kind: "hook"` (`harnest.NewHook` from `github.com/usefused/harnest/sdk/go/harnest`
+  in Go `hooks/`, or `hooks/*.unit`) and invoke them via `harnest.units`.

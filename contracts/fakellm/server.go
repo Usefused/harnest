@@ -60,19 +60,6 @@ func (s *Server) Reset() {
 	s.consumed = map[int]bool{}
 }
 
-// WaitForRequests blocks until at least n requests arrived or the timeout elapses.
-func (s *Server) WaitForRequests(n int, timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		// Poll the recorder; the engine calls the model asynchronously.
-		if len(s.Requests()) >= n {
-			return true
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	return len(s.Requests()) >= n
-}
-
 // serve handles one HTTP request from the engine.
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	// Only chat completions are modelled; model listings answer with an empty list.

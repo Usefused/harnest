@@ -539,12 +539,15 @@ func applyIRBindDefaults(cfg *nativeServeFlags, srv agentir.ServerRuntimeSpec) {
 
 // applyIRLimitDefaults copies concurrency, body size limit, and request timeout from IR when unset.
 func applyIRLimitDefaults(cfg *nativeServeFlags, srv agentir.ServerRuntimeSpec) {
+	// Fill default concurrency cap from IR when neither CLI nor server.yaml set one.
 	if !cfg.overrides.maxConcurrency && cfg.maxConcurrency <= 0 && hasPositivePtrInt(srv.MaxConcurrentRequests) {
 		cfg.maxConcurrency = *srv.MaxConcurrentRequests
 	}
-	if !hasPositiveInt64(cfg.maxRequestBytes) && hasPositivePtrInt64(srv.MaxRequestBytes) {
+	// Fill max request body bytes from IR when server.yaml left it unset.
+	if cfg.maxRequestBytes <= 0 && hasPositivePtrInt64(srv.MaxRequestBytes) {
 		cfg.maxRequestBytes = *srv.MaxRequestBytes
 	}
+	// Fill request timeout from IR when neither CLI nor server.yaml set one.
 	if shouldApplyIRTimeout(cfg, srv) {
 		cfg.requestTimeout = time.Duration(*srv.RequestTimeoutSeconds * float64(time.Second))
 	}
@@ -563,11 +566,6 @@ func isValidPortPtr(ptr *int) bool {
 // hasPositivePtrInt reports whether ptr is non-nil and points to a strictly positive integer.
 func hasPositivePtrInt(ptr *int) bool {
 	return ptr != nil && *ptr > 0
-}
-
-// hasPositiveInt64 reports whether val is strictly greater than zero.
-func hasPositiveInt64(val int64) bool {
-	return val > 0
 }
 
 // hasPositivePtrInt64 reports whether ptr is non-nil and points to a positive value.

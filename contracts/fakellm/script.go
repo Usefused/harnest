@@ -87,21 +87,3 @@ func Call(id, name, arguments string) Turn {
 func Fail(status int, body string) Turn {
 	return Turn{Status: status, ErrorBody: body}
 }
-
-// WhenUser builds a repeating turn used when the last user message contains the needle.
-func WhenUser(needle string, turn Turn) Turn {
-	turn.Repeat = true
-	turn.When = func(r Request) bool { return contains(r.LastUser(), needle) }
-	return turn
-}
-
-// WhenToolResult builds a repeating turn used when the last message is a tool result containing needle.
-func WhenToolResult(needle string, turn Turn) Turn {
-	turn.Repeat = true
-	turn.When = func(r Request) bool {
-		last, ok := r.LastMessage()
-		// Only a trailing tool message counts as the result of the previous call.
-		return ok && last.Role == "tool" && contains(last.Content, needle)
-	}
-	return turn
-}

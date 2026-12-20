@@ -377,11 +377,6 @@ func (s *MCPSubscription) Stop() {
 	s.wg.Wait()
 }
 
-// ActiveURIs returns a copy of the URIs managed by this subscription.
-func (s *MCPSubscription) ActiveURIs() []string {
-	return append([]string(nil), s.cfg.URIs...)
-}
-
 // runLoop processes pushed URI updates, reconnect signals, and optional polling until cancelled.
 func (s *MCPSubscription) runLoop(ctx context.Context) {
 	defer s.wg.Done()

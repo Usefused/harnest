@@ -813,11 +813,6 @@ func isBoolTrue(raw any) bool {
 	return ok && flag
 }
 
-// buildResponseJSON maps a RunResult to the public JSON receipt (no streamed output folding).
-func (s *Server) buildResponseJSON(ctx context.Context, runID, sessionID, userID string, meta map[string]any, res contract.RunResult) map[string]any {
-	return s.buildResponseJSONWithOutput(ctx, runID, sessionID, userID, meta, res, nil)
-}
-
 // buildResponseJSONWithOutput maps a RunResult plus folded stream output to the v0.5.1 JSON receipt with "id".
 func (s *Server) buildResponseJSONWithOutput(ctx context.Context, runID, sessionID, userID string, meta map[string]any, res contract.RunResult, out *turnOutput) map[string]any {
 	payload := s.buildTurnPayload(ctx, runID, sessionID, userID, meta, res, out)

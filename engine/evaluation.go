@@ -61,13 +61,6 @@ func (e *AgentEvaluation) UsesBuiltinRunner() bool {
 	return false
 }
 
-// UsesADK is the earlier name of UsesBuiltinRunner.
-//
-// Deprecated: use UsesBuiltinRunner.
-func (e *AgentEvaluation) UsesADK() bool {
-	return e.UsesBuiltinRunner()
-}
-
 // validate rejects ambiguous registrations before resolving the evaluation environment.
 func (e *AgentEvaluation) validate() error {
 	if e == nil {

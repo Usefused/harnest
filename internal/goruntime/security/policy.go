@@ -59,19 +59,6 @@ func (r *SecretResolver) ResolveEnv(envVarName string) (string, error) {
 	return val, nil
 }
 
-// ResolveAll resolves every declared SecretBindingSpec into an env-var map, failing closed on missing secrets.
-func (r *SecretResolver) ResolveAll() (map[string]string, error) {
-	out := make(map[string]string, len(r.bindings))
-	for envName := range r.bindings {
-		val, err := r.ResolveEnv(envName)
-		if err != nil {
-			return nil, err
-		}
-		out[envName] = val
-	}
-	return out, nil
-}
-
 // PermissionPolicy enforces network outbound allowlists and symlink-safe filesystem containment.
 type PermissionPolicy struct {
 	outbound []string

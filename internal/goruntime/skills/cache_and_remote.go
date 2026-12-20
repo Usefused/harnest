@@ -98,33 +98,6 @@ func (c *SkillCache) LoadSkillResource(ctx context.Context, id, path, version st
 	return res, nil
 }
 
-// Invalidate clears all cached pages, documents, and resources.
-func (c *SkillCache) Invalidate() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.pages = make(map[string]cacheEntry[contract.SkillPage])
-	c.docs = make(map[string]cacheEntry[contract.SkillDocument])
-	c.resources = make(map[string]cacheEntry[contract.SkillResource])
-}
-
-// InvalidateSkill removes cached entries for a specific skill ID and clears listing pages.
-func (c *SkillCache) InvalidateSkill(id string) {
-	prefix := id + "\x00"
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.pages = make(map[string]cacheEntry[contract.SkillPage])
-	for k := range c.docs {
-		if strings.HasPrefix(k, prefix) {
-			delete(c.docs, k)
-		}
-	}
-	for k := range c.resources {
-		if strings.HasPrefix(k, prefix) {
-			delete(c.resources, k)
-		}
-	}
-}
-
 // getPage fetches an unexpired page entry.
 func (c *SkillCache) getPage(key string) (contract.SkillPage, bool) {
 	if c.ttl <= 0 {
@@ -340,54 +313,4 @@ func (s *HTTPSkillSource) getJSON(ctx context.Context, endpoint string, target a
 		return fmt.Errorf("remote skill response exceeds %d bytes", s.maxBytes)
 	}
 	return json.Unmarshal(raw, target)
-}
-
-// FileSkillSource adapts a local Loader into the contract.SkillSource interface.
-type FileSkillSource struct {
-	loader *Loader
-}
-
-// NewFileSkillSource wraps a Loader as a contract.SkillSource for uniform caching and composition.
-func NewFileSkillSource(loader *Loader) *FileSkillSource {
-	return &FileSkillSource{loader: loader}
-}
-
-// ListSkills returns static skill summaries matching query from the backing Loader.
-func (f *FileSkillSource) ListSkills(_ context.Context, query, _ string, limit int) (contract.SkillPage, error) {
-	if f == nil || f.loader == nil {
-		return contract.SkillPage{}, errors.New("file skill source loader is nil")
-	}
-	q := strings.ToLower(strings.TrimSpace(query))
-	var items []contract.SkillDescriptor
-	for _, s := range f.loader.Summaries(nil) {
-		if q != "" && !strings.Contains(strings.ToLower(s.Name+" "+s.Description), q) {
-			continue
-		}
-		items = append(items, contract.SkillDescriptor{
-			ID:          s.Name,
-			Name:        s.Name,
-			Description: s.Description,
-			Resources:   append([]string(nil), s.Resources...),
-		})
-		if limit > 0 && len(items) >= limit {
-			break
-		}
-	}
-	return contract.SkillPage{Items: items}, nil
-}
-
-// LoadSkill reads a static SKILL.md document from the backing Loader.
-func (f *FileSkillSource) LoadSkill(ctx context.Context, id, version string) (contract.SkillDocument, error) {
-	if f == nil || f.loader == nil {
-		return contract.SkillDocument{}, errors.New("file skill source loader is nil")
-	}
-	return f.loader.LoadSkill(ctx, id, version)
-}
-
-// LoadSkillResource reads a declared resource file from the backing Loader.
-func (f *FileSkillSource) LoadSkillResource(ctx context.Context, id, path, version string) (contract.SkillResource, error) {
-	if f == nil || f.loader == nil {
-		return contract.SkillResource{}, errors.New("file skill source loader is nil")
-	}
-	return f.loader.LoadSkillResource(ctx, id, path, version)
 }

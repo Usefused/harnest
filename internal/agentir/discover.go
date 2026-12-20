@@ -129,9 +129,13 @@ func resolveRootAgentID(doc *Document) string {
 			return doc.Entrypoint.ID
 		}
 	}
+	// Select the sole declared agent when the document defines only one agent.
 	if len(doc.Agents) == 1 {
-		return onlyMapKey(doc.Agents)
+		for id := range doc.Agents {
+			return id
+		}
 	}
+	// Fall back to an agent matching metadata.name when multiple agents exist.
 	if _, ok := doc.Agents[doc.Metadata.Name]; ok {
 		return doc.Metadata.Name
 	}
@@ -1497,8 +1501,11 @@ func ensureSubagentParentModelID(doc *Document, rootID string) string {
 	}
 	// Fall back to the sole model or register the env-backed default model.
 	if len(doc.Models) == 1 {
-		return onlyMapKey(doc.Models)
+		for id := range doc.Models {
+			return id
+		}
 	}
+	// Ensure a default model exists when the parent defines zero or multiple models.
 	if _, ok := doc.Models["default"]; !ok {
 		doc.Models["default"] = envBackedDefaultModel()
 	}

@@ -432,16 +432,9 @@ func assetNotFoundOrErr(assetID string, err error) (any, string, error) {
 
 // encodeAssetRecordReply serializes an AssetRecord with base64-encoded payload bytes.
 func encodeAssetRecordReply(rec *AssetRecord) map[string]any {
-	return map[string]any{
-		"id":          rec.ID,
-		"session_id":  rec.SessionID,
-		"user_id":     rec.UserID,
-		"filename":    rec.Filename,
-		"mime_type":   rec.MimeType,
-		"size_bytes":  rec.SizeBytes,
-		"data_base64": base64.StdEncoding.EncodeToString(rec.Data),
-		"created_at":  rec.CreatedAt,
-	}
+	out := encodeAssetStatReply(rec)
+	out["data_base64"] = base64.StdEncoding.EncodeToString(rec.Data)
+	return out
 }
 
 // encodeAssetStatReply serializes AssetRecord metadata without raw payload bytes.

@@ -706,10 +706,10 @@ func buildIRAgentSpec(cfg AgentConfig) IRAgentSpec {
 		InputSchema:    cfg.InputSchema,
 		OutputSchema:   cfg.OutputSchema,
 		OutputKey:      optStringPtr(cfg.OutputKey),
-		Tools:          collectToolNames(cfg.Tools),
-		MCP:            collectMCPNames(cfg.MCP),
+		Tools:          collectNamedIDs(cfg.Tools),
+		MCP:            collectNamedIDs(cfg.MCP),
 		Skills:         appendUniqueNonEmpty(nil, cfg.Skills...),
-		Subagents:      collectAgentNames(cfg.Subagents),
+		Subagents:      collectNamedIDs(cfg.Subagents),
 		Sandboxes:      appendUniqueNonEmpty(nil, cfg.Sandboxes...),
 		Permissions:    appendUniqueNonEmpty(nil, cfg.Permissions...),
 		SkillSelection: cfg.SkillSelection,
@@ -765,6 +765,16 @@ func optPosIntPtr(val int) *int {
 		return nil
 	}
 	return Int(val)
+}
+
+// optPosInt64Ptr returns a heap pointer for positive int64 values and nil otherwise.
+func optPosInt64Ptr(val int64) *int64 {
+	// Omit unset zero or negative byte limits.
+	if val <= 0 {
+		return nil
+	}
+	v := val
+	return &v
 }
 
 // buildIRInstruction produces an IRInstructionSpec from inline text or a relative instruction file path.
@@ -875,16 +885,11 @@ func (r *Registry) lowerGraph(doc *IRDocument, g *Graph) error {
 			RouteValue: e.RouteValue,
 		})
 	}
-	var maxConc *int
-	// Include positive MaxConcurrency only when configured.
-	if cfg.MaxConcurrency > 0 {
-		maxConc = Int(cfg.MaxConcurrency)
-	}
 	doc.Graphs = map[string]IRGraphSpec{
 		g.Name(): {
 			Name:           g.Name(),
 			Description:    optStringPtr(cfg.Description),
-			MaxConcurrency: maxConc,
+			MaxConcurrency: optPosIntPtr(cfg.MaxConcurrency),
 			OutputSchema:   cfg.OutputSchema,
 			Nodes:          nodes,
 			Edges:          edges,
@@ -919,7 +924,7 @@ func (r *Registry) populateRegisteredIR(doc *IRDocument, hasRoot bool) {
 	// Lower extension-contributed subagents only when a root entrypoint is present; omit agents when root == nil.
 	if hasRoot {
 		for _, sub := range r.subagents {
-			r.lowerContributedSubagentLocked(doc, sub)
+			r.lowerAgentTree(doc, sub)
 		}
 	}
 	// Populate models map when models were registered or when root agents exist.
@@ -986,12 +991,8 @@ func buildIRSandboxSpec(cfg SandboxConfig) IRSandboxSpec {
 		Language:       optStringPtr(cfg.Language),
 		Image:          optStringPtr(cfg.Image),
 		TimeoutSeconds: optPosIntPtr(cfg.TimeoutSeconds),
+		MaxOutputBytes: optPosInt64Ptr(cfg.MaxOutputBytes),
 		Budget:         cfg.Budget,
-	}
-	// Include max output bytes only when positive.
-	if cfg.MaxOutputBytes > 0 {
-		v := cfg.MaxOutputBytes
-		spec.MaxOutputBytes = &v
 	}
 	// Project structured network egress policy when configured.
 	if cfg.Network != nil {
@@ -1025,12 +1026,6 @@ func buildIRLearningSpec(cfg SkillLearningConfig) *IRLearningRuntimeSpec {
 
 // buildIRServerSpec converts a ServerConfig into IRServerRuntimeSpec.
 func buildIRServerSpec(cfg ServerConfig) *IRServerRuntimeSpec {
-	var maxBytes *int64
-	// Emit positive maxRequestBytes cap when configured.
-	if cfg.MaxRequestBytes > 0 {
-		v := cfg.MaxRequestBytes
-		maxBytes = &v
-	}
 	var reqTimeout *float64
 	// Emit positive requestTimeoutSeconds when configured.
 	if cfg.RequestTimeoutSeconds > 0 {
@@ -1045,7 +1040,7 @@ func buildIRServerSpec(cfg ServerConfig) *IRServerRuntimeSpec {
 		Host:                   optStringPtr(cfg.Host),
 		Port:                   optPosIntPtr(cfg.Port),
 		AllowRemote:            cfg.AllowRemote,
-		MaxRequestBytes:        maxBytes,
+		MaxRequestBytes:        optPosInt64Ptr(cfg.MaxRequestBytes),
 		MaxConcurrentRequests:  optPosIntPtr(cfg.MaxConcurrentRequests),
 		RequestTimeoutSeconds:  reqTimeout,
 		AgentPrincipal:         optStringPtr(cfg.AgentPrincipal),
@@ -1054,28 +1049,6 @@ func buildIRServerSpec(cfg ServerConfig) *IRServerRuntimeSpec {
 		ProtectedStatePrefixes: append([]string(nil), cfg.ProtectedStatePrefixes...),
 		TLS:                    cfg.TLS,
 		CORS:                   cfg.CORS,
-	}
-}
-
-// lowerContributedSubagentLocked lowers an extension-contributed subagent while holding r.mu.RLock.
-func (r *Registry) lowerContributedSubagentLocked(doc *IRDocument, sub *Agent) {
-	// Skip nil or already-lowered subagents.
-	if sub == nil || sub.Name() == "" {
-		return
-	}
-	// Allocate doc.Agents lazily for extension-contributed subagents.
-	if doc.Agents == nil {
-		doc.Agents = make(map[string]IRAgentSpec)
-	}
-	// Avoid overwriting an already-lowered agent with the same ID.
-	if _, exists := doc.Agents[sub.Name()]; exists {
-		return
-	}
-	cfg := sub.Config()
-	doc.Agents[sub.Name()] = buildIRAgentSpec(cfg)
-	ensureReferencedSkillsAndSandboxes(doc, cfg.Skills, cfg.Sandboxes)
-	for _, child := range cfg.Subagents {
-		r.lowerContributedSubagentLocked(doc, child)
 	}
 }
 
@@ -1174,16 +1147,10 @@ func buildIRModelSpec(cfg ModelConfig) IRModelSpec {
 	}
 	// Emit retry block only when explicit retry limits were configured.
 	if cfg.MaxAttempts > 0 || cfg.InitialBackoffMs > 0 {
-		var maxAtt, backoff *int
-		// Populate maxAttempts pointer when positive.
-		if cfg.MaxAttempts > 0 {
-			maxAtt = Int(cfg.MaxAttempts)
+		spec.Retry = &IRRetrySpec{
+			MaxAttempts:      optPosIntPtr(cfg.MaxAttempts),
+			InitialBackoffMs: optPosIntPtr(cfg.InitialBackoffMs),
 		}
-		// Populate initialBackoffMs pointer when positive.
-		if cfg.InitialBackoffMs > 0 {
-			backoff = Int(cfg.InitialBackoffMs)
-		}
-		spec.Retry = &IRRetrySpec{MaxAttempts: maxAtt, InitialBackoffMs: backoff}
 	}
 	return spec
 }
@@ -1284,21 +1251,6 @@ func buildIRCronSpec(c *CronDef) IRCronSpec {
 
 // buildIRMCPServerSpec converts an MCPConfig into a canonical IRMCPServerSpec.
 func buildIRMCPServerSpec(cfg MCPConfig) IRMCPServerSpec {
-	var timeoutPtr, sseTimeoutPtr *int
-	// Include positive timeout limits only when configured.
-	if cfg.TimeoutSeconds > 0 {
-		timeoutPtr = Int(cfg.TimeoutSeconds)
-	}
-	// Include positive SSE read timeout only when configured.
-	if cfg.SSEReadTimeoutSeconds > 0 {
-		sseTimeoutPtr = Int(cfg.SSEReadTimeoutSeconds)
-	}
-	var maxBytesPtr *int64
-	// Include positive maxContentBytes cap only when configured.
-	if cfg.MaxContentBytes > 0 {
-		v := cfg.MaxContentBytes
-		maxBytesPtr = &v
-	}
 	return IRMCPServerSpec{
 		Transport:             cfg.Transport,
 		URL:                   optStringPtr(cfg.URL),
@@ -1309,8 +1261,8 @@ func buildIRMCPServerSpec(cfg MCPConfig) IRMCPServerSpec {
 		Prefix:                optStringPtr(cfg.Prefix),
 		AllowTools:            append([]string(nil), cfg.AllowTools...),
 		DenyTools:             append([]string(nil), cfg.DenyTools...),
-		TimeoutSeconds:        timeoutPtr,
-		SSEReadTimeoutSeconds: sseTimeoutPtr,
+		TimeoutSeconds:        optPosIntPtr(cfg.TimeoutSeconds),
+		SSEReadTimeoutSeconds: optPosIntPtr(cfg.SSEReadTimeoutSeconds),
 		Approval:              buildIRMCPApproval(cfg),
 		Permission:            optStringPtr(cfg.Permission),
 		ToolPermissions:       cloneStringMap(cfg.ToolPermissions),
@@ -1320,7 +1272,7 @@ func buildIRMCPServerSpec(cfg MCPConfig) IRMCPServerSpec {
 		PromptsAllow:          append([]string(nil), cfg.PromptsAllow...),
 		Subscriptions:         append([]string(nil), cfg.Subscriptions...),
 		OpenAPISpec:           optStringPtr(cfg.OpenAPISpec),
-		MaxContentBytes:       maxBytesPtr,
+		MaxContentBytes:       optPosInt64Ptr(cfg.MaxContentBytes),
 	}
 }
 
@@ -1350,15 +1302,15 @@ func buildIRMCPApproval(cfg MCPConfig) *IRApprovalSpec {
 func buildIRExtensionSpec(ext *Extension) IRExtensionSpec {
 	contributes := map[string][]string{}
 	// Record contributed tool names when non-empty.
-	if tools := collectToolNames(ext.tools); len(tools) > 0 {
+	if tools := collectNamedIDs(ext.tools); len(tools) > 0 {
 		contributes["tools"] = tools
 	}
 	// Record contributed MCP server names when non-empty.
-	if mcp := collectMCPNames(ext.mcpServers); len(mcp) > 0 {
+	if mcp := collectNamedIDs(ext.mcpServers); len(mcp) > 0 {
 		contributes["mcp"] = mcp
 	}
 	// Record contributed subagent names when non-empty.
-	if subs := collectAgentNames(ext.subagents); len(subs) > 0 {
+	if subs := collectNamedIDs(ext.subagents); len(subs) > 0 {
 		contributes["subagents"] = subs
 	}
 	// Omit empty contributes map so JSON output omits "contributes" when unused.
@@ -1440,37 +1392,16 @@ func (r *Registry) buildCapabilities() AppCapabilities {
 	}
 }
 
-// collectToolNames extracts unique non-empty tool identifiers in authored order.
-func collectToolNames(tools []*ToolDef) []string {
+// collectNamedIDs extracts unique non-empty Name() identifiers in authored order, skipping nil pointers.
+func collectNamedIDs[T any, P interface {
+	*T
+	Name() string
+}](items []P) []string {
 	var names []string
-	for _, t := range tools {
-		// Skip nil pointers cleanly.
-		if t != nil {
-			names = appendUniqueNonEmpty(names, t.Name())
-		}
-	}
-	return names
-}
-
-// collectMCPNames extracts unique non-empty MCP server identifiers in authored order.
-func collectMCPNames(servers []*MCPServer) []string {
-	var names []string
-	for _, s := range servers {
-		// Skip nil pointers cleanly.
-		if s != nil {
-			names = appendUniqueNonEmpty(names, s.Name())
-		}
-	}
-	return names
-}
-
-// collectAgentNames extracts unique non-empty subagent identifiers in authored order.
-func collectAgentNames(agents []*Agent) []string {
-	var names []string
-	for _, a := range agents {
-		// Skip nil pointers cleanly.
-		if a != nil {
-			names = appendUniqueNonEmpty(names, a.Name())
+	for _, item := range items {
+		// Skip nil element pointers cleanly.
+		if item != nil {
+			names = appendUniqueNonEmpty(names, item.Name())
 		}
 	}
 	return names

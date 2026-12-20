@@ -459,20 +459,6 @@ func (s *Store) snapshotTrackedPaths() map[string]bool {
 	return cp
 }
 
-// recordTrackedPath remembers rel as a known workspace file after a successful save.
-func (s *Store) recordTrackedPath(rel string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.trackedPaths[rel] = true
-}
-
-// forgetTrackedPath removes rel from trackedPaths after an MCP deletion.
-func (s *Store) forgetTrackedPath(rel string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.trackedPaths, rel)
-}
-
 // readAuthoringDocument reads bounded UTF-8 text and sha256 revision (or empty revision when absent).
 func (s *Store) readAuthoringDocument(ctx context.Context, root, rel string, evalOnly bool) (authoringDoc, error) {
 	_, absTarget, err := s.resolvePermittedAuthoringTarget(ctx, root, rel, evalOnly)

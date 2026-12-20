@@ -20,17 +20,14 @@ const defaultMaxDecisionBytes = 1024 * 1024
 
 // FixtureDecisionProvider serves deterministic DecisionResults for unit tests and local evaluation.
 type FixtureDecisionProvider struct {
-	mu      sync.RWMutex
-	byName  map[string]contract.DecisionResult
-	byKind  map[contract.DecisionKind]contract.DecisionResult
-	handler func(ctx context.Context, req contract.DecisionRequest) (contract.DecisionResult, error)
+	mu     sync.RWMutex
+	byName map[string]contract.DecisionResult
 }
 
 // NewFixtureDecisionProvider creates a FixtureDecisionProvider supporting predicate, choice, and score decisions.
 func NewFixtureDecisionProvider() *FixtureDecisionProvider {
 	return &FixtureDecisionProvider{
 		byName: make(map[string]contract.DecisionResult),
-		byKind: make(map[contract.DecisionKind]contract.DecisionResult),
 	}
 }
 
@@ -41,20 +38,6 @@ func (f *FixtureDecisionProvider) RegisterName(name string, res contract.Decisio
 	f.byName[strings.TrimSpace(name)] = res
 }
 
-// RegisterKind binds a fallback DecisionResult to a DecisionKind.
-func (f *FixtureDecisionProvider) RegisterKind(kind contract.DecisionKind, res contract.DecisionResult) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.byKind[kind] = res
-}
-
-// SetHandler registers a dynamic callback overriding static fixture lookups.
-func (f *FixtureDecisionProvider) SetHandler(fn func(ctx context.Context, req contract.DecisionRequest) (contract.DecisionResult, error)) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.handler = fn
-}
-
 // Capabilities reports full support for all canonical DecisionKinds.
 func (f *FixtureDecisionProvider) Capabilities() contract.DecisionCapabilities {
 	return contract.DecisionCapabilities{
@@ -63,21 +46,14 @@ func (f *FixtureDecisionProvider) Capabilities() contract.DecisionCapabilities {
 	}
 }
 
-// Decide resolves a fixture response by custom handler, exact Name, or DecisionKind fallback.
-func (f *FixtureDecisionProvider) Decide(ctx context.Context, req contract.DecisionRequest) (contract.DecisionResult, error) {
+// Decide resolves a fixture response registered for the trimmed request Name.
+func (f *FixtureDecisionProvider) Decide(_ context.Context, req contract.DecisionRequest) (contract.DecisionResult, error) {
 	f.mu.RLock()
-	handler := f.handler
 	byName, hasName := f.byName[strings.TrimSpace(req.Name)]
-	byKind, hasKind := f.byKind[req.Kind]
 	f.mu.RUnlock()
-	if handler != nil {
-		return handler(ctx, req)
-	}
+	// Return the exact registered fixture decision when present.
 	if hasName {
 		return byName, nil
-	}
-	if hasKind {
-		return byKind, nil
 	}
 	return contract.DecisionResult{}, fmt.Errorf("no fixture decision for name=%q kind=%q", req.Name, req.Kind)
 }

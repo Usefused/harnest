@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -113,11 +112,6 @@ func installAgentPlugin(source, project string, force bool) (installedAgentPlugi
 // validatedAgentPluginSource resolves a user-selected directory and rejects linked roots.
 func validatedAgentPluginSource(source string) (string, error) {
 	return validatedLocalPackageSource(source, "Agent Plugin")
-}
-
-// rejectAgentPluginTreeLinks permits only ordinary directories and regular files.
-func rejectAgentPluginTreeLinks(root string) error {
-	return rejectLocalPackageTreeLinks(root, "Agent Plugin")
 }
 
 // readAgentPluginManifest applies the local Agent Plugins 1.0 manifest contract.
@@ -329,26 +323,4 @@ func pathContains(root, candidate string) bool {
 // installAgentPluginTree stages a complete copy and swaps it into place atomically.
 func installAgentPluginTree(source, destination string, force bool) error {
 	return installLocalPackageTree(source, destination, force, "Agent Plugin", "agent-plugins")
-}
-
-// validateAgentPluginDestination refuses silent replacement and all linked destinations.
-func validateAgentPluginDestination(destination string, force bool) error {
-	return validateLocalPackageDestination(destination, force, "Agent Plugin")
-}
-
-// replaceAgentPluginDestination preserves the old package if the final rename fails.
-func replaceAgentPluginDestination(staged, destination, stagingRoot string, force bool) error {
-	return replaceLocalPackageDestination(
-		staged, destination, stagingRoot, force, "Agent Plugin",
-	)
-}
-
-// copyAgentPluginTree copies only the file types accepted during source validation.
-func copyAgentPluginTree(source, destination string) error {
-	return copyLocalPackageTree(source, destination, "Agent Plugin")
-}
-
-// copyAgentPluginFile creates a new regular file without following a target path.
-func copyAgentPluginFile(source, destination string, mode fs.FileMode) error {
-	return copyLocalPackageFile(source, destination, mode, "Agent Plugin")
 }

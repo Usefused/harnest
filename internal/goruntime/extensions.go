@@ -282,20 +282,6 @@ func (m *ExtensionManager) RequireCapability(extName, capability string) error {
 	return nil
 }
 
-// ValidateContributions verifies every extension contributing hooks, routes, storage, or tools holds the matching capability.
-func (m *ExtensionManager) ValidateContributions() error {
-	// Skip validation cleanly when no manager is initialized.
-	if m == nil {
-		return nil
-	}
-	for _, name := range m.order {
-		if err := m.validateOneContribution(name, m.specs[name].Contributes); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // validateOneContribution checks canonical schema capabilities for one extension's contributed categories.
 func (m *ExtensionManager) validateOneContribution(extName string, contributes map[string][]string) error {
 	// Allow extensions with no declared contributions immediately.

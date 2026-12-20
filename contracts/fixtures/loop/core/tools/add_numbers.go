@@ -1,7 +1,7 @@
 // Tool add_numbers returns the sum of two integers for wire contract tests.
 package tools
 
-import "github.com/usefused/harnest/sdk/go/unit"
+import "github.com/usefused/harnest/sdk/go/harnest"
 
 // AddNumbersInput defines the integer operands accepted by AddNumbers.
 type AddNumbersInput struct {
@@ -10,6 +10,6 @@ type AddNumbersInput struct {
 }
 
 // AddNumbers sums two integers and returns the result as a JSON number.
-var AddNumbers = unit.Tool(func(_ *unit.Ctx, in AddNumbersInput) (any, error) {
+var AddNumbers = harnest.NewTool(func(_ *harnest.Ctx, in AddNumbersInput) (any, error) {
 	return in.A + in.B, nil
 })

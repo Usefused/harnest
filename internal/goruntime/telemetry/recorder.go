@@ -247,12 +247,6 @@ func TraceparentFromContext(ctx context.Context) string {
 	return "00-" + st.traceID + "-" + st.spanID + "-" + flags
 }
 
-// parseTraceparent validates and extracts traceID (32 hex) and spanID (16 hex) from W3C traceparent.
-func parseTraceparent(header string) (string, string, bool) {
-	traceID, spanID, _, ok := parseTraceparentWithFlags(header)
-	return traceID, spanID, ok
-}
-
 // isHexOfLen checks whether s has exact length n and contains valid hexadecimal bytes.
 func isHexOfLen(s string, n int) bool {
 	if len(s) != n {

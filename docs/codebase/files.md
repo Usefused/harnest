@@ -645,12 +645,11 @@ Small helpers used across areas.
 - [`native_go_app.go`](../../cmd/harnest/native_go_app.go): Compiles Go-authored Harnest bundles (agent.go, lifecycle/*.go, extensions/*/extension.go) into .harnest/bin/agent-app and emits IR.
 - [`native_go_app_merge.go`](../../cmd/harnest/native_go_app_merge.go): Merges Go App `--emit-ir` manifests with declarative bundle resources (instructions.md, skills/, mcp/, subagents/, extensions/).
 - [`native_go_folder_units.go`](../../cmd/harnest/native_go_folder_units.go): Discovers folder-authored Go tools, tasks, crons, and hooks for native compilation and single-binary in-process linking.
-- [`native_go_scaffold.go`](../../cmd/harnest/native_go_scaffold.go): Renders Go starter scaffolds for `harnest init --lang go`, `harnest add lifecycle`, and `harnest extensions init --lang go`.
+- [`native_go_scaffold.go`](../../cmd/harnest/native_go_scaffold.go): Renders native Harnest starter scaffolds, folder guides, and Go root/unit/lifecycle/extension templates.
 - [`native_playground_routes.go`](../../cmd/harnest/native_playground_routes.go): Wires Playground Builder, Studio, MCP, Connectors, dynamic crons, and skill-learning review routes into native `harnest serve`.
 - [`native_reload.go`](../../cmd/harnest/native_reload.go): Polls authored files and gracefully compiles, builds, and swaps an in-process native Go HTTP server on changes.
 - [`native_test_runner.go`](../../cmd/harnest/native_test_runner.go): Runs native Go bundle unit tests, in-process smoke probes, and evalset executions for `harnest test`.
-- [`native_units.go`](../../cmd/harnest/native_units.go): Compiles built-in Go/Node units and config.yaml spec.units.<lang> programs, runs protocol describe, and registers them into agent-ir.json.
-- [`native_units_go.go`](../../cmd/harnest/native_units_go.go): Builds single-file Go units (tools/*.go, tasks/*.go, cron/*.go, hooks/*.go) into one static binary matching v0.5.1.
+- [`native_units.go`](../../cmd/harnest/native_units.go): Compiles built-in Node units and config.yaml spec.units.<lang> programs, runs protocol describe, and registers them into agent-ir.json.
 - [`native_units_node.go`](../../cmd/harnest/native_units_node.go): Bundles single-file TypeScript and JavaScript units (tools|tasks|cron|hooks/*.{ts,js}) into one ESM module matching v0.5.1.
 - [`native_wasm_units.go`](../../cmd/harnest/native_wasm_units.go): Discovers prebuilt .wasm unit modules, stages spec.units.<lang> WASM targets, and registers non-tool descriptors in agent-ir.
 - [`pack_binary.go`](../../cmd/harnest/pack_binary.go): Builds and loads standalone branded pack binaries that embed Harnest plus company pack payloads.
@@ -732,7 +731,7 @@ Small helpers used across areas.
 ### contracts/fixtures/loop/core/tools/
 
 - [`add_numbers.go`](../../contracts/fixtures/loop/core/tools/add_numbers.go): Tool add_numbers returns the sum of two integers for wire contract tests.
-- [`defer_task.go`](../../contracts/fixtures/loop/core/tools/defer_task.go): Tool defer_task queues background_note using the unit effect protocol.
+- [`defer_task.go`](../../contracts/fixtures/loop/core/tools/defer_task.go): Tool defer_task queues background_note using the native Harnest effect protocol.
 - [`end_run_denied.go`](../../contracts/fixtures/loop/core/tools/end_run_denied.go): Tool end_run_denied requires human confirmation and ends the run on denial.
 - [`failing_tool.go`](../../contracts/fixtures/loop/core/tools/failing_tool.go): Tool failing_tool raises a predictable error for wire error-handling tests.
 - [`needs_approval.go`](../../contracts/fixtures/loop/core/tools/needs_approval.go): Tool needs_approval requires human confirmation and tells the model on denial.
@@ -769,12 +768,12 @@ Small helpers used across areas.
 
 ### internal/agentir/
 
+- [`bundle_loader.go`](../../internal/agentir/bundle_loader.go): Package agentir provides zero-YAML native bundle synthesis from config.yaml and standard folders.
 - [`discover.go`](../../internal/agentir/discover.go): Package agentir provides standard folder auto-discovery for Harnest by Fused native bundles.
 - [`extensions.go`](../../internal/agentir/extensions.go): Package agentir discovers, validates, topologically orders, and merges extensions/<name>/extension.yaml packages.
 - [`models_gen.go`](../../internal/agentir/models_gen.go): Package agentir generates Go structs and TypeScript interfaces from IR JSON Schema dataModels.
 - [`types.go`](../../internal/agentir/types.go): Package agentir defines the canonical Harnest agent-ir schema types, loader, and validator.
 - [`validate.go`](../../internal/agentir/validate.go): Package agentir provides deep semantic and cross-reference validation for compiled agent-ir documents.
-- [`yaml_loader.go`](../../internal/agentir/yaml_loader.go): Package agentir provides zero-YAML native bundle synthesis and canonical IR YAML loading.
 
 ### internal/agentlauncher/
 
@@ -906,6 +905,12 @@ Small helpers used across areas.
 - [`engine.go`](../../internal/goruntime/graph/engine.go): Package graph implements a deterministic DAG execution engine implementing contract.Runnable.
 - [`schema.go`](../../internal/goruntime/graph/schema.go): Package graph validates final graph output payloads against declared IR JSON Schemas.
 
+### internal/goruntime/hostops/
+
+- [`dispatch.go`](../../internal/goruntime/hostops/dispatch.go): Package hostops unifies reverse host-operation callback dispatch, permission checks, and protocol wire helpers across Fused unit runtimes.
+- [`dispatch_ext.go`](../../internal/goruntime/hostops/dispatch_ext.go): File dispatch_ext.go dispatches additive companion callback interfaces and maps out-of-process HookResponse fields.
+- [`wire.go`](../../internal/goruntime/hostops/wire.go): File wire.go provides shared permissions, protocol v1 suspend/effects decoding, wire ctx metadata, and tail-buffer helpers.
+
 ### internal/goruntime/httpserver/
 
 - [`cors.go`](../../internal/goruntime/httpserver/cors.go): Package httpserver implements CORS header handling and OPTIONS preflight responses from ServerRuntimeSpec.CORS.
@@ -971,17 +976,13 @@ Small helpers used across areas.
 
 ### internal/goruntime/procunit/
 
-- [`callbacks.go`](../../internal/goruntime/procunit/callbacks.go): Package procunit owns reverse callback dispatch, permission checks, and frame decoding for compiled-unit workers.
-- [`callbacks_ext.go`](../../internal/goruntime/procunit/callbacks_ext.go): File callbacks_ext.go maps all canonical HookResponse fields and dispatches additive ExtendedUnitCallbacks ops.
-- [`ctx_meta.go`](../../internal/goruntime/procunit/ctx_meta.go): Extended invocation metadata helpers for populating unit protocol v1 ctx fields in procunit.
+- [`callbacks.go`](../../internal/goruntime/procunit/callbacks.go): Package procunit delegates reverse callback dispatch, permission checks, and wire decoding to hostops for compiled-unit workers.
 - [`describe.go`](../../internal/goruntime/procunit/describe.go): Package procunit owns compiled-unit process execution over the Fused unit protocol (v1 NDJSON) for any language.
 - [`executor.go`](../../internal/goruntime/procunit/executor.go): Package procunit owns compiled-unit process execution over the Fused unit protocol (v1 NDJSON) for any language.
 
 ### internal/goruntime/pyunit/
 
-- [`callbacks.go`](../../internal/goruntime/pyunit/callbacks.go): Package pyunit owns reverse callback dispatch, permission checks, and frame decoding for Python unit workers.
-- [`callbacks_ext.go`](../../internal/goruntime/pyunit/callbacks_ext.go): File callbacks_ext.go maps all canonical HookResponse fields and dispatches additive ExtendedUnitCallbacks ops.
-- [`ctx_meta.go`](../../internal/goruntime/pyunit/ctx_meta.go): Extended invocation metadata helpers for populating unit protocol v1 ctx fields in pyunit.
+- [`callbacks.go`](../../internal/goruntime/pyunit/callbacks.go): Package pyunit delegates reverse callback dispatch, permission checks, and wire decoding to hostops for Python unit workers.
 - [`executor.go`](../../internal/goruntime/pyunit/executor.go): Package pyunit owns the supervised Python unit worker executor for Fused tools.
 - [`resolve.go`](../../internal/goruntime/pyunit/resolve.go): Package pyunit owns the supervised Python unit worker executor for Fused tools.
 
@@ -1034,10 +1035,8 @@ Small helpers used across areas.
 
 ### internal/goruntime/wasm/
 
-- [`ctx_meta.go`](../../internal/goruntime/wasm/ctx_meta.go): Extended invocation metadata helpers for populating WASI stdin ctx fields in wasm.
 - [`executor.go`](../../internal/goruntime/wasm/executor.go): Package wasm owns the pure-Go wazero WebAssembly executor for Fused tools.
 - [`host.go`](../../internal/goruntime/wasm/host.go): Package wasm owns the pure-Go wazero WebAssembly executor for Fused tools.
-- [`host_ext.go`](../../internal/goruntime/wasm/host_ext.go): File host_ext.go dispatches additive ExtendedUnitCallbacks ops and UI event size enforcement for WASM guests.
 - [`units.go`](../../internal/goruntime/wasm/units.go): Hook, task, and cron execution helpers for the wazero WebAssembly executor.
 
 ### internal/goruntime/work/

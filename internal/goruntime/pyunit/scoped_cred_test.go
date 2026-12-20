@@ -35,17 +35,19 @@ func TestHandleCredentialGetForwardsScopes(t *testing.T) {
 	exec := &Executor{cfg: Config{Callbacks: cb}}
 	entry := pendingCall{ctx: context.Background()}
 
-	reply := exec.handleCredentialGet(entry, 1, map[string]any{
+	reply := exec.dispatchReverseCall(entry, makeCallFrame(1, "credential.get", map[string]any{
 		"name":   "oauth",
 		"scopes": []any{"read", "write"},
-	})
+	}))
 	okMap := reply["ok"].(map[string]any)
+	// Require scoped credentials to route through ScopedCredentialCallbacks and reveal the secret.
 	if okMap["value"] != "scoped-secret" || cb.scopedName != "oauth" || len(cb.scopes) != 2 || cb.scopes[0] != "read" || cb.scopes[1] != "write" {
 		t.Fatalf("unexpected scoped lookup: reply=%#v name=%q scopes=%#v", reply, cb.scopedName, cb.scopes)
 	}
 
 	// Calls without scopes must keep using GetCredential for backward compatibility.
-	plainReply := exec.handleCredentialGet(entry, 2, map[string]any{"name": "api_key"})
+	plainReply := exec.dispatchReverseCall(entry, makeCallFrame(2, "credential.get", map[string]any{"name": "api_key"}))
+	// Require unscoped credential lookups to fall back to GetCredential.
 	if plainReply["ok"].(map[string]any)["value"] != "plain-secret" || cb.plainName != "api_key" {
 		t.Fatalf("unexpected plain lookup: reply=%#v name=%q", plainReply, cb.plainName)
 	}

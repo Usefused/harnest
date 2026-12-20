@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 
@@ -250,9 +249,4 @@ func registerCustomWasmUnit(doc *agentir.Document, agentID, lang, relArtifact st
 	}
 	rt := agentir.ToolRuntimeSpec{Kind: "wasm", Module: &relArtifact}
 	registerWasmUnitByKind(doc, agentID, "tool", name, rt, timeout)
-}
-
-// hasExistingUnitTool reports whether agent already attaches toolKey to avoid duplicate registration.
-func hasExistingUnitTool(agent agentir.AgentSpec, toolKey string) bool {
-	return slices.Contains(agent.Tools, toolKey)
 }

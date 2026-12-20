@@ -21,6 +21,7 @@ import (
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime"
 	"harnest.dev/harnest/internal/goruntime/contract"
+	"harnest.dev/harnest/internal/goruntime/hostops"
 	"harnest.dev/harnest/internal/goruntime/httpserver"
 	"harnest.dev/harnest/internal/goruntime/llm"
 )
@@ -42,7 +43,7 @@ type Bridge struct {
 	cmd          *exec.Cmd
 	stdin        io.Closer
 	doneCh       chan error
-	stderr       *tailBuffer
+	stderr       *hostops.TailBuffer
 	callbacks    func() contract.HarnessCallbacks
 	cbServerOnce sync.Once
 	cbServerURL  string
@@ -142,7 +143,7 @@ func startProcess(
 		_ = stdinPipe.Close()
 		return nil, fmt.Errorf("open agent-app stdout: %w", err)
 	}
-	stderr := &tailBuffer{limit: maxStderrCaptureBytes}
+	stderr := hostops.NewTailBuffer(maxStderrCaptureBytes)
 	cmd.Stderr = stderr
 	// Surface missing binary or exec permission errors clearly.
 	if err := cmd.Start(); err != nil {
@@ -174,7 +175,7 @@ func startProcess(
 }
 
 // awaitHandshakeAddr reads the first stdout JSON line `{"addr": "127.0.0.1:<port>"}` and drains subsequent stdout asynchronously.
-func awaitHandshakeAddr(ctx context.Context, stdout io.ReadCloser, doneCh <-chan error, stderr *tailBuffer) (string, error) {
+func awaitHandshakeAddr(ctx context.Context, stdout io.ReadCloser, doneCh <-chan error, stderr *hostops.TailBuffer) (string, error) {
 	type handshakeResult struct {
 		addr string
 		err  error
@@ -478,30 +479,4 @@ func nonNilContext(ctx context.Context) context.Context {
 		return context.Background()
 	}
 	return ctx
-}
-
-// tailBuffer retains up to limit trailing bytes written to stderr for startup diagnostics.
-type tailBuffer struct {
-	mu    sync.Mutex
-	buf   []byte
-	limit int
-}
-
-// Write appends p while bounding memory to b.limit trailing bytes.
-func (b *tailBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.buf = append(b.buf, p...)
-	// Trim oldest bytes when captured stderr exceeds the configured cap.
-	if b.limit > 0 && len(b.buf) > b.limit {
-		b.buf = append([]byte(nil), b.buf[len(b.buf)-b.limit:]...)
-	}
-	return len(p), nil
-}
-
-// String returns the trimmed stderr diagnostic text captured so far.
-func (b *tailBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return strings.TrimSpace(string(b.buf))
 }

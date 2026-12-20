@@ -543,31 +543,33 @@ func TestNativeInitFileBasedAutoDiscoveryE2E(t *testing.T) {
 	verifyNativeServeEndpoints(t, fmt.Sprintf("http://127.0.0.1:%d", port))
 }
 
-// writeSingleFileGoDoubleTool drops a standalone tools/double.go file (no go.mod, no main.go) matching v0.5.1 conventions.
+// writeSingleFileGoDoubleTool drops a standalone tools/double.go file (no go.mod, no main.go) importing sdk/go/harnest.
 func writeSingleFileGoDoubleTool(t *testing.T, agentDir string) {
 	t.Helper()
 	body := `package tools
 
-import "github.com/usefused/harnest/sdk/go/unit"
+import "github.com/usefused/harnest/sdk/go/harnest"
 
 type DoubleInput struct {
 	N int ` + "`json:\"n\"`" + `
 }
 
 // Double a number.
-var Double = unit.Tool(func(_ *unit.Ctx, in DoubleInput) (any, error) {
+var Double = harnest.NewTool(func(_ *harnest.Ctx, in DoubleInput) (any, error) {
 	return map[string]int{"wasi": in.N * 2}, nil
 })
 `
+	// Fail immediately if writing tools/double.go into the scaffolded bundle fails.
 	if err := os.WriteFile(filepath.Join(agentDir, "tools", "double.go"), []byte(body), 0644); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// assertSyncedNativeSDKs verifies harnest units sync wrote both Go and Node unit SDKs into .harnest/sdk without Python.
+// assertSyncedNativeSDKs verifies harnest units sync wrote both Go and Node SDKs into .harnest/sdk without Python.
 func assertSyncedNativeSDKs(t *testing.T, agentDir string) {
 	t.Helper()
-	for _, rel := range []string{".harnest/sdk/go/go.mod", ".harnest/sdk/go/unit/unit.go", ".harnest/sdk/node/index.js"} {
+	for _, rel := range []string{".harnest/sdk/go/go.mod", ".harnest/sdk/go/harnest/agent.go", ".harnest/sdk/node/index.js"} {
+		// Fail if any expected offline SDK source file was not extracted.
 		if !fileExists(filepath.Join(agentDir, rel)) {
 			t.Fatalf("missing synced SDK file %s", rel)
 		}
@@ -598,16 +600,19 @@ func assertNativeScaffoldLayout(t *testing.T, dir string, expectGuides, expectEx
 func assertToolsGuideFollows051Model(t *testing.T, dir string) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(dir, "tools", "_README.md"))
+	// Fail immediately if the scaffolded tools guide is missing or unreadable.
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := string(raw)
-	for _, mustHave := range []string{"harnest add tool", "spec.units", "@harnest/unit", "sdk/go/unit"} {
+	for _, mustHave := range []string{"harnest add tool", "spec.units", "@harnest/unit", "sdk/go/harnest"} {
+		// Require every active native tool authoring surface to appear in tools/_README.md.
 		if !strings.Contains(text, mustHave) {
 			t.Fatalf("tools/_README.md missing %q", mustHave)
 		}
 	}
 	for _, mustNotHave := range []string{"build.toml", ".wasm"} {
+		// Reject retired build.toml and .wasm guidance in tools/_README.md.
 		if strings.Contains(text, mustNotHave) {
 			t.Fatalf("tools/_README.md must not mention %q", mustNotHave)
 		}
@@ -722,22 +727,23 @@ func writePolyglotConfig(t *testing.T, agentDir, name, unitsBlock string) {
 	}
 }
 
-// writeSingleFileGoGreeter creates tools/greet.go with no go.mod and no main.go.
+// writeSingleFileGoGreeter creates tools/greet.go with no go.mod and no main.go importing sdk/go/harnest.
 func writeSingleFileGoGreeter(t *testing.T, agentDir, expected string) {
 	t.Helper()
 	body := fmt.Sprintf(`package tools
 
-import "github.com/usefused/harnest/sdk/go/unit"
+import "github.com/usefused/harnest/sdk/go/harnest"
 
 type GreetIn struct {
 	Name string `+"`json:\"name\"`"+`
 }
 
 // Greet a user by name.
-var Greet = unit.Tool(func(_ *unit.Ctx, in GreetIn) (any, error) {
+var Greet = harnest.NewTool(func(_ *harnest.Ctx, in GreetIn) (any, error) {
 	return map[string]string{"greeting": %q}, nil
 })
 `, expected)
+	// Fail immediately if writing tools/greet.go into the test bundle fails.
 	if err := os.WriteFile(filepath.Join(agentDir, "tools", "greet.go"), []byte(body), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -747,6 +753,7 @@ var Greet = unit.Tool(func(_ *unit.Ctx, in GreetIn) (any, error) {
 func writeCustomSpecUnitProgram(t *testing.T, agentDir, expected string) {
 	t.Helper()
 	srcDir := filepath.Join(agentDir, "custom_src")
+	// Fail if the custom unit source directory cannot be created.
 	if err := os.MkdirAll(srcDir, 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -754,23 +761,34 @@ func writeCustomSpecUnitProgram(t *testing.T, agentDir, expected string) {
 	goMod := fmt.Sprintf("module example.com/custom_unit\n\ngo 1.22\n\nrequire github.com/usefused/harnest/sdk/go v0.0.0\n\nreplace github.com/usefused/harnest/sdk/go => %s\n", sdkGoDir)
 	mainGo := fmt.Sprintf(`package main
 
-import "github.com/usefused/harnest/sdk/go/unit"
+import (
+	"fmt"
+	"os"
+
+	"github.com/usefused/harnest/sdk/go/harnest"
+)
 
 type GreetIn struct {
 	Name string `+"`json:\"name\"`"+`
 }
 
-var Greet = unit.Tool(func(_ *unit.Ctx, in GreetIn) (any, error) {
+var Greet = harnest.NewTool(func(_ *harnest.Ctx, in GreetIn) (any, error) {
 	return map[string]string{"greeting": %q}, nil
-}).Description("Greet a user via custom spec.units program.")
+}).WithDescription("Greet a user via custom spec.units program.")
 
 func main() {
-	unit.Run(unit.Named("greet", Greet))
+	harnest.MustBindFolderUnit("", "tool", "greet", "", Greet)
+	if err := harnest.RunApp(nil, []string{"--serve-units"}); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 }
 `, expected)
+	// Fail if go.mod cannot be written for the custom spec.units test program.
 	if err := os.WriteFile(filepath.Join(agentDir, "go.mod"), []byte(goMod), 0644); err != nil {
 		t.Fatal(err)
 	}
+	// Fail if custom_src/main.go cannot be written.
 	if err := os.WriteFile(filepath.Join(srcDir, "main.go"), []byte(mainGo), 0644); err != nil {
 		t.Fatal(err)
 	}

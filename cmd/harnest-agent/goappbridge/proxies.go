@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -15,6 +14,7 @@ import (
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime"
 	"harnest.dev/harnest/internal/goruntime/contract"
+	"harnest.dev/harnest/internal/goruntime/hostops"
 )
 
 // wirePrincipal serializes Principal including ephemeral Credentials across the authenticated loopback bridge.
@@ -280,7 +280,7 @@ type reverseCallbackPayload struct {
 	Args         map[string]any `json:"args"`
 }
 
-// handleReverseCallbackRequest decodes one reverse op from agent-app and forwards it to runtime HarnessCallbacks.
+// handleReverseCallbackRequest decodes one reverse op from agent-app and forwards it to runtime HarnessCallbacks via hostops.
 func (b *Bridge) handleReverseCallbackRequest(w http.ResponseWriter, r *http.Request) {
 	defer r.Body.Close()
 	cb := b.callbacks()
@@ -295,51 +295,19 @@ func (b *Bridge) handleReverseCallbackRequest(w http.ResponseWriter, r *http.Req
 		writeJSONReply(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	val, err := dispatchReverseCallbackOp(r.Context(), cb, payload)
-	// Return structured error envelope when the reverse operation fails.
-	if err != nil {
-		writeJSONReply(w, http.StatusOK, map[string]any{"error": map[string]any{"kind": "error", "message": err.Error()}})
+	active := contract.ToolCallRequest{
+		InvocationID: payload.InvocationID,
+		CallID:       payload.CallID,
+		SessionID:    payload.SessionID,
+		Principal:    toContractPrincipal(payload.Principal),
+	}
+	val, kind, msg := hostops.Dispatch(r.Context(), cb, active, nil, payload.Op, payload.Args)
+	// Return structured error envelope preserving the canonical hostops error kind when the operation fails.
+	if kind != "" {
+		writeJSONReply(w, http.StatusOK, map[string]any{"error": map[string]any{"kind": kind, "message": msg}})
 		return
 	}
 	writeJSONReply(w, http.StatusOK, map[string]any{"ok": val})
-}
-
-// dispatchReverseCallbackOp routes tool.call, storage.call, and sandbox.run reverse ops to HarnessCallbacks.
-func dispatchReverseCallbackOp(ctx context.Context, cb contract.HarnessCallbacks, req reverseCallbackPayload) (any, error) {
-	switch req.Op {
-	case "tool.call":
-		name, _ := req.Args["name"].(string)
-		inMap, _ := req.Args["input"].(map[string]any)
-		res, err := cb.CallTool(ctx, contract.ToolCallRequest{
-			InvocationID: req.InvocationID,
-			CallID:       req.CallID,
-			SessionID:    req.SessionID,
-			Name:         name,
-			Input:        nonNilMap(inMap),
-			Principal:    toContractPrincipal(req.Principal),
-		})
-		if err != nil {
-			return nil, err
-		}
-		if res.IsErr {
-			return nil, fmt.Errorf("%s", res.Error)
-		}
-		return res.Output, nil
-	case "storage.call":
-		storeName, _ := req.Args["name"].(string)
-		method, _ := req.Args["method"].(string)
-		argsMap, _ := req.Args["args"].(map[string]any)
-		return cb.CallCustomStore(ctx, storeName, method, nonNilMap(argsMap))
-	case "sandbox.run":
-		var sbReq contract.SandboxRunRequest
-		raw, _ := json.Marshal(req.Args)
-		_ = json.Unmarshal(raw, &sbReq)
-		sbReq.SessionID = req.SessionID
-		sbReq.CallID = req.CallID
-		return cb.RunSandbox(ctx, sbReq)
-	default:
-		return nil, fmt.Errorf("unsupported reverse callback op %q", req.Op)
-	}
 }
 
 // writeJSONReply writes status and JSON payload onto w.
@@ -599,11 +567,7 @@ func (b *Bridge) buildCustomRouteTargetURL(r *http.Request) string {
 
 // copyProxyRequestHeaders copies incoming headers while preserving caller Authorization under X-Harnest-Original-Authorization.
 func copyProxyRequestHeaders(dst, src http.Header, bridgeToken string) {
-	for k, vals := range src {
-		for _, v := range vals {
-			dst.Add(k, v)
-		}
-	}
+	copyProxyResponseHeaders(dst, src)
 	// Preserve any caller-supplied Authorization header so custom Go routes can inspect it.
 	if orig := src.Get("Authorization"); orig != "" {
 		dst.Set("X-Harnest-Original-Authorization", orig)

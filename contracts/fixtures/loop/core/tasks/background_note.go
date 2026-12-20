@@ -1,7 +1,7 @@
 // Task background_note records a deferred note in the loop task runtime.
 package tasks
 
-import "github.com/usefused/harnest/sdk/go/unit"
+import "github.com/usefused/harnest/sdk/go/harnest"
 
 // BackgroundNoteInput carries the deferred note payload.
 type BackgroundNoteInput struct {
@@ -9,6 +9,6 @@ type BackgroundNoteInput struct {
 }
 
 // BackgroundNote completes immediately with the submitted note payload.
-var BackgroundNote = unit.Task(func(_ *unit.Ctx, in BackgroundNoteInput) (any, error) {
+var BackgroundNote = harnest.NewTask(func(_ *harnest.Ctx, in BackgroundNoteInput) (any, error) {
 	return map[string]string{"note": in.Note, "status": "completed"}, nil
 }).Queue("default").MaxRetries(1)

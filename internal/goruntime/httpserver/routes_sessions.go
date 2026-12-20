@@ -595,17 +595,6 @@ func projectSessionPlugins(entries []sessionPluginEntry) []map[string]any {
 	return out
 }
 
-// sessionPayload formats a standalone SessionRecord with current UTC timestamps when no server metadata store is needed.
-func sessionPayload(rec *contract.SessionRecord) map[string]any {
-	now := time.Now().UTC().Format(time.RFC3339)
-	return formatSessionWirePayload(rec, sessionMetaEntry{
-		createdAt:       now,
-		updatedAt:       now,
-		metadata:        map[string]any{},
-		applicationData: map[string]any{},
-	})
-}
-
 // formatSessionWirePayload renders id, userId, state, applicationData, createdAt, updatedAt, and metadata.
 func formatSessionWirePayload(rec *contract.SessionRecord, meta sessionMetaEntry) map[string]any {
 	state := rec.State

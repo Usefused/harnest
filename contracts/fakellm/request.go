@@ -131,29 +131,6 @@ func (r Request) LastUser() string {
 	return ""
 }
 
-// System returns every system message joined with newlines.
-func (r Request) System() string {
-	var out []string
-	for _, m := range r.Messages {
-		// Both system and developer roles carry engine directives.
-		if m.Role == "system" || m.Role == "developer" {
-			out = append(out, m.Content)
-		}
-	}
-	return strings.Join(out, "\n")
-}
-
-// HasTool reports whether the engine advertised the named function.
-func (r Request) HasTool(name string) bool {
-	for _, tool := range r.Tools {
-		// Exact match: tool names are part of the contract.
-		if tool == name {
-			return true
-		}
-	}
-	return false
-}
-
 // ToolResults returns the content of every tool-role message in order.
 func (r Request) ToolResults() []string {
 	var out []string
@@ -162,15 +139,6 @@ func (r Request) ToolResults() []string {
 		if m.Role == "tool" {
 			out = append(out, m.Content)
 		}
-	}
-	return out
-}
-
-// Roles returns the role sequence of the conversation.
-func (r Request) Roles() []string {
-	out := make([]string, 0, len(r.Messages))
-	for _, m := range r.Messages {
-		out = append(out, m.Role)
 	}
 	return out
 }

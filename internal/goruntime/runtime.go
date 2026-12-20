@@ -669,21 +669,6 @@ func closeClosableTools(tools map[string]contract.ToolExecutor, firstErr error) 
 	return firstErr
 }
 
-// closeClosableRunnables closes any external loop runnables implementing io.Closer and preserves the first error.
-func closeClosableRunnables(runnables map[string]contract.Runnable, firstErr error) error {
-	for _, run := range runnables {
-		closer, ok := run.(io.Closer)
-		// Skip non-closeable external loop runnables.
-		if !ok || closer == nil {
-			continue
-		}
-		if err := closer.Close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	return firstErr
-}
-
 // initSkills loads progressive-disclosure skill metadata when static, dynamic, or learned skills are enabled.
 func (r *Runtime) initSkills(opts BuildOptions) error {
 	// Skip loader initialization when neither static bundle skills, dynamic sources, nor learning are active.

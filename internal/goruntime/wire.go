@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"strings"
 
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/contract"
@@ -153,20 +151,6 @@ func buildBuiltinToolExecutorWithChecker(
 type unitBuilder func(context.Context, *agentir.Document, agentir.ToolSpec, string, contract.HarnessCallbacks, *[]io.Closer) (contract.ToolExecutor, error)
 
 var unitBuilders = map[string]unitBuilder{}
-
-// buildHTTPToolExecutor resolves environment placeholders in an HTTP tool URL and constructs its executor.
-func buildHTTPToolExecutor(spec agentir.ToolSpec, hc *http.Client) (contract.ToolExecutor, error) {
-	// Reject HTTP tools without a declared URL since there is no target endpoint to call.
-	if spec.Runtime.URL == nil || strings.TrimSpace(*spec.Runtime.URL) == "" {
-		return nil, fmt.Errorf("http tool %q requires a non-empty url", spec.Name)
-	}
-	expanded := strings.TrimSpace(os.ExpandEnv(*spec.Runtime.URL))
-	// Fail fast when env expansion produces an empty URL.
-	if expanded == "" {
-		return nil, fmt.Errorf("http tool %q url expanded to empty string", spec.Name)
-	}
-	return &httpToolExecutor{url: expanded, hc: hc}, nil
-}
 
 type exposedToolsRunnable struct {
 	inner contract.Runnable

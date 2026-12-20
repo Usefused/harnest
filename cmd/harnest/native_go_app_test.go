@@ -126,7 +126,6 @@ import (
 	"net/http"
 
 	"github.com/usefused/harnest/sdk/go/harnest"
-	"github.com/usefused/harnest/sdk/go/unit"
 )
 
 type headerLifecycle struct {
@@ -144,7 +143,7 @@ type mulInput struct {
 	B int ` + "`json:\"b\"`" + `
 }
 
-var multiplyTool = harnest.Tool("agent_multiply", "Multiply two integers", func(_ *unit.Ctx, in mulInput) (any, error) {
+var multiplyTool = harnest.Tool("agent_multiply", "Multiply two integers", func(_ *harnest.Ctx, in mulInput) (any, error) {
 	return map[string]int{"product": in.A * in.B}, nil
 })
 
@@ -224,14 +223,13 @@ import (
 	"net/http"
 
 	"github.com/usefused/harnest/sdk/go/harnest"
-	"github.com/usefused/harnest/sdk/go/unit"
 )
 
 type quoteInput struct {
 	Plan string ` + "`json:\"plan\"`" + `
 }
 
-var quoteTool = harnest.Tool("ext_quote", "Return plan quote", func(_ *unit.Ctx, in quoteInput) (any, error) {
+var quoteTool = harnest.Tool("ext_quote", "Return plan quote", func(_ *harnest.Ctx, in quoteInput) (any, error) {
 	return map[string]any{"plan": in.Plan, "quote": 99}, nil
 })
 

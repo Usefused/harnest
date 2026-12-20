@@ -256,47 +256,6 @@ func decodeHookRefJSON(raw json.RawMessage) (HookRefSpec, error) {
 	return ref, nil
 }
 
-// UnmarshalYAML decodes a YAML HookList from a scalar unit string or sequence of refs.
-func (h *HookList) UnmarshalYAML(value *yaml.Node) error {
-	if value.Kind == yaml.ScalarNode {
-		var unit string
-		if err := value.Decode(&unit); err != nil {
-			return err
-		}
-		*h = HookList{{Unit: unit}}
-		return nil
-	}
-	if value.Kind != yaml.SequenceNode {
-		return fmt.Errorf("decode hooks YAML: expected string or sequence")
-	}
-	out := make(HookList, 0, len(value.Content))
-	for _, item := range value.Content {
-		ref, err := decodeHookRefYAML(item)
-		if err != nil {
-			return err
-		}
-		out = append(out, ref)
-	}
-	*h = out
-	return nil
-}
-
-// decodeHookRefYAML parses one YAML sequence element into a HookRefSpec.
-func decodeHookRefYAML(item *yaml.Node) (HookRefSpec, error) {
-	if item.Kind == yaml.ScalarNode {
-		var unit string
-		if err := item.Decode(&unit); err != nil {
-			return HookRefSpec{}, err
-		}
-		return HookRefSpec{Unit: unit}, nil
-	}
-	var ref HookRefSpec
-	if err := item.Decode(&ref); err != nil {
-		return HookRefSpec{}, fmt.Errorf("decode hookRef YAML: %w", err)
-	}
-	return ref, nil
-}
-
 // ModelSpec declares a model endpoint and provider protocol using env var references.
 type ModelSpec struct {
 	Provider        string            `json:"provider" yaml:"provider"`
@@ -483,27 +442,6 @@ func (e *GraphEdgeSpec) UnmarshalJSON(data []byte) error {
 		return fmt.Errorf("decode graphEdgeSpec route: %w", err)
 	}
 	assignEdgeRoute(e, val)
-	return nil
-}
-
-// UnmarshalYAML decodes a GraphEdgeSpec allowing string, bool, numeric, or sequence route values.
-func (e *GraphEdgeSpec) UnmarshalYAML(value *yaml.Node) error {
-	var raw struct {
-		Source string `yaml:"source"`
-		Target string `yaml:"target"`
-		Route  any    `yaml:"route,omitempty"`
-	}
-	if err := value.Decode(&raw); err != nil {
-		return fmt.Errorf("decode graphEdgeSpec YAML: %w", err)
-	}
-	e.Source = raw.Source
-	e.Target = raw.Target
-	e.Route = nil
-	e.RouteValue = nil
-	// Assign typed route only when non-nil so unconditional edges keep nil Route.
-	if raw.Route != nil {
-		assignEdgeRoute(e, raw.Route)
-	}
 	return nil
 }
 
@@ -767,16 +705,6 @@ func decodeNetworkPolicyObjectJSON(trimmed []byte, dst *SandboxNetworkPolicySpec
 	}
 	*dst = SandboxNetworkPolicySpec(raw)
 	return nil
-}
-
-// MarshalYAML encodes scalar mode policies as YAML strings and structured policies as mappings.
-func (p SandboxNetworkPolicySpec) MarshalYAML() (any, error) {
-	// Preserve compact scalar YAML form when authored as a plain string.
-	if p.isCompact() {
-		return p.Mode, nil
-	}
-	type plainNetworkPolicy SandboxNetworkPolicySpec
-	return plainNetworkPolicy(p), nil
 }
 
 // UnmarshalYAML decodes a sandbox network policy from YAML null, a scalar mode string, or a mapping.

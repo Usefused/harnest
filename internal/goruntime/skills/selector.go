@@ -33,11 +33,6 @@ func NewFilesystemSource(baseDir string, specs map[string]agentir.SkillSpec) (*F
 	return &FilesystemSource{loader: loader}, nil
 }
 
-// NewFilesystemSourceFromLoader wraps an existing Loader as a SkillSource.
-func NewFilesystemSourceFromLoader(loader *Loader) *FilesystemSource {
-	return &FilesystemSource{loader: loader}
-}
-
 // Summaries returns metadata summaries from the underlying Loader.
 func (s *FilesystemSource) Summaries(names []string) []Summary {
 	if s == nil || s.loader == nil {

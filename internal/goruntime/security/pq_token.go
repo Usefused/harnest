@@ -139,11 +139,6 @@ func (s *PQTokenSigner) PublicJWK() map[string]any {
 	return jwk
 }
 
-// JWKS returns a JWKS JSON object map containing this signer's public AKP key.
-func (s *PQTokenSigner) JWKS() map[string]any {
-	return map[string]any{"keys": []map[string]any{s.PublicJWK()}}
-}
-
 // Issue signs a compact post-quantum JWT containing cloned claims plus iat and optional exp.
 func (s *PQTokenSigner) Issue(claims map[string]any, ttl time.Duration) (string, error) {
 	signingInput, err := encodePQJWTInput(string(s.alg), s.kid, claims, s.now(), ttl)

@@ -17,6 +17,7 @@ import (
 	"github.com/tetratelabs/wazero/sys"
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/contract"
+	"harnest.dev/harnest/internal/goruntime/hostops"
 )
 
 const (
@@ -437,6 +438,7 @@ func parseStdoutOutcome(toolName, callID string, trimmed []byte, nonZero bool, e
 
 // interpretJSONEnvelope extracts error, suspend, effects, and output fields from a decoded WASM JSON result.
 func interpretJSONEnvelope(toolName, callID string, envelope map[string]any, nonZero bool, exitCode uint32, stderr []byte) contract.ToolCallResult {
+	// Surface explicit guest error payloads even when the module exited non-zero.
 	if errVal, hasErr := envelope["error"]; hasErr && errVal != nil {
 		return errorResult(formatErrorValue(errVal))
 	}
@@ -444,114 +446,19 @@ func interpretJSONEnvelope(toolName, callID string, envelope map[string]any, non
 	if nonZero {
 		return errorResult(formatExitError(toolName, exitCode, stderr))
 	}
-	effects := parseWasmEffects(envelope["effects"])
+	effects := hostops.ParseEffectsValue(envelope["effects"])
+	// Surface guest suspension requests alongside any emitted side effects.
 	if suspendRaw, ok := envelope["suspend"].(map[string]any); ok && suspendRaw != nil {
 		return contract.ToolCallResult{
-			Suspend: parseWasmSuspend(suspendRaw, callID),
+			Suspend: hostops.ParseSuspendMap(suspendRaw, callID),
 			Effects: effects,
 		}
 	}
+	// Unwrap canonical {"output": ...} envelopes when present.
 	if outVal, hasOut := envelope["output"]; hasOut {
 		return contract.ToolCallResult{Output: outVal, Effects: effects}
 	}
 	return contract.ToolCallResult{Output: envelope, Effects: effects}
-}
-
-// parseWasmSuspend converts a JSON suspend map emitted by a WASM tool into contract.SuspendInfo.
-func parseWasmSuspend(m map[string]any, callID string) *contract.SuspendInfo {
-	reason := firstString(m, "reason")
-	if reason == "" {
-		reason = "approval"
-	}
-	contID := firstString(m, "continuation_id")
-	if contID == "" {
-		contID = callID
-	}
-	info := &contract.SuspendInfo{
-		Reason:         reason,
-		ContinuationID: contID,
-		Message:        firstString(m, "message"),
-	}
-	if payload, ok := m["payload"].(map[string]any); ok {
-		info.Payload = payload
-	}
-	if state, ok := m["state"].(map[string]any); ok {
-		info.State = state
-	} else if m["state"] != nil {
-		info.State = map[string]any{"value": m["state"]}
-	}
-	return info
-}
-
-// parseWasmEffects converts either object-shaped or array-shaped effects into contract.ToolEffects.
-func parseWasmEffects(raw any) *contract.ToolEffects {
-	if raw == nil {
-		return nil
-	}
-	if arr, ok := raw.([]any); ok {
-		return parseWasmEffectArray(arr)
-	}
-	if obj, ok := raw.(map[string]any); ok {
-		return parseWasmEffectObject(obj)
-	}
-	return nil
-}
-
-// parseWasmEffectArray converts protocol v1 array effects into contract.ToolEffects.
-func parseWasmEffectArray(items []any) *contract.ToolEffects {
-	out := &contract.ToolEffects{}
-	for _, item := range items {
-		m, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		if dt, ok := m["defer_task"].(map[string]any); ok {
-			out.DeferTasks = append(out.DeferTasks, decodeDeferTask(dt))
-		}
-		if ui, ok := m["ui_event"].(map[string]any); ok {
-			out.UIEvents = append(out.UIEvents, ui)
-		}
-	}
-	if len(out.DeferTasks) == 0 && len(out.UIEvents) == 0 {
-		return nil
-	}
-	return out
-}
-
-// parseWasmEffectObject converts canonical {"tasks": [...], "ui_events": [...]} into contract.ToolEffects.
-func parseWasmEffectObject(obj map[string]any) *contract.ToolEffects {
-	out := &contract.ToolEffects{}
-	if tasks, ok := obj["tasks"].([]any); ok {
-		for _, item := range tasks {
-			if dt, ok := item.(map[string]any); ok {
-				out.DeferTasks = append(out.DeferTasks, decodeDeferTask(dt))
-			}
-		}
-	}
-	if events, ok := obj["ui_events"].([]any); ok {
-		for _, item := range events {
-			if ev, ok := item.(map[string]any); ok {
-				out.UIEvents = append(out.UIEvents, ev)
-			}
-		}
-	}
-	if len(out.DeferTasks) == 0 && len(out.UIEvents) == 0 {
-		return nil
-	}
-	return out
-}
-
-// decodeDeferTask converts a JSON defer-task object into contract.DeferTaskEffect.
-func decodeDeferTask(m map[string]any) contract.DeferTaskEffect {
-	input, _ := m["input"].(map[string]any)
-	return contract.DeferTaskEffect{
-		Task:   firstString(m, "task"),
-		Queue:  firstString(m, "queue"),
-		Input:  input,
-		Delay:  extractDelay(m),
-		RunID:  firstString(m, "run_id"),
-		CallID: firstString(m, "call_id"),
-	}
 }
 
 // formatErrorValue turns a JSON "error" field into a readable error string.

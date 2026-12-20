@@ -14,8 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"harnest.dev/harnest/internal/goruntime/contract"
 )
 
 // SendRequest configures a remote A2A send or stream invocation.
@@ -542,9 +540,4 @@ func isSettledState(state string) bool {
 	default:
 		return false
 	}
-}
-
-// RunResultFromTask converts a raw A2A task map returned by Send into a canonical contract.RunResult.
-func RunResultFromTask(task map[string]any) contract.RunResult {
-	return decodeA2ATaskMap(task)
 }

@@ -4,7 +4,7 @@ package tools
 import (
 	"errors"
 
-	"github.com/usefused/harnest/sdk/go/unit"
+	"github.com/usefused/harnest/sdk/go/harnest"
 )
 
 // FailingToolInput supplies the error suffix emitted by FailingTool.
@@ -13,6 +13,6 @@ type FailingToolInput struct {
 }
 
 // FailingTool always fails so contract tests can assert error propagation.
-var FailingTool = unit.Tool(func(_ *unit.Ctx, in FailingToolInput) (any, error) {
-	return nil, errors.New("boom:" + in.Reason)
+var FailingTool = harnest.NewTool(func(_ *harnest.Ctx, in FailingToolInput) (any, error) {
+	return nil, harnest.NonRetryable(errors.New("boom:" + in.Reason))
 })

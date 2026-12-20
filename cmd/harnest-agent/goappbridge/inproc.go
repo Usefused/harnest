@@ -29,14 +29,6 @@ func RegisterInProcessApp(fn InProcessStarter) {
 	inprocStarterMu.Unlock()
 }
 
-// HasInProcessApp reports whether an in-process Go App starter is linked into this binary.
-func HasInProcessApp() bool {
-	inprocStarterMu.RLock()
-	ok := inprocStarter != nil
-	inprocStarterMu.RUnlock()
-	return ok
-}
-
 // attachInProcess initializes the linked Go App in memory without spawning agent-app or opening TCP sockets.
 func attachInProcess(
 	ctx context.Context,

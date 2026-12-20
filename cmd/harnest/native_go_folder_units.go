@@ -2,11 +2,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -14,6 +17,32 @@ import (
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/agentlauncher"
 )
+
+const (
+	goUnitSDKModule     = "github.com/usefused/harnest/sdk/go"
+	goUnitPrivateModule = "harnest.local/agent"
+)
+
+var (
+	goPackageLinePattern = regexp.MustCompile(`(?m)^package\s+(\w+)`)
+	goModuleLinePattern  = regexp.MustCompile(`(?m)^module\s+(\S+)`)
+)
+
+// goModReplaceEntry captures one replace entry from `go mod edit -json`.
+type goModReplaceEntry struct {
+	Old struct {
+		Path    string `json:"Path"`
+		Version string `json:"Version"`
+	} `json:"Old"`
+	New struct {
+		Path string `json:"Path"`
+	} `json:"New"`
+}
+
+// goModRequireEntry captures one require entry from `go mod edit -json`.
+type goModRequireEntry struct {
+	Path string `json:"Path"`
+}
 
 // scopedGoFolderUnit binds a discovered tools|tasks|cron|hooks/*.go file to root ("") or a subagent ID.
 type scopedGoFolderUnit struct {
@@ -321,4 +350,221 @@ func renderInProcessAgentOverlay(
 	b.WriteString("\t\tif err != nil {\n\t\t\t_ = cleanup(context.Background())\n\t\t\treturn nil, nil, nil, err\n\t\t}\n")
 	b.WriteString("\t\treturn h, capsRaw, cleanup, nil\n\t})\n}\n")
 	return b.String()
+}
+
+// discoverGoUnitFiles scans tools/, tasks/, cron/, and hooks/ for public *.go unit files and validates declarations.
+func discoverGoUnitFiles(agentDir string) ([]discoveredUnitFile, error) {
+	var found []discoveredUnitFile
+	for _, spec := range unitFolders {
+		entries, err := os.ReadDir(filepath.Join(agentDir, spec.folder))
+		// Treat missing optional unit directories as empty rather than errors.
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			// Skip subdirectories, symlinks, test files, and ignored _example files.
+			if !isGoUnitEntry(entry) {
+				continue
+			}
+			unitFile, err := parseGoUnitFile(filepath.Join(agentDir, spec.folder, entry.Name()), spec.folder, spec.kind)
+			// Fail immediately on malformed filenames, package headers, or missing exported variables.
+			if err != nil {
+				return nil, err
+			}
+			found = append(found, unitFile)
+		}
+	}
+	sort.Slice(found, func(i, j int) bool { return found[i].relPath < found[j].relPath })
+	return found, nil
+}
+
+// isGoUnitEntry reports whether entry is a non-test public .go source file.
+func isGoUnitEntry(entry os.DirEntry) bool {
+	// Reject subdirectories and symlinks so unit discovery stays confined to regular files.
+	if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+		return false
+	}
+	name := entry.Name()
+	return isPublicUnitFilename(name) && strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go")
+}
+
+// parseGoUnitFile checks package <folder> and var <PascalName> = ... conventions and captures its doc comment.
+func parseGoUnitFile(path, folder, kind string) (discoveredUnitFile, error) {
+	raw, err := os.ReadFile(path)
+	// Surface filesystem read failures before inspecting Go source syntax.
+	if err != nil {
+		return discoveredUnitFile{}, err
+	}
+	text := string(raw)
+	stem := strings.TrimSuffix(filepath.Base(path), ".go")
+	// Require snake_case filenames so unit identifiers map deterministically across languages.
+	if !unitNamePattern.MatchString(stem) {
+		return discoveredUnitFile{}, fmt.Errorf("%s/%s: unit filename must be snake_case", folder, filepath.Base(path))
+	}
+	pkgMatch := goPackageLinePattern.FindStringSubmatch(text)
+	// Enforce package-per-folder conventions so generated entrypoints import folder packages cleanly.
+	if len(pkgMatch) < 2 || pkgMatch[1] != folder {
+		return discoveredUnitFile{}, fmt.Errorf("%s/%s must start with `package %s`", folder, filepath.Base(path), folder)
+	}
+	variable := snakeToGoIdent(stem)
+	declPattern := regexp.MustCompile(`(?m)^var\s+` + regexp.QuoteMeta(variable) + `\s*=`)
+	loc := declPattern.FindStringIndex(text)
+	// Require an exported top-level variable matching the PascalCase filename stem.
+	if loc == nil {
+		return discoveredUnitFile{}, fmt.Errorf("%s/%s must declare `var %s = harnest.New%s(...)`", folder, filepath.Base(path), variable, strings.ToUpper(kind[:1])+kind[1:])
+	}
+	return discoveredUnitFile{
+		name:     stem,
+		kind:     kind,
+		folder:   folder,
+		path:     path,
+		relPath:  folder + "/" + filepath.Base(path),
+		variable: variable,
+		doc:      extractGoDocComment(text, loc[0]),
+	}, nil
+}
+
+// snakeToGoIdent converts a snake_case file stem into the exported Go variable name (e.g. refund_order -> RefundOrder).
+func snakeToGoIdent(stem string) string {
+	var b strings.Builder
+	for _, part := range strings.Split(stem, "_") {
+		// Ignore empty segments from repeated underscores cleanly.
+		if part == "" {
+			continue
+		}
+		b.WriteString(strings.ToUpper(part[:1]) + part[1:])
+	}
+	return b.String()
+}
+
+// extractGoDocComment collects contiguous // comment lines written directly above a Go declaration.
+func extractGoDocComment(text string, pos int) string {
+	lines := strings.Split(strings.TrimRight(text[:pos], "\n"), "\n")
+	var collected []string
+	for i := len(lines) - 1; i >= 0; i-- {
+		trimmed := strings.TrimSpace(lines[i])
+		// Stop walking upward at the first blank or non-comment line above the declaration.
+		if !strings.HasPrefix(trimmed, "//") {
+			break
+		}
+		collected = append(collected, strings.TrimSpace(strings.TrimPrefix(trimmed, "//")))
+	}
+	for i, j := 0, len(collected)-1; i < j; i, j = i+1, j-1 {
+		collected[i], collected[j] = collected[j], collected[i]
+	}
+	return strings.TrimSpace(strings.Join(collected, " "))
+}
+
+// readGoModulePath returns the agent's go.mod module path or the private fallback for single-file agents without go.mod.
+func readGoModulePath(agentDir string) (string, error) {
+	raw, err := os.ReadFile(filepath.Join(agentDir, "go.mod"))
+	// Fall back to the synthetic private module path when the bundle omits go.mod.
+	if os.IsNotExist(err) {
+		return goUnitPrivateModule, nil
+	}
+	// Surface unexpected go.mod read errors immediately.
+	if err != nil {
+		return "", err
+	}
+	match := goModuleLinePattern.FindStringSubmatch(string(raw))
+	// Reject go.mod files lacking a module directive so generated imports never dangle.
+	if len(match) < 2 {
+		return "", fmt.Errorf("go.mod has no module declaration")
+	}
+	return match[1], nil
+}
+
+// pinGoModToEmbeddedSDK makes relative replace directives absolute and pins sdk/go to the extracted embedded copy.
+func pinGoModToEmbeddedSDK(ctx context.Context, goBin, buildRoot, modPath, sdkDir string) error {
+	raw, err := runGoUnitTool(ctx, goBin, buildRoot, []string{"mod", "edit", "-json", modPath})
+	// Abort if `go mod edit -json` rejects the staged go.mod syntax.
+	if err != nil {
+		return err
+	}
+	var parsed struct {
+		Require []goModRequireEntry `json:"Require"`
+		Replace []goModReplaceEntry `json:"Replace"`
+	}
+	// Guard against malformed JSON returned by the Go toolchain.
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		return fmt.Errorf("parse go mod edit -json: %w", err)
+	}
+	edits := collectGoModEdits(buildRoot, sdkDir, parsed.Require, parsed.Replace)
+	args := append([]string{"mod", "edit"}, edits...)
+	args = append(args, modPath)
+	_, err = runGoUnitTool(ctx, goBin, buildRoot, args)
+	return err
+}
+
+// collectGoModEdits builds -replace and -require flags so staged go.mod files work cleanly outside the agent root.
+func collectGoModEdits(buildRoot, sdkDir string, reqs []goModRequireEntry, replaces []goModReplaceEntry) []string {
+	var edits []string
+	for _, rep := range replaces {
+		// Skip existing sdk/go replace directives because we always pin sdk/go to sdkDir below.
+		if rep.Old.Path == goUnitSDKModule {
+			continue
+		}
+		// Rewrite relative local replace targets to absolute paths so staged temp builds resolve them.
+		if strings.HasPrefix(rep.New.Path, "./") || strings.HasPrefix(rep.New.Path, "../") {
+			oldRef := formatReplacedModuleRef(rep.Old.Path, rep.Old.Version)
+			absTarget := evalSymlinksOrAbs(filepath.Join(buildRoot, filepath.FromSlash(rep.New.Path)))
+			edits = append(edits, fmt.Sprintf("-replace=%s=%s", oldRef, absTarget))
+		}
+	}
+	// Add a synthetic sdk/go requirement when the bundle's go.mod has not required it yet.
+	if !hasSDKModuleRequirement(reqs) {
+		edits = append(edits, "-require="+goUnitSDKModule+"@v0.0.0")
+	}
+	return append(edits, fmt.Sprintf("-replace=%s=%s", goUnitSDKModule, sdkDir))
+}
+
+// formatReplacedModuleRef formats Old.Path and optional Old.Version for `go mod edit -replace`.
+func formatReplacedModuleRef(modPath, version string) string {
+	// Preserve version-pinned replace keys (`path@version`) when authored in go.mod.
+	if version != "" {
+		return modPath + "@" + version
+	}
+	return modPath
+}
+
+// hasSDKModuleRequirement reports whether reqs already declares github.com/usefused/harnest/sdk/go.
+func hasSDKModuleRequirement(reqs []goModRequireEntry) bool {
+	for _, r := range reqs {
+		// Match the embedded Fused Go SDK module path exactly.
+		if r.Path == goUnitSDKModule {
+			return true
+		}
+	}
+	return false
+}
+
+// runGoUnitTool runs a Go toolchain subcommand with GOWORK=off and CGO_ENABLED=0 for reproducible static binaries.
+func runGoUnitTool(ctx context.Context, goBin, workDir string, args []string) (string, error) {
+	buildCtx, cancel := context.WithTimeout(ctx, unitBuildTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(buildCtx, goBin, args...)
+	cmd.Dir = workDir
+	cmd.Env = append(cleanUnitBuildEnv(), "CGO_ENABLED=0", "GOWORK=off")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	// Surface bounded compiler diagnostics when the Go subcommand exits non-zero.
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("go %s failed: %w\n%s", args[0], err, tailString(stderr.String(), maxBuildErrorTail))
+	}
+	return stdout.String(), nil
+}
+
+// evalSymlinksOrAbs resolves symlinks so Go build paths match cmd.Dir even across macOS /var -> /private/var links.
+func evalSymlinksOrAbs(path string) string {
+	abs, err := filepath.Abs(path)
+	// Return the original path unchanged if relative path resolution fails.
+	if err != nil {
+		return path
+	}
+	// Canonicalize symlinked directories when the target already exists on disk.
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return resolved
+	}
+	return abs
 }

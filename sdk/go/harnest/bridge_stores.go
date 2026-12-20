@@ -104,17 +104,23 @@ func (s *AppServer) handleCustomStoreCall(w http.ResponseWriter, r *http.Request
 	writeBridgeJSON(w, http.StatusOK, map[string]any{"result": res})
 }
 
-// requireSessionStore fetches the registered SessionStore or writes an HTTP 404 error.
-func (s *AppServer) requireSessionStore(w http.ResponseWriter) (SessionStore, bool) {
+// requireBridgeStore reads an optional registry store interface under RLock and writes HTTP 404 when unregistered.
+func requireBridgeStore[S any](s *AppServer, w http.ResponseWriter, label string, get func(*Registry) S) (S, bool) {
 	s.reg.mu.RLock()
-	store := s.reg.sessionStore
+	store := get(s.reg)
 	s.reg.mu.RUnlock()
-	// Fail with 404 when no custom SessionStore was registered.
-	if store == nil {
-		writeBridgeError(w, http.StatusNotFound, "session store is not registered")
-		return nil, false
+	// Fail with 404 when no custom store or codec was registered for label.
+	if any(store) == nil {
+		var zero S
+		writeBridgeError(w, http.StatusNotFound, label+" is not registered")
+		return zero, false
 	}
 	return store, true
+}
+
+// requireSessionStore fetches the registered SessionStore or writes an HTTP 404 error.
+func (s *AppServer) requireSessionStore(w http.ResponseWriter) (SessionStore, bool) {
+	return requireBridgeStore(s, w, "session store", func(r *Registry) SessionStore { return r.sessionStore })
 }
 
 // handleSessionGet retrieves a session record via POST /store/session/get.
@@ -195,15 +201,7 @@ func (s *AppServer) handleSessionPutJournal(w http.ResponseWriter, r *http.Reque
 
 // requireAssetStore fetches the registered AssetStore or writes an HTTP 404 error.
 func (s *AppServer) requireAssetStore(w http.ResponseWriter) (AssetStore, bool) {
-	s.reg.mu.RLock()
-	store := s.reg.assetStore
-	s.reg.mu.RUnlock()
-	// Fail with 404 when no custom AssetStore was registered.
-	if store == nil {
-		writeBridgeError(w, http.StatusNotFound, "asset store is not registered")
-		return nil, false
-	}
-	return store, true
+	return requireBridgeStore(s, w, "asset store", func(r *Registry) AssetStore { return r.assetStore })
 }
 
 // handleAssetPut stores an asset via POST /store/asset/put.
@@ -239,15 +237,7 @@ func (s *AppServer) handleAssetDelete(w http.ResponseWriter, r *http.Request) {
 
 // requireMemoryStore fetches the registered MemoryStore or writes an HTTP 404 error.
 func (s *AppServer) requireMemoryStore(w http.ResponseWriter) (MemoryStore, bool) {
-	s.reg.mu.RLock()
-	store := s.reg.memoryStore
-	s.reg.mu.RUnlock()
-	// Fail with 404 when no custom MemoryStore was registered.
-	if store == nil {
-		writeBridgeError(w, http.StatusNotFound, "memory store is not registered")
-		return nil, false
-	}
-	return store, true
+	return requireBridgeStore(s, w, "memory store", func(r *Registry) MemoryStore { return r.memoryStore })
 }
 
 // handleMemoryPut writes a scoped key-value entry via POST /store/memory/put.
@@ -304,15 +294,7 @@ func (s *AppServer) handleMemoryDelete(w http.ResponseWriter, r *http.Request) {
 
 // requireDurabilityStore fetches the registered DurabilityStore or writes an HTTP 404 error.
 func (s *AppServer) requireDurabilityStore(w http.ResponseWriter) (DurabilityStore, bool) {
-	s.reg.mu.RLock()
-	store := s.reg.durabilityStore
-	s.reg.mu.RUnlock()
-	// Fail with 404 when no custom DurabilityStore was registered.
-	if store == nil {
-		writeBridgeError(w, http.StatusNotFound, "durability store is not registered")
-		return nil, false
-	}
-	return store, true
+	return requireBridgeStore(s, w, "durability store", func(r *Registry) DurabilityStore { return r.durabilityStore })
 }
 
 // handleDurabilitySaveRunStatus saves a RunStatusRecord via POST /store/durability/save_run_status.
@@ -459,15 +441,7 @@ func (s *AppServer) handleDurabilityListA2ATasks(w http.ResponseWriter, r *http.
 
 // requireDurabilityCodec fetches the registered DurabilityCodec or writes an HTTP 404 error.
 func (s *AppServer) requireDurabilityCodec(w http.ResponseWriter) (DurabilityCodec, bool) {
-	s.reg.mu.RLock()
-	codec := s.reg.durabilityCodec
-	s.reg.mu.RUnlock()
-	// Fail with 404 when no custom DurabilityCodec was registered.
-	if codec == nil {
-		writeBridgeError(w, http.StatusNotFound, "durability codec is not registered")
-		return nil, false
-	}
-	return codec, true
+	return requireBridgeStore(s, w, "durability codec", func(r *Registry) DurabilityCodec { return r.durabilityCodec })
 }
 
 // handleDurabilityEncode serializes a value through DurabilityCodec via POST /store/durability/encode.

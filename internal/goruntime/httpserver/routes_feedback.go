@@ -60,11 +60,6 @@ type feedbackStateStore struct {
 	form      map[string]any
 }
 
-// newFeedbackStateStore constructs an empty thread-safe feedback state tracker with default retention and form.
-func newFeedbackStateStore() *feedbackStateStore {
-	return newFeedbackStateStoreWithConfig(nil)
-}
-
 // newFeedbackStateStoreWithConfig constructs a feedback state tracker applying custom TTL and form overrides when set.
 func newFeedbackStateStoreWithConfig(cfg *contract.FeedbackConfig) *feedbackStateStore {
 	retention := feedbackRetentionDuration
@@ -224,29 +219,6 @@ func (fs *feedbackStateStore) updateReview(responseID, scopedUser string, expect
 	}
 	entry.UpdatedAt = time.Now().UTC().UnixMilli()
 	return cloneFeedbackEntry(entry), http.StatusOK
-}
-
-// listSessionEntries returns entries matching (userID, sessionID) and optional responseID filter set.
-func (fs *feedbackStateStore) listSessionEntries(userID, sessionID string, ids []string) []feedbackStateEntry {
-	filter := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		filter[id] = true
-	}
-	fs.mu.Lock()
-	defer fs.mu.Unlock()
-	out := []feedbackStateEntry{}
-	for _, entry := range fs.byResp {
-		// Keep only entries owned by userID in the requested session.
-		if entry.UserID != userID || (entry.SessionID != "" && sessionID != "" && entry.SessionID != sessionID) {
-			continue
-		}
-		// Apply explicit responseId query filter when non-empty.
-		if len(filter) > 0 && !filter[entry.ResponseID] {
-			continue
-		}
-		out = append(out, cloneFeedbackEntry(entry))
-	}
-	return out
 }
 
 // snapshotAll returns all tracked entries matching optional scopedUser, ordered newest-first.
@@ -1198,11 +1170,6 @@ func parseIfMatchRevision(w http.ResponseWriter, headerVal string) (*int, bool) 
 		return nil, false
 	}
 	return &rev, true
-}
-
-// parseV051FeedbackVote validates the strict v0.5.1 Vote schema using default feedback form limits.
-func parseV051FeedbackVote(w http.ResponseWriter, body map[string]any) (*feedbackVoteWire, bool) {
-	return parseV051FeedbackVoteWithForm(w, body, defaultFeedbackForm())
 }
 
 // parseV051FeedbackVoteWithForm validates Vote fields against configured reason choices, requireReason, and length bounds.

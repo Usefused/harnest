@@ -99,13 +99,6 @@ func ensureRegularPrivateDirectory(path, label string) error {
 	return nil
 }
 
-// serveArtifactFingerprint binds source and the exact managed compiler identity.
-func serveArtifactFingerprint(
-	bundle engine.Bundle, python pythonSelection, version string,
-) string {
-	return serveArtifactFingerprintWithPack(bundle, python, version, "")
-}
-
 // serveArtifactFingerprintWithPack includes embedded pack identity so pack upgrades invalidate cached artifacts.
 func serveArtifactFingerprintWithPack(
 	bundle engine.Bundle, python pythonSelection, version, packDigest string,

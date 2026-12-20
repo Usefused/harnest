@@ -20,6 +20,7 @@ import (
 
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/contract"
+	"harnest.dev/harnest/internal/goruntime/hostops"
 )
 
 const (
@@ -73,7 +74,7 @@ type workerProcess struct {
 	done     chan struct{}
 	dead     bool
 	fatalErr error
-	stderr   *tailBuffer
+	stderr   *hostops.TailBuffer
 }
 
 type pendingCall struct {
@@ -424,7 +425,7 @@ func (e *Executor) spawnWorker() (*workerProcess, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open python worker stdout: %w", err)
 	}
-	stderrBuf := &tailBuffer{max: maxStderrBytes}
+	stderrBuf := hostops.NewTailBuffer(maxStderrBytes)
 	cmd.Stderr = stderrBuf
 
 	if err := cmd.Start(); err != nil {
@@ -465,8 +466,9 @@ func (e *Executor) workerEnv() []string {
 	envMap := map[string]string{}
 	// Inherit host environment variables unless denied or filtered by Permissions.
 	if e.cfg.Permissions == nil || !e.cfg.Permissions.DenyAllEnv {
-		allowed := buildEnvAllowSet(e.cfg.Permissions)
+		allowed := hostops.BuildEnvAllowSet(e.cfg.Permissions)
 		for _, entry := range os.Environ() {
+			// Retain only well-formed KEY=VALUE pairs permitted by the env allowlist.
 			if k, v, ok := strings.Cut(entry, "="); ok && (allowed == nil || allowed[k]) {
 				envMap[k] = v
 			}
@@ -779,29 +781,4 @@ func (w *workerProcess) shutdown() error {
 		<-w.done
 		return nil
 	}
-}
-
-// tailBuffer retains the trailing max bytes written to stderr for crash diagnostics.
-type tailBuffer struct {
-	mu  sync.Mutex
-	buf []byte
-	max int
-}
-
-// Write appends p while keeping at most max trailing bytes.
-func (t *tailBuffer) Write(p []byte) (int, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.buf = append(t.buf, p...)
-	if len(t.buf) > t.max {
-		t.buf = append([]byte(nil), t.buf[len(t.buf)-t.max:]...)
-	}
-	return len(p), nil
-}
-
-// String returns the captured stderr tail.
-func (t *tailBuffer) String() string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return string(t.buf)
 }

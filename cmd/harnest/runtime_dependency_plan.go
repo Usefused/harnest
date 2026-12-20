@@ -417,11 +417,6 @@ func containsString(values []string, expected string) bool {
 	return false
 }
 
-// replaceRegularFile atomically replaces generated dependency state without following links.
-func replaceRegularFile(path string, contents []byte) error {
-	return replaceRegularFileMode(path, contents, 0o600)
-}
-
 // replaceRegularFileMode applies final permissions before the atomic publication rename.
 func replaceRegularFileMode(path string, contents []byte, mode os.FileMode) error {
 	directory := filepath.Dir(path)

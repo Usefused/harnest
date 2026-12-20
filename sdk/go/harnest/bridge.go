@@ -225,81 +225,63 @@ func (s *AppServer) lookupSkillSource(w http.ResponseWriter, name string) (Skill
 	return src, true
 }
 
-// handleSkillList lists paginated skills from a registered SkillSource via POST /skill/list.
-func (s *AppServer) handleSkillList(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Source string `json:"source"`
-		Query  string `json:"query"`
-		Cursor string `json:"cursor"`
-		Limit  int    `json:"limit"`
-	}
-	// Reject malformed skill list requests.
+// dispatchSkillJSON decodes a typed JSON request, resolves its named SkillSource, invokes run, and writes JSON or HTTP 500.
+func dispatchSkillJSON[Req any](s *AppServer, w http.ResponseWriter, r *http.Request, sourceOf func(Req) string, run func(SkillSource, Req) (any, error)) {
+	var req Req
+	// Reject malformed skill request payloads with HTTP 400.
 	if !decodeBridgeJSON(w, r, &req) {
 		return
 	}
-	src, ok := s.lookupSkillSource(w, req.Source)
-	// Abort if lookupSkillSource already responded with 404.
+	src, ok := s.lookupSkillSource(w, sourceOf(req))
+	// Stop immediately when lookupSkillSource already wrote an HTTP 404 response.
 	if !ok {
 		return
 	}
-	page, err := src.ListSkills(r.Context(), req.Query, req.Cursor, req.Limit)
-	// Surface SkillSource list errors as HTTP 500 responses.
-	if err != nil {
-		writeBridgeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeBridgeJSON(w, http.StatusOK, page)
-}
-
-// handleSkillLoad loads one full SkillDocument from a registered SkillSource via POST /skill/load.
-func (s *AppServer) handleSkillLoad(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Source  string `json:"source"`
-		ID      string `json:"id"`
-		Version string `json:"version"`
-	}
-	// Reject malformed skill load requests.
-	if !decodeBridgeJSON(w, r, &req) {
-		return
-	}
-	src, ok := s.lookupSkillSource(w, req.Source)
-	// Abort if lookupSkillSource already responded with 404.
-	if !ok {
-		return
-	}
-	doc, err := src.LoadSkill(r.Context(), req.ID, req.Version)
-	// Surface SkillSource load errors as HTTP 500 responses.
-	if err != nil {
-		writeBridgeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeBridgeJSON(w, http.StatusOK, doc)
-}
-
-// handleSkillResource loads one supporting file from a registered SkillSource via POST /skill/resource.
-func (s *AppServer) handleSkillResource(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Source  string `json:"source"`
-		ID      string `json:"id"`
-		Path    string `json:"path"`
-		Version string `json:"version"`
-	}
-	// Reject malformed skill resource requests.
-	if !decodeBridgeJSON(w, r, &req) {
-		return
-	}
-	src, ok := s.lookupSkillSource(w, req.Source)
-	// Abort if lookupSkillSource already responded with 404.
-	if !ok {
-		return
-	}
-	res, err := src.LoadSkillResource(r.Context(), req.ID, req.Path, req.Version)
-	// Surface SkillSource resource read errors as HTTP 500 responses.
+	res, err := run(src, req)
+	// Surface SkillSource failures as HTTP 500 responses.
 	if err != nil {
 		writeBridgeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeBridgeJSON(w, http.StatusOK, res)
+}
+
+// handleSkillList lists paginated skills from a registered SkillSource via POST /skill/list.
+func (s *AppServer) handleSkillList(w http.ResponseWriter, r *http.Request) {
+	type reqType struct {
+		Source string `json:"source"`
+		Query  string `json:"query"`
+		Cursor string `json:"cursor"`
+		Limit  int    `json:"limit"`
+	}
+	dispatchSkillJSON(s, w, r, func(req reqType) string { return req.Source }, func(src SkillSource, req reqType) (any, error) {
+		return src.ListSkills(r.Context(), req.Query, req.Cursor, req.Limit)
+	})
+}
+
+// handleSkillLoad loads one full SkillDocument from a registered SkillSource via POST /skill/load.
+func (s *AppServer) handleSkillLoad(w http.ResponseWriter, r *http.Request) {
+	type reqType struct {
+		Source  string `json:"source"`
+		ID      string `json:"id"`
+		Version string `json:"version"`
+	}
+	dispatchSkillJSON(s, w, r, func(req reqType) string { return req.Source }, func(src SkillSource, req reqType) (any, error) {
+		return src.LoadSkill(r.Context(), req.ID, req.Version)
+	})
+}
+
+// handleSkillResource loads one supporting file from a registered SkillSource via POST /skill/resource.
+func (s *AppServer) handleSkillResource(w http.ResponseWriter, r *http.Request) {
+	type reqType struct {
+		Source  string `json:"source"`
+		ID      string `json:"id"`
+		Path    string `json:"path"`
+		Version string `json:"version"`
+	}
+	dispatchSkillJSON(s, w, r, func(req reqType) string { return req.Source }, func(src SkillSource, req reqType) (any, error) {
+		return src.LoadSkillResource(r.Context(), req.ID, req.Path, req.Version)
+	})
 }
 
 // handleTelemetryExport forwards completed tracing spans to a registered SpanExporter via POST /telemetry/export.

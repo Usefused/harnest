@@ -1,7 +1,7 @@
 // Tool pick_color asks the connected client to choose a color from the given palette.
 package tools
 
-import "github.com/usefused/harnest/sdk/go/unit"
+import "github.com/usefused/harnest/sdk/go/harnest"
 
 // PickColorInput names the palette presented to the connected client tool.
 type PickColorInput struct {
@@ -9,4 +9,4 @@ type PickColorInput struct {
 }
 
 // PickColor declares a client-hosted tool that pauses the run until the client replies.
-var PickColor = unit.WithClientTool[PickColorInput]().ClientTool()
+var PickColor = harnest.NewClientTool[PickColorInput]()

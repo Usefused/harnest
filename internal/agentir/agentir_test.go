@@ -204,58 +204,66 @@ func TestValidateDeepRejectsBrokenReferencesAndGraphs(t *testing.T) {
 	}
 }
 
-// TestDecodeCanonicalIRYAMLAndRejectLegacyAgentYAML verifies canonical IR YAML decoding and rejection of retired agent.yaml syntax.
-func TestDecodeCanonicalIRYAMLAndRejectLegacyAgentYAML(t *testing.T) {
+// TestLoadCanonicalIRJSONAndRejectInvalidAPIVersion verifies canonical IR JSON loading via LoadFile and apiVersion enforcement.
+func TestLoadCanonicalIRJSONAndRejectInvalidAPIVersion(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "agent-ir.yaml")
-	content := `apiVersion: harnest.dev/ir/v1
-metadata:
-  name: canonical-graph
-entrypoint:
-  kind: graph
-  id: flow
-models:
-  default:
-    provider: anthropic
-    model: claude-sonnet-4-5
-    apiStyle: anthropic_messages
-agents:
-  worker:
-    name: worker
-    model: default
-    instruction:
-      inline: Work cleanly.
-graphs:
-  flow:
-    name: flow
-    nodes:
-      step1:
-        kind: agent
-        ref: worker
-      done:
-        kind: join
-    edges:
-      - source: START
-        target: step1
-      - source: step1
-        target: done
-`
-	// Write canonical harnest.dev/ir/v1 YAML fixture to disk.
+	path := filepath.Join(dir, "agent-ir.json")
+	content := `{
+  "apiVersion": "harnest.dev/ir/v1",
+  "metadata": { "name": "canonical-graph" },
+  "entrypoint": { "kind": "graph", "id": "flow" },
+  "models": {
+    "default": {
+      "provider": "anthropic",
+      "model": "claude-sonnet-4-5",
+      "apiStyle": "anthropic_messages"
+    }
+  },
+  "agents": {
+    "worker": {
+      "name": "worker",
+      "model": "default",
+      "instruction": { "inline": "Work cleanly." }
+    }
+  },
+  "graphs": {
+    "flow": {
+      "name": "flow",
+      "nodes": {
+        "step1": { "kind": "agent", "ref": "worker" },
+        "done": { "kind": "join" }
+      },
+      "edges": [
+        { "source": "START", "target": "step1" },
+        { "source": "step1", "target": "done" }
+      ]
+    }
+  },
+  "runtime": {
+    "python": { "required": false, "packaging": "none" }
+  }
+}`
+	// Write canonical harnest.dev/ir/v1 JSON fixture to disk.
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	doc, err := LoadAgentYAML(path)
-	// Confirm canonical IR YAML loads cleanly with packaging=none.
+	doc, err := LoadFile(path)
+	// Confirm canonical IR JSON loads cleanly with packaging=none.
 	if err != nil {
-		t.Fatalf("LoadAgentYAML failed: %v", err)
+		t.Fatalf("LoadFile failed: %v", err)
 	}
-	// Verify zero-Python defaults on pure native graph IR.
+	// Confirm deep graph and cross-reference validation succeeds on the loaded IR.
+	if err := ValidateDeep(doc); err != nil {
+		t.Fatalf("ValidateDeep failed: %v", err)
+	}
+	// Verify zero-Python runtime settings on pure native graph IR.
 	if doc.Runtime.Python.Required || doc.Runtime.Python.Packaging != "none" {
 		t.Fatalf("unexpected python runtime %#v", doc.Runtime.Python)
 	}
-	// Confirm retired simplified agent.yaml syntax without apiVersion: harnest.dev/ir/v1 is rejected.
-	if _, err := DecodeAgentYAML([]byte("name: legacy-agent\nmodel: openai/gpt-4o-mini\n")); err == nil {
-		t.Fatal("expected retired agent.yaml syntax to be rejected")
+	// Confirm non-IR documents with unsupported apiVersion are rejected by Decode.
+	badVer := strings.Replace(content, `"harnest.dev/ir/v1"`, `"harnest.dev/v1alpha1"`, 1)
+	if _, err := Decode([]byte(badVer)); err == nil || !strings.Contains(err.Error(), "unsupported apiVersion") {
+		t.Fatalf("expected unsupported apiVersion error, got %v", err)
 	}
 }
 
@@ -445,31 +453,41 @@ func TestComputeDigestCanonicalMatchesPython(t *testing.T) {
 	}
 }
 
-// TestCanonicalIRPythonTriggersHostPackaging verifies python_unit, Python hooks, loops, and Python extensions default to host packaging.
+// TestCanonicalIRPythonTriggersHostPackaging verifies python_unit and Python extensions require Python and default to host packaging.
 func TestCanonicalIRPythonTriggersHostPackaging(t *testing.T) {
 	cases := []struct {
 		name string
-		yaml string
+		json string
 	}{
 		{
 			name: "python-unit",
-			yaml: "apiVersion: harnest.dev/ir/v1\nmetadata:\n  name: py-tool\nentrypoint:\n  kind: agent\n  id: a\nmodels:\n  m:\n    provider: openai\n    model: gpt-4o\n    apiStyle: responses\nagents:\n  a:\n    name: a\n    model: m\n    tools: [score]\ntools:\n  score:\n    name: score\n    runtime:\n      kind: python_unit\n      module: tools.score\n      symbol: score\n",
+			json: `{"apiVersion":"harnest.dev/ir/v1","metadata":{"name":"py-tool"},"entrypoint":{"kind":"agent","id":"a"},"models":{"m":{"provider":"openai","model":"gpt-4o","apiStyle":"responses"}},"agents":{"a":{"name":"a","model":"m","tools":["score"]}},"tools":{"score":{"name":"score","runtime":{"kind":"python_unit","module":"tools.score","symbol":"score"}}},"runtime":{"python":{"required":false,"packaging":"none"}}}`,
 		},
 		{
 			name: "python-extension",
-			yaml: "apiVersion: harnest.dev/ir/v1\nmetadata:\n  name: py-ext\nentrypoint:\n  kind: agent\n  id: a\nmodels:\n  m:\n    provider: openai\n    model: gpt-4o\n    apiStyle: responses\nagents:\n  a:\n    name: a\n    model: m\nextensions:\n  audit:\n    name: audit\n    version: 0.1.0\n    path: extensions/audit\n    language: python\n",
+			json: `{"apiVersion":"harnest.dev/ir/v1","metadata":{"name":"py-ext"},"entrypoint":{"kind":"agent","id":"a"},"models":{"m":{"provider":"openai","model":"gpt-4o","apiStyle":"responses"}},"agents":{"a":{"name":"a","model":"m"}},"extensions":{"audit":{"name":"audit","version":"0.1.0","path":"extensions/audit","language":"python"}},"runtime":{"python":{"required":false,"packaging":"none"}}}`,
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			doc, err := DecodeAgentYAML([]byte(tc.yaml))
-			// Confirm canonical IR YAML decodes cleanly.
+			doc, err := Decode([]byte(tc.json))
+			// Confirm canonical IR JSON decodes cleanly before deep Python requirement checks.
 			if err != nil {
-				t.Fatalf("DecodeAgentYAML failed: %v", err)
+				t.Fatalf("Decode failed: %v", err)
 			}
-			// Confirm Python usage sets required=true and packaging=host.
+			// Confirm ValidateDeep rejects required=false when Python units or extensions are present.
+			if err := ValidateDeep(doc); err == nil || !strings.Contains(err.Error(), "runtime.python.required must be true") {
+				t.Fatalf("expected runtime.python.required error, got %v", err)
+			}
+			doc.Runtime.Python = PythonRuntimeSpec{}
+			applyPythonDefaults(doc)
+			// Confirm applyPythonDefaults sets required=true and packaging=host and passes deep validation.
 			if !doc.Runtime.Python.Required || doc.Runtime.Python.Packaging != "host" {
 				t.Fatalf("expected Python required with host packaging, got %+v", doc.Runtime.Python)
+			}
+			// Confirm deep validation passes once Python defaults are applied.
+			if err := ValidateDeep(doc); err != nil {
+				t.Fatalf("ValidateDeep failed after applyPythonDefaults: %v", err)
 			}
 		})
 	}

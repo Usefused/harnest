@@ -18,6 +18,7 @@ import (
 
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/contract"
+	"harnest.dev/harnest/internal/goruntime/hostops"
 )
 
 // fakeCallbacks records reverse tool and storage calls issued by Python unit workers.
@@ -502,22 +503,26 @@ func TestReverseCallPropagatesMetadataAndBlocksCrossSession(t *testing.T) {
 			Principal:    contract.Principal{UserID: "u-42"},
 		},
 	}
-	reply := exec.handleToolCall(entry, 1, map[string]any{"name": "child", "input": map[string]any{"x": 1}})
+	reply := exec.dispatchReverseCall(entry, makeCallFrame(1, "tool.call", map[string]any{"name": "child", "input": map[string]any{"x": 1}}))
+	// Require successful nested tool dispatch without error fields.
 	if _, hasErr := reply["error"]; hasErr {
 		t.Fatalf("unexpected tool.call error: %#v", reply)
 	}
+	// Require exactly one recorded nested tool invocation.
 	if len(cb.calls) != 1 {
 		t.Fatalf("expected 1 nested call, got %#v", cb.calls)
 	}
 	got := cb.calls[0]
+	// Require caller correlation IDs and principal user ID to reach nested tool calls.
 	if got.InvocationID != "inv-meta" || got.CallID != "call-meta" || got.SessionID != "sess-owner" || got.Principal.UserID != "u-42" {
 		t.Fatalf("expected full call metadata propagation, got %#v", got)
 	}
-	storageReply := exec.handleStorageCall(entry, 2, map[string]any{
+	storageReply := exec.dispatchReverseCall(entry, makeCallFrame(2, "storage.call", map[string]any{
 		"method": "journal.get",
 		"args":   map[string]any{"session_id": "sess-other", "key": "secret"},
-	})
+	}))
 	errObj, ok := storageReply["error"].(map[string]any)
+	// Require cross-session overrides to fail with kind "forbidden".
 	if !ok || errObj["kind"] != "forbidden" {
 		t.Fatalf("expected forbidden cross-session storage error, got %#v", storageReply)
 	}
@@ -549,7 +554,7 @@ func assertUnknownReverseCallRejected(t *testing.T) {
 		stdin:   stdinBuf,
 		pending: map[string]pendingCall{},
 		done:    make(chan struct{}),
-		stderr:  &tailBuffer{max: 1024},
+		stderr:  hostops.NewTailBuffer(1024),
 	}
 	exec := &Executor{cfg: Config{Callbacks: cb}}
 	if err := exec.handleWorkerLine(w, []byte(`{"v":1,"id":"missing","call":{"seq":9,"op":"tool.call","args":{"name":"nope"}}}`)); err != nil {
@@ -595,7 +600,7 @@ func TestMalformedStdoutFrameFailsFast(t *testing.T) {
 	w := &workerProcess{
 		pending: map[string]pendingCall{},
 		done:    make(chan struct{}),
-		stderr:  &tailBuffer{max: 1024},
+		stderr:  hostops.NewTailBuffer(1024),
 	}
 	exec := &Executor{worker: w}
 	ch := make(chan protocolFrame, 1)

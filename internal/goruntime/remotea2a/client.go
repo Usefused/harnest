@@ -332,18 +332,6 @@ type a2aEnvelope struct {
 	} `json:"error"`
 }
 
-// decodeA2AResponse extracts text, structured output, state_delta, and suspend status from an A2A task/message response.
-func decodeA2AResponse(raw []byte) (contract.RunResult, error) {
-	var env a2aEnvelope
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return contract.RunResult{}, fmt.Errorf("decode a2a response: %w", err)
-	}
-	if env.Error != nil {
-		return contract.RunResult{}, fmt.Errorf("a2a rpc error %d: %s", env.Error.Code, env.Error.Message)
-	}
-	return decodeA2AEnvelope(env)
-}
-
 // decodeA2AEnvelope translates a decoded JSON-RPC envelope into contract.RunResult.
 func decodeA2AEnvelope(env a2aEnvelope) (contract.RunResult, error) {
 	return decodeA2ATaskMap(env.Result), nil

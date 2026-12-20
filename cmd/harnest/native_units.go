@@ -1,4 +1,4 @@
-// Compiles built-in Go/Node units and config.yaml spec.units.<lang> programs, runs protocol describe, and registers them into agent-ir.json.
+// Compiles built-in Node units and config.yaml spec.units.<lang> programs, runs protocol describe, and registers them into agent-ir.json.
 package main
 
 import (
@@ -53,7 +53,7 @@ type discoveredUnitFile struct {
 	doc      string
 }
 
-// compileNativeBuildUnits compiles built-in Go/Node units and custom spec.units.<lang> programs into output and updates doc.
+// compileNativeBuildUnits compiles built-in Node units and custom spec.units.<lang> programs into output and updates doc.
 func (a *application) compileNativeBuildUnits(
 	ctx context.Context,
 	bundle engine.Bundle,
@@ -86,7 +86,7 @@ func (a *application) compileNativeBuildUnits(
 	return writeIRFile(doc, irPath)
 }
 
-// compileDirectoryUnits builds built-in Go/Node units and custom spec.units programs for one agent directory.
+// compileDirectoryUnits builds built-in Node units, WASM modules, and custom spec.units programs for one agent directory.
 func compileDirectoryUnits(
 	ctx context.Context,
 	dir string,
@@ -133,7 +133,7 @@ func compileBuiltinUnits(
 	return nodeBuilt, nil
 }
 
-// compileSubagentUnits builds single-file Go and Node units declared inside subagents/<name> folders.
+// compileSubagentUnits builds single-file Node and WASM units declared inside subagents/<name> folders.
 func compileSubagentUnits(ctx context.Context, bundleDir, output string, doc *agentir.Document) (bool, error) {
 	subRoot := filepath.Join(bundleDir, "subagents")
 	entries, err := os.ReadDir(subRoot)

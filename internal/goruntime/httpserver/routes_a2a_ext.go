@@ -579,11 +579,6 @@ func (s *Server) entrypointOutputPolicy() *agentir.OutputPolicySpec {
 	return agent.OutputPolicy
 }
 
-// buildA2AStreamFrame translates StreamEvents with fail-closed OutputPolicy gating (no raw tool args/results).
-func buildA2AStreamFrame(taskID, sessID string, ev contract.StreamEvent, seq *int) map[string]any {
-	return buildA2AStreamFrameWithPolicy(taskID, sessID, ev, seq, nil)
-}
-
 // buildA2AStreamFrameWithPolicy translates text deltas and policy-allowed metadata events into A2A v1.0 SSE frames.
 func buildA2AStreamFrameWithPolicy(taskID, sessID string, ev contract.StreamEvent, seq *int, policy *agentir.OutputPolicySpec) map[string]any {
 	if ev.Type == "text.delta" {
@@ -666,17 +661,6 @@ func normalizeA2AAgentActivity(src map[string]any) map[string]any {
 		}
 	}
 	return out
-}
-
-// isA2AIntermediateEvent reports StreamEvent types potentially forwarded as A2A progress frames under OutputPolicy.
-func isA2AIntermediateEvent(evType string) bool {
-	switch evType {
-	case "reasoning.delta", "thinking", "decision_result", "decision.result",
-		"agent_activity", "status":
-		return true
-	default:
-		return false
-	}
 }
 
 // subscribeA2ATask emits the persisted state of taskID over SSE and tails updates until terminal or disconnect.

@@ -232,30 +232,6 @@ func (r *Runtime) defaultLearningSubject() string {
 	return "default"
 }
 
-// defaultLearningSubjectForContext resolves subject from context principal/agent when learning scope is non-agent.
-func (r *Runtime) defaultLearningSubjectForContext(ctx context.Context) string {
-	scope := r.learningScope()
-	if !features.Skills || scope == skills.ScopeAgent {
-		return ""
-	}
-	if ap, ok := resolveActiveAgentPrincipal(ctx); ok {
-		if scope == skills.ScopeTeam {
-			if team, _ := ap.Claims["team_id"].(string); strings.TrimSpace(team) != "" {
-				return strings.TrimSpace(team)
-			}
-		}
-		if scope == skills.ScopeOrganization {
-			if tenant, _ := ap.Claims["tenant_id"].(string); strings.TrimSpace(tenant) != "" {
-				return strings.TrimSpace(tenant)
-			}
-		}
-		if strings.TrimSpace(ap.Subject) != "" {
-			return strings.TrimSpace(ap.Subject)
-		}
-	}
-	return firstNonEmptyStr(agentNameFromContext(ctx), r.defaultLearningSubject())
-}
-
 // skillDecisionFunc adapts DecisionProvider or SkillRanker into a skills.DecisionFunc.
 func (r *Runtime) skillDecisionFunc() skills.DecisionFunc {
 	// Omit decision adapter when skills are compiled out of slim binaries.
@@ -304,28 +280,12 @@ func (r *Runtime) loadAgentInstruction(spec *agentir.InstructionSpec) (string, e
 	return loadInstruction(r.BaseDir, spec)
 }
 
-// CheckURL enforces the runtime PermissionPolicy outbound allowlist when configured.
-func (r *Runtime) CheckURL(rawURL string) error {
-	if r.Permissions == nil {
-		return fmt.Errorf("permission policy unavailable")
-	}
-	return r.Permissions.AllowURL(rawURL)
-}
-
 // CheckRead enforces the runtime PermissionPolicy filesystem read allowlist when configured.
 func (r *Runtime) CheckRead(path string) error {
 	if r.Permissions == nil {
 		return fmt.Errorf("permission policy unavailable")
 	}
 	return r.Permissions.AllowRead(path)
-}
-
-// CheckWrite enforces the runtime PermissionPolicy filesystem write allowlist when configured.
-func (r *Runtime) CheckWrite(path string) error {
-	if r.Permissions == nil {
-		return fmt.Errorf("permission policy unavailable")
-	}
-	return r.Permissions.AllowWrite(path)
 }
 
 // dialMCPServer connects via connectMCPWithOptions when available, falling back to legacy connectMCP.

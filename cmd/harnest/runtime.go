@@ -617,26 +617,6 @@ func writeWindowsRuntimeInstallLog(directory string, installErr error, transcrip
 	_ = os.WriteFile(filepath.Join(parent, "runtime-install.log"), []byte(content.String()), 0o600)
 }
 
-func (a *application) runRuntimeCommand(command *cobra.Command, executable string, arguments ...string) error {
-	process := a.system.commandContext(command.Context(), executable, arguments...)
-	return runCommand(
-		process,
-		command.InOrStdin(),
-		command.OutOrStdout(),
-		command.ErrOrStderr(),
-	)
-}
-
-// runRuntimeCommandWithEnvironment runs a runtime subprocess with explicit environment variables.
-func (a *application) runRuntimeCommandWithEnvironment(
-	command *cobra.Command,
-	environment []string,
-	executable string,
-	arguments ...string,
-) error {
-	return a.runRuntimeCommandInDirectory(command, "", environment, executable, arguments...)
-}
-
 // runRuntimeCommandInDirectory executes a runtime subprocess with optional working directory and environment overrides.
 func (a *application) runRuntimeCommandInDirectory(
 	command *cobra.Command,

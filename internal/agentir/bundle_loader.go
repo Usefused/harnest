@@ -1,11 +1,8 @@
-// Package agentir provides zero-YAML native bundle synthesis and canonical IR YAML loading.
+// Package agentir provides zero-YAML native bundle synthesis from config.yaml and standard folders.
 package agentir
 
 import (
-	"bytes"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -225,45 +222,6 @@ func envBackedDefaultModel() ModelSpec {
 	}
 }
 
-// LoadAgentYAML reads a canonical harnest.dev/ir/v1 YAML document from disk and validates it deeply.
-func LoadAgentYAML(path string) (*Document, error) {
-	return LoadAgentYAMLWithBaseDir(path, filepath.Dir(path))
-}
-
-// LoadAgentYAMLWithBaseDir reads a canonical harnest.dev/ir/v1 YAML document and resolves sibling assets in baseDir.
-func LoadAgentYAMLWithBaseDir(path, baseDir string) (*Document, error) {
-	raw, err := os.ReadFile(path)
-	// Surface file read failures with the target path.
-	if err != nil {
-		return nil, fmt.Errorf("read IR YAML %s: %w", path, err)
-	}
-	return DecodeAgentYAMLWithBaseDir(raw, baseDir)
-}
-
-// DecodeAgentYAML parses canonical harnest.dev/ir/v1 YAML bytes into a validated Document.
-func DecodeAgentYAML(raw []byte) (*Document, error) {
-	return DecodeAgentYAMLWithBaseDir(raw, "")
-}
-
-// DecodeAgentYAMLWithBaseDir parses canonical harnest.dev/ir/v1 YAML bytes using baseDir for optional sibling agent-card.yaml.
-func DecodeAgentYAMLWithBaseDir(raw []byte, baseDir string) (*Document, error) {
-	apiVersion, err := peekYAMLAPIVersion(raw)
-	// Propagate empty-document or multi-document YAML stream errors.
-	if err != nil {
-		return nil, err
-	}
-	// Accept only canonical harnest.dev/ir/v1 documents; user-authored agent.yaml is retired.
-	if apiVersion != APIVersion {
-		return nil, fmt.Errorf("unsupported IR YAML apiVersion %q: expected %q (agent.yaml authoring is removed; use config.yaml + instructions.md or agent.go)", apiVersion, APIVersion)
-	}
-	doc, err := decodeCanonicalYAML(raw)
-	// Propagate strict field or type decoding errors.
-	if err != nil {
-		return nil, err
-	}
-	return finalizeDecodedDocument(doc, baseDir)
-}
-
 // finalizeDeclarativeDocument discovers bundle folders, loads agent-card.yaml, computes digest, and validates deeply.
 func finalizeDeclarativeDocument(doc *Document, baseDir string) (*Document, error) {
 	normalizeDocumentMaps(doc)
@@ -330,47 +288,6 @@ func loadSiblingAgentCard(doc *Document, baseDir string) error {
 	return nil
 }
 
-// peekYAMLAPIVersion reads the top-level apiVersion while rejecting multi-document YAML streams.
-func peekYAMLAPIVersion(raw []byte) (string, error) {
-	var top map[string]any
-	decoder := yaml.NewDecoder(bytes.NewReader(raw))
-	// Decode the root YAML mapping to inspect apiVersion.
-	if err := decoder.Decode(&top); err != nil {
-		return "", fmt.Errorf("decode IR YAML: %w", err)
-	}
-	var trailing any
-	// Reject multi-document YAML streams to keep one file bound to one IR document.
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		if err == nil {
-			return "", fmt.Errorf("decode IR YAML: multiple YAML documents are not allowed")
-		}
-		return "", fmt.Errorf("decode IR YAML: trailing data: %w", err)
-	}
-	// Reject empty or null YAML documents.
-	if top == nil {
-		return "", fmt.Errorf("decode IR YAML: document is empty")
-	}
-	ver, _ := top["apiVersion"].(string)
-	return strings.TrimSpace(ver), nil
-}
-
-// decodeCanonicalYAML strictly decodes a full harnest.dev/ir/v1 YAML document.
-func decodeCanonicalYAML(raw []byte) (*Document, error) {
-	var doc Document
-	decoder := yaml.NewDecoder(bytes.NewReader(raw))
-	decoder.KnownFields(true)
-	// Reject unknown fields anywhere inside the canonical IR document.
-	if err := decoder.Decode(&doc); err != nil {
-		return nil, fmt.Errorf("decode canonical IR YAML: %w", err)
-	}
-	normalizeDocumentMaps(&doc)
-	// Fill runtime.python defaults only when packaging was omitted in canonical YAML.
-	if doc.Runtime.Python.Packaging == "" {
-		applyPythonDefaults(&doc)
-	}
-	return &doc, nil
-}
-
 // normalizeDocumentMaps fills missing Name fields from map keys across IR entity maps.
 func normalizeDocumentMaps(doc *Document) {
 	normalizeMapNames(doc.Agents, func(v AgentSpec) string { return v.Name }, func(v *AgentSpec, n string) { v.Name = n })
@@ -409,12 +326,4 @@ func applyPythonDefaults(doc *Document) {
 			doc.Runtime.Python.Packaging = "none"
 		}
 	}
-}
-
-// onlyMapKey returns the sole key of a single-entry map.
-func onlyMapKey[V any](m map[string]V) string {
-	for k := range m {
-		return k
-	}
-	return ""
 }

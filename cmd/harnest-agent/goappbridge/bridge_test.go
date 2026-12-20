@@ -2,6 +2,7 @@
 package goappbridge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -148,5 +149,76 @@ func verifyStoreSkillSandboxAndTelemetryProxies(t *testing.T, ctx context.Contex
 	// Confirm SpanExporters proxy exports non-empty span batches without error.
 	if err := opts.SpanExporters[0].ExportSpans(ctx, []contract.ExportedSpan{{Name: "turn"}}); err != nil {
 		t.Fatalf("SpanExporters[0] failed: %v", err)
+	}
+}
+
+type bridgeReverseCallbacks struct {
+	contract.UnimplementedCallbacks
+}
+
+// CallTool echoes the requested tool name for reverse callback bridge assertions.
+func (bridgeReverseCallbacks) CallTool(_ context.Context, req contract.ToolCallRequest) (contract.ToolCallResult, error) {
+	return contract.ToolCallResult{Output: map[string]any{"called": req.Name, "user": req.Principal.UserID}}, nil
+}
+
+// RequestApproval approves reverse callback requests in bridge tests.
+func (bridgeReverseCallbacks) RequestApproval(context.Context, contract.ApprovalRequest) (contract.ApprovalDecision, error) {
+	return contract.ApprovalDecision{Approved: true}, nil
+}
+
+// RequestClientTool returns an empty client-tool result in bridge tests.
+func (bridgeReverseCallbacks) RequestClientTool(context.Context, contract.ClientToolRequest) (contract.ToolCallResult, error) {
+	return contract.ToolCallResult{}, nil
+}
+
+// GetState returns a deterministic session state map for reverse callback bridge assertions.
+func (bridgeReverseCallbacks) GetState(_ context.Context, sess string) (map[string]any, error) {
+	return map[string]any{"session": sess}, nil
+}
+
+// GetJournal returns not-found for journal queries in bridge tests.
+func (bridgeReverseCallbacks) GetJournal(context.Context, string, string) (any, bool, error) {
+	return nil, false, nil
+}
+
+// PutJournal succeeds for journal writes in bridge tests.
+func (bridgeReverseCallbacks) PutJournal(context.Context, string, string, any) error { return nil }
+
+// TestReverseCallbackHandlerDispatchesHostOps verifies reverseCallbackHandler enforces Bearer auth and routes extended ops via hostops.
+func TestReverseCallbackHandlerDispatchesHostOps(t *testing.T) {
+	b := &Bridge{callbacks: func() contract.HarnessCallbacks { return bridgeReverseCallbacks{} }}
+	h := b.reverseCallbackHandler("cb-tok")
+
+	unauthReq := httptest.NewRequest(http.MethodPost, "/callback", bytes.NewBufferString(`{"op":"state.get"}`))
+	unauthRec := httptest.NewRecorder()
+	h.ServeHTTP(unauthRec, unauthReq)
+	// Reject missing or wrong Bearer tokens with HTTP 401.
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for missing callback token, got %d", unauthRec.Code)
+	}
+
+	okBody := `{"op":"state.get","session_id":"s1","principal":{"user_id":"u1"}}`
+	okReq := httptest.NewRequest(http.MethodPost, "/callback", bytes.NewBufferString(okBody))
+	okReq.Header.Set("Authorization", "Bearer cb-tok")
+	okRec := httptest.NewRecorder()
+	h.ServeHTTP(okRec, okReq)
+	var okReply map[string]any
+	_ = json.Unmarshal(okRec.Body.Bytes(), &okReply)
+	// Confirm extended state.get reverse callback succeeds via hostops delegation.
+	if okRec.Code != http.StatusOK || okReply["ok"].(map[string]any)["session"] != "s1" {
+		t.Fatalf("unexpected state.get callback reply: code=%d body=%s", okRec.Code, okRec.Body.String())
+	}
+
+	crossBody := `{"op":"state.get","session_id":"s1","args":{"session_id":"s2"}}`
+	crossReq := httptest.NewRequest(http.MethodPost, "/callback", bytes.NewBufferString(crossBody))
+	crossReq.Header.Set("Authorization", "Bearer cb-tok")
+	crossRec := httptest.NewRecorder()
+	h.ServeHTTP(crossRec, crossReq)
+	var crossReply map[string]any
+	_ = json.Unmarshal(crossRec.Body.Bytes(), &crossReply)
+	errMap, _ := crossReply["error"].(map[string]any)
+	// Confirm cross-session access preserves hostops' canonical "forbidden" error kind.
+	if errMap["kind"] != "forbidden" {
+		t.Fatalf("expected forbidden cross-session kind, got %#v", crossReply)
 	}
 }

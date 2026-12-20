@@ -334,12 +334,6 @@ func buildModelCallResponse(st *hookRunState) ModelCallResponse {
 	}
 }
 
-// runOnModelErrorHook executes an OnModelError listener with the reported model failure.
-func runOnModelErrorHook(ctx context.Context, st *hookRunState, fn func(context.Context, ModelContext, error) error) error {
-	msg := stringFromMap(st.req.Payload, "error")
-	return fn(ctx, buildModelContext(st), errors.New(nonEmptyText(msg, "model error")))
-}
-
 // buildToolHookContext constructs a ToolHookContext from the active hookRunState.
 func buildToolHookContext(st *hookRunState) *ToolHookContext {
 	return &ToolHookContext{
@@ -386,13 +380,6 @@ func runToolHook(ctx context.Context, st *hookRunState, fn func(context.Context,
 	}
 	commitCommonMutations(st, tc.ServerStateDelta, tc.FinishResult, tc.RewrittenInput, tc.RewrittenOutput)
 	return nil
-}
-
-// runToolErrorHook executes an OnToolError callback with the tool failure message.
-func runToolErrorHook(ctx context.Context, st *hookRunState, fn func(context.Context, *ToolHookContext, error) error) error {
-	tc := buildToolHookContext(st)
-	msg := stringFromMap(st.req.Payload, "error")
-	return fn(ctx, tc, errors.New(nonEmptyText(msg, "tool error")))
 }
 
 // buildMCPHookContext constructs an MCPHookContext from the active hookRunState.
@@ -446,13 +433,6 @@ func runMCPHook(ctx context.Context, st *hookRunState, fn func(context.Context, 
 	return nil
 }
 
-// runMCPErrorHook executes an OnMCPError callback with the MCP failure message.
-func runMCPErrorHook(ctx context.Context, st *hookRunState, fn func(context.Context, *MCPHookContext, error) error) error {
-	mc := buildMCPHookContext(st)
-	msg := stringFromMap(st.req.Payload, "error")
-	return fn(ctx, mc, errors.New(nonEmptyText(msg, "mcp error")))
-}
-
 // buildHTTPHookContext constructs an HTTPHookContext from the active hookRunState.
 func buildHTTPHookContext(st *hookRunState) *HTTPHookContext {
 	respHeaders := cloneStringMap(st.resp.Headers)
@@ -494,13 +474,6 @@ func runHTTPHook(ctx context.Context, st *hookRunState, fn func(context.Context,
 		st.resp.StatusCode = hc.StatusCode
 	}
 	return nil
-}
-
-// runHTTPErrorHook executes an OnHTTPError observer listener.
-func runHTTPErrorHook(ctx context.Context, st *hookRunState, fn func(context.Context, *HTTPHookContext, error) error) error {
-	hc := buildHTTPHookContext(st)
-	msg := stringFromMap(st.req.Payload, "error")
-	return fn(ctx, hc, errors.New(nonEmptyText(msg, "http error")))
 }
 
 // runHTTPAgentPrincipalHook executes a legacy HTTPAgentPrincipal callback returning *AuthPrincipal.
@@ -665,13 +638,6 @@ func runFeedbackHook(ctx context.Context, st *hookRunState, fn func(context.Cont
 	return nil
 }
 
-// runFeedbackErrorHook executes an OnFeedbackError observer callback.
-func runFeedbackErrorHook(ctx context.Context, st *hookRunState, fn func(context.Context, *FeedbackHookContext, error) error) error {
-	fc := buildFeedbackHookContext(st)
-	msg := stringFromMap(st.req.Payload, "error")
-	return fn(ctx, fc, errors.New(nonEmptyText(msg, "feedback error")))
-}
-
 // runOnlineEvalHook executes an OnlineEval scorer and merges returned metric scores into HookResponse.Scores.
 func runOnlineEvalHook(ctx context.Context, st *hookRunState, fn func(context.Context, OnlineEvalContext) (map[string]any, error)) error {
 	ec := OnlineEvalContext{
@@ -691,16 +657,7 @@ func runOnlineEvalHook(ctx context.Context, st *hookRunState, fn func(context.Co
 	if err != nil {
 		return err
 	}
-	// Merge non-empty score maps into HookResponse.Scores across multiple registered evaluators.
-	if len(scores) > 0 {
-		// Allocate Scores map lazily on first non-empty evaluator return.
-		if st.resp.Scores == nil {
-			st.resp.Scores = make(map[string]any, len(scores))
-		}
-		for k, v := range scores {
-			st.resp.Scores[k] = v
-		}
-	}
+	mergeIntoAnyMap(&st.resp.Scores, scores)
 	return nil
 }
 

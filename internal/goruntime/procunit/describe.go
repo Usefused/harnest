@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"harnest.dev/harnest/internal/goruntime/hostops"
 )
 
 const (
@@ -247,8 +249,9 @@ func buildUnitEnvWithPermissions(mode string, extra map[string]string, perms *Pe
 	merged := map[string]string{}
 	// Inherit host environment variables unless denied or filtered by Permissions.
 	if perms == nil || !perms.DenyAllEnv {
-		allowed := buildEnvAllowSet(perms)
+		allowed := hostops.BuildEnvAllowSet(perms)
 		for _, kv := range os.Environ() {
+			// Retain only well-formed KEY=VALUE pairs allowed by the optional env filter.
 			if k, v, ok := strings.Cut(kv, "="); ok && (allowed == nil || allowed[k]) {
 				merged[k] = v
 			}
@@ -263,20 +266,6 @@ func buildUnitEnvWithPermissions(mode string, extra map[string]string, perms *Pe
 		out = append(out, k+"="+v)
 	}
 	return out
-}
-
-// buildEnvAllowSet builds a lookup set when Permissions restricts inherited host env keys.
-func buildEnvAllowSet(perms *Permissions) map[string]bool {
-	if perms == nil || len(perms.AllowedEnv) == 0 {
-		return nil
-	}
-	set := make(map[string]bool, len(perms.AllowedEnv))
-	for _, key := range perms.AllowedEnv {
-		if trimmed := strings.TrimSpace(key); trimmed != "" {
-			set[trimmed] = true
-		}
-	}
-	return set
 }
 
 // readBoundedAll reads up to limit bytes from r, failing if the stream exceeds limit.

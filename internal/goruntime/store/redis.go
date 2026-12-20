@@ -17,25 +17,8 @@ import (
 	"harnest.dev/harnest/internal/goruntime/contract"
 )
 
-// Lua scripts keep Redis CAS and lease transitions atomic across replicas.
+// Lua scripts keep Redis lease transitions atomic across replicas.
 var (
-	// redisCASScript compares the stored payload against expected (empty string means must not exist) before setting.
-	redisCASScript = redis.NewScript(`
-local cur = redis.call('GET', KEYS[1])
-if ARGV[1] == '' then
-	if cur ~= false then return 0 end
-else
-	if cur ~= ARGV[1] then return 0 end
-end
-local ttlMs = tonumber(ARGV[3])
-if ttlMs and ttlMs > 0 then
-	redis.call('SET', KEYS[1], ARGV[2], 'PX', ttlMs)
-else
-	redis.call('SET', KEYS[1], ARGV[2])
-end
-return 1
-`)
-
 	// redisRenewLeaseScript extends TTL only when the lease key is currently held by owner.
 	redisRenewLeaseScript = redis.NewScript(`
 if redis.call('GET', KEYS[1]) == ARGV[1] then
@@ -53,7 +36,7 @@ return 0
 `)
 )
 
-// RedisStore implements contract.SessionStore backed by go-redis/v9 with TTL, expiry ZSET, leases, Lua CAS, and cluster hash-tag support.
+// RedisStore implements contract.SessionStore backed by go-redis/v9 with TTL, expiry ZSET, leases, and cluster hash-tag support.
 type RedisStore struct {
 	client  *redis.Client
 	prefix  string
@@ -210,36 +193,6 @@ func (s *RedisStore) PutSession(ctx context.Context, rec *contract.SessionRecord
 	}
 	_, err = pipe.Exec(ctx)
 	return err
-}
-
-// CompareAndSwapSession atomically replaces a session payload only if it matches expected (nil expects absence).
-func (s *RedisStore) CompareAndSwapSession(ctx context.Context, expected, next *contract.SessionRecord) (bool, error) {
-	// Require a valid replacement record and ID.
-	if next == nil || next.ID == "" {
-		return false, fmt.Errorf("next session record and id must be non-empty")
-	}
-	now := time.Now().UTC()
-	var expectedRaw string
-	var prevCreated time.Time
-	if expected != nil {
-		raw, err := encodeSessionJSON(expected)
-		if err != nil {
-			return false, err
-		}
-		expectedRaw = string(raw)
-		prevCreated = expected.CreatedAt
-	}
-	prepared := prepareSessionForSave(next, prevCreated, now)
-	nextRaw, err := encodeSessionJSON(prepared)
-	if err != nil {
-		return false, err
-	}
-	ttlMs := computeRedisTTL(prepared, now).Milliseconds()
-	res, err := redisCASScript.Run(ctx, s.client, []string{s.sessionKey(prepared.ID)}, expectedRaw, string(nextRaw), ttlMs).Int64()
-	if err != nil {
-		return false, err
-	}
-	return res == 1, nil
 }
 
 // AcquireLease attempts to claim an exclusive Redis lease for sessionID using SET NX PX.

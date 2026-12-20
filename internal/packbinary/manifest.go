@@ -197,16 +197,6 @@ func (l *LoadedPack) ExtensionsDir() string {
 	return filepath.Join(l.Root, "extensions")
 }
 
-// SkillDir resolves the materialized filesystem directory for one embedded coding-IDE skill.
-func (l *LoadedPack) SkillDir(skill SkillEntry) string {
-	return filepath.Join(l.Root, filepath.FromSlash(skill.Root))
-}
-
-// WheelPath resolves the materialized wheel file path for one embedded wheel entry.
-func (l *LoadedPack) WheelPath(wheel WheelEntry) string {
-	return filepath.Join(l.Root, filepath.FromSlash(wheel.Filename))
-}
-
 // ExtensionProjectFiles returns pyproject.toml paths for every embedded extension that declares one.
 func (l *LoadedPack) ExtensionProjectFiles() []string {
 	var projects []string

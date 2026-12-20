@@ -396,25 +396,6 @@ func extractA2ASessionID(params map[string]any, fallback string) string {
 	return fallback
 }
 
-// extractA2AText collects text parts from an A2A message params object.
-func extractA2AText(params map[string]any) string {
-	msg, _ := params["message"].(map[string]any)
-	parts, _ := msg["parts"].([]any)
-	var texts []string
-	for _, rawPart := range parts {
-		part, ok := rawPart.(map[string]any)
-		// Skip non-object message parts.
-		if !ok {
-			continue
-		}
-		// Collect non-empty text segments in order.
-		if t, ok := part["text"].(string); ok && t != "" {
-			texts = append(texts, t)
-		}
-	}
-	return strings.Join(texts, "\n")
-}
-
 // buildA2ATask formats a RunResult into an A2A Task JSON structure including suspend metadata on input-required.
 func buildA2ATask(taskID, contextID string, res contract.RunResult) map[string]any {
 	state, statusText := resolveA2AStatus(res)
@@ -662,12 +643,6 @@ type aguiResumeItem struct {
 	payload        map[string]any
 }
 
-// parseAGUIRequest normalizes camelCase AG-UI RunAgentInput into a parsedResponseReq supporting resume and content parts.
-func parseAGUIRequest(ctx context.Context, body map[string]any) parsedResponseReq {
-	req, _, _ := parseAGUIRequestExt(ctx, body)
-	return req
-}
-
 // parseAGUIRequestExt parses AG-UI input, metadata.agui, multi-item resume[], and empty-messages thread-create mode.
 func parseAGUIRequestExt(ctx context.Context, body map[string]any) (parsedResponseReq, []aguiResumeItem, bool) {
 	threadID := firstNonEmptyStr(firstString(body, "threadId"), newRandomID("thread_"))
@@ -824,25 +799,6 @@ func normalizeAGUIApprovalPayload(p map[string]any) map[string]any {
 		}
 	}
 	return out
-}
-
-// firstAGUIResumeMap unwraps either a single resume map or the first element of a resume reply array.
-func firstAGUIResumeMap(raw any) map[string]any {
-	// Accept a direct resume object.
-	if m, ok := raw.(map[string]any); ok {
-		return m
-	}
-	// Accept an array of interrupt replies as submitted by Playground agui.js.
-	if arr, ok := raw.([]any); ok && len(arr) > 0 {
-		m, _ := arr[0].(map[string]any)
-		return m
-	}
-	return nil
-}
-
-// streamAGUIEvents runs or resumes the entrypoint Runnable and encodes ordered AG-UI SSE frames.
-func (s *Server) streamAGUIEvents(w http.ResponseWriter, r *http.Request, principal contract.Principal, req parsedResponseReq, priorCount int) {
-	s.streamAGUIEventsExt(w, r, principal, req, nil, priorCount)
 }
 
 // streamAGUIEventsExt executes a turn plus any remaining items in a multi-item resume[] batch over one SSE stream.

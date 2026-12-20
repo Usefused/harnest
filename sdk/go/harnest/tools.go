@@ -40,22 +40,12 @@ type ToolDef struct {
 
 // Tool declares a server-executed Go tool whose input schema is reflected from In.
 func Tool[In any](name, description string, fn func(*unit.Ctx, In) (any, error)) *ToolDef {
-	var wrapped *unit.Definition
-	// Build a backing unit.Definition when a non-nil handler function is supplied.
-	if fn != nil {
-		wrapped = unit.Tool(func(ctx *unit.Ctx, in dynamicUnitInput[In]) (any, error) {
-			return fn(ctx, in.value)
-		})
-	}
+	trimmed := strings.TrimSpace(name)
+	def := NewTool(fn).WithDescription(description)
+	def.name = trimmed
 	// Ensure unit describe validation always sees a non-empty description string.
-	if wrapped != nil {
-		wrapped.Description(nonEmptyText(description, name))
-	}
-	def := &ToolDef{
-		name:        strings.TrimSpace(name),
-		description: description,
-		inputSchema: SchemaFor[In](),
-		unitDef:     wrapped,
+	if def.unitDef != nil {
+		def.unitDef.Description(nonEmptyText(description, trimmed))
 	}
 	DefaultRegistry().RegisterTool(def)
 	return def
@@ -63,12 +53,8 @@ func Tool[In any](name, description string, fn func(*unit.Ctx, In) (any, error))
 
 // ClientTool declares a schema-only client/browser tool matching Python's @client_tool decorator.
 func ClientTool[In any](name, description string) *ToolDef {
-	def := &ToolDef{
-		name:        strings.TrimSpace(name),
-		description: description,
-		inputSchema: SchemaFor[In](),
-		clientTool:  true,
-	}
+	def := NewClientTool[In]().WithDescription(description)
+	def.name = strings.TrimSpace(name)
 	DefaultRegistry().RegisterTool(def)
 	return def
 }
@@ -278,21 +264,12 @@ type TaskDef struct {
 
 // Task declares a queued background task with default queue "default" and 3 retries.
 func Task[In any](name, description string, fn func(*unit.Ctx, In) (any, error)) *TaskDef {
-	var wrapped *unit.Definition
-	// Create backing unit.Task when a handler function is provided.
-	if fn != nil {
-		wrapped = unit.Task(func(ctx *unit.Ctx, in dynamicUnitInput[In]) (any, error) {
-			return fn(ctx, in.value)
-		})
-		wrapped.Description(nonEmptyText(description, name))
-	}
-	def := &TaskDef{
-		name:        strings.TrimSpace(name),
-		description: description,
-		inputSchema: SchemaFor[In](),
-		queue:       "default",
-		maxRetries:  3,
-		unitDef:     wrapped,
+	trimmed := strings.TrimSpace(name)
+	def := NewTask(fn).Description(description)
+	def.name = trimmed
+	// Ensure unit describe validation always sees a non-empty description string.
+	if def.unitDef != nil {
+		def.unitDef.Description(nonEmptyText(description, trimmed))
 	}
 	DefaultRegistry().RegisterTask(def)
 	return def
@@ -387,18 +364,12 @@ type CronDef struct {
 
 // Cron declares an inline scheduled job executed on a five-column UTC cron expression.
 func Cron(name, schedule string, fn func(*unit.Ctx) (any, error)) *CronDef {
-	var wrapped *unit.Definition
-	// Build backing unit.Cron when an inline callback is provided.
-	if fn != nil {
-		wrapped = unit.Cron(schedule, fn)
-		wrapped.Description(name)
-	}
-	def := &CronDef{
-		name:       strings.TrimSpace(name),
-		schedule:   strings.TrimSpace(schedule),
-		queue:      "default",
-		maxRetries: 3,
-		unitDef:    wrapped,
+	trimmed := strings.TrimSpace(name)
+	def := NewCron(schedule, fn)
+	def.name = trimmed
+	// Seed the backing unit description with the schedule name until overridden via Description().
+	if def.unitDef != nil {
+		def.unitDef.Description(trimmed)
 	}
 	DefaultRegistry().RegisterCron(def)
 	return def
@@ -406,13 +377,8 @@ func Cron(name, schedule string, fn func(*unit.Ctx) (any, error)) *CronDef {
 
 // CronTask declares a scheduled cron job that enqueues a registered Task by taskName.
 func CronTask(name, schedule, taskName string) *CronDef {
-	def := &CronDef{
-		name:       strings.TrimSpace(name),
-		schedule:   strings.TrimSpace(schedule),
-		taskName:   strings.TrimSpace(taskName),
-		queue:      "default",
-		maxRetries: 3,
-	}
+	def := NewCronTask(schedule, taskName)
+	def.name = strings.TrimSpace(name)
 	DefaultRegistry().RegisterCron(def)
 	return def
 }

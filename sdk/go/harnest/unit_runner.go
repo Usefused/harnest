@@ -181,6 +181,21 @@ func newUnitRunnerWithTransport(reg *Registry, root any, cbTransport http.RoundT
 	return runner, nil
 }
 
+type unitRegistrationProvider interface {
+	unitRegistration() (unit.Registration, bool)
+}
+
+// appendUnitRegistrations appends executable unit.Registration entries from items onto dst.
+func appendUnitRegistrations[T unitRegistrationProvider](dst []unit.Registration, items map[string]T) []unit.Registration {
+	for _, item := range items {
+		// Include only server-executed units exposing a backing unit.Definition.
+		if u, ok := item.unitRegistration(); ok {
+			dst = append(dst, u)
+		}
+	}
+	return dst
+}
+
 // collectUnitRegistrations snapshots all executable unit.Registrations and CronTask aliases from reg.
 func collectUnitRegistrations(reg *Registry) ([]unit.Registration, map[string]string) {
 	cronTasks := make(map[string]string)
@@ -192,18 +207,8 @@ func collectUnitRegistrations(reg *Registry) ([]unit.Registration, map[string]st
 	defer reg.mu.RUnlock()
 
 	var list []unit.Registration
-	for _, t := range reg.tools {
-		// Include only server-executed tools (excluding schema-only ClientTools).
-		if u, ok := t.unitRegistration(); ok {
-			list = append(list, u)
-		}
-	}
-	for _, t := range reg.tasks {
-		// Include all executable background tasks.
-		if u, ok := t.unitRegistration(); ok {
-			list = append(list, u)
-		}
-	}
+	list = appendUnitRegistrations(list, reg.tools)
+	list = appendUnitRegistrations(list, reg.tasks)
 	for _, c := range reg.crons {
 		// Record CronTask indirections so /tool/execute on cron name invokes its target task.
 		if c != nil && c.taskName != "" {
@@ -215,12 +220,7 @@ func collectUnitRegistrations(reg *Registry) ([]unit.Registration, map[string]st
 			list = append(list, u)
 		}
 	}
-	for _, h := range reg.hookUnits {
-		// Include private host-invoked hook units.
-		if u, ok := h.unitRegistration(); ok {
-			list = append(list, u)
-		}
-	}
+	list = appendUnitRegistrations(list, reg.hookUnits)
 	return list, cronTasks
 }
 
@@ -267,9 +267,19 @@ func (u *unitRunner) bootPipeLoop(registrations []unit.Registration, options []u
 	return nil
 }
 
+// buildUnitWireCtx formats the unit protocol invocation context map shared by invoke and resume requests.
+func buildUnitWireCtx(invID, callID, sessID, userID string, deadlineMs int64) map[string]any {
+	return map[string]any{
+		"invocation_id": invID,
+		"call_id":       callID,
+		"session_id":    sessID,
+		"principal":     userID,
+		"deadline_ms":   deadlineMs,
+	}
+}
+
 // Execute invokes a registered Go tool, task, or cron unit by name.
 func (u *unitRunner) Execute(ctx context.Context, req BridgeToolExecuteRequest) BridgeToolCallResult {
-	unitName := u.resolveUnitName(req.Name)
 	cbURL, cbToken := req.effectiveCallback()
 	inputBytes, _ := json.Marshal(req.Input)
 	// Ensure null/nil inputs encode as an empty JSON object.
@@ -277,60 +287,28 @@ func (u *unitRunner) Execute(ctx context.Context, req BridgeToolExecuteRequest) 
 		inputBytes = []byte("{}")
 	}
 	payload := map[string]any{
-		"v":     1,
-		"id":    "",
-		"op":    "invoke",
-		"unit":  unitName,
+		"v": 1, "id": "", "op": "invoke", "unit": u.resolveUnitName(req.Name),
 		"input": json.RawMessage(inputBytes),
-		"ctx": map[string]any{
-			"invocation_id": req.InvocationID,
-			"call_id":       req.CallID,
-			"session_id":    req.SessionID,
-			"principal":     req.Principal.UserID,
-			"deadline_ms":   req.DeadlineMs,
-		},
+		"ctx":   buildUnitWireCtx(req.InvocationID, req.CallID, req.SessionID, req.Principal.UserID, req.DeadlineMs),
 	}
 	return u.sendUnitRequest(ctx, payload, &pendingUnitCall{
-		ctx:           ctx,
-		invocationID:  req.InvocationID,
-		sessionID:     req.SessionID,
-		callID:        req.CallID,
-		principal:     req.Principal,
-		callbackURL:   cbURL,
-		callbackToken: cbToken,
-		replyCh:       make(chan unitWireEnvelope, 1),
+		ctx: ctx, invocationID: req.InvocationID, sessionID: req.SessionID, callID: req.CallID,
+		principal: req.Principal, callbackURL: cbURL, callbackToken: cbToken, replyCh: make(chan unitWireEnvelope, 1),
 	})
 }
 
 // Resume invokes a tool's OnResume handler after a human approval decision.
 func (u *unitRunner) Resume(ctx context.Context, req BridgeToolResumeRequest) BridgeToolCallResult {
-	unitName := u.resolveUnitName(req.Name)
 	cbURL, cbToken := req.effectiveCallback()
-	stateBytes := encodeResumeStateJSON(req.State)
 	payload := map[string]any{
-		"v":        1,
-		"id":       "",
-		"op":       "resume",
-		"unit":     unitName,
-		"state":    json.RawMessage(stateBytes),
+		"v": 1, "id": "", "op": "resume", "unit": u.resolveUnitName(req.Name),
+		"state":    json.RawMessage(encodeResumeStateJSON(req.State)),
 		"decision": map[string]any{"approved": req.Approved},
-		"ctx": map[string]any{
-			"invocation_id": req.InvocationID,
-			"call_id":       req.CallID,
-			"session_id":    req.SessionID,
-			"principal":     req.Principal.UserID,
-			"deadline_ms":   req.DeadlineMs,
-		},
+		"ctx":      buildUnitWireCtx(req.InvocationID, req.CallID, req.SessionID, req.Principal.UserID, req.DeadlineMs),
 	}
 	return u.sendUnitRequest(ctx, payload, &pendingUnitCall{
-		ctx:           ctx,
-		invocationID:  req.InvocationID,
-		sessionID:     req.SessionID,
-		callID:        req.CallID,
-		principal:     req.Principal,
-		callbackURL:   cbURL,
-		callbackToken: cbToken,
-		replyCh:       make(chan unitWireEnvelope, 1),
+		ctx: ctx, invocationID: req.InvocationID, sessionID: req.SessionID, callID: req.CallID,
+		principal: req.Principal, callbackURL: cbURL, callbackToken: cbToken, replyCh: make(chan unitWireEnvelope, 1),
 	})
 }
 

@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -649,16 +648,4 @@ func DeliverExport(ctx context.Context, exporter EvaluationExporter, ev ExportEv
 		}
 	}
 	return lastErr
-}
-
-// ListSortedPolicyNames returns sorted registered online policy names for diagnostics.
-func (r *PolicyRegistry) ListSortedPolicyNames() []string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	names := make([]string, 0, len(r.online))
-	for name := range r.online {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
 }

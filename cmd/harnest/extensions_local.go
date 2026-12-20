@@ -257,18 +257,6 @@ const (
 	extensionInitTargetStandalone extensionInitTargetKind = "standalone"
 )
 
-// initializeExtension validates identity, capabilities, contributions, and target root before scaffolding.
-func initializeExtension(
-	name, project, output string,
-	projectExplicit bool,
-	capabilities, contributions []string,
-) (installedExtension, extensionInitTargetKind, error) {
-	created, targetKind, _, err := initializeExtensionWithLanguage(
-		name, project, output, "", projectExplicit, capabilities, contributions,
-	)
-	return created, targetKind, err
-}
-
 // initializeExtensionWithLanguage validates identity, language, capabilities, and destination before scaffolding.
 func initializeExtensionWithLanguage(
 	name, project, output, language string,
@@ -445,22 +433,6 @@ func mergeContributionCapabilities(capabilities, contributions []string) []strin
 	return merged
 }
 
-// initializeLocalExtension validates identity and authority before creating files inside an agent project.
-func initializeLocalExtension(name, project string, capabilities []string) (installedExtension, error) {
-	created, _, err := initializeExtension(name, project, "", true, capabilities, nil)
-	return created, err
-}
-
-// createExtensionScaffold stages both required files before publishing the package.
-func createExtensionScaffold(destination, name string, capabilities []string) error {
-	return createExtensionScaffoldWithContributions(destination, name, capabilities, nil)
-}
-
-// createExtensionScaffoldWithContributions stages required Python extension files and optional contribution folders atomically.
-func createExtensionScaffoldWithContributions(destination, name string, capabilities, contributions []string) error {
-	return createExtensionScaffoldForLanguage(destination, name, "python", capabilities, contributions)
-}
-
 // createExtensionScaffoldForLanguage stages required Python or Go extension files and optional contribution folders atomically.
 func createExtensionScaffoldForLanguage(destination, name, lang string, capabilities, contributions []string) error {
 	if err := validateLocalPackageDestination(destination, false, "Harnest Extension"); err != nil {
@@ -487,11 +459,6 @@ func createExtensionScaffoldForLanguage(destination, name, lang string, capabili
 		return fmt.Errorf("initialize Harnest Extension: %w", err)
 	}
 	return nil
-}
-
-// writeStagedExtensionScaffold writes canonical Python extension files and requested contribution folders into staged.
-func writeStagedExtensionScaffold(staged, name string, capabilities, contributions []string) error {
-	return writeStagedExtensionScaffoldForLanguage(staged, name, "python", capabilities, contributions)
 }
 
 // writeStagedExtensionScaffoldForLanguage writes canonical Python or Go extension files and requested contribution folders.
@@ -528,16 +495,6 @@ func stagedExtensionFilesForLanguage(name, lang string, capabilities, contributi
 		"extension.py":   extensionPythonScaffold(name),
 		"pyproject.toml": extensionProjectScaffold(name),
 	}
-}
-
-// extensionManifestScaffold emits the canonical descriptor and selected authority only.
-func extensionManifestScaffold(name string, capabilities []string) string {
-	return extensionManifestScaffoldWithContributions(name, capabilities, nil)
-}
-
-// extensionManifestScaffoldWithContributions emits Python extension.yaml with selected capabilities and contributes folders.
-func extensionManifestScaffoldWithContributions(name string, capabilities, contributions []string) string {
-	return extensionManifestScaffoldForLanguage(name, "python", capabilities, contributions)
 }
 
 // extensionManifestScaffoldForLanguage emits extension.yaml for Python or Go runtime entrypoints.
