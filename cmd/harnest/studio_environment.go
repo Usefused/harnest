@@ -92,7 +92,7 @@ func (a *application) installStudioEnvironment(command *cobra.Command, directory
 	}
 	python := runtimePythonPath(target)
 	// Run pip install in the same existing working directory so uv never depends on the caller's shell CWD.
-	if err := a.runRuntimeCommandInDirectory(command, workingDirectory, environment, uv, "pip", "install", "--python", python, wheelPath+"[studio]"); err != nil {
+	if err := a.runRuntimeCommandInDirectory(command, workingDirectory, environment, uv, withAdapterWheels(wheelPath, "pip", "install", "--python", python, wheelPath+"[studio]")...); err != nil {
 		return fmt.Errorf("install bundled Studio: %w", err)
 	}
 	// A wheel missing browser assets or the compiled server is never cached as ready.

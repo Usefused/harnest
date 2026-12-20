@@ -40,6 +40,8 @@ type Config struct {
 	Env              map[string]string
 	Args             []string
 	MaxOutputBytes   int
+	AllowedPaths     []string
+	AllowedOps       []string
 }
 
 // Executor runs a compiled WebAssembly module per tool call using wazero and WASI.
@@ -233,16 +235,15 @@ func (e *Executor) Execute(ctx context.Context, call contract.ToolCallRequest) (
 	if e == nil || e.runtime == nil || e.compiled == nil {
 		return contract.ToolCallResult{}, fmt.Errorf("wasm executor is not initialized")
 	}
-	payload, err := encodeCallInput(call)
+	execCtx, cancel := context.WithTimeout(ctx, e.timeout)
+	defer cancel()
+	payload, err := encodeCallInput(execCtx, call)
 	// Return serialization errors immediately without spawning a guest instance.
 	if err != nil {
 		return contract.ToolCallResult{}, err
 	}
-
-	execCtx, cancel := context.WithTimeout(ctx, e.timeout)
-	defer cancel()
-	// Attach per-call callbacks and request metadata so host_call resolves the active call context.
-	execCtx = withCallContext(execCtx, call, e.cfg.Callbacks)
+	// Attach per-call callbacks, request metadata, and op bounds so host_call enforces policy.
+	execCtx = withCallContext(execCtx, call, e.cfg.Callbacks, e.cfg.AllowedOps...)
 
 	stdoutBuf := &boundedBuffer{max: e.maxOutputBytes}
 	stderrBuf := &boundedBuffer{max: e.maxOutputBytes}
@@ -257,7 +258,7 @@ func (e *Executor) Execute(ctx context.Context, call contract.ToolCallRequest) (
 	if stdoutBuf.truncated {
 		return errorResult(fmt.Sprintf("wasm tool %q stdout exceeded %d byte limit", call.Name, e.maxOutputBytes)), nil
 	}
-	return interpretOutcome(call.Name, exitErr, stdoutBuf.Bytes(), stderrBuf.Bytes())
+	return interpretOutcome(call.Name, call.CallID, exitErr, stdoutBuf.Bytes(), stderrBuf.Bytes())
 }
 
 // buildModuleConfig constructs an isolated anonymous module configuration for a single call.
@@ -270,6 +271,10 @@ func (e *Executor) buildModuleConfig(stdin []byte, stdout, stderr *boundedBuffer
 		WithStderr(stderr).
 		WithSysWalltime().
 		WithSysNanotime()
+	// Deny host filesystem mounts by default; only mount explicitly granted read-only paths.
+	if len(e.cfg.AllowedPaths) > 0 {
+		modCfg = modCfg.WithFSConfig(buildAllowedFSConfig(e.cfg.AllowedPaths))
+	}
 	// Forward configured WASI argv only when explicitly supplied.
 	if len(e.cfg.Args) > 0 {
 		modCfg = modCfg.WithArgs(e.cfg.Args...)
@@ -279,6 +284,31 @@ func (e *Executor) buildModuleConfig(stdin []byte, stdout, stderr *boundedBuffer
 		modCfg = modCfg.WithEnv(k, v)
 	}
 	return modCfg
+}
+
+// buildAllowedFSConfig mounts each explicitly permitted directory read-only into WASI.
+func buildAllowedFSConfig(paths []string) wazero.FSConfig {
+	fsCfg := wazero.NewFSConfig()
+	for _, spec := range paths {
+		hostDir, guestDir := splitMountSpec(spec)
+		if hostDir == "" {
+			continue
+		}
+		fsCfg = fsCfg.WithReadOnlyDirMount(hostDir, guestDir)
+	}
+	return fsCfg
+}
+
+// splitMountSpec parses "hostDir:guestDir" or maps "dir" to the same guest path.
+func splitMountSpec(spec string) (string, string) {
+	trimmed := strings.TrimSpace(spec)
+	if trimmed == "" {
+		return "", ""
+	}
+	if host, guest, ok := strings.Cut(trimmed, ":"); ok && host != "" && guest != "" {
+		return host, guest
+	}
+	return trimmed, trimmed
 }
 
 // runModule instantiates the guest module (running _start) and executes fallback run() for reactor modules.
@@ -302,22 +332,25 @@ func (e *Executor) runModule(ctx context.Context, modCfg wazero.ModuleConfig) er
 	return nil
 }
 
-// encodeCallInput builds the JSON stdin envelope expected by WASI tools.
-func encodeCallInput(call contract.ToolCallRequest) ([]byte, error) {
+// encodeCallInput builds the JSON stdin envelope expected by WASI tools including extended ctx metadata.
+func encodeCallInput(ctx context.Context, call contract.ToolCallRequest) ([]byte, error) {
 	input := call.Input
 	// Normalize nil input maps to an empty JSON object for consistent guest parsing.
 	if input == nil {
 		input = map[string]any{}
 	}
+	ctxObj := map[string]any{
+		"invocation_id": call.InvocationID,
+		"call_id":       call.CallID,
+		"session_id":    call.SessionID,
+		"tool_name":     call.Name,
+		"principal":     nonEmptyOrNil(call.Principal.UserID),
+		"deadline_ms":   remainingDeadlineMS(ctx),
+	}
+	populateExtendedWireCtx(ctx, call, ctxObj)
 	envelope := map[string]any{
 		"input": input,
-		"ctx": map[string]any{
-			"invocation_id": call.InvocationID,
-			"call_id":       call.CallID,
-			"session_id":    call.SessionID,
-			"tool_name":     call.Name,
-			"principal":     call.Principal,
-		},
+		"ctx":   ctxObj,
 	}
 	raw, err := json.Marshal(envelope)
 	// Wrap encoding failures with context about the failing tool call.
@@ -327,8 +360,37 @@ func encodeCallInput(call contract.ToolCallRequest) ([]byte, error) {
 	return append(raw, '\n'), nil
 }
 
+// nonEmptyOrNil returns nil for empty strings so principal serializes as JSON null per PROTOCOL.md.
+func nonEmptyOrNil(val string) any {
+	trimmed := strings.TrimSpace(val)
+	// Preserve JSON null when no caller principal identifier is set.
+	if trimmed == "" {
+		return nil
+	}
+	return trimmed
+}
+
+// remainingDeadlineMS computes the positive millisecond budget remaining on ctx, or nil if unbounded.
+func remainingDeadlineMS(ctx context.Context) any {
+	// Return nil cleanly when callers pass a nil context.
+	if ctx == nil {
+		return nil
+	}
+	deadline, ok := ctx.Deadline()
+	// Emit JSON null when no deadline is attached to ctx.
+	if !ok {
+		return nil
+	}
+	remaining := time.Until(deadline).Milliseconds()
+	// Clamp expired or sub-millisecond deadlines to 0 so wire budgets stay non-negative.
+	if remaining < 0 {
+		return int64(0)
+	}
+	return remaining
+}
+
 // interpretOutcome translates WASI exit status and stdout/stderr payloads into a ToolCallResult.
-func interpretOutcome(toolName string, runErr error, stdout, stderr []byte) (contract.ToolCallResult, error) {
+func interpretOutcome(toolName, callID string, runErr error, stdout, stderr []byte) (contract.ToolCallResult, error) {
 	exitCode, nonZero := extractExitCode(runErr)
 	// Treat runtime/trap errors unrelated to a zero proc_exit as tool execution failures.
 	if runErr != nil && !nonZero && exitCode != 0 {
@@ -342,7 +404,7 @@ func interpretOutcome(toolName string, runErr error, stdout, stderr []byte) (con
 		}
 		return contract.ToolCallResult{Output: nil}, nil
 	}
-	return parseStdoutOutcome(toolName, trimmed, nonZero, exitCode, stderr), nil
+	return parseStdoutOutcome(toolName, callID, trimmed, nonZero, exitCode, stderr), nil
 }
 
 // extractExitCode distinguishes WASI proc_exit codes from hard WASM runtime traps.
@@ -360,27 +422,136 @@ func extractExitCode(err error) (uint32, bool) {
 }
 
 // parseStdoutOutcome decodes the WASI stdout JSON envelope or falls back to text/exit diagnostics.
-func parseStdoutOutcome(toolName string, trimmed []byte, nonZero bool, exitCode uint32, stderr []byte) contract.ToolCallResult {
+func parseStdoutOutcome(toolName, callID string, trimmed []byte, nonZero bool, exitCode uint32, stderr []byte) contract.ToolCallResult {
 	var envelope map[string]any
-	// Parse structured JSON envelopes first so {"output": ...} and {"error": ...} work uniformly.
+	// Parse structured JSON envelopes first so {"output": ...}, {"error": ...}, {"suspend": ...}, and {"effects": ...} work uniformly.
 	if err := json.Unmarshal(trimmed, &envelope); err == nil && envelope != nil {
-		if errVal, hasErr := envelope["error"]; hasErr && errVal != nil {
-			return errorResult(formatErrorValue(errVal))
-		}
-		// Reject non-zero exits unless the guest explicitly returned a structured error payload.
-		if nonZero {
-			return errorResult(formatExitError(toolName, exitCode, stderr))
-		}
-		if outVal, hasOut := envelope["output"]; hasOut {
-			return contract.ToolCallResult{Output: outVal}
-		}
-		return contract.ToolCallResult{Output: envelope}
+		return interpretJSONEnvelope(toolName, callID, envelope, nonZero, exitCode, stderr)
 	}
 	// Non-JSON stdout is a failure on non-zero exit and plain text output on exit 0.
 	if nonZero {
 		return errorResult(formatExitError(toolName, exitCode, stderr))
 	}
 	return contract.ToolCallResult{Output: string(trimmed)}
+}
+
+// interpretJSONEnvelope extracts error, suspend, effects, and output fields from a decoded WASM JSON result.
+func interpretJSONEnvelope(toolName, callID string, envelope map[string]any, nonZero bool, exitCode uint32, stderr []byte) contract.ToolCallResult {
+	if errVal, hasErr := envelope["error"]; hasErr && errVal != nil {
+		return errorResult(formatErrorValue(errVal))
+	}
+	// Reject non-zero exits unless the guest explicitly returned a structured error payload.
+	if nonZero {
+		return errorResult(formatExitError(toolName, exitCode, stderr))
+	}
+	effects := parseWasmEffects(envelope["effects"])
+	if suspendRaw, ok := envelope["suspend"].(map[string]any); ok && suspendRaw != nil {
+		return contract.ToolCallResult{
+			Suspend: parseWasmSuspend(suspendRaw, callID),
+			Effects: effects,
+		}
+	}
+	if outVal, hasOut := envelope["output"]; hasOut {
+		return contract.ToolCallResult{Output: outVal, Effects: effects}
+	}
+	return contract.ToolCallResult{Output: envelope, Effects: effects}
+}
+
+// parseWasmSuspend converts a JSON suspend map emitted by a WASM tool into contract.SuspendInfo.
+func parseWasmSuspend(m map[string]any, callID string) *contract.SuspendInfo {
+	reason := firstString(m, "reason")
+	if reason == "" {
+		reason = "approval"
+	}
+	contID := firstString(m, "continuation_id")
+	if contID == "" {
+		contID = callID
+	}
+	info := &contract.SuspendInfo{
+		Reason:         reason,
+		ContinuationID: contID,
+		Message:        firstString(m, "message"),
+	}
+	if payload, ok := m["payload"].(map[string]any); ok {
+		info.Payload = payload
+	}
+	if state, ok := m["state"].(map[string]any); ok {
+		info.State = state
+	} else if m["state"] != nil {
+		info.State = map[string]any{"value": m["state"]}
+	}
+	return info
+}
+
+// parseWasmEffects converts either object-shaped or array-shaped effects into contract.ToolEffects.
+func parseWasmEffects(raw any) *contract.ToolEffects {
+	if raw == nil {
+		return nil
+	}
+	if arr, ok := raw.([]any); ok {
+		return parseWasmEffectArray(arr)
+	}
+	if obj, ok := raw.(map[string]any); ok {
+		return parseWasmEffectObject(obj)
+	}
+	return nil
+}
+
+// parseWasmEffectArray converts protocol v1 array effects into contract.ToolEffects.
+func parseWasmEffectArray(items []any) *contract.ToolEffects {
+	out := &contract.ToolEffects{}
+	for _, item := range items {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if dt, ok := m["defer_task"].(map[string]any); ok {
+			out.DeferTasks = append(out.DeferTasks, decodeDeferTask(dt))
+		}
+		if ui, ok := m["ui_event"].(map[string]any); ok {
+			out.UIEvents = append(out.UIEvents, ui)
+		}
+	}
+	if len(out.DeferTasks) == 0 && len(out.UIEvents) == 0 {
+		return nil
+	}
+	return out
+}
+
+// parseWasmEffectObject converts canonical {"tasks": [...], "ui_events": [...]} into contract.ToolEffects.
+func parseWasmEffectObject(obj map[string]any) *contract.ToolEffects {
+	out := &contract.ToolEffects{}
+	if tasks, ok := obj["tasks"].([]any); ok {
+		for _, item := range tasks {
+			if dt, ok := item.(map[string]any); ok {
+				out.DeferTasks = append(out.DeferTasks, decodeDeferTask(dt))
+			}
+		}
+	}
+	if events, ok := obj["ui_events"].([]any); ok {
+		for _, item := range events {
+			if ev, ok := item.(map[string]any); ok {
+				out.UIEvents = append(out.UIEvents, ev)
+			}
+		}
+	}
+	if len(out.DeferTasks) == 0 && len(out.UIEvents) == 0 {
+		return nil
+	}
+	return out
+}
+
+// decodeDeferTask converts a JSON defer-task object into contract.DeferTaskEffect.
+func decodeDeferTask(m map[string]any) contract.DeferTaskEffect {
+	input, _ := m["input"].(map[string]any)
+	return contract.DeferTaskEffect{
+		Task:   firstString(m, "task"),
+		Queue:  firstString(m, "queue"),
+		Input:  input,
+		Delay:  extractDelay(m),
+		RunID:  firstString(m, "run_id"),
+		CallID: firstString(m, "call_id"),
+	}
 }
 
 // formatErrorValue turns a JSON "error" field into a readable error string.

@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -21,9 +22,59 @@ import (
 
 // fakeCallbacks records reverse tool and storage calls issued by Python unit workers.
 type fakeCallbacks struct {
-	state   map[string]any
-	journal map[string]any
-	calls   []contract.ToolCallRequest
+	contract.UnimplementedCallbacks
+	state       map[string]any
+	journal     map[string]any
+	calls       []contract.ToolCallRequest
+	lastSandbox contract.SandboxRunRequest
+	lastStore   string
+	lastMethod  string
+	lastAsset   contract.AssetPutRequest
+	lastCred    string
+	lastTask    contract.DeferTaskEffect
+	lastUI      map[string]any
+}
+
+// RunSandbox records sandbox requests and returns a deterministic succeeded result.
+func (f *fakeCallbacks) RunSandbox(_ context.Context, req contract.SandboxRunRequest) (contract.SandboxRunResult, error) {
+	f.lastSandbox = req
+	return contract.SandboxRunResult{Status: "succeeded", Stdout: "ok"}, nil
+}
+
+// CallCustomStore records custom store calls and echoes metadata.
+func (f *fakeCallbacks) CallCustomStore(_ context.Context, storeName, method string, args map[string]any) (any, error) {
+	f.lastStore = storeName
+	f.lastMethod = method
+	return map[string]any{"store": storeName, "method": method, "args": args}, nil
+}
+
+// GetAsset returns a stub asset record.
+func (f *fakeCallbacks) GetAsset(_ context.Context, assetID string) (*contract.AssetRecord, error) {
+	return &contract.AssetRecord{ID: assetID, MimeType: "text/plain", Data: []byte("py-data"), SizeBytes: 7}, nil
+}
+
+// PutAsset records uploaded asset requests.
+func (f *fakeCallbacks) PutAsset(_ context.Context, req contract.AssetPutRequest) (*contract.AssetRecord, error) {
+	f.lastAsset = req
+	return &contract.AssetRecord{ID: "asset-py", MimeType: req.MimeType, SizeBytes: int64(len(req.Data))}, nil
+}
+
+// GetCredential records credential requests and returns a deterministic secret stub.
+func (f *fakeCallbacks) GetCredential(_ context.Context, name string, _ contract.Principal) (string, error) {
+	f.lastCred = name
+	return "cred-" + name, nil
+}
+
+// DeferTask records deferred task requests.
+func (f *fakeCallbacks) DeferTask(_ context.Context, effect contract.DeferTaskEffect) (string, error) {
+	f.lastTask = effect
+	return "task-py", nil
+}
+
+// EmitUI records emitted UI events.
+func (f *fakeCallbacks) EmitUI(_ context.Context, event map[string]any) error {
+	f.lastUI = event
+	return nil
 }
 
 // CallTool records nested tool calls and echoes input payloads.
@@ -575,5 +626,173 @@ func TestResolverWindowsAndEmbeddedCandidates(t *testing.T) {
 		if !strings.Contains(joinedEmb, want) {
 			t.Fatalf("expected embedded candidate %q in %s", want, joinedEmb)
 		}
+	}
+}
+
+// TestPyUnitExtendedCallbacksEffectsSuspendAndResume verifies extended reverse ops, effects, suspend, and Resume.
+func TestPyUnitExtendedCallbacksEffectsSuspendAndResume(t *testing.T) {
+	cb := &fakeCallbacks{state: map[string]any{"k": "v"}}
+	exec := &Executor{cfg: Config{Callbacks: cb}}
+	entry := pendingCall{
+		ctx:  context.Background(),
+		call: contract.ToolCallRequest{InvocationID: "inv-1", CallID: "c-1", SessionID: "s-1", Name: "py_tool", Principal: contract.Principal{UserID: "u-1"}},
+	}
+	assertPyExtendedOps(t, exec, cb, entry)
+	assertPyPermissionsAndFrames(t, exec, entry)
+}
+
+// assertPyExtendedOps exercises sandbox, storage, asset, credential, approval, client_tool, task, and UI callbacks.
+func assertPyExtendedOps(t *testing.T, exec *Executor, cb *fakeCallbacks, entry pendingCall) {
+	t.Helper()
+	assertPyOpOK(t, exec, entry, "sandbox.run", map[string]any{"name": "py", "code": "print(1)"})
+	assertPyOpOK(t, exec, entry, "storage.call", map[string]any{"name": "custom_kv", "method": "fetch", "args": map[string]any{"id": "1"}})
+	if cb.lastStore != "custom_kv" || cb.lastMethod != "fetch" {
+		t.Fatalf("unexpected custom store dispatch: %s.%s", cb.lastStore, cb.lastMethod)
+	}
+	assertPyOpOK(t, exec, entry, "storage.call", map[string]any{"method": "state.get"})
+	assetOut := assertPyOpOK(t, exec, entry, "asset.get", map[string]any{"asset_id": "a-1"})
+	if assetOut.(map[string]any)["data_base64"] != base64.StdEncoding.EncodeToString([]byte("py-data")) {
+		t.Fatalf("unexpected asset.get reply: %#v", assetOut)
+	}
+	assertPyOpOK(t, exec, entry, "asset.put", map[string]any{"filename": "f.bin", "data_base64": base64.StdEncoding.EncodeToString([]byte("xyz"))})
+	assertPyOpOK(t, exec, entry, "credential.get", map[string]any{"name": "TOKEN"})
+	assertPyOpOK(t, exec, entry, "approval.request", map[string]any{"message": "Approve?"})
+	assertPyOpOK(t, exec, entry, "client_tool.request", map[string]any{"name": "ui_pick"})
+	assertPyOpOK(t, exec, entry, "task.defer", map[string]any{"task": "notify", "delay_seconds": 5})
+	assertPyOpOK(t, exec, entry, "ui.emit", map[string]any{"event": map[string]any{"type": "progress", "pct": 50}})
+	if cb.lastTask.Delay != 5*time.Second || cb.lastUI["type"] != "progress" {
+		t.Fatalf("unexpected task/ui callback state: task=%+v ui=%#v", cb.lastTask, cb.lastUI)
+	}
+}
+
+// assertPyPermissionsAndFrames verifies AllowedOps denial and effects/suspend decoding.
+func assertPyPermissionsAndFrames(t *testing.T, exec *Executor, entry pendingCall) {
+	t.Helper()
+	exec.cfg.Permissions = &Permissions{AllowedOps: []string{"tool.call"}, DenyAllEnv: true}
+	denied := exec.dispatchReverseCall(entry, makeCallFrame(1, "sandbox.run", map[string]any{"name": "py"}))
+	errMap, _ := denied["error"].(map[string]any)
+	if errMap["kind"] != "denied" {
+		t.Fatalf("expected denied error, got %#v", denied)
+	}
+	effRes, err := frameToResult("c-2", protocolFrame{
+		Done:    json.RawMessage(`{"ok":true}`),
+		Effects: json.RawMessage(`[{"defer_task":{"task":"t1"}},{"ui_event":{"type":"done"}}]`),
+	})
+	if err != nil || effRes.Effects == nil || len(effRes.Effects.DeferTasks) != 1 || len(effRes.Effects.UIEvents) != 1 {
+		t.Fatalf("unexpected effects: res=%+v err=%v", effRes, err)
+	}
+	suspRes, err := frameToResult("c-3", protocolFrame{
+		Suspend: &wireSuspend{Message: "Needs sign-off", State: map[string]any{"step": 2}},
+	})
+	if err != nil || suspRes.IsErr || suspRes.Suspend == nil || suspRes.Suspend.State["step"] != 2 {
+		t.Fatalf("unexpected suspend: res=%+v err=%v", suspRes, err)
+	}
+}
+
+// makeCallFrame builds a synthetic protocolFrame carrying a reverse host call.
+func makeCallFrame(seq int64, op string, args map[string]any) protocolFrame {
+	return protocolFrame{
+		V:  1,
+		ID: "req-1",
+		Call: &struct {
+			Seq  int64          `json:"seq"`
+			Op   string         `json:"op"`
+			Args map[string]any `json:"args"`
+		}{Seq: seq, Op: op, Args: args},
+	}
+}
+
+// assertPyOpOK dispatches a reverse op through pyunit and asserts an ok reply payload.
+func assertPyOpOK(t *testing.T, exec *Executor, entry pendingCall, op string, args map[string]any) any {
+	t.Helper()
+	reply := exec.dispatchReverseCall(entry, makeCallFrame(1, op, args))
+	if _, hasErr := reply["error"]; hasErr {
+		t.Fatalf("reverse op %s failed: %#v", op, reply)
+	}
+	return reply["ok"]
+}
+
+// TestPyUnitResumeAndLifecycleHelpersE2E runs suspend -> Resume, hook, task, and cron calls against a real Python worker.
+func TestPyUnitResumeAndLifecycleHelpersE2E(t *testing.T) {
+	tmp, modFile := writeLifecyclePythonFixture(t)
+	exec, err := NewExecutor(Config{
+		Tool:       agentir.ToolSpec{Name: "gate", Runtime: agentir.ToolRuntimeSpec{Kind: "python_unit", Entrypoint: &modFile}},
+		PythonSpec: agentir.PythonRuntimeSpec{Packaging: "host"},
+		BaseDir:    tmp,
+		Callbacks:  &fakeCallbacks{},
+	})
+	if err != nil {
+		t.Fatalf("NewExecutor: %v", err)
+	}
+	defer func() { _ = exec.Close() }()
+
+	ctx := context.Background()
+	call := contract.ToolCallRequest{InvocationID: "inv-9", CallID: "call-9", SessionID: "s-9", Name: "gate", Input: map[string]any{"amount": 250}}
+	assertPySuspendAndResume(t, exec, ctx, call)
+	assertPyLifecycleUnits(t, exec, ctx, call)
+}
+
+// writeLifecyclePythonFixture writes a temp Python module declaring tool, hook, task, and cron units.
+func writeLifecyclePythonFixture(t *testing.T) (string, string) {
+	t.Helper()
+	tmp := t.TempDir()
+	modFile := filepath.Join(tmp, "lifecycle_units.py")
+	source := strings.Join([]string{
+		"from unit import UnitContext, cron, hook, task, tool",
+		"def _on_res(ctx: UnitContext, d: dict) -> dict:",
+		"    ctx.defer_task('after_resume', {'approved': d['approved']})",
+		"    ctx.emit_ui({'type': 'resumed', 'reason': d.get('reason', '')})",
+		"    return {'approved': d['approved'], 'amount': d['state']['amount'], 'reason': d.get('reason', '')}",
+		"@tool(name='gate', description='Gate amount.', on_resume=_on_res)",
+		"def gate(ctx: UnitContext, data: dict):",
+		"    return ctx.request_approval('Need approval', {'amount': data['amount']})",
+		"@hook(name='before_model', description='Override model.')",
+		"def before_model(ctx: UnitContext, data: dict) -> dict:",
+		"    return {'model_override': 'custom-m', 'payload': {'seen': data.get('x')}}",
+		"@task(name='bg_job', description='Background job.')",
+		"def bg_job(ctx: UnitContext, data: dict) -> dict:",
+		"    return {'ran': data.get('item')}",
+		"@cron(name='nightly', description='Nightly job.', schedule='0 0 * * *')",
+		"def nightly(ctx: UnitContext, data: dict) -> dict:",
+		"    return {'cron': 'ok'}",
+	}, "\n") + "\n"
+	if err := os.WriteFile(modFile, []byte(source), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return tmp, modFile
+}
+
+// assertPySuspendAndResume verifies mid-call suspend and Resume return effects and reason.
+func assertPySuspendAndResume(t *testing.T, exec *Executor, ctx context.Context, call contract.ToolCallRequest) {
+	t.Helper()
+	susp, err := exec.Execute(ctx, call)
+	if err != nil || susp.Suspend == nil || susp.Suspend.State["amount"] != float64(250) {
+		t.Fatalf("expected suspend state, got res=%+v err=%v", susp, err)
+	}
+	resumed, err := exec.Resume(ctx, call, true, "ok by admin", susp.Suspend.State)
+	if err != nil || resumed.IsErr || resumed.Effects == nil || len(resumed.Effects.DeferTasks) != 1 || len(resumed.Effects.UIEvents) != 1 {
+		t.Fatalf("unexpected resume result: res=%+v err=%v", resumed, err)
+	}
+	outMap, _ := resumed.Output.(map[string]any)
+	if outMap["reason"] != "ok by admin" {
+		t.Fatalf("expected resume reason propagated, got %#v", outMap)
+	}
+}
+
+// assertPyLifecycleUnits verifies ExecuteHook, ExecuteTask, and ExecuteCron helpers.
+func assertPyLifecycleUnits(t *testing.T, exec *Executor, ctx context.Context, call contract.ToolCallRequest) {
+	t.Helper()
+	exec.cfg.Tool.Name = "before_model"
+	hookResp, err := exec.ExecuteHook(ctx, contract.HookRequest{Phase: "before_model", SessionID: "s-9", Payload: map[string]any{"x": 42}})
+	if err != nil || hookResp.ModelOverride != "custom-m" || hookResp.Payload["seen"] != float64(42) {
+		t.Fatalf("unexpected hook response: %+v err=%v", hookResp, err)
+	}
+	taskRes, err := exec.ExecuteTask(ctx, "bg_job", map[string]any{"item": "abc"}, call)
+	if err != nil || taskRes.Output.(map[string]any)["ran"] != "abc" {
+		t.Fatalf("unexpected task result: %+v err=%v", taskRes, err)
+	}
+	cronRes, err := exec.ExecuteCron(ctx, "nightly", call)
+	if err != nil || cronRes.Output.(map[string]any)["cron"] != "ok" {
+		t.Fatalf("unexpected cron result: %+v err=%v", cronRes, err)
 	}
 }

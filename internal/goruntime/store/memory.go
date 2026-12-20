@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"time"
 
 	"harnest.dev/harnest/internal/goruntime/contract"
 )
@@ -26,31 +27,56 @@ func NewMemoryStore() *MemoryStore {
 	}
 }
 
-// GetSession returns a cloned SessionRecord for sessionID, or nil when not found.
+// GetSession returns a cloned SessionRecord for sessionID, or nil when absent or expired.
 func (s *MemoryStore) GetSession(_ context.Context, sessionID string) (*contract.SessionRecord, error) {
 	// Reject blank session IDs so callers do not silently share an empty key.
 	if sessionID == "" {
 		return nil, fmt.Errorf("session_id must be non-empty")
 	}
+	now := time.Now().UTC()
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	rec, ok := s.sessions[sessionID]
-	// Return nil, nil when session does not exist so callers can distinguish absent vs error.
-	if !ok {
+	expired := ok && isSessionExpired(rec, now)
+	var cloned *contract.SessionRecord
+	// Clone under read lock only when the record exists and has not expired.
+	if ok && !expired {
+		cloned = cloneSessionRecord(rec)
+	}
+	s.mu.RUnlock()
+	// Evict expired sessions lazily under write lock and report absent (nil, nil).
+	if expired {
+		s.evictIfExpired(sessionID, now)
 		return nil, nil
 	}
-	return cloneSessionRecord(rec), nil
+	return cloned, nil
 }
 
-// PutSession inserts or replaces a SessionRecord using a deep copy to preserve thread safety.
+// evictIfExpired removes sessionID and its journal entries if the stored record is still past its ExpiresAt deadline.
+func (s *MemoryStore) evictIfExpired(sessionID string, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Re-check under write lock in case a concurrent PutSession refreshed the TTL.
+	if rec, ok := s.sessions[sessionID]; ok && isSessionExpired(rec, now) {
+		delete(s.sessions, sessionID)
+		delete(s.journal, sessionID)
+	}
+}
+
+// PutSession inserts or replaces a SessionRecord using a deep copy, stamping timestamps and refreshing idle TTL.
 func (s *MemoryStore) PutSession(_ context.Context, rec *contract.SessionRecord) error {
 	// Validate record identity before storing.
 	if rec == nil || rec.ID == "" {
 		return fmt.Errorf("session record and id must be non-empty")
 	}
+	now := time.Now().UTC()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sessions[rec.ID] = cloneSessionRecord(rec)
+	var prevCreated time.Time
+	// Retain original CreatedAt only from an active non-expired session with the same ID.
+	if prev, ok := s.sessions[rec.ID]; ok && !isSessionExpired(prev, now) {
+		prevCreated = prev.CreatedAt
+	}
+	s.sessions[rec.ID] = prepareSessionForSave(rec, prevCreated, now)
 	return nil
 }
 
@@ -67,17 +93,27 @@ func (s *MemoryStore) DeleteSession(_ context.Context, sessionID string) error {
 	return nil
 }
 
-// ListSessions returns sorted cloned sessions filtered by userID (or all sessions if userID is empty).
+// ListSessions returns sorted cloned non-expired sessions filtered by userID (or all sessions if userID is empty).
 func (s *MemoryStore) ListSessions(_ context.Context, userID string) ([]*contract.SessionRecord, error) {
+	now := time.Now().UTC()
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	var out []*contract.SessionRecord
-	for _, rec := range s.sessions {
+	var expiredIDs []string
+	for id, rec := range s.sessions {
+		// Skip and queue lazy eviction for sessions past their idle TTL expiry.
+		if isSessionExpired(rec, now) {
+			expiredIDs = append(expiredIDs, id)
+			continue
+		}
 		// Filter by owner when a specific userID is requested.
 		if userID != "" && rec.UserID != userID {
 			continue
 		}
 		out = append(out, cloneSessionRecord(rec))
+	}
+	s.mu.RUnlock()
+	for _, id := range expiredIDs {
+		s.evictIfExpired(id, now)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].ID < out[j].ID

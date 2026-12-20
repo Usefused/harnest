@@ -32,7 +32,6 @@ from harnest.frameworks import (
     framework_metadata,
     framework_names,
     get_framework,
-    shared_runtime_requirements,
 )
 from harnest.frameworks import UnknownFrameworkError, registry
 from harnest.frameworks.base import adapter_contract_gaps
@@ -77,8 +76,10 @@ class RegisteredFrameworkContractTests(unittest.TestCase):
         ]
         for name, metadata in framework_metadata().items():
             with self.subTest(framework=name):
-                expected = set(metadata.requirements) | set(shared_runtime_requirements())
-                self.assertEqual(set(extras[metadata.install_extra]), expected)
+                extra = metadata.install_extra
+                self.assertIn(f"harnest-{extra}", metadata.managed_requirements)
+                self.assertEqual(extras[extra], [f"harnest-{extra}"])
+                self.assertEqual(extras[f"{extra}-mcp"], [f"harnest-{extra}[mcp]"])
 
     def test_default_framework_is_registered(self):
         """One default in frameworks.json replaces scattered "adk" literals."""

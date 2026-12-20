@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 	"harnest.dev/harnest/internal/agentpack"
 	"harnest.dev/harnest/internal/pysource"
+	"harnest.dev/harnest/internal/runtimewheel"
 )
 
 type runtimePackOptions struct {
@@ -41,9 +42,6 @@ func (a *application) newRuntimeBuildCommand() *cobra.Command {
 
 // buildRuntimePack publishes a complete pack, leaving existing destinations untouched.
 func (a *application) buildRuntimePack(command *cobra.Command, options runtimePackOptions) error {
-	if err := agentpack.SupportedHost(); err != nil {
-		return err
-	}
 	prune, err := options.validate()
 	if err != nil {
 		return err
@@ -59,11 +57,15 @@ func (a *application) buildRuntimePack(command *cobra.Command, options runtimePa
 	if err != nil {
 		return err
 	}
-	plan.Prune = prune
 	store, err := validatePackDestinations(plan, output, options.store)
 	if err != nil {
 		return err
 	}
+	plan, err = a.refreshSwitchedPackOwners(command, options, plan)
+	if err != nil {
+		return err
+	}
+	plan.Prune = prune
 	staging, err := os.MkdirTemp(filepath.Dir(output), ".runtime-build-*")
 	if err != nil {
 		return err
@@ -79,6 +81,35 @@ func (a *application) buildRuntimePack(command *cobra.Command, options runtimePa
 	}
 	fmt.Fprintf(command.OutOrStdout(), "Runtime pack: %s\nDigest: %s\nTarget: %s/%s\n", output, manifest.Digest, manifest.OS, manifest.Arch)
 	return nil
+}
+
+// refreshSwitchedPackOwners refreshes changed owners only after validating all build destinations.
+// Use a private application copy so an explicit contributor wheel applies only to this build.
+func (a application) refreshSwitchedPackOwners(command *cobra.Command, options runtimePackOptions, plan runtimePackPlan) (runtimePackPlan, error) {
+	if options.wheel != "" {
+		a.system.embeddedWheel = func(string) (runtimewheel.Artifact, error) {
+			return runtimewheel.FromPath(options.wheel)
+		}
+	}
+	refreshed := false
+	for _, bundle := range plan.Owners {
+		changed, err := frameworkSwitchPending(bundle)
+		if err != nil {
+			return plan, err
+		}
+		if !changed {
+			continue
+		}
+		if _, err := a.syncAgentEnvironment(command, bundle, runtimeEnvironmentProfile, false); err != nil {
+			return plan, fmt.Errorf("refresh framework dependencies for %s: %w", bundle.Directory, err)
+		}
+		refreshed = true
+	}
+	if refreshed {
+		// The pack identity includes the exact bytes of each owner's runtime lock.
+		return sharedRuntimePlanWithPack(options.agents, a.embeddedPack)
+	}
+	return plan, nil
 }
 
 // validatePackDestinations keeps dependency blobs out of agent snapshots and the published pack's own path.
@@ -134,8 +165,12 @@ func (a *application) packUV() (string, func(), error) {
 // packWheel preserves release ownership while allowing explicit contributor wheel builds.
 func (a *application) packWheel(override string) (string, func(), error) {
 	if override != "" {
-		path, err := filepath.Abs(override)
-		return path, func() {}, err
+		// Never offer arbitrary downloads beside an override as dependency candidates.
+		artifact, err := runtimewheel.FromPath(override)
+		if err != nil {
+			return "", nil, err
+		}
+		return stageRuntimeWheel(artifact)
 	}
 	artifact, err := a.system.embeddedWheel(a.version)
 	if err != nil {
@@ -146,6 +181,9 @@ func (a *application) packWheel(override string) (string, func(), error) {
 
 // validate rejects incomplete build requests before acquiring tools or creating files.
 func (o runtimePackOptions) validate() (agentpack.PruneProfile, error) {
+	if err := agentpack.SupportedHost(); err != nil {
+		return "", err
+	}
 	if len(o.agents) == 0 || strings.TrimSpace(o.output) == "" {
 		return "", fmt.Errorf("--agent and --output are required")
 	}
@@ -186,12 +224,12 @@ func (a *application) preparePackPayload(command *cobra.Command, uv, wheel, stag
 	}
 	uvEnv := a.uvEnvironment(nil)
 	// Run uv pip compile in staging with shared uv environment handling so corporate indexes work consistently.
-	if _, err = a.packCommandOutput(command, staging, uvEnv, uv, args...); err != nil {
+	if _, err = a.packCommandOutput(command, staging, uvEnv, uv, withAdapterWheels(wheel, args...)...); err != nil {
 		return payload, fmt.Errorf("resolve shared runtime; conflicting agents need separate packs: %w", err)
 	}
 	packages := filepath.Join(staging, "packages")
 	// Run uv pip sync in staging with shared uv environment handling so package installation matches compile.
-	if err = a.runRuntimeCommandInDirectory(command, staging, uvEnv, uv, "pip", "sync", "--python", python, "--target", packages, "--link-mode", "copy", "--require-hashes", lock); err != nil {
+	if err = a.runRuntimeCommandInDirectory(command, staging, uvEnv, uv, withAdapterWheels(wheel, "pip", "sync", "--python", python, "--target", packages, "--link-mode", "copy", "--require-hashes", lock)...); err != nil {
 		return payload, err
 	}
 	// Stop if console script relocation fails before inspecting the installed Harnest version.

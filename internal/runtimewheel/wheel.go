@@ -8,14 +8,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"path"
 	"strings"
 )
 
 const assetsDirectory = "assets"
 
 // The placeholder keeps ordinary source builds valid. GoReleaser adds exactly
-// one wheel to this directory before compiling official release binaries.
+// one SDK and its declared adapter wheels to official release binaries.
 //
 //go:embed assets
 var embeddedAssets embed.FS
@@ -24,6 +23,7 @@ var embeddedAssets embed.FS
 type Artifact struct {
 	Name     string
 	Contents []byte
+	Adapters []Artifact
 }
 
 // Embedded returns the release wheel only when its metadata matches the CLI.
@@ -31,26 +31,26 @@ func Embedded(expectedVersion string) (Artifact, error) {
 	return artifactForVersion(embeddedAssets, expectedVersion)
 }
 
+// artifactForVersion rejects inconsistent SDK and adapter versions before installation.
 func artifactForVersion(files fs.FS, expectedVersion string) (Artifact, error) {
 	artifact, err := artifactFromFS(files)
 	if err != nil {
 		return Artifact{}, err
 	}
-	version, err := metadataVersion(artifact.Contents)
-	if err != nil {
-		return Artifact{}, fmt.Errorf("inspect embedded Harnest wheel: %w", err)
-	}
-	expected := strings.TrimPrefix(expectedVersion, "v")
-	if version != expected {
-		return Artifact{}, fmt.Errorf(
-			"embedded Harnest wheel version %s does not match CLI version %s",
-			version,
-			expected,
-		)
+	for _, wheel := range append(artifact.Adapters, artifact) {
+		version, err := metadataVersion(wheel.Contents)
+		if err != nil {
+			return Artifact{}, fmt.Errorf("inspect embedded Harnest wheel: %w", err)
+		}
+		expected := strings.TrimPrefix(expectedVersion, "v")
+		if version != expected {
+			return Artifact{}, fmt.Errorf("embedded Harnest wheel version %s does not match CLI version %s", version, expected)
+		}
 	}
 	return artifact, nil
 }
 
+// artifactFromFS selects the single SDK before checking its companion manifest.
 func artifactFromFS(files fs.FS) (Artifact, error) {
 	entries, err := fs.ReadDir(files, assetsDirectory)
 	if err != nil {
@@ -58,7 +58,7 @@ func artifactFromFS(files fs.FS) (Artifact, error) {
 	}
 	var wheelNames []string
 	for _, entry := range entries {
-		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".whl") {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".whl") && !strings.HasPrefix(entry.Name(), "harnest_") {
 			wheelNames = append(wheelNames, entry.Name())
 		}
 	}
@@ -68,11 +68,11 @@ func artifactFromFS(files fs.FS) (Artifact, error) {
 			len(wheelNames),
 		)
 	}
-	contents, err := fs.ReadFile(files, path.Join(assetsDirectory, wheelNames[0]))
+	directory, err := fs.Sub(files, assetsDirectory)
 	if err != nil {
-		return Artifact{}, fmt.Errorf("read embedded Harnest wheel: %w", err)
+		return Artifact{}, err
 	}
-	return Artifact{Name: wheelNames[0], Contents: contents}, nil
+	return loadArtifact(directory, wheelNames[0])
 }
 
 func metadataVersion(contents []byte) (string, error) {

@@ -35,6 +35,7 @@ func (a *application) newInitCommand() *cobra.Command {
 	var framework string
 	var frameworkPackage string
 	var mode string
+	var language string
 	var example bool
 	var minimal bool
 	var templateRef string
@@ -43,7 +44,7 @@ func (a *application) newInitCommand() *cobra.Command {
 	var dryRun, asJSON bool
 	command := &cobra.Command{
 		Use:   "init [directory]",
-		Short: "Scaffold a self-contained filesystem agent",
+		Short: "Create an agent and sync its runtime environment",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(command *cobra.Command, arguments []string) error {
 			effectivePacks := packs
@@ -65,17 +66,25 @@ func (a *application) newInitCommand() *cobra.Command {
 				}
 			}
 			return a.runInit(
-				command, arguments, initSelection{framework, frameworkPackage, mode}, example, minimal, templateRef, templateSHA256,
+				command, arguments, initSelection{framework, frameworkPackage, mode, language}, example, minimal, templateRef, templateSHA256,
 			)
+		},
+		PostRunE: func(command *cobra.Command, arguments []string) error {
+			// The pack planner invokes init on a disposable tree before adding its dependencies.
+			if dryRun || a.system.getenv(packCoreInitEnv) == "1" {
+				return nil
+			}
+			return a.syncWrittenAgent(command, initDirectory(arguments), asJSON)
 		},
 	}
 	command.Flags().StringArrayVar(&packs, "pack", nil, "apply a company pack folder (repeatable); runs its init hooks")
 	command.Flags().StringArrayVar(&options, "option", nil, "pack option as key=value, or pack.key=value with several packs (repeatable)")
 	command.Flags().BoolVar(&dryRun, "dry-run", false, "with --pack: print the combined plan without creating the agent")
 	command.Flags().BoolVar(&asJSON, "json", false, "with --pack: print the plan as JSON")
-	command.Flags().StringVar(&framework, "framework", frameworks.Default(), "agent framework: "+frameworks.Choices()+", or a plugin framework with --framework-package")
+	command.Flags().StringVar(&framework, "framework", frameworks.Default(), "agent framework: "+frameworks.Choices()+", "+nativeFrameworkName+" (beta Go loop engine), or a plugin framework with --framework-package")
 	command.Flags().StringVar(&frameworkPackage, "framework-package", "", "Python requirement that installs a plugin framework's adapter, e.g. harnest-crewai>=0.1,<1")
 	command.Flags().StringVar(&mode, "mode", "managed", "authoring mode: managed or advanced")
+	command.Flags().StringVar(&language, "lang", "", "starter language for --framework "+nativeFrameworkName+": go (adds agent.go + go.mod; omit for config.yaml + instructions.md)")
 	command.Flags().BoolVar(
 		&example,
 		"example",
@@ -104,6 +113,14 @@ func (a *application) newInitCommand() *cobra.Command {
 	return command
 }
 
+// initDirectory keeps scaffold creation and the final environment sync on the same target.
+func initDirectory(arguments []string) string {
+	if len(arguments) == 0 {
+		return "."
+	}
+	return arguments[0]
+}
+
 // runPackInit stages the core scaffold, runs the packs' init hooks and applies one reviewed plan.
 func (a *application) runPackInit(
 	command *cobra.Command, arguments, packs, options []string, dryRun, asJSON bool,
@@ -112,11 +129,7 @@ func (a *application) runPackInit(
 	if err != nil {
 		return err
 	}
-	target := "."
-	if len(arguments) == 1 {
-		target = arguments[0]
-	}
-	absolute, err := filepath.Abs(target)
+	absolute, err := filepath.Abs(initDirectory(arguments))
 	if err != nil {
 		return fmt.Errorf("resolve scaffold directory: %w", err)
 	}
@@ -138,13 +151,15 @@ func (a *application) runPackInit(
 // packInitScaffoldArguments leaves default choices to the planner and forwards explicit overrides.
 func packInitScaffoldArguments(command *cobra.Command) []string {
 	var arguments []string
-	for _, flag := range []string{"framework", "mode", "template", "template-sha256"} {
+	for _, flag := range []string{"framework", "lang", "mode", "template", "template-sha256"} {
+		// Forward only flags the caller explicitly supplied on the command line.
 		if command.Flags().Changed(flag) {
 			value, _ := command.Flags().GetString(flag)
 			arguments = append(arguments, "--"+flag, value)
 		}
 	}
 	for _, flag := range []string{"minimal", "example"} {
+		// Forward boolean profile switches when enabled.
 		if value, _ := command.Flags().GetBool(flag); value {
 			arguments = append(arguments, "--"+flag)
 		}
@@ -152,9 +167,9 @@ func packInitScaffoldArguments(command *cobra.Command) []string {
 	return arguments
 }
 
-// initSelection is the framework and authoring mode requested on the command line.
+// initSelection is the framework, authoring mode, and starter language requested on the command line.
 type initSelection struct {
-	framework, frameworkPackage, mode string
+	framework, frameworkPackage, mode, language string
 }
 
 // runInit dispatches one init invocation to the template or built-in scaffold path.
@@ -162,11 +177,7 @@ func (a *application) runInit(
 	command *cobra.Command, arguments []string,
 	selection initSelection, example, minimal bool, templateRef, templateSHA256 string,
 ) error {
-	target := "."
-	if len(arguments) == 1 {
-		target = arguments[0]
-	}
-	absolute, err := filepath.Abs(target)
+	absolute, err := filepath.Abs(initDirectory(arguments))
 	if err != nil {
 		return fmt.Errorf("resolve scaffold directory: %w", err)
 	}
@@ -200,29 +211,44 @@ func (a *application) initFromTemplate(
 	return nil
 }
 
+// validateInitLanguage normalizes --lang and ensures Go scaffolds only target the native Harnest framework.
+func validateInitLanguage(selection initSelection) (string, error) {
+	lang := strings.ToLower(strings.TrimSpace(selection.language))
+	// Reject unsupported --lang identifiers before touching the target directory.
+	if lang != "" && lang != "go" {
+		return "", fmt.Errorf("--lang must be go (or omitted for zero-boilerplate native agents), got %q", selection.language)
+	}
+	// Python frameworks own agent.py entrypoints and cannot combine with Go agent.go scaffolds.
+	if lang == "go" && selection.framework != nativeFrameworkName {
+		return "", fmt.Errorf("--lang go requires --framework %s (cannot be combined with %q)", nativeFrameworkName, selection.framework)
+	}
+	return lang, nil
+}
+
+// initFromProfile validates authoring mode and writes the requested native, plugin, or built-in framework scaffold.
 func (a *application) initFromProfile(
 	command *cobra.Command, absolute, name string, selection initSelection, example, minimal bool,
 ) error {
+	// Reject unsupported authoring mode names before creating directories.
 	if selection.mode != "managed" && selection.mode != "advanced" {
 		return fmt.Errorf("--mode must be managed or advanced")
+	}
+	lang, err := validateInitLanguage(selection)
+	// Reject invalid --lang values or framework combinations upfront.
+	if err != nil {
+		return err
 	}
 	profile := scaffoldProfileForFlags(minimal, example)
 	// Scaffold built-in native Go bundles directly without requiring Python frameworks.
 	if selection.framework == nativeFrameworkName {
-		if selection.frameworkPackage != "" {
-			return fmt.Errorf("--framework-package cannot be combined with built-in framework %q", nativeFrameworkName)
-		}
-		if err := createNativeStarterScaffold(absolute, name, profile); err != nil {
-			return err
-		}
-		fmt.Fprintf(command.OutOrStdout(), "Initialized native Go agent %s in %s\n", name, absolute)
-		return nil
+		return initNativeProfile(command, absolute, name, selection, lang, profile)
 	}
 	// A plugin framework's starter files ship in its package, so init must
-	// install it first; default frameworks keep the offline path below.
+	// install it first. Other scaffolds wait until all files have been published.
 	if selection.frameworkPackage != "" || frameworks.IsPlugin(selection.framework) {
 		return a.initPluginFramework(command, absolute, name, selection, profile)
 	}
+	// Roll back all created files automatically if built-in scaffold generation fails.
 	if err := createScaffoldForProfile(absolute, name, selection.framework, selection.mode, profile); err != nil {
 		return err
 	}
@@ -234,11 +260,42 @@ func (a *application) initFromProfile(
 	return nil
 }
 
+// initNativeProfile writes the zero-boilerplate native-loop scaffold (config.yaml + instructions.md)
+// or programmable Go scaffold (agent.go + go.mod) without requiring Python.
+func initNativeProfile(
+	command *cobra.Command,
+	absolute, name string,
+	selection initSelection,
+	lang string,
+	profile scaffoldProfile,
+) error {
+	// Built-in native runtime does not accept external Python plugin adapter packages.
+	if selection.frameworkPackage != "" {
+		return fmt.Errorf("--framework-package cannot be combined with built-in framework %q", nativeFrameworkName)
+	}
+	// Advanced mode means hand-written framework code, which only exists for Python frameworks.
+	if selection.mode == "advanced" {
+		return fmt.Errorf("--mode advanced requires a Python framework such as --framework adk or --framework langgraph")
+	}
+	// Abort before printing setup hints if directory preparation, file writes, or SDK extraction fail.
+	if err := createNativeStarterScaffoldWithLanguage(absolute, name, lang, profile); err != nil {
+		return err
+	}
+	fmt.Fprintf(
+		command.OutOrStdout(),
+		"Initialized native agent %s in %s\nBefore the first model call, set OPENAI_BASE_URL and OPENAI_MODEL in your shell or config.yaml.\n",
+		name, absolute,
+	)
+	return nil
+}
+
 // scaffoldProfileForFlags converts mutually exclusive CLI intent to policy.
 func scaffoldProfileForFlags(minimal, example bool) scaffoldProfile {
+	// Prefer strict minimal output when --minimal is requested.
 	if minimal {
 		return scaffoldMinimalProfile
 	}
+	// Include starter samples when --example is requested.
 	if example {
 		return scaffoldExampleProfile
 	}
@@ -247,7 +304,8 @@ func scaffoldProfileForFlags(minimal, example bool) scaffoldProfile {
 
 // validateTemplateFlags keeps the template's own framework and mode authoritative.
 func validateTemplateFlags(command *cobra.Command) error {
-	for _, flag := range []string{"framework", "framework-package", "mode", "minimal", "example"} {
+	for _, flag := range []string{"framework", "framework-package", "lang", "mode", "minimal", "example"} {
+		// Reject CLI flags that conflict with an explicit template wheel manifest.
 		if command.Flags().Changed(flag) {
 			return fmt.Errorf("--%s cannot be combined with --template", flag)
 		}

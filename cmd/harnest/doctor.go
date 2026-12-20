@@ -13,8 +13,11 @@ import (
 
 	"github.com/spf13/cobra"
 
+	sdkgo "github.com/usefused/harnest/sdk/go"
+	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/frameworks"
 	"harnest.dev/harnest/internal/pysource"
+	unitpy "harnest.dev/harnest/sdk/python/unit"
 )
 
 // doctorProbe reports interpreter details and which runtime packages import.
@@ -58,9 +61,7 @@ func (a *application) runDoctor(command *cobra.Command, arguments []string, fram
 	fmt.Fprintf(writer, "[ok] Go CLI: harnest %s\n", a.version)
 	// Handle built-in native Go runtime checks without requiring a synced Python environment.
 	if isNativeDoctorTarget(arguments, framework) {
-		fmt.Fprintf(writer, "[ok] Framework: %s (native Go runtime)\n", nativeFrameworkName)
-		fmt.Fprintln(writer, "Fused is ready.")
-		return nil
+		return a.runNativeDoctor(command, arguments, writer)
 	}
 	python, framework, err := a.doctorPython(arguments, framework)
 	if err != nil {
@@ -247,4 +248,142 @@ func doctorModulesArgument(modules []frameworks.DoctorModule) string {
 		return "[]"
 	}
 	return string(encoded)
+}
+
+// runNativeDoctor validates Go toolchain, embedded unit SDKs, config/IR, model env vars, and optional Python units.
+func (a *application) runNativeDoctor(command *cobra.Command, arguments []string, writer io.Writer) error {
+	fmt.Fprintf(writer, "[ok] Framework: %s (native Go runtime)\n", nativeFrameworkName)
+	problems := 0
+	problems += a.checkDoctorGoToolchain(command, writer)
+	problems += checkDoctorEmbeddedSDKs(writer)
+	directory, _ := doctorProjectDirectory(arguments)
+	if directory != "" {
+		problems += a.checkDoctorLoopProject(directory, writer)
+	}
+	a.checkDoctorModelEnv(writer)
+	if problems > 0 {
+		return fmt.Errorf("doctor found %d problem(s)", problems)
+	}
+	fmt.Fprintln(writer, "Fused is ready.")
+	return nil
+}
+
+// checkDoctorGoToolchain confirms the go compiler binary is available on PATH and reports its version.
+func (a *application) checkDoctorGoToolchain(command *cobra.Command, writer io.Writer) int {
+	goBin, err := a.system.lookPath("go")
+	if err != nil || strings.TrimSpace(goBin) == "" {
+		fmt.Fprintln(writer, "[fail] Go toolchain: not found on PATH")
+		return 1
+	}
+	proc := a.system.commandContext(command.Context(), goBin, "version")
+	out, err := proc.Output()
+	if err != nil {
+		fmt.Fprintf(writer, "[fail] Go toolchain (%s): %v\n", goBin, err)
+		return 1
+	}
+	fmt.Fprintf(writer, "[ok] Go toolchain: %s (%s)\n", strings.TrimSpace(string(out)), goBin)
+	return 0
+}
+
+// checkDoctorEmbeddedSDKs verifies embedded Go and Python unit SDK assets extract cleanly into a temp dir.
+func checkDoctorEmbeddedSDKs(writer io.Writer) int {
+	tmp, err := os.MkdirTemp("", "harnest-doctor-sdk-*")
+	if err != nil {
+		fmt.Fprintf(writer, "[fail] Embedded unit SDKs: %v\n", err)
+		return 1
+	}
+	defer os.RemoveAll(tmp)
+	problems := 0
+	if err := sdkgo.ExtractTo(filepath.Join(tmp, "go")); err != nil {
+		fmt.Fprintf(writer, "[fail] Embedded Go unit SDK: %v\n", err)
+		problems++
+	} else {
+		fmt.Fprintln(writer, "[ok] Embedded Go unit SDK: available")
+	}
+	if err := unitpy.ExtractTo(filepath.Join(tmp, "py")); err != nil {
+		fmt.Fprintf(writer, "[fail] Embedded Python unit SDK: %v\n", err)
+		problems++
+	} else {
+		fmt.Fprintln(writer, "[ok] Embedded Python unit SDK: available")
+	}
+	return problems
+}
+
+// checkDoctorLoopProject validates config.yaml, declarative IR (when applicable), and optional Python unit support.
+func (a *application) checkDoctorLoopProject(directory string, writer io.Writer) int {
+	bundle, err := loadAgentBundle(directory)
+	if err != nil {
+		fmt.Fprintf(writer, "[fail] Config: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(writer, "[ok] Config: %s (%s)\n", bundle.Config.Metadata.Name, directory)
+	problems := checkDoctorLoopIR(bundle.Directory, bundle.Config.Metadata.Name, writer)
+	if hasPythonUnitFiles(bundle.Directory) {
+		problems += a.checkDoctorOptionalPython(writer)
+	} else {
+		fmt.Fprintln(writer, "[ok] Python unit interpreter: not required")
+	}
+	return problems
+}
+
+// checkDoctorLoopIR validates zero-code declarative agent IR deeply when agent.go is absent.
+func checkDoctorLoopIR(bundleDir, agentName string, writer io.Writer) int {
+	if hasNativeGoApp(bundleDir) {
+		fmt.Fprintln(writer, "[ok] Agent entrypoint: Go app (agent.go)")
+		return 0
+	}
+	if !fileExists(filepath.Join(bundleDir, "instructions.md")) {
+		fmt.Fprintln(writer, "[fail] Agent IR: missing instructions.md or agent.go")
+		return 1
+	}
+	doc, err := agentir.LoadDeclarativeBundle(bundleDir, agentName)
+	if err != nil {
+		fmt.Fprintf(writer, "[fail] Agent IR: %v\n", err)
+		return 1
+	}
+	if err := doc.ValidateDeep(); err != nil {
+		fmt.Fprintf(writer, "[fail] Agent IR validation: %v\n", err)
+		return 1
+	}
+	fmt.Fprintln(writer, "[ok] Agent IR: valid declarative bundle")
+	return 0
+}
+
+// hasPythonUnitFiles reports whether any .py unit files exist under tools, tasks, cron, or hooks.
+func hasPythonUnitFiles(bundleDir string) bool {
+	for _, sub := range []string{"tools", "tasks", "cron", "hooks"} {
+		dir := filepath.Join(bundleDir, sub)
+		if hasMatchingFiles(dir, func(name string) bool { return strings.HasSuffix(name, ".py") }) {
+			return true
+		}
+	}
+	return false
+}
+
+// checkDoctorOptionalPython checks whether a Python interpreter exists when the loop project declares Python units.
+func (a *application) checkDoctorOptionalPython(writer io.Writer) int {
+	for _, name := range []string{"python3", "python"} {
+		if path, err := a.system.lookPath(name); err == nil && strings.TrimSpace(path) != "" {
+			fmt.Fprintf(writer, "[ok] Python unit interpreter: %s\n", path)
+			return 0
+		}
+	}
+	fmt.Fprintln(writer, "[fail] Python unit interpreter: Python units detected but python3/python not found on PATH")
+	return 1
+}
+
+// checkDoctorModelEnv warns when no standard model provider environment variable is configured.
+func (a *application) checkDoctorModelEnv(writer io.Writer) {
+	keys := []string{"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_BASE_URL"}
+	var present []string
+	for _, key := range keys {
+		if strings.TrimSpace(a.system.getenv(key)) != "" {
+			present = append(present, key)
+		}
+	}
+	if len(present) > 0 {
+		fmt.Fprintf(writer, "[ok] Model environment: %s\n", strings.Join(present, ", "))
+		return
+	}
+	fmt.Fprintln(writer, "[warn] Model environment: none of OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, GOOGLE_API_KEY, OPENAI_BASE_URL are set")
 }

@@ -38,6 +38,7 @@ func TestNativeGoZeroPythonE2EAndBenchmark(t *testing.T) {
 	outBin := filepath.Join(tmp, "zero-py-binary")
 	runCLICommand(t, "compile", agentDir, "--output", outBin, "--format", "executable")
 	assertNativeBuildReportZeroPython(t, outBin)
+	assertLinkedModules(t, outBin, []string{"github.com/tetratelabs/wazero"}, []string{"modernc.org/sqlite", "github.com/redis/go-redis/v9", "github.com/jackc/pgx/v5"})
 
 	// Measure binary size (< 35 MB target) and cold-start latency (< 50 ms on steady launch) with PATH=/nonexistent (zero Python/uv).
 	info, err := os.Stat(outBin)
@@ -61,7 +62,7 @@ func TestNativeGoZeroPythonE2EAndBenchmark(t *testing.T) {
 		t.Fatalf("WASM+MCP startup latency too high: %v", warmStart)
 	}
 
-	// Verify minimal declarative agent.yaml cold-start hits < 50 ms target when warm in OS cache.
+	// Verify minimal declarative config.yaml + instructions.md cold-start hits < 50 ms target when warm in OS cache.
 	assertMinimalBinaryColdStart(t, tmp, mockLLM.URL)
 
 	// Verify standalone `run` subcommand with zero Python on PATH.
@@ -84,14 +85,17 @@ func assertMinimalBinaryColdStart(t *testing.T, tmp, llmURL string) {
 		t.Fatal(err)
 	}
 	writeValidTestAgentCard(t, minAgentDir, "min-zero-py")
-	if err := os.WriteFile(filepath.Join(minAgentDir, "config.yaml"), []byte("apiVersion: harnest.dev/v1alpha1\nkind: Agent\nmetadata:\n  name: min-zero-py\nspec:\n  entrypoint: agent.yaml\n"), 0644); err != nil {
+	// Write zero-boilerplate config.yaml with explicit loop framework opt-in and instructions.md.
+	if err := os.WriteFile(filepath.Join(minAgentDir, "config.yaml"), []byte("apiVersion: harnest.dev/v1alpha1\nkind: Agent\nmetadata:\n  name: min-zero-py\nspec:\n  framework:\n    name: harnest\n  interfaces:\n    cli: true\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(minAgentDir, "agent.yaml"), []byte("name: min-zero-py\nmodel:\n  provider: openai_compatible\n  model: mock\n  apiStyle: responses\nagent:\n  name: r\n  instruction: Hi\n"), 0644); err != nil {
+	// Provide root instructions.md required by zero-code native bundles.
+	if err := os.WriteFile(filepath.Join(minAgentDir, "instructions.md"), []byte("Hi\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	minBin := filepath.Join(tmp, "min-binary")
+	minBin := filepath.Join(tmp, "min-binary.exe")
 	runCLICommand(t, "compile", minAgentDir, "--output", minBin, "--format", "executable")
+	assertMinimalExecutable(t, minBin)
 	_, _, stopPrime := startCompiledNativeServeHandle(t, minBin, llmURL)
 	stopPrime()
 	minStart, _, stopMin := startCompiledNativeServeHandle(t, minBin, llmURL)
@@ -210,7 +214,7 @@ done
 	return script
 }
 
-// newNativeE2EMockLLM sequences calls: double(n=42) -> mcp_ping -> final synthesis.
+// newNativeE2EMockLLM sequences calls: double(n=42) -> mcp_ping -> final synthesis across Chat Completions or Responses SSE.
 func newNativeE2EMockLLM(t *testing.T) *httptest.Server {
 	t.Helper()
 	var mu sync.Mutex
@@ -222,22 +226,63 @@ func newNativeE2EMockLLM(t *testing.T) *httptest.Server {
 		step := calls
 		mu.Unlock()
 		w.Header().Set("Content-Type", "text/event-stream")
+		isChat := strings.HasSuffix(r.URL.Path, "/chat/completions")
+		// Sequence tool invocations across the 3-turn agent loop.
 		switch step % 3 {
 		case 1:
-			writeCLISSE(w, map[string]any{"type": "response.output_item.added", "output_index": 0, "item": map[string]any{"type": "function_call", "call_id": "c1", "name": "double", "arguments": `{"n":42}`}})
-			writeCLISSE(w, map[string]any{"type": "response.completed", "response": map[string]any{"usage": map[string]any{"input_tokens": 10, "output_tokens": 5}}})
+			writeMockToolCallSSE(w, isChat, "c1", "double", `{"n":42}`)
 		case 2:
-			writeCLISSE(w, map[string]any{"type": "response.output_item.added", "output_index": 0, "item": map[string]any{"type": "function_call", "call_id": "c2", "name": "mcp_ping", "arguments": `{}`}})
-			writeCLISSE(w, map[string]any{"type": "response.completed", "response": map[string]any{"usage": map[string]any{"input_tokens": 10, "output_tokens": 5}}})
+			writeMockToolCallSSE(w, isChat, "c2", "mcp_ping", `{}`)
 		default:
 			msg := "Done: wasi=84 mcp=mcp-pong"
+			// Report diagnostic text if either WASM or MCP tool output failed to reach the LLM prompt.
 			if !strings.Contains(string(body), "84") || !strings.Contains(string(body), "mcp-pong") {
 				msg = "Missing tool outputs in prompt: " + string(body)
 			}
-			writeCLISSE(w, map[string]any{"type": "response.output_text.delta", "delta": msg})
-			writeCLISSE(w, map[string]any{"type": "response.completed", "response": map[string]any{"usage": map[string]any{"input_tokens": 15, "output_tokens": 7}}})
+			writeMockTextSSE(w, isChat, msg)
 		}
 	}))
+}
+
+// writeMockToolCallSSE writes a streaming tool call in Chat Completions or Responses SSE format.
+func writeMockToolCallSSE(w http.ResponseWriter, isChat bool, callID, name, args string) {
+	// Match OpenAI Chat Completions SSE schema when serving /chat/completions.
+	if isChat {
+		writeCLISSE(w, map[string]any{
+			"choices": []map[string]any{{
+				"delta": map[string]any{
+					"tool_calls": []map[string]any{{
+						"index":    0,
+						"id":       callID,
+						"type":     "function",
+						"function": map[string]any{"name": name, "arguments": args},
+					}},
+				},
+			}},
+			"usage": map[string]any{"prompt_tokens": 10, "completion_tokens": 5},
+		})
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+		return
+	}
+	writeCLISSE(w, map[string]any{"type": "response.output_item.added", "output_index": 0, "item": map[string]any{"type": "function_call", "call_id": callID, "name": name, "arguments": args}})
+	writeCLISSE(w, map[string]any{"type": "response.completed", "response": map[string]any{"usage": map[string]any{"input_tokens": 10, "output_tokens": 5}}})
+}
+
+// writeMockTextSSE writes a streaming assistant text response in Chat Completions or Responses SSE format.
+func writeMockTextSSE(w http.ResponseWriter, isChat bool, text string) {
+	// Match OpenAI Chat Completions SSE schema when serving /chat/completions.
+	if isChat {
+		writeCLISSE(w, map[string]any{
+			"choices": []map[string]any{{
+				"delta": map[string]any{"content": text},
+			}},
+			"usage": map[string]any{"prompt_tokens": 15, "completion_tokens": 7},
+		})
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+		return
+	}
+	writeCLISSE(w, map[string]any{"type": "response.output_text.delta", "delta": text})
+	writeCLISSE(w, map[string]any{"type": "response.completed", "response": map[string]any{"usage": map[string]any{"input_tokens": 15, "output_tokens": 7}}})
 }
 
 // writeCLISSE formats a single SSE event line cleanly.
@@ -246,50 +291,38 @@ func writeCLISSE(w http.ResponseWriter, payload map[string]any) {
 	_, _ = fmt.Fprintf(w, "data: %s\n\n", raw)
 }
 
-// writeDeclarativeZeroPythonAgent writes config.yaml (without spec.framework) and agent.yaml referencing WASM + MCP.
+// writeDeclarativeZeroPythonAgent writes zero-YAML config.yaml, instructions.md, and mcp/local_sh.yaml alongside tools/double.wasm.
 func writeDeclarativeZeroPythonAgent(t *testing.T, agentDir, llmURL, mcpScript string) {
 	t.Helper()
 	writeValidTestAgentCard(t, agentDir, "zero-py-agent")
-	if err := os.WriteFile(filepath.Join(agentDir, "config.yaml"), []byte(`apiVersion: harnest.dev/v1alpha1
+	cfg := fmt.Sprintf(`apiVersion: harnest.dev/v1alpha1
 kind: Agent
 metadata:
   name: zero-py-agent
 spec:
-  entrypoint: agent.yaml
+  framework:
+    name: harnest
   interfaces:
     cli: true
-`), 0644); err != nil {
+  environment:
+    OPENAI_MODEL: mock-gpt
+    OPENAI_BASE_URL: %s
+`, llmURL)
+	// Write root config.yaml with explicit harnest framework selection.
+	if err := os.WriteFile(filepath.Join(agentDir, "config.yaml"), []byte(cfg), 0644); err != nil {
 		t.Fatal(err)
 	}
-	agentYAML := fmt.Sprintf(`name: zero-py-agent
-model:
-  provider: openai_compatible
-  model: mock-gpt
-  baseUrl: %s
-  apiKeyEnv: OPENAI_API_KEY
-  apiStyle: responses
-tools:
-  double:
-    description: Double a number via compiled WASM
-    inputSchema:
-      type: object
-      properties:
-        n:
-          type: integer
-    runtime:
-      kind: wasm
-      module: tools/double.wasm
-mcpServers:
-  local_sh:
-    transport: stdio
-    command: ["/bin/sh", %q]
-agent:
-  name: responder
-  instruction: Always call double and mcp_ping.
-  tools: [double]
-  mcp: [local_sh]
-`, llmURL, mcpScript)
-	if err := os.WriteFile(filepath.Join(agentDir, "agent.yaml"), []byte(agentYAML), 0644); err != nil {
+	// Write root instructions.md guiding tool usage.
+	if err := os.WriteFile(filepath.Join(agentDir, "instructions.md"), []byte("Always call double and mcp_ping.\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// Create mcp/ directory for auto-discovered stdio MCP server declaration.
+	if err := os.MkdirAll(filepath.Join(agentDir, "mcp"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	mcpYAML := fmt.Sprintf("transport: stdio\ncommand: [\"/bin/sh\", %q]\n", mcpScript)
+	// Write mcp/local_sh.yaml so folder discovery attaches the stdio MCP server automatically.
+	if err := os.WriteFile(filepath.Join(agentDir, "mcp", "local_sh.yaml"), []byte(mcpYAML), 0644); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -323,7 +356,9 @@ func startCompiledNativeServeHandle(t *testing.T, binPath, llmURL string) (time.
 	t.Helper()
 	port := reserveFreeTCPPort(t)
 	cmd := exec.Command(binPath, "serve", "--host", "127.0.0.1", "--port", strconv.Itoa(port))
-	cmd.Env = []string{"PATH=/nonexistent", "OPENAI_BASE_URL=" + llmURL, "OPENAI_API_KEY=test-key"}
+	// A killed child cannot clean extracted payloads, so the test owns their parent.
+	temp := t.TempDir()
+	cmd.Env = []string{"PATH=/nonexistent", "TMPDIR=" + temp, "TMP=" + temp, "TEMP=" + temp, "OPENAI_BASE_URL=" + llmURL, "OPENAI_API_KEY=test-key"}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	start := time.Now()
@@ -395,7 +430,7 @@ func verifyNativeServeEndpoints(t *testing.T, baseURL string) {
 	}
 }
 
-// writeMinimalHybridCLIProject writes a tiny Python tool agent project for testing --embed-python packaging.
+// writeMinimalHybridCLIProject writes a zero-code loop bundle with a Python tool unit for testing --embed-python packaging.
 func writeMinimalHybridCLIProject(t *testing.T, root string) string {
 	t.Helper()
 	dir := filepath.Join(root, "hyb")
@@ -403,11 +438,9 @@ func writeMinimalHybridCLIProject(t *testing.T, root string) string {
 		t.Fatal(err)
 	}
 	writeValidTestAgentCard(t, dir, "hyb")
-	_ = os.WriteFile(filepath.Join(dir, "pyproject.toml"), []byte("[project]\nname = \"hyb\"\nversion = \"0.1.0\"\ndependencies = []\n"), 0644)
-	_ = os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("apiVersion: harnest.dev/v1alpha1\nkind: Agent\nmetadata:\n  name: hyb\nspec:\n  entrypoint: agent:root_agent\n  runtime:\n    version: \"3.12\"\n    dependencyFile: pyproject.toml\n"), 0644)
+	_ = os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("apiVersion: harnest.dev/v1alpha1\nkind: Agent\nmetadata:\n  name: hyb\nspec:\n  framework:\n    name: harnest\n"), 0644)
 	_ = os.WriteFile(filepath.Join(dir, "instructions.md"), []byte("Hi"), 0644)
-	_ = os.WriteFile(filepath.Join(dir, "tools", "echo.py"), []byte("def ping(x: str) -> str:\n    return x\n"), 0644)
-	_ = os.WriteFile(filepath.Join(dir, "agent.py"), []byte("from harnest.agent import Agent\nfrom harnest.model import LiteLLMModel\nfrom tools.echo import ping\nroot_agent = Agent(name='hyb', model=LiteLLMModel(model='openai/gpt-4o-mini'), instruction='Hi', tools=[ping])\n"), 0644)
+	_ = os.WriteFile(filepath.Join(dir, "tools", "echo.py"), []byte("def echo(x: str) -> str:\n    \"\"\"Echo input.\"\"\"\n    return x\n"), 0644)
 	return dir
 }
 
@@ -468,7 +501,7 @@ func findExistingRepoPython() (string, bool) {
 	return candidate, fileExists(candidate)
 }
 
-// TestNativeInitFileBasedAutoDiscoveryE2E verifies harnest init --framework harnest scaffolds standard folders and auto-discovers dropped files without agent.yaml edits.
+// TestNativeInitFileBasedAutoDiscoveryE2E verifies harnest init --framework harnest scaffolds standard folders and auto-discovers dropped files with zero YAML edits.
 func TestNativeInitFileBasedAutoDiscoveryE2E(t *testing.T) {
 	tmp := t.TempDir()
 	agentDir := filepath.Join(tmp, "file-based-agent")
@@ -484,7 +517,7 @@ func TestNativeInitFileBasedAutoDiscoveryE2E(t *testing.T) {
 	runCLICommand(t, "init", exDir, "--framework", "harnest", "--example")
 	assertNativeScaffoldLayout(t, exDir, true, true)
 
-	// Drop a single-file Go tool, an MCP YAML, and a skill WITHOUT modifying agent.yaml tools/mcp/skills.
+	// Drop a single-file Go tool, an MCP YAML, and a skill with zero edits to config.yaml.
 	mockLLM := newNativeE2EMockLLM(t)
 	defer mockLLM.Close()
 	writeSingleFileGoDoubleTool(t, agentDir)
@@ -499,11 +532,6 @@ func TestNativeInitFileBasedAutoDiscoveryE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(agentDir, "skills", "extra-tip", "SKILL.md"), []byte("---\nname: extra-tip\ndescription: Extra tip\n---\nExtra body.\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	// Point agent.yaml at the mock LLM while leaving skills/tools/mcp completely omitted.
-	baseYAML := fmt.Sprintf("name: file-based-agent\nmodel:\n  provider: openai_compatible\n  model: mock-gpt\n  baseUrl: %s\n  apiKeyEnv: OPENAI_API_KEY\n  apiStyle: responses\n", mockLLM.URL)
-	if err := os.WriteFile(filepath.Join(agentDir, "agent.yaml"), []byte(baseYAML), 0644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -549,10 +577,15 @@ func assertSyncedNativeSDKs(t *testing.T, agentDir string) {
 // assertNativeScaffoldLayout checks required files, full standard Harnest directories, and profile-specific guides/examples.
 func assertNativeScaffoldLayout(t *testing.T, dir string, expectGuides, expectExamples bool) {
 	t.Helper()
-	for _, rel := range []string{"config.yaml", "agent.yaml", "instructions.md", "agent-card.yaml"} {
+	for _, rel := range []string{"config.yaml", "instructions.md", "agent-card.yaml"} {
+		// Ensure every zero-code native root file is present.
 		if !fileExists(filepath.Join(dir, rel)) {
 			t.Fatalf("missing required scaffold file %s", rel)
 		}
+	}
+	// Ensure legacy agent.yaml is never created in any native scaffold profile.
+	if fileExists(filepath.Join(dir, "agent.yaml")) {
+		t.Fatalf("unexpected legacy agent.yaml in %s", dir)
 	}
 	assertNativeStandardDirs(t, dir, expectGuides)
 	assertNativeExampleAssets(t, dir, expectExamples)
@@ -637,7 +670,6 @@ func runBuiltinGoUnitE2E(t *testing.T) {
 
 	writePolyglotConfig(t, agentDir, "go-unit-agent", "  units:\n    go:\n      mode: serve\n")
 	writeSingleFileGoGreeter(t, agentDir, expected)
-	writeMockModelAgentYAML(t, agentDir, "go-unit-agent", mockLLM.URL)
 
 	outBin := filepath.Join(tmp, "go-unit-bin")
 	runCLICommand(t, "compile", agentDir, "--output", outBin, "--format", "executable")
@@ -671,7 +703,6 @@ func runCustomSpecUnitsE2E(t *testing.T) {
 `
 	writePolyglotConfig(t, agentDir, "custom-unit-agent", unitsYAML)
 	writeCustomSpecUnitProgram(t, agentDir, expected)
-	writeMockModelAgentYAML(t, agentDir, "custom-unit-agent", mockLLM.URL)
 
 	outBin := filepath.Join(tmp, "custom-unit-bin")
 	runCLICommand(t, "compile", agentDir, "--output", outBin, "--format", "executable")
@@ -684,17 +715,9 @@ func runCustomSpecUnitsE2E(t *testing.T) {
 // writePolyglotConfig writes config.yaml targeting the native harnest framework with custom spec.units YAML.
 func writePolyglotConfig(t *testing.T, agentDir, name, unitsBlock string) {
 	t.Helper()
-	body := fmt.Sprintf("apiVersion: harnest.dev/v1alpha1\nkind: Agent\nmetadata:\n  name: %s\nspec:\n  entrypoint: agent.yaml\n  framework:\n    name: harnest\n  interfaces:\n    cli: true\n%s", name, unitsBlock)
+	body := fmt.Sprintf("apiVersion: harnest.dev/v1alpha1\nkind: Agent\nmetadata:\n  name: %s\nspec:\n  framework:\n    name: harnest\n  interfaces:\n    cli: true\n%s", name, unitsBlock)
+	// Write native config.yaml with explicit harnest framework selection.
 	if err := os.WriteFile(filepath.Join(agentDir, "config.yaml"), []byte(body), 0644); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// writeMockModelAgentYAML configures only name and mock LLM endpoint so tools come purely from discovery.
-func writeMockModelAgentYAML(t *testing.T, agentDir, name, llmURL string) {
-	t.Helper()
-	body := fmt.Sprintf("name: %s\nmodel:\n  provider: openai_compatible\n  model: mock-gpt\n  baseUrl: %s\n  apiKeyEnv: OPENAI_API_KEY\n  apiStyle: responses\n", name, llmURL)
-	if err := os.WriteFile(filepath.Join(agentDir, "agent.yaml"), []byte(body), 0644); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -765,17 +788,18 @@ func newPolyglotMockLLM(t *testing.T, expected string) *httptest.Server {
 		step := calls
 		mu.Unlock()
 		w.Header().Set("Content-Type", "text/event-stream")
+		isChat := strings.HasSuffix(r.URL.Path, "/chat/completions")
+		// Invoke greet(name=Ada) on odd turns and synthesize final response on even turns.
 		if step%2 == 1 {
-			writeCLISSE(w, map[string]any{"type": "response.output_item.added", "output_index": 0, "item": map[string]any{"type": "function_call", "call_id": "c1", "name": "greet", "arguments": `{"name":"Ada"}`}})
-			writeCLISSE(w, map[string]any{"type": "response.completed", "response": map[string]any{"usage": map[string]any{"input_tokens": 10, "output_tokens": 5}}})
+			writeMockToolCallSSE(w, isChat, "c1", "greet", `{"name":"Ada"}`)
 			return
 		}
 		msg := expected
+		// Report diagnostic failure if compiled-unit output did not reach the model prompt.
 		if !strings.Contains(string(body), expected) {
 			msg = "Missing compiled-unit output in prompt: " + string(body)
 		}
-		writeCLISSE(w, map[string]any{"type": "response.output_text.delta", "delta": msg})
-		writeCLISSE(w, map[string]any{"type": "response.completed", "response": map[string]any{"usage": map[string]any{"input_tokens": 12, "output_tokens": 6}}})
+		writeMockTextSSE(w, isChat, msg)
 	}))
 }
 

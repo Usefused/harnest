@@ -14,6 +14,7 @@ func TestEmbeddedFilesExcludeBytecode(t *testing.T) {
 	expected := map[string]bool{
 		"__init__.py": false,
 		"__main__.py": false,
+		"describe.py": false,
 		"loader.py":   false,
 		"protocol.py": false,
 	}
@@ -55,7 +56,7 @@ func TestExtractTo(t *testing.T) {
 	if err := ExtractTo(dst); err != nil {
 		t.Fatalf("ExtractTo failed: %v", err)
 	}
-	for _, name := range []string{"__init__.py", "__main__.py", "loader.py", "protocol.py"} {
+	for _, name := range []string{"__init__.py", "__main__.py", "describe.py", "loader.py", "protocol.py"} {
 		want, err := Files.ReadFile(name)
 		if err != nil {
 			t.Fatalf("read embedded %s: %v", name, err)

@@ -96,28 +96,50 @@ func compileDirectoryUnits(
 	slugPrefix string,
 	configured engine.CompiledUnits,
 ) (bool, error) {
-	changed := false
+	builtins, err := compileBuiltinUnits(ctx, dir, output, doc, agentID, slugPrefix, configured)
+	if err != nil {
+		return false, err
+	}
+	wasmBuilt, err := discoverPrebuiltWasmUnits(dir, output, doc, agentID)
+	if err != nil {
+		return false, err
+	}
+	customBuilt, err := buildCustomSpecUnits(ctx, dir, output, doc, agentID, slugPrefix, configured)
+	if err != nil {
+		return false, err
+	}
+	return builtins || wasmBuilt || customBuilt, nil
+}
+
+// compileBuiltinUnits builds Go and Node single-file units unless overridden by spec.units artifacts.
+func compileBuiltinUnits(
+	ctx context.Context,
+	dir string,
+	output string,
+	doc *agentir.Document,
+	agentID string,
+	slugPrefix string,
+	configured engine.CompiledUnits,
+) (bool, error) {
+	goBuilt := false
 	// Use the built-in Go builder unless spec.units.go supplies a custom artifact override.
 	if !hasCustomArtifact(configured, "go") {
 		built, err := buildBuiltinGoUnits(ctx, dir, output, doc, agentID, slugPrefix, configured["go"])
 		if err != nil {
 			return false, err
 		}
-		changed = changed || built
+		goBuilt = built
 	}
+	nodeBuilt := false
 	// Use the built-in Node builder unless spec.units.node supplies a custom artifact override.
 	if !hasCustomArtifact(configured, "node") {
 		built, err := buildBuiltinNodeUnits(ctx, dir, output, doc, agentID, slugPrefix, configured["node"])
 		if err != nil {
 			return false, err
 		}
-		changed = changed || built
+		nodeBuilt = built
 	}
-	customBuilt, err := buildCustomSpecUnits(ctx, dir, output, doc, agentID, slugPrefix, configured)
-	if err != nil {
-		return false, err
-	}
-	return changed || customBuilt, nil
+	return goBuilt || nodeBuilt, nil
 }
 
 // compileSubagentUnits builds single-file Go and Node units declared inside subagents/<name> folders.
@@ -245,13 +267,18 @@ func buildOneCustomSpecUnit(
 	if err != nil {
 		return err
 	}
+	timeout := effectiveUnitTimeout(settings.TimeoutSeconds)
+	// Register target: wasm artifacts directly in-process for wazero instead of executing them via procunit.Describe.
+	if strings.EqualFold(strings.TrimSpace(settings.Target), "wasm") {
+		registerCustomWasmUnit(doc, agentID, lang, relArtifact, timeout)
+		return nil
+	}
 	template := settings.Command
 	if len(template) == 0 {
 		template = []string{"{artifact}"}
 	}
 	cmd := expandUnitCommand(template, relArtifact)
 	mode := effectiveUnitMode(settings.Mode, "exec")
-	timeout := effectiveUnitTimeout(settings.TimeoutSeconds)
 	return describeAndRegisterUnitProgram(ctx, output, doc, agentID, "spec.units."+lang, cmd, mode, timeout)
 }
 
@@ -310,15 +337,10 @@ func describeAndRegisterUnitProgram(
 	if err != nil {
 		return fmt.Errorf("describe %s: %w", label, err)
 	}
-	if doc.Tools == nil {
-		doc.Tools = make(map[string]agentir.ToolSpec)
-	}
+	ensureToolMap(doc)
 	for _, desc := range descriptors {
-		// Register model-callable tool descriptors; tasks, cron jobs, and hooks are non-tool units.
-		if desc.Kind != "" && desc.Kind != "tool" {
-			continue
-		}
-		if err := registerOneDescribedTool(doc, agentID, cmd, mode, defaultTimeout, desc); err != nil {
+		// Route tool, task, cron, and hook descriptors into their corresponding IR maps.
+		if err := registerDescribedUnit(doc, agentID, cmd, mode, defaultTimeout, desc); err != nil {
 			return err
 		}
 	}
@@ -364,25 +386,68 @@ func registerOneDescribedTool(
 func mapDescriptorToolOptions(desc procunit.UnitDescriptor, defaultTimeout int) *agentir.ToolOptionsSpec {
 	approval := desc.OptionString("approval")
 	onDeny := desc.OptionString("on_deny")
+	permission := desc.OptionString("permission")
+	clientTool := desc.OptionBool("client_tool")
+	privateInput := desc.OptionBool("private_input")
 	durable := desc.OptionBool("durable")
-	timeout := desc.OptionInt("timeout_seconds")
-	if timeout <= 0 && defaultTimeout > 0 {
-		timeout = defaultTimeout
-	}
-	if approval == "" && onDeny == "" && !durable && timeout <= 0 {
+	timeout := resolveUnitTimeout(desc, defaultTimeout)
+	approvalTTL := desc.OptionInt("approval_timeout_seconds")
+	clientTTL := desc.OptionInt("client_tool_timeout_seconds")
+	// Omit the options object when no policy, wait TTL, or execution modifier is declared.
+	if !hasDescriptorToolOptions(approval, onDeny, permission, clientTool, privateInput, durable, timeout, approvalTTL, clientTTL) {
 		return nil
 	}
-	opts := &agentir.ToolOptionsSpec{Durable: durable}
+	opts := &agentir.ToolOptionsSpec{
+		Durable:      durable,
+		ClientTool:   clientTool,
+		PrivateInput: privateInput,
+	}
+	applyDescriptorStrings(opts, approval, onDeny, permission)
+	applyDescriptorTimeouts(opts, timeout, approvalTTL, clientTTL)
+	return opts
+}
+
+// resolveUnitTimeout picks the unit's explicit timeout or falls back to the language default.
+func resolveUnitTimeout(desc procunit.UnitDescriptor, defaultTimeout int) int {
+	timeout := desc.OptionInt("timeout_seconds")
+	if timeout <= 0 && defaultTimeout > 0 {
+		return defaultTimeout
+	}
+	return timeout
+}
+
+// hasDescriptorToolOptions reports whether any IR ToolOptionsSpec field should be serialized.
+func hasDescriptorToolOptions(approval, onDeny, permission string, clientTool, privateInput, durable bool, timeout, approvalTTL, clientTTL int) bool {
+	return approval != "" || onDeny != "" || permission != "" ||
+		clientTool || privateInput || durable ||
+		timeout > 0 || approvalTTL > 0 || clientTTL > 0
+}
+
+// applyDescriptorStrings copies non-empty approval, onDeny, and permission strings into opts.
+func applyDescriptorStrings(opts *agentir.ToolOptionsSpec, approval, onDeny, permission string) {
+	// Wrap scalar approval prompt strings in agentir.ApprovalSpec.
 	if approval != "" {
-		opts.Approval = &approval
+		opts.Approval = agentir.StringApproval(approval)
 	}
 	if onDeny != "" {
 		opts.OnDeny = &onDeny
 	}
+	if permission != "" {
+		opts.Permission = &permission
+	}
+}
+
+// applyDescriptorTimeouts copies positive execution, approval, and client-tool wait timeouts into opts.
+func applyDescriptorTimeouts(opts *agentir.ToolOptionsSpec, timeout, approvalTTL, clientTTL int) {
 	if timeout > 0 {
 		opts.TimeoutSeconds = &timeout
 	}
-	return opts
+	if approvalTTL > 0 {
+		opts.ApprovalTimeoutSeconds = &approvalTTL
+	}
+	if clientTTL > 0 {
+		opts.ClientToolTimeoutSeconds = &clientTTL
+	}
 }
 
 // resolveNativeRootAgentID returns the entrypoint or sole agent ID owning root-level tools.

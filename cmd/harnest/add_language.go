@@ -46,7 +46,7 @@ var unitLanguages = map[string]unitLanguage{
 
 // unitSourceExtensions lists every language a tool, task, or cron may use, so
 // a name cannot be claimed twice in one folder.
-var unitSourceExtensions = []string{".py", ".go", ".ts", ".js"}
+var unitSourceExtensions = []string{".py", ".go", ".ts", ".js", ".yaml", ".wasm"}
 
 var packageNameUnsafe = regexp.MustCompile(`[^a-z0-9._-]+`)
 
@@ -98,9 +98,14 @@ func addUnitResource(
 		if language.Extension != scaffold.Extension {
 			continue
 		}
-		manifests, err := ensureFiles(filepath.Dir(filepath.Dir(created)), language.Manifests)
+		root := filepath.Dir(filepath.Dir(created))
+		manifests, err := ensureFiles(root, language.Manifests)
 		for _, manifest := range manifests {
 			fmt.Fprintf(out, "Created %s for the agent's %s units\n", manifest, strings.TrimPrefix(language.Extension, "."))
+		}
+		// Extract the embedded Go SDK when scaffolding Go code so editors resolve imports offline immediately.
+		if err == nil && language.Extension == ".go" {
+			err = ensureNativeGoSDKExtracted(root)
 		}
 		return created, name, err
 	}

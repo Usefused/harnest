@@ -7,7 +7,7 @@ release:
   # Infer the repository from origin so transfers do not strand tagged builds.
   mode: keep-existing
   extra_files:
-    - glob: internal/runtimewheel/assets/harnest-*.whl
+    - glob: internal/runtimewheel/assets/harnest*.whl
 
 before:
   hooks:
@@ -61,7 +61,7 @@ checksum:
   name_template: checksums.txt
   algorithm: sha256
   extra_files:
-    - glob: internal/runtimewheel/assets/harnest-*.whl
+    - glob: internal/runtimewheel/assets/harnest*.whl
 
 snapshot:
   version_template: "{{ incpatch .Version }}.dev0"

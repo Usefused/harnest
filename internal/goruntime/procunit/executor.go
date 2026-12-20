@@ -29,12 +29,16 @@ const (
 
 // Config configures a polyglot compiled-unit process executor.
 type Config struct {
-	Tool      agentir.ToolSpec
-	BaseDir   string
-	Callbacks contract.HarnessCallbacks
-	Env       map[string]string
-	Timeout   time.Duration
+	Tool        agentir.ToolSpec
+	BaseDir     string
+	Callbacks   contract.HarnessCallbacks
+	Env         map[string]string
+	Timeout     time.Duration
+	Permissions *Permissions
 }
+
+// Compile-time check ensuring Executor satisfies contract.ResumableToolExecutor.
+var _ contract.ResumableToolExecutor = (*Executor)(nil)
 
 // Executor runs a compiled unit program in exec or persistent serve mode over protocol v1 NDJSON.
 type Executor struct {
@@ -73,12 +77,9 @@ type wireFrame struct {
 	ID      string          `json:"id"`
 	Done    json.RawMessage `json:"done,omitempty"`
 	HasDone bool            `json:"-"`
-	Suspend *struct {
-		Reason  string `json:"reason"`
-		Message string `json:"message"`
-		State   any    `json:"state"`
-	} `json:"suspend,omitempty"`
-	Failed *struct {
+	Effects json.RawMessage `json:"effects,omitempty"`
+	Suspend *wireSuspend    `json:"suspend,omitempty"`
+	Failed  *struct {
 		Message   string `json:"message"`
 		Retryable bool   `json:"retryable"`
 	} `json:"failed,omitempty"`
@@ -126,16 +127,85 @@ func resolveTimeout(explicit time.Duration, opts *agentir.ToolOptionsSpec) time.
 
 // Execute dispatches one ToolCallRequest to the compiled unit in exec or serve mode.
 func (e *Executor) Execute(ctx context.Context, call contract.ToolCallRequest) (contract.ToolCallResult, error) {
+	return e.InvokeRaw(ctx, e.unitName, call.Input, call)
+}
+
+// Resume sends a protocol v1 resume frame with the approval decision and opaque suspension state.
+func (e *Executor) Resume(ctx context.Context, call contract.ToolCallRequest, approved bool, reason string, state map[string]any) (contract.ToolCallResult, error) {
 	if e == nil {
 		return contract.ToolCallResult{}, fmt.Errorf("procunit executor is nil")
 	}
+	unitName := e.unitName
+	if unitName == "" {
+		unitName = call.Name
+	}
 	callCtx, cancel := withBoundedDeadline(ctx, e.timeout)
 	defer cancel()
-	// Dispatch per-call exec mode or persistent serve worker supervision.
-	if e.mode == "serve" {
-		return e.executeServe(callCtx, call)
+	reqID := "req-" + strconv.FormatInt(e.seq.Add(1), 10)
+	payload, err := e.encodeResume(reqID, callCtx, unitName, call, approved, reason, state)
+	if err != nil {
+		return contract.ToolCallResult{}, err
 	}
-	return e.executeExec(callCtx, call)
+	return e.dispatchEncoded(callCtx, reqID, call, payload)
+}
+
+// InvokeRaw invokes an explicit unit name with input over exec or serve mode.
+func (e *Executor) InvokeRaw(ctx context.Context, unitName string, input map[string]any, call contract.ToolCallRequest) (contract.ToolCallResult, error) {
+	if e == nil {
+		return contract.ToolCallResult{}, fmt.Errorf("procunit executor is nil")
+	}
+	if strings.TrimSpace(unitName) == "" {
+		unitName = e.unitName
+	}
+	callCtx, cancel := withBoundedDeadline(ctx, e.timeout)
+	defer cancel()
+	reqID := "req-" + strconv.FormatInt(e.seq.Add(1), 10)
+	payload, err := e.encodeInvoke(reqID, callCtx, unitName, input, call)
+	if err != nil {
+		return contract.ToolCallResult{}, err
+	}
+	return e.dispatchEncoded(callCtx, reqID, call, payload)
+}
+
+// ExecuteHook invokes a lifecycle hook unit and maps its output into contract.HookResponse.
+func (e *Executor) ExecuteHook(ctx context.Context, req contract.HookRequest) (contract.HookResponse, error) {
+	unitName := e.unitName
+	if unitName == "" {
+		unitName = req.Phase
+	}
+	call := contract.ToolCallRequest{
+		InvocationID: req.InvocationID,
+		CallID:       req.CallID,
+		SessionID:    req.SessionID,
+		Name:         unitName,
+		Input:        req.Payload,
+		Principal:    req.Principal,
+	}
+	ctx = WithCallMetadata(ctx, CallMetadata{
+		Framework: req.Framework,
+		AgentName: req.AgentName,
+		Metadata:  req.Metadata,
+	})
+	res, err := e.InvokeRaw(ctx, unitName, req.Payload, call)
+	return mapHookResult(res, err)
+}
+
+// ExecuteTask invokes a background task unit with taskName and input payload.
+func (e *Executor) ExecuteTask(ctx context.Context, taskName string, input map[string]any, call contract.ToolCallRequest) (contract.ToolCallResult, error) {
+	if strings.TrimSpace(taskName) == "" {
+		taskName = e.unitName
+	}
+	call.Name = taskName
+	return e.InvokeRaw(ctx, taskName, input, call)
+}
+
+// ExecuteCron invokes a scheduled cron unit with an empty input payload.
+func (e *Executor) ExecuteCron(ctx context.Context, cronName string, call contract.ToolCallRequest) (contract.ToolCallResult, error) {
+	if strings.TrimSpace(cronName) == "" {
+		cronName = e.unitName
+	}
+	call.Name = cronName
+	return e.InvokeRaw(ctx, cronName, map[string]any{}, call)
 }
 
 // Close shuts down any running persistent serve worker cleanly.
@@ -162,23 +232,32 @@ func withBoundedDeadline(ctx context.Context, timeout time.Duration) (context.Co
 	return context.WithTimeout(ctx, timeout)
 }
 
-// executeExec spawns a dedicated unit process for one invocation and answers reverse callbacks until done.
-func (e *Executor) executeExec(ctx context.Context, call contract.ToolCallRequest) (contract.ToolCallResult, error) {
+// dispatchEncoded routes a pre-encoded protocol frame through exec or persistent serve mode.
+func (e *Executor) dispatchEncoded(ctx context.Context, reqID string, call contract.ToolCallRequest, payload []byte) (contract.ToolCallResult, error) {
+	// Dispatch per-call exec mode or persistent serve worker supervision.
+	if e.mode == "serve" {
+		return e.executeServePayload(ctx, reqID, call, payload)
+	}
+	return e.executeExecPayload(ctx, reqID, call, payload)
+}
+
+// executeExecPayload spawns a dedicated unit process for one invocation and answers reverse callbacks until done.
+func (e *Executor) executeExecPayload(ctx context.Context, reqID string, call contract.ToolCallRequest, payload []byte) (contract.ToolCallResult, error) {
 	w, err := e.spawnWorker("exec")
 	if err != nil {
 		return contract.ToolCallResult{}, err
 	}
 	defer w.shutdown()
-	return e.invokeOnWorker(ctx, w, call, true)
+	return e.sendOnWorker(ctx, w, reqID, call, payload)
 }
 
-// executeServe dispatches one call over the persistent serve worker, recycling on timeout or failure.
-func (e *Executor) executeServe(ctx context.Context, call contract.ToolCallRequest) (contract.ToolCallResult, error) {
+// executeServePayload dispatches one frame over the persistent serve worker, recycling on timeout or cancellation.
+func (e *Executor) executeServePayload(ctx context.Context, reqID string, call contract.ToolCallRequest, payload []byte) (contract.ToolCallResult, error) {
 	w, err := e.ensureServeWorker()
 	if err != nil {
 		return contract.ToolCallResult{}, err
 	}
-	res, err := e.invokeOnWorker(ctx, w, call, false)
+	res, err := e.sendOnWorker(ctx, w, reqID, call, payload)
 	if err != nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
 		e.recycleWorker(w)
 	}
@@ -219,7 +298,7 @@ func (e *Executor) spawnWorker(mode string) (*serveWorker, error) {
 	if e.cfg.BaseDir != "" {
 		cmd.Dir = e.cfg.BaseDir
 	}
-	cmd.Env = buildUnitEnv(mode, e.cfg.Env)
+	cmd.Env = buildUnitEnvWithPermissions(mode, e.cfg.Env, e.cfg.Permissions)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("procunit stdin pipe: %w", err)
@@ -247,69 +326,84 @@ func (e *Executor) spawnWorker(mode string) (*serveWorker, error) {
 	return w, nil
 }
 
-// invokeOnWorker sends an invoke frame on w and waits for a terminal response or context cancellation.
-func (e *Executor) invokeOnWorker(ctx context.Context, w *serveWorker, call contract.ToolCallRequest, closeAfterWrite bool) (contract.ToolCallResult, error) {
-	reqID := "req-" + strconv.FormatInt(e.seq.Add(1), 10)
+// sendOnWorker sends an encoded protocol frame on w and waits for a terminal response or context cancellation.
+func (e *Executor) sendOnWorker(ctx context.Context, w *serveWorker, reqID string, call contract.ToolCallRequest, payload []byte) (contract.ToolCallResult, error) {
 	respCh := make(chan wireFrame, 1)
 	if !w.registerPending(reqID, ctx, call, respCh) {
 		return contract.ToolCallResult{}, fmt.Errorf("process_unit %q worker exited before dispatch", e.cfg.Tool.Name)
-	}
-	payload, err := e.encodeInvoke(reqID, ctx, call)
-	if err != nil {
-		w.removePending(reqID)
-		return contract.ToolCallResult{}, err
 	}
 	if err := w.writeLine(payload); err != nil {
 		w.removePending(reqID)
 		return contract.ToolCallResult{}, fmt.Errorf("write invoke to %q: %w", e.cfg.Tool.Name, err)
 	}
-	// Keep stdin open during exec calls so reverse callbacks can send replies; close only after response.
-	_ = closeAfterWrite
-	return e.awaitInvoke(ctx, w, reqID, respCh)
+	return e.awaitInvoke(ctx, w, reqID, call.CallID, respCh)
 }
 
-// encodeInvoke serializes a protocol v1 invoke envelope including invocation context and remaining deadline.
-func (e *Executor) encodeInvoke(reqID string, ctx context.Context, call contract.ToolCallRequest) ([]byte, error) {
+// buildWireCtx constructs the protocol v1 ctx block with remaining deadline budget and extended fields.
+func (e *Executor) buildWireCtx(ctx context.Context, call contract.ToolCallRequest) map[string]any {
 	deadlineMs := int64(e.timeout / time.Millisecond)
 	if dl, ok := ctx.Deadline(); ok {
-		rem := time.Until(dl).Milliseconds()
-		if rem > 0 {
+		if rem := time.Until(dl).Milliseconds(); rem > 0 {
 			deadlineMs = rem
 		}
-	}
-	input := call.Input
-	if input == nil {
-		input = map[string]any{}
 	}
 	var principal any
 	// Encode principal as a string or JSON null per unit protocol v1.
 	if uid := strings.TrimSpace(call.Principal.UserID); uid != "" {
 		principal = uid
 	}
+	ctxObj := map[string]any{
+		"invocation_id": call.InvocationID,
+		"call_id":       call.CallID,
+		"principal":     principal,
+		"deadline_ms":   deadlineMs,
+	}
+	populateExtendedWireCtx(ctx, call, ctxObj)
+	return ctxObj
+}
+
+// encodeInvoke serializes a protocol v1 invoke envelope including invocation context and remaining deadline.
+func (e *Executor) encodeInvoke(reqID string, ctx context.Context, unitName string, input map[string]any, call contract.ToolCallRequest) ([]byte, error) {
+	if input == nil {
+		input = map[string]any{}
+	}
 	frame := map[string]any{
 		"v":     1,
 		"id":    reqID,
 		"op":    "invoke",
-		"unit":  e.unitName,
+		"unit":  unitName,
 		"input": input,
-		"ctx": map[string]any{
-			"invocation_id": call.InvocationID,
-			"call_id":       call.CallID,
-			"principal":     principal,
-			"deadline_ms":   deadlineMs,
-		},
+		"ctx":   e.buildWireCtx(ctx, call),
+	}
+	return json.Marshal(frame)
+}
+
+// encodeResume serializes a protocol v1 resume envelope delivering an approval decision and saved state.
+func (e *Executor) encodeResume(reqID string, ctx context.Context, unitName string, call contract.ToolCallRequest, approved bool, reason string, state map[string]any) ([]byte, error) {
+	decision := map[string]any{"approved": approved}
+	if reason != "" {
+		decision["reason"] = reason
+	}
+	frame := map[string]any{
+		"v":        1,
+		"id":       reqID,
+		"op":       "resume",
+		"unit":     unitName,
+		"decision": decision,
+		"state":    state,
+		"ctx":      e.buildWireCtx(ctx, call),
 	}
 	return json.Marshal(frame)
 }
 
 // awaitInvoke waits for the worker's response frame, worker death, or context cancellation.
-func (e *Executor) awaitInvoke(ctx context.Context, w *serveWorker, reqID string, respCh <-chan wireFrame) (contract.ToolCallResult, error) {
+func (e *Executor) awaitInvoke(ctx context.Context, w *serveWorker, reqID, callID string, respCh <-chan wireFrame) (contract.ToolCallResult, error) {
 	select {
 	case frame, ok := <-respCh:
 		if !ok {
 			return contract.ToolCallResult{}, e.workerDeathError(w)
 		}
-		return interpretWireFrame(e.cfg.Tool.Name, frame)
+		return interpretWireFrame(e.cfg.Tool.Name, callID, frame)
 	case <-w.done:
 		w.removePending(reqID)
 		return contract.ToolCallResult{}, e.workerDeathError(w)
@@ -337,12 +431,12 @@ func (e *Executor) workerDeathError(w *serveWorker) error {
 }
 
 // interpretWireFrame converts a decoded protocol v1 terminal envelope into contract.ToolCallResult.
-func interpretWireFrame(name string, frame wireFrame) (contract.ToolCallResult, error) {
+func interpretWireFrame(name, callID string, frame wireFrame) (contract.ToolCallResult, error) {
 	if frame.Failed != nil {
 		return contract.ToolCallResult{IsErr: true, Error: frame.Failed.Message}, nil
 	}
 	if frame.Suspend != nil {
-		return contract.ToolCallResult{IsErr: true, Error: fmt.Sprintf("unit %q suspended: %s", name, frame.Suspend.Message)}, nil
+		return contract.ToolCallResult{Suspend: parseWireSuspend(frame.Suspend, callID)}, nil
 	}
 	if !frame.HasDone {
 		return contract.ToolCallResult{}, fmt.Errorf("process_unit %q returned empty protocol frame", name)
@@ -351,7 +445,7 @@ func interpretWireFrame(name string, frame wireFrame) (contract.ToolCallResult, 
 	if err := json.Unmarshal(frame.Done, &out); err != nil {
 		return contract.ToolCallResult{}, fmt.Errorf("decode done output from %q: %w", name, err)
 	}
-	return contract.ToolCallResult{Output: out}, nil
+	return contract.ToolCallResult{Output: out, Effects: parseWireEffects(frame.Effects)}, nil
 }
 
 // readWorkerLoop reads stdout frames until EOF, routing reverse calls and terminal replies before calling cmd.Wait.
@@ -409,7 +503,7 @@ func decodeWireFrame(line []byte) (wireFrame, error) {
 	return frame, nil
 }
 
-// handleReverseCall executes a unit's reverse tool.call or storage.call against HarnessCallbacks and replies.
+// handleReverseCall executes a unit's reverse host callback against HarnessCallbacks and replies.
 func (e *Executor) handleReverseCall(w *serveWorker, frame wireFrame) {
 	entry, ok := w.lookupPending(frame.ID)
 	if !ok {
@@ -431,55 +525,6 @@ func (e *Executor) handleReverseCall(w *serveWorker, frame wireFrame) {
 		"reply": map[string]any{"seq": frame.Call.Seq, "ok": out},
 	})
 	_ = w.writeLine(reply)
-}
-
-// dispatchReverseOp handles tool.call and storage.call while enforcing active session isolation.
-func (e *Executor) dispatchReverseOp(ctx context.Context, active contract.ToolCallRequest, op string, args map[string]any) (any, string, string) {
-	switch op {
-	case "tool.call":
-		name, _ := args["name"].(string)
-		input, _ := args["input"].(map[string]any)
-		res, err := e.cfg.Callbacks.CallTool(ctx, contract.ToolCallRequest{
-			InvocationID: active.InvocationID,
-			CallID:       active.CallID,
-			SessionID:    active.SessionID,
-			Name:         name,
-			Input:        input,
-			Principal:    active.Principal,
-		})
-		if err != nil {
-			return nil, "error", err.Error()
-		}
-		if res.IsErr {
-			return nil, "error", res.Error
-		}
-		return res.Output, "", ""
-	case "storage.call":
-		return e.dispatchStorageCall(ctx, active.SessionID, args)
-	default:
-		return nil, "unavailable", fmt.Sprintf("unsupported host op %q", op)
-	}
-}
-
-// dispatchStorageCall enforces session containment on state/journal storage callbacks.
-func (e *Executor) dispatchStorageCall(ctx context.Context, activeSession string, args map[string]any) (any, string, string) {
-	reqSess, _ := args["session_id"].(string)
-	if activeSession != "" && reqSess != "" && reqSess != activeSession {
-		return nil, "denied", "cross-session storage access denied"
-	}
-	sessID := activeSession
-	if sessID == "" {
-		sessID = reqSess
-	}
-	action, _ := args["action"].(string)
-	if action == "get_state" || action == "state.get" {
-		st, err := e.cfg.Callbacks.GetState(ctx, sessID)
-		if err != nil {
-			return nil, "error", err.Error()
-		}
-		return st, "", ""
-	}
-	return nil, "unavailable", fmt.Sprintf("unsupported storage action %q", action)
 }
 
 // sendCallError writes a structured protocol v1 error reply back to the unit.

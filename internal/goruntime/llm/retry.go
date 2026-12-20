@@ -34,16 +34,26 @@ func (e *HTTPStatusError) Retryable() bool {
 	return e.StatusCode == http.StatusTooManyRequests || (e.StatusCode >= 500 && e.StatusCode < 600)
 }
 
-// doWithRetry executes an HTTP request builder with exponential backoff and jitter on 429/5xx.
+// doWithRetry executes an HTTP request builder expecting an SSE stream, retrying on 429/5xx.
 func doWithRetry(ctx context.Context, hc *http.Client, cfg ModelConfig, buildReq func() (*http.Request, error)) (*http.Response, error) {
+	return doWithRetryMode(ctx, hc, cfg, buildReq, true)
+}
+
+// doJSONWithRetry executes an HTTP request builder that accepts JSON 2xx bodies, retrying on 429/5xx.
+func doJSONWithRetry(ctx context.Context, hc *http.Client, cfg ModelConfig, buildReq func() (*http.Request, error)) (*http.Response, error) {
+	return doWithRetryMode(ctx, hc, cfg, buildReq, false)
+}
+
+// doWithRetryMode executes an HTTP request builder with exponential backoff and jitter on 429/5xx.
+func doWithRetryMode(ctx context.Context, hc *http.Client, cfg ModelConfig, buildReq func() (*http.Request, error), expectSSE bool) (*http.Response, error) {
 	attempts := cfg.MaxAttempts
 	// Enforce at least one attempt regardless of caller configuration.
 	if attempts < 1 {
 		attempts = 1
 	}
 	for attempt := 0; attempt < attempts; attempt++ {
-		resp, err, retryAfter := runSingleAttempt(ctx, hc, buildReq)
-		// Return immediately when the HTTP stream opened successfully.
+		resp, err, retryAfter := runSingleAttempt(ctx, hc, buildReq, expectSSE)
+		// Return immediately when the HTTP response opened successfully.
 		if err == nil {
 			return resp, nil
 		}
@@ -61,8 +71,8 @@ func doWithRetry(ctx context.Context, hc *http.Client, cfg ModelConfig, buildReq
 
 const maxRetryDelay = 30 * time.Second
 
-// runSingleAttempt builds and sends one HTTP request, converting non-2xx or JSON error responses into HTTPStatusError.
-func runSingleAttempt(ctx context.Context, hc *http.Client, buildReq func() (*http.Request, error)) (*http.Response, error, time.Duration) {
+// runSingleAttempt builds and sends one HTTP request, converting non-2xx or unexpected JSON bodies into errors.
+func runSingleAttempt(ctx context.Context, hc *http.Client, buildReq func() (*http.Request, error), expectSSE bool) (*http.Response, error, time.Duration) {
 	req, err := buildReq()
 	// Propagate request construction failures immediately without retrying.
 	if err != nil {
@@ -73,10 +83,12 @@ func runSingleAttempt(ctx context.Context, hc *http.Client, buildReq func() (*ht
 	if err != nil {
 		return nil, err, 0
 	}
-	// Accept 2xx responses unless the upstream returned a non-SSE JSON error body with HTTP 200.
+	// Accept 2xx responses unless an SSE endpoint returned a non-SSE JSON error body with HTTP 200.
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		if err := detectJSONErrorResponse(resp); err != nil {
-			return nil, err, 0
+		if expectSSE {
+			if err := detectJSONErrorResponse(resp); err != nil {
+				return nil, err, 0
+			}
 		}
 		return resp, nil, 0
 	}

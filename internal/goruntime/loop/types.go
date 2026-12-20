@@ -14,11 +14,13 @@ import (
 // ErrSuspendPending aliases contract.ErrSuspendPending so callbacks and loop checks share one sentinel error.
 var ErrSuspendPending = contract.ErrSuspendPending
 
-// ToolBinding pairs a tool schema and IR options with its runtime executor.
+// ToolBinding pairs a tool schema, optional output schema, IR options, dynamic authorizer, and runtime executor.
 type ToolBinding struct {
-	Schema   contract.ToolSchema
-	Options  *agentir.ToolOptionsSpec
-	Executor contract.ToolExecutor
+	Schema       contract.ToolSchema
+	OutputSchema map[string]any
+	Options      *agentir.ToolOptionsSpec
+	Executor     contract.ToolExecutor
+	Authorizer   func(ctx context.Context, principal contract.AgentRuntimePrincipal) error
 }
 
 // SubagentBinding wraps a child agent Runnable so it can be invoked as a tool.
@@ -36,64 +38,126 @@ type Config struct {
 	LLM             llm.Client
 	Store           contract.SessionStore
 	Callbacks       contract.HarnessCallbacks
-	Skills          *skills.Loader
-	Tools           map[string]ToolBinding
-	Subagents       map[string]SubagentBinding
-	CompactionChars int
+	Hooks           contract.HookExecutor
+	Telemetry       contract.TelemetryRecorder
+	OutputPolicy        *contract.OutputPolicy
+	TokenPolicy         *contract.TokenPolicy
+	AgentPrincipal      *contract.AgentRuntimePrincipal
+	OutputRepairRetries *int
+	Skills              *skills.Loader
+	SkillSelector       skills.Selector
+	Tools               map[string]ToolBinding
+	Subagents           map[string]SubagentBinding
+	CompactionChars     int
+	ResolveModelClient  func(provider, model string) (llm.Client, llm.ModelConfig, bool)
 }
 
-// checkpointState captures durable turn-loop state across approval or client-tool suspensions.
+// defaultOutputRepairRetries bounds structured-output repair attempts when unset on Config.
+const defaultOutputRepairRetries = 1
+
+// effectiveOutputRepairRetries returns the configured repair retry budget or defaultOutputRepairRetries.
+func effectiveOutputRepairRetries(cfg Config) int {
+	// Honor explicit zero to allow callers to disable structured output repair retries.
+	if cfg.OutputRepairRetries != nil {
+		if *cfg.OutputRepairRetries < 0 {
+			return 0
+		}
+		return *cfg.OutputRepairRetries
+	}
+	return defaultOutputRepairRetries
+}
+
+// effectiveOutputPolicy returns cfg.OutputPolicy when set, or the safe DefaultOutputPolicy otherwise.
+func effectiveOutputPolicy(cfg Config) contract.OutputPolicy {
+	// Fall back to safe defaults so thinking and raw metadata stay hidden when unset.
+	if cfg.OutputPolicy == nil {
+		return contract.DefaultOutputPolicy()
+	}
+	return *cfg.OutputPolicy
+}
+
+// subagentSuspendState captures nested subagent continuation identity across parent suspend/resume.
+type subagentSuspendState struct {
+	Name                string         `json:"name"`
+	ChildSessionID      string         `json:"child_session_id,omitempty"`
+	ChildContinuationID string         `json:"child_continuation_id,omitempty"`
+	ChildState          map[string]any `json:"child_state,omitempty"`
+}
+
+// checkpointState captures durable turn-loop state across approval, client-tool, or subagent suspensions.
 type checkpointState struct {
-	RunID         string                `json:"run_id"`
-	SessionID     string                `json:"session_id"`
-	UserID        string                `json:"user_id,omitempty"`
-	SuspendReason string                `json:"suspend_reason,omitempty"`
-	Step          int                   `json:"step"`
-	MaxSteps      int                   `json:"max_steps,omitempty"`
-	MaxTokens     int                   `json:"max_tokens,omitempty"`
-	TotalTokens   int                   `json:"total_tokens"`
-	Messages      []contract.Message    `json:"messages"`
-	Transcript    []contract.Message    `json:"transcript,omitempty"`
-	ExtraTools    []contract.ToolSchema `json:"extra_tools,omitempty"`
-	State         map[string]any        `json:"state,omitempty"`
-	StateDelta    map[string]any        `json:"state_delta,omitempty"`
-	PendingCalls  []llm.ToolCall        `json:"pending_calls"`
-	SuspendIndex  int                   `json:"suspend_index"`
-	CompletedOuts []toolOutcome         `json:"completed_outs,omitempty"`
-	LastSig       string                `json:"last_sig,omitempty"`
-	DoomCount     int                   `json:"doom_count,omitempty"`
-	Nudged        bool                  `json:"nudged,omitempty"`
-	LoadedSkills  []string              `json:"loaded_skills,omitempty"`
+	RunID            string                `json:"run_id"`
+	SessionID        string                `json:"session_id"`
+	UserID           string                `json:"user_id,omitempty"`
+	SuspendReason    string                `json:"suspend_reason,omitempty"`
+	Step             int                   `json:"step"`
+	MaxSteps         int                   `json:"max_steps,omitempty"`
+	MaxTokens        int                   `json:"max_tokens,omitempty"`
+	TotalTokens      int                   `json:"total_tokens"`
+	Messages         []contract.Message    `json:"messages"`
+	Transcript       []contract.Message    `json:"transcript,omitempty"`
+	ExtraTools       []contract.ToolSchema `json:"extra_tools,omitempty"`
+	State            map[string]any        `json:"state,omitempty"`
+	ServerState      map[string]any        `json:"server_state,omitempty"`
+	Metadata         map[string]any        `json:"metadata,omitempty"`
+	StateDelta       map[string]any        `json:"state_delta,omitempty"`
+	PendingCalls     []llm.ToolCall        `json:"pending_calls"`
+	SuspendIndex     int                   `json:"suspend_index"`
+	ArgumentHash     string                `json:"argument_hash,omitempty"`
+	MidCallToolState map[string]any        `json:"mid_call_tool_state,omitempty"`
+	SubagentSuspend  *subagentSuspendState `json:"subagent_suspend,omitempty"`
+	CompletedOuts    []toolOutcome         `json:"completed_outs,omitempty"`
+	LastSig          string                `json:"last_sig,omitempty"`
+	DoomCount        int                   `json:"doom_count,omitempty"`
+	Nudged           bool                  `json:"nudged,omitempty"`
+	LoadedSkills     []string              `json:"loaded_skills,omitempty"`
 }
 
 // toolOutcome records the execution result and deferred state mutations of a single tool call inside a step batch.
 type toolOutcome struct {
-	Call        llm.ToolCall            `json:"call"`
-	Result      contract.ToolCallResult `json:"result"`
-	Err         string                  `json:"err,omitempty"`
-	LoadedSkill string                  `json:"loaded_skill,omitempty"`
-	StateDelta  map[string]any          `json:"state_delta,omitempty"`
+	Call             llm.ToolCall            `json:"call"`
+	Result           contract.ToolCallResult `json:"result"`
+	Err              string                  `json:"err,omitempty"`
+	LoadedSkill      string                  `json:"loaded_skill,omitempty"`
+	StateDelta       map[string]any          `json:"state_delta,omitempty"`
+	ServerState      map[string]any          `json:"server_state,omitempty"`
+	HideTools        []string                `json:"hide_tools,omitempty"`
+	SystemDirectives []string                `json:"system_directives,omitempty"`
+	SubagentSuspend  *subagentSuspendState   `json:"subagent_suspend,omitempty"`
 }
 
 // turnState holds mutable execution state across steps of one Run or Resume invocation.
 type turnState struct {
-	runID        string
-	sessionID    string
-	principal    contract.Principal
-	step         int
-	maxSteps     int
-	maxTokens    int
-	totalTokens  int
-	messages     []contract.Message
-	transcript   []contract.Message
-	state        map[string]any
-	stateDelta   map[string]any
-	loadedSkills map[string]struct{}
-	doom         doomTracker
-	emit         contract.EmitFunc
-	baseInstr    string
-	tools        []contract.ToolSchema
-	extraTools   []contract.ToolSchema
+	runID                string
+	sessionID            string
+	principal            contract.Principal
+	agentPrincipal       *contract.AgentRuntimePrincipal
+	step                 int
+	maxSteps             int
+	maxTokens            int
+	totalTokens          int
+	lastModel            string
+	lastProvider         string
+	lastFinishReason     string
+	outputRepairAttempts int
+	messages             []contract.Message
+	pendingMessages      []contract.Message
+	transcript           []contract.Message
+	state                map[string]any
+	serverState          map[string]any
+	metadata             map[string]any
+	stateDelta           map[string]any
+	loadedSkills         map[string]struct{}
+	doom                 doomTracker
+	emit                 contract.EmitFunc
+	baseInstr            string
+	tools                []contract.ToolSchema
+	extraTools           []contract.ToolSchema
+	stepHiddenTools      map[string]bool
+	stepAllowedTools     map[string]bool
+	pendingFinish        *contract.RunResult
+	pendingOutput        any
+	hasPendingOutput     bool
 }
 
 // appendMessage appends a message to both the active LLM prompt window and the full persisted transcript.

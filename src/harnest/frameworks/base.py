@@ -176,6 +176,12 @@ class FrameworkMetadata:
     doctor_modules: tuple[DoctorModule, ...]
     capabilities: frozenset[Capability]
 
+    @property
+    def managed_requirements(self) -> tuple[str, ...]:
+        """Reserve official adapter distributions alongside their provider packages."""
+        adapter = (f"harnest-{self.install_extra}",) if self.install_extra else ()
+        return adapter + self.requirements + self.mcp_requirements
+
 
 @dataclass(frozen=True, slots=True)
 class AdvancedTarget:

@@ -25,7 +25,7 @@ From the repository root, prepare the source checkout once:
 ```sh
 uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python \
-  --constraint examples/desktop-mcp-agent/framework-constraints.txt -e '.[adk]'
+  --constraint examples/desktop-mcp-agent/framework-constraints.txt -e '.[adk]' ./packages/harnest-adk
 ```
 
 The constraint pins ADK to the version committed in `harnest.lock`. If you

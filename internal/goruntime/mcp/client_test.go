@@ -281,7 +281,7 @@ func TestSSEDisconnectFailsWaiters(t *testing.T) {
 		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer srv.Close()
-	tr, err := dialSSETransport(context.Background(), srv.URL+"/sse", nil, srv.Client())
+	tr, err := dialSSETransport(context.Background(), srv.URL+"/sse", nil, srv.Client(), 0)
 	if err != nil {
 		t.Fatalf("dialSSETransport: %v", err)
 	}
@@ -294,5 +294,138 @@ func TestSSEDisconnectFailsWaiters(t *testing.T) {
 	close(dropCh)
 	if callErr := <-errCh; callErr == nil {
 		t.Fatalf("expected pending SSE Call to fail on disconnect")
+	}
+}
+
+// TestPrefixPolicyMaxBytesAndCapabilities verifies prefixing, Approval/Permission helpers, MaxContentBytes, and resources/prompts/subscribe.
+func TestPrefixPolicyMaxBytesAndCapabilities(t *testing.T) {
+	srv := newMockCapabilitiesServer(t)
+	defer srv.Close()
+	prefix := "kb"
+	timeout := 5
+	maxBytes := int64(256)
+	url := srv.URL
+	client, err := Connect(context.Background(), "kb", agentir.MCPServerSpec{
+		Transport:       TransportStreamableHTTP,
+		URL:             &url,
+		Prefix:          &prefix,
+		TimeoutSeconds:  &timeout,
+		MaxContentBytes: &maxBytes,
+		Approval:        &agentir.ApprovalSpec{Required: true, Tools: []string{"delete"}},
+		ToolPermissions: map[string]string{"delete": "kb:write"},
+	}, srv.Client())
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer client.Close()
+	assertPrefixAndPolicies(t, client)
+	assertResourcesPromptsAndOversize(t, client)
+}
+
+// newMockCapabilitiesServer serves initialize, tools/list, tools/call, resources/*, prompts/*, and oversized responses.
+func newMockCapabilitiesServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any            `json:"id"`
+			Method string         `json:"method"`
+			Params map[string]any `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		dispatchMockCapRPC(w, req.ID, req.Method, req.Params)
+	}))
+}
+
+// dispatchMockCapRPC handles MCP capability RPC methods for tests.
+func dispatchMockCapRPC(w http.ResponseWriter, id any, method string, params map[string]any) {
+	if method == "notifications/initialized" {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	result := mockCapMethodResult(method, params)
+	writeRPCJSON(w, id, result)
+}
+
+// mockCapMethodResult returns canned JSON-RPC result payloads for capability tests.
+func mockCapMethodResult(method string, params map[string]any) any {
+	switch method {
+	case "initialize":
+		return map[string]any{"protocolVersion": "2024-11-05"}
+	case "tools/list":
+		return map[string]any{"tools": []map[string]any{{"name": "delete"}, {"name": "read"}}}
+	case "tools/call":
+		return map[string]any{"content": []map[string]any{{"type": "text", "text": fmt.Sprint(params["name"])}}}
+	case "resources/list":
+		return map[string]any{"resources": []map[string]any{{"uri": "kb://a", "name": "a"}}}
+	case "resources/read":
+		txt := "ok"
+		if params["uri"] == "kb://big" {
+			txt = strings.Repeat("x", 512)
+		}
+		return map[string]any{"contents": []map[string]any{{"uri": params["uri"], "text": txt}}}
+	case "prompts/list":
+		return map[string]any{"prompts": []map[string]any{{"name": "greet"}}}
+	case "prompts/get":
+		return map[string]any{"messages": []map[string]any{{"role": "user", "content": map[string]any{"type": "text", "text": "hi"}}}}
+	default:
+		return map[string]any{}
+	}
+}
+
+// assertPrefixAndPolicies validates tool prefix translation and per-server approval/permission lookups.
+func assertPrefixAndPolicies(t *testing.T, client *Client) {
+	t.Helper()
+	tools := client.Tools()
+	if len(tools) != 2 || tools[0].Name != "kb_delete" {
+		t.Fatalf("expected prefixed tools, got %+v", tools)
+	}
+	res, err := client.CallTool(context.Background(), "kb_delete", nil)
+	if err != nil || res.Output != "delete" {
+		t.Fatalf("expected unprefixed remote name 'delete', got %+v err=%v", res, err)
+	}
+	if client.ApprovalForTool("kb_delete") == nil || client.ApprovalForTool("kb_read") != nil {
+		t.Fatalf("unexpected selective ApprovalForTool results")
+	}
+	if got := client.PermissionForTool("kb_delete"); got != "kb:write" {
+		t.Fatalf("expected kb:write permission, got %q", got)
+	}
+}
+
+// assertResourcesPromptsAndOversize validates resource/prompt/subscribe RPCs and MaxContentBytes rejection.
+func assertResourcesPromptsAndOversize(t *testing.T, client *Client) {
+	t.Helper()
+	assertResourceCalls(t, client)
+	assertPromptAndSubscribeCalls(t, client)
+}
+
+// assertResourceCalls checks ListResources, ReadResource, and MaxContentBytes enforcement.
+func assertResourceCalls(t *testing.T, client *Client) {
+	t.Helper()
+	resources, err := client.ListResources(context.Background())
+	if err != nil || len(resources) != 1 || resources[0].URI != "kb://a" {
+		t.Fatalf("unexpected ListResources: %+v err=%v", resources, err)
+	}
+	contents, err := client.ReadResource(context.Background(), "kb://a")
+	if err != nil || len(contents) != 1 || contents[0].Text != "ok" {
+		t.Fatalf("unexpected ReadResource: %+v err=%v", contents, err)
+	}
+	if _, err := client.ReadResource(context.Background(), "kb://big"); err == nil {
+		t.Fatalf("expected oversized ReadResource rejected by maxContentBytes")
+	}
+}
+
+// assertPromptAndSubscribeCalls checks ListPrompts, GetPrompt, and Subscribe RPCs.
+func assertPromptAndSubscribeCalls(t *testing.T, client *Client) {
+	t.Helper()
+	prompts, err := client.ListPrompts(context.Background())
+	if err != nil || len(prompts) != 1 || prompts[0].Name != "greet" {
+		t.Fatalf("unexpected ListPrompts: %+v err=%v", prompts, err)
+	}
+	promptRes, err := client.GetPrompt(context.Background(), "greet", map[string]any{"name": "Ada"})
+	if err != nil || len(promptRes.Messages) != 1 {
+		t.Fatalf("unexpected GetPrompt: %+v err=%v", promptRes, err)
+	}
+	if err := client.Subscribe(context.Background(), "kb://a"); err != nil {
+		t.Fatalf("Subscribe failed: %v", err)
 	}
 }

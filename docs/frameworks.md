@@ -5,11 +5,13 @@ framework. Each framework is one adapter. Harnest owns everything that would be
 the same for every framework; the adapter only translates between Harnest's
 contracts and the framework's native API.
 
-Harnest ships two default adapters, Google ADK and LangGraph. They are built
-and registered exactly like any other adapter: a `FrameworkAdapter` subclass
-plus a `framework.json` in its own package. The only difference is where
-Harnest finds them: defaults are listed in Harnest's `frameworks.json`, while
-plugin adapters come from other distributions through the `harnest.frameworks`
+Harnest ships two default Python adapters, Google ADK (`adk`, default) and
+LangGraph (`langgraph`), plus an opt-in Go-native `harnest` loop engine
+(`--framework harnest`, beta) compiled to `agent-ir.json` with a Go authoring
+SDK (`sdk/go/harnest`). Python adapters are built and registered like any other
+adapter: a `FrameworkAdapter` subclass plus a `framework.json` in its own
+package. Defaults are listed in Harnest's `frameworks.json`, while plugin
+adapters come from other distributions through the `harnest.frameworks`
 entry-point group, with no edit to Harnest.
 
 This is a repository engineering reference for contributors. Public authoring
@@ -235,8 +237,8 @@ naming the package, syncs the runtime environment to install it, reads the
 plugin's files with `python -m harnest.frameworks scaffold crewai`, and writes
 them. A scaffold may not replace `config.yaml`, `pyproject.toml`,
 `harnest.lock` or `.harnest/`; any failure removes everything init created.
-Unlike a default framework's init, this needs network access to install the
-package.
+Default frameworks sync after writing the scaffold. Plugin frameworks also
+sync before loading their starter files. Both can require network access.
 
 ### As a default (ships with Harnest)
 
@@ -244,8 +246,11 @@ package.
    `framework.json`, and add `"harnest.frameworks.<name>.adapter:<Class>"` to
    `default_adapters` in `src/harnest/frameworks/frameworks.json`.
 2. Run `python scripts/framework_catalogue.py` to regenerate the Go catalogue.
-   Add a matching optional-dependency extra in `pyproject.toml` (framework
-   requirements plus `shared_runtime_requirements`) and set `install_extra`.
+   Set `install_extra` and add a matching `packages/harnest-<name>/pyproject.toml`
+   using the shared adapter wheel hooks. Point the SDK extras at that package
+   and its MCP extra. Keep provider constraints in `framework.json`. The SDK
+   owns the package initializer, metadata and public storage declarations.
+   The companion wheel owns the other Python modules under the same import path.
    Add the name to the default lists in `schemas/config.schema.json` and the
    distribution mapping in `schemas/project-lock.schema.json`. Tests on both
    sides fail if any of these drift.

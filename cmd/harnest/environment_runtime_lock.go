@@ -24,7 +24,7 @@ const (
 	runtimeProjectMarker  = "__HARNEST_PROJECT_ROOT_URI__"
 )
 
-// prepareRuntimeLock resolves a reviewable lock or renders a prevalidated frozen lock.
+// prepareRuntimeLock keeps a new resolution private until installation and framework verification succeed.
 func (a *application) prepareRuntimeLock(
 	command *cobra.Command,
 	bundle engine.Bundle,
@@ -33,20 +33,15 @@ func (a *application) prepareRuntimeLock(
 	plan runtimeDependencyPlan,
 	profile environmentProfile,
 	frozen bool,
-) (string, func(), error) {
+) ([]byte, error) {
 	lockPath := filepath.Join(bundle.Directory, profile.requirementsLockFile())
-	if !frozen {
-		if err := a.resolveRuntimeLock(
-			command, bundle, wheel, staged, plan, profile, lockPath,
-		); err != nil {
-			return "", nil, err
-		}
+	if frozen {
+		return readRegularDependencyFile(lockPath)
 	}
-	rendered, cleanup, err := renderRuntimeLock(bundle, staged, plan, lockPath)
-	if err != nil {
-		return "", nil, err
+	if err := ensureReplaceableRuntimeLock(lockPath); err != nil {
+		return nil, err
 	}
-	return rendered, cleanup, nil
+	return a.resolveRuntimeLock(command, bundle, wheel, staged, plan, profile)
 }
 
 // resolveRuntimeLock solves every runtime owner together, including the release wheel.
@@ -57,21 +52,21 @@ func (a *application) resolveRuntimeLock(
 	staged stagedAgentEnvironment,
 	plan runtimeDependencyPlan,
 	profile environmentProfile,
-	destination string,
-) error {
+) ([]byte, error) {
 	input, cleanupInput, err := createRuntimeLockInput(bundle, staged, plan, profile)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer cleanupInput()
 	candidate, cleanupCandidate, err := createRuntimeLockTemporary(bundle, ".runtime-lock-candidate-*")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer cleanupCandidate()
 	arguments := []string{
 		"pip", "compile", "--python", staged.python, "--generate-hashes", "--no-header", "--no-annotate",
-		"--output-file", candidate, input,
+		// The lock goes to disk. Avoid echoing thousands of hash lines during project setup.
+		"--quiet", "--output-file", candidate, input,
 	}
 	if plan.EvalGroup {
 		// uv owns group includes and relative requirement resolution in the authored project.
@@ -81,23 +76,11 @@ func (a *application) resolveRuntimeLock(
 	arguments = append(arguments, plan.PackExtensionProjects...)
 	// Run uv pip compile in bundle.Directory so relative project references resolve cleanly even from an unlinked shell CWD.
 	if err := a.runRuntimeCommandInDirectory(
-		command, bundle.Directory, staged.environment, staged.uvPath, arguments...,
+		command, bundle.Directory, staged.environment, staged.uvPath, withAdapterWheels(staged.wheelPath, arguments...)...,
 	); err != nil {
-		return fmt.Errorf("resolve complete %s dependency lock: %w", profile, err)
+		return nil, fmt.Errorf("resolve complete %s dependency lock: %w", profile, err)
 	}
-	document, err := normalizeRuntimeLock(
-		bundle, wheel, plan, profile, candidate, staged.wheelPath,
-	)
-	if err != nil {
-		return err
-	}
-	if err := ensureReplaceableRuntimeLock(destination); err != nil {
-		return err
-	}
-	if err := publishRuntimeLockDocument(destination, document); err != nil {
-		return fmt.Errorf("publish runtime dependency lock: %w", err)
-	}
-	return nil
+	return normalizeRuntimeLock(bundle, wheel, plan, profile, candidate, staged.wheelPath)
 }
 
 // createRuntimeLockInput owns compiler-injected requirements absent from authored projects.
@@ -279,12 +262,8 @@ func splitRuntimeLock(contents []byte) (string, string, error) {
 
 // renderRuntimeLock substitutes only the trusted, hash-bound release and pack wheel locations.
 func renderRuntimeLock(
-	bundle engine.Bundle, staged stagedAgentEnvironment, plan runtimeDependencyPlan, source string,
+	bundle engine.Bundle, staged stagedAgentEnvironment, plan runtimeDependencyPlan, contents []byte,
 ) (string, func(), error) {
-	contents, err := readRegularDependencyFile(source)
-	if err != nil {
-		return "", nil, fmt.Errorf("read runtime dependency lock: %w", err)
-	}
 	_, body, err := splitRuntimeLock(contents)
 	if err != nil {
 		return "", nil, fmt.Errorf("read runtime dependency lock: %w", err)
@@ -330,18 +309,12 @@ func substitutePackWheelMarker(body, packWheelsDir string) (string, error) {
 	return strings.ReplaceAll(body, packWheelsLockMarker, prefix), nil
 }
 
-// refreshRuntimeLockMetadata accounts for the framework pin recorded after first install.
-func refreshRuntimeLockMetadata(
-	bundle engine.Bundle,
-	wheel runtimewheel.Artifact,
-	plan runtimeDependencyPlan,
-	profile environmentProfile,
+// publishResolvedRuntimeLock binds the verified packages to the newly recorded framework pin.
+func publishResolvedRuntimeLock(
+	bundle engine.Bundle, wheel runtimewheel.Artifact, plan runtimeDependencyPlan,
+	profile environmentProfile, contents []byte,
 ) error {
 	path := filepath.Join(bundle.Directory, profile.requirementsLockFile())
-	contents, err := readRegularDependencyFile(path)
-	if err != nil {
-		return fmt.Errorf("read runtime dependency lock for finalization: %w", err)
-	}
 	_, body, err := splitRuntimeLock(contents)
 	if err != nil {
 		return fmt.Errorf("finalize runtime dependency lock: %w", err)

@@ -8,6 +8,8 @@ import (
 
 	"github.com/spf13/cobra"
 	sdkgo "github.com/usefused/harnest/sdk/go"
+	"harnest.dev/harnest/engine"
+	"harnest.dev/harnest/internal/agentir"
 	sdknode "harnest.dev/harnest/sdk/node"
 )
 
@@ -35,7 +37,7 @@ func (a *application) newUnitsSyncCommand() *cobra.Command {
 			}
 			// Sync Go and Node unit SDKs directly in pure Go for native bundles without requiring Python.
 			if isNativeGoBundle(bundle) {
-				return syncNativeUnitSDKs(bundle.Directory, command)
+				return syncNativeUnitSDKs(bundle, command)
 			}
 			python, err := a.agentPython(command, bundle, runtimeEnvironmentProfile)
 			if err != nil {
@@ -50,8 +52,9 @@ func (a *application) newUnitsSyncCommand() *cobra.Command {
 	return command
 }
 
-// syncNativeUnitSDKs extracts the embedded Go and Node unit SDKs into .harnest/sdk without invoking Python.
-func syncNativeUnitSDKs(projectDir string, command *cobra.Command) error {
+// syncNativeUnitSDKs extracts Go and Node unit SDKs and emits Go/TS data models into .harnest/sdk without Python.
+func syncNativeUnitSDKs(bundle engine.Bundle, command *cobra.Command) error {
+	projectDir := bundle.Directory
 	goDir := filepath.Join(projectDir, ".harnest", "sdk", "go")
 	if err := sdkgo.ExtractTo(goDir); err != nil {
 		return fmt.Errorf("sync Go unit SDK: %w", err)
@@ -60,6 +63,28 @@ func syncNativeUnitSDKs(projectDir string, command *cobra.Command) error {
 	if err := sdknode.ExtractTo(nodeDir); err != nil {
 		return fmt.Errorf("sync Node unit SDK: %w", err)
 	}
+	// Emit typed Go and TypeScript model bindings when the declarative bundle declares dataModels.
+	if err := emitNativeDataModels(bundle, filepath.Join(projectDir, ".harnest", "sdk", "models")); err != nil {
+		return err
+	}
 	fmt.Fprintf(command.OutOrStdout(), "Synced Go and Node unit libraries into %s\n", filepath.Join(projectDir, ".harnest", "sdk"))
 	return nil
+}
+
+// emitNativeDataModels loads declarative IR dataModels and generates Go/TS bindings when present.
+func emitNativeDataModels(bundle engine.Bundle, outDir string) error {
+	// Skip declarative bundle discovery when Python owns the root entrypoint module.
+	if fileExists(filepath.Join(bundle.Directory, "agent.py")) || !fileExists(filepath.Join(bundle.Directory, "instructions.md")) {
+		return nil
+	}
+	doc, err := agentir.LoadDeclarativeBundle(bundle.Directory, bundle.Config.Metadata.Name)
+	// Surface schema or folder discovery errors during `harnest units sync`.
+	if err != nil {
+		return fmt.Errorf("load declarative bundle for model generation: %w", err)
+	}
+	// Skip code generation when no models/*.schema.json files exist in the project.
+	if len(doc.DataModels) == 0 {
+		return nil
+	}
+	return agentir.GenerateModels(doc.DataModels, outDir)
 }

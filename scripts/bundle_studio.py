@@ -28,7 +28,7 @@ def bundle_studio(root: Path, staged: Path, version: str) -> None:
     project = staged / "pyproject.toml"
     text = project.read_text()
     requirement = "google-adk==" + manifest["framework"]["version"]
-    text = text.replace('studio = ["google-adk>=2.8,<3", "ruff>=0.14,<1"]', "studio = " + json.dumps([requirement, "ruff>=0.14,<1"]))
+    text = text.replace('studio = ["harnest[adk]", "ruff>=0.14,<1"]', "studio = " + json.dumps(["harnest[adk]", requirement, "ruff>=0.14,<1"]))
     project.write_text(_with_forced_include(text, '"src/harnest_builder" = "harnest_builder"'))
 
 

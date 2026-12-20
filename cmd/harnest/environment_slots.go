@@ -27,9 +27,22 @@ func slotMatches(slot, name string) bool {
 	return name == slot || name == slot+"-next"
 }
 
-// replacementSlot uses one bounded alternate when a running command owns the primary.
+// replacementSlot protects the published interpreter during switches and respects live leases.
 // The caller holds the project lock; the final lease check precedes any mutation.
-func replacementSlot(root, slot string) (string, error) {
+func replacementSlot(paths environmentPaths, slot string) (string, error) {
+	root := paths.root
+	if paths.preservePublished {
+		data, err := readRegularDependencyFile(paths.state)
+		if err == nil {
+			// prepareEnvironmentReplacement will reject the other slot if still leased.
+			switch environmentStateDirectory(data) {
+			case slot:
+				return slot + "-next", nil
+			case slot + "-next":
+				return slot, nil
+			}
+		}
+	}
 	active, err := activeSlotLeases(filepath.Join(root, environmentLeaseDirectory, slot))
 	if err != nil {
 		return "", err
@@ -104,6 +117,7 @@ func followSelectedSlot(project, root string, selection pythonSelection) error {
 		if _, err := syncIDEEnvironmentLink(project, selection.Executable); err != nil {
 			return err
 		}
+		followManagedVSCodeInterpreter(project, selection.Executable)
 	}
 	return nil
 }

@@ -2,15 +2,18 @@
 package skills
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"gopkg.in/yaml.v3"
 
 	"harnest.dev/harnest/internal/agentir"
+	"harnest.dev/harnest/internal/goruntime/contract"
 )
 
 // Summary exposes only a skill's name, description, and declared resource names for initial prompt indexing.
@@ -36,10 +39,13 @@ type registeredSkill struct {
 	declared map[string]struct{}
 }
 
-// Loader manages progressive-disclosure skills resolved relative to a compiled agent base directory.
+// Loader manages progressive-disclosure skills resolved from filesystem bundles and pluggable SkillSources.
 type Loader struct {
-	baseDir string
-	skills  map[string]registeredSkill
+	baseDir     string
+	skills      map[string]registeredSkill
+	mu          sync.RWMutex
+	sources     map[string]contract.SkillSource
+	sourceOrder []string
 }
 
 // NewLoader indexes declared IR skills without reading full markdown bodies until requested.
@@ -52,6 +58,7 @@ func NewLoader(baseDir string, specs map[string]agentir.SkillSpec) (*Loader, err
 	loader := &Loader{
 		baseDir: absBase,
 		skills:  make(map[string]registeredSkill, len(specs)),
+		sources: make(map[string]contract.SkillSource),
 	}
 	for id, spec := range specs {
 		entry, err := registerSkill(absBase, id, spec)
@@ -153,7 +160,7 @@ func (l *Loader) Summaries(names []string) []Summary {
 	seen := make(map[string]struct{}, len(keys))
 	for _, key := range keys {
 		entry, ok := l.skills[key]
-		// Skip unknown skill IDs defensively while deduplicating aliases.
+		// Skip unknown static skill IDs while deduplicating aliases.
 		if !ok {
 			continue
 		}
@@ -167,7 +174,7 @@ func (l *Loader) Summaries(names []string) []Summary {
 			Resources:   append([]string(nil), entry.spec.Resources...),
 		})
 	}
-	return out
+	return l.appendSourceSummaries(context.Background(), names, out, seen)
 }
 
 // selectKeys returns deterministic sorted skill keys from explicit names or all registered skills.
@@ -223,16 +230,16 @@ func (l *Loader) IndexPrompt(names []string) string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-// Load reads and parses the full SKILL.md body and all declared resources for the named skill.
+// Load reads and parses the full SKILL.md body and declared resources from filesystem skills or registered SkillSources.
 func (l *Loader) Load(name string) (LoadedSkill, error) {
 	// Guard against nil loader calls.
 	if l == nil {
 		return LoadedSkill{}, fmt.Errorf("skills loader is nil")
 	}
 	entry, ok := l.skills[name]
-	// Reject unknown skill names explicitly.
+	// Fall back to registered dynamic SkillSources when name is not a static filesystem skill.
 	if !ok {
-		return LoadedSkill{}, fmt.Errorf("unknown skill %q", name)
+		return l.loadFromSources(context.Background(), name, "")
 	}
 	// Re-validate SKILL.md containment right before reading to guard against post-init symlink swaps.
 	if err := checkSymlinkContainment(l.baseDir, entry.mdPath); err != nil {
@@ -266,16 +273,20 @@ func (l *Loader) Load(name string) (LoadedSkill, error) {
 	}, nil
 }
 
-// ReadResource reads a single resource file inside a skill directory while enforcing path-traversal bounds.
+// ReadResource reads a single resource file inside a skill directory or registered SkillSource.
 func (l *Loader) ReadResource(skillName, relPath string) (string, error) {
 	// Guard against nil loader calls.
 	if l == nil {
 		return "", fmt.Errorf("skills loader is nil")
 	}
 	entry, ok := l.skills[skillName]
-	// Reject unknown skill names explicitly.
+	// Fall back to registered dynamic SkillSources when skillName is not a static filesystem skill.
 	if !ok {
-		return "", fmt.Errorf("unknown skill %q", skillName)
+		res, err := l.loadResourceFromSources(context.Background(), skillName, relPath, "")
+		if err != nil {
+			return "", err
+		}
+		return res.Content, nil
 	}
 	// Reject undeclared resources when the skill declares an explicit resource allowlist.
 	if len(entry.declared) > 0 {

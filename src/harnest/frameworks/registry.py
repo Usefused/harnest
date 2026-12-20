@@ -36,6 +36,7 @@ from .base import (
     Capability,
     DoctorModule,
     FrameworkAdapter,
+    FrameworkDependencyError,
     FrameworkMetadata,
     FrameworkName,
     UnknownFrameworkError,
@@ -52,6 +53,10 @@ _REQUIRED_KEYS = frozenset({"name", "display_name", "distribution", "versions", 
 _OPTIONAL_KEYS = frozenset({"install_extra", "mcp_requirements", "doctor_modules"})
 
 _logger = logging.getLogger(__name__)
+
+
+class _MissingAdapter(FrameworkDependencyError):
+    """The SDK knows this framework, but its optional implementation is absent."""
 
 
 class _RegistrationError(ValueError):
@@ -75,6 +80,8 @@ class _Registration:
         # strict because it calls get_framework directly, bypassing this cache.
         try:
             return get_framework(self.metadata.name)
+        except _MissingAdapter:
+            return None
         except Exception as error:
             if self.is_default:
                 raise
@@ -311,7 +318,17 @@ def _adapter_class(registration: _Registration) -> type[FrameworkAdapter]:
     """
 
     module_name, _, class_name = registration.adapter.partition(":")
-    adapter_class = getattr(importlib.import_module(module_name), class_name)
+    try:
+        module = importlib.import_module(module_name)
+    except ModuleNotFoundError as error:
+        # Only the absent adapter itself is optional. Surface broken transitive imports.
+        if not registration.is_default or error.name != module_name:
+            raise
+        extra = registration.metadata.install_extra
+        raise _MissingAdapter(
+            f"{registration.metadata.display_name} requires pip install 'harnest[{extra}]'"
+        ) from error
+    adapter_class = getattr(module, class_name)
     gaps = adapter_contract_gaps(adapter_class, registration.metadata.capabilities)
     if gaps:
         raise UnknownFrameworkError(f"{registration.adapter} from {registration.source} " + "; ".join(gaps))

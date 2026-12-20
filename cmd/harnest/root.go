@@ -63,7 +63,6 @@ Typical workflow:
   harnest init example-agent --framework adk --example
   harnest init support-agent --template support
   harnest template package support-agent
-  harnest env sync my-agent
   harnest env sync my-agent --profile development
   harnest add eval answer-quality --project my-agent --i
   harnest mode advanced my-agent --check

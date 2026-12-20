@@ -37,9 +37,9 @@ jobs:
           RESOLUTION: ${{ matrix.resolution }}
         run: |
           case "$RESOLUTION" in
-            locked) python -m pip install '.[all,quality]' -c requirements/frameworks.txt ;;
-            minimum) python -m pip install '.[all,quality]' -c requirements/frameworks-minimum.txt ;;
-            latest) python -m pip install --upgrade '.[all,quality]' ;;
+            locked) python -m pip install '.[all,quality]' ./packages/harnest-adk ./packages/harnest-langgraph -c requirements/frameworks.txt ;;
+            minimum) python -m pip install '.[all,quality]' ./packages/harnest-adk ./packages/harnest-langgraph -c requirements/frameworks-minimum.txt ;;
+            latest) python -m pip install --upgrade '.[all,quality]' ./packages/harnest-adk ./packages/harnest-langgraph ;;
           esac
           python -m pip check
           python -m pip freeze

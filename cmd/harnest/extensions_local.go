@@ -45,7 +45,10 @@ var extensionRootEntries = map[string]bool{
 	"README.md":      true,
 	"extension.yaml": true,
 	"extension.py":   true,
+	"extension.go":   true,
 	"pyproject.toml": true,
+	"go.mod":         true,
+	"go.sum":         true,
 	"lifecycle":      false,
 	"lib":            false,
 	"mcp":            false,
@@ -76,6 +79,7 @@ type localExtensionManifest struct {
 		Version string `yaml:"version"`
 	} `yaml:"metadata"`
 	Runtime *struct {
+		Language   string `yaml:"language,omitempty"`
 		Entrypoint string `yaml:"entrypoint,omitempty"`
 	} `yaml:"runtime,omitempty"`
 	Requires *struct {
@@ -97,6 +101,10 @@ func (a *application) installExtension(
 	if localExtensionInstallSource(source) {
 		return installLocalExtension(source, project, force)
 	}
+	// Reject PyPI extension installation on pure-Go native bundles so Python framework errors are avoided.
+	if isNativeProjectRoot(project) {
+		return installedExtension{}, fmt.Errorf("PyPI extensions are Python-only; install local path extensions or use Go/TS/WASM units for native Go (harnest) bundles")
+	}
 	return a.installPyPIExtension(ctx, source, project, force)
 }
 
@@ -111,6 +119,7 @@ func localExtensionInstallSource(source string) bool {
 func (a *application) newExtensionInitCommand() *cobra.Command {
 	var project string
 	var output string
+	var language string
 	var capabilities []string
 	var contributions []string
 	command := &cobra.Command{
@@ -123,24 +132,15 @@ func (a *application) newExtensionInitCommand() *cobra.Command {
 			if strings.TrimSpace(output) != "" && projectChanged {
 				return fmt.Errorf("--output and --project cannot be combined")
 			}
-			created, targetKind, err := initializeExtension(
-				arguments[0], project, output, projectChanged, capabilities, contributions,
+			created, targetKind, resolvedLang, err := initializeExtensionWithLanguage(
+				arguments[0], project, output, language, projectChanged, capabilities, contributions,
 			)
+			// Propagate identity, destination, or staging errors before printing confirmation.
 			if err != nil {
 				return err
 			}
 			fmt.Fprintf(command.OutOrStdout(), "Initialized Harnest Extension %q at %s\n", created.Name, created.Path)
-			// Tailor the follow-up instruction to whether the extension lives inside an agent, pack, or standalone path.
-			switch targetKind {
-			case extensionInitTargetAgent:
-				fmt.Fprintf(command.OutOrStdout(), "Run `%s env sync %s` to refresh harnest-runtime.lock.\n", a.cliName(), extensionProjectRoot(created.Path))
-			case extensionInitTargetPack:
-				fmt.Fprintf(command.OutOrStdout(), "Add `extensions/%s` under `extensions:` in pack.yaml.\n", created.Name)
-				fmt.Fprintf(command.OutOrStdout(), "Run `%s env sync %s` to attach Harnest and framework packages for your editor.\n", a.cliName(), extensionProjectRoot(created.Path))
-			case extensionInitTargetStandalone:
-				fmt.Fprintf(command.OutOrStdout(), "Run `%s env sync %s` to attach Harnest and framework packages for your editor.\n", a.cliName(), created.Path)
-			}
-			return nil
+			return printExtensionInitFollowUp(command.OutOrStdout(), a.cliName(), created, targetKind, resolvedLang)
 		},
 	}
 	command.Flags().StringVar(
@@ -148,6 +148,9 @@ func (a *application) newExtensionInitCommand() *cobra.Command {
 	)
 	command.Flags().StringVarP(
 		&output, "output", "o", "", "standalone directory where the extension folder will be created (no config.yaml required)",
+	)
+	command.Flags().StringVar(
+		&language, "lang", "", "extension runtime language: python or go (defaults to go for native Go projects without agent.py)",
 	)
 	command.Flags().StringSliceVar(
 		&capabilities, "capability", nil,
@@ -158,6 +161,51 @@ func (a *application) newExtensionInitCommand() *cobra.Command {
 		"contribution folder to scaffold and declare in extension.yaml (repeatable: lifecycle, mcp, skills, subagents, tools)",
 	)
 	return command
+}
+
+// printExtensionInitFollowUp ensures Go project SDK manifests when needed and prints target-specific guidance.
+func printExtensionInitFollowUp(
+	out io.Writer,
+	cliName string,
+	created installedExtension,
+	targetKind extensionInitTargetKind,
+	resolvedLang string,
+) error {
+	// Tailor Go extension guidance to native Go builds without invoking Python env sync.
+	if resolvedLang == "go" {
+		return printGoExtensionInitFollowUp(out, cliName, created, targetKind)
+	}
+	// Tailor Python extension guidance to whether the extension lives inside an agent, pack, or standalone path.
+	switch targetKind {
+	case extensionInitTargetAgent:
+		fmt.Fprintf(out, "Run `%s env sync %s` to refresh harnest-runtime.lock.\n", cliName, extensionProjectRoot(created.Path))
+	case extensionInitTargetPack:
+		fmt.Fprintf(out, "Add `extensions/%s` under `extensions:` in pack.yaml.\n", created.Name)
+		fmt.Fprintf(out, "Run `%s env sync %s` to attach Harnest and framework packages for your editor.\n", cliName, extensionProjectRoot(created.Path))
+	case extensionInitTargetStandalone:
+		fmt.Fprintf(out, "Run `%s env sync %s` to attach Harnest and framework packages for your editor.\n", cliName, created.Path)
+	}
+	return nil
+}
+
+// printGoExtensionInitFollowUp ensures go.mod and .harnest/sdk/go on agent targets and prints Go compile hints.
+func printGoExtensionInitFollowUp(
+	out io.Writer,
+	cliName string,
+	created installedExtension,
+	targetKind extensionInitTargetKind,
+) error {
+	// Ensure the owning native Go agent has go.mod and offline .harnest/sdk/go for editor autocomplete.
+	if targetKind == extensionInitTargetAgent {
+		root := extensionProjectRoot(created.Path)
+		if err := ensureNativeGoProjectManifestAndSDK(root); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Run `%s test %s` to compile and verify the Go extension.\n", cliName, root)
+		return nil
+	}
+	fmt.Fprintf(out, "Install into a native Harnest agent with `%s extensions install %s --project <agent-dir>`.\n", cliName, created.Path)
+	return nil
 }
 
 // newExtensionInstallCommand installs a verified local or PyPI package without importing it.
@@ -215,28 +263,79 @@ func initializeExtension(
 	projectExplicit bool,
 	capabilities, contributions []string,
 ) (installedExtension, extensionInitTargetKind, error) {
+	created, targetKind, _, err := initializeExtensionWithLanguage(
+		name, project, output, "", projectExplicit, capabilities, contributions,
+	)
+	return created, targetKind, err
+}
+
+// initializeExtensionWithLanguage validates identity, language, capabilities, and destination before scaffolding.
+func initializeExtensionWithLanguage(
+	name, project, output, language string,
+	projectExplicit bool,
+	capabilities, contributions []string,
+) (installedExtension, extensionInitTargetKind, string, error) {
 	// Validate extension identity before inspecting or mutating the filesystem.
 	if err := validateExtensionName(name); err != nil {
-		return installedExtension{}, "", err
+		return installedExtension{}, "", "", err
 	}
 	validatedContributions, err := validateExtensionContributionKinds(contributions)
+	// Reject unsupported --contribute kinds early.
 	if err != nil {
-		return installedExtension{}, "", err
+		return installedExtension{}, "", "", err
 	}
 	// Automatically include required content.* capabilities for scaffolded content contribution folders.
 	mergedCapabilities := mergeContributionCapabilities(capabilities, validatedContributions)
 	validatedCapabilities, err := validateExtensionCapabilities(mergedCapabilities)
+	// Reject unknown or duplicate extension capabilities.
 	if err != nil {
-		return installedExtension{}, "", err
+		return installedExtension{}, "", "", err
 	}
 	destination, targetKind, err := resolveExtensionInitDestination(name, project, output, projectExplicit)
+	// Propagate target resolution or directory containment failures.
 	if err != nil {
-		return installedExtension{}, "", err
+		return installedExtension{}, "", "", err
 	}
-	if err := createExtensionScaffoldWithContributions(destination, name, validatedCapabilities, validatedContributions); err != nil {
-		return installedExtension{}, "", err
+	resolvedLang, err := resolveExtensionInitLanguage(language, project, targetKind)
+	// Reject invalid --lang flags or incompatible framework combinations before staging files.
+	if err != nil {
+		return installedExtension{}, "", "", err
 	}
-	return installedExtension{Name: name, Path: destination}, targetKind, nil
+	if err := createExtensionScaffoldForLanguage(destination, name, resolvedLang, validatedCapabilities, validatedContributions); err != nil {
+		return installedExtension{}, "", "", err
+	}
+	return installedExtension{Name: name, Path: destination}, targetKind, resolvedLang, nil
+}
+
+// resolveExtensionInitLanguage selects explicit --lang or auto-detects Go on native projects without agent.py.
+func resolveExtensionInitLanguage(language, project string, targetKind extensionInitTargetKind) (string, error) {
+	trimmed := strings.ToLower(strings.TrimSpace(language))
+	// Validate explicit --lang flags before auto-detection.
+	if trimmed != "" {
+		// Restrict extension runtime languages to python or go.
+		if trimmed != "python" && trimmed != "go" {
+			return "", fmt.Errorf("--lang must be python or go, got %q", language)
+		}
+		// Reject Go extensions on non-native Python framework agents (such as ADK or LangGraph).
+		if trimmed == "go" && targetKind == extensionInitTargetAgent && !isNativeProjectRoot(project) {
+			return "", fmt.Errorf("--lang go extensions require a native Go (harnest) project")
+		}
+		return trimmed, nil
+	}
+	// Auto-select Go when initializing inside a native Go project that has no Python root.
+	if targetKind == extensionInitTargetAgent && isNativeGoExtensionDefaultProject(project) {
+		return "go", nil
+	}
+	return "python", nil
+}
+
+// isNativeGoExtensionDefaultProject reports whether project is a native Harnest bundle without agent.py or pyproject.toml.
+func isNativeGoExtensionDefaultProject(project string) bool {
+	// Require a valid native Harnest bundle before defaulting extensions to Go.
+	if !isNativeProjectRoot(project) {
+		return false
+	}
+	return !fileExists(filepath.Join(project, "agent.py")) && !fileExists(filepath.Join(project, "pyproject.toml"))
 }
 
 // resolveExtensionInitDestination selects standalone --output, pack root (when pack.yaml exists), or agent extensions/.
@@ -357,8 +456,13 @@ func createExtensionScaffold(destination, name string, capabilities []string) er
 	return createExtensionScaffoldWithContributions(destination, name, capabilities, nil)
 }
 
-// createExtensionScaffoldWithContributions stages required files and optional contribution folders atomically.
+// createExtensionScaffoldWithContributions stages required Python extension files and optional contribution folders atomically.
 func createExtensionScaffoldWithContributions(destination, name string, capabilities, contributions []string) error {
+	return createExtensionScaffoldForLanguage(destination, name, "python", capabilities, contributions)
+}
+
+// createExtensionScaffoldForLanguage stages required Python or Go extension files and optional contribution folders atomically.
+func createExtensionScaffoldForLanguage(destination, name, lang string, capabilities, contributions []string) error {
 	if err := validateLocalPackageDestination(destination, false, "Harnest Extension"); err != nil {
 		return err
 	}
@@ -372,7 +476,7 @@ func createExtensionScaffoldWithContributions(destination, name string, capabili
 	}
 	defer os.RemoveAll(stagingRoot)
 	staged := filepath.Join(stagingRoot, name)
-	if err := writeStagedExtensionScaffold(staged, name, capabilities, contributions); err != nil {
+	if err := writeStagedExtensionScaffoldForLanguage(staged, name, lang, capabilities, contributions); err != nil {
 		return err
 	}
 	// Recheck after staging so concurrent creation never gets silently replaced.
@@ -385,16 +489,17 @@ func createExtensionScaffoldWithContributions(destination, name string, capabili
 	return nil
 }
 
-// writeStagedExtensionScaffold writes canonical extension files and requested contribution folders into staged.
+// writeStagedExtensionScaffold writes canonical Python extension files and requested contribution folders into staged.
 func writeStagedExtensionScaffold(staged, name string, capabilities, contributions []string) error {
+	return writeStagedExtensionScaffoldForLanguage(staged, name, "python", capabilities, contributions)
+}
+
+// writeStagedExtensionScaffoldForLanguage writes canonical Python or Go extension files and requested contribution folders.
+func writeStagedExtensionScaffoldForLanguage(staged, name, lang string, capabilities, contributions []string) error {
 	if err := os.Mkdir(staged, 0o755); err != nil {
 		return fmt.Errorf("create staged Harnest Extension: %w", err)
 	}
-	files := map[string]string{
-		"extension.yaml": extensionManifestScaffoldWithContributions(name, capabilities, contributions),
-		"extension.py":   extensionPythonScaffold(name),
-		"pyproject.toml": extensionProjectScaffold(name),
-	}
+	files := stagedExtensionFilesForLanguage(name, lang, capabilities, contributions)
 	for filename, contents := range files {
 		if err := os.WriteFile(filepath.Join(staged, filename), []byte(contents), 0o644); err != nil {
 			return fmt.Errorf("write staged Harnest Extension %s: %w", filename, err)
@@ -409,16 +514,40 @@ func writeStagedExtensionScaffold(staged, name string, capabilities, contributio
 	return nil
 }
 
+// stagedExtensionFilesForLanguage builds the manifest and language entrypoint files for Python or Go extensions.
+func stagedExtensionFilesForLanguage(name, lang string, capabilities, contributions []string) map[string]string {
+	// Emit Go extension.yaml + extension.go without Python packaging manifests when lang is go.
+	if lang == "go" {
+		return map[string]string{
+			"extension.yaml": extensionManifestScaffoldForLanguage(name, "go", capabilities, contributions),
+			"extension.go":   extensionGoScaffold(name),
+		}
+	}
+	return map[string]string{
+		"extension.yaml": extensionManifestScaffoldForLanguage(name, "python", capabilities, contributions),
+		"extension.py":   extensionPythonScaffold(name),
+		"pyproject.toml": extensionProjectScaffold(name),
+	}
+}
+
 // extensionManifestScaffold emits the canonical descriptor and selected authority only.
 func extensionManifestScaffold(name string, capabilities []string) string {
 	return extensionManifestScaffoldWithContributions(name, capabilities, nil)
 }
 
-// extensionManifestScaffoldWithContributions emits extension.yaml with selected capabilities and contributes folders.
+// extensionManifestScaffoldWithContributions emits Python extension.yaml with selected capabilities and contributes folders.
 func extensionManifestScaffoldWithContributions(name string, capabilities, contributions []string) string {
+	return extensionManifestScaffoldForLanguage(name, "python", capabilities, contributions)
+}
+
+// extensionManifestScaffoldForLanguage emits extension.yaml for Python or Go runtime entrypoints.
+func extensionManifestScaffoldForLanguage(name, lang string, capabilities, contributions []string) string {
 	var content strings.Builder
-	// Omit runtime.entrypoint because canonical Extensions default to extension:extension.
 	fmt.Fprintf(&content, "apiVersion: harnest.dev/v1alpha1\nkind: Extension\nmetadata:\n  name: %s\n  version: 0.1.0\n", name)
+	// Emit explicit Go runtime metadata; omit runtime block on Python so extension:extension remains implicit.
+	if lang == "go" {
+		content.WriteString("runtime:\n  language: go\n  entrypoint: extension.go\n")
+	}
 	// Emit contributes only when the caller requested one or more contribution directories.
 	if len(contributions) > 0 {
 		content.WriteString("contributes:\n")
@@ -731,7 +860,8 @@ func readLocalExtensionManifest(root string) (localExtensionManifest, error) {
 	if err := validateLocalExtensionManifest(manifest); err != nil {
 		return localExtensionManifest{}, fmt.Errorf("invalid extension.yaml: %w", err)
 	}
-	if _, err := readRegularExtensionFile(filepath.Join(root, "extension.py"), -1, "entrypoint"); err != nil {
+	entryFile := expectedExtensionEntrypointFile(manifest)
+	if _, err := readRegularExtensionFile(filepath.Join(root, entryFile), -1, "entrypoint"); err != nil {
 		return localExtensionManifest{}, err
 	}
 	return manifest, nil
@@ -941,6 +1071,51 @@ func effectiveExtensionEntrypoint(manifest localExtensionManifest) string {
 	return manifest.Runtime.Entrypoint
 }
 
+// isGoExtensionManifest reports whether manifest declares a Go extension runtime or extension.go entrypoint.
+func isGoExtensionManifest(manifest localExtensionManifest) bool {
+	// Treat omitted runtime blocks as canonical Python extensions.
+	if manifest.Runtime == nil {
+		return false
+	}
+	return strings.TrimSpace(manifest.Runtime.Language) == "go" ||
+		strings.TrimSpace(manifest.Runtime.Entrypoint) == "extension.go"
+}
+
+// expectedExtensionEntrypointFile returns the required entrypoint source filename for manifest.
+func expectedExtensionEntrypointFile(manifest localExtensionManifest) string {
+	// Require extension.go for Go runtime manifests and extension.py for Python manifests.
+	if isGoExtensionManifest(manifest) {
+		return "extension.go"
+	}
+	return "extension.py"
+}
+
+// validateLocalExtensionRuntime enforces closed language and entrypoint pairings on extension.yaml.
+func validateLocalExtensionRuntime(manifest localExtensionManifest) error {
+	// Validate Go extensions require language: go (or omitted) paired with entrypoint: extension.go.
+	if isGoExtensionManifest(manifest) {
+		lang := strings.TrimSpace(manifest.Runtime.Language)
+		// Reject mismatched language declarations on extension.go manifests.
+		if lang != "" && lang != "go" {
+			return fmt.Errorf("runtime.language must be go when runtime.entrypoint is extension.go")
+		}
+		// Require extension.go as the sole valid Go extension entrypoint.
+		if strings.TrimSpace(manifest.Runtime.Entrypoint) != "extension.go" {
+			return fmt.Errorf("runtime.entrypoint must be extension.go when runtime.language is go")
+		}
+		return nil
+	}
+	// Reject unknown runtime.language values on Python extensions.
+	if manifest.Runtime != nil && strings.TrimSpace(manifest.Runtime.Language) != "" && strings.TrimSpace(manifest.Runtime.Language) != "python" {
+		return fmt.Errorf("runtime.language must be python or go")
+	}
+	// Reject any non-default Python entrypoint while permitting runtime.entrypoint to be omitted.
+	if effectiveExtensionEntrypoint(manifest) != "extension:extension" {
+		return fmt.Errorf("runtime.entrypoint must be extension:extension")
+	}
+	return nil
+}
+
 // validateLocalExtensionIdentity checks the canonical descriptor discriminators.
 func validateLocalExtensionIdentity(manifest localExtensionManifest) error {
 	if manifest.APIVersion != "harnest.dev/v1alpha1" {
@@ -958,11 +1133,7 @@ func validateLocalExtensionIdentity(manifest localExtensionManifest) error {
 	if !extensionSemver.MatchString(manifest.Metadata.Version) {
 		return fmt.Errorf("metadata.version must be a valid semantic version")
 	}
-	// Reject any non-default entrypoint while permitting runtime.entrypoint to be omitted.
-	if effectiveExtensionEntrypoint(manifest) != "extension:extension" {
-		return fmt.Errorf("runtime.entrypoint must be extension:extension")
-	}
-	return nil
+	return validateLocalExtensionRuntime(manifest)
 }
 
 // validateExtensionName requires the portable Python package identity contract.

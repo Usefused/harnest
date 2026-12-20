@@ -128,7 +128,7 @@ This gate requires Node.js and npm in addition to Python and Go.
 Run the complete local gate before submitting a change:
 
 ```bash
-python -m pip install -e ".[all,quality]"
+python -m pip install -e ".[all,quality]" ./packages/harnest-adk ./packages/harnest-langgraph
 make quality
 ```
 

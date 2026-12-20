@@ -21,6 +21,6 @@
     "node": ">=18"
   },
   "scripts": {
-    "test": "node --test test/conformance.test.js test/fields.test.js"
+    "test": "node --test test/conformance.test.js test/fields.test.js test/app_describe.test.js"
   }
 }

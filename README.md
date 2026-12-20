@@ -34,7 +34,7 @@ harnest init support-agent --framework adk
 cd support-agent
 ```
 
-Prefer LangGraph? Use `--framework langgraph` instead.
+`harnest init` defaults to Python (`adk`). Prefer LangGraph? Use `--framework langgraph` instead. To opt into the beta Go `harnest-loop` engine (zero-code `config.yaml` + `instructions.md`, or `--lang go` for `agent.go` + `go.mod`), pass `--framework harnest`. Harnest sets up the Python environment and creates `harnest-runtime.lock` during initialization for Python projects.
 
 Set `OPENAI_MODEL` and `OPENAI_BASE_URL` in `config.yaml` to your OpenAI-compatible model and endpoint. Supply `OPENAI_API_KEY` through the runtime environment if your provider requires it. See [Configure a model](https://usefused.com/docs/harnest/build/models-and-libraries/configure-a-model).
 
@@ -61,7 +61,7 @@ Follow the [migration guide](https://usefused.com/docs/harnest/get-started/migra
 
 ## Upgrade Harnest
 
-Run the installer again to update the CLI and managed runtime. Then run `harnest upgrade .` in each agent directory to preview project changes. [Review and apply the migration](https://usefused.com/docs/harnest/get-started/upgrade#run-the-project-migration) before testing your agent.
+Run the installer again to update the CLI and managed runtime. Then run `harnest upgrade .` in each agent directory to preview project changes. After reviewing the plan, run [`harnest upgrade . --apply`](https://usefused.com/docs/harnest/get-started/upgrade#2-update-each-project) to apply changes and refresh the runtime environment, even when no source changes are needed.
 
 ## Take it to production
 

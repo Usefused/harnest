@@ -1,41 +1,76 @@
-// Package store implements contract.SessionStore backends for memory, PostgreSQL, and Redis.
+// Package store constructs contract.SessionStore backends with fail-closed validation.
 package store
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/contract"
+	features "harnest.dev/harnest/internal/nativefeatures"
 )
 
-// NewSessionStore constructs the configured SessionStore backend, falling back safely to MemoryStore.
+// Optional drivers register only in builds that include their implementation.
+type sessionFactory func(context.Context, string) (contract.SessionStore, error)
+
+var remoteStores = map[string]sessionFactory{}
+
+// NewSessionStore constructs the configured SessionStore backend and fails closed on missing DSNs or unknown kinds.
 func NewSessionStore(ctx context.Context, spec *agentir.StorageBackendSpec) (contract.SessionStore, error) {
 	// Default to MemoryStore when no storage backend is configured.
 	if spec == nil {
 		return NewMemoryStore(), nil
 	}
-	dsn := resolveURLEnv(spec.URLEnv)
-	switch strings.ToLower(strings.TrimSpace(spec.Kind)) {
+	kind := strings.ToLower(strings.TrimSpace(spec.Kind))
+	switch kind {
 	case "", "memory":
 		return NewMemoryStore(), nil
-	case "postgres", "postgresql":
-		// Fall back safely to MemoryStore when connection env var is unset or empty.
-		if dsn == "" {
-			return NewMemoryStore(), nil
+	case "sqlite":
+		if !features.SQLite {
+			return nil, fmt.Errorf("SQLite driver not linked")
 		}
-		return NewPostgresStore(ctx, PostgresConfig{DSN: dsn, CreateSchema: true})
-	case "redis":
-		// Fall back safely to MemoryStore when connection env var is unset or empty.
-		if dsn == "" {
-			return NewMemoryStore(), nil
-		}
-		return NewRedisStore(dsn, "harnest")
+		return NewSQLiteStore(resolveSQLitePath(spec, DefaultSQLitePath))
 	default:
-		// Unknown storage kinds degrade safely to in-memory storage instead of breaking local startup.
-		return NewMemoryStore(), nil
+		if open, ok := remoteStores[kind]; ok {
+			dsn, err := requireURLEnv(kind, spec.URLEnv)
+			if err != nil {
+				return nil, err
+			}
+			return open(ctx, dsn)
+		}
+		// Fail closed on unrecognized storage kinds so misconfigurations never silently lose data.
+		return nil, fmt.Errorf("unsupported storage backend kind %q", spec.Kind)
 	}
+}
+
+// requireURLEnv resolves a mandatory DSN env var and returns a descriptive error when unset or blank.
+func requireURLEnv(kind string, urlEnv *string) (string, error) {
+	// Reject specs that omit urlEnv entirely for remote backends.
+	if urlEnv == nil || strings.TrimSpace(*urlEnv) == "" {
+		return "", fmt.Errorf("storage backend %q requires urlEnv to be configured", kind)
+	}
+	envName := strings.TrimSpace(*urlEnv)
+	dsn := strings.TrimSpace(os.Getenv(envName))
+	// Fail closed rather than degrading durable storage silently to in-memory.
+	if dsn == "" {
+		return "", fmt.Errorf("storage backend %q requires non-empty env var %s", kind, envName)
+	}
+	return dsn, nil
+}
+
+// resolveSQLitePath picks spec.Path, then the value of spec.URLEnv, falling back to fallbackPath.
+func resolveSQLitePath(spec *agentir.StorageBackendSpec, fallbackPath string) string {
+	// Prefer an explicit filesystem path when declared in IR.
+	if spec.Path != nil && strings.TrimSpace(*spec.Path) != "" {
+		return strings.TrimSpace(*spec.Path)
+	}
+	// Accept URLEnv for SQLite paths or :memory: URIs when Path is omitted.
+	if dsn := resolveURLEnv(spec.URLEnv); dsn != "" {
+		return dsn
+	}
+	return fallbackPath
 }
 
 // resolveURLEnv looks up the connection DSN named by an optional IR env variable reference.
@@ -44,5 +79,5 @@ func resolveURLEnv(urlEnv *string) string {
 	if urlEnv == nil || strings.TrimSpace(*urlEnv) == "" {
 		return ""
 	}
-	return strings.TrimSpace(os.Getenv(*urlEnv))
+	return strings.TrimSpace(os.Getenv(strings.TrimSpace(*urlEnv)))
 }

@@ -767,7 +767,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("go"), "Go is required to build native launchers")
     def test_native_smoke_builds_only_the_selected_launcher(self):
-        """A native build emits one real executable rather than rebuilding six targets."""
+        """A native build emits one target's pack launcher and offline build inputs."""
         platform = subprocess.check_output(["go", "env", "GOOS", "GOARCH"], text=True).splitlines()
         with tempfile.TemporaryDirectory() as directory:
             destination = Path(directory)
@@ -778,8 +778,13 @@ class ReleaseWorkflowTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual([path.name for path in destination.iterdir()], ["agent_" + "_".join(platform)])
-            executable = next(destination.iterdir())
-            self.assertGreater(executable.stat().st_size, 1000)
+            suffix = ".exe" if platform[0] == "windows" else ""
+            with zipfile.ZipFile(next(destination.iterdir())) as bundle:
+                for name in ("pack", "compile" + suffix, "link" + suffix):
+                    self.assertGreater(bundle.getinfo(name).file_size, 1000)
+                packages = json.loads(bundle.read("packages.json"))
+                self.assertTrue(any(item.get("files") for item in packages))
+                self.assertTrue(any(item["object"] in bundle.namelist() for item in packages))
 
     def test_goreleaser_embeds_the_versioned_wheel_before_go_build(self):
         """Release builds carry the resolver, native agent launcher, and matching wheel."""
@@ -799,11 +804,11 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(config["release"]["mode"], "keep-existing")
         self.assertEqual(
             config["release"]["extra_files"],
-            [{"glob": "internal/runtimewheel/assets/harnest-*.whl"}],
+            [{"glob": "internal/runtimewheel/assets/harnest*.whl"}],
         )
         self.assertEqual(
             config["checksum"]["extra_files"],
-            [{"glob": "internal/runtimewheel/assets/harnest-*.whl"}],
+            [{"glob": "internal/runtimewheel/assets/harnest*.whl"}],
         )
         self.assertNotIn("github", config["release"])
         self.assertEqual(config["archives"][0]["ids"], ["harnest"])
@@ -861,6 +866,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 )
                 metadata_text = archive.read(metadata_path).decode("utf-8")
                 assistant = json.loads(archive.read("harnest_builder/_assistant/harnest-manifest.json"))
+            self._assert_adapter_wheels(wheel, snapshot_version)
             self._assert_bundled_provider_imports(wheel)
             self._assert_runtime_sdk_split(wheel, snapshot_version)
 
@@ -905,6 +911,32 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(str(studio_pin.specifier), "==" + assistant["framework"]["version"])
         self.assertTrue(studio_pin.marker.evaluate({"extra": "studio"}))
 
+    def _assert_adapter_wheels(self, wheel: Path, version: str) -> None:
+        """Require disjoint file ownership, declared provider constraints and exact snapshot pins."""
+        with zipfile.ZipFile(wheel) as sdk:
+            manifest = json.loads(sdk.read("harnest/frameworks/wheels.json"))
+            owned = set(sdk.namelist())
+            requirements = distribution_requirements(sdk.read(f"harnest-{version}.dist-info/METADATA").decode())
+            specs = [json.loads(sdk.read(path)) for path in owned if path.endswith("/framework.json")]
+        self.assertEqual(len(manifest), len(specs))
+        self.assertGreater(len(specs), 0)
+        for spec in specs:
+            name = "harnest-" + spec["install_extra"]
+            filename = f"{name.replace('-', '_')}-{version}-py3-none-any.whl"
+            companion = wheel.parent / filename
+            self.assertEqual(manifest[filename], hashlib.sha256(companion.read_bytes()).hexdigest())
+            self.assertEqual(requirements[name], "==" + version)
+            with zipfile.ZipFile(companion) as adapter:
+                self.assertTrue(owned.isdisjoint(adapter.namelist()))
+                self.assertIn(f"harnest/frameworks/{spec['name']}/adapter.py", adapter.namelist())
+                owned.update(adapter.namelist())
+                metadata = next(path for path in adapter.namelist() if path.endswith(".dist-info/METADATA"))
+                dependencies = distribution_requirements(adapter.read(metadata).decode())
+            self.assertEqual(dependencies["harnest"], "==" + version)
+            for value in spec["requirements"] + spec.get("mcp_requirements", []):
+                requirement = Requirement(value)
+                self.assertEqual(dependencies[requirement.name], str(requirement.specifier))
+
     def _assert_runtime_sdk_split(self, wheel: Path, version: str) -> None:
         """Exercise the native pack probe against a real wheel and verify the compiler handoff."""
         packages = wheel.parent / "packages"
@@ -936,6 +968,18 @@ class ReleaseWorkflowTests(unittest.TestCase):
         script = textwrap.dedent("""
             import sys
             sys.path.insert(0, sys.argv[1])
+            from harnest.frameworks import registry
+            from harnest.frameworks.base import FrameworkDependencyError
+            from harnest.agent import Agent
+            assert Agent(name="demo", model="local")
+            assert not list(registry.iter_probe_adapters())
+            for name in registry.default_adapter_names():
+                try:
+                    registry.get_framework(name)
+                except FrameworkDependencyError as error:
+                    assert f"harnest[{name}]" in str(error)
+                else:
+                    raise AssertionError(f"unexpected adapter in SDK wheel: {name}")
             import harnest_postgres
             import harnest_redis
             from harnest.durability import LeasedDurabilityStore
@@ -1037,7 +1081,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("install_directory=$existing_directory", installer)
         self.assertIn("replaced the legacy Python launcher", installer)
         self.assertIn("harnest init my-agent --framework adk", installer)
-        self.assertIn("harnest env sync .", installer)
+        self.assertNotIn("harnest env sync .", installer)
         self.assertNotIn("%s init my-agent", installer)
         self.assertIn("managed internally by Harnest", installer)
         self.assertIn("does not require a preinstalled Python", readme)
@@ -1061,7 +1105,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
             return any(value.startswith(prefix) for value in requirements)
 
         # Core dependencies must not unconditionally pull optional protocol or telemetry stacks.
-        for package in ("a2a-sdk", "croniter", "opentelemetry-", "asyncpg", "redis"):
+        for package in ("a2a-sdk", "croniter", "opentelemetry-", "asyncpg", "redis",
+                        "litellm", "fastapi", "uvicorn", "jsonschema", "google-adk", "langgraph", "harnest-"):
             self.assertFalse(
                 has_prefix(core_dependencies, package),
                 f"unexpected core dependency prefix {package}",

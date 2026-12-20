@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 )
 
@@ -36,25 +37,48 @@ const (
 // Definition is one declared unit. Build it with Tool, Task, Cron, Hook, or
 // HookFunc and configure it with the chained option methods.
 type Definition struct {
-	kind        Kind
-	description string
-	approval    string
-	endOnDeny   bool
-	durable     bool
-	timeout     time.Duration
-	queue       string
-	maxRetries  int
-	schedule    string
-	inputType   reflect.Type
-	handler     func(*Ctx, json.RawMessage) (any, error)
-	resume      func(*Ctx, Resumption) (any, error)
-	problems    []string
+	kind                   Kind
+	description            string
+	approval               string
+	endOnDeny              bool
+	durable                bool
+	timeout                time.Duration
+	clientTool             bool
+	permission             string
+	privateInput           bool
+	approvalTimeoutSeconds int
+	clientToolTimeoutSecs  int
+	queue                  string
+	maxRetries             int
+	schedule               string
+	inputType              reflect.Type
+	handler                func(*Ctx, json.RawMessage) (any, error)
+	resume                 func(*Ctx, Resumption) (any, error)
+	problems               []string
 }
 
 // Tool declares a model-callable tool. In must be a struct; its exported
 // fields and json tags become the tool's input schema.
 func Tool[In any](run func(*Ctx, In) (any, error)) *Definition {
 	return typed(KindTool, run)
+}
+
+// WithClientTool declares a schema-only client-hosted tool whose execution
+// runs in the caller or browser session rather than inside this unit binary.
+func WithClientTool[In any]() *Definition {
+	definition := &Definition{
+		kind:       KindTool,
+		clientTool: true,
+		inputType:  reflect.TypeOf((*In)(nil)).Elem(),
+	}
+	// Require object-shaped inputs matching the unit protocol schema contract.
+	if !validInputType(KindTool, definition.inputType) {
+		definition.problem(fmt.Sprintf("tool input must be a struct, got %s", definition.inputType))
+	}
+	definition.handler = func(_ *Ctx, _ json.RawMessage) (any, error) {
+		return nil, fmt.Errorf("client tool must be executed by the client session")
+	}
+	return definition
 }
 
 // Task declares a queued task with the default queue and three retries.
@@ -166,6 +190,62 @@ func (d *Definition) Timeout(limit time.Duration) *Definition {
 		d.problem("Timeout must be positive")
 	}
 	d.timeout = limit
+	return d
+}
+
+// requireToolKind records a declaration problem when a tool-only option is applied to another kind.
+func (d *Definition) requireToolKind(optionName string) {
+	// Only model-callable tools support client-tool, permission, and timeout options.
+	if d.kind != KindTool {
+		d.problem(optionName + " is only available on tools")
+	}
+}
+
+// ClientTool marks this tool as hosted by the client/browser session rather than the server worker.
+func (d *Definition) ClientTool() *Definition {
+	d.requireToolKind("ClientTool")
+	d.clientTool = true
+	return d
+}
+
+// Permission declares the Agent Runtime Principal permission required to expose and execute this tool.
+func (d *Definition) Permission(perm string) *Definition {
+	d.requireToolKind("Permission")
+	trimmed := strings.TrimSpace(perm)
+	// Reject blank permission names so access control never silently becomes unrestricted.
+	if trimmed == "" {
+		d.problem("Permission must be non-empty")
+	}
+	d.permission = trimmed
+	return d
+}
+
+// PrivateInput marks this tool as collecting one-shot private client input excluded from durable history.
+func (d *Definition) PrivateInput() *Definition {
+	d.requireToolKind("PrivateInput")
+	d.privateInput = true
+	return d
+}
+
+// ApprovalTimeout sets the TTL in seconds for pending human approval waits on this tool.
+func (d *Definition) ApprovalTimeout(seconds int) *Definition {
+	d.requireToolKind("ApprovalTimeout")
+	// Reject non-positive approval timeouts during describe validation.
+	if seconds <= 0 {
+		d.problem("ApprovalTimeout must be positive")
+	}
+	d.approvalTimeoutSeconds = seconds
+	return d
+}
+
+// ClientToolTimeout sets the TTL in seconds for pending client-hosted tool execution waits.
+func (d *Definition) ClientToolTimeout(seconds int) *Definition {
+	d.requireToolKind("ClientToolTimeout")
+	// Reject non-positive client-tool timeouts during describe validation.
+	if seconds <= 0 {
+		d.problem("ClientToolTimeout must be positive")
+	}
+	d.clientToolTimeoutSecs = seconds
 	return d
 }
 

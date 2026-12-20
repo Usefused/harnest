@@ -26,6 +26,7 @@ type Engine struct {
 	nodes     map[string]contract.Runnable
 	store     contract.SessionStore
 	edgesOut  map[string][]agentir.GraphEdgeSpec
+	edgesIn   map[string][]string
 	ancestors map[string]map[string]struct{}
 }
 
@@ -45,6 +46,7 @@ type graphCheckpoint struct {
 	PendingSuspended []pendingNodeSuspend `json:"pending_suspended,omitempty"`
 	State            map[string]any       `json:"state"`
 	StateDelta       map[string]any       `json:"state_delta"`
+	NodeOutputs      map[string]any       `json:"node_outputs,omitempty"`
 	LastText         string               `json:"last_text,omitempty"`
 	LastOutput       any                  `json:"last_output,omitempty"`
 	QueuedTargets    []string             `json:"queued_targets,omitempty"`
@@ -66,12 +68,14 @@ func NewEngine(cfg Config) (*Engine, error) {
 		return nil, err
 	}
 	edgesOut := buildAdjacency(cfg.Spec.Edges)
+	edgesIn := buildIncoming(cfg.Spec.Edges)
 	ancestors := computeAncestors(cfg.Spec.Nodes, edgesOut)
 	return &Engine{
 		spec:      cfg.Spec,
 		nodes:     cfg.Nodes,
 		store:     cfg.Store,
 		edgesOut:  edgesOut,
+		edgesIn:   edgesIn,
 		ancestors: ancestors,
 	}, nil
 }
@@ -93,6 +97,7 @@ func (e *Engine) Run(ctx context.Context, req contract.RunRequest, emit contract
 		principal:     req.Principal,
 		state:         initialState,
 		stateDelta:    map[string]any{},
+		nodeOutputs:   map[string]any{},
 		originalInput: req.Input,
 		lastOutput:    req.Input,
 		queued:        toSet(startTargets),
@@ -181,6 +186,7 @@ type execState struct {
 	principal     contract.Principal
 	state         map[string]any
 	stateDelta    map[string]any
+	nodeOutputs   map[string]any
 	lastText      string
 	lastOutput    any
 	originalInput any
@@ -261,15 +267,16 @@ func (e *Engine) executeBatch(ctx context.Context, st *execState, batch []string
 // runSingleNode executes either a built-in join pass-through or a bound node Runnable.
 func (e *Engine) runSingleNode(ctx context.Context, st *execState, nodeID string) nodeOutcome {
 	emitGraphEvent(st.emit, "graph.node.started", map[string]any{"node": nodeID})
-	// Join nodes act as deterministic convergence barriers without invoking an external Runnable.
+	// Join nodes act as deterministic convergence barriers collecting incoming branch outputs by node name.
 	if e.isJoinNode(nodeID) {
+		joined := e.collectJoinOutputs(st, nodeID)
 		emitGraphEvent(st.emit, "graph.node.completed", map[string]any{"node": nodeID, "kind": "join"})
 		return nodeOutcome{
 			NodeID: nodeID,
 			Result: contract.RunResult{
 				Status: contract.StatusDone,
 				Text:   st.lastText,
-				Output: st.lastOutput,
+				Output: joined,
 			},
 		}
 	}
@@ -281,13 +288,29 @@ func (e *Engine) runSingleNode(ctx context.Context, st *execState, nodeID string
 	if inputVal == nil {
 		inputVal = st.originalInput
 	}
+	spec := e.spec.Nodes[nodeID]
+	meta := map[string]any{
+		"graph_name":       e.spec.Name,
+		"node_id":          nodeID,
+		"node_kind":        spec.Kind,
+		"state":            cloneMap(st.state),
+		"upstream_outputs": cloneMap(st.nodeOutputs),
+	}
+	nodeEmit := st.emit
+	// Supply structured state/input/event envelope metadata and message-to-delta emission for unit nodes.
+	if spec.Kind == "unit" {
+		meta["input"] = inputVal
+		meta["event"] = map[string]any{"type": "graph.node.run", "node": nodeID, "run_id": st.runID}
+		nodeEmit = wrapUnitEmitter(st.emit, nodeID)
+	}
 	res, err := runnable.Run(ctx, contract.RunRequest{
 		RunID:     fmt.Sprintf("%s_%s", st.runID, nodeID),
 		SessionID: childSessionID(st.sessionID, nodeID),
 		Input:     inputVal,
 		State:     cloneMap(st.state),
+		Metadata:  meta,
 		Principal: st.principal,
-	}, st.emit)
+	}, nodeEmit)
 	if err == nil {
 		emitGraphEvent(st.emit, "graph.node.completed", map[string]any{"node": nodeID, "status": res.Status})
 	}
@@ -327,23 +350,94 @@ func (e *Engine) processBatchOutcomes(ctx context.Context, st *execState, outcom
 	return false, contract.RunResult{}, nil
 }
 
-// applyCompletedNode merges a node's StateDelta in deterministic order and enqueues routed targets.
+// applyCompletedNode merges a node's StateDelta (and unit output state_delta) in deterministic order and enqueues routed targets.
 func (e *Engine) applyCompletedNode(st *execState, nodeID string, res contract.RunResult) {
+	// Merge explicit StateDelta first, then any structured state_delta returned inside a unit Output envelope.
 	for k, v := range res.StateDelta {
 		st.state[k] = v
 		st.stateDelta[k] = v
 	}
-	if res.Text != "" {
-		st.lastText = res.Text
+	finalOut, finalText := unwrapUnitEnvelope(st.emit, nodeID, res.Output, res.Text)
+	if outMap, ok := res.Output.(map[string]any); ok {
+		if nestedDelta, ok := outMap["state_delta"].(map[string]any); ok {
+			for k, v := range nestedDelta {
+				st.state[k] = v
+				st.stateDelta[k] = v
+			}
+		}
 	}
-	if res.Output != nil {
-		st.lastOutput = res.Output
-	} else if res.Text != "" {
-		st.lastOutput = res.Text
+	// Update lastText only when the node produced explicit final text rather than a streaming message chunk.
+	if finalText != "" {
+		st.lastText = finalText
 	}
-	routeLabel := extractRouteLabel(res)
-	for _, target := range e.routedTargets(nodeID, routeLabel) {
+	if finalOut != nil {
+		st.lastOutput = finalOut
+	} else if finalText != "" {
+		st.lastOutput = finalText
+	}
+	// Record each completed node's final output so downstream Join nodes build a branch-keyed result map.
+	st.nodeOutputs[nodeID] = nodeResultValueWithFinal(finalOut, finalText, res.StateDelta)
+	routeVal := extractRouteValue(res)
+	for _, target := range e.routedTargets(nodeID, routeVal) {
 		st.queued[target] = struct{}{}
+	}
+}
+
+// unwrapUnitEnvelope emits text.delta for streaming "message" / "event.message" fields without overwriting final output/text.
+func unwrapUnitEnvelope(emit contract.EmitFunc, nodeID string, out any, text string) (any, string) {
+	outMap, ok := out.(map[string]any)
+	// Pass non-map outputs straight through unchanged.
+	if !ok {
+		return out, text
+	}
+	msg := extractEnvelopeMessage(outMap)
+	if msg != "" {
+		emitGraphEvent(emit, "text.delta", map[string]any{"text": msg, "node": nodeID})
+	}
+	finalOut := out
+	// Prefer explicit envelope "output" when separate from a streaming message field.
+	if v, hasOut := outMap["output"]; hasOut && v != nil {
+		finalOut = v
+	}
+	finalText := text
+	// Preserve explicit envelope "text" as final text when present.
+	if t, ok := outMap["text"].(string); ok && t != "" {
+		finalText = t
+		// Avoid leaking the raw envelope map into lastOutput when only "text" carries the final value.
+		if _, hasOut := outMap["output"]; !hasOut && msg != "" {
+			finalOut = nil
+		}
+	}
+	return finalOut, finalText
+}
+
+// extractEnvelopeMessage reads streaming text from "message" or nested "event.message" inside a unit envelope.
+func extractEnvelopeMessage(outMap map[string]any) string {
+	if msg, ok := outMap["message"].(string); ok && msg != "" {
+		return msg
+	}
+	if evMap, ok := outMap["event"].(map[string]any); ok {
+		if msg, ok := evMap["message"].(string); ok && msg != "" {
+			return msg
+		}
+	}
+	return ""
+}
+
+// wrapUnitEmitter converts streamed unit "message" / "event.message" events into canonical text.delta events.
+func wrapUnitEmitter(emit contract.EmitFunc, nodeID string) contract.EmitFunc {
+	// Skip wrapping when no emitter callback was supplied.
+	if emit == nil {
+		return nil
+	}
+	return func(ev contract.StreamEvent) {
+		if ev.Type == "message" || ev.Type == "event.message" {
+			if msg := extractEnvelopeMessage(ev.Data); msg != "" {
+				emit(contract.StreamEvent{Type: "text.delta", Data: map[string]any{"text": msg, "node": nodeID}})
+				return
+			}
+		}
+		emit(ev)
 	}
 }
 
@@ -358,6 +452,7 @@ func (e *Engine) suspendGraph(ctx context.Context, st *execState, nodeID string,
 		PendingSuspended: pending,
 		State:            st.state,
 		StateDelta:       st.stateDelta,
+		NodeOutputs:      st.nodeOutputs,
 		LastText:         st.lastText,
 		LastOutput:       st.lastOutput,
 		QueuedTargets:    sortedKeys(st.queued),
@@ -408,27 +503,37 @@ func (e *Engine) clearCheckpoint(ctx context.Context, st *execState) {
 	_ = e.store.PutSession(ctx, rec)
 }
 
-// finishGraph upserts final state, clears any checkpoint, and returns the aggregated graph RunResult.
+// finishGraph validates optional GraphSpec.OutputSchema, clears checkpoints, and returns the final RunResult.
 func (e *Engine) finishGraph(ctx context.Context, st *execState) (contract.RunResult, error) {
+	validatedOut, err := validateGraphOutput(e.spec.OutputSchema, st.lastOutput, st.lastText)
 	e.clearCheckpoint(ctx, st)
+	// Fail cleanly when final graph output violates the declared outputSchema.
+	if err != nil {
+		return contract.RunResult{
+			Status:       contract.StatusFailed,
+			ErrorCode:    "invalid_output",
+			ErrorMessage: err.Error(),
+			StateDelta:   st.stateDelta,
+		}, nil
+	}
 	return contract.RunResult{
 		Status:     contract.StatusDone,
 		Text:       st.lastText,
-		Output:     st.lastOutput,
+		Output:     validatedOut,
 		StateDelta: st.stateDelta,
 	}, nil
 }
 
-// routedTargets returns sorted target node IDs reachable from source given routeLabel.
-func (e *Engine) routedTargets(source, routeLabel string) []string {
+// routedTargets returns sorted target node IDs reachable from source given typed routeVal.
+func (e *Engine) routedTargets(source string, routeVal any) []string {
 	var targets []string
 	for _, edge := range e.edgesOut[source] {
 		// Ignore explicit terminal marker END when concluding a branch.
 		if edge.Target == "END" {
 			continue
 		}
-		// Unconditional edges always fire; conditional edges fire only on exact route match.
-		if edge.Route == nil || *edge.Route == "" || *edge.Route == routeLabel {
+		// Match typed routes (string, bool, numeric, slice/tuple) via EdgeSpec.MatchRoute.
+		if edge.MatchRoute(routeVal) {
 			targets = append(targets, edge.Target)
 		}
 	}
@@ -436,7 +541,7 @@ func (e *Engine) routedTargets(source, routeLabel string) []string {
 	return targets
 }
 
-// resolveNodeRunnable finds the bound Runnable for a graph node via its Ref or node ID.
+// resolveNodeRunnable finds the bound Runnable for agent, unit, external_loop, or remote_a2a nodes via ID or Ref.
 func (e *Engine) resolveNodeRunnable(nodeID string) (contract.Runnable, error) {
 	spec, ok := e.spec.Nodes[nodeID]
 	if !ok {
@@ -521,6 +626,7 @@ func restoreExecState(cp graphCheckpoint, req contract.ResumeRequest, emit contr
 		principal:     principal,
 		state:         cloneMap(cp.State),
 		stateDelta:    cloneMap(cp.StateDelta),
+		nodeOutputs:   cloneMap(cp.NodeOutputs),
 		lastText:      cp.LastText,
 		lastOutput:    cp.LastOutput,
 		originalInput: cp.OriginalInput,
@@ -615,6 +721,55 @@ func buildAdjacency(edges []agentir.GraphEdgeSpec) map[string][]agentir.GraphEdg
 	return out
 }
 
+// buildIncoming maps each target node ID to its sorted unique incoming source node names.
+func buildIncoming(edges []agentir.GraphEdgeSpec) map[string][]string {
+	sets := make(map[string]map[string]struct{})
+	for _, e := range edges {
+		// Ignore synthetic START/END markers when building branch result maps.
+		if e.Source == "START" || e.Target == "END" {
+			continue
+		}
+		if sets[e.Target] == nil {
+			sets[e.Target] = make(map[string]struct{})
+		}
+		sets[e.Target][e.Source] = struct{}{}
+	}
+	in := make(map[string][]string, len(sets))
+	for target, srcSet := range sets {
+		in[target] = sortedKeys(srcSet)
+	}
+	return in
+}
+
+// collectJoinOutputs gathers results from all executed incoming branch nodes keyed by node name.
+func (e *Engine) collectJoinOutputs(st *execState, joinID string) map[string]any {
+	joined := make(map[string]any)
+	for _, src := range e.edgesIn[joinID] {
+		// Include only incoming branches that actually executed so skipped routes stay omitted.
+		if val, ok := st.nodeOutputs[src]; ok {
+			joined[src] = val
+		}
+	}
+	return joined
+}
+
+// nodeResultValueWithFinal picks the canonical output payload stored for a completed graph node.
+func nodeResultValueWithFinal(output any, text string, stateDelta map[string]any) any {
+	// Prefer explicit structured Output when present.
+	if output != nil {
+		return output
+	}
+	// Fall back to assistant text when no structured Output was returned.
+	if text != "" {
+		return text
+	}
+	// Expose StateDelta for side-effect-only nodes that return neither Output nor Text.
+	if len(stateDelta) > 0 {
+		return cloneMap(stateDelta)
+	}
+	return nil
+}
+
 // computeAncestors precomputes transitive predecessor sets for every node in the DAG.
 func computeAncestors(nodes map[string]agentir.GraphNodeSpec, edgesOut map[string][]agentir.GraphEdgeSpec) map[string]map[string]struct{} {
 	anc := make(map[string]map[string]struct{}, len(nodes))
@@ -650,20 +805,32 @@ func markReachableAncestors(start string, edgesOut map[string][]agentir.GraphEdg
 	}
 }
 
-// extractRouteLabel determines the route label produced by a completed node.
-func extractRouteLabel(res contract.RunResult) string {
-	if r, ok := res.StateDelta["route"].(string); ok && r != "" {
+// extractRouteValue determines the typed route value (string, bool, number, or slice/tuple) produced by a completed node.
+func extractRouteValue(res contract.RunResult) any {
+	if r, ok := readRouteField(res.StateDelta); ok {
 		return r
 	}
 	if m, ok := res.Output.(map[string]any); ok {
-		if r, ok := m["route"].(string); ok && r != "" {
+		if r, ok := readRouteField(m); ok {
 			return r
 		}
 	}
-	if r, ok := res.Metadata["route"].(string); ok && r != "" {
+	if r, ok := readRouteField(res.Metadata); ok {
 		return r
 	}
 	return strings.TrimSpace(res.Text)
+}
+
+// readRouteField extracts a non-nil "route" entry, treating empty strings as unset.
+func readRouteField(m map[string]any) (any, bool) {
+	val, ok := m["route"]
+	if !ok || val == nil {
+		return nil, false
+	}
+	if s, isStr := val.(string); isStr && s == "" {
+		return nil, false
+	}
+	return val, true
 }
 
 // emitGraphEvent forwards graph lifecycle events when emit is non-nil.

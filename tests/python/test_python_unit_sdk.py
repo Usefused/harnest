@@ -549,3 +549,185 @@ def test_suspension_validation_and_closed_loop_reader() -> None:
     thread = _start_stdin_reader(io.BytesIO(b'{"v":1}\n'), loop, queue)
     thread.join(timeout=2)
     assert not thread.is_alive()
+
+
+def test_extended_host_proxies_effects_and_resume_reason(tmp_path: Path) -> None:
+    """UnitContext supports assets, credentials, tasks.defer, ui.emit, live approval, emit_ui, and resume reason."""
+    mod_file = tmp_path / "ext_units.py"
+    mod_file.write_text(
+        "from __future__ import annotations\n"
+        "from unit import UnitContext, tool\n"
+        "@tool(name='use_all', description='Exercise extended proxies.')\n"
+        "async def use_all(ctx: UnitContext, data: dict) -> dict:\n"
+        "    asset = await ctx.assets.get('a-1')\n"
+        "    uploaded = await ctx.assets.put(b'hi', mime_type='text/plain', filename='hi.txt')\n"
+        "    cred = await ctx.credentials.get('API_KEY')\n"
+        "    task = await ctx.tasks.defer('send_mail', {'to': 'a@b.com'}, queue='mail', delay_ms=50)\n"
+        "    await ctx.ui.emit({'type': 'ping'})\n"
+        "    approval = await ctx.request_approval_live('Proceed?', input={'x': 1})\n"
+        "    ctx.defer_task('follow_up', {'id': 1}, queue='q1', delay_ms=25)\n"
+        "    ctx.emit_ui({'type': 'banner', 'text': 'done'})\n"
+        "    return {'asset': asset, 'uploaded': uploaded, 'cred': cred, 'task': task, 'approval': approval}\n"
+        "def _resume(ctx: UnitContext, d: dict) -> dict:\n"
+        "    return {'approved': d['approved'], 'reason': d.get('reason', ''), 'state': d['state']}\n"
+        "@tool(name='resumable', description='Resumable tool.', on_resume=_resume)\n"
+        "def resumable(ctx: UnitContext, data: dict) -> dict:\n"
+        "    return ctx.request_approval('Need ok', {'k': 1})\n",
+        encoding="utf-8",
+    )
+    scripted = [
+        {"call": {"op": "asset.get", "args": {"asset_id": "a-1"}}, "reply": {"ok": {"id": "a-1"}}},
+        {"call": {"op": "asset.put", "args": {"mime_type": "text/plain", "filename": "hi.txt", "data_base64": "aGk="}}, "reply": {"ok": {"id": "a-2"}}},
+        {"call": {"op": "credential.get", "args": {"name": "API_KEY"}}, "reply": {"ok": {"value": "sec"}}},
+        {"call": {"op": "task.defer", "args": {"task": "send_mail", "queue": "mail", "delay_ms": 50}}, "reply": {"ok": {"task_id": "t-1"}}},
+        {"call": {"op": "ui.emit", "args": {"event": {"type": "ping"}}}, "reply": {"ok": {"emitted": True}}},
+        {"call": {"op": "approval.request", "args": {"message": "Proceed?", "input": {"x": 1}}}, "reply": {"ok": {"approved": True}}},
+    ]
+    res = _run_case_exec(
+        _worker_cmd(mod_file, use_pythonpath=True),
+        _launch_env("exec", use_pythonpath=True),
+        {
+            "name": "use_all",
+            "request": {"v": 1, "id": "ext-1", "op": "invoke", "unit": "use_all", "input": {}, "ctx": {}},
+            "host": scripted,
+        },
+    )
+    assert res["done"]["cred"] == {"value": "sec"}
+    assert res["effects"] == [
+        {"defer_task": {"task": "follow_up", "input": {"id": 1}, "queue": "q1", "delay_ms": 25}},
+        {"ui_event": {"type": "banner", "text": "done"}},
+    ]
+
+    resume_res = _run_case_exec(
+        _worker_cmd(mod_file, use_pythonpath=True),
+        _launch_env("exec", use_pythonpath=True),
+        {
+            "name": "resumable",
+            "request": {
+                "v": 1,
+                "id": "res-1",
+                "op": "resume",
+                "unit": "resumable",
+                "decision": {"approved": False, "reason": "policy"},
+                "state": {"k": 1},
+                "ctx": {},
+            },
+        },
+    )
+    assert resume_res["done"] == {"approved": False, "reason": "policy", "state": {"k": 1}}
+
+
+def test_describe_cli_mode_ast_inspection(tmp_path: Path) -> None:
+    """`python -m unit describe <dir>` inspects tools, tasks, cron, and hooks via AST without importing them."""
+    for folder, name, source in (
+        ("tools", "lookup.py", "from unit import tool\n@tool(description='Look up item.')\ndef run(ctx, query: str, limit: int = 5):\n    return {}\n"),
+        ("tasks", "email.py", "from unit import task\n@task(queue='mail', max_retries=4)\ndef send_email(ctx, to: str):\n    '''Send an email message.'''\n    return {}\n"),
+        ("cron", "cleanup.py", "from unit import cron\n@cron(schedule='0 3 * * *')\ndef run(ctx):\n    '''Clean temp files.'''\n    return {}\n"),
+        ("hooks", "guard.py", "from unit import hook\n@hook(timeout_seconds=10)\ndef before_tool(ctx, tool_name: str):\n    '''Validate tool call.'''\n    return {}\n"),
+    ):
+        subdir = tmp_path / folder
+        subdir.mkdir(exist_ok=True)
+        (subdir / name).write_text(source, encoding="utf-8")
+
+    completed = subprocess.run(
+        [sys.executable, "-m", "unit", "describe", str(tmp_path)],
+        cwd=str(ROOT),
+        env=_launch_env("exec", use_pythonpath=True),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    data = json.loads(completed.stdout)
+    assert data["v"] == 1
+    by_name = {u["name"]: u for u in data["describe"]["units"]}
+    assert set(by_name.keys()) == {"lookup", "send_email", "cleanup", "before_tool"}
+    _check_described_units(by_name)
+
+
+def _check_described_units(by_name: dict[str, Any]) -> None:
+    """Check discovered schemas and decorator options without importing the unit modules."""
+    assert by_name["lookup"]["kind"] == "tool"
+    assert by_name["lookup"]["input_schema"]["properties"] == {"query": {"type": "string"}, "limit": {"type": "integer"}}
+    assert by_name["lookup"]["decorators"] == ["tool"]
+    assert by_name["send_email"]["options"] == {"queue": "mail", "max_retries": 4}
+    assert by_name["cleanup"]["kind"] == "cron"
+    assert by_name["cleanup"]["options"] == {"schedule": "0 3 * * *"}
+    assert by_name["before_tool"]["kind"] == "hook"
+    assert by_name["before_tool"]["options"] == {"timeout_seconds": 10}
+
+
+def test_describe_app_unit_only_and_negotiation() -> None:
+    """Unit-only Python workers return app: null on describe.app and stable failure kinds on bad ops/versions."""
+    import asyncio
+    import sys as _sys
+
+    sdk_path = str(ROOT / "sdk" / "python")
+    # Ensure unit SDK package is importable without mutating permanent sys.path.
+    if sdk_path not in _sys.path:
+        _sys.path.insert(0, sdk_path)
+    from unit import tool
+    from unit.protocol import Dispatcher, KIND_UNSUPPORTED_OP, KIND_UNSUPPORTED_VERSION
+
+    @tool(name="echo", description="Echo text.")
+    def _echo(ctx: Any, data: dict[str, Any]) -> dict[str, Any]:
+        return data
+
+    dispatcher = Dispatcher({"echo": _echo})
+    app_resp = asyncio.run(dispatcher.handle_line(json.dumps({"v": 1, "id": "a-1", "op": "describe.app"}), None))
+    assert app_resp["v"] == 1
+    assert app_resp["describe"]["app"] is None
+    assert [u["name"] for u in app_resp["describe"]["units"]] == ["echo"]
+
+    plain_resp = asyncio.run(dispatcher.handle_line(json.dumps({"v": 1, "id": "d-1", "op": "describe"}), None))
+    assert "app" not in plain_resp["describe"]
+
+    bad_op = asyncio.run(dispatcher.handle_line(json.dumps({"v": 1, "id": "a-2", "op": "frobnicate"}), None))
+    assert bad_op["failed"]["kind"] == KIND_UNSUPPORTED_OP
+    assert bad_op["failed"]["retryable"] is False
+
+    bad_ver = asyncio.run(dispatcher.handle_line(json.dumps({"v": 2, "id": "a-3", "op": "describe.app"}), None))
+    assert bad_ver["failed"]["kind"] == KIND_UNSUPPORTED_VERSION
+    assert bad_ver["failed"]["retryable"] is False
+
+
+def test_describe_app_provider_sync_async_and_failures() -> None:
+    """Python describe.app supports sync and async providers and reports errors with app_description_failed."""
+    import asyncio
+    import sys as _sys
+
+    sdk_path = str(ROOT / "sdk" / "python")
+    # Ensure unit SDK package is importable during isolated test execution.
+    if sdk_path not in _sys.path:
+        _sys.path.insert(0, sdk_path)
+    from unit.protocol import Dispatcher, KIND_APP_DESCRIPTION
+
+    sample_app = {
+        "apiVersion": "harnest.dev/ir/v1",
+        "metadata": {"name": "py_app"},
+        "entrypoint": {"kind": "agent", "id": "root"},
+        "capabilities": {"phases": []},
+    }
+    sync_disp = Dispatcher({}, app_description=lambda: sample_app)
+    sync_resp = asyncio.run(sync_disp.handle_line(json.dumps({"v": 1, "id": "s-1", "op": "describe.app"}), None))
+    assert sync_resp["describe"]["app"] == sample_app
+
+    async def _async_provider() -> dict[str, Any]:
+        return sample_app
+
+    async_disp = Dispatcher({}, app_description=_async_provider)
+    async_resp = asyncio.run(async_disp.handle_line(json.dumps({"v": 1, "id": "s-2", "op": "describe.app"}), None))
+    assert async_resp["describe"]["app"] == sample_app
+
+    def _boom() -> dict[str, Any]:
+        raise RuntimeError("provider exploded")
+
+    err_disp = Dispatcher({}, app_description=_boom)
+    err_resp = asyncio.run(err_disp.handle_line(json.dumps({"v": 1, "id": "s-3", "op": "describe.app"}), None))
+    assert err_resp["failed"]["kind"] == KIND_APP_DESCRIPTION
+    assert err_resp["failed"]["retryable"] is False
+
+    bad_json_disp = Dispatcher({}, app_description=lambda: {"bad": object()})
+    bad_json_resp = asyncio.run(bad_json_disp.handle_line(json.dumps({"v": 1, "id": "s-4", "op": "describe.app"}), None))
+    assert bad_json_resp["failed"]["kind"] == KIND_APP_DESCRIPTION
+    assert bad_json_resp["failed"]["retryable"] is False
+

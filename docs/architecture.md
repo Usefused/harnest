@@ -41,7 +41,7 @@ authoring namespace:
 spec:
   entrypoint: agent:root_agent
   framework:
-    name: adk          # adk | langgraph
+    name: adk          # adk | langgraph | harnest (beta native Go loop via agent-ir.json)
     mode: managed      # managed | advanced; omitted means managed
 ```
 

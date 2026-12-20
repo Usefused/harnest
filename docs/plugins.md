@@ -1,4 +1,6 @@
-# Plugins
+# Plugins (Retired)
+
+> **Retired.** The legacy `plugins/<name>/mcp/*.py` + `skills/` format documented below has been superseded by **Agent Plugins 1.0** in `agent-plugins/<name>/` (using `plugin.json`, optional `mcp.json`, and optional `skills/`). `harnest agent-plugins install` rejects projects that still contain a legacy `plugins/` directory; run `harnest upgrade` to migrate. See the Agent Plugins documentation in `mintlify-docs/harnest/build/agent-plugins.mdx`.
 
 `plugins/` contains reusable MCP capability bundles. A plugin keeps MCP client
 connections together with the progressive skills that tell the host agent when

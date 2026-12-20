@@ -9,10 +9,6 @@
   "$defs": {
     "componentName": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$"},
     "entrypoint": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*:[A-Za-z_][A-Za-z0-9_]*$"},
-    "yamlEntrypoint": {
-      "type": "string",
-      "pattern": "^(?!.*(?:^|/)\\.{1,2}(?:/|$))[^/:\\\\\\u0000\\r\\n]+(?:/[^/:\\\\\\u0000\\r\\n]+)*\\.ya?ml$"
-    },
     "judgeFactory": {
       "type": "object", "additionalProperties": false, "required": ["entrypoint"],
       "properties": {
@@ -45,8 +41,24 @@
           "enum": ["exec", "serve"],
           "description": "exec starts one process per call; serve keeps one process running for all calls."
         },
+        "target": {
+          "enum": ["process", "wasm"],
+          "description": "process runs an OS subprocess over sdk/protocol; wasm runs an in-process wazero module."
+        },
         "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 60 },
         "maxConcurrency": { "type": "integer", "minimum": 1, "maximum": 256, "default": 8 }
+      }
+    },
+    "storageBackend": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "enum": ["none", "memory", "sqlite", "postgres", "redis", "filesystem", "s3"]
+        },
+        "urlEnv": { "type": "string", "minLength": 1 },
+        "path": { "type": "string", "minLength": 1 }
       }
     }
   },
@@ -76,11 +88,8 @@
       "properties": {
         "enabled": { "type": "boolean", "default": true },
         "entrypoint": {
-          "anyOf": [
-            { "$ref": "#/$defs/entrypoint" },
-            { "$ref": "#/$defs/yamlEntrypoint" }
-          ],
-          "description": "Importable Python module and exported managed Agent/Graph or Agent.advanced definition in module:symbol form, or a declarative agent.yaml path."
+          "$ref": "#/$defs/entrypoint",
+          "description": "Importable Go or Python module and exported managed Agent/Graph or Agent.advanced definition in module:symbol form, or omitted for zero-code native bundles."
         },
         "framework": {
           "type": "object",
@@ -252,6 +261,45 @@
             }
           }
         },
+        "storage": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "sessions": { "$ref": "#/$defs/storageBackend" },
+            "durability": { "$ref": "#/$defs/storageBackend" },
+            "assets": { "$ref": "#/$defs/storageBackend" },
+            "memory": { "$ref": "#/$defs/storageBackend" },
+            "feedback": { "$ref": "#/$defs/storageBackend" },
+            "evals": { "$ref": "#/$defs/storageBackend" },
+            "custom": {
+              "type": "object",
+              "additionalProperties": { "$ref": "#/$defs/storageBackend" }
+            }
+          }
+        },
+        "telemetry": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "endpointEnv": { "type": "string", "minLength": 1 }
+          }
+        },
+        "auth": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": { "enum": ["anonymous", "bearer_env", "header", "jwt_jwks"] },
+            "tokenEnv": { "type": "string", "minLength": 1 },
+            "headerName": { "type": "string", "minLength": 1 },
+            "jwksUrlEnv": { "type": "string", "minLength": 1 },
+            "requiredClaims": {
+              "type": "object",
+              "additionalProperties": { "type": "string" }
+            },
+            "requirePQ": { "type": "boolean" }
+          }
+        },
         "permissions": {
           "type": "object",
           "additionalProperties": false,
@@ -282,6 +330,43 @@
                   "items": { "type": "string", "minLength": 1 }
                 }
               }
+            }
+          }
+        }
+      },
+      "if": {
+        "required": ["framework"],
+        "properties": {
+          "framework": {
+            "required": ["name"],
+            "properties": { "name": { "const": "harnest" } }
+          }
+        }
+      },
+      "then": {
+        "required": ["framework"]
+      },
+      "else": {
+        "required": ["entrypoint", "framework", "runtime"],
+        "properties": {
+          "storage": false,
+          "telemetry": false,
+          "auth": false,
+          "runtime": {
+            "required": ["version", "dependencyFile"],
+            "properties": {
+              "packaging": false
+            }
+          },
+          "units": {
+            "additionalProperties": {
+              "properties": {
+                "target": false
+              }
+            },
+            "properties": {
+              "go": { "properties": { "target": false } },
+              "node": { "properties": { "target": false } }
             }
           }
         }

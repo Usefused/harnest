@@ -24,11 +24,12 @@ otherwise.
   test only when a released journey cannot be covered reliably at a smaller
   boundary.
 
-Install `.[all,quality]` and run `make quality` before completing a Harnest
+Install `.[all,quality]` with `./packages/harnest-adk` and
+`./packages/harnest-langgraph` and run `make quality` before completing a Harnest
 source change.
 
 For release changes, preserve the single-binary invariant: GoReleaser builds
-the version-matched Python wheel and verified platform-native `uv` into the Go
+the version-matched Python SDK and adapter wheels and verified platform-native `uv` into the Go
 executable before compilation, release archives contain no sidecar wheel or
 bootstrapper, and `harnest runtime install` is the only supported bootstrap path
 for that embedded runtime.

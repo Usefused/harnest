@@ -17,11 +17,14 @@ import (
 	"harnest.dev/harnest/internal/goruntime/contract"
 )
 
-// Compile-time interface assertions for all three store implementations.
+// Compile-time interface assertions for all store implementations.
 var (
 	_ contract.SessionStore = (*MemoryStore)(nil)
+	_ contract.SessionStore = (*SQLiteStore)(nil)
 	_ contract.SessionStore = (*PostgresStore)(nil)
 	_ contract.SessionStore = (*RedisStore)(nil)
+	_ contract.MemoryStore  = (*MemoryKVStore)(nil)
+	_ contract.MemoryStore  = (*SQLiteMemoryKVStore)(nil)
 )
 
 // TestMemoryStoreCRUDJournalAndConcurrency verifies session CRUD, journal ops, isolation, and concurrency.
@@ -155,7 +158,7 @@ func assertRedisKeysAndJSON(t *testing.T, rs *RedisStore) {
 	}
 }
 
-// assertFactoryFallbacks verifies NewSessionStore safely falls back to MemoryStore when DSN is absent.
+// assertFactoryFallbacks verifies NewSessionStore defaults nil to MemoryStore and fails closed on invalid backends.
 func assertFactoryFallbacks(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
@@ -164,15 +167,24 @@ func assertFactoryFallbacks(t *testing.T) {
 		t.Fatalf("NewSessionStore nil: %v", err)
 	}
 	if _, ok := s1.(*MemoryStore); !ok {
-		t.Fatalf("expected MemoryStore fallback for nil spec")
+		t.Fatalf("expected MemoryStore for nil spec")
 	}
-	envName := "UNSET_STORAGE_DSN"
-	s2, err := NewSessionStore(ctx, &agentir.StorageBackendSpec{Kind: "postgres", URLEnv: &envName})
-	if err != nil {
-		t.Fatalf("NewSessionStore unset env: %v", err)
+	assertFactoryRejects(t, ctx, "postgres", "UNSET_POSTGRES_DSN")
+	assertFactoryRejects(t, ctx, "redis", "UNSET_REDIS_DSN")
+	if _, err := NewSessionStore(ctx, &agentir.StorageBackendSpec{Kind: "cassandra"}); err == nil {
+		t.Fatalf("expected explicit error for unknown storage kind")
 	}
-	if _, ok := s2.(*MemoryStore); !ok {
-		t.Fatalf("expected MemoryStore fallback when DSN env is empty")
+	if _, err := NewSessionStore(ctx, &agentir.StorageBackendSpec{Kind: "postgres"}); err == nil {
+		t.Fatalf("expected explicit error when postgres omits urlEnv")
+	}
+}
+
+// assertFactoryRejects ensures remote storage backends fail closed when their DSN env var is empty.
+func assertFactoryRejects(t *testing.T, ctx context.Context, kind, envName string) {
+	t.Helper()
+	t.Setenv(envName, "")
+	if _, err := NewSessionStore(ctx, &agentir.StorageBackendSpec{Kind: kind, URLEnv: &envName}); err == nil {
+		t.Fatalf("expected fail-closed error for %s with unset %s", kind, envName)
 	}
 }
 
@@ -275,6 +287,8 @@ func writeMiniRedisReply(conn net.Conn, args []string, mu *sync.Mutex, kv map[st
 		_, _ = fmt.Fprint(conn, ":1\r\n")
 	case "SREM":
 		delete(sets[args[1]], args[2])
+		_, _ = fmt.Fprint(conn, ":1\r\n")
+	case "ZADD", "ZREM":
 		_, _ = fmt.Fprint(conn, ":1\r\n")
 	case "SMEMBERS":
 		writeMiniRedisMembers(conn, sets[args[1]])

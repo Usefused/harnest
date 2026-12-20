@@ -99,7 +99,7 @@ func buildE2EDocument(t *testing.T, respURL, chatURL, anthURL, gemURL, mcpURL st
 	if err != nil {
 		t.Fatalf("os.Executable: %v", err)
 	}
-	always := "always"
+	always := agentir.StringApproval("always")
 	routeProceed := "proceed"
 	desc := "E2E Fused Agent"
 	instr := "Coordinate triage using skills, MCP tools, subagent, and structured JSON output."
@@ -162,7 +162,7 @@ func buildE2EDocument(t *testing.T, respURL, chatURL, anthURL, gemURL, mcpURL st
 			"approve_action": {
 				Name:    "approve_action",
 				Runtime: agentir.ToolRuntimeSpec{Kind: "native_go"},
-				Options: &agentir.ToolOptionsSpec{Approval: &always, Durable: true},
+				Options: &agentir.ToolOptionsSpec{Approval: always, Durable: true},
 			},
 		},
 		MCPServers: map[string]agentir.MCPServerSpec{
@@ -188,9 +188,26 @@ func buildE2EDocument(t *testing.T, respURL, chatURL, anthURL, gemURL, mcpURL st
 		},
 		Runtime: agentir.RuntimeSpec{
 			Server:    agentir.ServerRuntimeSpec{A2A: a2a, AGUI: agui},
+			AgentCard: buildE2EAgentCard(a2a),
 			Telemetry: agentir.TelemetryRuntimeSpec{Enabled: true},
 			Python:    agentir.PythonRuntimeSpec{Packaging: "none"},
 		},
+	}
+}
+
+// buildE2EAgentCard returns a card declaring JSONRPC at /a2a when A2A is enabled.
+func buildE2EAgentCard(a2a bool) map[string]any {
+	// Return nil card when A2A protocol serving is disabled.
+	if !a2a {
+		return nil
+	}
+	return map[string]any{
+		"version": "1.0.0",
+		"supportedInterfaces": []map[string]any{{
+			"url":             "http://127.0.0.1:1907/a2a",
+			"protocolBinding": "JSONRPC",
+			"protocolVersion": "1.0",
+		}},
 	}
 }
 
@@ -251,18 +268,27 @@ func assertE2EGraphSuspendResumeAndStreaming(t *testing.T, hc *http.Client, base
 	}
 	contID := extractContinuationFromSSE(t, sseText)
 
-	// Step 2: resume via POST /approvals/{id} and verify final structured JSON output and stateDelta.
-	resumed := doE2EJSON(t, hc, http.MethodPost, baseURL+"/approvals/"+contID, map[string]any{"approved": true}, http.StatusOK)
+	// Step 2: resume via POST /approvals/{id} with v0.5.1 {"decision": "approve"} and verify structured output and session state.
+	resumed := doE2EJSON(t, hc, http.MethodPost, baseURL+"/approvals/"+contID, map[string]any{"decision": "approve"}, http.StatusOK)
+	// Require completed status after human approval resume.
 	if resumed["status"] != "completed" {
 		t.Fatalf("expected completed after approval resume, got: %+v", resumed)
 	}
 	resultMap, _ := resumed["result"].(map[string]any)
-	if resultMap["status"] != "resolved" {
+	// Support both direct structured output and Join branch-keyed maps emitted by graph joins.
+	triageMap, ok := resultMap["triage"].(map[string]any)
+	if !ok {
+		triageMap = resultMap
+	}
+	// Require schema-validated structured output status="resolved".
+	if triageMap["status"] != "resolved" {
 		t.Fatalf("expected validated structured output status=resolved, got: %+v", resumed)
 	}
-	delta, _ := resumed["stateDelta"].(map[string]any)
-	if delta["preflight"] != "ok" {
-		t.Fatalf("expected preflight stateDelta propagated through join, got: %+v", delta)
+	sessAfter := doE2EJSON(t, hc, http.MethodGet, baseURL+"/sessions/e2e-sess", nil, http.StatusOK)
+	sessState, _ := sessAfter["state"].(map[string]any)
+	// Confirm preflight stateDelta propagated through graph join into persisted session state.
+	if sessState["preflight"] != "ok" {
+		t.Fatalf("expected preflight stateDelta persisted into session state, got: %+v", sessAfter)
 	}
 
 	// Step 3: verify synchronous JSON /responses also succeeds cleanly.
@@ -317,7 +343,7 @@ func assertE2EOptInProtocols(t *testing.T, hc *http.Client, enabledBaseURL strin
 		t.Fatalf("expected A2A result envelope: %+v", a2aOut)
 	}
 
-	aguiSSE := postE2ESSE(t, hc, enabledBaseURL+"/ag-ui", map[string]any{
+	aguiSSE := postE2ESSE(t, hc, enabledBaseURL+"/agui", map[string]any{
 		"threadId": "agui-t1",
 		"runId":    "agui-r1",
 		"messages": []map[string]any{{"role": "user", "content": "hi agui"}},
@@ -347,7 +373,7 @@ func assertE2EDisabledProtocols(t *testing.T, tmp string, hc *http.Client, respL
 	defer stopDisabled()
 
 	assertGetOrPost404(t, hc, http.MethodGet, disabledURL+"/.well-known/agent-card.json", nil)
-	assertGetOrPost404(t, hc, http.MethodPost, disabledURL+"/ag-ui", strings.NewReader(`{"input":"hi"}`))
+	assertGetOrPost404(t, hc, http.MethodPost, disabledURL+"/agui", strings.NewReader(`{"input":"hi"}`))
 }
 
 // assertGetOrPost404 verifies an endpoint responds with HTTP 404.
@@ -537,22 +563,27 @@ func postE2ESSE(t *testing.T, hc *http.Client, url string, body any) string {
 	return string(b)
 }
 
-// extractContinuationFromSSE parses the continuationId emitted by approval.requested in an SSE stream.
+// extractContinuationFromSSE parses the approval ID emitted by approval.requested in a v0.5.1 SSE stream.
 func extractContinuationFromSSE(t *testing.T, sseBody string) string {
 	t.Helper()
 	for _, line := range strings.Split(sseBody, "\n") {
+		// Inspect only SSE JSON data payloads.
 		if !strings.HasPrefix(line, "data: ") {
 			continue
 		}
 		var ev map[string]any
+		// Skip lines that do not decode into a JSON object.
 		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev); err != nil {
 			continue
 		}
-		if cid, ok := ev["continuationId"].(string); ok && cid != "" {
-			return cid
+		// Extract nested approval.id from v0.5.1 approval.requested frames.
+		if apr, ok := ev["approval"].(map[string]any); ok {
+			if cid, ok := apr["id"].(string); ok && cid != "" {
+				return cid
+			}
 		}
 	}
-	t.Fatalf("missing continuationId in SSE stream:\n%s", sseBody)
+	t.Fatalf("missing approval.id in SSE stream:\n%s", sseBody)
 	return ""
 }
 

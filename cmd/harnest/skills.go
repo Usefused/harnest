@@ -1,16 +1,24 @@
-// `harnest skills`: shows or installs the embedded Harnest guidance for coding agents.
+// `harnest skills`: shows or installs the embedded Harnest guidance for coding agents and manages learned skills.
 
 package main
 
 import (
+	"context"
 	"embed"
+	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
+
+	"harnest.dev/harnest/internal/agentir"
+	"harnest.dev/harnest/internal/goruntime/skills"
 )
 
 const (
@@ -98,8 +106,157 @@ func (a *application) newSkillsCommand() *cobra.Command {
 These skills cover agent authoring, authentication, Studio configuration, and UI packs.
 They are separate from the runtime skills/ directory compiled into an agent.`,
 	}
-	command.AddCommand(a.newSkillsShowCommand(), a.newSkillsInstallCommand())
+	command.AddCommand(a.newSkillsShowCommand(), a.newSkillsInstallCommand(), newSkillsLearningCommand())
 	return command
+}
+
+// skillLearningOptions carries shared CLI flags for `harnest skills learning` subcommands.
+type skillLearningOptions struct {
+	storePath  string
+	agentName  string
+	scope      string
+	subject    string
+	url        string
+	minRuns    int
+	evaluation string
+}
+
+// newSkillsLearningCommand registers `harnest skills learning` (list, approve, reject, rollback, retire).
+func newSkillsLearningCommand() *cobra.Command {
+	opts := &skillLearningOptions{}
+	cmd := &cobra.Command{
+		Use:   "learning",
+		Short: "Inspect and review learned skill candidates",
+	}
+	flags := cmd.PersistentFlags()
+	flags.StringVar(&opts.storePath, "store", filepath.Join(".harnest", "learning", "skills.json"), "path to the learned skills JSON store")
+	flags.StringVar(&opts.agentName, "agent", "", "agent name owning the learned skill catalog")
+	flags.StringVar(&opts.scope, "scope", skills.ScopeAgent, "learning scope (agent, user, team, organization)")
+	flags.StringVar(&opts.subject, "subject", "", "tenant subject for non-agent learning scopes")
+	flags.StringVar(&opts.url, "url", "", "optional base URL of a running Harnest server")
+	flags.IntVar(&opts.minRuns, "min-runs", 0, "optional override for minimum successful runs required to approve (0 uses default 5)")
+	flags.StringVar(&opts.evaluation, "evaluation", "", "evaluation gate mode: required or optional")
+	cmd.AddCommand(
+		newSkillLearningListCmd(opts),
+		newSkillLearningActionCmd(opts, "approve", "Approve a draft learned skill candidate"),
+		newSkillLearningActionCmd(opts, "reject", "Reject a draft learned skill candidate"),
+		newSkillLearningActionCmd(opts, "rollback", "Roll back to a superseded learned skill version"),
+		newSkillLearningActionCmd(opts, "retire", "Retire an active learned skill version"),
+	)
+	return cmd
+}
+
+// newSkillLearningListCmd creates the `skills learning list` subcommand.
+func newSkillLearningListCmd(opts *skillLearningOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "list",
+		Short: "List learned skill candidates",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			// Query HTTP endpoint when --url is supplied, otherwise inspect local JSON persistence.
+			if strings.TrimSpace(opts.url) != "" {
+				return proxyLearningHTTP(cmd, http.MethodGet, opts.url, "/_harnest/skills/learning")
+			}
+			rev, err := openLocalSkillReview(opts)
+			if err != nil {
+				return err
+			}
+			items, err := rev.List(cmd.Context())
+			if err != nil {
+				return err
+			}
+			return writeJSONOutput(cmd.OutOrStdout(), items)
+		},
+	}
+}
+
+// newSkillLearningActionCmd builds approve, reject, rollback, or retire subcommands sharing one dispatch helper.
+func newSkillLearningActionCmd(opts *skillLearningOptions, action, shortDesc string) *cobra.Command {
+	return &cobra.Command{
+		Use:   action + " <version>",
+		Short: shortDesc,
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			version := strings.TrimSpace(args[0])
+			// Proxy mutation to the running server when --url is provided.
+			if strings.TrimSpace(opts.url) != "" {
+				return proxyLearningHTTP(cmd, http.MethodPost, opts.url, "/_harnest/skills/learning/"+version+"/"+action)
+			}
+			rev, err := openLocalSkillReview(opts)
+			if err != nil {
+				return err
+			}
+			cand, err := applySkillLearningAction(cmd.Context(), rev, action, version)
+			if err != nil {
+				return err
+			}
+			return writeJSONOutput(cmd.OutOrStdout(), cand)
+		},
+	}
+}
+
+// openLocalSkillReview opens a durable SkillReview handle backed by opts.storePath.
+func openLocalSkillReview(opts *skillLearningOptions) (*skills.SkillReview, error) {
+	persist, err := skills.NewJSONFileLearningPersistence(opts.storePath)
+	if err != nil {
+		return nil, err
+	}
+	ls := skills.NewLearningStore(&agentir.LearningRuntimeSpec{
+		SkillsEnabled:     true,
+		Scope:             opts.scope,
+		MinSuccessfulRuns: opts.minRuns,
+		Evaluation:        opts.evaluation,
+	})
+	ls.SetAgentName(opts.agentName)
+	ls.SetPersistence(persist)
+	return ls.Review(opts.subject)
+}
+
+// applySkillLearningAction executes one lifecycle transition on rev for version.
+func applySkillLearningAction(ctx context.Context, rev *skills.SkillReview, action, version string) (skills.SkillCandidate, error) {
+	switch action {
+	case "approve":
+		return rev.Approve(ctx, version)
+	case "reject":
+		return rev.Reject(ctx, version)
+	case "rollback":
+		return rev.Rollback(ctx, version)
+	case "retire":
+		return rev.Retire(ctx, version)
+	default:
+		return skills.SkillCandidate{}, fmt.Errorf("unsupported learning action %q", action)
+	}
+}
+
+// proxyLearningHTTP forwards a learning review command to a running Harnest server endpoint.
+func proxyLearningHTTP(cmd *cobra.Command, method, baseURL, endpoint string) error {
+	target := strings.TrimRight(strings.TrimSpace(baseURL), "/") + endpoint
+	req, err := http.NewRequestWithContext(cmd.Context(), method, target, nil)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("learning api %s %s failed (%d): %s", method, target, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s\n", strings.TrimSpace(string(body)))
+	return err
+}
+
+// writeJSONOutput encodes v as indented JSON onto out.
+func writeJSONOutput(out io.Writer, v any) error {
+	enc := json.NewEncoder(out)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
 }
 
 // newSkillsShowCommand prints one explicitly selected embedded skill entrypoint.

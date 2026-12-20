@@ -97,12 +97,15 @@ func appendOptionalRuntimeExtras(extras []string, plan runtimeDependencyPlan) []
 	return extras
 }
 
-// frameworkWheelExtras names the Harnest wheel extras that install a default
-// framework. A plugin framework has no Harnest extra: the package named in
-// spec.framework.package brings its adapter and SDK (including any MCP support).
+// frameworkWheelExtras selects an official adapter or the shared runtime for third-party plugins.
+// Native authoring only needs the SDK. The plugin package owns its provider and MCP support.
 func frameworkWheelExtras(framework string, mcp bool) []string {
 	selected, ok := frameworks.Lookup(framework)
 	if !ok || selected.InstallExtra == "" {
+	// Third-party adapters may still depend on the former base runtime.
+	if framework != "" && !frameworks.IsLoop(framework) {
+		return []string{"runtime"}
+	}
 		return []string{}
 	}
 	extras := []string{selected.InstallExtra}

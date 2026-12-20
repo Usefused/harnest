@@ -33,15 +33,29 @@ type AgentConfig struct {
 // Scalar values retain exact environment references; the server decoder owns
 // their type/range validation and resolves references only at runtime startup.
 type AgentServerSettings struct {
-	A2A             any                      `yaml:"a2a,omitempty" json:"a2a,omitempty"`
-	AGUI            any                      `yaml:"agui,omitempty" json:"agui,omitempty"`
-	FrameworkServer any                      `yaml:"frameworkServer,omitempty" json:"frameworkServer,omitempty"`
-	OpenAPI         any                      `yaml:"openapi,omitempty" json:"openapi,omitempty"`
-	Live            any                      `yaml:"live,omitempty" json:"live,omitempty"`
-	AgentPrincipal  any                      `yaml:"agentPrincipal,omitempty" json:"agentPrincipal,omitempty"`
-	HTTP            *AgentHTTPSettings       `yaml:"http,omitempty" json:"http,omitempty"`
-	Limits          *AgentServerLimits       `yaml:"limits,omitempty" json:"limits,omitempty"`
-	Playground      *AgentPlaygroundSettings `yaml:"playground,omitempty" json:"playground,omitempty"`
+	A2A                   any                      `yaml:"a2a,omitempty" json:"a2a,omitempty"`
+	AGUI                  any                      `yaml:"agui,omitempty" json:"agui,omitempty"`
+	FrameworkServer       any                      `yaml:"frameworkServer,omitempty" json:"frameworkServer,omitempty"`
+	OpenAPI               any                      `yaml:"openapi,omitempty" json:"openapi,omitempty"`
+	Live                  any                      `yaml:"live,omitempty" json:"live,omitempty"`
+	AgentPrincipal        any                      `yaml:"agentPrincipal,omitempty" json:"agentPrincipal,omitempty"`
+	Host                  any                      `yaml:"host,omitempty" json:"host,omitempty"`
+	Port                  any                      `yaml:"port,omitempty" json:"port,omitempty"`
+	AllowRemote           any                      `yaml:"allowRemote,omitempty" json:"allowRemote,omitempty"`
+	MaxConcurrentRequests any                      `yaml:"maxConcurrentRequests,omitempty" json:"maxConcurrentRequests,omitempty"`
+	HTTP                  *AgentHTTPSettings       `yaml:"http,omitempty" json:"http,omitempty"`
+	Limits                *AgentServerLimits       `yaml:"limits,omitempty" json:"limits,omitempty"`
+	Playground            *AgentPlaygroundSettings `yaml:"playground,omitempty" json:"playground,omitempty"`
+	TLS                   *ServerTLSSpec           `yaml:"tls,omitempty" json:"tls,omitempty"`
+}
+
+// ServerTLSSpec carries optional server TLS certificate, key, and mTLS settings.
+// Scalar fields preserve exact environment references for runtime resolution.
+type ServerTLSSpec struct {
+	CertFile   any `yaml:"certFile,omitempty" json:"certFile,omitempty"`
+	KeyFile    any `yaml:"keyFile,omitempty" json:"keyFile,omitempty"`
+	CACerts    any `yaml:"caCerts,omitempty" json:"caCerts,omitempty"`
+	ClientAuth any `yaml:"clientAuth,omitempty" json:"clientAuth,omitempty"`
 }
 
 type AgentHTTPSettings struct {
@@ -78,6 +92,43 @@ type AgentConfigSpec struct {
 	Permissions Permissions       `yaml:"permissions,omitempty" json:"permissions,omitempty"`
 	Learning    *AgentLearning    `yaml:"learning,omitempty" json:"learning,omitempty"`
 	Units       CompiledUnits     `yaml:"units,omitempty" json:"units,omitempty"`
+	Storage     *StorageSettings  `yaml:"storage,omitempty" json:"storage,omitempty"`
+	Telemetry   *TelemetryConfig  `yaml:"telemetry,omitempty" json:"telemetry,omitempty"`
+	Auth        *AuthSettings     `yaml:"auth,omitempty" json:"auth,omitempty"`
+}
+
+// StorageSettings declares language-neutral storage backends directly in config.yaml.
+type StorageSettings struct {
+	Sessions   *StorageBackendConfig           `yaml:"sessions,omitempty" json:"sessions,omitempty"`
+	Durability *StorageBackendConfig           `yaml:"durability,omitempty" json:"durability,omitempty"`
+	Assets     *StorageBackendConfig           `yaml:"assets,omitempty" json:"assets,omitempty"`
+	Memory     *StorageBackendConfig           `yaml:"memory,omitempty" json:"memory,omitempty"`
+	Feedback   *StorageBackendConfig           `yaml:"feedback,omitempty" json:"feedback,omitempty"`
+	Evals      *StorageBackendConfig           `yaml:"evals,omitempty" json:"evals,omitempty"`
+	Custom     map[string]StorageBackendConfig `yaml:"custom,omitempty" json:"custom,omitempty"`
+}
+
+// StorageBackendConfig configures one declarative storage backend without requiring Python.
+type StorageBackendConfig struct {
+	Kind   string `yaml:"kind" json:"kind"`
+	URLEnv string `yaml:"urlEnv,omitempty" json:"urlEnv,omitempty"`
+	Path   string `yaml:"path,omitempty" json:"path,omitempty"`
+}
+
+// TelemetryConfig enables OpenTelemetry export using an env-referenced OTLP endpoint.
+type TelemetryConfig struct {
+	Enabled     bool   `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	EndpointEnv string `yaml:"endpointEnv,omitempty" json:"endpointEnv,omitempty"`
+}
+
+// AuthSettings configures built-in authentication on the native HTTP server.
+type AuthSettings struct {
+	Mode           string            `yaml:"mode,omitempty" json:"mode,omitempty"`
+	TokenEnv       string            `yaml:"tokenEnv,omitempty" json:"tokenEnv,omitempty"`
+	HeaderName     string            `yaml:"headerName,omitempty" json:"headerName,omitempty"`
+	JWKSURLEnv     string            `yaml:"jwksUrlEnv,omitempty" json:"jwksUrlEnv,omitempty"`
+	RequiredClaims map[string]string `yaml:"requiredClaims,omitempty" json:"requiredClaims,omitempty"`
+	RequirePQ      bool              `yaml:"requirePQ,omitempty" json:"requirePQ,omitempty"`
 }
 
 // CompiledUnits configures how Harnest runs tools, tasks, and cron jobs written
@@ -95,7 +146,9 @@ type CompiledUnitProcess struct {
 	SourceDir string   `yaml:"sourceDir,omitempty" json:"sourceDir,omitempty"`
 	// Mode is exec (one process per call) or serve (one long-lived process
 	// shared by calls). Go defaults to exec and Node to serve.
-	Mode           string `yaml:"mode,omitempty" json:"mode,omitempty"`
+	Mode string `yaml:"mode,omitempty" json:"mode,omitempty"`
+	// Target selects OS subprocess execution (process) or in-process wazero (wasm).
+	Target         string `yaml:"target,omitempty" json:"target,omitempty"`
 	TimeoutSeconds int    `yaml:"timeoutSeconds,omitempty" json:"timeoutSeconds,omitempty"`
 	MaxConcurrency int    `yaml:"maxConcurrency,omitempty" json:"maxConcurrency,omitempty"`
 }
@@ -114,13 +167,15 @@ type AgentFramework struct {
 	Package string `yaml:"package,omitempty" json:"package,omitempty"`
 }
 
-// EffectiveName returns the framework name, defaulting to "harnest" when omitted.
-func (f AgentFramework) EffectiveName() string {
-	// Default omitted framework selection to the native Go Harnest loop.
-	if f.Name == "" {
-		return "harnest"
-	}
-	return f.Name
+// LoopFrameworkName is the only spec.framework.name that selects the Go harnest-loop engine (beta).
+// Every other name, including an omitted one, keeps the Python engine contract unchanged.
+const LoopFrameworkName = "harnest"
+
+// IsLoopEngine reports whether config.yaml explicitly selects the Go harnest-loop engine.
+func (f AgentFramework) IsLoopEngine() bool {
+	// Opt-in only: an omitted framework is never treated as the loop engine, so Python
+	// projects resolve exactly as they did before the loop engine existed.
+	return f.Name == LoopFrameworkName
 }
 
 func (f AgentFramework) EffectiveMode() string {

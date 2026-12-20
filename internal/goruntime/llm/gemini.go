@@ -27,17 +27,17 @@ type geminiAccumulator struct {
 
 // streamGemini invokes the Gemini streamGenerateContent SSE endpoint and aggregates the turn result.
 func streamGemini(ctx context.Context, hc *http.Client, req StreamRequest, emit contract.EmitFunc) (StreamResult, error) {
-	body, err := buildGeminiPayload(req)
-	// Fail before entering retry loop when payload serialization fails.
-	if err != nil {
-		return StreamResult{}, err
-	}
 	// Strip optional "models/" prefix so configured IDs do not produce /v1beta/models/models/... URLs.
 	modelName := strings.TrimPrefix(req.Model.Model, "models/")
 	suffix := fmt.Sprintf("/v1beta/models/%s:streamGenerateContent?alt=sse", modelName)
 	endpoint := joinURL(req.Model.BaseURL, suffix)
 	resp, err := doWithRetry(ctx, hc, req.Model, func() (*http.Request, error) {
-		return newGeminiRequest(endpoint, req.Model.APIKey, body)
+		httpReq, reqErr := newGeminiRequest(endpoint, req.Model.APIKey, req.Model.Headers, nil)
+		// Abort immediately if request URL or headers fail validation.
+		if reqErr != nil {
+			return nil, reqErr
+		}
+		return finalizeRequestWithLifecycle(ctx, req.Model, httpReq, buildGeminiPayloadMap(req))
 	})
 	// Propagate terminal HTTP or context errors to the turn loop.
 	if err != nil {
@@ -53,8 +53,8 @@ func streamGemini(ctx context.Context, hc *http.Client, req StreamRequest, emit 
 	return acc.result(), nil
 }
 
-// newGeminiRequest constructs a Gemini POST request using the x-goog-api-key header.
-func newGeminiRequest(endpoint, apiKey string, body []byte) (*http.Request, error) {
+// newGeminiRequest constructs a Gemini POST request using the x-goog-api-key header and custom headers.
+func newGeminiRequest(endpoint, apiKey string, headers map[string]string, body []byte) (*http.Request, error) {
 	httpReq, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
 	// Surface URL/request construction errors immediately.
 	if err != nil {
@@ -62,15 +62,18 @@ func newGeminiRequest(endpoint, apiKey string, body []byte) (*http.Request, erro
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
-	// Send Gemini key via header rather than query string to keep credentials out of URLs.
-	if apiKey != "" {
-		httpReq.Header.Set("x-goog-api-key", apiKey)
+	trimmedKey := strings.TrimSpace(apiKey)
+	// Send Gemini key via header rather than query string only when configured.
+	if trimmedKey != "" {
+		httpReq.Header.Set("x-goog-api-key", trimmedKey)
 	}
+	// Layer resolved model-level custom headers onto the outgoing request.
+	applyCustomHeaders(httpReq, headers)
 	return httpReq, nil
 }
 
-// buildGeminiPayload translates a canonical StreamRequest into Gemini generateContent JSON.
-func buildGeminiPayload(req StreamRequest) ([]byte, error) {
+// buildGeminiPayloadMap translates a canonical StreamRequest into a Gemini generateContent JSON map.
+func buildGeminiPayloadMap(req StreamRequest) map[string]any {
 	payload := map[string]any{
 		"contents": convertGeminiContents(req.Messages),
 	}
@@ -86,15 +89,15 @@ func buildGeminiPayload(req StreamRequest) ([]byte, error) {
 			{"functionDeclarations": convertGeminiTools(req.Tools)},
 		}
 	}
-	// Add generationConfig only when at least one generation option is set.
-	if genCfg := buildGeminiGenerationConfig(req.Model); len(genCfg) > 0 {
+	// Add generationConfig only when at least one generation option or OutputSchema is set.
+	if genCfg := buildGeminiGenerationConfig(req.Model, req.OutputSchema); len(genCfg) > 0 {
 		payload["generationConfig"] = genCfg
 	}
-	return json.Marshal(payload)
+	return payload
 }
 
-// buildGeminiGenerationConfig collects optional Gemini generation parameters.
-func buildGeminiGenerationConfig(cfg ModelConfig) map[string]any {
+// buildGeminiGenerationConfig collects optional Gemini generation, thinking, and structured output parameters.
+func buildGeminiGenerationConfig(cfg ModelConfig, outputSchema map[string]any) map[string]any {
 	gen := map[string]any{}
 	// Include optional temperature when configured.
 	if cfg.Temperature != nil {
@@ -108,11 +111,33 @@ func buildGeminiGenerationConfig(cfg ModelConfig) map[string]any {
 	if cfg.TopP != nil {
 		gen["topP"] = *cfg.TopP
 	}
-	// Enable Gemini thinkingConfig when thinking is explicitly requested.
-	if cfg.Thinking {
-		gen["thinkingConfig"] = map[string]any{"includeThoughts": true}
+	// Wire structured JSON Schema output into Gemini responseMimeType/responseSchema.
+	if len(outputSchema) > 0 {
+		gen["responseMimeType"] = "application/json"
+		gen["responseSchema"] = outputSchema
 	}
+	applyGeminiThinking(gen, cfg)
 	return gen
+}
+
+// applyGeminiThinking encodes tri-state thinking preferences and budget into Gemini thinkingConfig.
+func applyGeminiThinking(gen map[string]any, cfg ModelConfig) {
+	eff := cfg.EffectiveThinking()
+	// Leave thinkingConfig unset when the caller did not specify a preference.
+	if eff == nil {
+		return
+	}
+	// Explicitly disable thoughts and budget when thinking is set to false.
+	if !*eff {
+		gen["thinkingConfig"] = map[string]any{"includeThoughts": false, "thinkingBudget": 0}
+		return
+	}
+	tc := map[string]any{"includeThoughts": true}
+	// Forward explicit ThinkingBudget when configured.
+	if cfg.ThinkingBudget != nil && *cfg.ThinkingBudget >= 0 {
+		tc["thinkingBudget"] = *cfg.ThinkingBudget
+	}
+	gen["thinkingConfig"] = tc
 }
 
 // convertGeminiContents maps canonical messages into alternating Gemini user/model content entries.
@@ -143,7 +168,7 @@ func convertSingleGeminiContent(msg contract.Message) (string, []map[string]any)
 		return "user", []map[string]any{{
 			"functionResponse": map[string]any{
 				"name":     name,
-				"response": map[string]any{"result": messageText(msg)},
+				"response": map[string]any{"result": formatToolMessageText(msg)},
 			},
 		}}
 	}
@@ -152,9 +177,14 @@ func convertSingleGeminiContent(msg contract.Message) (string, []map[string]any)
 	if msg.Role == "assistant" {
 		role = "model"
 	}
-	parts := make([]map[string]any, 0, 1)
-	if text := messageText(msg); text != "" {
-		parts = append(parts, map[string]any{"text": text})
+	parts := make([]map[string]any, 0, len(msg.Content))
+	for _, part := range msg.Content {
+		if part.Type == "tool_call" {
+			continue
+		}
+		if gPart, ok := geminiContentPart(part); ok {
+			parts = append(parts, gPart)
+		}
 	}
 	for _, tc := range extractToolCalls(msg) {
 		parts = append(parts, map[string]any{
@@ -165,6 +195,48 @@ func convertSingleGeminiContent(msg contract.Message) (string, []map[string]any)
 		})
 	}
 	return role, parts
+}
+
+// geminiContentPart converts one canonical ContentPart into a Gemini inlineData, fileData, or text part.
+func geminiContentPart(part contract.ContentPart) (map[string]any, bool) {
+	if isTextPart(part) {
+		if part.Text == "" {
+			return nil, false
+		}
+		return map[string]any{"text": part.Text}, true
+	}
+	switch part.Type {
+	case "image", "audio", "video", "file":
+		return geminiMediaPart(part), true
+	case "data":
+		return map[string]any{"text": marshalDataPart(part.Data)}, true
+	case "asset_ref":
+		return map[string]any{"text": formatAssetRef(part)}, true
+	default:
+		return nil, false
+	}
+}
+
+// geminiMediaPart maps binary or URL media parts into Gemini inlineData or fileData blocks.
+func geminiMediaPart(part contract.ContentPart) map[string]any {
+	mime := mimeOrDefault(part.MimeType, "application/octet-stream")
+	if part.Base64 != "" {
+		return map[string]any{
+			"inlineData": map[string]any{
+				"mimeType": mime,
+				"data":     part.Base64,
+			},
+		}
+	}
+	if part.URL != "" {
+		return map[string]any{
+			"fileData": map[string]any{
+				"mimeType": mime,
+				"fileUri":  part.URL,
+			},
+		}
+	}
+	return map[string]any{"text": formatMediaPlaceholder(part.Type, part)}
 }
 
 // convertGeminiTools maps canonical ToolSchemas into Gemini functionDeclarations.

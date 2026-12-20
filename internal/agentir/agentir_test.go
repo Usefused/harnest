@@ -1,4 +1,4 @@
-// Package agentir tests canonical IR validation and declarative agent.yaml loading.
+// Package agentir tests canonical IR validation, zero-YAML native bundle loading, and model generation.
 package agentir
 
 import (
@@ -28,13 +28,13 @@ func TestValidateDeepAcceptsFullValidDocument(t *testing.T) {
       "mcp": ["docs", "local_stdio"],
       "skills": ["incident"],
       "subagents": ["helper"],
-      "hooks": { "before_model": "hooks.py:guard" },
+      "hooks": { "before_model": [{ "unit": "hooks.py:guard", "order": 0 }] },
       "loop": { "maxSteps": 8, "compaction": { "enabled": true, "triggerRatio": 0.8 } }
     },
     "helper": {
       "name": "helper",
       "model": "default",
-      "history": "last_turn",
+      "history": "turn",
       "instruction": { "file": "helper.md" }
     }
   },
@@ -45,16 +45,13 @@ func TestValidateDeepAcceptsFullValidDocument(t *testing.T) {
       "nodes": {
         "a": { "kind": "agent", "ref": "triage" },
         "b": { "kind": "unit", "ref": "lookup" },
-        "ext": { "kind": "external_loop", "ref": "legacy" },
         "merge": { "kind": "join" }
       },
       "edges": [
         { "source": "START", "target": "a" },
         { "source": "START", "target": "b" },
-        { "source": "a", "target": "ext", "route": "delegate" },
         { "source": "a", "target": "merge", "route": "direct" },
-        { "source": "b", "target": "merge" },
-        { "source": "ext", "target": "merge" }
+        { "source": "b", "target": "merge" }
       ]
     }
   },
@@ -71,9 +68,6 @@ func TestValidateDeepAcceptsFullValidDocument(t *testing.T) {
   },
   "skills": {
     "incident": { "name": "incident", "description": "Triage procedure", "path": "skills/incident", "resources": ["checklist.md"] }
-  },
-  "externalLoops": {
-    "legacy": { "name": "legacy", "framework": "custom-go", "transport": { "kind": "unix", "socketPath": "/tmp/loop.sock" } }
   },
   "runtime": {
     "storage": { "sessions": { "kind": "memory" } },
@@ -210,119 +204,10 @@ func TestValidateDeepRejectsBrokenReferencesAndGraphs(t *testing.T) {
 	}
 }
 
-// TestDecodeAgentYAMLZeroPythonDeclarative verifies zero-Python agent.yaml lowers to packaging=none.
-func TestDecodeAgentYAMLZeroPythonDeclarative(t *testing.T) {
-	yamlInput := []byte(`
-name: go-helper
-description: Zero-Python Go-native agent
-model: openai/gpt-4o-mini
-agent:
-  instruction: Answer concisely using native tools.
-  tools: [lookup]
-  mcp: [kb]
-  skills: [triage]
-tools:
-  lookup:
-    runtime:
-      kind: native_go
-      symbol: kb_lookup
-mcpServers:
-  kb:
-    transport: streamable_http
-    url: https://mcp.example.invalid/mcp
-skills:
-  triage:
-    description: Triage checklist
-    path: skills/triage
-`)
-	doc, err := DecodeAgentYAML(yamlInput)
-	if err != nil {
-		t.Fatalf("DecodeAgentYAML failed: %v", err)
-	}
-	if doc.APIVersion != APIVersion {
-		t.Fatalf("unexpected apiVersion %q", doc.APIVersion)
-	}
-	if doc.Entrypoint.Kind != "agent" || doc.Entrypoint.ID != "go-helper" {
-		t.Fatalf("unexpected entrypoint %#v", doc.Entrypoint)
-	}
-	if doc.Runtime.Python.Required {
-		t.Fatal("expected runtime.python.required=false for Go-native tools")
-	}
-	if doc.Runtime.Python.Packaging != "none" {
-		t.Fatalf("expected runtime.python.packaging='none', got %q", doc.Runtime.Python.Packaging)
-	}
-	if !strings.HasPrefix(doc.Digest, "sha256:") || len(doc.Digest) != len("sha256:")+64 {
-		t.Fatalf("unexpected digest %q", doc.Digest)
-	}
-}
-
-// TestDecodeAgentYAMLPythonTriggersHostPackaging verifies python_unit, hooks, and Python loops set required=true and packaging=host.
-func TestDecodeAgentYAMLPythonTriggersHostPackaging(t *testing.T) {
-	cases := []struct {
-		name string
-		yaml string
-	}{
-		{
-			name: "python-unit",
-			yaml: `
-name: py-tool-agent
-model: openai/gpt-4o-mini
-agent:
-  instruction: Use python tool.
-  tools: [score]
-tools:
-  score:
-    runtime:
-      kind: python_unit
-      module: tools.score
-      symbol: score
-`,
-		},
-		{
-			name: "agent-hook",
-			yaml: `
-name: hook-agent
-model: openai/gpt-4o-mini
-agent:
-  instruction: Guarded agent.
-  hooks:
-    before_model: lifecycle/guard.py:check
-`,
-		},
-		{
-			name: "python-external-loop",
-			yaml: `
-name: loop-agent
-externalLoops:
-  runner:
-    framework: adk
-    transport:
-      kind: stdio
-      command: ["python", "-m", "runner"]
-`,
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			doc, err := DecodeAgentYAML([]byte(tc.yaml))
-			if err != nil {
-				t.Fatalf("DecodeAgentYAML failed: %v", err)
-			}
-			if !doc.Runtime.Python.Required {
-				t.Fatal("expected runtime.python.required=true")
-			}
-			if doc.Runtime.Python.Packaging != "host" {
-				t.Fatalf("expected default packaging 'host', got %q", doc.Runtime.Python.Packaging)
-			}
-		})
-	}
-}
-
-// TestLoadAgentYAMLFromFileAndCanonicalIR verifies file loading for declarative and canonical IR YAML.
-func TestLoadAgentYAMLFromFileAndCanonicalIR(t *testing.T) {
+// TestDecodeCanonicalIRYAMLAndRejectLegacyAgentYAML verifies canonical IR YAML decoding and rejection of retired agent.yaml syntax.
+func TestDecodeCanonicalIRYAMLAndRejectLegacyAgentYAML(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "agent.yaml")
+	path := filepath.Join(dir, "agent-ir.yaml")
 	content := `apiVersion: harnest.dev/ir/v1
 metadata:
   name: canonical-graph
@@ -355,102 +240,67 @@ graphs:
       - source: step1
         target: done
 `
+	// Write canonical harnest.dev/ir/v1 YAML fixture to disk.
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	doc, err := LoadAgentYAML(path)
+	// Confirm canonical IR YAML loads cleanly with packaging=none.
 	if err != nil {
 		t.Fatalf("LoadAgentYAML failed: %v", err)
 	}
+	// Verify zero-Python defaults on pure native graph IR.
 	if doc.Runtime.Python.Required || doc.Runtime.Python.Packaging != "none" {
 		t.Fatalf("unexpected python runtime %#v", doc.Runtime.Python)
 	}
-	// Reject unknown fields in declarative YAML.
-	if _, err := DecodeAgentYAML([]byte("name: bad\nunknownField: true\n")); err == nil {
-		t.Fatal("expected strict YAML unknown field rejection")
-	}
-	// Reject contradictory packaging=none when Python tool is present.
-	badPackaging := `
-name: conflict
-model: openai/gpt-4o-mini
-agent:
-  instruction: Run py.
-  tools: [py]
-tools:
-  py:
-    runtime: { kind: python_unit, module: m, symbol: f }
-runtime:
-  python: { required: true, packaging: none }
-`
-	if _, err := DecodeAgentYAML([]byte(badPackaging)); err == nil {
-		t.Fatal("expected packaging conflict error")
+	// Confirm retired simplified agent.yaml syntax without apiVersion: harnest.dev/ir/v1 is rejected.
+	if _, err := DecodeAgentYAML([]byte("name: legacy-agent\nmodel: openai/gpt-4o-mini\n")); err == nil {
+		t.Fatal("expected retired agent.yaml syntax to be rejected")
 	}
 }
 
-// TestE2EAgentYAMLToIRRoundTrip writes a declarative agent.yaml bundle on disk, compiles to agent-ir.json, and validates via LoadFile + ValidateDeep.
-func TestE2EAgentYAMLToIRRoundTrip(t *testing.T) {
-	dir := writeE2EDeclarativeFixture(t)
-	doc, err := LoadAgentYAML(filepath.Join(dir, "agent.yaml"))
+// TestE2EZeroYAMLBundleToIRRoundTrip writes a zero-YAML native bundle on disk, compiles to agent-ir.json, and validates via LoadFile + ValidateDeep.
+func TestE2EZeroYAMLBundleToIRRoundTrip(t *testing.T) {
+	dir := writeE2EZeroYAMLFixture(t)
+	doc, err := LoadDeclarativeBundle(dir, "")
+	// Confirm LoadDeclarativeBundle synthesizes valid IR from config.yaml + instructions.md + folders.
 	if err != nil {
-		t.Fatalf("LoadAgentYAML failed: %v", err)
+		t.Fatalf("LoadDeclarativeBundle failed: %v", err)
 	}
 	irBytes, err := json.MarshalIndent(doc, "", "  ")
+	// Confirm Document marshals cleanly to indented JSON.
 	if err != nil {
 		t.Fatalf("json.MarshalIndent failed: %v", err)
 	}
 	irPath := filepath.Join(dir, "agent-ir.json")
+	// Write agent-ir.json to disk for round-trip LoadFile testing.
 	if err := os.WriteFile(irPath, irBytes, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	reloaded, err := LoadFile(irPath)
+	// Confirm strict JSON decoding accepts the marshaled IR artifact.
 	if err != nil {
 		t.Fatalf("LoadFile failed: %v", err)
 	}
+	// Confirm deep validation succeeds on the reloaded IR document.
 	if err := ValidateDeep(reloaded); err != nil {
 		t.Fatalf("ValidateDeep on reloaded agent-ir.json failed: %v", err)
 	}
+	// Confirm pure native bundle sets python.required=false and packaging=none.
 	if reloaded.Runtime.Python.Required || reloaded.Runtime.Python.Packaging != "none" {
 		t.Fatalf("expected zero-Python runtime, got %#v", reloaded.Runtime.Python)
 	}
 }
 
-// writeE2EDeclarativeFixture creates a complete declarative agent.yaml bundle with skills on disk.
-func writeE2EDeclarativeFixture(t *testing.T) string {
+// writeE2EZeroYAMLFixture creates a complete zero-YAML native bundle with skills, tools, and MCP on disk.
+func writeE2EZeroYAMLFixture(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	skillDir := filepath.Join(dir, "skills", "triage")
-	if err := os.MkdirAll(skillDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\nname: triage\ndescription: Triage guide\n---\nCheck logs.\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	yamlContent := `
-name: e2e-go-agent
-description: End-to-end declarative Go-native agent
-model: openai/gpt-4o-mini
-agent:
-  instruction: Use native tools and skills.
-  tools: [lookup]
-  mcp: [kb]
-  skills: [triage]
-tools:
-  lookup:
-    runtime:
-      kind: native_go
-      symbol: kb_lookup
-mcpServers:
-  kb:
-    transport: streamable_http
-    url: https://mcp.example.invalid/mcp
-skills:
-  triage:
-    description: Triage guide
-    path: skills/triage
-`
-	if err := os.WriteFile(filepath.Join(dir, "agent.yaml"), []byte(yamlContent), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeFixtureFile(t, dir, "config.yaml", "apiVersion: harnest.dev/v1alpha1\nkind: Agent\nmetadata:\n  name: e2e-go-agent\n  displayName: E2E Go Agent\nspec:\n  interfaces:\n    cli: true\n")
+	writeFixtureFile(t, dir, "instructions.md", "Use native tools and skills.\n")
+	writeFixtureFile(t, dir, "skills/triage/SKILL.md", "---\nname: triage\ndescription: Triage guide\n---\nCheck logs.\n")
+	writeFixtureFile(t, dir, "tools/lookup.yaml", "description: Lookup\nruntime:\n  kind: http\n  url: https://api.example.invalid/lookup\n")
+	writeFixtureFile(t, dir, "mcp/kb.yaml", "transport: streamable_http\nurl: https://mcp.example.invalid/mcp\n")
 	return dir
 }
 
@@ -489,7 +339,7 @@ func TestValidateDeepENDAndOnDenyAndCompactionAndRemoteLoops(t *testing.T) {
 			"approve": {
 				Name:    "approve",
 				Runtime: ToolRuntimeSpec{Kind: "native_go", Symbol: strPtr("approve")},
-				Options: &ToolOptionsSpec{Approval: strPtr("always"), OnDeny: strPtr("end_run")},
+				Options: &ToolOptionsSpec{Approval: StringApproval("always"), OnDeny: strPtr("end_run")},
 			},
 		}
 		doc.Entrypoint = Entrypoint{Kind: "graph", ID: "g"}
@@ -520,25 +370,6 @@ func TestValidateDeepENDAndOnDenyAndCompactionAndRemoteLoops(t *testing.T) {
 		doc.Agents["a"] = ag
 		if err := ValidateDeep(doc); err == nil || !strings.Contains(err.Error(), "triggerRatio") {
 			t.Fatalf("expected enabled compaction with zero triggerRatio to fail, got %v", err)
-		}
-	})
-
-	t.Run("remote-adk-http-sse-loop-requires-no-python", func(t *testing.T) {
-		doc := minimalValidDocument()
-		doc.ExternalLoops = map[string]ExternalLoopSpec{
-			"remote_adk": {
-				Name:      "remote_adk",
-				Framework: "adk",
-				Transport: ExternalLoopTransportSpec{Kind: "http_sse", URL: strPtr("https://adk.example.invalid/events")},
-			},
-			"unix_lg": {
-				Name:      "unix_lg",
-				Framework: "langgraph",
-				Transport: ExternalLoopTransportSpec{Kind: "unix", SocketPath: strPtr("/tmp/lg.sock")},
-			},
-		}
-		if err := ValidateDeep(doc); err != nil {
-			t.Fatalf("expected remote http_sse/unix loops without local Python to pass, got %v", err)
 		}
 	})
 
@@ -614,75 +445,33 @@ func TestComputeDigestCanonicalMatchesPython(t *testing.T) {
 	}
 }
 
-// TestDeclarativeYAMLAgentModelsAndProviderInference verifies models.default preservation and per-agent shorthand inference.
-func TestDeclarativeYAMLAgentModelsAndProviderInference(t *testing.T) {
-	dir := t.TempDir()
-	yamlInput := `
-name: multi-model
-entrypoint:
-  kind: agent
-  id: writer
-model: claude-sonnet-4-5
-models:
-  default:
-    provider: openai
-    model: gpt-4o-mini
-    apiStyle: responses
-agents:
-  writer:
-    model: gemini-2.5-pro
-    instruction: Draft concisely.
-  reviewer:
-    model: default
-    instruction: Review carefully.
-runtime:
-  python:
-    required: true
-    packaging: host
-`
-	if err := os.WriteFile(filepath.Join(dir, "agent.yaml"), []byte(yamlInput), 0o644); err != nil {
-		t.Fatal(err)
+// TestCanonicalIRPythonTriggersHostPackaging verifies python_unit, Python hooks, loops, and Python extensions default to host packaging.
+func TestCanonicalIRPythonTriggersHostPackaging(t *testing.T) {
+	cases := []struct {
+		name string
+		yaml string
+	}{
+		{
+			name: "python-unit",
+			yaml: "apiVersion: harnest.dev/ir/v1\nmetadata:\n  name: py-tool\nentrypoint:\n  kind: agent\n  id: a\nmodels:\n  m:\n    provider: openai\n    model: gpt-4o\n    apiStyle: responses\nagents:\n  a:\n    name: a\n    model: m\n    tools: [score]\ntools:\n  score:\n    name: score\n    runtime:\n      kind: python_unit\n      module: tools.score\n      symbol: score\n",
+		},
+		{
+			name: "python-extension",
+			yaml: "apiVersion: harnest.dev/ir/v1\nmetadata:\n  name: py-ext\nentrypoint:\n  kind: agent\n  id: a\nmodels:\n  m:\n    provider: openai\n    model: gpt-4o\n    apiStyle: responses\nagents:\n  a:\n    name: a\n    model: m\nextensions:\n  audit:\n    name: audit\n    version: 0.1.0\n    path: extensions/audit\n    language: python\n",
+		},
 	}
-	doc, err := LoadAgentYAML(filepath.Join(dir, "agent.yaml"))
-	if err != nil {
-		t.Fatalf("LoadAgentYAML failed: %v", err)
-	}
-	assertModelSpec(t, doc, "default", "openai", "gpt-4o-mini", "responses")
-	assertModelSpec(t, doc, "default_2", "anthropic", "claude-sonnet-4-5", "anthropic_messages")
-	assertModelSpec(t, doc, doc.Agents["writer"].Model, "gemini", "gemini-2.5-pro", "gemini")
-	if doc.Agents["reviewer"].Model != "default" {
-		t.Fatalf("expected reviewer to keep ref to models.default, got %q", doc.Agents["reviewer"].Model)
-	}
-	if !doc.Runtime.Python.Required {
-		t.Fatal("expected explicit runtime.python.required=true to be preserved")
-	}
-}
-
-// assertModelSpec verifies provider, model ID, and wire apiStyle for a keyed ModelSpec.
-func assertModelSpec(t *testing.T, doc *Document, key, provider, model, apiStyle string) {
-	t.Helper()
-	got, ok := doc.Models[key]
-	if !ok || got.Provider != provider || got.Model != model || got.APIStyle != apiStyle {
-		t.Fatalf("models[%q] = %#v (ok=%v), want %s/%s (%s)", key, got, ok, provider, model, apiStyle)
-	}
-}
-
-// TestDeclarativeYAMLSynthesizedAgentAttachesInstructions verifies sibling instructions.md attaches automatically.
-func TestDeclarativeYAMLSynthesizedAgentAttachesInstructions(t *testing.T) {
-	synthDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(synthDir, "instructions.md"), []byte("Be helpful.\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(synthDir, "agent.yaml"), []byte("name: synth\nmodel: claude-haiku-4-5\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	synthDoc, err := LoadAgentYAML(filepath.Join(synthDir, "agent.yaml"))
-	if err != nil {
-		t.Fatalf("LoadAgentYAML(synth) failed: %v", err)
-	}
-	inst := synthDoc.Agents["synth"].Instruction
-	if inst == nil || inst.File == nil || *inst.File != "instructions.md" {
-		t.Fatalf("expected sibling instructions.md attached, got %#v", inst)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := DecodeAgentYAML([]byte(tc.yaml))
+			// Confirm canonical IR YAML decodes cleanly.
+			if err != nil {
+				t.Fatalf("DecodeAgentYAML failed: %v", err)
+			}
+			// Confirm Python usage sets required=true and packaging=host.
+			if !doc.Runtime.Python.Required || doc.Runtime.Python.Packaging != "host" {
+				t.Fatalf("expected Python required with host packaging, got %+v", doc.Runtime.Python)
+			}
+		})
 	}
 }
 
@@ -703,6 +492,236 @@ func minimalValidDocument() *Document {
 		},
 	}
 }
+
+// TestValidateDeepWave1Contracts verifies updated enums, hooks, sandboxes, remote A2A, storage, TLS, auth, and tasks/crons.
+func TestValidateDeepWave1Contracts(t *testing.T) {
+	t.Run("rejects-legacy-last-turn-and-fail", testRejectLegacyLastTurnAndFail)
+	t.Run("pure-go-hook-does-not-require-python", testPureGoHookNoPython)
+	t.Run("remote-a2a-subagent-and-graph-node", testRemoteA2ASubagentAndGraphNode)
+	t.Run("sqlite-storage-tls-and-auth-validation", testSQLiteTLSAndAuthValidation)
+	t.Run("tasks-crons-sandboxes-mcp-limits-and-approval", testTasksCronsSandboxesAndMCPLimits)
+}
+
+// testRejectLegacyLastTurnAndFail verifies removed legacy enum values are rejected.
+func testRejectLegacyLastTurnAndFail(t *testing.T) {
+	doc := minimalValidDocument()
+	ag := doc.Agents["a"]
+	ag.History = "last_turn"
+	doc.Agents["a"] = ag
+	if err := ValidateDeep(doc); err == nil || !strings.Contains(err.Error(), "unsupported history mode") {
+		t.Fatalf("expected last_turn rejection, got %v", err)
+	}
+	doc = minimalValidDocument()
+	doc.Tools = map[string]ToolSpec{
+		"t": {Name: "t", Runtime: ToolRuntimeSpec{Kind: "native_go", Symbol: strPtr("s")}, Options: &ToolOptionsSpec{OnDeny: strPtr("fail")}},
+	}
+	if err := ValidateDeep(doc); err == nil || !strings.Contains(err.Error(), "unsupported options.onDeny") {
+		t.Fatalf("expected onDeny=fail rejection, got %v", err)
+	}
+}
+
+// testPureGoHookNoPython verifies native_go hook units do not require Python.
+func testPureGoHookNoPython(t *testing.T) {
+	doc := minimalValidDocument()
+	doc.Hooks = map[string]HookUnitSpec{
+		"audit": {Name: "audit", Runtime: ToolRuntimeSpec{Kind: "native_go", Symbol: strPtr("audit_hook")}},
+	}
+	ag := doc.Agents["a"]
+	ag.Hooks = map[string]HookList{"before_model": {{Unit: "audit", Order: 1}}}
+	doc.Agents["a"] = ag
+	if err := ValidateDeep(doc); err != nil {
+		t.Fatalf("expected pure-Go hook to pass with python.required=false, got %v", err)
+	}
+	if documentUsesPython(doc) {
+		t.Fatal("expected documentUsesPython=false for pure-Go hook")
+	}
+}
+
+// testRemoteA2ASubagentAndGraphNode verifies remote A2A agents work as subagents and graph nodes.
+func testRemoteA2ASubagentAndGraphNode(t *testing.T) {
+	doc := minimalValidDocument()
+	doc.RemoteAgents = map[string]RemoteAgentSpec{
+		"billing": {Name: "billing", URL: "https://billing.example.invalid/.well-known/agent-card.json"},
+	}
+	ag := doc.Agents["a"]
+	ag.Subagents = []string{"billing"}
+	doc.Agents["a"] = ag
+	doc.Entrypoint = Entrypoint{Kind: "graph", ID: "g"}
+	doc.Graphs = map[string]GraphSpec{
+		"g": {
+			Name:  "g",
+			Nodes: map[string]GraphNodeSpec{"r": {Kind: "remote_a2a", Ref: strPtr("billing")}},
+			Edges: []GraphEdgeSpec{{Source: "START", Target: "r"}},
+		},
+	}
+	if err := ValidateDeep(doc); err != nil {
+		t.Fatalf("expected remote_a2a subagent and graph node to validate, got %v", err)
+	}
+}
+
+// testSQLiteTLSAndAuthValidation verifies sqlite storage slots, mTLS caCerts, and auth modes.
+func testSQLiteTLSAndAuthValidation(t *testing.T) {
+	doc := minimalValidDocument()
+	doc.Runtime.Storage = StorageRuntimeSpec{
+		Sessions: &StorageBackendSpec{Kind: "sqlite"},
+		Memory:   &StorageBackendSpec{Kind: "memory"},
+		Feedback: &StorageBackendSpec{Kind: "sqlite"},
+		Evals:    &StorageBackendSpec{Kind: "sqlite"},
+		Custom:   map[string]StorageBackendSpec{"analytics": {Kind: "postgres"}},
+	}
+	doc.Runtime.Server.TLS = &TLSRuntimeSpec{CertFile: "cert.pem", KeyFile: "key.pem", CACerts: strPtr("ca.pem"), ClientAuth: "required"}
+	doc.Runtime.Auth = &AuthRuntimeSpec{Mode: "jwt_jwks"}
+	if err := ValidateDeep(doc); err != nil {
+		t.Fatalf("expected valid sqlite/TLS/auth config, got %v", err)
+	}
+	doc.Runtime.Server.TLS.CACerts = nil
+	if err := ValidateDeep(doc); err == nil || !strings.Contains(err.Error(), "caCerts") {
+		t.Fatalf("expected missing caCerts error for clientAuth=required, got %v", err)
+	}
+}
+
+// TestValidateDeepStorageEvalsKinds verifies runtime.storage.evals accepts none/memory/sqlite and rejects unsupported kinds.
+func TestValidateDeepStorageEvalsKinds(t *testing.T) {
+	for _, validKind := range []string{"none", "memory", "sqlite"} {
+		doc := minimalValidDocument()
+		doc.Runtime.Storage.Evals = &StorageBackendSpec{Kind: validKind}
+		// Confirm each supported eval capture backend kind passes deep validation.
+		if err := ValidateDeep(doc); err != nil {
+			t.Fatalf("expected storage.evals kind %q to pass ValidateDeep, got %v", validKind, err)
+		}
+	}
+	for _, invalidKind := range []string{"postgres", "redis", "filesystem", "s3", "invalid"} {
+		doc := minimalValidDocument()
+		doc.Runtime.Storage.Evals = &StorageBackendSpec{Kind: invalidKind}
+		err := ValidateDeep(doc)
+		// Confirm unsupported eval capture backends fail closed with a clear field path.
+		if err == nil || !strings.Contains(err.Error(), "runtime.storage.evals: unsupported kind") {
+			t.Fatalf("expected storage.evals kind %q rejection, got %v", invalidKind, err)
+		}
+	}
+}
+
+// testTasksCronsSandboxesAndMCPLimits verifies task, cron, sandbox, extension, dataModel, and MCP policy validation.
+func testTasksCronsSandboxesAndMCPLimits(t *testing.T) {
+	doc := minimalValidDocument()
+	neg := -1
+	doc.Sandboxes = map[string]SandboxSpec{"iso": {Name: "iso", Provider: "docker"}}
+	setAgentSandboxes(doc, "a", []string{"iso"})
+	doc.Tasks = map[string]TaskSpec{"job": {Name: "job", Runtime: ToolRuntimeSpec{Kind: "native_go", Symbol: strPtr("run_job")}}}
+	doc.Crons = map[string]CronSpec{"nightly": {Name: "nightly", Schedule: "0 2 * * *", Task: strPtr("job")}}
+	doc.Extensions = map[string]ExtensionSpec{"ext": {Name: "ext", Version: "1.0.0", Path: "extensions/ext"}}
+	doc.DataModels = map[string]map[string]any{"Order": {"type": "object"}}
+	doc.MCPServers = map[string]MCPServerSpec{
+		"docs": {
+			Transport:             "streamable_http",
+			URL:                   strPtr("https://mcp.example.invalid"),
+			TimeoutSeconds:        intPtr(30),
+			SSEReadTimeoutSeconds: intPtr(60),
+			MaxContentBytes:       int64Ptr(1024),
+			Approval:              &ApprovalSpec{Required: true, Message: strPtr("Allow?"), Tools: []string{"write"}},
+		},
+	}
+	if err := ValidateDeep(doc); err != nil {
+		t.Fatalf("expected valid Wave 1 entities, got %v", err)
+	}
+	bad := doc.MCPServers["docs"]
+	bad.TimeoutSeconds = &neg
+	doc.MCPServers["docs"] = bad
+	if err := ValidateDeep(doc); err == nil || !strings.Contains(err.Error(), "timeoutSeconds") {
+		t.Fatalf("expected invalid timeoutSeconds error, got %v", err)
+	}
+}
+
+// TestLoadDeclarativeBundleZeroAgentYAMLAndAgentGo verifies zero-code bundles, agent.go bundles without instructions.md, and agent-card.yaml loading.
+func TestLoadDeclarativeBundleZeroAgentYAMLAndAgentGo(t *testing.T) {
+	dir := t.TempDir()
+	writeFixtureFile(t, dir, "config.yaml", "apiVersion: harnest.dev/v1alpha1\nkind: Agent\nmetadata:\n  name: zero-yaml-agent\nspec:\n  interfaces:\n    cli: true\n")
+	writeFixtureFile(t, dir, "instructions.md", "Handle requests directly.\n")
+	writeFixtureFile(t, dir, "agent-card.yaml", "name: zero-yaml-agent\ndescription: Card loaded.\n")
+
+	doc, err := LoadDeclarativeBundle(dir, "")
+	// Confirm zero-code bundle loads cleanly without agent.yaml.
+	if err != nil {
+		t.Fatalf("LoadDeclarativeBundle failed: %v", err)
+	}
+	assertEnvDefaultModel(t, doc, "zero-yaml-agent")
+	// Confirm sibling agent-card.yaml was populated into Runtime.AgentCard.
+	if doc.Runtime.AgentCard["description"] != "Card loaded." {
+		t.Fatalf("expected sibling agent-card.yaml loaded, got %+v", doc.Runtime.AgentCard)
+	}
+
+	goDir := t.TempDir()
+	writeFixtureFile(t, goDir, "config.yaml", "apiVersion: harnest.dev/v1alpha1\nkind: Agent\nmetadata:\n  displayName: Go Fallback\n")
+	writeFixtureFile(t, goDir, "agent.go", "package main\n\nvar RootAgent = struct{}{}\n")
+	goDoc, err := LoadDeclarativeBundle(goDir, "fallback-agent")
+	// Confirm agent.go bundles load cleanly even when instructions.md is omitted.
+	if err != nil {
+		t.Fatalf("LoadDeclarativeBundle(agent.go) failed: %v", err)
+	}
+	assertEnvDefaultModel(t, goDoc, "fallback-agent")
+}
+
+// assertEnvDefaultModel confirms bundle name, entrypoint, and env-backed openai_compatible default model.
+func assertEnvDefaultModel(t *testing.T, doc *Document, wantName string) {
+	t.Helper()
+	if doc.Metadata.Name != wantName || doc.Entrypoint.Kind != "agent" || doc.Entrypoint.ID != wantName {
+		t.Fatalf("unexpected metadata/entrypoint for %s: %+v %+v", wantName, doc.Metadata, doc.Entrypoint)
+	}
+	model := doc.Models["default"]
+	if model.Provider != "openai_compatible" || model.APIStyle != "chat_completions" || derefString(model.ModelEnv) != "OPENAI_MODEL" {
+		t.Fatalf("unexpected env-backed default model: %+v", model)
+	}
+}
+
+// TestGenerateModelsProducesGoAndTS verifies Go struct and TypeScript interface generation from JSON Schema dataModels.
+func TestGenerateModelsProducesGoAndTS(t *testing.T) {
+	models := map[string]map[string]any{
+		"Ticket": {
+			"type":        "object",
+			"description": "Support ticket record.",
+			"required":    []any{"ticket_id", "tags"},
+			"properties": map[string]any{
+				"ticket_id": map[string]any{"type": "string"},
+				"priority":  map[string]any{"type": []any{"integer", "null"}},
+				"tags":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"status":    map[string]any{"enum": []any{"open", "closed"}},
+			},
+		},
+	}
+	outDir := t.TempDir()
+	if err := GenerateModels(models, outDir); err != nil {
+		t.Fatalf("GenerateModels failed: %v", err)
+	}
+	goBytes, err := os.ReadFile(filepath.Join(outDir, "models.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tsBytes, err := os.ReadFile(filepath.Join(outDir, "models.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	goSrc := string(goBytes)
+	tsSrc := string(tsBytes)
+	if !strings.Contains(goSrc, "type Ticket struct") || !strings.Contains(goSrc, "TicketID string `json:\"ticket_id\"`") || !strings.Contains(goSrc, "Priority *int `json:\"priority,omitempty\"`") {
+		t.Fatalf("unexpected generated Go models:\n%s", goSrc)
+	}
+	if !strings.Contains(tsSrc, "export interface Ticket") || !strings.Contains(tsSrc, "ticket_id: string;") || !strings.Contains(tsSrc, "status?: \"open\" | \"closed\";") {
+		t.Fatalf("unexpected generated TS models:\n%s", tsSrc)
+	}
+}
+
+// setAgentSandboxes replaces the named agent's sandbox list in a test Document.
+func setAgentSandboxes(d *Document, id string, sandboxes []string) {
+	ag := d.Agents[id]
+	ag.Sandboxes = sandboxes
+	d.Agents[id] = ag
+}
+
+// intPtr allocates an int pointer for IR test fixtures.
+func intPtr(v int) *int { return &v }
+
+// int64Ptr allocates an int64 pointer for IR test fixtures.
+func int64Ptr(v int64) *int64 { return &v }
 
 // strPtr allocates a string pointer for IR test fixtures.
 func strPtr(s string) *string { return &s }

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path"
@@ -8,6 +10,9 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"harnest.dev/harnest/internal/agentir"
+	"harnest.dev/harnest/internal/goruntime/skills"
 )
 
 var markdownReferencePattern = regexp.MustCompile(`\]\(([^)#]+\.md)(?:#[^)]*)?\)`)
@@ -263,5 +268,70 @@ func assertOneEmbeddedSkillInstalled(
 	})
 	if err != nil {
 		t.Fatalf("inspect installed authoring skill: %v", err)
+	}
+}
+
+// TestSkillsLearningCLIReviewLifecycle verifies `harnest skills learning` list, approve, reject, rollback, and retire.
+func TestSkillsLearningCLIReviewLifecycle(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), ".harnest", "learning", "skills.json")
+	persist, err := skills.NewJSONFileLearningPersistence(storePath)
+	if err != nil {
+		t.Fatalf("NewJSONFileLearningPersistence: %v", err)
+	}
+	ls := skills.NewLearningStore(&agentir.LearningRuntimeSpec{
+		SkillsEnabled:     true,
+		Scope:             skills.ScopeAgent,
+		MinSuccessfulRuns: 1,
+		Evaluation:        skills.EvalOptional,
+	})
+	ls.SetAgentName("demo")
+	ls.SetPersistence(persist)
+	rev, err := ls.Review("")
+	if err != nil {
+		t.Fatalf("Review: %v", err)
+	}
+	seedLearningCandidatesForCLI(t, rev)
+
+	baseArgs := []string{"--store", storePath, "--agent", "demo", "--min-runs", "1", "--evaluation", "optional"}
+	stdout, _, err := executeForTest(t, defaultSystem(), append([]string{"skills", "learning", "list"}, baseArgs...)...)
+	if err != nil || !strings.Contains(stdout, "v1") || !strings.Contains(stdout, "v2") {
+		t.Fatalf("unexpected list output: err=%v out=%s", err, stdout)
+	}
+	assertCLILearningTransition(t, baseArgs, "approve", "v1", skills.CandidateActive)
+	assertCLILearningTransition(t, baseArgs, "approve", "v2", skills.CandidateActive)
+	assertCLILearningTransition(t, baseArgs, "rollback", "v1", skills.CandidateActive)
+	assertCLILearningTransition(t, baseArgs, "retire", "v1", skills.CandidateRetired)
+	assertCLILearningTransition(t, baseArgs, "reject", "v3", skills.CandidateRejected)
+}
+
+// seedLearningCandidatesForCLI inserts v1, v2, and v3 draft candidates into rev.
+func seedLearningCandidatesForCLI(t *testing.T, rev *skills.SkillReview) {
+	t.Helper()
+	ctx := context.Background()
+	for _, cand := range []skills.SkillCandidate{
+		{Name: "triage", Version: "v1", Tools: []string{"search"}, Evidence: []string{"e1"}},
+		{Name: "triage", Version: "v2", Tools: []string{"search"}, Evidence: []string{"e2"}},
+		{Name: "draft3", Version: "v3", Tools: []string{"search"}, Evidence: []string{"e3"}},
+	} {
+		if _, err := rev.ProposeDraft(ctx, cand); err != nil {
+			t.Fatalf("ProposeDraft %s: %v", cand.Version, err)
+		}
+	}
+}
+
+// assertCLILearningTransition runs one `skills learning <action> <version>` CLI command and verifies its resulting JSON status.
+func assertCLILearningTransition(t *testing.T, baseArgs []string, action, version, wantStatus string) {
+	t.Helper()
+	args := append([]string{"skills", "learning", action, version}, baseArgs...)
+	stdout, _, err := executeForTest(t, defaultSystem(), args...)
+	if err != nil {
+		t.Fatalf("skills learning %s %s failed: %v", action, version, err)
+	}
+	var got skills.SkillCandidate
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("decode %s output: %v (out=%s)", action, err, stdout)
+	}
+	if got.Status != wantStatus {
+		t.Fatalf("skills learning %s %s status=%q want=%q", action, version, got.Status, wantStatus)
 	}
 }

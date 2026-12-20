@@ -22,17 +22,14 @@ import (
 
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/contract"
-	"harnest.dev/harnest/internal/goruntime/mcp"
 	"harnest.dev/harnest/internal/goruntime/store"
 )
 
-// TestE2EHybridPythonAuthoringViaIREmit compiles real agent.py + tools/*.py via ir_emit and serves HTTP /responses.
-func TestE2EHybridPythonAuthoringViaIREmit(t *testing.T) {
+// TestE2EZeroCodePythonUnitDiscoveryAndExecution loads a zero-code loop bundle with tools/*.py via unit describe and serves HTTP /responses.
+func TestE2EZeroCodePythonUnitDiscoveryAndExecution(t *testing.T) {
 	pythonExe := findRepoTestPython(t)
 	root := t.TempDir()
-	agentDir := writeHybridPythonFixture(t, root)
-	irPath := filepath.Join(root, "agent-ir.json")
-	runPythonIREmitCLI(t, pythonExe, agentDir, irPath)
+	agentDir := writeZeroCodePythonUnitFixture(t, root)
 
 	mockLLM := newSequentialResponsesMockServer(t, "refund_order", map[string]any{"order_id": "ORD-99", "cents": 1500})
 	defer mockLLM.Close()
@@ -40,14 +37,18 @@ func TestE2EHybridPythonAuthoringViaIREmit(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "test-key")
 	t.Setenv("HARNEST_PYTHON", pythonExe)
 
-	doc, err := agentir.LoadFile(irPath)
+	doc, err := agentir.LoadDeclarativeBundle(agentDir, "")
 	if err != nil {
-		t.Fatalf("LoadFile %s: %v", irPath, err)
+		t.Fatalf("LoadDeclarativeBundle %s: %v", agentDir, err)
 	}
-	// Verify Python requirement detection and host packaging default from ir_emit.
+	// Verify Python requirement detection and host packaging default from discovered tools/*.py.
 	if !doc.Runtime.Python.Required || doc.Runtime.Python.Packaging != "host" {
 		t.Fatalf("unexpected Python runtime metadata: %+v", doc.Runtime.Python)
 	}
+	// Match the mock SSE server's Responses API wire format explicitly.
+	m := doc.Models["default"]
+	m.APIStyle = "responses"
+	doc.Models["default"] = m
 	rt, err := BuildFull(context.Background(), doc, agentDir, BuildOptions{})
 	if err != nil {
 		t.Fatalf("BuildFull: %v", err)
@@ -66,225 +67,34 @@ func TestE2EHybridPythonAuthoringViaIREmit(t *testing.T) {
 	}
 }
 
-// TestE2ELoopProtocolFullStackADKAndLangGraph routes HTTP /responses via loopclient to ADK & LangGraph sidecars.
-func TestE2ELoopProtocolFullStackADKAndLangGraph(t *testing.T) {
-	pythonExe := findRepoTestPython(t)
-	if !pythonHasPackage(pythonExe, "google.adk") || !pythonHasPackage(pythonExe, "langgraph") {
-		t.Skip("google.adk or langgraph not installed in test python")
-	}
-	repoRoot := findRepoRoot(t)
-	bridgeDir := writeLoopBridgeFixtures(t)
-	pyPath := strings.Join([]string{
-		filepath.Join(repoRoot, "packages", "harnest-loop-adk", "src"),
-		filepath.Join(repoRoot, "packages", "harnest-loop-langgraph", "src"),
-		bridgeDir,
-	}, string(os.PathListSeparator))
-
-	verifyBridgeOverHTTP(t, "adk", pythonExe, pyPath, bridgeDir, "adk_bridge_agent:app")
-	verifyBridgeOverHTTP(t, "langgraph", pythonExe, pyPath, bridgeDir, "lg_bridge_graph:graph")
-}
-
-// verifyBridgeOverHTTP starts goruntime.BuildFull with one external_loop and exercises JSON, SSE, reverse tool, and suspend/resume.
-func verifyBridgeOverHTTP(t *testing.T, fw, pythonExe, pyPath, workDir, entrypoint string) {
+// writeZeroCodePythonUnitFixture writes a zero-code loop bundle with a Python tool unit.
+func writeZeroCodePythonUnitFixture(t *testing.T, root string) string {
 	t.Helper()
-	modName := "harnest_loop_adk"
-	if fw == "langgraph" {
-		modName = "harnest_loop_langgraph"
-	}
-	doc := buildExternalLoopTestDoc(fw, pythonExe, pyPath, modName, entrypoint)
-	var toolCalls []string
-	var mu sync.Mutex
-	rt, err := BuildFull(context.Background(), doc, workDir, BuildOptions{
-		NativeGoTools: map[string]contract.ToolExecutor{
-			"lookup_policy": nativeFuncTool(func(_ context.Context, call contract.ToolCallRequest) (contract.ToolCallResult, error) {
-				mu.Lock()
-				toolCalls = append(toolCalls, fmt.Sprintf("%s:%v", call.Name, call.Input["topic"]))
-				mu.Unlock()
-				return contract.ToolCallResult{Output: map[string]any{"rule": "approved-within-30-days"}}, nil
-			}),
-		},
-	})
-	if err != nil {
-		t.Fatalf("BuildFull (%s): %v", fw, err)
-	}
-	defer rt.Close()
-
-	baseURL, stop := startTCPTestServer(t, rt.Handler)
-	defer stop()
-
-	// Exercise SSE streaming with live reverse tool callback back into Go NativeGoTools.
-	sseBody := postSSE(t, baseURL+"/responses", map[string]any{
-		"sessionId": fw + "-sess-1",
-		"input":     "check refund policy",
-		"stream":    true,
-	})
-	if !strings.Contains(sseBody, "approved-within-30-days") {
-		t.Fatalf("%s SSE missing reverse tool output: %s", fw, sseBody)
-	}
-	mu.Lock()
-	called := len(toolCalls)
-	mu.Unlock()
-	if called == 0 {
-		t.Fatalf("%s did not invoke reverse Go tool lookup_policy", fw)
-	}
-
-	// LangGraph interrupt() also verifies HTTP suspend -> resume round-trip end-to-end.
-	if fw == "langgraph" {
-		suspended := postJSON(t, baseURL+"/responses", map[string]any{
-			"sessionId": "lg-suspend-1",
-			"input":     "PAUSE_NOW",
-		})
-		if suspended["status"] != "requires_action" {
-			t.Fatalf("expected requires_action on interrupt, got: %v", suspended)
-		}
-		reqAction, _ := suspended["requiredAction"].(map[string]any)
-		contID, _ := reqAction["continuationId"].(string)
-		if contID == "" {
-			t.Fatalf("missing requiredAction.continuationId in %v", suspended)
-		}
-		resumed := postJSON(t, baseURL+"/responses", map[string]any{
-			"sessionId":      "lg-suspend-1",
-			"continuationId": contID,
-			"payload":        map[string]any{"answer": "confirmed"},
-		})
-		if !strings.Contains(fmt.Sprint(resumed), "confirmed") {
-			t.Fatalf("expected resumed payload in final response, got: %v", resumed)
-		}
-	}
-}
-
-// buildExternalLoopTestDoc constructs an agentir Document pointing entrypoint at one external_loop sidecar.
-func buildExternalLoopTestDoc(fw, pythonExe, pyPath, modName, entrypoint string) *agentir.Document {
-	desc := "Harnest Go policy lookup tool"
-	return &agentir.Document{
-		APIVersion: agentir.APIVersion,
-		Metadata:   agentir.Metadata{Name: fw + "-bridge-e2e"},
-		Entrypoint: agentir.Entrypoint{Kind: "external_loop", ID: "ext"},
-		Tools: map[string]agentir.ToolSpec{
-			"lookup_policy": {
-				Name:        "lookup_policy",
-				Description: &desc,
-				Runtime:     agentir.ToolRuntimeSpec{Kind: "native_go"},
-			},
-		},
-		ExternalLoops: map[string]agentir.ExternalLoopSpec{
-			"ext": {
-				Name:      "ext",
-				Framework: fw,
-				Transport: agentir.ExternalLoopTransportSpec{
-					Kind:    "stdio",
-					Command: []string{pythonExe, "-m", modName, "--entrypoint", entrypoint},
-					Env:     map[string]string{"PYTHONPATH": pyPath},
-				},
-				ExposeHarnessTools: true,
-			},
-		},
-		Runtime: agentir.RuntimeSpec{
-			Storage: agentir.StorageRuntimeSpec{Sessions: &agentir.StorageBackendSpec{Kind: "memory"}},
-			Python:  agentir.PythonRuntimeSpec{Required: true, Packaging: "host"},
-		},
-	}
-}
-
-// writeHybridPythonFixture writes a minimal agent.py + tools/refund.py targeting Harnest's native loop.
-func writeHybridPythonFixture(t *testing.T, root string) string {
-	t.Helper()
-	agentDir := filepath.Join(root, "hybrid-agent")
+	agentDir := filepath.Join(root, "zero-code-py-unit")
 	if err := os.MkdirAll(filepath.Join(agentDir, "tools"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	writeFileTest(t, filepath.Join(agentDir, "config.yaml"), `apiVersion: harnest.dev/v1
+	writeFileTest(t, filepath.Join(agentDir, "config.yaml"), `apiVersion: harnest.dev/v1alpha1
 kind: Agent
 metadata:
-  name: hybrid-python
+  name: zero-code-py-unit
 spec:
-  entrypoint: agent:root_agent
-  runtime:
-    version: "3.12"
+  framework:
+    name: harnest
+  environment:
+    OPENAI_MODEL: mock-gpt
+    OPENAI_BASE_URL: ${OPENAI_BASE_URL}
+    OPENAI_API_KEY: ${OPENAI_API_KEY}
 `)
 	writeFileTest(t, filepath.Join(agentDir, "instructions.md"), "Help with refunds cleanly.")
-	writeFileTest(t, filepath.Join(agentDir, "tools", "refund.py"), `def refund_order(order_id: str, cents: int) -> dict[str, object]:
+	writeFileTest(t, filepath.Join(agentDir, "tools", "refund_order.py"), `def refund_order(order_id: str, cents: int) -> dict[str, object]:
     """Refund an order in cents."""
     return {"status": "refunded", "order_id": order_id, "cents": cents}
-`)
-	writeFileTest(t, filepath.Join(agentDir, "agent.py"), `from pathlib import Path
-from harnest.agent import Agent
-from harnest.model import LiteLLMModel
-from tools.refund import refund_order
-
-root_agent = Agent(
-    name="hybrid_responder",
-    model=LiteLLMModel(model="openai/mock-gpt", api_base="${OPENAI_BASE_URL}", api_key="${OPENAI_API_KEY}"),
-    instruction="Help with refunds cleanly.",
-    tools=[refund_order],
-)
 `)
 	return agentDir
 }
 
 // writeLoopBridgeFixtures writes untouched-style ADK App and LangGraph Pregel fixtures in a temp directory.
-func writeLoopBridgeFixtures(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	writeFileTest(t, filepath.Join(dir, "adk_bridge_agent.py"), `from google.adk.agents import BaseAgent
-from google.adk.apps import App
-from google.adk.events import Event
-from google.genai import types
-
-class PolicyAgent(BaseAgent):
-    tools: list = []
-
-    async def _run_async_impl(self, ctx):
-        tool = next((t for t in getattr(self, "tools", []) if getattr(t, "name", "") == "lookup_policy"), None)
-        if tool is not None:
-            out = await tool.run_async(args={"topic": "refunds"}, tool_context=None)
-            text = f"ADK policy: {out['rule']}"
-        else:
-            text = "ADK no tool"
-        yield Event(author=self.name, content=types.Content(role="model", parts=[types.Part(text=text)]))
-
-app = App(name="adk_e2e_app", root_agent=PolicyAgent(name="policy_agent"))
-`)
-	writeFileTest(t, filepath.Join(dir, "lg_bridge_graph.py"), `from typing import TypedDict
-from langchain_core.runnables import RunnableConfig
-from langgraph.checkpoint.memory import InMemorySaver
-from langgraph.graph import END, START, StateGraph
-from langgraph.types import interrupt
-
-class FlowState(TypedDict, total=False):
-    input: str
-    output: str
-
-async def run_node(state: FlowState, config: RunnableConfig) -> FlowState:
-    text = str(state.get("input", ""))
-    if "PAUSE_NOW" in text:
-        decision = interrupt({"prompt": "confirm?"})
-        return {"output": f"LangGraph resumed: {decision}"}
-    tools = config.get("configurable", {}).get("harnest_tools", {})
-    out = await tools["lookup_policy"].ainvoke({"topic": "refunds"})
-    return {"output": f"LangGraph policy: {out['rule']}"}
-
-builder = StateGraph(FlowState)
-builder.add_node("step", run_node)
-builder.add_edge(START, "step")
-builder.add_edge("step", END)
-graph = builder.compile(checkpointer=InMemorySaver())
-`)
-	return dir
-}
-
-// runPythonIREmitCLI invokes python -m harnest.ir_emit to compile agentDir into irPath.
-func runPythonIREmitCLI(t *testing.T, pythonExe, agentDir, irPath string) {
-	t.Helper()
-	repoRoot := findRepoRoot(t)
-	cmd := exec.Command(pythonExe, "-m", "harnest.ir_emit", agentDir, "--output", irPath)
-	cmd.Env = append(os.Environ(), "PYTHONPATH="+filepath.Join(repoRoot, "src"))
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("python -m harnest.ir_emit failed: %v\n%s", err, out)
-	}
-}
-
-// newSequentialResponsesMockServer responds with a tool call on step 1 and final text echoing tool output on step 2.
 func newSequentialResponsesMockServer(t *testing.T, toolName string, args map[string]any) *httptest.Server {
 	t.Helper()
 	var calls int
@@ -424,7 +234,7 @@ func TestWiredCallbacksSuspendAndMissingState(t *testing.T) {
 	rt := &Runtime{
 		Document:   &agentir.Document{},
 		Tools:      map[string]contract.ToolExecutor{},
-		MCPClients: map[string]*mcp.Client{},
+		MCPClients: map[string]mcpClient{},
 	}
 	cb := &wiredCallbacks{rt: &rt}
 	// Approval and client-tool callbacks must wrap contract.ErrSuspendPending when no custom handler is set.
@@ -444,6 +254,34 @@ func TestWiredCallbacksSuspendAndMissingState(t *testing.T) {
 	state, err = cb.GetState(context.Background(), "does-not-exist")
 	if err != nil || len(state) != 0 {
 		t.Fatalf("expected empty state map for missing session, got state=%v err=%v", state, err)
+	}
+	assertWiredCallbacksUnavailableErrors(t, cb)
+}
+
+// assertWiredCallbacksUnavailableErrors checks new Wave 2 callback methods fail cleanly when subsystems are unset.
+func assertWiredCallbacksUnavailableErrors(t *testing.T, cb *wiredCallbacks) {
+	t.Helper()
+	// Missing optional subsystems must yield descriptive errors rather than nil-pointer panics.
+	if _, err := cb.GetAsset(context.Background(), "a1"); err == nil {
+		t.Fatalf("expected error from GetAsset when Assets is nil")
+	}
+	if _, err := cb.PutAsset(context.Background(), contract.AssetPutRequest{ID: "a1"}); err == nil {
+		t.Fatalf("expected error from PutAsset when Assets is nil")
+	}
+	if _, err := cb.GetCredential(context.Background(), "TOKEN", contract.Principal{}); err == nil {
+		t.Fatalf("expected error from GetCredential when Secrets is nil")
+	}
+	if _, err := cb.RunSandbox(context.Background(), contract.SandboxRunRequest{Name: "py"}); err == nil {
+		t.Fatalf("expected error from RunSandbox when Sandboxes is nil")
+	}
+	if _, err := cb.CallCustomStore(context.Background(), "kv", "get", nil); err == nil {
+		t.Fatalf("expected error from CallCustomStore when CustomStores is nil")
+	}
+	if _, err := cb.DeferTask(context.Background(), contract.DeferTaskEffect{Task: "t1"}); err == nil {
+		t.Fatalf("expected error from DeferTask when Work is nil")
+	}
+	if err := cb.EmitUI(context.Background(), map[string]any{"kind": "toast"}); err != nil {
+		t.Fatalf("expected EmitUI without custom sink to be a no-op, got %v", err)
 	}
 }
 

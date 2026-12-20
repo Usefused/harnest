@@ -1,3 +1,5 @@
+//go:build !harnest_slim || harnest_Postgres || harnest_postgres
+
 // Package store implements contract.SessionStore backends for memory, PostgreSQL, and Redis.
 package store
 
@@ -35,6 +37,7 @@ type postgresQueries struct {
 	putSession    string
 	deleteSession string
 	deleteJournal string
+	reapExpired   string
 	listAll       string
 	listByUser    string
 	getJournal    string
@@ -194,28 +197,55 @@ CREATE TABLE IF NOT EXISTS %s (
 	user_id TEXT NOT NULL DEFAULT '',
 	messages JSONB NOT NULL DEFAULT '[]'::jsonb,
 	state JSONB NOT NULL DEFAULT '{}'::jsonb,
+	server_state JSONB NOT NULL DEFAULT '{}'::jsonb,
+	metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+	hidden BOOLEAN NOT NULL DEFAULT FALSE,
+	ttl_seconds DOUBLE PRECISION,
+	expires_at TIMESTAMPTZ,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 	checkpoint JSONB,
 	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE %s ADD COLUMN IF NOT EXISTS server_state JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE %s ADD COLUMN IF NOT EXISTS metadata JSONB NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE %s ADD COLUMN IF NOT EXISTS hidden BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE %s ADD COLUMN IF NOT EXISTS ttl_seconds DOUBLE PRECISION;
+ALTER TABLE %s ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;
+ALTER TABLE %s ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 CREATE INDEX IF NOT EXISTS %s_user_idx ON %s (user_id);
+CREATE INDEX IF NOT EXISTS %s_expires_idx ON %s (expires_at) WHERE expires_at IS NOT NULL;
 CREATE TABLE IF NOT EXISTS %s (
 	session_id TEXT NOT NULL,
 	entry_key TEXT NOT NULL,
 	value JSONB NOT NULL,
 	updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 	PRIMARY KEY (session_id, entry_key)
-);`, sessTbl, sessTbl, sessTbl, jourTbl)
+);`, sessTbl, sessTbl, sessTbl, sessTbl, sessTbl, sessTbl, sessTbl, sessTbl, sessTbl, sessTbl, sessTbl, jourTbl)
 
+	const sessionCols = `id, user_id, messages, state, server_state, metadata, hidden, ttl_seconds, expires_at, created_at, updated_at, checkpoint`
 	return postgresQueries{
 		sessionsTable: sessTbl,
 		journalTable:  jourTbl,
 		createSQL:     createSQL,
-		getSession:    fmt.Sprintf(`SELECT id, user_id, messages, state, checkpoint FROM %s WHERE id = $1`, sessTbl),
-		putSession:    fmt.Sprintf(`INSERT INTO %s (id, user_id, messages, state, checkpoint, updated_at) VALUES ($1, $2, $3, $4, $5, NOW()) ON CONFLICT (id) DO UPDATE SET user_id = EXCLUDED.user_id, messages = EXCLUDED.messages, state = EXCLUDED.state, checkpoint = EXCLUDED.checkpoint, updated_at = NOW()`, sessTbl),
+		getSession:    fmt.Sprintf(`SELECT %s FROM %s WHERE id = $1 AND (expires_at IS NULL OR expires_at > NOW())`, sessionCols, sessTbl),
+		putSession: fmt.Sprintf(`INSERT INTO %s (id, user_id, messages, state, server_state, metadata, hidden, ttl_seconds, expires_at, created_at, updated_at, checkpoint)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+ON CONFLICT (id) DO UPDATE SET
+	user_id = EXCLUDED.user_id,
+	messages = EXCLUDED.messages,
+	state = EXCLUDED.state,
+	server_state = EXCLUDED.server_state,
+	metadata = EXCLUDED.metadata,
+	hidden = EXCLUDED.hidden,
+	ttl_seconds = EXCLUDED.ttl_seconds,
+	expires_at = EXCLUDED.expires_at,
+	updated_at = EXCLUDED.updated_at,
+	checkpoint = EXCLUDED.checkpoint`, sessTbl),
 		deleteSession: fmt.Sprintf(`DELETE FROM %s WHERE id = $1`, sessTbl),
 		deleteJournal: fmt.Sprintf(`DELETE FROM %s WHERE session_id = $1`, jourTbl),
-		listAll:       fmt.Sprintf(`SELECT id, user_id, messages, state, checkpoint FROM %s ORDER BY id ASC`, sessTbl),
-		listByUser:    fmt.Sprintf(`SELECT id, user_id, messages, state, checkpoint FROM %s WHERE user_id = $1 ORDER BY id ASC`, sessTbl),
+		reapExpired:   fmt.Sprintf(`DELETE FROM %s WHERE expires_at IS NOT NULL AND expires_at <= $1 RETURNING id`, sessTbl),
+		listAll:       fmt.Sprintf(`SELECT %s FROM %s WHERE (expires_at IS NULL OR expires_at > NOW()) ORDER BY id ASC`, sessionCols, sessTbl),
+		listByUser:    fmt.Sprintf(`SELECT %s FROM %s WHERE user_id = $1 AND (expires_at IS NULL OR expires_at > NOW()) ORDER BY id ASC`, sessionCols, sessTbl),
 		getJournal:    fmt.Sprintf(`SELECT value FROM %s WHERE session_id = $1 AND entry_key = $2`, jourTbl),
 		putJournal:    fmt.Sprintf(`INSERT INTO %s (session_id, entry_key, value, updated_at) VALUES ($1, $2, $3, NOW()) ON CONFLICT (session_id, entry_key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`, jourTbl),
 	}, nil
@@ -294,12 +324,18 @@ func (s *PostgresStore) GetSession(ctx context.Context, sessionID string) (*cont
 	return rec, scanErr
 }
 
-// PutSession upserts a SessionRecord as JSONB columns using parameterized SQL.
+// PutSession upserts a SessionRecord including policy columns using parameterized SQL.
 func (s *PostgresStore) PutSession(ctx context.Context, rec *contract.SessionRecord) error {
+	// Reject nil records or missing session IDs before encoding.
 	if rec == nil || rec.ID == "" {
 		return fmt.Errorf("session record and id must be non-empty")
 	}
-	msgsRaw, stateRaw, cpRaw, err := encodeSessionColumns(rec)
+	prepared := prepareSessionForSave(rec, time.Time{}, time.Now().UTC())
+	msgsRaw, stateRaw, cpRaw, err := encodeSessionColumns(prepared)
+	if err != nil {
+		return err
+	}
+	serverStateRaw, metaRaw, err := encodeSessionPolicyColumns(prepared)
 	if err != nil {
 		return err
 	}
@@ -307,9 +343,65 @@ func (s *PostgresStore) PutSession(ctx context.Context, rec *contract.SessionRec
 	if err != nil {
 		return err
 	}
-	_, execErr := conn.Exec(ctx, s.queries.putSession, rec.ID, rec.UserID, msgsRaw, stateRaw, cpRaw)
+	_, execErr := conn.Exec(
+		ctx,
+		s.queries.putSession,
+		prepared.ID, prepared.UserID, msgsRaw, stateRaw,
+		serverStateRaw, metaRaw, prepared.Hidden, prepared.TTLSeconds,
+		prepared.ExpiresAt, prepared.CreatedAt, prepared.UpdatedAt, cpRaw,
+	)
 	s.pool.release(ctx, conn, execErr)
 	return execErr
+}
+
+// ReapExpired deletes expired sessions and their journals, returning the count of removed sessions.
+func (s *PostgresStore) ReapExpired(ctx context.Context, now time.Time) (int, error) {
+	// Default to current UTC time when caller passes zero value.
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	conn, err := s.pool.acquire(ctx)
+	if err != nil {
+		return 0, err
+	}
+	count, execErr := s.reapExpiredTx(ctx, conn, now)
+	s.pool.release(ctx, conn, execErr)
+	return count, execErr
+}
+
+// reapExpiredTx removes expired session rows and cascades journal deletion in one transaction.
+func (s *PostgresStore) reapExpiredTx(ctx context.Context, conn *pgx.Conn, now time.Time) (int, error) {
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	rows, err := tx.Query(ctx, s.queries.reapExpired, now)
+	if err != nil {
+		return 0, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, id := range ids {
+		if _, err := tx.Exec(ctx, s.queries.deleteJournal, id); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	return len(ids), nil
 }
 
 // DeleteSession deletes a session and its journal entries inside a transaction.
@@ -453,22 +545,64 @@ func encodeSessionColumns(rec *contract.SessionRecord) ([]byte, []byte, []byte, 
 	return msgsRaw, stateRaw, cpRaw, nil
 }
 
-// scanSessionRow decodes one PostgreSQL session row into a SessionRecord.
+// encodeSessionPolicyColumns serializes ServerState and Metadata JSONB payloads.
+func encodeSessionPolicyColumns(rec *contract.SessionRecord) ([]byte, []byte, error) {
+	serverState := rec.ServerState
+	// Normalize nil server_state map to an empty JSON object for consistent SQL storage.
+	if serverState == nil {
+		serverState = map[string]any{}
+	}
+	serverStateRaw, err := json.Marshal(serverState)
+	if err != nil {
+		return nil, nil, fmt.Errorf("encode session server_state: %w", err)
+	}
+	meta := rec.Metadata
+	// Normalize nil metadata map to an empty JSON object.
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	metaRaw, err := json.Marshal(meta)
+	if err != nil {
+		return nil, nil, fmt.Errorf("encode session metadata: %w", err)
+	}
+	return serverStateRaw, metaRaw, nil
+}
+
+// scanSessionRow decodes one PostgreSQL session row including policy columns into a SessionRecord.
 func scanSessionRow(row pgx.Row) (*contract.SessionRecord, error) {
 	var rec contract.SessionRecord
-	var msgsRaw, stateRaw, cpRaw []byte
-	if err := row.Scan(&rec.ID, &rec.UserID, &msgsRaw, &stateRaw, &cpRaw); err != nil {
+	var msgsRaw, stateRaw, serverStateRaw, metaRaw, cpRaw []byte
+	var ttl *float64
+	var expiresAt *time.Time
+	err := row.Scan(
+		&rec.ID, &rec.UserID, &msgsRaw, &stateRaw,
+		&serverStateRaw, &metaRaw, &rec.Hidden, &ttl,
+		&expiresAt, &rec.CreatedAt, &rec.UpdatedAt, &cpRaw,
+	)
+	if err != nil {
 		return nil, err
 	}
-	if len(msgsRaw) > 0 {
-		if err := json.Unmarshal(msgsRaw, &rec.Messages); err != nil {
-			return nil, fmt.Errorf("decode session messages: %w", err)
-		}
+	rec.TTLSeconds = ttl
+	rec.ExpiresAt = expiresAt
+	if err := decodeSessionJSONColumns(&rec, msgsRaw, stateRaw, serverStateRaw, metaRaw, cpRaw); err != nil {
+		return nil, err
 	}
-	if len(stateRaw) > 0 {
-		if err := json.Unmarshal(stateRaw, &rec.State); err != nil {
-			return nil, fmt.Errorf("decode session state: %w", err)
-		}
+	return &rec, nil
+}
+
+// decodeSessionJSONColumns unmarshals JSONB columns into rec with safe non-nil map defaults.
+func decodeSessionJSONColumns(rec *contract.SessionRecord, msgsRaw, stateRaw, serverStateRaw, metaRaw, cpRaw []byte) error {
+	if err := unmarshalOptionalJSON(msgsRaw, &rec.Messages, "messages"); err != nil {
+		return err
+	}
+	if err := unmarshalOptionalJSON(stateRaw, &rec.State, "state"); err != nil {
+		return err
+	}
+	if err := unmarshalOptionalJSON(serverStateRaw, &rec.ServerState, "server_state"); err != nil {
+		return err
+	}
+	if err := unmarshalOptionalJSON(metaRaw, &rec.Metadata, "metadata"); err != nil {
+		return err
 	}
 	if rec.State == nil {
 		rec.State = map[string]any{}
@@ -476,9 +610,30 @@ func scanSessionRow(row pgx.Row) (*contract.SessionRecord, error) {
 	if len(cpRaw) > 0 {
 		var cp contract.SuspendInfo
 		if err := json.Unmarshal(cpRaw, &cp); err != nil {
-			return nil, fmt.Errorf("decode session checkpoint: %w", err)
+			return fmt.Errorf("decode session checkpoint: %w", err)
 		}
 		rec.Checkpoint = &cp
 	}
-	return &rec, nil
+	return nil
+}
+
+// unmarshalOptionalJSON decodes raw JSON bytes into target when non-empty.
+func unmarshalOptionalJSON(raw []byte, target any, label string) error {
+	// Leave target untouched when SQL returned NULL or empty bytes.
+	if len(raw) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(raw, target); err != nil {
+		return fmt.Errorf("decode session %s: %w", label, err)
+	}
+	return nil
+}
+
+// init registers the session driver only when selected at link time.
+func init() {
+	open := func(ctx context.Context, dsn string) (contract.SessionStore, error) {
+		return NewPostgresStore(ctx, PostgresConfig{DSN: dsn, CreateSchema: true})
+	}
+	remoteStores["postgres"] = open
+	remoteStores["postgresql"] = open
 }

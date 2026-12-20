@@ -1,0 +1,2236 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://harnest.dev/schemas/app-describe.schema.json",
+  "title": "Harnest AppDescription v1",
+  "description": "Schema for the `app` payload returned by the unit protocol `describe.app` operation. It pairs the canonical harnest.dev/ir/v1 document fields (plus optional canonical digest) with runtime `capabilities`. Never include literal secret values; reference environment variable names only.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "apiVersion",
+    "capabilities"
+  ],
+  "properties": {
+    "apiVersion": {
+      "type": "string",
+      "const": "harnest.dev/ir/v1"
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "displayName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "entrypoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "id"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "agent",
+            "graph"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "models": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/modelSpec"
+      }
+    },
+    "dataModels": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object"
+      }
+    },
+    "agents": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/agentSpec"
+      }
+    },
+    "graphs": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/graphSpec"
+      }
+    },
+    "tools": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/toolSpec"
+      }
+    },
+    "tasks": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/taskSpec"
+      }
+    },
+    "crons": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/cronSpec"
+      }
+    },
+    "hooks": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/hookUnitSpec"
+      }
+    },
+    "sandboxes": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/sandboxSpec"
+      }
+    },
+    "remoteAgents": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/remoteAgentSpec"
+      }
+    },
+    "extensions": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/extensionSpec"
+      }
+    },
+    "mcpServers": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/mcpServerSpec"
+      }
+    },
+    "skills": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/skillSpec"
+      }
+    },
+    "runtime": {
+      "$ref": "#/$defs/runtimeSpec"
+    },
+    "capabilities": {
+      "$ref": "#/$defs/capabilitiesSpec"
+    }
+  },
+  "$defs": {
+    "approvalSpec": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "required": {
+              "type": "boolean"
+            },
+            "message": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tools": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "onDeny": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "tell_model",
+                "end_run",
+                "message",
+                "skip",
+                "error",
+                null
+              ]
+            },
+            "on_deny": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "tell_model",
+                "end_run",
+                "message",
+                "skip",
+                "error",
+                null
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "hookRef": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "unit"
+          ],
+          "properties": {
+            "unit": {
+              "type": "string",
+              "minLength": 1
+            },
+            "order": {
+              "type": "integer"
+            }
+          }
+        }
+      ]
+    },
+    "modelSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "model",
+        "apiStyle"
+      ],
+      "properties": {
+        "provider": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "modelEnv": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "baseUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "baseUrlEnv": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "apiKeyEnv": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "apiStyle": {
+          "type": "string",
+          "enum": [
+            "responses",
+            "chat_completions",
+            "anthropic_messages",
+            "gemini"
+          ]
+        },
+        "thinking": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "reasoningEffort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "promptCache": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "headersEnv": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "generation": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "temperature": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "maxOutputTokens": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            },
+            "topP": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          }
+        },
+        "retry": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "maxAttempts": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            },
+            "initialBackoffMs": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            }
+          }
+        },
+        "thinkingEnabled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "thinkingBudget": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "providerPackage": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "azureDeployment": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "azureApiVersion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bedrockRegion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "vertexProject": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "vertexLocation": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "credentialsFile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "skillSelectionSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "all",
+            "decision",
+            "keyword"
+          ]
+        },
+        "maxSkills": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "threshold": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "instructions": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeoutSeconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "fallback": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "maxCandidates": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
+      }
+    },
+    "agentSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "model"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "instruction": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "inline": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "file": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1
+        },
+        "history": {
+          "type": "string",
+          "enum": [
+            "session",
+            "turn",
+            "none"
+          ]
+        },
+        "inputSchema": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "outputSchema": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "outputKey": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "mcp": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "subagents": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "sandboxes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "permissions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "skillSelection": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/skillSelectionSpec"
+            }
+          ]
+        },
+        "hooks": {
+          "type": "object",
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/hookRef"
+                }
+              }
+            ]
+          }
+        },
+        "loop": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "maxSteps": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            },
+            "maxTokens": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            },
+            "maxToolConcurrency": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            },
+            "doomLoopThreshold": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            },
+            "compaction": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "triggerRatio": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                }
+              }
+            }
+          }
+        },
+        "tokenPolicy": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/tokenPolicySpec"
+            }
+          ]
+        },
+        "outputPolicy": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/fullOutputPolicySpec"
+            }
+          ]
+        }
+      }
+    },
+    "graphSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "nodes",
+        "edges"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "maxConcurrency": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "outputSchema": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "nodes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "agent",
+                  "unit",
+                  "remote_a2a",
+                  "join"
+                ]
+              },
+              "ref": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "source",
+              "target"
+            ],
+            "properties": {
+              "source": {
+                "type": "string",
+                "minLength": 1
+              },
+              "target": {
+                "type": "string",
+                "minLength": 1
+              },
+              "route": {
+                "type": [
+                  "string",
+                  "boolean",
+                  "number",
+                  "array",
+                  "null"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "unitRuntimeSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "native_go",
+            "wasm",
+            "python_unit",
+            "process_unit",
+            "http"
+          ]
+        },
+        "module": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "symbol": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entrypoint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "command": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "toolSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "runtime"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "inputSchema": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "outputSchema": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "runtime": {
+          "$ref": "#/$defs/unitRuntimeSpec"
+        },
+        "options": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "approval": {
+              "$ref": "#/$defs/approvalSpec"
+            },
+            "onDeny": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "tell_model",
+                "end_run",
+                null
+              ]
+            },
+            "durable": {
+              "type": "boolean"
+            },
+            "timeoutSeconds": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            },
+            "clientTool": {
+              "type": "boolean"
+            },
+            "privateInput": {
+              "type": "boolean"
+            },
+            "privateInputResponse": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "permission": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "approvalTimeoutSeconds": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            },
+            "clientToolTimeoutSeconds": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            }
+          }
+        }
+      }
+    },
+    "taskSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "runtime"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "inputSchema": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "runtime": {
+          "$ref": "#/$defs/unitRuntimeSpec"
+        },
+        "queue": {
+          "type": "string",
+          "minLength": 1
+        },
+        "maxRetries": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 100
+        },
+        "durable": {
+          "type": "boolean"
+        },
+        "timeoutSeconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
+      }
+    },
+    "cronSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "schedule"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "schedule": {
+          "type": "string",
+          "minLength": 1
+        },
+        "task": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runtime": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/unitRuntimeSpec"
+            }
+          ]
+        },
+        "queue": {
+          "type": "string",
+          "minLength": 1
+        },
+        "maxRetries": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 100
+        },
+        "durable": {
+          "type": "boolean"
+        },
+        "timeoutSeconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
+      }
+    },
+    "hookUnitSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "runtime"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runtime": {
+          "$ref": "#/$defs/unitRuntimeSpec"
+        },
+        "timeoutSeconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
+      }
+    },
+    "sandboxBudgetSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cpu": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "exclusiveMinimum": 0
+        },
+        "memoryBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "pids": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "scratchBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
+      }
+    },
+    "sandboxSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "provider"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "provider": {
+          "type": "string",
+          "minLength": 1
+        },
+        "image": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "networkPolicy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeoutSeconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "maxOutputBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "budget": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/sandboxBudgetSpec"
+            }
+          ]
+        },
+        "language": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "network": {
+          "$ref": "#/$defs/sandboxNetworkPolicySpec"
+        }
+      }
+    },
+    "remoteAgentSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "url"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "type": "string",
+          "minLength": 1
+        },
+        "agentCardUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "headersEnv": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "timeoutSeconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "allowInsecure": {
+          "type": "boolean"
+        },
+        "allowedHosts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "securityScheme": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "extensionSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version",
+        "path"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "language": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entrypoint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "digest": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requires": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "contributes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "mcpServerSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "transport"
+      ],
+      "properties": {
+        "transport": {
+          "type": "string",
+          "enum": [
+            "streamable_http",
+            "sse",
+            "stdio"
+          ]
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "command": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "headersEnv": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "prefix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "allowTools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "denyTools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "timeoutSeconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "sseReadTimeoutSeconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "approval": {
+          "$ref": "#/$defs/approvalSpec"
+        },
+        "toolPermissions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "resources": {
+          "type": "boolean"
+        },
+        "prompts": {
+          "type": "boolean"
+        },
+        "subscriptions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "maxContentBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "permission": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resourcesAllow": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "promptsAllow": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "openApiSpec": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "openapiSpec": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "skillSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "description",
+        "path"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "tlsRuntimeSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "certFile": {
+          "type": "string",
+          "minLength": 1
+        },
+        "keyFile": {
+          "type": "string",
+          "minLength": 1
+        },
+        "caCerts": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "clientAuth": {
+          "type": "string",
+          "enum": [
+            "none",
+            "optional",
+            "required"
+          ]
+        }
+      }
+    },
+    "permissionsSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "networkOutbound": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "filesystemReadOnly": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "filesystemReadWrite": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "secretBindingSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "environmentVariable",
+        "secretRef"
+      ],
+      "properties": {
+        "environmentVariable": {
+          "type": "string",
+          "minLength": 1
+        },
+        "secretRef": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "authRuntimeSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "anonymous",
+            "bearer_env",
+            "header",
+            "jwt_jwks"
+          ]
+        },
+        "tokenEnv": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "headerName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "jwksUrlEnv": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "requiredClaims": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "requirePQ": {
+          "type": "boolean"
+        }
+      }
+    },
+    "learningRuntimeSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "skillsEnabled": {
+          "type": "boolean"
+        },
+        "requireOutcome": {
+          "type": "boolean"
+        },
+        "minSuccessfulRuns": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "agent",
+            "user",
+            "team",
+            "organization"
+          ]
+        },
+        "approval": {
+          "type": "string",
+          "enum": [
+            "required",
+            "automatic"
+          ]
+        },
+        "evaluation": {
+          "type": "string",
+          "enum": [
+            "required",
+            "optional"
+          ]
+        }
+      }
+    },
+    "storageBackend": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "none",
+            "memory",
+            "sqlite",
+            "postgres",
+            "redis",
+            "filesystem",
+            "s3"
+          ]
+        },
+        "urlEnv": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "runtimeSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "server": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "a2a": {
+              "type": "boolean"
+            },
+            "agui": {
+              "type": "boolean"
+            },
+            "live": {
+              "type": "boolean"
+            },
+            "openapi": {
+              "type": "boolean"
+            },
+            "playground": {
+              "type": "boolean"
+            },
+            "frameworkServer": {
+              "type": "boolean"
+            },
+            "allowRemote": {
+              "type": "boolean"
+            },
+            "maxRequestBytes": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1024
+            },
+            "requestTimeoutSeconds": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "exclusiveMinimum": 0
+            },
+            "feedback": {
+              "type": "boolean"
+            },
+            "onlineEval": {
+              "type": "boolean"
+            },
+            "tls": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/tlsRuntimeSpec"
+                }
+              ]
+            }
+          }
+        },
+        "storage": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "sessions": {
+              "$ref": "#/$defs/storageBackend"
+            },
+            "durability": {
+              "$ref": "#/$defs/storageBackend"
+            },
+            "assets": {
+              "$ref": "#/$defs/storageBackend"
+            },
+            "memory": {
+              "$ref": "#/$defs/storageBackend"
+            },
+            "feedback": {
+              "$ref": "#/$defs/storageBackend"
+            },
+            "evals": {
+              "$ref": "#/$defs/storageBackend"
+            },
+            "custom": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/storageBackend"
+              }
+            }
+          }
+        },
+        "python": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "required",
+            "packaging"
+          ],
+          "properties": {
+            "required": {
+              "type": "boolean"
+            },
+            "version": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "packaging": {
+              "type": "string",
+              "enum": [
+                "none",
+                "host",
+                "embedded",
+                "container"
+              ]
+            }
+          }
+        },
+        "telemetry": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "endpointEnv": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "permissions": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/permissionsSpec"
+            }
+          ]
+        },
+        "secrets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/secretBindingSpec"
+          }
+        },
+        "auth": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/authRuntimeSpec"
+            }
+          ]
+        },
+        "learning": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/learningRuntimeSpec"
+            }
+          ]
+        },
+        "agentCard": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      }
+    },
+    "outputPolicySpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "thinking": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "toolActivity": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "tool_activity": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "subagentMessages": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "subagent_messages": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "decisionResults": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "decision_results": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "agentMetadata": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "agent_metadata": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "agentMetadataMode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "agent_metadata_mode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "persistRawAgentMetadata": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "persist_raw_agent_metadata": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "feedbackConfigSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "ttl_seconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "form": {
+          "type": "object"
+        }
+      }
+    },
+    "capabilitiesSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "phases",
+        "modelLifecycles",
+        "sessionStore",
+        "protectedStateKeys",
+        "assetStore",
+        "memoryStore",
+        "durabilityStore",
+        "customStores",
+        "credentialProvider",
+        "skillSources",
+        "httpRoutes",
+        "outputPolicy",
+        "feedbackConfig",
+        "telemetryExporter",
+        "resources",
+        "sandboxProviders"
+      ],
+      "properties": {
+        "phases": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "modelLifecycles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "sessionStore": {
+          "type": "boolean"
+        },
+        "protectedStateKeys": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "assetStore": {
+          "type": "boolean"
+        },
+        "memoryStore": {
+          "type": "boolean"
+        },
+        "durabilityStore": {
+          "type": "boolean"
+        },
+        "durabilityCodec": {
+          "type": "boolean"
+        },
+        "customStores": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "credentialProvider": {
+          "type": "boolean"
+        },
+        "skillSources": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "httpRoutes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "outputPolicy": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/outputPolicySpec"
+            }
+          ]
+        },
+        "feedbackConfig": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/feedbackConfigSpec"
+            }
+          ]
+        },
+        "telemetryExporter": {
+          "type": "boolean"
+        },
+        "resources": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "sandboxProviders": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "modelProviders": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "phaseCounts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "tokenPolicySpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maxInputTokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "maxOutputTokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "maxTotalTokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "onExceed": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "error",
+            "compact",
+            "truncate",
+            "warn",
+            null
+          ]
+        },
+        "keepRecentTurns": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "maxToolResultChars": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "dryRun": {
+          "type": "boolean"
+        }
+      }
+    },
+    "fullOutputPolicySpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "thinking": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "toolActivity": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "tool_activity": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "subagentMessages": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "subagent_messages": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "decisionResults": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "decision_results": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "agentMetadata": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "agent_metadata": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "agentMetadataMode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "agent_metadata_mode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "persistRawAgentMetadata": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "persist_raw_agent_metadata": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "sandboxNetworkPolicySpec": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "type": "string"
+            },
+            "allowedHosts": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "allowedPorts": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535
+              }
+            },
+            "blockPrivateNetworks": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -23,7 +23,7 @@ import (
 
 const environmentStateFile = "environment.json"
 
-var releaseVersionPattern = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(?:[-+].+)?$`)
+var releaseVersionPattern = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(?:\.dev[0-9]+)?(?:[-+].+)?$`)
 
 type environmentState struct {
 	Fingerprint string `json:"fingerprint"`
@@ -92,6 +92,30 @@ func (a *application) newEnvironmentSyncCommand() *cobra.Command {
 	return command
 }
 
+// syncWrittenAgent runs the same non-frozen runtime sync after a successful init or upgrade.
+// Keep the written project on failure so a transient install error can be retried in place.
+func (a *application) syncWrittenAgent(command *cobra.Command, directory string, asJSON bool) error {
+	// Source builds can scaffold and migrate without a release wheel. Published builds,
+	// including release snapshots, must report missing or broken runtime assets.
+	if !releaseVersionPattern.MatchString(a.version) {
+		if _, err := a.system.embeddedWheel(a.version); err != nil {
+			if !isNativeProjectRoot(directory) {
+				fmt.Fprintln(command.ErrOrStderr(), "Skipping automatic environment sync in a source build without a matching runtime wheel.")
+			}
+			return nil
+		}
+	}
+	if asJSON {
+		// The pack planner already wrote its single JSON document to stdout.
+		defer command.SetOut(command.OutOrStdout())
+		command.SetOut(command.ErrOrStderr())
+	}
+	if err := a.runAgentEnvironmentSync(command, directory, string(runtimeEnvironmentProfile), false); err != nil {
+		return fmt.Errorf("project files saved, but runtime sync failed: %w (retry with %s env sync %q)", err, a.cliName(), directory)
+	}
+	return nil
+}
+
 // runAgentEnvironmentSync executes the locked agent profile sync and publishes IDE pointers.
 func (a *application) runAgentEnvironmentSync(
 	command *cobra.Command, targetDir, profileValue string, frozen bool,
@@ -104,6 +128,12 @@ func (a *application) runAgentEnvironmentSync(
 	if err != nil {
 		return err
 	}
+	// Native agents can use standard-library workers without a Python dependency project.
+	if isNativeGoBundle(bundle) && (bundle.Config.Spec.Runtime.Packaging == "none" || bundle.Config.Spec.Runtime.DependencyFile == "") {
+		fmt.Fprintf(command.OutOrStdout(), "Native Go bundle %s requires no managed Python environment.\n", bundle.Config.Metadata.Name)
+		return nil
+	}
+	fmt.Fprintf(command.ErrOrStderr(), "Syncing %s dependencies for %s...\n", profile, bundle.Config.Metadata.Name)
 	selection, err := a.syncAgentEnvironment(command, bundle, profile, frozen)
 	if err != nil {
 		return err
@@ -201,16 +231,12 @@ func (a *application) selectAgentEnvironment(
 	if err != nil {
 		return pythonSelection{}, err
 	}
-	fingerprint, err := environmentFingerprint(bundle, wheel, plan, profile)
-	if err != nil {
-		return pythonSelection{}, err
-	}
 	unlock, err := lockEnvironment(paths.lock)
 	if err != nil {
 		return pythonSelection{}, err
 	}
 	defer unlock()
-	selection, err := a.reuseOrRepairAgentEnvironment(command, bundle, wheel, paths, plan, profile, frozen, fingerprint)
+	selection, err := a.resolveProfileLocked(command, bundle, wheel, paths, plan, profile, frozen)
 	if err != nil {
 		return pythonSelection{}, err
 	}
@@ -226,8 +252,13 @@ func (a *application) selectAgentEnvironment(
 // reuseOrRepairAgentEnvironment checks that external package tools have not removed the CLI.
 func (a *application) reuseOrRepairAgentEnvironment(
 	command *cobra.Command, bundle engine.Bundle, wheel runtimewheel.Artifact,
-	paths environmentPaths, plan runtimeDependencyPlan, profile environmentProfile, frozen bool, fingerprint string,
+	paths environmentPaths, plan runtimeDependencyPlan, profile environmentProfile, frozen bool,
 ) (pythonSelection, error) {
+	// A preceding switch may have rewritten both locks while we waited for the project lock.
+	fingerprint, err := environmentFingerprint(bundle, wheel, plan, profile)
+	if err != nil {
+		return pythonSelection{}, err
+	}
 	selection, found := cachedAgentPython(paths, fingerprint)
 	if found && slotMatches(profile.directoryName(), filepath.Base(filepath.Dir(filepath.Dir(selection.Executable)))) {
 		available, err := a.agentCLIAvailable(command, selection.Executable)
@@ -260,6 +291,7 @@ func (a *application) agentCLIAvailable(command *cobra.Command, python string) (
 
 type environmentPaths struct {
 	root, state, lock string
+	preservePublished bool
 }
 
 func inspectEnvironmentPaths(
@@ -572,9 +604,13 @@ func (a *application) installAgentEnvironment(
 	if err := a.createAgentVirtualEnvironment(command, bundle, staged); err != nil {
 		return pythonSelection{}, err
 	}
-	lock, cleanupLock, err := a.prepareRuntimeLock(
+	document, err := a.prepareRuntimeLock(
 		command, bundle, wheel, staged, plan, profile, frozen,
 	)
+	if err != nil {
+		return pythonSelection{}, err
+	}
+	lock, cleanupLock, err := renderRuntimeLock(bundle, staged, plan, document)
 	if err != nil {
 		return pythonSelection{}, err
 	}
@@ -586,7 +622,7 @@ func (a *application) installAgentEnvironment(
 		return pythonSelection{}, err
 	}
 	if !frozen {
-		if err := refreshRuntimeLockMetadata(bundle, wheel, plan, profile); err != nil {
+		if err := publishResolvedRuntimeLock(bundle, wheel, plan, profile, document); err != nil {
 			return pythonSelection{}, err
 		}
 	}
@@ -605,7 +641,7 @@ func (a *application) stageAgentEnvironment(
 	paths environmentPaths,
 	profile environmentProfile,
 ) (stagedAgentEnvironment, func(), error) {
-	slot, err := replacementSlot(paths.root, profile.directoryName())
+	slot, err := replacementSlot(paths, profile.directoryName())
 	if err != nil {
 		return stagedAgentEnvironment{}, nil, err
 	}
@@ -680,7 +716,7 @@ func (a *application) syncLockedRuntime(
 		workingDirectory,
 		staged.environment,
 		staged.uvPath,
-		"pip", "sync", "--python", staged.python, "--require-hashes", lockPath,
+		withAdapterWheels(staged.wheelPath, "pip", "sync", "--python", staged.python, "--quiet", "--require-hashes", lockPath)...,
 	); err != nil {
 		return fmt.Errorf("synchronize locked runtime dependencies: %w", err)
 	}

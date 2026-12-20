@@ -694,13 +694,32 @@ func runtimeCommandWorkingDirectory(targetDirectory, stagedAssetPath string) str
 	return os.TempDir()
 }
 
+// stageRuntimeWheel keeps every candidate in a private directory removed with the SDK.
 func stageRuntimeWheel(artifact runtimewheel.Artifact) (string, func(), error) {
-	return stageEmbeddedArtifact(
-		"harnest-embedded-runtime-",
-		artifact.Name,
-		artifact.Contents,
-		0o600,
-	)
+	wheel, cleanup, err := stageEmbeddedArtifact("harnest-embedded-runtime-", artifact.Name, artifact.Contents, 0o600)
+	if err != nil {
+		return "", nil, err
+	}
+	for _, adapter := range artifact.Adapters {
+		filename := filepath.Join(filepath.Dir(wheel), filepath.Base(adapter.Name))
+		if err := os.WriteFile(filename, adapter.Contents, 0o600); err != nil {
+			cleanup()
+			return "", nil, fmt.Errorf("stage adapter wheel: %w", err)
+		}
+	}
+	return wheel, cleanup, nil
+}
+
+// withAdapterWheels offers local distributions without adding unselected adapters
+// to the environment or recording temporary paths in portable hash locks.
+func withAdapterWheels(wheel string, arguments ...string) []string {
+	entries, _ := os.ReadDir(filepath.Dir(wheel))
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "harnest_") && strings.HasSuffix(entry.Name(), ".whl") {
+			return append(arguments, "--find-links", filepath.Dir(wheel))
+		}
+	}
+	return arguments
 }
 
 func stageUV(artifact uvbootstrap.Artifact) (string, func(), error) {

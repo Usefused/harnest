@@ -70,12 +70,39 @@ export const s: {
 };
 export function isField(value: unknown): value is Field<unknown, boolean>;
 
+/** Placeholder emitted whenever a Credential is formatted or serialized to JSON. */
+export const REDACTED_CREDENTIAL_VALUE: "[REDACTED]";
+
+/** Opaque wrapper around a resolved secret value so logs and JSON never expose it. */
+export declare class Credential {
+  constructor(raw: unknown);
+  reveal(): string;
+  toString(): string;
+  toJSON(): string;
+}
+
 /** One call's identity, deadline, and requested effects. Read configuration and secrets from process.env. */
 export interface Ctx {
   /** The Harnest agent run this call belongs to; shared by every call in the run. */
   readonly invocationId: string;
   /** Unique to this call. Use it as an idempotency key with other services. */
   readonly callId: string;
+  /** The conversation session owning this call. */
+  readonly sessionId: string;
+  /** The executing framework name when supplied by the host. */
+  readonly framework: string;
+  /** The name of the agent currently executing this unit. */
+  readonly agentName: string;
+  /** The delegating parent agent name for subagent calls. */
+  readonly parentAgentName: string;
+  /** Nested subagent depth (0 for the root agent). */
+  readonly depth: number;
+  /** Whether this call executes in the top-level root agent. */
+  readonly isRoot: boolean;
+  /** Replay-stable key for this call. */
+  readonly idempotencyKey: string;
+  /** Shallow copy of host-supplied invocation metadata. */
+  readonly metadata: Record<string, unknown>;
   /** The user or system the call runs for, when known. */
   readonly principal: string | null;
   /** Aborts when Harnest's deadline for the call passes. Pass it to fetch(). */
@@ -98,6 +125,82 @@ export interface Ctx {
    * to its JSON-serialised result.
    */
   storage(name: string): Store;
+  /** Public and server-private session state helpers. */
+  readonly state: SessionStateHelper;
+  /** Durable session-scoped journal read/write helpers. */
+  readonly journal: JournalHelper;
+  /** Principal-scoped credential resolution with optional OAuth/provider scopes. */
+  readonly credentials: CredentialsHelper;
+  /** Binary asset storage helpers. */
+  readonly assets: AssetsHelper;
+  /** Bounded custom UI event emitter (<= 64 KiB JSON). */
+  readonly ui: { emit(event: Record<string, unknown>): Promise<unknown> };
+  /** Progressive-disclosure skill listing, loading, and learning helpers. */
+  readonly skills: SkillsHelper;
+  /** Scoped long-term memory search and write helpers. */
+  readonly memory: MemoryHelper;
+  /** Invoke tools, resources, and prompts on a named MCP server. */
+  mcp(server: string): MCPHelper;
+  /** Fetch an invocation-scoped resource by name. */
+  resource<Result = unknown>(name: string): Promise<Result>;
+  /** Invoke a client-hosted tool via client_tool.request. */
+  clientTool<Result = unknown>(name: string, input?: Record<string, unknown>): Promise<Result>;
+}
+
+/** Public and server-private session state operations. */
+export interface SessionStateHelper {
+  namespace(prefix: string): SessionStateHelper;
+  get<Result = unknown>(key?: string): Promise<Result>;
+  set(key: string, value: unknown): Promise<unknown>;
+  update(updates: Record<string, unknown>): Promise<unknown>;
+  delete(key: string): Promise<unknown>;
+  serverGet<Result = unknown>(key: string): Promise<Result>;
+  serverSet(key: string, value: unknown): Promise<unknown>;
+  serverDelete(key: string): Promise<unknown>;
+  serverSnapshot(): Promise<Record<string, unknown>>;
+}
+
+/** Durable key-value journal operations. */
+export interface JournalHelper {
+  get<Result = unknown>(key: string): Promise<Result>;
+  put(key: string, value: unknown): Promise<unknown>;
+}
+
+/** Credential resolution helpers supporting explicit scope lists. */
+export interface CredentialsHelper {
+  get<Result = unknown>(name: string, options?: { scopes?: readonly string[] }): Promise<Result>;
+  resolve(name: string, options?: { scopes?: readonly string[] }): Promise<Credential>;
+}
+
+/** Binary asset storage operations. */
+export interface AssetsHelper {
+  put<Result = unknown>(filename: string, mimeType: string, data: Uint8Array | string): Promise<Result>;
+  get<Result = unknown>(assetId: string): Promise<Result>;
+  stat<Result = unknown>(assetId: string): Promise<Result>;
+  delete(assetId: string): Promise<unknown>;
+  url(assetId: string, ttlSeconds?: number): Promise<unknown>;
+}
+
+/** Progressive-disclosure skill helpers. */
+export interface SkillsHelper {
+  list<Result = unknown>(): Promise<Result>;
+  load<Result = unknown>(id: string, version?: string): Promise<Result>;
+  loadResource<Result = unknown>(id: string, path: string): Promise<Result>;
+  recordOutcome(successful: boolean): Promise<unknown>;
+  propose(name: string, reason?: string): Promise<unknown>;
+}
+
+/** Long-term scoped memory helpers. */
+export interface MemoryHelper {
+  search<Result = unknown>(scope: string, prefix?: string, limit?: number): Promise<Result>;
+  store(scope: string, key: string, value: unknown): Promise<unknown>;
+}
+
+/** MCP server helper bound to one named server. */
+export interface MCPHelper {
+  call<Result = unknown>(tool: string, args?: Record<string, unknown>): Promise<Result>;
+  readResource<Result = unknown>(uri: string): Promise<Result>;
+  getPrompt<Result = unknown>(name: string, args?: Record<string, unknown>): Promise<Result>;
 }
 
 /** One of the agent's sandboxes. */
@@ -142,6 +245,7 @@ export interface Suspension {
 /** The human decision delivered to onResume. */
 export interface Resumption<State = unknown> {
   readonly approved: boolean;
+  readonly reason: string;
   readonly state: State;
 }
 
@@ -172,9 +276,21 @@ export interface ToolOptions<Input, State> extends Common<Input> {
   approval?: string;
   /** After a denial of approval, tell the model (the default) or end the run. */
   onDeny?: "tell_model" | "end_run";
+  /** Mark this tool as executed by the client/browser session. */
+  clientTool?: boolean;
+  /** Agent Runtime Principal permission required to expose and run this tool. */
+  permission?: string;
+  /** Mark this tool as collecting one-shot private input excluded from durable history. */
+  privateInput?: boolean;
+  /** TTL in seconds for pending human approval waits on this tool. */
+  approvalTimeoutSeconds?: number;
+  /** TTL in seconds for pending client-tool waits on this tool. */
+  clientToolTimeoutSeconds?: number;
   /** Handle the decision after run() returned ctx.requestApproval(...). */
   onResume?(ctx: Ctx, decision: Resumption<State>): Awaitable<Result>;
 }
+
+export interface HookOptions<Input> extends Common<Input> {}
 
 export interface TaskOptions<Input> extends Common<Input> {
   queue?: string;
@@ -194,7 +310,7 @@ export interface CronOptions {
 
 /** A declared unit. Default-export it from its file. */
 export interface UnitDefinition {
-  readonly kind: "tool" | "task" | "cron";
+  readonly kind: "tool" | "task" | "cron" | "hook";
 }
 
 /**
@@ -218,6 +334,10 @@ export function task<S extends Shape>(options: TaskOptions<Infer<S>> & FieldInpu
 export function task<Input extends object>(options: TaskOptions<Input> & { input: Field<Input> }): UnitDefinition;
 export function task<Input = Record<string, unknown>>(options: TaskOptions<Input> & SchemaInput): UnitDefinition;
 export function cron(options: CronOptions): UnitDefinition;
+/** Declare a private host-invoked lifecycle hook (never exposed to the model). */
+export function hook<S extends Shape>(options: HookOptions<Infer<S>> & FieldInput<S>): UnitDefinition;
+export function hook<Input extends object>(options: HookOptions<Input> & { input: Field<Input> }): UnitDefinition;
+export function hook<Input = Record<string, unknown>>(options: HookOptions<Input> & SchemaInput): UnitDefinition;
 
 /** Throw for temporary failures such as timeouts or rate limits. */
 export class RetryableError extends Error {
@@ -225,6 +345,15 @@ export class RetryableError extends Error {
 }
 export function retryable(error: unknown): RetryableError;
 
+/** Options for run(). */
+export interface RunOptions {
+  /**
+   * Answers describe.app with the whole app (AppDescription in sdk/protocol/PROTOCOL.md).
+   * Return null for none. Never include secret values; name environment variables only.
+   */
+  appDescription?: () => Record<string, unknown> | null | Promise<Record<string, unknown> | null>;
+}
+
 /** Called by Harnest's generated entry module. */
-export function run(units: ReadonlyArray<readonly [string, UnitDefinition]>): Promise<void>;
+export function run(units: ReadonlyArray<readonly [string, UnitDefinition]>, options?: RunOptions): Promise<void>;
 export function isUnit(value: unknown): value is UnitDefinition;

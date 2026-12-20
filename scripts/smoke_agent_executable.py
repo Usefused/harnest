@@ -10,6 +10,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.error
@@ -155,11 +156,19 @@ def check_build_reports(dist: Path) -> None:
     packages = {item["name"].lower(): item for item in report["runtime"]["packages"]}
     assert packages["colorama"]["version"] == "0.4.6", packages
     assert "harnest-never-install-unused" not in packages, packages
+    check_adapter_inventory(packages, "adk", "google-adk", "langgraph", "langgraph")
     assert report["agent"]["selection"]["extras"] == ["portable"]
     paths = {item["path"] for item in report["agent"]["files"]}
     assert "source/team-guide.md" not in paths
     assert "source/instructions.md" in paths
     assert report["runtime"]["uniqueObjectBytes"] <= report["runtime"]["logicalBytes"]
+
+
+def check_adapter_inventory(packages: dict, selected: str, provider: str, unused: str, excluded: str) -> None:
+    """Only the selected adapter and its provider belong in a single-framework runtime."""
+    assert packages[f"harnest-{selected}"]["version"] == packages["harnest"]["version"]
+    assert provider in packages
+    assert {f"harnest-{unused}", excluded}.isdisjoint(packages)
 
 
 def manifest(pack: Path) -> dict:
@@ -262,10 +271,163 @@ def check_server(dist: Path, root: Path, environment: dict) -> None:
         assert connection.connect_ex(("127.0.0.1", port)) != 0, "server outlived launcher"
 
 
+def check_native_launcher(cli: Path, root: Path, environment: dict[str, str]) -> None:
+    """Build and start a specialized native executable outside the checkout with no Go on PATH."""
+    source = root / "native"
+    binary = root / "native.exe"
+    # macOS signs the finished launcher with the system codesign executable.
+    build_env = dict(environment)
+    if sys.platform == "darwin":
+        build_env["PATH"] = "/usr/bin"
+    invoke([cli, "init", source, "--minimal"], cwd=root, environment=build_env)
+    invoke([cli, "compile", source, "--format", "executable", "-o", binary],
+           cwd=root, environment=build_env)
+    report = json.loads((root / "native.exe.build-report.json").read_text())
+    assert report["binaryBytes"] == binary.stat().st_size < 14 * 1024 * 1024, report
+    inventory = binary
+    if sys.platform == "darwin":
+        # A Mach-O signature can exceed zipfile's 64 KiB search window. Run the original signed file.
+        inventory = root / "unsigned-inventory"
+        shutil.copyfile(binary, inventory)
+        invoke(["codesign", "--remove-signature", inventory], cwd=root, environment=build_env)
+    with zipfile.ZipFile(inventory) as archive:
+        assert set(archive.namelist()) == {"executable.json", "agent/agent-ir.json",
+                                          "agent/instructions.md"}, archive.namelist()
+    serve_native_binary(binary, root, environment)
+
+
+def serve_native_binary(binary: Path, root: Path, environment: dict[str, str]) -> None:
+    """Require a healthy compiled server on a host without Python on PATH."""
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    log = root / "native.log"
+    with log.open("w") as output:
+        process = subprocess.Popen([str(binary), "serve", "--port", str(port)], cwd=root,
+                                   env=environment, stdout=output, stderr=subprocess.STDOUT)
+        try:
+            ready(process, port, log)
+        finally:
+            process.terminate()
+            process.wait(timeout=10)
+
+
+def check_sdk_launcher(cli: Path, root: Path, environment: dict[str, str]) -> None:
+    """Compile Python authoring with only the installed SDK, then run without that SDK."""
+    sdk, source, binary = root / "sdk", root / "authored", root / "authored.exe"
+    build_env = dict(os.environ, HARNEST_AGENT_CACHE=str(root / "build cache"))
+    invoke([cli, "runtime", "install", "--directory", sdk, "--bootstrap-python", sys.executable],
+           cwd=root, environment=build_env)
+    python = sdk / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    probe = """from importlib.util import find_spec
+from harnest.frameworks.registry import iter_probe_adapters
+from harnest.http import HTTPCallRequest
+assert HTTPCallRequest("GET", "/").path == "/"
+assert not list(iter_probe_adapters())
+assert all(find_spec(name) is None for name in ("fastapi", "litellm", "uvicorn", "langgraph"))
+"""
+    invoke([python, "-I", "-c", probe], cwd=root, environment=build_env)
+    invoke([cli, "init", source, "--minimal"], cwd=root, environment=build_env)
+    with (source / "config.yaml").open("a", encoding="utf-8") as config:
+        config.write("  entrypoint: agent:root_agent\n  runtime:\n    version: '3.14'\n    dependencyFile: pyproject.toml\n")
+    (source / "pyproject.toml").write_text(
+        '[project]\nname="authored"\nversion="0.1.0"\nrequires-python=">=3.14,<3.15"\ndependencies=[]\n', encoding="utf-8")
+    (source / "agent.py").write_text("""from harnest.agent import Agent
+from harnest.model import LiteLLMModel
+
+root_agent = Agent(name="authored", model=LiteLLMModel(model="openai/local"))
+""", encoding="utf-8")
+    invoke([cli, "--python", python, "compile", source, "--format", "executable", "-o", binary],
+           cwd=root, environment=build_env)
+    assert binary.stat().st_size < 14 * 1024 * 1024
+    shutil.rmtree(sdk)
+    serve_native_binary(binary, root, environment)
+
+
+def check_project_sync(cli: Path, source: Path, environment: dict[str, str]) -> None:
+    """Check automatic init and upgrade sync without a manual lock refresh."""
+    lock = source / "harnest-runtime.lock"
+    assert "harnest-langgraph==" in lock.read_text(encoding="utf-8")
+    python = source / ".harnest/environments/agent" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    assert python.is_file()
+    # Simulate a checkout with a missing generated lock, keeping the authored files intact.
+    lock.unlink()
+    invoke([cli, "--python", python, "upgrade", source], cwd=source.parent, environment=environment)
+    assert not lock.exists()
+    invoke([cli, "--python", python, "upgrade", source, "--apply"], cwd=source.parent, environment=environment)
+    assert "harnest-langgraph==" in lock.read_text(encoding="utf-8")
+    invoke([cli, "env", "sync", source, "--frozen"], cwd=source.parent, environment=environment)
+
+
+def check_framework_switch(cli: Path, source: Path, environment: dict[str, str]) -> None:
+    """Exercise a test-first switch and leave the reverse switch for the runtime builder."""
+    config = source / "config.yaml"
+    original = config.read_text(encoding="utf-8")
+    config.write_text(original.replace("name: langgraph", "name: adk"), encoding="utf-8")
+    test = source / "tests/unit/test_framework.py"
+    test.parent.mkdir(parents=True, exist_ok=True)
+    test.write_text("def test_provider():\n    import google.adk\n", encoding="utf-8")
+    invoke([cli, "test", source], cwd=source.parent, environment=environment)
+    for profile in ("runtime", "development"):
+        lock = (source / f"harnest-{profile}.lock").read_text(encoding="utf-8")
+        assert "harnest-adk==" in lock and "harnest-langgraph==" not in lock
+    test.unlink()
+    config.write_text(original, encoding="utf-8")
+
+
+def check_langgraph_launcher(cli: Path, root: Path, wheel: Path | None) -> None:
+    """Exercise the second framework through its original scaffold, lock and compiled runner."""
+    source, pack, binary = root / "graphdemo", root / "graph-runtime", root / "graph.exe"
+    environment = dict(os.environ, HARNEST_AGENT_CACHE=str(root / "graph cache"))
+    invoke([cli, "init", source, "--minimal", "--framework", "langgraph"], cwd=root, environment=environment)
+    # The minimal scaffold leaves CLI invocation disabled by default.
+    with (source / "config.yaml").open("a", encoding="utf-8") as config:
+        config.write("  interfaces:\n    cli: true\n")
+    if not wheel:
+        check_project_sync(cli, source, environment)
+        check_framework_switch(cli, source, environment)
+    (source / "agent.py").write_text("""from harnest.agent import Agent
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+
+
+class OfflineModel(BaseChatModel):
+    @property
+    def _llm_type(self):
+        return "local"
+
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        return ChatResult(generations=[ChatGeneration(message=AIMessage(content="portable:graphdemo"))])
+
+
+root_agent = Agent(name="graphdemo", model=OfflineModel())
+""", encoding="utf-8")
+    extra = ["--wheel", wheel] if wheel else []
+    invoke([cli, "runtime", "build", "--agent", source, "--output", pack, *extra], cwd=root, environment=environment)
+    if not wheel:
+        lock = (source / "harnest-runtime.lock").read_text(encoding="utf-8")
+        assert "harnest-langgraph==" in lock and "harnest-adk==" not in lock
+        assert not (source / "harnest-development.lock").exists()
+        assert not (source / ".harnest/environments/eval").exists()
+    invoke([cli, "compile", source, "--runtime", pack, "--output", binary], cwd=root, environment=environment)
+    report = json.loads((root / "graph.exe.build-report.json").read_text(encoding="utf-8"))
+    packages = {item["name"].lower(): item for item in report["runtime"]["packages"]}
+    check_adapter_inventory(packages, "langgraph", "langgraph", "adk", "google-adk")
+    environment.update(PATH=str(root / "empty path"))
+    invoke([binary, "--runtime", pack, "run", "hello"], cwd=root, environment=environment, expected="portable:graphdemo")
+
+
 def exercise(cli: Path, root: Path, wheel: Path | None) -> None:
     """Run genuine agents after relocation with no host Python in PATH."""
     dist = build_artifacts(cli, root, wheel)
     environment = deployment_environment(root)
+    check_native_launcher(cli, root, environment)
+    if not wheel:
+        check_sdk_launcher(cli, root, environment)
     check_failures(dist, root, environment)
     for name, pack, label in [("sales", "shared", "sales"), ("support", "shared", "support"),
                               ("alternate", "alternate", "sales")]:
@@ -279,6 +441,7 @@ def exercise(cli: Path, root: Path, wheel: Path | None) -> None:
     environment["HARNEST_AGENT_CACHE"] = str(root / "embedded cache")
     invoke([dist / "embedded.exe", "run", "hello"], cwd=root, environment=environment,
            expected="portable:sales:bundled-resource")
+    check_langgraph_launcher(cli, root, wheel)
     print("Attached and embedded executable smoke tests passed.")
 
 

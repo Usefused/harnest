@@ -3,6 +3,7 @@ package wasm
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -18,9 +19,59 @@ import (
 
 // fakeCallbacks records reverse host calls from WASM tools during unit tests.
 type fakeCallbacks struct {
-	state   map[string]any
-	journal map[string]any
-	calls   []contract.ToolCallRequest
+	contract.UnimplementedCallbacks
+	state       map[string]any
+	journal     map[string]any
+	calls       []contract.ToolCallRequest
+	lastSandbox contract.SandboxRunRequest
+	lastStore   string
+	lastMethod  string
+	lastAsset   contract.AssetPutRequest
+	lastCred    string
+	lastTask    contract.DeferTaskEffect
+	lastUI      map[string]any
+}
+
+// RunSandbox records sandbox run requests and returns a succeeded stub result.
+func (f *fakeCallbacks) RunSandbox(_ context.Context, req contract.SandboxRunRequest) (contract.SandboxRunResult, error) {
+	f.lastSandbox = req
+	return contract.SandboxRunResult{Status: "succeeded", Stdout: "sandbox-ok"}, nil
+}
+
+// CallCustomStore records custom store method invocations.
+func (f *fakeCallbacks) CallCustomStore(_ context.Context, storeName, method string, args map[string]any) (any, error) {
+	f.lastStore = storeName
+	f.lastMethod = method
+	return map[string]any{"store": storeName, "method": method, "args": args}, nil
+}
+
+// GetAsset returns a stub asset record.
+func (f *fakeCallbacks) GetAsset(_ context.Context, assetID string) (*contract.AssetRecord, error) {
+	return &contract.AssetRecord{ID: assetID, MimeType: "text/plain", Data: []byte("wasm-bytes"), SizeBytes: 10}, nil
+}
+
+// PutAsset records uploaded asset bytes.
+func (f *fakeCallbacks) PutAsset(_ context.Context, req contract.AssetPutRequest) (*contract.AssetRecord, error) {
+	f.lastAsset = req
+	return &contract.AssetRecord{ID: "asset-w", MimeType: req.MimeType, SizeBytes: int64(len(req.Data))}, nil
+}
+
+// GetCredential records credential lookups and returns a deterministic secret stub.
+func (f *fakeCallbacks) GetCredential(_ context.Context, name string, _ contract.Principal) (string, error) {
+	f.lastCred = name
+	return "wsec-" + name, nil
+}
+
+// DeferTask records deferred task requests.
+func (f *fakeCallbacks) DeferTask(_ context.Context, effect contract.DeferTaskEffect) (string, error) {
+	f.lastTask = effect
+	return "task-w", nil
+}
+
+// EmitUI records emitted UI events.
+func (f *fakeCallbacks) EmitUI(_ context.Context, event map[string]any) error {
+	f.lastUI = event
+	return nil
 }
 
 // CallTool records nested tool invocations and returns a deterministic echo payload.
@@ -315,13 +366,78 @@ func TestWasiTruncatedStdoutIsError(t *testing.T) {
 
 // TestParseStdoutOutcomeNonZeroExit verifies non-zero exits fail unless error envelope is explicitly returned.
 func TestParseStdoutOutcomeNonZeroExit(t *testing.T) {
-	res := parseStdoutOutcome("tool_a", []byte(`{"output":"looks ok"}`), true, 2, []byte("boom"))
+	res := parseStdoutOutcome("tool_a", "call-1", []byte(`{"output":"looks ok"}`), true, 2, []byte("boom"))
 	if !res.IsErr || !strings.Contains(res.Error, "boom") {
 		t.Fatalf("expected non-zero exit with output envelope to fail, got %#v", res)
 	}
-	explicit := parseStdoutOutcome("tool_a", []byte(`{"error":"bad arg"}`), true, 2, nil)
+	explicit := parseStdoutOutcome("tool_a", "call-1", []byte(`{"error":"bad arg"}`), true, 2, nil)
 	if !explicit.IsErr || explicit.Error != "bad arg" {
 		t.Fatalf("expected explicit error envelope to be preserved, got %#v", explicit)
+	}
+}
+
+// TestWasmExtendedHostOpsPermissionsEffectsAndSuspend verifies new host ops, AllowedOps/AllowedPaths, effects, and suspend parsing.
+func TestWasmExtendedHostOpsPermissionsEffectsAndSuspend(t *testing.T) {
+	cb := &fakeCallbacks{state: map[string]any{"x": 1}, journal: map[string]any{"s-1:k": "v"}}
+	ctx := withCallContext(context.Background(), contract.ToolCallRequest{
+		InvocationID: "inv-w", CallID: "call-w", SessionID: "s-1", Name: "wtool", Principal: contract.Principal{UserID: "u-w"},
+	}, cb)
+
+	assertWasmHostOps(t, ctx, cb)
+	assertWasmPoliciesAndOutcomes(t, cb)
+}
+
+// assertWasmHostOps exercises all extended host_call operations against fakeCallbacks.
+func assertWasmHostOps(t *testing.T, ctx context.Context, cb *fakeCallbacks) {
+	t.Helper()
+	cases := []string{
+		`{"op":"approval.request","args":{"message":"Approve?"}}`,
+		`{"op":"client_tool.request","args":{"name":"pick"}}`,
+		`{"op":"sandbox.run","args":{"name":"py","code":"print(1)"}}`,
+		`{"op":"asset.get","args":{"asset_id":"a-1"}}`,
+		`{"op":"asset.put","args":{"filename":"a.txt","data_base64":"` + base64.StdEncoding.EncodeToString([]byte("hi")) + `"}}`,
+		`{"op":"credential.get","args":{"name":"KEY"}}`,
+		`{"op":"task.defer","args":{"task":"t1","delay_ms":100}}`,
+		`{"op":"ui.emit","args":{"event":{"type":"toast"}}}`,
+		`{"op":"storage.call","args":{"name":"kv","method":"get","args":{"k":"v"}}}`,
+		`{"op":"storage.call","args":{"method":"state.get"}}`,
+	}
+	for _, raw := range cases {
+		reply := handleHostCall(ctx, []byte(raw))
+		if reply.Error != nil {
+			t.Fatalf("host op %s failed: %#v", raw, reply.Error)
+		}
+	}
+	if cb.lastStore != "kv" || cb.lastCred != "KEY" || cb.lastTask.Delay != 100*time.Millisecond || cb.lastUI["type"] != "toast" {
+		t.Fatalf("unexpected callback state: store=%s cred=%s task=%+v ui=%#v", cb.lastStore, cb.lastCred, cb.lastTask, cb.lastUI)
+	}
+}
+
+// assertWasmPoliciesAndOutcomes verifies AllowedOps, mount parsing, effects, and suspend handling.
+func assertWasmPoliciesAndOutcomes(t *testing.T, cb *fakeCallbacks) {
+	t.Helper()
+	restrictedCtx := withCallContext(context.Background(), contract.ToolCallRequest{SessionID: "s-1"}, cb, "tool.call")
+	denied := handleHostCall(restrictedCtx, []byte(`{"op":"sandbox.run","args":{"name":"py"}}`))
+	if denied.Error == nil || denied.Error.Kind != "denied" {
+		t.Fatalf("expected denied reply, got %#v", denied)
+	}
+	h, g := splitMountSpec("/tmp/ro:/data")
+	if h != "/tmp/ro" || g != "/data" {
+		t.Fatalf("unexpected mount spec split: %q %q", h, g)
+	}
+	assertWasmEffectsAndSuspend(t)
+}
+
+// assertWasmEffectsAndSuspend verifies effects and suspend JSON envelope extraction.
+func assertWasmEffectsAndSuspend(t *testing.T) {
+	t.Helper()
+	effRes := parseStdoutOutcome("t", "c-1", []byte(`{"output":"ok","effects":{"tasks":[{"task":"t2"}],"ui_events":[{"type":"e1"}]}}`), false, 0, nil)
+	if effRes.Effects == nil || len(effRes.Effects.DeferTasks) != 1 || len(effRes.Effects.UIEvents) != 1 {
+		t.Fatalf("unexpected wasm effects: %+v", effRes)
+	}
+	suspRes := parseStdoutOutcome("t", "c-2", []byte(`{"suspend":{"message":"Hold","state":{"id":9}}}`), false, 0, nil)
+	if suspRes.IsErr || suspRes.Suspend == nil || suspRes.Suspend.ContinuationID != "c-2" || suspRes.Suspend.State["id"] != float64(9) {
+		t.Fatalf("unexpected wasm suspend: %+v", suspRes)
 	}
 }
 

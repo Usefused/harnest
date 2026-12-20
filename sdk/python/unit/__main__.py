@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
+from pathlib import Path
 import sys
 from typing import BinaryIO, Sequence
 
@@ -37,7 +39,20 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--entrypoint", default="", help="Filesystem entrypoint path or module spec.")
     parser.add_argument("--name", default="", help="Override unit name for single-target invocations.")
     parser.add_argument("--mode", choices=("exec", "serve"), default="", help="Override HARNEST_UNIT_MODE.")
+    parser.add_argument("--describe", action="store_true", help="Inspect tools/tasks/cron/hooks via AST and print unit descriptors JSON.")
     return parser.parse_args(argv)
+
+
+def _run_describe_cli(raw_targets: list[str]) -> int:
+    """Inspect a project directory via AST and emit protocol v1 unit descriptors as JSON."""
+    # The AST inspector is a build tool and is omitted from standalone workers.
+    from .describe import describe_directory
+
+    root = Path(raw_targets[0]).resolve() if raw_targets else Path.cwd()
+    payload = describe_directory(root)
+    sys.stdout.write(json.dumps(payload, indent=2) + "\n")
+    sys.stdout.flush()
+    return 0
 
 
 def _isolate_protocol_stdout() -> BinaryIO | None:
@@ -56,8 +71,14 @@ def _isolate_protocol_stdout() -> BinaryIO | None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Load configured Python units and serve protocol v1 requests on stdin/stdout."""
-    args = _parse_args(argv)
+    """Load configured Python units and serve protocol v1 requests or run AST describe mode."""
+    arg_list = list(sys.argv[1:] if argv is None else argv)
+    # Support `python -m unit describe [dir]` subcommand without interfering with file targets.
+    if arg_list and arg_list[0] == "describe":
+        return _run_describe_cli(arg_list[1:])
+    args = _parse_args(arg_list)
+    if args.describe:
+        return _run_describe_cli(list(args.targets or []))
     # Propagate explicit --mode flag to HARNEST_UNIT_MODE for uniform inspection.
     if args.mode:
         os.environ["HARNEST_UNIT_MODE"] = args.mode

@@ -7,34 +7,64 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 	"time"
 
 	"harnest.dev/harnest/internal/agentir"
+	"harnest.dev/harnest/internal/goruntime/assets"
 	"harnest.dev/harnest/internal/goruntime/contract"
+	"harnest.dev/harnest/internal/goruntime/decisions"
+	"harnest.dev/harnest/internal/goruntime/durability"
+	"harnest.dev/harnest/internal/goruntime/evals"
+	"harnest.dev/harnest/internal/goruntime/feedback"
 	"harnest.dev/harnest/internal/goruntime/graph"
 	"harnest.dev/harnest/internal/goruntime/httpserver"
 	"harnest.dev/harnest/internal/goruntime/llm"
 	"harnest.dev/harnest/internal/goruntime/loop"
-	"harnest.dev/harnest/internal/goruntime/mcp"
+	"harnest.dev/harnest/internal/goruntime/remotea2a"
+	"harnest.dev/harnest/internal/goruntime/sandbox"
+	"harnest.dev/harnest/internal/goruntime/security"
 	"harnest.dev/harnest/internal/goruntime/skills"
 	"harnest.dev/harnest/internal/goruntime/store"
+	"harnest.dev/harnest/internal/goruntime/telemetry"
+	"harnest.dev/harnest/internal/goruntime/work"
+	features "harnest.dev/harnest/internal/nativefeatures"
 )
+
+// mcpClient keeps optional MCP transports out of the core runtime dependency graph.
+type mcpClient interface {
+	io.Closer
+	Tools() []contract.ToolSchema
+	CallTool(context.Context, string, map[string]any) (contract.ToolCallResult, error)
+	ApprovalForTool(string) *agentir.ApprovalSpec
+}
+
+// mcpConnectOptions carries optional security, path resolution, and denial settings for MCP server dials.
+type mcpConnectOptions struct {
+	BaseDir        string
+	URLChecker     func(rawURL string) error
+	ApprovalOnDeny string
+}
+
+// attachMCPHeaders optionally attaches hook-supplied outbound HTTP headers onto MCP transport contexts when MCP is linked.
+var attachMCPHeaders func(context.Context, map[string]string) context.Context
+var connectMCP func(context.Context, string, agentir.MCPServerSpec, *http.Client) (mcpClient, error)
+var connectMCPWithOptions func(context.Context, string, agentir.MCPServerSpec, *http.Client, mcpConnectOptions) (mcpClient, error)
+var readMCPResource func(context.Context, mcpClient, string) (any, error)
 
 // ToolFactory resolves non-native tool specs (WASM, Python unit, process unit, custom HTTP) into ToolExecutors.
 type ToolFactory func(ctx context.Context, id string, spec agentir.ToolSpec, baseDir string) (contract.ToolExecutor, error)
 
-// ExternalLoopFactory connects an ExternalLoopSpec to a contract.Runnable client.
-type ExternalLoopFactory func(ctx context.Context, id string, spec agentir.ExternalLoopSpec) (contract.Runnable, error)
-
 // BuildOptions configures optional host extensions, custom clients, and server hooks for Runtime assembly.
 type BuildOptions struct {
 	ToolFactory         ToolFactory
-	ExternalLoopFactory ExternalLoopFactory
 	NativeGoTools       map[string]contract.ToolExecutor
 	Callbacks           contract.HarnessCallbacks
 	Logger              *slog.Logger
@@ -42,23 +72,106 @@ type BuildOptions struct {
 	LLMClient           llm.Client
 	Auth                httpserver.AuthFunc
 	MaxConcurrency      int
+	PlaygroundFS        fs.FS
+	ReloadGeneration    string
+	CustomRoutes        []httpserver.CustomRoute
+	MaxBodyBytes        int64
+	RequestTimeout      time.Duration
+	AllowRemote         bool
+	SandboxRunner       sandbox.CommandRunner
+	SecretBackend       security.SecretBackend
+	HookUnits           map[string]contract.HookExecutor
+	GlobalHooks         contract.HookExecutor
+	ModelLifecycles     map[string]llm.ModelLifecycle
+	SessionStore        contract.SessionStore
+	ProtectedStateKeys  []string
+	AssetStore          contract.AssetStore
+	MemoryStore         contract.MemoryStore
+	LongTermMemory      store.FullMemoryStore
+	DurabilityStore     contract.DurabilityStore
+	DurabilityCodec     contract.DurabilityCodec
+	EvalStore                     contract.EvalCaptureStore
+	EvalPolicyRegistry            *evals.PolicyRegistry
+	EvalDeferredQueue             *evals.DeferredQueue
+	LocalCaptureStore             *evals.LocalCaptureStore
+	EvalExporter                  evals.EvaluationExporter
+	CustomStores                  map[string]contract.CustomStore
+	CredentialProvider            contract.CredentialProvider
+	DecisionProvider              contract.DecisionProvider
+	SkillSources                  map[string]contract.SkillSource
+	SkillRanker                   skills.LLMRanker
+	SkillLearningPersistencePath  string
+	SkillLearningStorageDir       string
+	SkillSelectionInstructions    string
+	SkillSelectionMaxCandidates   int
+	SkillSelectionTimeout         time.Duration
+	SkillSelectionFallbackToKeyword bool
+	OutputPolicy                  *contract.OutputPolicy
+	FeedbackConfig                *contract.FeedbackConfig
+	DurableFeedbackStore          feedback.DurableFeedbackStore
+	FeedbackOutbox                feedback.FeedbackOutbox
+	SpanExporters                 []contract.SpanExporter
+	Resources                     []contract.ManagedResource
+	Extensions                    map[string]contract.ExtensionRuntime
+	ExtensionFactory              ExtensionFactory
+	SandboxProviders              map[string]contract.SandboxExecutor
+	ApprovalOnDeny                string
 }
 
 // Runtime holds all initialized Go runtime subsystems and exposes the top-level Entrypoint and HTTP Handler.
 type Runtime struct {
-	Document      *agentir.Document
-	BaseDir       string
-	Store         contract.SessionStore
-	Skills        *skills.Loader
-	MCPClients    map[string]*mcp.Client
-	Tools         map[string]contract.ToolExecutor
-	Agents        map[string]contract.Runnable
-	Graphs        map[string]contract.Runnable
-	ExternalLoops map[string]contract.Runnable
-	Entrypoint    contract.Runnable
-	Server        *httpserver.Server
-	Handler       http.Handler
-	logger        *slog.Logger
+	Document           *agentir.Document
+	BaseDir            string
+	Store              contract.SessionStore
+	Durability         contract.DurabilityStore
+	RunCoordinator     *durability.RunCoordinator
+	Assets             contract.AssetStore
+	Memory             contract.MemoryStore
+	LongTermMemory     store.FullMemoryStore
+	CustomStores       *store.CustomStoreRegistry
+	Feedback             contract.FeedbackStore
+	DurableFeedbackStore feedback.DurableFeedbackStore
+	FeedbackOutbox       feedback.FeedbackOutbox
+	Evals                contract.EvalCaptureStore
+	EvalPolicyRegistry   *evals.PolicyRegistry
+	EvalDeferredQueue    *evals.DeferredQueue
+	LocalCaptureStore    *evals.LocalCaptureStore
+	EvalExporter         evals.EvaluationExporter
+	Work                 contract.TaskDispatcher
+	Sandboxes          contract.SandboxExecutor
+	SandboxRegistry    *sandbox.Registry
+	RemoteAgents       map[string]contract.Runnable
+	Telemetry          *telemetry.Recorder
+	Secrets            *security.SecretResolver
+	CredentialProvider contract.CredentialProvider
+	DecisionProvider   contract.DecisionProvider
+	Decisions          *decisions.Decisions
+	Callbacks          contract.HarnessCallbacks
+	Permissions        *security.PermissionPolicy
+	Hooks              contract.HookExecutor
+	Skills             *skills.Loader
+	SkillSelector      skills.Selector
+	SkillRanker        skills.LLMRanker
+	SkillLearning      *skills.LearningStore
+	Extensions         *ExtensionManager
+	MCPClients         map[string]mcpClient
+	Tools              map[string]contract.ToolExecutor
+	Tasks              map[string]contract.ToolExecutor
+	Crons              map[string]contract.ToolExecutor
+	Agents             map[string]contract.Runnable
+	Graphs             map[string]contract.Runnable
+	Entrypoint         contract.Runnable
+	Server             *httpserver.Server
+	Handler            http.Handler
+	logger             *slog.Logger
+	hookUnits          map[string]contract.HookExecutor
+	extraClosers       []any
+	startedResources   []contract.ManagedResource
+	permSpec           *agentir.PermissionsSpec
+	outputPolicy       *contract.OutputPolicy
+	approvalOnDeny     string
+	skillSelOpts       skillSelectionOptions
+	self               *Runtime
 }
 
 // Build validates doc and constructs a complete Runtime ready to serve HTTP/SSE or invoke directly.
@@ -67,24 +180,37 @@ func Build(ctx context.Context, doc *agentir.Document, baseDir string, opts Buil
 		return nil, err
 	}
 	logger := opts.Logger
+	// Discard logs quietly when the caller omits a structured logger.
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	sessStore, err := store.NewSessionStore(ctx, doc.Runtime.Storage.Sessions)
-	if err != nil {
-		return nil, fmt.Errorf("init session store: %w", err)
-	}
 	rt := &Runtime{
-		Document:      doc,
-		BaseDir:       baseDir,
-		Store:         sessStore,
-		MCPClients:    make(map[string]*mcp.Client),
-		Tools:         make(map[string]contract.ToolExecutor),
-		Agents:        make(map[string]contract.Runnable),
-		Graphs:        make(map[string]contract.Runnable),
-		ExternalLoops: make(map[string]contract.Runnable),
-		logger:        logger,
+		Document:           doc,
+		BaseDir:            baseDir,
+		CredentialProvider: opts.CredentialProvider,
+		DecisionProvider:   opts.DecisionProvider,
+		SkillRanker:        opts.SkillRanker,
+		MCPClients:         make(map[string]mcpClient),
+		Tools:              make(map[string]contract.ToolExecutor),
+		Tasks:              make(map[string]contract.ToolExecutor),
+		Crons:              make(map[string]contract.ToolExecutor),
+		RemoteAgents:       make(map[string]contract.Runnable),
+		Agents:             make(map[string]contract.Runnable),
+		Graphs:             make(map[string]contract.Runnable),
+		hookUnits:          make(map[string]contract.HookExecutor),
+		permSpec:           doc.Runtime.Permissions,
+		outputPolicy:       opts.OutputPolicy,
+		approvalOnDeny:     opts.ApprovalOnDeny,
+		skillSelOpts:       resolveSkillSelectionOptions(opts),
+		logger:             logger,
 	}
+	rt.self = rt
+	rt.Callbacks = opts.Callbacks
+	// Provide runtime-wired HarnessCallbacks when caller omitted an explicit Callbacks implementation.
+	if rt.Callbacks == nil {
+		rt.Callbacks = &wiredCallbacks{rt: &rt.self}
+	}
+	// Tear down any partially opened backends or sidecars if assembly fails midway.
 	if err := rt.assemble(ctx, opts); err != nil {
 		_ = rt.Close()
 		return nil, err
@@ -92,18 +218,22 @@ func Build(ctx context.Context, doc *agentir.Document, baseDir string, opts Buil
 	return rt, nil
 }
 
-// assemble wires skills, MCP servers, tools, external loops, agents, graphs, entrypoint, and HTTP server.
+// assemble initializes subsystems in lifecycle order: storage -> extensions -> app resources -> core -> execution -> agents -> graphs -> HTTP server.
 func (r *Runtime) assemble(ctx context.Context, opts BuildOptions) error {
-	if err := r.initSkills(); err != nil {
+	// Start storage before extensions and application resources per documented runtime lifecycle.
+	if err := r.initStores(ctx, opts); err != nil {
 		return err
 	}
-	if err := r.initMCP(ctx, opts.HTTPClient); err != nil {
+	if err := r.initExtensions(ctx, opts); err != nil {
 		return err
 	}
-	if err := r.initTools(ctx, opts); err != nil {
+	if err := r.startManagedResources(ctx, opts.Resources); err != nil {
 		return err
 	}
-	if err := r.initExternalLoops(ctx, opts.ExternalLoopFactory); err != nil {
+	if err := r.initCoreSubsystems(opts); err != nil {
+		return err
+	}
+	if err := r.initExecutionSubsystems(ctx, opts); err != nil {
 		return err
 	}
 	if err := r.initAgents(opts); err != nil {
@@ -118,29 +248,410 @@ func (r *Runtime) assemble(ctx context.Context, opts BuildOptions) error {
 	return r.initServer(opts)
 }
 
-// Close shuts down active MCP connections, closeable tools, external loops, and session store resources.
+// initCoreSubsystems wires telemetry, security policies, skills, and sandboxes after storage and extensions are ready.
+func (r *Runtime) initCoreSubsystems(opts BuildOptions) error {
+	r.Telemetry = initTelemetry(r.Document.Runtime.Telemetry, r.Document.Metadata.Name, opts.SpanExporters)
+	r.Secrets = security.NewSecretResolver(r.Document.Runtime.Secrets, opts.SecretBackend)
+	perms, err := security.NewPermissionPolicy(r.Document.Runtime.Permissions)
+	if err != nil {
+		return fmt.Errorf("init permissions: %w", err)
+	}
+	r.Permissions = perms
+	r.wrapAssetStoreWithPolicy()
+	r.Decisions = decisions.NewDecisions(r.DecisionProvider, r.Telemetry)
+	if features.Sandboxes {
+		r.Sandboxes = sandbox.NewDockerExecutor(r.Document.Sandboxes, opts.SandboxRunner)
+	}
+	r.Sandboxes = wrapSandboxProviders(r.Sandboxes, opts.SandboxProviders)
+	r.SandboxRegistry = r.initSandboxRegistry(opts.SandboxProviders)
+	if !features.Skills {
+		return nil
+	}
+	ls, err := r.initLearningStore(opts)
+	if err != nil {
+		return fmt.Errorf("init learning store: %w", err)
+	}
+	r.SkillLearning = ls
+	return r.initSkills(opts)
+}
+
+// initExecutionSubsystems wires MCP, tools, tasks, crons, hooks, remote A2A agents, external loops, and work scheduler.
+func (r *Runtime) initExecutionSubsystems(ctx context.Context, opts BuildOptions) error {
+	if err := r.initMCP(ctx, opts.HTTPClient); err != nil {
+		return err
+	}
+	if err := r.initTools(ctx, opts); err != nil {
+		return err
+	}
+	if err := r.initTasksAndCrons(ctx, opts); err != nil {
+		return err
+	}
+	if err := r.initHooks(ctx, opts); err != nil {
+		return err
+	}
+	return r.initRemoteAgents(opts.HTTPClient)
+}
+
+// initStores constructs session, durability, asset, memory, feedback, eval capture, and custom stores, honoring BuildOptions overrides.
+func (r *Runtime) initStores(ctx context.Context, opts BuildOptions) error {
+	storage := r.Document.Runtime.Storage
+	// Prefer an explicit programmatic SessionStore provider when injected via BuildOptions.
+	if opts.SessionStore != nil {
+		r.Store = opts.SessionStore
+	} else {
+		sessStore, err := store.NewSessionStore(ctx, storage.Sessions)
+		if err != nil {
+			return fmt.Errorf("init session store: %w", err)
+		}
+		r.Store = sessStore
+	}
+	if err := r.initAuxiliaryStores(ctx, storage, opts); err != nil {
+		return err
+	}
+	if err := r.initCustomStores(storage.Custom); err != nil {
+		return err
+	}
+	return r.registerOptionCustomStores(opts.CustomStores)
+}
+
+// initAuxiliaryStores initializes durability, asset, memory, feedback, and eval capture backends with BuildOptions overrides.
+func (r *Runtime) initAuxiliaryStores(ctx context.Context, storage agentir.StorageRuntimeSpec, opts BuildOptions) error {
+	// Prefer caller-injected DurabilityStore or pass custom DurabilityCodec into default backends.
+	if opts.DurabilityStore != nil {
+		r.Durability = opts.DurabilityStore
+	} else {
+		durStore, err := newDurabilityStore(storage.Durability, opts.DurabilityCodec)
+		if err != nil {
+			return fmt.Errorf("init durability store: %w", err)
+		}
+		r.Durability = durStore
+	}
+	// Prefer caller-injected AssetStore when configured.
+	if opts.AssetStore != nil {
+		r.Assets = opts.AssetStore
+	} else {
+		assetStore, err := newAssetStore(storage.Assets, r.BaseDir)
+		if err != nil {
+			return fmt.Errorf("init asset store: %w", err)
+		}
+		r.Assets = assetStore
+	}
+	// Prefer caller-injected MemoryStore when configured.
+	if opts.MemoryStore != nil {
+		r.Memory = opts.MemoryStore
+	} else {
+		memStore, err := store.NewMemoryKVStoreFromSpec(storage.Memory)
+		if err != nil {
+			return fmt.Errorf("init memory store: %w", err)
+		}
+		r.Memory = memStore
+	}
+	// Provide a revision-checked FullMemoryStore alongside the legacy KV MemoryStore.
+	if opts.LongTermMemory != nil {
+		r.LongTermMemory = opts.LongTermMemory
+	} else {
+		r.LongTermMemory = store.NewInMemoryLongTermStore(0)
+	}
+	r.RunCoordinator = durability.NewRunCoordinator()
+	return r.initReviewStores(ctx, storage, opts)
+}
+
+// initReviewStores wires feedback and mounts Evals only when explicitly configured via IR, options, or env flags.
+func (r *Runtime) initReviewStores(ctx context.Context, storage agentir.StorageRuntimeSpec, opts BuildOptions) error {
+	if features.Feedback {
+		fbStore, err := newFeedbackStore(ctx, storage.Feedback)
+		if err != nil {
+			return fmt.Errorf("init feedback store: %w", err)
+		}
+		r.Feedback = fbStore
+		r.initDurableFeedbackStores(opts, fbStore)
+	}
+	if !features.OnlineEval {
+		return nil
+	}
+	return r.initOnlineEvalStores(ctx, storage, opts)
+}
+
+// initDurableFeedbackStores attaches caller-provided, backend-backed, or default in-memory durable feedback state and outbox stores.
+func (r *Runtime) initDurableFeedbackStores(opts BuildOptions, fbStore contract.FeedbackStore) {
+	if opts.DurableFeedbackStore != nil {
+		r.DurableFeedbackStore = opts.DurableFeedbackStore
+	} else if durable, ok := fbStore.(feedback.DurableFeedbackStore); ok {
+		r.DurableFeedbackStore = durable
+	} else {
+		r.DurableFeedbackStore = feedback.NewMemoryStateStore()
+	}
+	if opts.FeedbackOutbox != nil {
+		r.FeedbackOutbox = opts.FeedbackOutbox
+	} else {
+		r.FeedbackOutbox = feedback.NewMemoryOutbox()
+	}
+}
+
+// initOnlineEvalStores wires eval policy, queue, capture, and exporter hooks while keeping r.Evals nil when unconfigured (WIRE022).
+func (r *Runtime) initOnlineEvalStores(ctx context.Context, storage agentir.StorageRuntimeSpec, opts BuildOptions) error {
+	r.EvalExporter = opts.EvalExporter
+	r.EvalPolicyRegistry = opts.EvalPolicyRegistry
+	r.EvalDeferredQueue = opts.EvalDeferredQueue
+	r.LocalCaptureStore = opts.LocalCaptureStore
+	// Honor an explicit EvalCaptureStore override injected via BuildOptions.
+	if opts.EvalStore != nil {
+		r.Evals = opts.EvalStore
+		return r.ensureDefaultOnlineEvalHooks()
+	}
+	// Leave r.Evals nil when neither storage.evals nor eval env flags opt in, so /evaluations/online returns 404.
+	if storage.Evals == nil && !evalEnvEnabled() {
+		return nil
+	}
+	evalStore, err := newEvalCaptureStore(ctx, storage.Evals, r.BaseDir)
+	// Fail closed when eval capture storage initialization or schema migration fails.
+	if err != nil {
+		return fmt.Errorf("init evals store: %w", err)
+	}
+	r.Evals = evalStore
+	if r.Evals == nil {
+		return nil
+	}
+	return r.ensureDefaultOnlineEvalHooks()
+}
+
+// ensureDefaultOnlineEvalHooks populates default PolicyRegistry, DeferredQueue, and opted-in LocalCaptureStore instances.
+func (r *Runtime) ensureDefaultOnlineEvalHooks() error {
+	envCfg := evalEnvConfig()
+	if r.EvalPolicyRegistry == nil {
+		r.EvalPolicyRegistry = evals.NewPolicyRegistry(&envCfg)
+	}
+	if r.EvalDeferredQueue == nil {
+		r.EvalDeferredQueue = evals.NewDeferredQueue()
+	}
+	// Create a local JSONL capture store only when env capture is explicitly enabled with positive sample rate.
+	if r.LocalCaptureStore == nil && envCfg.CaptureEnabled && envCfg.CaptureSampleRate > 0 && isEnvExplicitlyEnabled(os.Getenv("HARNEST_EVAL_CAPTURE")) && strings.TrimSpace(r.BaseDir) != "" {
+		cs, err := evals.NewLocalCaptureStore(filepath.Join(r.BaseDir, ".harnest", "eval_captures"))
+		if err != nil {
+			return fmt.Errorf("init local capture store: %w", err)
+		}
+		r.LocalCaptureStore = cs
+	}
+	return nil
+}
+
+// initCustomStores registers named memory or SQLite KV stores declared under runtime.storage.custom.
+func (r *Runtime) initCustomStores(specs map[string]agentir.StorageBackendSpec) error {
+	reg := store.NewCustomStoreRegistry()
+	for name, spec := range specs {
+		cp := spec
+		// Assign a unique default SQLite file per custom store when path and urlEnv are omitted.
+		if strings.EqualFold(strings.TrimSpace(cp.Kind), "sqlite") && cp.Path == nil && cp.URLEnv == nil {
+			defPath := filepath.Join(".harnest", "custom_"+name+".db")
+			cp.Path = &defPath
+		}
+		kv, err := store.NewMemoryKVStoreFromSpec(&cp)
+		if err != nil {
+			return fmt.Errorf("init custom store %q: %w", name, err)
+		}
+		if err := reg.RegisterMemoryStore(name, kv); err != nil {
+			_ = closeAny(kv, nil)
+			return fmt.Errorf("register custom store %q: %w", name, err)
+		}
+		r.extraClosers = append(r.extraClosers, kv)
+	}
+	r.CustomStores = reg
+	return nil
+}
+
+// newDurabilityStore creates a memory or SQLite DurabilityStore with optional custom codec, failing closed on unsupported kinds.
+func newDurabilityStore(spec *agentir.StorageBackendSpec, codec contract.DurabilityCodec) (contract.DurabilityStore, error) {
+	// Default to an in-memory store when no durability backend is declared.
+	if spec == nil {
+		return durability.NewMemoryStore(codec), nil
+	}
+	switch strings.ToLower(strings.TrimSpace(spec.Kind)) {
+	case "", "memory":
+		return durability.NewMemoryStore(codec), nil
+	case "sqlite":
+		if !features.SQLite {
+			return nil, fmt.Errorf("SQLite driver not linked")
+		}
+		return durability.NewSQLiteStore(resolveStoragePath(spec, ".harnest/durability.db"), codec)
+	default:
+		return nil, fmt.Errorf("unsupported durability backend kind %q", spec.Kind)
+	}
+}
+
+// newAssetStore creates a memory or filesystem AssetStore, failing closed on unsupported kinds.
+func newAssetStore(spec *agentir.StorageBackendSpec, baseDir string) (contract.AssetStore, error) {
+	// Default to an in-memory store when no asset backend is declared.
+	if spec == nil {
+		return assets.NewMemoryAssetStore(assets.Config{}), nil
+	}
+	switch strings.ToLower(strings.TrimSpace(spec.Kind)) {
+	case "", "memory":
+		return assets.NewMemoryAssetStore(assets.Config{}), nil
+	case "filesystem", "fs":
+		return assets.NewFilesystemAssetStore(resolveAssetRoot(spec, baseDir), assets.Config{})
+	default:
+		return nil, fmt.Errorf("unsupported asset backend kind %q", spec.Kind)
+	}
+}
+
+// newFeedbackStore creates a memory, SQLite, or PostgreSQL FeedbackStore, failing closed on unsupported kinds.
+func newFeedbackStore(ctx context.Context, spec *agentir.StorageBackendSpec) (contract.FeedbackStore, error) {
+	// Default to an in-memory store when no feedback backend is declared.
+	if spec == nil {
+		return feedback.NewMemoryStore(), nil
+	}
+	switch strings.ToLower(strings.TrimSpace(spec.Kind)) {
+	case "", "memory":
+		return feedback.NewMemoryStore(), nil
+	case "sqlite":
+		if !features.SQLite {
+			return nil, fmt.Errorf("SQLite driver not linked")
+		}
+		return feedback.NewSQLiteStore(resolveStoragePath(spec, ".harnest/feedback.db"))
+	case "postgres", "postgresql":
+		return newPostgresFeedbackStore(ctx, spec)
+	default:
+		return nil, fmt.Errorf("unsupported feedback backend kind %q", spec.Kind)
+	}
+}
+
+// newEvalCaptureStore creates a memory, SQLite, or PostgreSQL EvalCaptureStore, returning nil for "none" and failing closed on unsupported kinds.
+func newEvalCaptureStore(ctx context.Context, spec *agentir.StorageBackendSpec, baseDir string) (contract.EvalCaptureStore, error) {
+	// Default to an in-memory capture store when env flags enabled evals without an explicit backend spec.
+	if spec == nil {
+		return evals.NewMemoryStore(), nil
+	}
+	// Dispatch to nil, memory, pure-Go SQLite, or PostgreSQL based on normalized backend kind.
+	switch strings.ToLower(strings.TrimSpace(spec.Kind)) {
+	case "none":
+		return nil, nil
+	case "", "memory":
+		return evals.NewMemoryStore(), nil
+	case "sqlite":
+		if !features.SQLite {
+			return nil, fmt.Errorf("SQLite driver not linked")
+		}
+		return evals.NewSQLiteStore(resolveSQLiteStoragePath(spec, baseDir, ".harnest/evals.db"))
+	case "postgres", "postgresql":
+		return newPostgresEvalCaptureStore(ctx, spec)
+	default:
+		return nil, fmt.Errorf("unsupported evals storage kind %q", spec.Kind)
+	}
+}
+
+// initTelemetry builds a telemetry Recorder via telemetry.NewFromIR so OTEL_* env vars and logs config take effect.
+func initTelemetry(spec agentir.TelemetryRuntimeSpec, serviceName string, exporters []contract.SpanExporter) *telemetry.Recorder {
+	rec := telemetry.NewFromIR(spec, serviceName)
+	// Attach programmatically supplied SpanExporters after IR/env telemetry initialization.
+	if len(exporters) > 0 {
+		rec.AddExporter(exporters...)
+	}
+	return rec
+}
+
+// resolveStoragePath picks spec.Path, then the env var named by spec.URLEnv, falling back to fallbackPath.
+func resolveStoragePath(spec *agentir.StorageBackendSpec, fallbackPath string) string {
+	if spec != nil && spec.Path != nil && strings.TrimSpace(*spec.Path) != "" {
+		return strings.TrimSpace(*spec.Path)
+	}
+	if spec != nil && spec.URLEnv != nil && strings.TrimSpace(*spec.URLEnv) != "" {
+		if val := strings.TrimSpace(os.Getenv(strings.TrimSpace(*spec.URLEnv))); val != "" {
+			return val
+		}
+	}
+	return fallbackPath
+}
+
+// resolveAssetRoot resolves a filesystem asset directory anchored under baseDir when relative.
+func resolveAssetRoot(spec *agentir.StorageBackendSpec, baseDir string) string {
+	raw := resolveStoragePath(spec, ".harnest/assets")
+	if !filepath.IsAbs(raw) && strings.TrimSpace(baseDir) != "" {
+		return filepath.Join(baseDir, raw)
+	}
+	return raw
+}
+
+// resolveSQLiteStoragePath resolves a SQLite file path, anchoring relative filesystem paths under baseDir when non-empty.
+func resolveSQLiteStoragePath(spec *agentir.StorageBackendSpec, baseDir, fallbackPath string) string {
+	raw := resolveStoragePath(spec, fallbackPath)
+	// Preserve SQLite in-memory and URI connection strings verbatim without directory joining.
+	if raw == ":memory:" || strings.HasPrefix(raw, "file:") {
+		return raw
+	}
+	// Anchor relative SQLite paths under baseDir so default .harnest/*.db files stay inside the bundle root.
+	if !filepath.IsAbs(raw) && strings.TrimSpace(baseDir) != "" {
+		return filepath.Join(baseDir, raw)
+	}
+	return raw
+}
+
+// Close shuts down scheduler, telemetry, MCP connections, units, external loops, and all storage backends.
 func (r *Runtime) Close() error {
 	// Skip shutdown when receiver is nil during partial initialization.
 	if r == nil {
 		return nil
 	}
 	var firstErr error
+	firstErr = closeAny(r.Work, firstErr)
+	firstErr = closeAny(r.Telemetry, firstErr)
 	for _, client := range r.MCPClients {
 		if err := client.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
 	firstErr = closeClosableTools(r.Tools, firstErr)
-	firstErr = closeClosableRunnables(r.ExternalLoops, firstErr)
-	if closer, ok := r.Store.(interface{ Close() }); ok {
-		closer.Close()
+	firstErr = closeClosableTools(r.Tasks, firstErr)
+	firstErr = closeClosableTools(r.Crons, firstErr)
+	for _, res := range r.extraClosers {
+		firstErr = closeAny(res, firstErr)
 	}
-	if closer, ok := r.Store.(interface{ Close() error }); ok {
-		if err := closer.Close(); err != nil && firstErr == nil {
+	// Tear down in reverse startup order: app resources -> extensions -> storage.
+	firstErr = r.closeManagedResources(firstErr)
+	if r.Extensions != nil {
+		if err := r.Extensions.Stop(context.Background()); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
+	firstErr = closeAny(r.Store, firstErr)
+	firstErr = closeAny(r.Durability, firstErr)
+	firstErr = closeAny(r.Assets, firstErr)
+	firstErr = closeAny(r.Memory, firstErr)
+	firstErr = closeAny(r.Feedback, firstErr)
+	firstErr = closeAny(r.Evals, firstErr)
 	return firstErr
+}
+
+// closeAny releases a resource if it implements Close() error or Close(), preserving the first error.
+func closeAny(v any, firstErr error) error {
+	// Skip untyped nil and boxed typed-nil pointers during partial Build teardown.
+	if isNilCloseTarget(v) {
+		return firstErr
+	}
+	if closer, ok := v.(interface{ Close() error }); ok {
+		if err := closer.Close(); err != nil && firstErr == nil {
+			return err
+		}
+		return firstErr
+	}
+	if closer, ok := v.(interface{ Close() }); ok {
+		closer.Close()
+	}
+	return firstErr
+}
+
+// isNilCloseTarget reports whether an interface value is nil or wraps a typed-nil pointer/reference.
+func isNilCloseTarget(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	// Guard reflect.Value.IsNil() to reference kinds that support nil checks.
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice, reflect.Chan, reflect.Func:
+		return rv.IsNil()
+	default:
+		return false
+	}
 }
 
 // closeClosableTools closes any tool executors implementing io.Closer and preserves the first error.
@@ -173,27 +684,76 @@ func closeClosableRunnables(runnables map[string]contract.Runnable, firstErr err
 	return firstErr
 }
 
-// initSkills loads progressive-disclosure skill metadata when skills are declared in IR.
-func (r *Runtime) initSkills() error {
-	if len(r.Document.Skills) == 0 {
+// initSkills loads progressive-disclosure skill metadata when static, dynamic, or learned skills are enabled.
+func (r *Runtime) initSkills(opts BuildOptions) error {
+	// Skip loader initialization when neither static bundle skills, dynamic sources, nor learning are active.
+	if len(r.Document.Skills) == 0 && len(opts.SkillSources) == 0 && !learningSkillsEnabled(r.Document.Runtime.Learning) {
 		return nil
+	}
+	// Enforce PermissionPolicy.AllowRead on local skill paths before loading SKILL.md files.
+	if err := r.checkSkillReadPermissions(); err != nil {
+		return fmt.Errorf("init skills: %w", err)
 	}
 	loader, err := skills.NewLoader(r.BaseDir, r.Document.Skills)
 	if err != nil {
 		return fmt.Errorf("init skills: %w", err)
 	}
 	r.Skills = loader
+	r.registerOptionSkillSources(opts.SkillSources)
+	// Mount live learned skill catalogs when agent-wide skill learning is enabled.
+	if learningSkillsEnabled(r.Document.Runtime.Learning) && r.SkillLearning != nil && r.learningScope() == skills.ScopeAgent {
+		_, _ = r.SkillLearning.ActivateOnLoader(r.Skills, r.defaultLearningSubject())
+	}
+	r.SkillSelector = r.resolveDefaultSkillSelector()
 	return nil
 }
 
-// initMCP dials all declared MCP servers and registers their filtered tool catalogs.
+// resolveDefaultSkillSelector inspects the entrypoint agent for SkillSelectionSpec using the configured provider or ranker.
+func (r *Runtime) resolveDefaultSkillSelector() skills.Selector {
+	if r.Document.Entrypoint.Kind == "agent" {
+		if spec, ok := r.Document.Agents[r.Document.Entrypoint.ID]; ok && spec.SkillSelection != nil {
+			return r.agentSkillSelector(spec)
+		}
+	}
+	return skills.AllSelector{}
+}
+
+// initMCP dials all declared MCP servers with PermissionPolicy URL checking, BaseDir, ApprovalOnDeny, and subscriptions.
 func (r *Runtime) initMCP(ctx context.Context, hc *http.Client) error {
+	if !features.MCP {
+		return nil
+	}
+	baseOpts := mcpConnectOptions{
+		BaseDir:    r.BaseDir,
+		URLChecker: r.outboundURLChecker(),
+	}
 	for id, spec := range r.Document.MCPServers {
-		client, err := mcp.Connect(ctx, id, spec, hc)
+		serverOpts := baseOpts
+		// Honor per-server approval.onDeny before falling back to runtime-wide ApprovalOnDeny.
+		serverOpts.ApprovalOnDeny = effectiveMCPOnDeny(spec, r.approvalOnDeny)
+		client, err := dialMCPServer(ctx, id, spec, hc, serverOpts)
 		if err != nil {
 			return fmt.Errorf("connect mcp %q: %w", id, err)
 		}
 		r.MCPClients[id] = client
+		if err := r.startSubscriptionsForMCP(ctx, id, spec, client); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// startSubscriptionsForMCP activates background MCPSubscription watchers when spec.Subscriptions is non-empty.
+func (r *Runtime) startSubscriptionsForMCP(ctx context.Context, id string, spec agentir.MCPServerSpec, client mcpClient) error {
+	if len(spec.Subscriptions) == 0 || startMCPSubscription == nil {
+		return nil
+	}
+	closer, err := startMCPSubscription(ctx, client, spec.Subscriptions)
+	if err != nil {
+		return fmt.Errorf("subscribe mcp %q: %w", id, err)
+	}
+	if closer != nil {
+		r.extraClosers = append(r.extraClosers, closer)
 	}
 	return nil
 }
@@ -201,7 +761,7 @@ func (r *Runtime) initMCP(ctx context.Context, hc *http.Client) error {
 // initTools binds native Go tools, custom factory tools, and HTTP tool executors.
 func (r *Runtime) initTools(ctx context.Context, opts BuildOptions) error {
 	for id, spec := range r.Document.Tools {
-		exec, err := resolveToolExecutor(ctx, id, spec, r.BaseDir, opts)
+		exec, err := resolveToolExecutorWithPolicy(ctx, id, spec, r.BaseDir, opts, r.outboundURLChecker())
 		if err != nil {
 			return fmt.Errorf("init tool %q: %w", id, err)
 		}
@@ -212,8 +772,250 @@ func (r *Runtime) initTools(ctx context.Context, opts BuildOptions) error {
 	return nil
 }
 
+// initTasksAndCrons resolves task/cron unit executors, registers specs on work.Scheduler, and starts workers.
+func (r *Runtime) initTasksAndCrons(ctx context.Context, opts BuildOptions) error {
+	if !features.Work {
+		return nil
+	}
+	wcfg := work.Config{Handler: r.dispatchTask}
+	// Wire a JSON-file TaskStore when a durability storage path is configured so tasks/crons survive restarts.
+	if durSpec := r.Document.Runtime.Storage.Durability; durSpec != nil && durSpec.Path != nil && strings.TrimSpace(*durSpec.Path) != "" {
+		storePath := filepath.Join(filepath.Dir(resolveStoragePath(durSpec, ".harnest/durability.db")), "work_tasks.json")
+		if ts, err := work.NewJSONFileTaskStore(storePath); err == nil {
+			wcfg.Store = ts
+		}
+	}
+	sched := work.NewScheduler(wcfg)
+	r.Work = sched
+	if err := r.registerTasks(ctx, sched, opts); err != nil {
+		return err
+	}
+	if err := r.registerCrons(ctx, sched, opts); err != nil {
+		return err
+	}
+	return sched.Start(ctx)
+}
+
+// registerTasks resolves and registers every IR TaskSpec onto sched.
+func (r *Runtime) registerTasks(ctx context.Context, sched *work.Scheduler, opts BuildOptions) error {
+	for id, spec := range r.Document.Tasks {
+		toolSpec := syntheticToolSpec(spec.Name, spec.Description, spec.Runtime, spec.TimeoutSeconds)
+		exec, err := resolveToolExecutor(ctx, id, toolSpec, r.BaseDir, opts)
+		if err != nil {
+			return fmt.Errorf("init task %q: %w", id, err)
+		}
+		if exec != nil {
+			r.Tasks[id] = exec
+		}
+		if err := sched.RegisterTask(spec); err != nil {
+			return fmt.Errorf("register task %q: %w", id, err)
+		}
+	}
+	return nil
+}
+
+// registerCrons resolves optional inline cron runtimes and registers every IR CronSpec onto sched.
+func (r *Runtime) registerCrons(ctx context.Context, sched *work.Scheduler, opts BuildOptions) error {
+	for id, spec := range r.Document.Crons {
+		if spec.Runtime != nil {
+			toolSpec := syntheticToolSpec(spec.Name, spec.Description, *spec.Runtime, spec.TimeoutSeconds)
+			exec, err := resolveToolExecutor(ctx, id, toolSpec, r.BaseDir, opts)
+			if err != nil {
+				return fmt.Errorf("init cron %q: %w", id, err)
+			}
+			if exec != nil {
+				r.Crons[id] = exec
+			}
+		}
+		if err := sched.RegisterCron(spec); err != nil {
+			return fmt.Errorf("register cron %q: %w", id, err)
+		}
+	}
+	return nil
+}
+
+// dispatchTask resolves a queued task or cron invocation to its backing ToolExecutor.
+func (r *Runtime) dispatchTask(ctx context.Context, effect contract.DeferTaskEffect) (any, error) {
+	exec := r.lookupTaskExecutor(effect.Task)
+	if exec == nil {
+		return nil, fmt.Errorf("no executor registered for task %q", effect.Task)
+	}
+	ctx = attachUnitCallMetadata(ctx, unitCallMeta{
+		framework: "harnest",
+		agentName: agentNameFromContext(ctx),
+		isRoot:    true,
+	})
+	res, err := exec.Execute(ctx, contract.ToolCallRequest{
+		InvocationID: effect.RunID,
+		CallID:       effect.CallID,
+		Name:         effect.Task,
+		Input:        effect.Input,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if res.IsErr {
+		return nil, fmt.Errorf("task %q failed: %s", effect.Task, res.Error)
+	}
+	return res.Output, nil
+}
+
+// lookupTaskExecutor searches Tasks, Crons, and fallback Tools by ID or declared Name.
+func (r *Runtime) lookupTaskExecutor(name string) contract.ToolExecutor {
+	if exec := lookupNamedExecutor(r.Tasks, r.Document.Tasks, name); exec != nil {
+		return exec
+	}
+	if exec := lookupCronExecutor(r.Crons, r.Document.Crons, name); exec != nil {
+		return exec
+	}
+	return findIRToolExecutor(r, name)
+}
+
+// lookupNamedExecutor matches a task ID directly or falls back to matching TaskSpec.Name.
+func lookupNamedExecutor(execs map[string]contract.ToolExecutor, specs map[string]agentir.TaskSpec, name string) contract.ToolExecutor {
+	if exec, ok := execs[name]; ok && exec != nil {
+		return exec
+	}
+	for id, spec := range specs {
+		if spec.Name == name && execs[id] != nil {
+			return execs[id]
+		}
+	}
+	return nil
+}
+
+// lookupCronExecutor matches a cron ID directly or falls back to matching CronSpec.Name.
+func lookupCronExecutor(execs map[string]contract.ToolExecutor, specs map[string]agentir.CronSpec, name string) contract.ToolExecutor {
+	if exec, ok := execs[name]; ok && exec != nil {
+		return exec
+	}
+	for id, spec := range specs {
+		if spec.Name == name && execs[id] != nil {
+			return execs[id]
+		}
+	}
+	return nil
+}
+
+// initHooks resolves all declared HookUnitSpecs and chains GlobalHooks with entrypoint agent hooks.
+func (r *Runtime) initHooks(ctx context.Context, opts BuildOptions) error {
+	for id, spec := range r.Document.Hooks {
+		exec, err := r.resolveHookExecutor(ctx, id, spec, opts)
+		if err != nil {
+			return fmt.Errorf("init hook %q: %w", id, err)
+		}
+		if exec != nil {
+			r.hookUnits[id] = exec
+		}
+	}
+	var entryHooks contract.HookExecutor
+	if r.Document.Entrypoint.Kind == "agent" {
+		if spec, ok := r.Document.Agents[r.Document.Entrypoint.ID]; ok {
+			entryHooks = r.buildAgentHookExecutor(spec.Hooks)
+		}
+	}
+	r.Hooks = chainHookExecutors(opts.GlobalHooks, entryHooks)
+	return nil
+}
+
+// resolveHookExecutor prefers caller-supplied HookUnits and otherwise adapts a resolved ToolExecutor.
+func (r *Runtime) resolveHookExecutor(ctx context.Context, id string, spec agentir.HookUnitSpec, opts BuildOptions) (contract.HookExecutor, error) {
+	if h, ok := opts.HookUnits[id]; ok {
+		return h, nil
+	}
+	if h, ok := opts.HookUnits[spec.Name]; ok {
+		return h, nil
+	}
+	toolSpec := syntheticToolSpec(spec.Name, spec.Description, spec.Runtime, spec.TimeoutSeconds)
+	exec, err := resolveToolExecutor(ctx, id, toolSpec, r.BaseDir, opts)
+	if err != nil {
+		return nil, err
+	}
+	if exec == nil {
+		return nil, nil
+	}
+	r.extraClosers = append(r.extraClosers, exec)
+	return &toolHookExecutor{name: spec.Name, exec: exec}, nil
+}
+
+// buildAgentHookExecutor compiles an AgentSpec.Hooks map into an ordered composite contract.HookExecutor.
+func (r *Runtime) buildAgentHookExecutor(hookMap map[string]agentir.HookList) contract.HookExecutor {
+	if len(hookMap) == 0 {
+		return nil
+	}
+	phases := make(map[string][]contract.HookExecutor, len(hookMap))
+	for phase, refs := range hookMap {
+		ordered := r.resolveOrderedPhaseHooks(refs)
+		if len(ordered) > 0 {
+			phases[phase] = ordered
+		}
+	}
+	if len(phases) == 0 {
+		return nil
+	}
+	return &compositeHookExecutor{phases: phases}
+}
+
+// resolveOrderedPhaseHooks sorts HookRefSpec entries stably by Order and maps unit IDs to executors.
+func (r *Runtime) resolveOrderedPhaseHooks(refs agentir.HookList) []contract.HookExecutor {
+	sorted := make([]agentir.HookRefSpec, len(refs))
+	copy(sorted, refs)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		return sorted[i].Order < sorted[j].Order
+	})
+	var out []contract.HookExecutor
+	for _, ref := range sorted {
+		if h, ok := r.hookUnits[ref.Unit]; ok && h != nil {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+// initRemoteAgents constructs pure-Go A2A JSON-RPC clients for every declared RemoteAgentSpec.
+func (r *Runtime) initRemoteAgents(hc *http.Client) error {
+	if !features.RemoteAgents {
+		return nil
+	}
+	policyHC := wrapHTTPClientWithURLPolicy(hc, r.outboundURLChecker())
+	for id, spec := range r.Document.RemoteAgents {
+		client, err := remotea2a.NewClient(spec, policyHC)
+		if err != nil {
+			return fmt.Errorf("init remote agent %q: %w", id, err)
+		}
+		r.RemoteAgents[id] = client
+	}
+	return nil
+}
+
+// syntheticToolSpec adapts task, cron, or hook runtime specs into ToolSpec for shared factory resolution.
+func syntheticToolSpec(name string, desc *string, runtimeSpec agentir.ToolRuntimeSpec, timeoutSec *int) agentir.ToolSpec {
+	var opts *agentir.ToolOptionsSpec
+	if timeoutSec != nil && *timeoutSec > 0 {
+		opts = &agentir.ToolOptionsSpec{TimeoutSeconds: timeoutSec}
+	}
+	return agentir.ToolSpec{
+		Name:        name,
+		Description: desc,
+		Runtime:     runtimeSpec,
+		Options:     opts,
+	}
+}
+
 // resolveToolExecutor selects a NativeGoTools match, client-tool no-op, ToolFactory result, or HTTP executor.
 func resolveToolExecutor(ctx context.Context, id string, spec agentir.ToolSpec, baseDir string, opts BuildOptions) (contract.ToolExecutor, error) {
+	return resolveToolExecutorWithPolicy(ctx, id, spec, baseDir, opts, nil)
+}
+
+// resolveToolExecutorWithPolicy applies an optional outbound URL policy checker to HTTP-backed tools.
+func resolveToolExecutorWithPolicy(
+	ctx context.Context,
+	id string,
+	spec agentir.ToolSpec,
+	baseDir string,
+	opts BuildOptions,
+	urlChecker func(string) error,
+) (contract.ToolExecutor, error) {
 	if exec, ok := opts.NativeGoTools[id]; ok {
 		return exec, nil
 	}
@@ -227,37 +1029,18 @@ func resolveToolExecutor(ctx context.Context, id string, spec agentir.ToolSpec, 
 	if opts.ToolFactory != nil {
 		return opts.ToolFactory(ctx, id, spec, baseDir)
 	}
-	if spec.Runtime.Kind == "http" && spec.Runtime.URL != nil && *spec.Runtime.URL != "" {
-		expanded := strings.TrimSpace(os.ExpandEnv(*spec.Runtime.URL))
-		// Reject HTTP tool URLs whose env placeholders expand to empty strings.
-		if expanded == "" {
-			return nil, fmt.Errorf("http tool %q url expanded to empty string", id)
-		}
-		return &httpToolExecutor{url: expanded, hc: opts.HTTPClient}, nil
+	if features.HTTPUnit && spec.Runtime.Kind == "http" {
+		return buildHTTPToolExecutorWithChecker(spec, opts.HTTPClient, urlChecker)
 	}
 	return nil, fmt.Errorf("no executor registered for tool %q (kind=%q)", id, spec.Runtime.Kind)
 }
 
-// initExternalLoops constructs Runnables for declared external loops when a factory is supplied.
-func (r *Runtime) initExternalLoops(ctx context.Context, factory ExternalLoopFactory) error {
-	if factory == nil {
-		return nil
-	}
-	for id, spec := range r.Document.ExternalLoops {
-		runnable, err := factory(ctx, id, spec)
-		if err != nil {
-			return fmt.Errorf("init external loop %q: %w", id, err)
-		}
-		r.ExternalLoops[id] = runnable
-	}
-	return nil
-}
-
-// initAgents compiles IR AgentSpecs into loop.Agent Runnables including subagent delegation links.
+// initAgents compiles IR AgentSpecs into loop.Agent Runnables including ModelLifecycles and subagent delegation links.
 func (r *Runtime) initAgents(opts BuildOptions) error {
+	r.registerModelLifecycleClosers(opts.ModelLifecycles)
 	llmClient := opts.LLMClient
 	if llmClient == nil {
-		llmClient = llm.NewHTTPClient(opts.HTTPClient)
+		llmClient = llm.NewHTTPClient(wrapHTTPClientWithURLPolicy(opts.HTTPClient, r.outboundURLChecker()))
 	}
 	building := make(map[string]bool)
 	for id := range r.Document.Agents {
@@ -266,6 +1049,29 @@ func (r *Runtime) initAgents(opts BuildOptions) error {
 		}
 	}
 	return nil
+}
+
+// agentSkillSelector constructs a selector wired to DecisionProvider or SkillRanker with IR overrides and BuildOptions defaults.
+func (r *Runtime) agentSkillSelector(spec agentir.AgentSpec) skills.Selector {
+	if !features.Skills {
+		return nil
+	}
+	// Prefer a direct DecisionSkillSelector when decision mode has a configured provider, ranker, or strict error fallback.
+	if spec.SkillSelection != nil && strings.EqualFold(strings.TrimSpace(spec.SkillSelection.Mode), "decision") {
+		selOpts := mergeSkillSelectionSpec(r.skillSelOpts, spec.SkillSelection)
+		strictError := spec.SkillSelection.Fallback != nil && strings.EqualFold(strings.TrimSpace(*spec.SkillSelection.Fallback), "error")
+		if r.DecisionProvider != nil || r.SkillRanker != nil || strictError {
+			return skills.DecisionSkillSelector{
+				Provider:          r.DecisionProvider,
+				Ranker:            r.SkillRanker,
+				Instructions:      selOpts.instructions,
+				MaxCandidates:     selOpts.maxCandidates,
+				Timeout:           selOpts.timeout,
+				FallbackToKeyword: selOpts.fallbackToKeyword && !strictError,
+			}
+		}
+	}
+	return skills.NewSelectorForSpec(spec.SkillSelection, r.skillDecisionFunc())
 }
 
 // buildAgentRecursive constructs an Agent and its declared subagents while guarding against cycles.
@@ -283,77 +1089,99 @@ func (r *Runtime) buildAgentRecursive(id string, llmClient llm.Client, opts Buil
 	building[id] = true
 	defer delete(building, id)
 
+	r.grantAgentSandboxes(id, spec)
 	subagents, err := r.buildSubagentBindings(spec.Subagents, llmClient, opts, building)
 	if err != nil {
 		return nil, err
 	}
-	instr, err := loadInstruction(r.BaseDir, spec.Instruction)
+	instr, err := r.loadAgentInstruction(spec.Instruction)
 	if err != nil {
 		return nil, fmt.Errorf("agent %q instruction: %w", id, err)
 	}
+	agentHooks := chainHookExecutors(opts.GlobalHooks, r.buildAgentHookExecutor(spec.Hooks))
+	baseModelCfg := r.resolveAgentModelConfig(spec.Model, opts.ModelLifecycles)
+	agentOutPolicy := resolveOutputPolicy(opts.OutputPolicy, spec.OutputPolicy)
+	if r.Document.Entrypoint.Kind == "agent" && r.Document.Entrypoint.ID == id {
+		r.outputPolicy = agentOutPolicy
+	}
 	agent, err := loop.NewAgent(loop.Config{
-		Agent:       spec,
-		Model:       llm.ResolveModelConfig(r.Document.Models[spec.Model]),
-		Instruction: instr,
-		LLM:         llmClient,
-		Store:       r.Store,
-		Callbacks:   opts.Callbacks,
-		Skills:      r.Skills,
-		Tools:       r.collectAgentTools(spec),
-		Subagents:   subagents,
+		Agent:              spec,
+		Model:              baseModelCfg,
+		Instruction:        instr,
+		LLM:                llmClient,
+		Store:              r.Store,
+		Callbacks:          r.Callbacks,
+		Hooks:              agentHooks,
+		Telemetry:          r.Telemetry,
+		OutputPolicy:       agentOutPolicy,
+		TokenPolicy:        convertTokenPolicy(spec.TokenPolicy),
+		Skills:             r.Skills,
+		SkillSelector:      r.agentSkillSelector(spec),
+		Tools:              r.collectAgentTools(spec, agentHooks),
+		Subagents:          subagents,
+		ResolveModelClient: r.buildModelClientResolver(baseModelCfg, opts.HTTPClient),
 	})
 	if err != nil {
 		return nil, err
 	}
-	r.Agents[id] = agent
-	return agent, nil
+	runnable := r.wrapWithLearningObserver(id, spec, agent)
+	// Always wrap with agentContextRunnable so WithAgentName enforces per-agent sandbox grants even when learning is off.
+	runnable = wrapWithAgentContext(firstNonEmptyStr(spec.Name, id), runnable)
+	r.Agents[id] = runnable
+	return runnable, nil
 }
 
-// buildSubagentBindings compiles child agents declared in AgentSpec.Subagents.
+// buildSubagentBindings compiles local child agents and remote A2A agents declared in AgentSpec.Subagents.
 func (r *Runtime) buildSubagentBindings(subIDs []string, llmClient llm.Client, opts BuildOptions, building map[string]bool) (map[string]loop.SubagentBinding, error) {
 	if len(subIDs) == 0 {
 		return nil, nil
 	}
 	out := make(map[string]loop.SubagentBinding, len(subIDs))
 	for _, subID := range subIDs {
-		child, err := r.buildAgentRecursive(subID, llmClient, opts, building)
+		binding, err := r.resolveSubagentBinding(subID, llmClient, opts, building)
 		if err != nil {
 			return nil, err
 		}
-		spec := r.Document.Agents[subID]
-		desc := ""
-		if spec.Description != nil {
-			desc = *spec.Description
-		}
-		name := spec.Name
-		if name == "" {
-			name = subID
-		}
-		out[subID] = loop.SubagentBinding{Name: name, Description: desc, Runnable: child}
+		out[subID] = binding
 	}
 	return out, nil
 }
 
+// resolveSubagentBinding checks remote A2A declarations first, then recurses into local AgentSpecs.
+func (r *Runtime) resolveSubagentBinding(subID string, llmClient llm.Client, opts BuildOptions, building map[string]bool) (loop.SubagentBinding, error) {
+	if remote, ok := r.RemoteAgents[subID]; ok {
+		spec := r.Document.RemoteAgents[subID]
+		return loop.SubagentBinding{
+			Name:        firstNonEmptyStr(spec.Name, subID),
+			Description: derefStr(spec.Description),
+			Runnable:    remote,
+		}, nil
+	}
+	child, err := r.buildAgentRecursive(subID, llmClient, opts, building)
+	if err != nil {
+		return loop.SubagentBinding{}, err
+	}
+	spec := r.Document.Agents[subID]
+	return loop.SubagentBinding{
+		Name:        firstNonEmptyStr(spec.Name, subID),
+		Description: derefStr(spec.Description),
+		Runnable:    child,
+	}, nil
+}
+
 // collectAgentTools binds IR tools and MCP tools belonging to one AgentSpec.
-func (r *Runtime) collectAgentTools(spec agentir.AgentSpec) map[string]loop.ToolBinding {
+func (r *Runtime) collectAgentTools(spec agentir.AgentSpec, agentHooks contract.HookExecutor) map[string]loop.ToolBinding {
 	bindings := make(map[string]loop.ToolBinding)
 	for _, toolID := range spec.Tools {
 		toolSpec, ok := r.Document.Tools[toolID]
 		if !ok {
 			continue
 		}
-		desc := ""
-		if toolSpec.Description != nil {
-			desc = *toolSpec.Description
-		}
-		toolName := toolSpec.Name
-		if toolName == "" {
-			toolName = toolID
-		}
+		toolName := firstNonEmptyStr(toolSpec.Name, toolID)
 		bindings[toolName] = loop.ToolBinding{
 			Schema: contract.ToolSchema{
 				Name:        toolName,
-				Description: desc,
+				Description: derefStr(toolSpec.Description),
 				InputSchema: toolSpec.InputSchema,
 			},
 			Options:  toolSpec.Options,
@@ -361,27 +1189,88 @@ func (r *Runtime) collectAgentTools(spec agentir.AgentSpec) map[string]loop.Tool
 		}
 	}
 	for _, mcpID := range spec.MCP {
-		r.bindMCPTools(mcpID, bindings)
+		r.bindMCPTools(mcpID, agentHooks, bindings)
 	}
 	return bindings
 }
 
-// bindMCPTools adapts an MCP client's filtered tools into loop.ToolBindings.
-func (r *Runtime) bindMCPTools(mcpID string, bindings map[string]loop.ToolBinding) {
+// bindMCPTools adapts an MCP client's filtered tools, capability tools, static/dynamic authorizer, approval metadata, OnDeny policy, and hooks into loop.ToolBindings.
+func (r *Runtime) bindMCPTools(mcpID string, agentHooks contract.HookExecutor, bindings map[string]loop.ToolBinding) {
 	client, ok := r.MCPClients[mcpID]
-	if !ok {
+	if !ok || client == nil {
 		return
 	}
+	serverSpec := r.Document.MCPServers[mcpID]
+	serverOnDeny := effectiveMCPOnDeny(serverSpec, r.approvalOnDeny)
+	auth, hasAuth := client.(mcpAuthorizer)
 	for _, schema := range client.Tools() {
+		onDeny := resolveMCPOnDenyForTool(client, schema.Name, serverOnDeny)
+		toolOpts := buildMCPToolOptions(client, schema.Name, onDeny)
+		var authorizer func(context.Context, contract.AgentRuntimePrincipal) error
+		// Wire dynamic MCP authorization into loop so static maps and PermissionClassifier run consistently.
+		if hasAuth {
+			toolName := schema.Name
+			authorizer = func(_ context.Context, ap contract.AgentRuntimePrincipal) error {
+				return auth.AuthorizeTool(toolName, ap)
+			}
+		}
 		bindings[schema.Name] = loop.ToolBinding{
-			Schema:   schema,
-			Executor: &mcpToolExecutor{client: client, toolName: schema.Name},
+			Schema:     schema,
+			Options:    toolOpts,
+			Authorizer: authorizer,
+			Executor: &mcpToolExecutor{
+				serverID: mcpID,
+				client:   client,
+				toolName: schema.Name,
+				hooks:    agentHooks,
+				onDeny:   onDeny,
+			},
+		}
+	}
+	r.bindMCPCapabilityTools(mcpID, client, agentHooks, bindings)
+}
+
+// bindMCPCapabilityTools exposes MCP resource and prompt capability tools with server permission/authorizer enforcement.
+func (r *Runtime) bindMCPCapabilityTools(mcpID string, client mcpClient, agentHooks contract.HookExecutor, bindings map[string]loop.ToolBinding) {
+	if mcpCapabilityTools == nil {
+		return
+	}
+	auth, hasAuth := client.(mcpAuthorizer)
+	serverSpec := r.Document.MCPServers[mcpID]
+	serverPerm := strings.TrimSpace(derefStr(serverSpec.Permission))
+	for _, schema := range mcpCapabilityTools(client) {
+		var authorizer func(context.Context, contract.AgentRuntimePrincipal) error
+		// Inherit MCP server authorizer so capability tools never bypass principal permissions.
+		if hasAuth {
+			toolName := schema.Name
+			authorizer = func(_ context.Context, ap contract.AgentRuntimePrincipal) error {
+				return auth.AuthorizeTool(toolName, ap)
+			}
+		}
+		var opts *agentir.ToolOptionsSpec
+		if serverPerm != "" {
+			perm := serverPerm
+			opts = &agentir.ToolOptionsSpec{Permission: &perm}
+		}
+		bindings[schema.Name] = loop.ToolBinding{
+			Schema:     schema,
+			Options:    opts,
+			Authorizer: authorizer,
+			Executor: &mcpCapabilityToolExecutor{
+				serverID: mcpID,
+				client:   client,
+				toolName: schema.Name,
+				hooks:    agentHooks,
+			},
 		}
 	}
 }
 
 // initGraphs compiles all IR GraphSpecs into DAG Engines.
 func (r *Runtime) initGraphs() error {
+	if !features.Graphs {
+		return nil
+	}
 	for id, spec := range r.Document.Graphs {
 		nodeRunnables, err := r.resolveGraphNodes(spec)
 		if err != nil {
@@ -400,7 +1289,7 @@ func (r *Runtime) initGraphs() error {
 	return nil
 }
 
-// resolveGraphNodes maps each non-join GraphNodeSpec to its Agent, ExternalLoop, or Unit Runnable.
+// resolveGraphNodes maps each non-join GraphNodeSpec to its Agent, Remote A2A, ExternalLoop, or Unit Runnable.
 func (r *Runtime) resolveGraphNodes(spec agentir.GraphSpec) (map[string]contract.Runnable, error) {
 	out := make(map[string]contract.Runnable)
 	for nodeID, node := range spec.Nodes {
@@ -420,16 +1309,16 @@ func (r *Runtime) resolveGraphNodes(spec agentir.GraphSpec) (map[string]contract
 	return out, nil
 }
 
-// lookupNodeRunnable resolves an agent, external_loop, or unit tool into a contract.Runnable.
+// lookupNodeRunnable resolves an agent, remote_a2a, or unit tool into a contract.Runnable.
 func (r *Runtime) lookupNodeRunnable(kind, ref string) (contract.Runnable, error) {
 	switch kind {
 	case "agent":
 		if a, ok := r.Agents[ref]; ok {
 			return a, nil
 		}
-	case "external_loop":
-		if e, ok := r.ExternalLoops[ref]; ok {
-			return e, nil
+	case "remote_a2a":
+		if ra, ok := r.RemoteAgents[ref]; ok {
+			return ra, nil
 		}
 	case "unit":
 		if exec, ok := r.Tools[ref]; ok {
@@ -446,23 +1335,53 @@ func (r *Runtime) selectEntrypoint() error {
 		r.Entrypoint = r.Agents[r.Document.Entrypoint.ID]
 	case "graph":
 		r.Entrypoint = r.Graphs[r.Document.Entrypoint.ID]
-	case "external_loop":
-		r.Entrypoint = r.ExternalLoops[r.Document.Entrypoint.ID]
 	}
 	if r.Entrypoint == nil {
 		return fmt.Errorf("entrypoint %s:%s could not be resolved", r.Document.Entrypoint.Kind, r.Document.Entrypoint.ID)
 	}
+	// Wrap the entrypoint runnable so active turns referencing uploaded asset IDs hold transient leases.
+	r.Entrypoint = wrapWithAssetLeases(r, r.Entrypoint)
 	return nil
 }
 
-// initServer builds the HTTP server exposing /healthz, /agent, /sessions, /responses, and opt-in protocols.
+// initServer builds the HTTP server exposing all core, durability, feedback, eval, work, and opt-in routes.
 func (r *Runtime) initServer(opts BuildOptions) error {
+	authFn, err := r.resolveAuthFunc(opts.Auth)
+	if err != nil {
+		return fmt.Errorf("init auth: %w", err)
+	}
 	srv, err := httpserver.New(httpserver.Config{
-		Document:       r.Document,
-		Runnable:       r.Entrypoint,
-		Store:          r.Store,
-		Auth:           opts.Auth,
-		MaxConcurrency: opts.MaxConcurrency,
+		Document:               r.Document,
+		Runnable:               r.Entrypoint,
+		Store:                  r.Store,
+		Durability:             r.Durability,
+		RunCoordinator:         r.RunCoordinator,
+		Assets:                 r.Assets,
+		Feedback:               r.Feedback,
+		DurableFeedbackStore:   r.DurableFeedbackStore,
+		FeedbackOutbox:         r.FeedbackOutbox,
+		Evals:                  r.Evals,
+		PolicyRegistry:         r.EvalPolicyRegistry,
+		DeferredQueue:          r.EvalDeferredQueue,
+		LocalCaptureStore:      r.LocalCaptureStore,
+		Work:                   r.Work,
+		Telemetry:              r.Telemetry,
+		Hooks:                  r.Hooks,
+		FeedbackConfig:         opts.FeedbackConfig,
+		ProtectedStateKeys:     opts.ProtectedStateKeys,
+		ProtectedStatePrefixes: r.Document.Runtime.Server.ProtectedStatePrefixes,
+		AttachUIEventSink:      attachUIEventSink,
+		AgentInvoker: func(ctx context.Context, req contract.RunRequest, emit contract.EmitFunc) (contract.RunResult, error) {
+			return r.Entrypoint.Run(ctx, req, emit)
+		},
+		Auth:             authFn,
+		CustomRoutes:     opts.CustomRoutes,
+		PlaygroundFS:     opts.PlaygroundFS,
+		ReloadGeneration: opts.ReloadGeneration,
+		MaxConcurrency:   opts.MaxConcurrency,
+		MaxBodyBytes:     resolveMaxBodyBytes(opts.MaxBodyBytes, r.Document.Runtime.Server),
+		RequestTimeout:   resolveRequestTimeout(opts.RequestTimeout, r.Document.Runtime.Server),
+		AllowRemote:      opts.AllowRemote || r.Document.Runtime.Server.AllowRemote,
 	})
 	if err != nil {
 		return err
@@ -470,6 +1389,121 @@ func (r *Runtime) initServer(opts BuildOptions) error {
 	r.Server = srv
 	r.Handler = srv.Handler()
 	return nil
+}
+
+// resolveAuthFunc preserves an explicit AuthFunc or constructs one from doc.Runtime.Auth.
+func (r *Runtime) resolveAuthFunc(override httpserver.AuthFunc) (httpserver.AuthFunc, error) {
+	if override != nil {
+		return override, nil
+	}
+	authenticator, err := security.NewAuthenticator(r.Document.Runtime.Auth)
+	if err != nil {
+		return nil, err
+	}
+	return authenticator.Authenticate, nil
+}
+
+// resolveMaxBodyBytes prefers BuildOptions override over ServerRuntimeSpec.MaxRequestBytes.
+func resolveMaxBodyBytes(override int64, spec agentir.ServerRuntimeSpec) int64 {
+	if override > 0 {
+		return override
+	}
+	if spec.MaxRequestBytes != nil && *spec.MaxRequestBytes > 0 {
+		return *spec.MaxRequestBytes
+	}
+	return 0
+}
+
+// resolveRequestTimeout prefers BuildOptions override over ServerRuntimeSpec.RequestTimeoutSeconds.
+func resolveRequestTimeout(override time.Duration, spec agentir.ServerRuntimeSpec) time.Duration {
+	if override > 0 {
+		return override
+	}
+	if spec.RequestTimeoutSeconds != nil && *spec.RequestTimeoutSeconds > 0 {
+		return time.Duration(*spec.RequestTimeoutSeconds * float64(time.Second))
+	}
+	return 0
+}
+
+// compositeHookExecutor runs ordered lifecycle hooks sequentially per phase and merges overrides.
+type compositeHookExecutor struct {
+	phases map[string][]contract.HookExecutor
+}
+
+// HookCount returns the number of hook executors registered for phase.
+func (c *compositeHookExecutor) HookCount(phase string) int {
+	// Return zero safely when composite executor or phase map is nil.
+	if c == nil || c.phases == nil {
+		return 0
+	}
+	return len(c.phases[phase])
+}
+
+// RunPhase executes every hook registered for req.Phase in ascending order, stopping on drop or error.
+func (c *compositeHookExecutor) RunPhase(ctx context.Context, req contract.HookRequest) (contract.HookResponse, error) {
+	hooks := c.phases[req.Phase]
+	if len(hooks) == 0 {
+		return contract.HookResponse{}, nil
+	}
+	return runHookSequence(ctx, hooks, req)
+}
+
+// toolHookExecutor adapts a ToolExecutor unit (native, WASM, Python, process, HTTP) into contract.HookExecutor.
+type toolHookExecutor struct {
+	name string
+	exec contract.ToolExecutor
+}
+
+// HookCount reports 1 because a toolHookExecutor represents a single registered hook unit.
+func (t *toolHookExecutor) HookCount(string) int {
+	if t == nil {
+		return 0
+	}
+	return 1
+}
+
+// RunPhase invokes the backing tool executor with normalized hook phase input and parses HookResponse fields.
+func (t *toolHookExecutor) RunPhase(ctx context.Context, req contract.HookRequest) (contract.HookResponse, error) {
+	meta, hasMeta := agentCallMetaFromContext(ctx)
+	ctx = attachUnitCallMetadata(ctx, unitCallMeta{
+		framework:       "harnest",
+		agentName:       meta.agentName,
+		parentAgentName: meta.parentAgentName,
+		depth:           meta.depth,
+		isRoot:          !hasMeta || meta.depth == 0,
+	})
+	input := encodeHookRequestInput(req)
+	res, err := t.exec.Execute(ctx, contract.ToolCallRequest{
+		InvocationID: req.InvocationID,
+		CallID:       req.CallID,
+		SessionID:    req.SessionID,
+		Name:         t.name,
+		Input:        input,
+		Principal:    req.Principal,
+	})
+	if err != nil {
+		return contract.HookResponse{}, err
+	}
+	if res.IsErr {
+		return contract.HookResponse{Error: res.Error}, nil
+	}
+	return decodeFullHookResponse(res.Output), nil
+}
+
+// derefStr returns the dereferenced string or empty string when ptr is nil.
+func derefStr(ptr *string) string {
+	if ptr == nil {
+		return ""
+	}
+	return *ptr
+}
+
+// firstNonEmptyStr returns primary when non-empty, otherwise fallback.
+func firstNonEmptyStr(primary, fallback string) string {
+	if primary != "" {
+		return primary
+	}
+	return fallback
 }
 
 // loadInstruction returns inline text or reads an instruction file safely contained inside baseDir.
@@ -537,21 +1571,29 @@ func isSubPath(root, target string) bool {
 	return true
 }
 
-// mcpToolExecutor adapts an MCP Client tool call into contract.ToolExecutor.
+// mcpToolExecutor adapts an MCP Client tool call into contract.ToolExecutor with MCP lifecycle hook wrapping.
 type mcpToolExecutor struct {
-	client   *mcp.Client
+	serverID string
+	client   mcpClient
 	toolName string
+	hooks    contract.HookExecutor
+	onDeny   string
 }
 
-// Execute forwards the tool invocation to the connected MCP client.
+// Execute forwards the tool invocation to the connected MCP client wrapped with per-tool onDeny overrides and MCP lifecycle hooks.
 func (m *mcpToolExecutor) Execute(ctx context.Context, call contract.ToolCallRequest) (contract.ToolCallResult, error) {
-	return m.client.CallTool(ctx, m.toolName, call.Input)
+	// Attach m.onDeny when configured so authorization denials honor the per-tool policy before falling back to runtime ApprovalOnDeny.
+	if trimmed := strings.TrimSpace(m.onDeny); trimmed != "" {
+		ctx = withMCPOnDeny(ctx, trimmed)
+	}
+	return executeMCPToolWithHooks(ctx, m.hooks, m.serverID, m.client, m.toolName, call)
 }
 
 // httpToolExecutor invokes an HTTP-backed ToolRuntimeSpec endpoint using JSON POST.
 type httpToolExecutor struct {
-	url string
-	hc  *http.Client
+	url        string
+	hc         *http.Client
+	urlChecker func(string) error
 }
 
 const (
@@ -561,10 +1603,9 @@ const (
 
 // Execute posts ToolCallRequest.Input as JSON to the configured tool URL.
 func (h *httpToolExecutor) Execute(ctx context.Context, call contract.ToolCallRequest) (contract.ToolCallResult, error) {
-	targetURL := strings.TrimSpace(os.ExpandEnv(h.url))
-	// Reject blank URLs after environment expansion before constructing a request.
-	if targetURL == "" {
-		return contract.ToolCallResult{}, fmt.Errorf("http tool %q url is empty", call.Name)
+	targetURL, err := h.prepareTargetURL(call.Name)
+	if err != nil {
+		return contract.ToolCallResult{}, err
 	}
 	client := h.hc
 	// Bound outbound HTTP tool calls with a default timeout when no client is injected.
@@ -600,14 +1641,52 @@ func (h *httpToolExecutor) Execute(ctx context.Context, call contract.ToolCallRe
 	return contract.ToolCallResult{Output: out}, nil
 }
 
+// prepareTargetURL expands environment placeholders and validates outbound URL policy before dialing.
+func (h *httpToolExecutor) prepareTargetURL(toolName string) (string, error) {
+	targetURL := strings.TrimSpace(os.ExpandEnv(h.url))
+	// Reject blank URLs after environment expansion before constructing a request.
+	if targetURL == "" {
+		return "", fmt.Errorf("http tool %q url is empty", toolName)
+	}
+	// Enforce outbound PermissionPolicy allowlists before dialing the target URL.
+	if h.urlChecker != nil {
+		if err := h.urlChecker(targetURL); err != nil {
+			return "", err
+		}
+	}
+	return targetURL, nil
+}
+
 // toolRunnable wraps a unit ToolExecutor as a single-step contract.Runnable for Graph nodes.
 type toolRunnable struct {
 	name string
 	exec contract.ToolExecutor
 }
 
-// Run executes the unit tool and converts maps with state_delta or route into RunResult.
-func (t *toolRunnable) Run(ctx context.Context, req contract.RunRequest, _ contract.EmitFunc) (contract.RunResult, error) {
+// Run executes the unit tool, forwarding UI streaming events, non-string routes, and mid-call suspensions.
+func (t *toolRunnable) Run(ctx context.Context, req contract.RunRequest, emit contract.EmitFunc) (contract.RunResult, error) {
+	meta, hasMeta := agentCallMetaFromContext(ctx)
+	idemKey, _ := req.Metadata["idempotency_key"].(string)
+	ctx = attachUnitCallMetadata(ctx, unitCallMeta{
+		framework:       "harnest",
+		agentName:       firstNonEmptyStr(meta.agentName, t.name),
+		parentAgentName: meta.parentAgentName,
+		depth:           meta.depth,
+		isRoot:          !hasMeta || meta.depth == 0,
+		idempotencyKey:  idemKey,
+		metadata:        req.Metadata,
+	})
+	// Bridge unit emit callbacks onto the caller's stream emitter when provided.
+	if emit != nil {
+		ctx = WithUIEventSink(ctx, func(_ context.Context, ev map[string]any) error {
+			evType, _ := ev["type"].(string)
+			if evType == "" {
+				evType = "unit.event"
+			}
+			emit(contract.StreamEvent{Type: evType, Data: ev})
+			return nil
+		})
+	}
 	inputMap := buildUnitInputMap(req)
 	res, err := t.exec.Execute(ctx, contract.ToolCallRequest{
 		InvocationID: req.RunID,
@@ -623,12 +1702,49 @@ func (t *toolRunnable) Run(ctx context.Context, req contract.RunRequest, _ contr
 	if res.IsErr {
 		return contract.RunResult{Status: contract.StatusFailed, ErrorCode: "unit_error", ErrorMessage: res.Error}, nil
 	}
+	// Propagate unit-initiated suspensions so graph nodes can pause and resume cleanly.
+	if res.Suspend != nil {
+		return contract.RunResult{
+			Status:     contract.StatusSuspended,
+			Suspend:    res.Suspend,
+			StateDelta: extractUnitStateDelta(res.Output),
+		}, nil
+	}
 	return contract.RunResult{
 		Status:     contract.StatusDone,
 		Text:       fmt.Sprint(res.Output),
 		Output:     res.Output,
 		StateDelta: extractUnitStateDelta(res.Output),
 	}, nil
+}
+
+// buildModelClientResolver resolves "provider:model" hook overrides to a policy-wrapped LLM client and ModelConfig.
+func (r *Runtime) buildModelClientResolver(base llm.ModelConfig, hc *http.Client) func(string, string) (llm.Client, llm.ModelConfig, bool) {
+	policyHC := wrapHTTPClientWithURLPolicy(hc, r.outboundURLChecker())
+	return func(provider, model string) (llm.Client, llm.ModelConfig, bool) {
+		p := strings.TrimSpace(provider)
+		m := strings.TrimSpace(model)
+		if p == "" || m == "" {
+			return nil, llm.ModelConfig{}, false
+		}
+		cfg := base
+		cfg.Provider = p
+		cfg.Model = m
+		// Check declared IR models matching provider and model first so API styles and credentials carry over.
+		for _, spec := range r.Document.Models {
+			resolved := llm.ResolveModelConfig(spec)
+			if strings.EqualFold(resolved.Provider, p) && resolved.Model == m {
+				cfg = resolved
+				break
+			}
+		}
+		if factory, ok := llm.ResolveModelProvider(p); ok {
+			if client, err := factory(cfg, policyHC); err == nil && client != nil {
+				return client, cfg, true
+			}
+		}
+		return llm.NewHTTPClient(policyHC), cfg, true
+	}
 }
 
 // buildUnitInputMap preserves req.State alongside map or scalar inputs without mutating req.Input.
@@ -662,14 +1778,48 @@ func extractUnitStateDelta(output any) map[string]any {
 			delta[k] = v
 		}
 	}
-	// Copy route into the cloned delta so res.Output["state_delta"] stays unmutated.
-	if r, ok := m["route"].(string); ok && r != "" {
-		delta["route"] = r
+	// Copy route (string or non-string) into the cloned delta so res.Output["state_delta"] stays unmutated.
+	if routeVal, exists := m["route"]; exists && routeVal != nil {
+		if s, ok := routeVal.(string); !ok || s != "" {
+			delta["route"] = routeVal
+		}
 	}
 	return delta
 }
 
-// Resume returns an error since stateless unit tools do not suspend mid-call.
-func (t *toolRunnable) Resume(_ context.Context, _ contract.ResumeRequest, _ contract.EmitFunc) (contract.RunResult, error) {
-	return contract.RunResult{}, fmt.Errorf("unit tool %q does not support resume", t.name)
+// Resume forwards resume payloads to resumable unit tools so suspended graph nodes can continue execution.
+func (t *toolRunnable) Resume(ctx context.Context, req contract.ResumeRequest, _ contract.EmitFunc) (contract.RunResult, error) {
+	resumer, ok := t.exec.(contract.ResumableToolExecutor)
+	// Fail explicitly when the underlying unit tool does not implement ResumableToolExecutor.
+	if !ok {
+		return contract.RunResult{}, fmt.Errorf("unit tool %q does not support resume", t.name)
+	}
+	approved, _ := req.Payload["approved"].(bool)
+	reason, _ := req.Payload["reason"].(string)
+	res, err := resumer.Resume(ctx, contract.ToolCallRequest{
+		InvocationID: req.RunID,
+		CallID:       req.ContinuationID,
+		SessionID:    req.SessionID,
+		Name:         t.name,
+		Principal:    req.Principal,
+	}, approved, reason, req.State)
+	if err != nil {
+		return contract.RunResult{Status: contract.StatusFailed, ErrorCode: "unit_error", ErrorMessage: err.Error()}, err
+	}
+	if res.IsErr {
+		return contract.RunResult{Status: contract.StatusFailed, ErrorCode: "unit_error", ErrorMessage: res.Error}, nil
+	}
+	if res.Suspend != nil {
+		return contract.RunResult{
+			Status:     contract.StatusSuspended,
+			Suspend:    res.Suspend,
+			StateDelta: extractUnitStateDelta(res.Output),
+		}, nil
+	}
+	return contract.RunResult{
+		Status:     contract.StatusDone,
+		Text:       fmt.Sprint(res.Output),
+		Output:     res.Output,
+		StateDelta: extractUnitStateDelta(res.Output),
+	}, nil
 }

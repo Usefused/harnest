@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/contract"
@@ -42,7 +43,7 @@ func TestFanOutJoinAndRouting(t *testing.T) {
 			Nodes: map[string]agentir.GraphNodeSpec{
 				"router":   {Kind: "unit"},
 				"branch_a": {Kind: "agent"},
-				"branch_b": {Kind: "external_loop"},
+				"branch_b": {Kind: "unit"},
 				"barrier":  {Kind: "join"},
 				"rejected": {Kind: "unit"},
 			},
@@ -78,12 +79,35 @@ func TestFanOutJoinAndRouting(t *testing.T) {
 	}
 
 	res, err := eng.Run(context.Background(), contract.RunRequest{RunID: "g1", Input: "go"}, nil)
+	assertFanOutJoinResult(t, res, err, joinSeen.Load())
+}
+
+// assertFanOutJoinResult validates merged state deltas and branch-keyed Join output.
+func assertFanOutJoinResult(t *testing.T, res contract.RunResult, err error, joinCount int32) {
+	t.Helper()
 	if err != nil || res.Status != contract.StatusDone {
 		t.Fatalf("graph Run failed: %+v err=%v", res, err)
 	}
 	// Deterministic sorted merge puts branch_b after branch_a so "shared" equals "from_b".
-	if res.StateDelta["a"] != 1 || res.StateDelta["b"] != 2 || res.StateDelta["shared"] != "from_b" || joinSeen.Load() != 1 {
+	if res.StateDelta["a"] != 1 || res.StateDelta["b"] != 2 || res.StateDelta["shared"] != "from_b" || joinCount != 1 {
 		t.Fatalf("unexpected merged state delta: %+v", res.StateDelta)
+	}
+	// Verify Join node emits a map keyed by executed incoming branch names only.
+	assertJoinBranchMap(t, res.Output)
+}
+
+// assertJoinBranchMap verifies the join barrier output contains executed branch keys and omits skipped routes.
+func assertJoinBranchMap(t *testing.T, output any) {
+	t.Helper()
+	joined, ok := output.(map[string]any)
+	if !ok {
+		t.Fatalf("expected join output map[string]any, got %T (%+v)", output, output)
+	}
+	if _, hasA := joined["branch_a"]; !hasA || joined["branch_b"] != "done-b" {
+		t.Fatalf("expected branch_a and branch_b in join output, got %+v", joined)
+	}
+	if _, hasRejected := joined["rejected"]; hasRejected {
+		t.Fatalf("expected skipped branch omitted from join output, got %+v", joined)
 	}
 }
 
@@ -261,4 +285,137 @@ func buildParallelSuspendGraph(t *testing.T) (*Engine, map[string]string, *atomi
 		t.Fatalf("NewEngine: %v", err)
 	}
 	return eng, seenSessions, &joinRan
+}
+
+// TestOutputSchemaUnitEnvelopeAndRemoteA2A verifies output schema enforcement, unit metadata/deltas, and remote_a2a routing.
+func TestOutputSchemaUnitEnvelopeAndRemoteA2A(t *testing.T) {
+	okRoute := "next"
+	eng, err := NewEngine(Config{
+		Spec: agentir.GraphSpec{
+			Name: "schema_unit_remote",
+			OutputSchema: map[string]any{
+				"type":     "object",
+				"required": []string{"status"},
+				"properties": map[string]any{
+					"status": map[string]any{"type": "string", "enum": []any{"ok"}},
+				},
+			},
+			Nodes: map[string]agentir.GraphNodeSpec{
+				"u": {Kind: "unit"},
+				"r": {Kind: "remote_a2a"},
+			},
+			Edges: []agentir.GraphEdgeSpec{
+				{Source: "START", Target: "u"},
+				{Source: "u", Target: "r", Route: &okRoute},
+				{Source: "r", Target: "END"},
+			},
+		},
+		Nodes: map[string]contract.Runnable{
+			"u": &stubRunnable{runFn: func(_ context.Context, req contract.RunRequest, _ contract.EmitFunc) (contract.RunResult, error) {
+				if req.Metadata["event"] == nil || req.Metadata["state"] == nil || req.Metadata["input"] == nil {
+					t.Fatalf("expected structured unit metadata, got %+v", req.Metadata)
+				}
+				return contract.RunResult{
+					Status: contract.StatusDone,
+					Output: map[string]any{"route": "next", "state_delta": map[string]any{"from_unit": true}},
+				}, nil
+			}},
+			"r": &stubRunnable{runFn: func(_ context.Context, req contract.RunRequest, _ contract.EmitFunc) (contract.RunResult, error) {
+				if req.State["from_unit"] != true {
+					t.Fatalf("expected nested unit state_delta propagated to remote_a2a node, got %+v", req.State)
+				}
+				return contract.RunResult{Status: contract.StatusDone, Output: map[string]any{"status": "ok"}}, nil
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	res, err := eng.Run(context.Background(), contract.RunRequest{RunID: "gs", Input: "go", State: map[string]any{"seed": 1}}, nil)
+	if err != nil || res.Status != contract.StatusDone || res.StateDelta["from_unit"] != true {
+		t.Fatalf("expected valid schema completion, got %+v err=%v", res, err)
+	}
+	assertInvalidGraphOutput(t)
+}
+
+// assertInvalidGraphOutput ensures graphs reject final outputs missing required OutputSchema fields.
+func assertInvalidGraphOutput(t *testing.T) {
+	t.Helper()
+	badEng, _ := NewEngine(Config{
+		Spec: agentir.GraphSpec{
+			Name:         "bad_out",
+			OutputSchema: map[string]any{"type": "object", "required": []string{"answer"}},
+			Nodes:        map[string]agentir.GraphNodeSpec{"r": {Kind: "remote_a2a"}},
+			Edges:        []agentir.GraphEdgeSpec{{Source: "START", Target: "r"}, {Source: "r", Target: "END"}},
+		},
+		Nodes: map[string]contract.Runnable{
+			"r": &stubRunnable{runFn: func(_ context.Context, _ contract.RunRequest, _ contract.EmitFunc) (contract.RunResult, error) {
+				return contract.RunResult{Status: contract.StatusDone, Output: map[string]any{"wrong": 1}}, nil
+			}},
+		},
+	})
+	badRes, _ := badEng.Run(context.Background(), contract.RunRequest{RunID: "gb"}, nil)
+	if badRes.Status != contract.StatusFailed || badRes.ErrorCode != "invalid_output" {
+		t.Fatalf("expected invalid_output failure, got %+v", badRes)
+	}
+}
+
+// TestGraphMaxConcurrencyStateDeltaAndOutputSchema verifies max_concurrency capping, deterministic state_delta merging, and output_schema enforcement.
+func TestGraphMaxConcurrencyStateDeltaAndOutputSchema(t *testing.T) {
+	maxConc := 2
+	var active, peak atomic.Int32
+	runTimed := func(key string, val any) *stubRunnable {
+		return &stubRunnable{runFn: func(_ context.Context, _ contract.RunRequest, _ contract.EmitFunc) (contract.RunResult, error) {
+			cur := active.Add(1)
+			updatePeak(&peak, cur)
+			// Hold briefly so concurrent siblings overlap and any concurrency cap breach is observable.
+			time.Sleep(15 * time.Millisecond)
+			active.Add(-1)
+			return contract.RunResult{Status: contract.StatusDone, StateDelta: map[string]any{key: val}}, nil
+		}}
+	}
+	eng, err := NewEngine(Config{
+		Spec: agentir.GraphSpec{
+			Name:           "cap_dag",
+			MaxConcurrency: &maxConc,
+			OutputSchema:   map[string]any{"type": "object", "required": []string{"summary", "count"}},
+			Nodes: map[string]agentir.GraphNodeSpec{
+				"n1": {Kind: "unit"}, "n2": {Kind: "unit"}, "n3": {Kind: "unit"}, "n4": {Kind: "unit"}, "fin": {Kind: "unit"},
+			},
+			Edges: []agentir.GraphEdgeSpec{
+				{Source: "START", Target: "n1"}, {Source: "START", Target: "n2"}, {Source: "START", Target: "n3"}, {Source: "START", Target: "n4"},
+				{Source: "n1", Target: "fin"}, {Source: "n2", Target: "fin"}, {Source: "n3", Target: "fin"}, {Source: "n4", Target: "fin"},
+				{Source: "fin", Target: "END"},
+			},
+		},
+		Nodes: map[string]contract.Runnable{
+			"n1": runTimed("k1", 1), "n2": runTimed("k2", 2), "n3": runTimed("k3", 3), "n4": runTimed("k4", 4),
+			"fin": &stubRunnable{runFn: func(_ context.Context, req contract.RunRequest, _ contract.EmitFunc) (contract.RunResult, error) {
+				sum := req.State["k1"].(int) + req.State["k2"].(int) + req.State["k3"].(int) + req.State["k4"].(int)
+				return contract.RunResult{Status: contract.StatusDone, Output: map[string]any{"summary": "ok", "count": sum}}, nil
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	res, err := eng.Run(context.Background(), contract.RunRequest{RunID: "mc1", Input: "go"}, nil)
+	if err != nil || res.Status != contract.StatusDone || peak.Load() > int32(maxConc) {
+		t.Fatalf("unexpected concurrency/schema result: res=%+v err=%v peak=%d", res, err, peak.Load())
+	}
+	outMap, _ := res.Output.(map[string]any)
+	if outMap["summary"] != "ok" || outMap["count"] != float64(10) && outMap["count"] != 10 {
+		t.Fatalf("unexpected final output: %+v", res.Output)
+	}
+	assertInvalidGraphOutput(t)
+}
+
+// updatePeak atomically raises peak to cur when cur exceeds the recorded maximum.
+func updatePeak(peak *atomic.Int32, cur int32) {
+	for {
+		prev := peak.Load()
+		if cur <= prev || peak.CompareAndSwap(prev, cur) {
+			return
+		}
+	}
 }

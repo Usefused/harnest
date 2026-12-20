@@ -1,12 +1,26 @@
-// Package agentlauncher supplies a small native bootstrap without the CLI's build assets.
+// Package agentlauncher supplies the Python pack bootstrap and native build inputs.
 package agentlauncher
 
-import "fmt"
+import (
+	"archive/zip"
+	"bytes"
+	"fmt"
+	"io/fs"
+)
 
-// Embedded returns the release-matched native executable for this host.
-func Embedded() ([]byte, error) {
+// embeddedInputs opens only the release asset compiled into this CLI.
+func embeddedInputs() (*zip.Reader, error) {
 	if len(embeddedLauncher) == 0 {
 		return nil, fmt.Errorf("agent launcher missing; use a release build or build from the source checkout")
 	}
-	return embeddedLauncher, nil
+	return zip.NewReader(bytes.NewReader(embeddedLauncher), int64(len(embeddedLauncher)))
+}
+
+// Embedded returns the release-matched Python pack launcher without staging the native compiler.
+func Embedded() ([]byte, error) {
+	inputs, err := embeddedInputs()
+	if err != nil {
+		return nil, err
+	}
+	return fs.ReadFile(inputs, "pack")
 }

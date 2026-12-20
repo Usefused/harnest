@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
-from starlette.types import Scope, Receive, Send
-
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 import inspect
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .lifecycle import LifecycleListener
 from .lifecycle_transition import Finish, Next, TransitionContext, UNCHANGED
+
+
+# Authoring HTTP hooks does not require installing the ASGI server.
+if TYPE_CHECKING:
+    from starlette.types import Receive, Scope, Send
 
 
 _PHASES = frozenset({"http_scope", "before_http", "after_http", "on_http_error"})

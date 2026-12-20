@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -13,8 +14,11 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"gopkg.in/yaml.v3"
 
 	"harnest.dev/harnest/engine"
+	"harnest.dev/harnest/internal/agentir"
+	"harnest.dev/harnest/internal/agentlauncher"
 )
 
 // newCompileCommand selects a source artifact or a native executable with an explicit dependency attachment.
@@ -42,8 +46,11 @@ func (a *application) newCompileCommand() *cobra.Command {
 			}
 			// Compile declarative or Python bundles targeting the native Go runtime into agent-ir.json.
 			if isNativeGoBundle(bundle) {
-				_, err = a.compileNativeBundleDirectory(command, bundle, output, entrypoint, executable.embedPython)
-				return err
+				doc, err := a.compileNativeBundleDirectory(command, bundle, output, entrypoint, executable.embedPython)
+				if err != nil {
+					return err
+				}
+				return writeNativeDirectoryCompileArtifacts(output, doc, executable.embedPython)
 			}
 			selectedEntrypoint := entrypoint
 			if selectedEntrypoint == "" {
@@ -115,6 +122,17 @@ func (a *application) newTestCommand() *cobra.Command {
 			}
 			if err := evaluation.apply(command, bundle.Config.Spec.Evaluation, "offline"); err != nil {
 				return err
+			}
+			// Run native Go bundle tests, smoke probes, and evals directly without Python framework setup.
+			if isNativeGoBundle(bundle) {
+				return a.runNativeTests(command, bundle, nativeTestOptions{
+					includeSmoke:   includeSmoke,
+					includeEvals:   includeEvals,
+					noOutput:       noOutput,
+					evalTrajectory: evalTrajectory,
+					evalOutput:     evalOutput,
+					evaluation:     selectedEvaluation(command),
+				})
 			}
 			profile := developmentEnvironmentProfile
 			if includeEvals {
@@ -340,7 +358,7 @@ func (a *application) serveBundle(command *cobra.Command, bundle engine.Bundle, 
 	// Serve native Go bundles directly in-process via goruntime without Python framework setup.
 	if isNativeGoBundle(bundle) {
 		if options.reload {
-			return fmt.Errorf("--reload is not supported for native Go (harnest) bundles; restart harnest serve after edits")
+			return a.serveNativeReload(command, bundle, options)
 		}
 		return a.serveNativeBundle(command, bundle, options)
 	}
@@ -531,4 +549,112 @@ func isLoopbackHost(host string) bool {
 	}
 	ip := net.ParseIP(trimmed)
 	return ip != nil && ip.IsLoopback()
+}
+
+// writeNativeDirectoryCompileArtifacts emits harnest-build-report.json and server.yaml beside agent-ir.json.
+func writeNativeDirectoryCompileArtifacts(output string, doc *agentir.Document, embeddedPython bool) error {
+	if err := writeNativeDirectoryBuildReport(output, doc, embeddedPython); err != nil {
+		return err
+	}
+	return writeNativeServerYAML(output, doc.Runtime.Server)
+}
+
+// writeNativeDirectoryBuildReport records native Go compile metadata in harnest-build-report.json.
+func writeNativeDirectoryBuildReport(output string, doc *agentir.Document, embeddedPython bool) error {
+	plan := agentlauncher.ForDocument(doc)
+	report := map[string]any{
+		"format":         "native_go",
+		"apiVersion":     doc.APIVersion,
+		"agent":          doc.Metadata.Name,
+		"digest":         doc.Digest,
+		"pythonRequired": doc.Runtime.Python.Required,
+		"packaging":      doc.Runtime.Python.Packaging,
+		"embeddedPython": embeddedPython,
+		"unitKinds":      doc.UnitKinds(),
+		"capabilities":   plan,
+	}
+	raw, err := json.MarshalIndent(report, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(output, "harnest-build-report.json"), append(raw, '\n'), 0o644)
+}
+
+// writeNativeServerYAML emits a canonical server.yaml mirroring the compiled ServerRuntimeSpec.
+func writeNativeServerYAML(output string, srv agentir.ServerRuntimeSpec) error {
+	doc := buildServerYAMLMap(srv)
+	raw, err := yaml.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(output, "server.yaml"), raw, 0o644)
+}
+
+// buildServerYAMLMap builds the YAML-serializable map for server.yaml from agentir.ServerRuntimeSpec.
+func buildServerYAMLMap(srv agentir.ServerRuntimeSpec) map[string]any {
+	out := map[string]any{
+		"apiVersion":      agentir.APIVersion,
+		"kind":            "Server",
+		"a2a":             srv.A2A,
+		"agui":            srv.AGUI,
+		"live":            srv.Live,
+		"openapi":         srv.OpenAPI,
+		"frameworkServer": srv.FrameworkServer,
+		"playground":      map[string]any{"enabled": srv.Playground},
+		"http":            buildServerHTTPYAML(srv),
+	}
+	if srv.AgentPrincipal != nil && strings.TrimSpace(*srv.AgentPrincipal) != "" {
+		out["agentPrincipal"] = strings.TrimSpace(*srv.AgentPrincipal)
+	}
+	if srv.MaxRequestBytes != nil && *srv.MaxRequestBytes > 0 {
+		out["limits"] = map[string]any{"maxRequestBytes": *srv.MaxRequestBytes}
+	}
+	if tlsMap := buildServerTLSYAML(srv.TLS); len(tlsMap) > 0 {
+		out["tls"] = tlsMap
+	}
+	if len(srv.ProtectedStatePrefixes) > 0 {
+		out["protectedStatePrefixes"] = append([]string(nil), srv.ProtectedStatePrefixes...)
+	}
+	return out
+}
+
+// buildServerHTTPYAML projects bind, concurrency, and timeout defaults into the server.yaml http block.
+func buildServerHTTPYAML(srv agentir.ServerRuntimeSpec) map[string]any {
+	httpMap := map[string]any{
+		"allowRemote": srv.AllowRemote,
+	}
+	if srv.Host != nil && strings.TrimSpace(*srv.Host) != "" {
+		httpMap["host"] = strings.TrimSpace(*srv.Host)
+	}
+	if srv.Port != nil && *srv.Port > 0 {
+		httpMap["port"] = *srv.Port
+	}
+	if srv.MaxConcurrentRequests != nil && *srv.MaxConcurrentRequests > 0 {
+		httpMap["maxConcurrentRequests"] = *srv.MaxConcurrentRequests
+	}
+	if srv.RequestTimeoutSeconds != nil && *srv.RequestTimeoutSeconds > 0 {
+		httpMap["requestTimeoutSeconds"] = *srv.RequestTimeoutSeconds
+	}
+	return httpMap
+}
+
+// buildServerTLSYAML projects configured TLS and mTLS fields into the server.yaml tls block.
+func buildServerTLSYAML(tls *agentir.TLSRuntimeSpec) map[string]any {
+	if tls == nil {
+		return nil
+	}
+	out := map[string]any{}
+	if strings.TrimSpace(tls.CertFile) != "" {
+		out["certFile"] = strings.TrimSpace(tls.CertFile)
+	}
+	if strings.TrimSpace(tls.KeyFile) != "" {
+		out["keyFile"] = strings.TrimSpace(tls.KeyFile)
+	}
+	if tls.CACerts != nil && strings.TrimSpace(*tls.CACerts) != "" {
+		out["caCerts"] = strings.TrimSpace(*tls.CACerts)
+	}
+	if strings.TrimSpace(tls.ClientAuth) != "" {
+		out["clientAuth"] = strings.TrimSpace(tls.ClientAuth)
+	}
+	return out
 }

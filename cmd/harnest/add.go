@@ -79,6 +79,7 @@ dedicated extensions, agent-plugins, and skills commands for packaged resources.
 	command.AddCommand(a.newAddMCPCommand())
 	command.AddCommand(a.newAddEvalCommand())
 	command.AddCommand(a.newAddCronCommand())
+	command.AddCommand(a.newAddHookCommand())
 	return command
 }
 
@@ -181,6 +182,10 @@ func validateRemoteMCPURL(raw string) error {
 func addMCPResource(
 	options addMCPOptions, requestedName string,
 ) (string, string, error) {
+	// Scaffold declarative YAML configs for native Go bundles; keep Python modules for Python bundles.
+	if isNativeProjectRoot(options.Project) {
+		return addNativeMCPResource(options, requestedName)
+	}
 	scaffold := agentResourceScaffold{
 		Kind: "mcp", Directory: "mcp", ManagedOnly: true,
 		Source: func(name string) string {
@@ -200,39 +205,76 @@ func (a *application) newAddResourceCommand(
 		Short: scaffold.Description,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, arguments []string) error {
-			chosen, err := scaffoldForLanguage(scaffold, language)
-			// Reject unknown --lang values before inspecting or touching agent files.
-			if err != nil {
-				return err
-			}
-			created, normalized, err := addUnitResource(
-				command.OutOrStdout(), project, arguments[0], chosen,
-			)
-			if err != nil {
-				return err
-			}
-			fmt.Fprintf(
-				command.OutOrStdout(),
-				"Added %s %q at %s\n",
-				chosen.Kind,
-				normalized,
-				created,
-			)
-			// Print language-specific or kind-specific next steps when provided.
-			if chosen.Next != nil {
-				fmt.Fprintf(command.OutOrStdout(), "Next: %s\n", chosen.Next(normalized))
-			}
-			return nil
+			return runAddResource(command, scaffold, project, language, arguments[0])
 		},
 	}
 	command.Flags().StringVar(
 		&project, "project", ".", "Harnest agent root containing config.yaml",
 	)
-	// Only compiled-unit resource kinds accept Go, TypeScript, or JavaScript scaffolds.
+	// Only compiled-unit resource kinds accept Go, TypeScript, JavaScript, YAML, or WASM scaffolds.
 	if supportsUnitLanguages(scaffold.Kind) {
-		command.Flags().StringVar(&language, "lang", "python", "unit language: python, go, ts, or js")
+		command.Flags().StringVar(&language, "lang", "python", "unit language: python, go, ts, js, yaml, or wasm")
+	} else if scaffold.Kind == "lifecycle" {
+		// Lifecycle hooks support Python or Go (auto-detected on native Go bundles).
+		command.Flags().StringVar(&language, "lang", "python", "lifecycle language: python or go")
 	}
 	return command
+}
+
+// runAddResource dispatches native subagent, lifecycle, or language-selected unit resources.
+func runAddResource(
+	command *cobra.Command,
+	scaffold agentResourceScaffold,
+	project, language, requestedName string,
+) error {
+	// Scaffold zero-YAML subagent folders (subagents/<name>/instructions.md) for native Go bundles.
+	if scaffold.Kind == "subagent" && isNativeProjectRoot(project) {
+		created, normalized, err := addNativeSubagentResource(project, requestedName)
+		// Surface directory validation or collision errors before printing confirmation.
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(command.OutOrStdout(), "Added subagent %q at %s\n", normalized, created)
+		fmt.Fprintf(command.OutOrStdout(), "Next: customize %s; the root agent discovers and attaches it automatically\n", created)
+		return nil
+	}
+	// Route lifecycle hooks through dedicated Python/Go auto-detection and validation.
+	if scaffold.Kind == "lifecycle" {
+		return runAddLifecycleResource(command, scaffold, project, language, requestedName)
+	}
+	// Auto-detect Go, TypeScript, or Python when --lang was omitted on a native Go project.
+	if supportsUnitLanguages(scaffold.Kind) {
+		language = resolveDefaultUnitLanguage(command, project, language)
+	}
+	chosen, err := resolveAddUnitScaffold(scaffold, project, language)
+	// Reject unsupported --lang selections before touching the filesystem.
+	if err != nil {
+		return err
+	}
+	created, normalized, err := addUnitResource(command.OutOrStdout(), project, requestedName, chosen)
+	// Propagate validation or duplicate-unit errors directly.
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(command.OutOrStdout(), "Added %s %q at %s\n", chosen.Kind, normalized, created)
+	// Print language-specific or kind-specific next steps when provided.
+	if chosen.Next != nil {
+		fmt.Fprintf(command.OutOrStdout(), "Next: %s\n", chosen.Next(normalized))
+	}
+	return nil
+}
+
+// resolveAddUnitScaffold validates --lang selection and enforces native-only YAML/WASM targets.
+func resolveAddUnitScaffold(scaffold agentResourceScaffold, project, language string) (agentResourceScaffold, error) {
+	chosen, err := nativeScaffoldForLanguage(scaffold, language)
+	// Reject unknown --lang values before inspecting or touching agent files.
+	if err != nil {
+		return agentResourceScaffold{}, err
+	}
+	if (language == "yaml" || language == "wasm") && !isNativeProjectRoot(project) {
+		return agentResourceScaffold{}, fmt.Errorf("--lang %s is only supported for native Go (harnest) bundles", language)
+	}
+	return chosen, nil
 }
 
 // addAgentResource validates project ownership before creating one public file.

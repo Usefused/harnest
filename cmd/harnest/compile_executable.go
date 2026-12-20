@@ -226,8 +226,16 @@ func (a *application) compileWithNewPack(command *cobra.Command, source, output,
 // loadAgentLauncher removes the original macOS signature before adding the agent payload.
 func loadAgentLauncher(command *cobra.Command) ([]byte, error) {
 	launcher, err := agentlauncher.Load(command.Context())
-	if err != nil || !agentpack.HasMachOSignature(launcher) {
-		return launcher, err
+	if err != nil {
+		return nil, err
+	}
+	return prepareLauncher(command, launcher)
+}
+
+// prepareLauncher removes the Mach-O signature before appending the ZIP payload.
+func prepareLauncher(command *cobra.Command, launcher []byte) ([]byte, error) {
+	if !agentpack.HasMachOSignature(launcher) {
+		return launcher, nil
 	}
 	file, err := os.CreateTemp("", "harnest-native-*")
 	if err != nil {

@@ -20,7 +20,7 @@ from packaging.version import InvalidVersion, Version
 from .frameworks.registry import framework_metadata
 
 
-_SOURCE_VERSION = "0.5.0"  # x-release-please-version
+_SOURCE_VERSION = "0.5.1"  # x-release-please-version
 
 
 @dataclass(frozen=True, slots=True)

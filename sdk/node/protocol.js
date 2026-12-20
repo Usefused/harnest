@@ -5,6 +5,34 @@ import { createInterface } from "node:readline";
 import { validate } from "./schema.js";
 
 const PROTOCOL_VERSION = 1;
+const MAX_UI_EVENT_BYTES = 65536;
+
+/** Placeholder emitted whenever a Credential is formatted or serialized to JSON. */
+export const REDACTED_CREDENTIAL_VALUE = "[REDACTED]";
+
+/** Opaque wrapper around a resolved secret value so logging and JSON.stringify never expose it. */
+export class Credential {
+  #value;
+
+  constructor(raw) {
+    this.#value = raw === undefined || raw === null ? "" : String(raw);
+  }
+
+  /** Return the underlying secret value at an authorized boundary. */
+  reveal() {
+    return this.#value;
+  }
+
+  /** Always return "[REDACTED]" when coerced to string. */
+  toString() {
+    return REDACTED_CREDENTIAL_VALUE;
+  }
+
+  /** Always serialize as "[REDACTED]" in JSON.stringify(). */
+  toJSON() {
+    return REDACTED_CREDENTIAL_VALUE;
+  }
+}
 
 /** A call back into Harnest failed; kind says why (not_found, denied, error, ...). */
 export class HostError extends Error {
@@ -20,12 +48,18 @@ export class HostError extends Error {
 class Host {
   #pending = new Map();
   #seq = 0;
+  #closed = false;
+  #closedReason = "";
 
   constructor(write) {
     this.write = write;
   }
 
   call(id, op, args) {
+    // Reject immediately if stdin already closed so late calls never hang forever.
+    if (this.#closed) {
+      return Promise.reject(new HostError(this.#closedReason, "cancelled", op));
+    }
     const seq = ++this.#seq;
     return new Promise((resolve, reject) => {
       this.#pending.set(`${id}:${seq}`, { resolve, reject, op });
@@ -43,6 +77,19 @@ class Host {
       waiter.reject(new HostError(reply.error.message ?? "host call failed", reply.error.kind ?? "error", waiter.op));
     } else {
       waiter.resolve(reply.ok ?? null);
+    }
+  }
+
+  /** Fail all in-flight reverse calls with kind "cancelled" and reject future calls. */
+  cancelAll(reason) {
+    // Keep cancellation idempotent so the original EOF reason is preserved.
+    if (this.#closed) return;
+    this.#closed = true;
+    this.#closedReason = reason;
+    const pending = [...this.#pending.values()];
+    this.#pending.clear();
+    for (const waiter of pending) {
+      waiter.reject(new HostError(reason, "cancelled", waiter.op));
     }
   }
 }
@@ -106,6 +153,16 @@ class Ctx {
     this.unit = unit;
     this.invocationId = context.invocation_id ?? "";
     this.callId = context.call_id ?? "";
+    this.sessionId = context.session_id ?? "";
+    this.framework = context.framework ?? "";
+    this.agentName = context.agent_name ?? "";
+    this.parentAgentName = context.parent_agent_name ?? "";
+    this.depth = Number.isInteger(context.depth) ? context.depth : 0;
+    // Honor explicit host is_root boolean instead of inferring solely from depth.
+    this.isRoot = typeof context.is_root === "boolean" ? context.is_root : this.depth === 0;
+    this.idempotencyKey = deriveIdempotencyKey(context.idempotency_key, this.invocationId, this.callId);
+    // Shallow-copy metadata so handler mutations never alter the decoded request envelope.
+    this.metadata = context.metadata && typeof context.metadata === "object" ? { ...context.metadata } : {};
     this.principal = context.principal ?? null;
     this.#deadline = new Deadline(Number(context.deadline_ms));
     this.signal = this.#deadline.signal;
@@ -133,6 +190,16 @@ class Ctx {
             ? (args = {}) => call("storage.call", { name, method, args })
             : undefined,
       });
+    this.state = createStateHelper(call);
+    this.journal = createJournalHelper(call);
+    this.credentials = createCredentialsHelper(call);
+    this.assets = createAssetsHelper(call);
+    this.ui = createUIHelper(call);
+    this.skills = createSkillsHelper(call);
+    this.memory = createMemoryHelper(call);
+    this.mcp = (server) => createMCPHelper(call, server);
+    this.resource = (name) => call("resource.get", { name });
+    this.clientTool = (name, input = {}) => invokeClientTool(call, name, input);
   }
 
   /** Write one log line; Harnest collects it with the call. */
@@ -152,20 +219,42 @@ class Ctx {
   }
 }
 
-/** Answer one raw request with exactly one response object. */
-export async function handle(registry, raw, host = NO_HOST) {
+/**
+ * Answer one raw request with exactly one response object. options.appDescription
+ * is an optional () => object | null | Promise that answers describe.app.
+ */
+export async function handle(registry, raw, host = NO_HOST, options = {}) {
   let request;
   try {
     request = JSON.parse(raw);
   } catch (error) {
     return failed("", `malformed request: ${error.message}`);
   }
+  // Other protocol versions get a stable kind so hosts can negotiate.
   if (request?.v !== PROTOCOL_VERSION) {
-    return failed(request?.id ?? "", `unsupported protocol version ${request?.v}; this library speaks version 1`);
+    return failed(request?.id ?? "", `unsupported protocol version ${request?.v}; this library speaks version 1`, false, "unsupported_version");
   }
   if (request.op === "describe") return describe(registry, request.id);
+  if (request.op === "describe.app") return describeApp(registry, request.id, options.appDescription);
   if (request.op === "invoke" || request.op === "resume") return call(registry, request, host);
-  return failed(request.id, `unknown operation ${JSON.stringify(request.op)}`);
+  // Unknown ops get a stable kind so hosts can fall back instead of parsing text.
+  return failed(request.id, `unknown operation ${JSON.stringify(request.op)}`, false, "unsupported_op");
+}
+
+// describe.app: the unit catalogue plus the app description (null for unit-only workers).
+async function describeApp(registry, id, provider) {
+  const base = describe(registry, id);
+  // Unit declaration problems fail describe.app exactly as they fail describe.
+  if (base.failed) return base;
+  // Unit-only workers have no provider and report a null app.
+  if (typeof provider !== "function") return { ...base, describe: { ...base.describe, app: null } };
+  try {
+    const app = await provider();
+    return { ...base, describe: { ...base.describe, app: app ?? null } };
+  } catch (error) {
+    // A broken provider must fail loudly rather than advertise a unit-only worker.
+    return failed(id, `app description failed: ${error?.message ?? String(error)}`, false, "app_description_failed");
+  }
 }
 
 function describe(registry, id) {
@@ -194,17 +283,32 @@ function options(definition) {
   const values = {};
   if (definition.durable) values.durable = true;
   if (definition.timeoutSeconds !== undefined) values.timeout_seconds = definition.timeoutSeconds;
-  if (definition.kind === "tool") {
-    if (definition.approval) {
-      values.approval = definition.approval;
-      // The default stays implicit so older runtimes accept the declaration.
-      if (definition.onDeny === "end_run") values.on_deny = definition.onDeny;
-    }
+  // Private hooks advertise only durable and timeout_seconds per PROTOCOL.md.
+  if (definition.kind === "hook") {
     return values;
+  }
+  if (definition.kind === "tool") {
+    return toolOptions(definition, values);
   }
   values.queue = definition.queue;
   values.max_retries = definition.maxRetries;
   if (definition.kind === "cron") values.schedule = definition.schedule;
+  return values;
+}
+
+// toolOptions emits tool-only descriptor metadata only when explicitly set.
+function toolOptions(definition, values) {
+  // Keep descriptors minimal by emitting optional fields only when configured.
+  if (definition.clientTool) values.client_tool = true;
+  if (definition.permission) values.permission = definition.permission;
+  if (definition.privateInput) values.private_input = true;
+  if (definition.approvalTimeoutSeconds > 0) values.approval_timeout_seconds = definition.approvalTimeoutSeconds;
+  if (definition.clientToolTimeoutSeconds > 0) values.client_tool_timeout_seconds = definition.clientToolTimeoutSeconds;
+  if (definition.approval) {
+    values.approval = definition.approval;
+    // The default stays implicit so older runtimes accept the declaration.
+    if (definition.onDeny === "end_run") values.on_deny = definition.onDeny;
+  }
   return values;
 }
 
@@ -229,7 +333,11 @@ async function invoke(definition, ctx, request) {
     if (typeof definition.onResume !== "function") {
       throw new Error(`unit ${request.unit} cannot be resumed: it has no onResume handler`);
     }
-    return definition.onResume(ctx, { approved: Boolean(request.decision?.approved), state: request.state ?? null });
+    return definition.onResume(ctx, {
+      approved: Boolean(request.decision?.approved),
+      reason: typeof request.decision?.reason === "string" ? request.decision.reason : "",
+      state: request.state ?? null,
+    });
   }
   const input = request.input ?? {};
   const problems = validate(definition.input, input);
@@ -250,19 +358,22 @@ function outcome(id, ctx, result) {
   return { v: PROTOCOL_VERSION, id, done: value, effects: ctx.effects };
 }
 
-function failed(id, message, retryable = false) {
-  return { v: PROTOCOL_VERSION, id, failed: { message, retryable } };
+function failed(id, message, retryable = false, kind = undefined) {
+  const body = { message, retryable };
+  // Only name a kind when one applies, keeping older failed shapes unchanged.
+  if (kind) body.kind = kind;
+  return { v: PROTOCOL_VERSION, id, failed: body };
 }
 
 /**
  * Answer requests until stdin closes. Exec mode uses the same loop: Harnest
  * sends one request and closes stdin after the answer.
  */
-export function serveProtocol(units) {
-  return serve(new Map(units));
+export function serveProtocol(units, options = {}) {
+  return serve(new Map(units), options);
 }
 
-async function serve(registry) {
+async function serve(registry, options) {
   const pending = new Set();
   const host = new Host(write);
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -274,11 +385,167 @@ async function serve(registry) {
       continue;
     }
     // Each request runs concurrently; responses are matched by id.
-    const work = handle(registry, line, host).then(write);
+    const work = handle(registry, line, host, options).then(write);
     pending.add(work);
     work.finally(() => pending.delete(work));
   }
+  // Cancel in-flight reverse calls so handlers waiting on replies exit cleanly on EOF.
+  host.cancelAll("stdin closed before host reply arrived");
   await Promise.all(pending);
+}
+
+// deriveIdempotencyKey honors an explicit key or combines invocation and call IDs.
+function deriveIdempotencyKey(explicit, invocationId, callId) {
+  if (explicit) return explicit;
+  if (invocationId && callId) return `${invocationId}:${callId}`;
+  return callId || invocationId;
+}
+
+// cleanScopes trims whitespace and removes blank scope entries.
+function cleanScopes(scopes) {
+  if (!Array.isArray(scopes) || scopes.length === 0) return [];
+  return scopes.filter((s) => typeof s === "string").map((s) => s.trim()).filter(Boolean);
+}
+
+// createStateHelper builds a namespaced public and server-private session state helper.
+function createStateHelper(call, prefix = "") {
+  const scopeKey = (raw) => (prefix ? `${prefix}:${raw}` : raw);
+  const namespace = (seg) => {
+    const trimmed = String(seg ?? "").trim().replace(/^:+|:+$/g, "");
+    // Leave the current view unchanged for empty namespace segments.
+    if (!trimmed) return createStateHelper(call, prefix);
+    return createStateHelper(call, prefix ? `${prefix}:${trimmed}` : trimmed);
+  };
+  return Object.freeze({
+    namespace,
+    async get(key) {
+      const snap = await call("state.get", {});
+      // Return full snapshot when callers omit key.
+      if (key === undefined) return snap;
+      return snap && typeof snap === "object" ? snap[scopeKey(key)] : undefined;
+    },
+    set: (key, value) => call("state.set", { key: scopeKey(key), value }),
+    update: (updates = {}) => {
+      const scoped = {};
+      for (const [k, v] of Object.entries(updates)) scoped[scopeKey(k)] = v;
+      return call("state.update", { updates: scoped });
+    },
+    delete: (key) => call("state.delete", { key: scopeKey(key) }),
+    serverGet: (key) => call("state.server_get", { key: scopeKey(key) }),
+    serverSet: (key, value) => call("state.server_set", { key: scopeKey(key), value }),
+    serverDelete: (key) => call("state.server_delete", { key: scopeKey(key) }),
+    async serverSnapshot() {
+      const snap = await call("state.server_snapshot", {});
+      if (!prefix || !snap || typeof snap !== "object") return snap;
+      const head = `${prefix}:`;
+      const out = {};
+      for (const [k, v] of Object.entries(snap)) {
+        // Strip namespace prefix so callers observe keys relative to namespace().
+        if (k.startsWith(head)) out[k.slice(head.length)] = v;
+      }
+      return out;
+    },
+  });
+}
+
+// createJournalHelper builds durable session-scoped journal read/write helpers.
+function createJournalHelper(call) {
+  return Object.freeze({
+    get: (key) => call("journal.get", { key }),
+    put: (key, value) => call("journal.put", { key, value }),
+  });
+}
+
+// createCredentialsHelper builds raw get() and redacted resolve() credential helpers with scope forwarding.
+function createCredentialsHelper(call) {
+  const fetch = (name, options = {}) => {
+    const trimmed = String(name ?? "").trim();
+    // Reject blank credential names locally before writing to stdout.
+    if (!trimmed) return Promise.reject(new HostError("credential name must be non-empty", "error", "credential.get"));
+    const args = { name: trimmed };
+    const scopes = cleanScopes(options?.scopes);
+    // Emit scopes only when non-empty to keep legacy host requests unchanged.
+    if (scopes.length > 0) args.scopes = scopes;
+    return call("credential.get", args);
+  };
+  return Object.freeze({
+    get: fetch,
+    async resolve(name, options = {}) {
+      const reply = await fetch(name, options);
+      // Support both structured { value } replies and bare string replies.
+      const raw = reply && typeof reply === "object" ? reply.value : reply;
+      return new Credential(raw);
+    },
+  });
+}
+
+// createAssetsHelper builds binary asset put/get/stat/delete/url helpers.
+function createAssetsHelper(call) {
+  return Object.freeze({
+    put: (filename, mimeType, data) => {
+      const dataBase64 = typeof data === "string" ? Buffer.from(data).toString("base64") : Buffer.from(data ?? []).toString("base64");
+      return call("asset.put", { filename, mime_type: mimeType, data_base64: dataBase64 });
+    },
+    get: (assetId) => call("asset.get", { asset_id: assetId }),
+    stat: (assetId) => call("asset.stat", { asset_id: assetId }),
+    delete: (assetId) => call("asset.delete", { asset_id: assetId }),
+    url: (assetId, ttlSeconds = 0) => call("asset.url", { asset_id: assetId, ttl_seconds: ttlSeconds }),
+  });
+}
+
+// createUIHelper enforces the 64 KiB cap before issuing ui.emit reverse calls.
+function createUIHelper(call) {
+  return Object.freeze({
+    emit(event) {
+      const encoded = JSON.stringify(event ?? {});
+      // Enforce the 64 KiB payload ceiling locally matching Go/host validation.
+      if (Buffer.byteLength(encoded, "utf8") > MAX_UI_EVENT_BYTES) {
+        return Promise.reject(new HostError(`ui event exceeds ${MAX_UI_EVENT_BYTES} bytes`, "error", "ui.emit"));
+      }
+      return call("ui.emit", { event: event ?? {} });
+    },
+  });
+}
+
+// createSkillsHelper builds progressive-disclosure skill listing, loading, and learning helpers.
+function createSkillsHelper(call) {
+  return Object.freeze({
+    list: () => call("skill.list", {}),
+    load: (id, version = "") => call("skill.load", { id, version }),
+    loadResource: (id, path) => call("skill.load_resource", { id, path }),
+    recordOutcome: (successful) => call("skill.record_outcome", { successful: Boolean(successful) }),
+    propose(name, reason = "") {
+      const trimmed = String(name ?? "").trim();
+      // Reject blank proposal names locally before calling the host.
+      if (!trimmed) return Promise.reject(new HostError("skill proposal name must be non-empty", "error", "skill.propose"));
+      return call("skill.propose", { name: trimmed, reason });
+    },
+  });
+}
+
+// createMemoryHelper builds long-term scoped memory search/store helpers.
+function createMemoryHelper(call) {
+  return Object.freeze({
+    search: (scope, prefix = "", limit = 0) => call("memory.search", { scope, prefix, limit }),
+    store: (scope, key, value) => call("memory.store", { scope, key, value }),
+  });
+}
+
+// createMCPHelper builds MCP tool, resource, and prompt helpers bound to one server name.
+function createMCPHelper(call, server) {
+  return Object.freeze({
+    call: (tool, args = {}) => call("mcp.call", { server, tool, args: args ?? {} }),
+    readResource: (uri) => call("mcp.read_resource", { server, uri }),
+    getPrompt: (name, args = {}) => call("mcp.get_prompt", { server, name, args: args ?? {} }),
+  });
+}
+
+// invokeClientTool validates the tool name and dispatches client_tool.request.
+function invokeClientTool(call, name, input) {
+  const trimmed = String(name ?? "").trim();
+  // Reject blank client-tool names before issuing a host request.
+  if (!trimmed) return Promise.reject(new HostError("client tool name must be non-empty", "error", "client_tool.request"));
+  return call("client_tool.request", { name: trimmed, input: input ?? {} });
 }
 
 function parse(line) {

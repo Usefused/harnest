@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"harnest.dev/harnest/internal/agentpack"
+	features "harnest.dev/harnest/internal/nativefeatures"
 )
 
 // main preserves the agent's exit status without requiring the Harnest CLI at runtime.
@@ -27,13 +28,15 @@ func dispatch(args []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	tool, err := agentpack.ConsoleCommand(filename, args)
-	if err != nil {
-		return 1, err
-	}
-	if tool != nil {
-		tool.Stdin, tool.Stdout, tool.Stderr = os.Stdin, os.Stdout, os.Stderr
-		return waitAgent(tool)
+	if !features.NativeOnly {
+		tool, err := agentpack.ConsoleCommand(filename, args)
+		if err != nil {
+			return 1, err
+		}
+		if tool != nil {
+			tool.Stdin, tool.Stdout, tool.Stderr = os.Stdin, os.Stdout, os.Stderr
+			return waitAgent(tool)
+		}
 	}
 	if helpRequested(args) {
 		fmt.Println("Usage: agent [--runtime PATH] [--server-config FILE] [--watch-stdin] serve|run [OPTIONS]\n\n--runtime PATH        Attach the exact runtime pack used at compilation\n--server-config FILE Override packaged server settings for this process\n--watch-stdin         Terminate the agent process group when stdin closes (or set HARNEST_WATCH_STDIN=1)\n\nUse HARNEST_AGENT_RUNTIME for a default attachment and HARNEST_AGENT_CACHE\nto choose the shared runtime cache. Pass serve --help or run --help for command options.")

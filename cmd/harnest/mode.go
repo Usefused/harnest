@@ -142,6 +142,12 @@ func writeAdvancedModeAudit(
 	fmt.Fprintf(output, "Framework: %s\n", bundle.Config.Spec.Framework.Name)
 	fmt.Fprintf(output, "Current mode: %s\n", bundle.Config.Spec.Framework.EffectiveMode())
 	fmt.Fprintf(output, "Entrypoint: %s\n", bundle.Config.Spec.Entrypoint)
+	// Native Go bundles use config.yaml + instructions.md or Go agent.go rather than Python agent.py advanced mode.
+	if isNativeGoBundle(bundle) {
+		fmt.Fprintln(output, "Native Go (harnest) bundles use config.yaml + instructions.md (or agent.go) and do not require Python advanced-mode migration.")
+		fmt.Fprintln(output, "No files were changed.")
+		return
+	}
 	fmt.Fprintln(output, "Managed resource directories requiring explicit wiring:")
 	if len(resources) == 0 {
 		fmt.Fprintln(output, "  none")

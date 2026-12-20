@@ -225,7 +225,7 @@ _FLAT_ROOT_IMPORTS = {
 # Framework packages are owned by the compiler and pinned in each adapter's
 # framework.json, so upgrades never copy them into project requirements.
 _FRAMEWORK_DEPENDENCIES = {
-    name: metadata.requirements + metadata.mcp_requirements
+    name: metadata.managed_requirements
     for name, metadata in framework_metadata().items()
 }
 _COMPILER_OWNED_DISTRIBUTIONS = frozenset({"harnest"}) | frozenset(

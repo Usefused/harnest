@@ -33,6 +33,10 @@ type projectFrameworkPlugin struct {
 
 // lockedFrameworkRequirement constrains environment creation before any framework is installed.
 func lockedFrameworkRequirement(bundle engine.Bundle) (string, error) {
+	// Native Python authoring uses the SDK embedded in the current CLI release.
+	if isNativeGoBundle(bundle) {
+		return "", nil
+	}
 	pin, err := readProjectFrameworkPin(bundle.Directory)
 	if err != nil || pin == nil || pin.Name != bundle.Config.Spec.Framework.Name {
 		return "", err
@@ -113,10 +117,10 @@ func validPluginMetadata(pin projectFrameworkPin) bool {
 // embedded catalogue for a default framework, or for a plugin the metadata
 // harnest env sync recorded in harnest.lock after installing its package.
 func frameworkMetadataForBundle(bundle engine.Bundle) (frameworks.Framework, error) {
-	name := bundle.Config.Spec.Framework.EffectiveName()
-	// Return synthetic metadata for the built-in native Go runtime without requiring harnest.lock.
-	if name == nativeFrameworkName {
-		return frameworks.Framework{Name: nativeFrameworkName, DisplayName: "Fused Native Go Runtime"}, nil
+	name := bundle.Config.Spec.Framework.Name
+	// Return synthetic metadata for the built-in Go loop engine without requiring harnest.lock.
+	if frameworks.IsLoop(name) {
+		return frameworks.Framework{Name: frameworks.LoopName, DisplayName: "Fused Native Go Runtime"}, nil
 	}
 	if selected, known := frameworks.Lookup(name); known {
 		return selected, nil
@@ -136,6 +140,10 @@ func frameworkMetadataForBundle(bundle engine.Bundle) (frameworks.Framework, err
 
 // recordFrameworkResolution reads metadata from the actual installed project interpreter.
 func (a *application) recordFrameworkResolution(command *cobra.Command, bundle engine.Bundle, staged stagedAgentEnvironment, frozen bool) error {
+	// Loop engine projects do not record a Python framework pin in harnest.lock.
+	if isNativeGoBundle(bundle) {
+		return nil
+	}
 	args := []string{"-m", "harnest.project_lock", bundle.Directory, bundle.Config.Spec.Framework.Name}
 	// Preserve frozen verification mode when checking an already-locked agent environment.
 	if frozen {

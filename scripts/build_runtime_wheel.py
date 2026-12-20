@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Build the release-matched runtime wheel with Studio and its compiled assistant."""
+"""Build matching Python SDK and adapter wheels, optionally bundling Studio in the SDK."""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import shutil
@@ -17,6 +18,7 @@ import tomllib
 
 
 from bundle_studio import bundle_studio
+from framework_catalogue import build_catalogue
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -98,6 +100,40 @@ def stage_source(root: Path, destination: Path, version: str) -> None:
     )
 
 
+def stage_adapters(staged: Path, version: str) -> list[Path]:
+    """Build the official packages from the same source and pin even snapshot extras."""
+    (staged / "scripts").mkdir()
+    shutil.copy2(ROOT / "scripts/adapter_wheel.py", staged / "scripts")
+    project = staged / "pyproject.toml"
+    text = project.read_text(encoding="utf-8")
+    packages = []
+    for framework in build_catalogue()["frameworks"]:
+        name = "harnest-" + framework["install_extra"]
+        relative = Path("packages", name)
+        package = staged / relative
+        package.mkdir(parents=True)
+        shutil.copy2(ROOT / relative / "pyproject.toml", package)
+        packages.append(package)
+        for suffix in ("", "[mcp]"):
+            requirement = name + suffix
+            text = text.replace(f'"{requirement}"', f'"{requirement}=={version}"')
+    project.write_text(text, encoding="utf-8")
+    return packages
+
+
+def build_distribution(project: Path, arguments: argparse.Namespace) -> Path:
+    """Return only the wheel produced by this invocation, even with a reused outdir."""
+    command = [sys.executable, "-m", "build", "--wheel"]
+    if arguments.no_isolation:
+        command.append("--no-isolation")
+    with tempfile.TemporaryDirectory() as output:
+        subprocess.run([*command, "--outdir", output, str(project)], check=True)
+        wheel, = Path(output).glob("*.whl")
+        destination = arguments.outdir / wheel.name
+        shutil.copy2(wheel, destination)
+        return destination
+
+
 def build_wheel(arguments: argparse.Namespace) -> None:
     """Validate release sources, then build from a disposable staged tree."""
 
@@ -120,11 +156,14 @@ def build_wheel(arguments: argparse.Namespace) -> None:
         # Release builds bundle Studio by default; embedders can pass --no-studio for a lean wheel.
         if not arguments.no_studio:
             bundle_studio(ROOT, staged, arguments.version)
-        command = [sys.executable, "-m", "build", "--wheel"]
-        if arguments.no_isolation:
-            command.append("--no-isolation")
-        command.extend(["--outdir", str(arguments.outdir), str(staged)])
-        subprocess.run(command, check=True)
+        # The SDK's digest also identifies the exact wheels used to resolve runtime locks.
+        adapters = {}
+        for package in stage_adapters(staged, arguments.version):
+            wheel = build_distribution(package, arguments)
+            adapters[wheel.name] = hashlib.sha256(wheel.read_bytes()).hexdigest()
+        manifest = staged / "src/harnest/frameworks/wheels.json"
+        manifest.write_text(json.dumps(adapters, sort_keys=True), encoding="utf-8")
+        build_distribution(staged, arguments)
 
 
 def main() -> int:

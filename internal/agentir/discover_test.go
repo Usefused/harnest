@@ -1,4 +1,4 @@
-// Package agentir tests declarative agent.yaml file-based folder auto-discovery and precedence.
+// Package agentir tests zero-YAML file-based folder auto-discovery and subagent composition.
 package agentir
 
 import (
@@ -8,29 +8,30 @@ import (
 	"testing"
 )
 
-// TestLoadAgentYAMLAutoDiscoversStandardFolders verifies instructions, skills, MCP, tools, and subagents load with minimal agent.yaml.
-func TestLoadAgentYAMLAutoDiscoversStandardFolders(t *testing.T) {
+// TestLoadDeclarativeBundleAutoDiscoversStandardFolders verifies instructions, skills, MCP, tools, subagents, and extensions load without agent.yaml.
+func TestLoadDeclarativeBundleAutoDiscoversStandardFolders(t *testing.T) {
 	dir := t.TempDir()
 	writeDiscoveryFixture(t, dir)
 
-	doc, err := LoadAgentYAML(filepath.Join(dir, "agent.yaml"))
+	doc, err := LoadDeclarativeBundle(dir, "")
+	// Confirm complete zero-YAML folder bundle discovers and validates cleanly.
 	if err != nil {
-		t.Fatalf("LoadAgentYAML failed: %v", err)
+		t.Fatalf("LoadDeclarativeBundle failed: %v", err)
 	}
 	root := doc.Agents["my-agent"]
 	assertDiscoveredInstructionsAndSkills(t, doc, root)
 	assertDiscoveredMCPAndTools(t, doc, root)
-	assertDiscoveredSubagent(t, doc, root)
-	// Presence of tools/refund.py automatically flips Python runtime requirement on with host packaging.
+	assertDiscoveredSubagents(t, doc, root)
+	// Presence of tools/issue_refund.py automatically flips Python runtime requirement on with host packaging.
 	if !doc.Runtime.Python.Required || doc.Runtime.Python.Packaging != "host" {
 		t.Fatalf("expected python required with host packaging, got %+v", doc.Runtime.Python)
 	}
 }
 
-// writeDiscoveryFixture populates a complete file-based agent tree with explicit overrides, ignored files, and symlink escape.
+// writeDiscoveryFixture populates a zero-YAML bundle tree with folder/file subagents, Go extension, ignored files, and symlink escape.
 func writeDiscoveryFixture(t *testing.T, dir string) {
 	t.Helper()
-	writeFixtureFile(t, dir, "agent.yaml", "name: my-agent\nmodel: openai/gpt-4o-mini\nskills:\n  policy:\n    name: policy\n    description: Explicit override\n    path: skills/policy/SKILL.md\n")
+	writeFixtureFile(t, dir, "config.yaml", "apiVersion: harnest.dev/v1alpha1\nkind: Agent\nmetadata:\n  name: my-agent\n")
 	writeFixtureFile(t, dir, "instructions.md", "Root instructions from file.")
 	writeFixtureFile(t, dir, "skills/policy/SKILL.md", "---\nname: policy\ndescription: File description\n---\nPolicy body.\n")
 	writeFixtureFile(t, dir, "skills/policy/references/tiers.md", "Gold tier")
@@ -40,94 +41,121 @@ func writeDiscoveryFixture(t *testing.T, dir string) {
 	writeFixtureFile(t, dir, "mcp/_example.yaml", "transport: streamable_http\nurl: https://ignored.example.com\n")
 	writeFixtureFile(t, dir, "agent-plugins/acme/mcp.json", `{"mcpServers":{"crm":{"transport":"streamable_http","url":"https://mcp.example.com/crm"}}}`)
 	writeFixtureFile(t, dir, "tools/http_lookup.yaml", "description: HTTP lookup\nruntime:\n  kind: http\n  url: https://api.example.com/lookup\n")
-	writeFixtureFile(t, dir, "tools/refund.py", "def issue_refund(order_id: str, cents: int) -> dict:\n    \"\"\"Issue an order refund.\"\"\"\n    return {'order_id': order_id, 'cents': cents}\n")
+	writeFixtureFile(t, dir, "tools/issue_refund.py", "def issue_refund(order_id: str, cents: int) -> dict:\n    \"\"\"Issue an order refund.\"\"\"\n    return {'order_id': order_id, 'cents': cents}\n")
 	writeFixtureFile(t, dir, "tools/_example.py", "def ignored() -> str:\n    return 'nope'\n")
-	writeFixtureFile(t, dir, "subagents/billing/agent.yaml", "name: billing\n")
 	writeFixtureFile(t, dir, "subagents/billing/instructions.md", "Billing specialist.")
 	writeFixtureFile(t, dir, "subagents/billing/skills/invoice/SKILL.md", "---\nname: invoice\ndescription: Invoice rules\n---\nBody.\n")
-	writeFixtureFile(t, dir, "subagents/billing/tools/tax.py", "def compute_tax(amount: float) -> float:\n    \"\"\"Compute tax.\"\"\"\n    return amount * 0.1\n")
+	writeFixtureFile(t, dir, "subagents/billing/tools/compute_tax.py", "def compute_tax(amount: float) -> float:\n    \"\"\"Compute tax.\"\"\"\n    return amount * 0.1\n")
+	writeFixtureFile(t, dir, "subagents/reviewer.go", "package subagents\n\nvar Reviewer = struct{}{}\n")
+	writeFixtureFile(t, dir, "subagents/legacy_only/agent.yaml", "name: legacy_only\n")
+	writeFixtureFile(t, dir, "models/Order.schema.json", `{"type":"object","properties":{"id":{"type":"string"}}}`)
+	writeFixtureFile(t, dir, "sandbox/default.yaml", "provider: docker\ntimeoutSeconds: 30\n")
+	writeFixtureFile(t, dir, "hooks/audit.yaml", "runtime:\n  kind: native_go\n  symbol: audit_hook\n")
+	writeFixtureFile(t, dir, "lifecycle/guard.yaml", "runtime:\n  kind: native_go\n  symbol: guard_hook\n")
+	writeFixtureFile(t, dir, "tasks/reconcile.yaml", "runtime:\n  kind: native_go\n  symbol: reconcile_job\nqueue: billing\n")
+	writeFixtureFile(t, dir, "cron/nightly.yaml", "schedule: '0 3 * * *'\ntask: reconcile\n")
+	writeFixtureFile(t, dir, "extensions/payments/extension.yaml", "apiVersion: harnest.dev/v1alpha1\nkind: Extension\nmetadata:\n  name: payments\n  version: 1.0.0\nruntime:\n  language: go\n  entrypoint: extension.go\ncapabilities:\n  - lifecycle.tool\n")
+	writeFixtureFile(t, dir, "extensions/payments/extension.go", "package payments\n")
+	writeFixtureFile(t, dir, "agent-plugins/acme/plugin.json", `{"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"acme","version":"1.0.0"}`)
 
 	// Create a symlink escaping dir to verify containment skips outside skills safely.
 	outside := t.TempDir()
 	writeFixtureFile(t, outside, "SKILL.md", "---\nname: escaped\ndescription: Must not load\n---\n")
-	_ = os.MkdirAll(filepath.Join(dir, "skills"), 0755)
+	_ = os.MkdirAll(filepath.Join(dir, "skills"), 0o755)
 	_ = os.Symlink(outside, filepath.Join(dir, "skills", "escaped"))
 }
 
-// assertDiscoveredInstructionsAndSkills verifies instructions.md, skill precedence, resources, plugins, and escape filtering.
+// assertDiscoveredInstructionsAndSkills verifies instructions.md, skill resources, plugins, and escape filtering.
 func assertDiscoveredInstructionsAndSkills(t *testing.T, doc *Document, root AgentSpec) {
 	t.Helper()
+	// Confirm root instructions.md attached automatically.
 	if root.Instruction == nil || root.Instruction.File == nil || *root.Instruction.File != "instructions.md" {
 		t.Fatalf("expected auto-attached instructions.md, got %+v", root.Instruction)
 	}
-	if doc.Skills["policy"].Description != "Explicit override" {
-		t.Fatalf("expected explicit skill override to win, got %+v", doc.Skills["policy"])
+	// Confirm skill description parsed from SKILL.md frontmatter.
+	if doc.Skills["policy"].Description != "File description" {
+		t.Fatalf("expected frontmatter skill description, got %+v", doc.Skills["policy"])
 	}
+	// Confirm underscore-prefixed skill directories are ignored.
 	if _, ok := doc.Skills["draft"]; ok {
 		t.Fatalf("underscore-prefixed skill should be ignored")
 	}
+	// Confirm symlink-escaping skill directories are ignored.
 	if _, ok := doc.Skills["escaped"]; ok {
 		t.Fatalf("symlink-escaping skill must be ignored")
 	}
+	// Confirm both local and Agent Plugin skills attached to root.
 	if !slices.Contains(root.Skills, "acme-guide") || !slices.Contains(root.Skills, "policy") {
 		t.Fatalf("expected plugin and local skills attached to root, got %v", root.Skills)
 	}
 }
 
-// assertDiscoveredMCPAndTools verifies MCP servers and WASM/YAML/Python tool discovery and metadata merging.
+// assertDiscoveredMCPAndTools verifies MCP servers, HTTP/Python tools, and folder resources.
 func assertDiscoveredMCPAndTools(t *testing.T, doc *Document, root AgentSpec) {
 	t.Helper()
-	assertDiscoveredMCP(t, doc, root)
-	assertDiscoveredTools(t, doc, root)
-}
-
-// assertDiscoveredMCP checks mcp/*.yaml and plugin mcp.json discovery while ignoring underscore examples.
-func assertDiscoveredMCP(t *testing.T, doc *Document, root AgentSpec) {
-	t.Helper()
+	// Confirm underscore MCP file was ignored.
 	if _, ok := doc.MCPServers["_example"]; ok {
 		t.Fatalf("underscore MCP file should be ignored")
 	}
+	// Confirm mcp/*.yaml and agent-plugins/*/mcp.json servers attached to root.
 	if !slices.Contains(root.MCP, "billing") || !slices.Contains(root.MCP, "crm") {
 		t.Fatalf("expected billing and crm MCP servers attached, got %v", root.MCP)
 	}
-}
-
-// assertDiscoveredTools checks declarative YAML HTTP tools and Python unit auto-binding.
-func assertDiscoveredTools(t *testing.T, doc *Document, root AgentSpec) {
-	t.Helper()
-	assertDiscoveredPyAndYAMLTools(t, doc, root)
-}
-
-// assertDiscoveredPyAndYAMLTools verifies HTTP YAML and Python unit tools bind cleanly while ignoring underscore files.
-func assertDiscoveredPyAndYAMLTools(t *testing.T, doc *Document, root AgentSpec) {
-	t.Helper()
+	// Confirm YAML and Python tools attached to root.
 	if !slices.Contains(root.Tools, "http_lookup") || !slices.Contains(root.Tools, "issue_refund") {
 		t.Fatalf("expected http_lookup and issue_refund attached, got %v", root.Tools)
 	}
+	// Confirm underscore Python tool was ignored.
 	if _, ok := doc.Tools["ignored"]; ok {
 		t.Fatalf("underscore Python tool file should be ignored")
 	}
-	refund := doc.Tools["issue_refund"]
-	if refund.Runtime.Kind != "python_unit" || refund.Runtime.Module == nil || *refund.Runtime.Module != "tools.refund" {
-		t.Fatalf("unexpected python_unit binding: %+v", refund)
+	assertDiscoveredFolderEntities(t, doc, root)
+}
+
+// assertDiscoveredFolderEntities checks dataModels, sandboxes, hooks/lifecycle, tasks, crons, and Go extensions.
+func assertDiscoveredFolderEntities(t *testing.T, doc *Document, root AgentSpec) {
+	t.Helper()
+	// Confirm JSON Schema data model loaded from models/.
+	if _, ok := doc.DataModels["Order"]; !ok {
+		t.Fatalf("expected Order dataModel discovered, got %+v", doc.DataModels)
+	}
+	// Confirm sandbox loaded and attached to root.
+	if _, ok := doc.Sandboxes["default"]; !ok || !slices.Contains(root.Sandboxes, "default") {
+		t.Fatalf("expected sandbox/default discovered and attached, got %+v / %v", doc.Sandboxes, root.Sandboxes)
+	}
+	// Confirm both hooks/*.yaml and lifecycle/*.yaml loaded into doc.Hooks.
+	if _, ok := doc.Hooks["audit"]; !ok || doc.Hooks["guard"].Name != "guard" {
+		t.Fatalf("expected hooks/audit and lifecycle/guard discovered, got %+v", doc.Hooks)
+	}
+	// Confirm tasks/*.yaml and cron/*.yaml loaded.
+	if _, ok := doc.Tasks["reconcile"]; !ok || doc.Crons["nightly"].Schedule == "" {
+		t.Fatalf("expected tasks/reconcile and cron/nightly discovered, got %+v %+v", doc.Tasks, doc.Crons)
+	}
+	// Confirm Go extension loaded with Language="go".
+	if ext, ok := doc.Extensions["payments"]; !ok || ext.Language != "go" {
+		t.Fatalf("expected Go extension payments discovered, got %+v", doc.Extensions)
 	}
 }
 
-// assertDiscoveredSubagent verifies child agent model inheritance and path rebasing.
-func assertDiscoveredSubagent(t *testing.T, doc *Document, root AgentSpec) {
+// assertDiscoveredSubagents verifies folder subagents/<name>/instructions.md, flat subagents/<name>.go, and agent.yaml exclusion.
+func assertDiscoveredSubagents(t *testing.T, doc *Document, root AgentSpec) {
 	t.Helper()
-	if !slices.Contains(root.Subagents, "billing") {
-		t.Fatalf("expected billing subagent attached to root, got %v", root.Subagents)
+	// Confirm subagents/billing/instructions.md and subagents/reviewer.go attached to root.
+	if !slices.Contains(root.Subagents, "billing") || !slices.Contains(root.Subagents, "reviewer") {
+		t.Fatalf("expected billing and reviewer subagents attached to root, got %v", root.Subagents)
+	}
+	// Confirm retired subagents/legacy_only/agent.yaml without instructions.md or agent.go was ignored.
+	if _, ok := doc.Agents["legacy_only"]; ok || slices.Contains(root.Subagents, "legacy_only") {
+		t.Fatalf("expected retired subagents/*/agent.yaml to be ignored, got %+v", doc.Agents)
 	}
 	sub := doc.Agents["billing"]
-	if sub.Model != root.Model {
-		t.Fatalf("expected subagent to inherit parent model %q, got %q", root.Model, sub.Model)
-	}
-	if sub.Instruction == nil || sub.Instruction.File == nil || *sub.Instruction.File != "subagents/billing/instructions.md" {
-		t.Fatalf("expected rebased subagent instruction path, got %+v", sub.Instruction)
+	// Confirm subagent inherited parent model and rebased its instructions.md path.
+	if sub.Model != root.Model || sub.Instruction == nil || derefString(sub.Instruction.File) != "subagents/billing/instructions.md" {
+		t.Fatalf("unexpected billing subagent spec: %+v", sub)
 	}
 	tax := doc.Tools["compute_tax"]
-	if tax.Runtime.Module == nil || *tax.Runtime.Module != "subagents.billing.tools.tax" {
+	// Confirm child Python tool module path was rebased to subagents.billing.tools.compute_tax.
+	if tax.Runtime.Module == nil || *tax.Runtime.Module != "subagents.billing.tools.compute_tax" {
 		t.Fatalf("expected rebased subagent python tool module, got %+v", tax.Runtime)
 	}
 }
@@ -136,28 +164,56 @@ func assertDiscoveredSubagent(t *testing.T, doc *Document, root AgentSpec) {
 func writeFixtureFile(t *testing.T, root, rel, content string) {
 	t.Helper()
 	full := filepath.Join(root, filepath.FromSlash(rel))
-	if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+	// Fail test setup immediately if directory creation fails.
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(full, []byte(content), 0644); err != nil {
+	// Fail test setup immediately if file write fails.
+	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// TestLoadAgentYAMLZeroPythonWhenNoPyTools verifies pure declarative HTTP + MCP + skill bundles stay python.required=false.
-func TestLoadAgentYAMLZeroPythonWhenNoPyTools(t *testing.T) {
+// TestLoadDeclarativeBundleZeroPythonWhenPureGo verifies pure Go + HTTP + MCP + skill + Go extension bundles stay python.required=false.
+func TestLoadDeclarativeBundleZeroPythonWhenPureGo(t *testing.T) {
 	dir := t.TempDir()
-	writeFixtureFile(t, dir, "agent.yaml", "name: pure-go\nmodel: openai/gpt-4o-mini\n")
+	writeFixtureFile(t, dir, "config.yaml", "apiVersion: harnest.dev/v1alpha1\nkind: Agent\nmetadata:\n  name: pure-go\n")
 	writeFixtureFile(t, dir, "instructions.md", "Pure Go.")
 	writeFixtureFile(t, dir, "skills/guide/SKILL.md", "---\nname: guide\ndescription: Guide\n---\nBody\n")
 	writeFixtureFile(t, dir, "tools/status.yaml", "description: Status HTTP endpoint\nruntime:\n  kind: http\n  url: https://api.example.com/status\n")
 	writeFixtureFile(t, dir, "mcp/remote.yaml", "transport: streamable_http\nurl: https://mcp.example.com/api\n")
+	writeFixtureFile(t, dir, "subagents/specialist.go", "package subagents\n")
+	writeFixtureFile(t, dir, "extensions/audit_go/extension.yaml", "apiVersion: harnest.dev/v1alpha1\nkind: Extension\nmetadata:\n  name: audit_go\n  version: 0.1.0\nruntime:\n  entrypoint: extension:Extension\ncapabilities:\n  - lifecycle.agent\n")
+	writeFixtureFile(t, dir, "extensions/audit_go/extension.go", "package audit_go\n")
 
-	doc, err := LoadAgentYAML(filepath.Join(dir, "agent.yaml"))
+	doc, err := LoadDeclarativeBundle(dir, "")
+	// Confirm pure Go bundle loads cleanly.
 	if err != nil {
-		t.Fatalf("LoadAgentYAML failed: %v", err)
+		t.Fatalf("LoadDeclarativeBundle failed: %v", err)
 	}
+	// Confirm runtime.python.required remains false with packaging=none.
 	if doc.Runtime.Python.Required || doc.Runtime.Python.Packaging != "none" {
 		t.Fatalf("expected zero-Python runtime metadata, got %+v", doc.Runtime.Python)
+	}
+}
+
+// TestDiscoverRejectsBadPluginAndPythonStemMismatch verifies strict plugin manifests and Python stem==symbol errors.
+func TestDiscoverRejectsBadPluginAndPythonStemMismatch(t *testing.T) {
+	badPluginDir := t.TempDir()
+	writeFixtureFile(t, badPluginDir, "config.yaml", "apiVersion: harnest.dev/v1alpha1\nkind: Agent\nmetadata:\n  name: bad-plugin\n")
+	writeFixtureFile(t, badPluginDir, "instructions.md", "Hi.\n")
+	writeFixtureFile(t, badPluginDir, "agent-plugins/acme/plugin.json", `{"$schema":"https://example.invalid/wrong","name":"acme"}`)
+	// Confirm invalid Agent Plugins 1.0 $schema is rejected.
+	if _, err := LoadDeclarativeBundle(badPluginDir, ""); err == nil {
+		t.Fatal("expected invalid plugin.json schema error")
+	}
+
+	mismatchDir := t.TempDir()
+	writeFixtureFile(t, mismatchDir, "config.yaml", "apiVersion: harnest.dev/v1alpha1\nkind: Agent\nmetadata:\n  name: mismatch\n")
+	writeFixtureFile(t, mismatchDir, "instructions.md", "Hi.\n")
+	writeFixtureFile(t, mismatchDir, "tools/wrong_stem.py", "def actual_name(x: str) -> str:\n    return x\n")
+	// Confirm Python unit stem != exported symbol mismatch is rejected.
+	if _, err := LoadDeclarativeBundle(mismatchDir, ""); err == nil {
+		t.Fatal("expected Python unit filename-stem mismatch error")
 	}
 }

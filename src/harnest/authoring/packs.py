@@ -71,7 +71,7 @@ def _compiler_owned_distributions() -> frozenset[str]:
     """Return normalized distribution names owned by Harnest and its framework adapters."""
     names: set[str] = {"harnest"}
     for metadata in framework_metadata().values():
-        for entry in metadata.requirements + metadata.mcp_requirements:
+        for entry in metadata.managed_requirements:
             names.add(canonicalize_name(Requirement(entry).name))
     return frozenset(names)
 

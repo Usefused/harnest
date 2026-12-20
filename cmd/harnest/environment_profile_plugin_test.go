@@ -13,8 +13,8 @@ func TestPluginFrameworkInstallsItsPackageInsteadOfHarnestExtras(t *testing.T) {
 	if got := frameworkWheelExtras("adk", true); !slices.Equal(got, []string{"adk", "adk-mcp"}) {
 		t.Fatalf("default extras = %v", got)
 	}
-	if got := frameworkWheelExtras("crewai", true); len(got) != 0 {
-		t.Fatalf("plugin extras = %v, want none", got)
+	if got := frameworkWheelExtras("crewai", true); !slices.Equal(got, []string{"runtime"}) {
+		t.Fatalf("plugin extras = %v, want shared runtime", got)
 	}
 	if got := harnestRequirement(nil, "file:///wheel.whl"); got != "harnest @ file:///wheel.whl" {
 		t.Fatalf("bare requirement = %q", got)
@@ -29,6 +29,9 @@ func TestPluginFrameworkInstallsItsPackageInsteadOfHarnestExtras(t *testing.T) {
 	owned, err := compilerOwnedDistributions(plugin)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, ok := owned["harnest-adk"]; !ok {
+		t.Fatal("the official adapter distribution must be compiler-owned")
 	}
 	if _, ok := owned["harnest-crewai"]; !ok {
 		t.Fatal("the plugin adapter package must be compiler-owned so projects cannot pin a second copy")

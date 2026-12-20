@@ -17,6 +17,9 @@ from . import HostError, Suspension, UnitContext, UnitDefinition
 
 PROTOCOL_VERSION = 1
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+KIND_UNSUPPORTED_OP = "unsupported_op"
+KIND_UNSUPPORTED_VERSION = "unsupported_version"
+KIND_APP_DESCRIPTION = "app_description_failed"
 
 
 def validate_input(schema: Mapping[str, Any] | None, value: Any, path: str = "input") -> list[str]:
@@ -318,9 +321,15 @@ class HostClient:
 class Dispatcher:
     """Route decoded protocol v1 requests to registered Python units."""
 
-    def __init__(self, units: Mapping[str, UnitDefinition]) -> None:
+    def __init__(
+        self,
+        units: Mapping[str, UnitDefinition],
+        *,
+        app_description: Callable[[], Any] | None = None,
+    ) -> None:
         self._units = dict(units)
         self._order = sorted(self._units.keys())
+        self._app_description = app_description
 
     async def handle_line(self, raw: str, host: HostClient | None) -> dict[str, Any]:
         """Parse and dispatch one request line, always returning one protocol response."""
@@ -332,19 +341,50 @@ class Dispatcher:
         if not isinstance(req, dict):
             return failed_response("", "malformed request: expected JSON object", retryable=False)
         req_id = str(req.get("id", ""))
-        # Enforce protocol version 1 per PROTOCOL.md.
+        # Enforce protocol version 1 with a stable kind so hosts can negotiate.
         if req.get("v") != PROTOCOL_VERSION:
             return failed_response(
                 req_id,
                 f"unsupported protocol version {req.get('v')}; this library speaks version {PROTOCOL_VERSION}",
                 retryable=False,
+                kind=KIND_UNSUPPORTED_VERSION,
             )
         op = req.get("op")
         if op == "describe":
             return self._describe(req_id)
+        if op == "describe.app":
+            return await self._describe_app(req_id)
         if op in {"invoke", "resume"}:
             return await self._execute(req, req_id, str(op), host)
-        return failed_response(req_id, f"unknown operation {op!r}", retryable=False)
+        # Report unknown ops with a stable kind so hosts can fall back cleanly.
+        return failed_response(req_id, f"unknown operation {op!r}", retryable=False, kind=KIND_UNSUPPORTED_OP)
+
+    async def _describe_app(self, req_id: str) -> dict[str, Any]:
+        """Return unit descriptors alongside the optional app description (null for unit-only workers)."""
+        base = self._describe(req_id)
+        # Unit declaration errors fail describe.app just like plain describe.
+        if "failed" in base:
+            return base
+        app_value, error = await self._load_app_description()
+        # Fail loudly when a registered provider errors or returns non-JSON data.
+        if error is not None:
+            return failed_response(req_id, f"app description failed: {error}", retryable=False, kind=KIND_APP_DESCRIPTION)
+        base["describe"]["app"] = app_value
+        return base
+
+    async def _load_app_description(self) -> tuple[Any, str | None]:
+        """Invoke the optional app_description provider and ensure its output is JSON-serialisable."""
+        # Unit-only workers have no provider and report app as JSON null.
+        if self._app_description is None:
+            return None, None
+        try:
+            value = self._app_description()
+            if inspect.isawaitable(value):
+                value = await value
+            json.dumps(value)
+        except Exception as exc:
+            return None, str(exc) or type(exc).__name__
+        return value, None
 
     def _describe(self, req_id: str) -> dict[str, Any]:
         """Return sorted unit descriptors or fail if any declaration has problems."""
@@ -399,11 +439,26 @@ class Dispatcher:
             if current_task is not None and not current_task.done():
                 current_task.cancel()
 
+        raw_depth = ctx_raw.get("depth", 0)
+        # Preserve integer depth safely when host supplies numeric metadata.
+        depth = int(raw_depth) if isinstance(raw_depth, int) and not isinstance(raw_depth, bool) else 0
+        raw_is_root = ctx_raw.get("is_root")
+        is_root = raw_is_root if isinstance(raw_is_root, bool) else None
+        raw_metadata = ctx_raw.get("metadata")
+        metadata = dict(raw_metadata) if isinstance(raw_metadata, Mapping) else {}
         ctx = UnitContext(
             unit=unit.name,
             request_id=req_id,
             invocation_id=str(ctx_raw.get("invocation_id", "")),
             call_id=str(ctx_raw.get("call_id", "")),
+            session_id=str(ctx_raw.get("session_id", "")),
+            framework=str(ctx_raw.get("framework", "")),
+            agent_name=str(ctx_raw.get("agent_name", "")),
+            parent_agent_name=str(ctx_raw.get("parent_agent_name", "")),
+            depth=depth,
+            is_root=is_root,
+            idempotency_key=str(ctx_raw.get("idempotency_key", "")),
+            metadata=metadata,
             principal=ctx_raw.get("principal"),
             deadline_ms=ctx_raw.get("deadline_ms"),
             host=host,
@@ -443,7 +498,11 @@ async def _invoke_handler(
         if unit.on_resume is None:
             raise RuntimeError(f"unit {unit.name!r} cannot be resumed: it has no on_resume handler")
         decision_raw = req.get("decision") if isinstance(req.get("decision"), Mapping) else {}
-        decision = {"approved": bool(decision_raw.get("approved")), "state": req.get("state")}
+        decision = {
+            "approved": bool(decision_raw.get("approved")),
+            "reason": str(decision_raw.get("reason", "")),
+            "state": req.get("state"),
+        }
         return await _call_maybe_async(unit.on_resume, ctx, decision)
     input_data = {} if req.get("input") is None else req.get("input")
     assert unit.run is not None
@@ -484,6 +543,17 @@ def _unit_options(unit: UnitDefinition) -> dict[str, Any]:
     if unit.kind == "hook":
         return values
     if unit.kind == "tool":
+        # Emit extended tool options only when explicitly configured to keep descriptors minimal.
+        if unit.client_tool:
+            values["client_tool"] = True
+        if unit.permission:
+            values["permission"] = unit.permission
+        if unit.private_input:
+            values["private_input"] = True
+        if unit.approval_timeout_seconds is not None and unit.approval_timeout_seconds > 0:
+            values["approval_timeout_seconds"] = unit.approval_timeout_seconds
+        if unit.client_tool_timeout_seconds is not None and unit.client_tool_timeout_seconds > 0:
+            values["client_tool_timeout_seconds"] = unit.client_tool_timeout_seconds
         if unit.approval is not None:
             values["approval"] = unit.approval
             if unit.on_deny == "end_run":
@@ -521,9 +591,19 @@ def _validate_response_frame(req_id: str, frame: dict[str, Any], label: str) -> 
     return frame
 
 
-def failed_response(req_id: str, message: str, *, retryable: bool) -> dict[str, Any]:
-    """Build a protocol v1 failed response object."""
-    return {"v": PROTOCOL_VERSION, "id": req_id, "failed": {"message": message, "retryable": retryable}}
+def failed_response(
+    req_id: str,
+    message: str,
+    *,
+    retryable: bool,
+    kind: str | None = None,
+) -> dict[str, Any]:
+    """Build a protocol v1 failed response object with an optional stable kind."""
+    body: dict[str, Any] = {"message": message, "retryable": retryable}
+    # Omit kind when not applicable so existing failed payloads stay unchanged.
+    if kind:
+        body["kind"] = kind
+    return {"v": PROTOCOL_VERSION, "id": req_id, "failed": body}
 
 
 def normalize_units(units: Any) -> dict[str, UnitDefinition]:
@@ -594,10 +674,11 @@ async def serve_protocol_async(
     *,
     stdin: BinaryIO | None = None,
     stdout: BinaryIO | None = None,
+    app_description: Callable[[], Any] | None = None,
 ) -> None:
     """Run the NDJSON protocol loop until stdin closes and all in-flight calls finish."""
     registry = normalize_units(units)
-    dispatcher = Dispatcher(registry)
+    dispatcher = Dispatcher(registry, app_description=app_description)
     stdin_stream = sys.stdin.buffer if stdin is None else stdin
     stdout_stream = sys.stdout.buffer if stdout is None else stdout
     write_frame = _make_frame_writer(stdout_stream)
@@ -658,6 +739,7 @@ def serve_protocol(
     *,
     stdin: BinaryIO | None = None,
     stdout: BinaryIO | None = None,
+    app_description: Callable[[], Any] | None = None,
 ) -> None:
     """Synchronously run the NDJSON protocol loop for exec and serve modes."""
-    asyncio.run(serve_protocol_async(units, stdin=stdin, stdout=stdout))
+    asyncio.run(serve_protocol_async(units, stdin=stdin, stdout=stdout, app_description=app_description))

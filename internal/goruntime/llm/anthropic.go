@@ -24,14 +24,14 @@ type anthropicAccumulator struct {
 
 // streamAnthropicMessages invokes the Anthropic Messages API over SSE and aggregates the turn result.
 func streamAnthropicMessages(ctx context.Context, hc *http.Client, req StreamRequest, emit contract.EmitFunc) (StreamResult, error) {
-	body, err := buildAnthropicPayload(req)
-	// Fail before entering retry loop when payload serialization fails.
-	if err != nil {
-		return StreamResult{}, err
-	}
 	endpoint := joinURL(req.Model.BaseURL, "/v1/messages")
 	resp, err := doWithRetry(ctx, hc, req.Model, func() (*http.Request, error) {
-		return newAnthropicRequest(endpoint, req.Model.APIKey, body)
+		httpReq, reqErr := newAnthropicRequest(endpoint, req.Model.APIKey, req.Model.Headers, nil)
+		// Abort immediately if request URL or headers fail validation.
+		if reqErr != nil {
+			return nil, reqErr
+		}
+		return finalizeRequestWithLifecycle(ctx, req.Model, httpReq, buildAnthropicPayloadMap(req))
 	})
 	// Propagate terminal HTTP or context errors to the turn loop.
 	if err != nil {
@@ -50,8 +50,8 @@ func streamAnthropicMessages(ctx context.Context, hc *http.Client, req StreamReq
 	return acc.result(), nil
 }
 
-// newAnthropicRequest builds an HTTP POST request with Anthropic authentication and version headers.
-func newAnthropicRequest(endpoint, apiKey string, body []byte) (*http.Request, error) {
+// newAnthropicRequest builds an HTTP POST request with Anthropic authentication, version, and custom headers.
+func newAnthropicRequest(endpoint, apiKey string, headers map[string]string, body []byte) (*http.Request, error) {
 	httpReq, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
 	// Surface URL/request construction errors immediately.
 	if err != nil {
@@ -60,15 +60,18 @@ func newAnthropicRequest(endpoint, apiKey string, body []byte) (*http.Request, e
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
 	httpReq.Header.Set("anthropic-version", "2023-06-01")
-	// Attach x-api-key header when configured.
-	if apiKey != "" {
-		httpReq.Header.Set("x-api-key", apiKey)
+	trimmedKey := strings.TrimSpace(apiKey)
+	// Attach x-api-key header only when a non-empty API key is configured.
+	if trimmedKey != "" {
+		httpReq.Header.Set("x-api-key", trimmedKey)
 	}
+	// Attach resolved model-level custom headers after defaults.
+	applyCustomHeaders(httpReq, headers)
 	return httpReq, nil
 }
 
-// buildAnthropicPayload translates a canonical StreamRequest into Anthropic Messages JSON.
-func buildAnthropicPayload(req StreamRequest) ([]byte, error) {
+// buildAnthropicPayloadMap translates a canonical StreamRequest into an Anthropic Messages JSON map.
+func buildAnthropicPayloadMap(req StreamRequest) map[string]any {
 	maxTokens := 4096
 	// Respect explicit max output tokens when provided; Anthropic requires max_tokens.
 	if req.Model.MaxOutputTokens != nil && *req.Model.MaxOutputTokens > 0 {
@@ -80,34 +83,39 @@ func buildAnthropicPayload(req StreamRequest) ([]byte, error) {
 		"max_tokens": maxTokens,
 		"stream":     true,
 	}
-	// Attach system prompt when non-empty.
+	// Attach system prompt when non-empty, adding an ephemeral cache breakpoint when prompt caching is enabled.
 	if req.Instructions != "" {
-		payload["system"] = req.Instructions
+		if req.Model.PromptCache {
+			payload["system"] = []map[string]any{{
+				"type":          "text",
+				"text":          req.Instructions,
+				"cache_control": map[string]any{"type": "ephemeral"},
+			}}
+		} else {
+			payload["system"] = req.Instructions
+		}
 	}
 	// Attach tool definitions when active tools exist.
 	if len(req.Tools) > 0 {
-		payload["tools"] = convertAnthropicTools(req.Tools)
+		payload["tools"] = convertAnthropicTools(req.Tools, req.Model.PromptCache)
+	}
+	// Wire structured JSON Schema output via Anthropic output_config.format when declared.
+	if len(req.OutputSchema) > 0 {
+		payload["output_config"] = map[string]any{
+			"format": map[string]any{
+				"type":   "json_schema",
+				"schema": req.OutputSchema,
+			},
+		}
 	}
 	applyAnthropicGeneration(payload, req.Model, maxTokens)
-	return json.Marshal(payload)
+	return payload
 }
 
 // applyAnthropicGeneration adds sampling and extended-thinking controls to the Anthropic payload.
 func applyAnthropicGeneration(payload map[string]any, cfg ModelConfig, maxTokens int) {
-	thinkingEnabled := false
-	// Enable Anthropic extended thinking with a valid budget strictly below max_tokens.
-	if cfg.Thinking {
-		budget := 1024
-		if maxTokens <= budget {
-			budget = maxTokens / 2
-		}
-		if budget >= 1024 {
-			payload["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
-			thinkingEnabled = true
-		}
-	}
-	// Anthropic forbids temperature and top_p when extended thinking is enabled.
-	if thinkingEnabled {
+	// Respect tri-state thinking settings including explicit false and custom ThinkingBudget.
+	if applyAnthropicThinking(payload, cfg, maxTokens) {
 		return
 	}
 	// Include optional temperature when configured.
@@ -117,6 +125,54 @@ func applyAnthropicGeneration(payload map[string]any, cfg ModelConfig, maxTokens
 	// Include optional top_p when configured.
 	if cfg.TopP != nil {
 		payload["top_p"] = *cfg.TopP
+	}
+}
+
+// applyAnthropicThinking encodes tri-state thinking settings and returns true when extended thinking is enabled.
+func applyAnthropicThinking(payload map[string]any, cfg ModelConfig, maxTokens int) bool {
+	eff := cfg.EffectiveThinking()
+	// Emit explicit disabled block when thinking is turned off.
+	if eff != nil && !*eff {
+		payload["thinking"] = map[string]any{"type": "disabled"}
+		return false
+	}
+	// Skip thinking configuration unless thinking is enabled or reasoning effort implies a budget.
+	if eff == nil && strings.TrimSpace(cfg.ReasoningEffort) == "" {
+		return false
+	}
+	budget := resolveAnthropicThinkingBudget(cfg)
+	// Raise default max_tokens when caller supplied a large ThinkingBudget without an explicit maxOutputTokens cap.
+	if cfg.MaxOutputTokens == nil && maxTokens <= budget {
+		maxTokens = budget + 1024
+		payload["max_tokens"] = maxTokens
+	} else if maxTokens <= budget {
+		// Clamp budget strictly below an explicit max_tokens cap so Anthropic accepts the request.
+		budget = maxTokens / 2
+	}
+	if budget >= 1024 {
+		payload["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
+		return true
+	}
+	return false
+}
+
+// resolveAnthropicThinkingBudget selects explicit ThinkingBudget, effort-mapped budget, or Anthropic's 1024 minimum.
+func resolveAnthropicThinkingBudget(cfg ModelConfig) int {
+	// Honor explicit ThinkingBudget when configured above zero.
+	if cfg.ThinkingBudget != nil && *cfg.ThinkingBudget > 0 {
+		return *cfg.ThinkingBudget
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.ReasoningEffort)) {
+	case "low":
+		return 2048
+	case "medium":
+		return 4096
+	case "high":
+		return 8192
+	case "xhigh":
+		return 16384
+	default:
+		return 1024
 	}
 }
 
@@ -147,7 +203,7 @@ func convertSingleAnthropicMessage(msg contract.Message) (string, []map[string]a
 		return "user", []map[string]any{{
 			"type":        "tool_result",
 			"tool_use_id": msg.ToolCallID,
-			"content":     messageText(msg),
+			"content":     formatToolMessageText(msg),
 		}}
 	}
 	role := msg.Role
@@ -156,8 +212,13 @@ func convertSingleAnthropicMessage(msg contract.Message) (string, []map[string]a
 		role = "user"
 	}
 	var blocks []map[string]any
-	if text := messageText(msg); text != "" {
-		blocks = append(blocks, map[string]any{"type": "text", "text": text})
+	for _, part := range msg.Content {
+		if part.Type == "tool_call" {
+			continue
+		}
+		if block, ok := anthropicContentBlock(part); ok {
+			blocks = append(blocks, block)
+		}
 	}
 	for _, tc := range extractToolCalls(msg) {
 		blocks = append(blocks, map[string]any{
@@ -170,8 +231,56 @@ func convertSingleAnthropicMessage(msg contract.Message) (string, []map[string]a
 	return role, blocks
 }
 
-// convertAnthropicTools formats canonical ToolSchemas into Anthropic tool definitions.
-func convertAnthropicTools(tools []contract.ToolSchema) []map[string]any {
+// anthropicContentBlock maps a canonical ContentPart into an Anthropic content block.
+func anthropicContentBlock(part contract.ContentPart) (map[string]any, bool) {
+	if isTextPart(part) {
+		if part.Text == "" {
+			return nil, false
+		}
+		return map[string]any{"type": "text", "text": part.Text}, true
+	}
+	switch part.Type {
+	case "image":
+		return anthropicSourceBlock("image", part, "image/png"), true
+	case "file":
+		return anthropicSourceBlock("document", part, "application/pdf"), true
+	case "audio", "video":
+		return map[string]any{"type": "text", "text": formatMediaPlaceholder(part.Type, part)}, true
+	case "data":
+		return map[string]any{"type": "text", "text": marshalDataPart(part.Data)}, true
+	case "asset_ref":
+		return map[string]any{"type": "text", "text": formatAssetRef(part)}, true
+	default:
+		return nil, false
+	}
+}
+
+// anthropicSourceBlock builds an Anthropic base64 or URL media block, falling back to descriptive text.
+func anthropicSourceBlock(blockType string, part contract.ContentPart, defaultMime string) map[string]any {
+	if part.Base64 != "" {
+		return map[string]any{
+			"type": blockType,
+			"source": map[string]any{
+				"type":       "base64",
+				"media_type": mimeOrDefault(part.MimeType, defaultMime),
+				"data":       part.Base64,
+			},
+		}
+	}
+	if part.URL != "" {
+		return map[string]any{
+			"type": blockType,
+			"source": map[string]any{
+				"type": "url",
+				"url":  part.URL,
+			},
+		}
+	}
+	return map[string]any{"type": "text", "text": formatMediaPlaceholder(part.Type, part)}
+}
+
+// convertAnthropicTools formats canonical ToolSchemas into Anthropic tool definitions with optional prompt caching.
+func convertAnthropicTools(tools []contract.ToolSchema, promptCache bool) []map[string]any {
 	out := make([]map[string]any, 0, len(tools))
 	for _, t := range tools {
 		schema := t.InputSchema
@@ -184,6 +293,10 @@ func convertAnthropicTools(tools []contract.ToolSchema) []map[string]any {
 			"description":  t.Description,
 			"input_schema": schema,
 		})
+	}
+	// Mark the final tool entry as an ephemeral cache breakpoint so the full tool prefix is cached.
+	if promptCache && len(out) > 0 {
+		out[len(out)-1]["cache_control"] = map[string]any{"type": "ephemeral"}
 	}
 	return out
 }

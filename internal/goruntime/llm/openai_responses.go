@@ -24,14 +24,14 @@ type responsesAccumulator struct {
 
 // streamOpenAIResponses invokes the OpenAI Responses API over SSE and aggregates the turn result.
 func streamOpenAIResponses(ctx context.Context, hc *http.Client, req StreamRequest, emit contract.EmitFunc) (StreamResult, error) {
-	body, err := buildResponsesPayload(req)
-	// Fail before entering retry loop when payload serialization fails.
-	if err != nil {
-		return StreamResult{}, err
-	}
 	endpoint := joinURL(req.Model.BaseURL, "/responses")
 	resp, err := doWithRetry(ctx, hc, req.Model, func() (*http.Request, error) {
-		return newJSONRequest(endpoint, req.Model.APIKey, body)
+		httpReq, reqErr := newJSONRequest(endpoint, req.Model.APIKey, req.Model.Headers, nil)
+		// Abort immediately if request URL or headers fail validation.
+		if reqErr != nil {
+			return nil, reqErr
+		}
+		return finalizeRequestWithLifecycle(ctx, req.Model, httpReq, buildResponsesPayloadMap(req))
 	})
 	// Propagate terminal HTTP or context errors to the turn loop.
 	if err != nil {
@@ -50,8 +50,8 @@ func streamOpenAIResponses(ctx context.Context, hc *http.Client, req StreamReque
 	return acc.result(), nil
 }
 
-// newJSONRequest creates an HTTP POST request carrying JSON body and optional Bearer auth.
-func newJSONRequest(endpoint, apiKey string, body []byte) (*http.Request, error) {
+// newJSONRequest creates an HTTP POST request carrying JSON body, optional Bearer auth, and custom headers.
+func newJSONRequest(endpoint, apiKey string, headers map[string]string, body []byte) (*http.Request, error) {
 	httpReq, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
 	// Surface URL/request construction failures immediately.
 	if err != nil {
@@ -59,15 +59,18 @@ func newJSONRequest(endpoint, apiKey string, body []byte) (*http.Request, error)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
-	// Attach Bearer authorization only when an API key was resolved.
-	if apiKey != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+apiKey)
+	trimmedKey := strings.TrimSpace(apiKey)
+	// Attach Bearer authorization only when a non-empty API key is configured, avoiding bogus "Bearer " headers.
+	if trimmedKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+trimmedKey)
 	}
+	// Layer resolved model-level custom headers onto the outgoing request.
+	applyCustomHeaders(httpReq, headers)
 	return httpReq, nil
 }
 
-// buildResponsesPayload translates a canonical StreamRequest into OpenAI Responses JSON.
-func buildResponsesPayload(req StreamRequest) ([]byte, error) {
+// buildResponsesPayloadMap translates a canonical StreamRequest into an OpenAI Responses JSON map.
+func buildResponsesPayloadMap(req StreamRequest) map[string]any {
 	payload := map[string]any{
 		"model":  req.Model.Model,
 		"input":  convertResponsesInput(req.Messages),
@@ -81,8 +84,19 @@ func buildResponsesPayload(req StreamRequest) ([]byte, error) {
 	if len(req.Tools) > 0 {
 		payload["tools"] = convertResponsesTools(req.Tools)
 	}
+	// Wire structured JSON Schema output into OpenAI Responses text.format when declared.
+	if len(req.OutputSchema) > 0 {
+		payload["text"] = map[string]any{
+			"format": map[string]any{
+				"type":   "json_schema",
+				"name":   "output",
+				"schema": req.OutputSchema,
+				"strict": true,
+			},
+		}
+	}
 	applyResponsesGeneration(payload, req.Model)
-	return json.Marshal(payload)
+	return payload
 }
 
 // applyResponsesGeneration copies sampling and reasoning settings into the Responses request map.
@@ -99,9 +113,23 @@ func applyResponsesGeneration(payload map[string]any, cfg ModelConfig) {
 	if cfg.TopP != nil {
 		payload["top_p"] = *cfg.TopP
 	}
-	// Attach reasoning effort object when reasoning is requested.
+	applyResponsesReasoning(payload, cfg)
+}
+
+// applyResponsesReasoning maps ReasoningEffort or tri-state EffectiveThinking onto Responses reasoning.effort.
+func applyResponsesReasoning(payload map[string]any, cfg ModelConfig) {
+	// Attach explicit reasoning effort when configured.
 	if cfg.ReasoningEffort != "" {
 		payload["reasoning"] = map[string]any{"effort": cfg.ReasoningEffort}
+		return
+	}
+	// Honor tri-state thinking flags so explicit false disables reasoning on OpenAI Responses models.
+	if eff := cfg.EffectiveThinking(); eff != nil {
+		effort := "none"
+		if *eff {
+			effort = "medium"
+		}
+		payload["reasoning"] = map[string]any{"effort": effort}
 	}
 }
 
@@ -121,21 +149,22 @@ func messageToResponsesItems(msg contract.Message) []map[string]any {
 		return []map[string]any{{
 			"type":    "function_call_output",
 			"call_id": msg.ToolCallID,
-			"output":  messageText(msg),
+			"output":  formatToolMessageText(msg),
 		}}
 	}
 	var items []map[string]any
-	// Preserve assistant text content before appending any embedded function calls.
-	if text := messageText(msg); text != "" {
-		role := msg.Role
-		// Default blank roles safely to user.
-		if role == "" {
-			role = "user"
+	role := msg.Role
+	// Default blank roles safely to user.
+	if role == "" {
+		role = "user"
+	}
+	// Preserve multimodal parts as structured Responses content arrays; keep plain text compact.
+	if hasMultimodalParts(msg) {
+		if parts := convertResponsesParts(role, msg.Content); len(parts) > 0 {
+			items = append(items, map[string]any{"role": role, "content": parts})
 		}
-		items = append(items, map[string]any{
-			"role":    role,
-			"content": text,
-		})
+	} else if text := messageText(msg); text != "" {
+		items = append(items, map[string]any{"role": role, "content": text})
 	}
 	for _, tc := range extractToolCalls(msg) {
 		rawArgs, _ := json.Marshal(tc.Arguments)
@@ -147,6 +176,84 @@ func messageToResponsesItems(msg contract.Message) []map[string]any {
 		})
 	}
 	return items
+}
+
+// convertResponsesParts encodes canonical ContentParts into OpenAI Responses content items.
+func convertResponsesParts(role string, parts []contract.ContentPart) []map[string]any {
+	textType := "input_text"
+	// Assistant messages must use output_text in the Responses API schema.
+	if role == "assistant" {
+		textType = "output_text"
+	}
+	out := make([]map[string]any, 0, len(parts))
+	for _, part := range parts {
+		if part.Type == "tool_call" {
+			continue
+		}
+		if item, ok := responsesContentPart(textType, part); ok {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+// responsesContentPart maps one canonical ContentPart into an OpenAI Responses content object.
+func responsesContentPart(textType string, part contract.ContentPart) (map[string]any, bool) {
+	if isTextPart(part) {
+		if part.Text == "" {
+			return nil, false
+		}
+		return map[string]any{"type": textType, "text": part.Text}, true
+	}
+	switch part.Type {
+	case "image":
+		return responsesImagePart(textType, part), true
+	case "file":
+		return responsesFilePart(textType, part), true
+	case "audio":
+		return responsesAudioPart(textType, part), true
+	case "video":
+		return map[string]any{"type": textType, "text": formatMediaPlaceholder("video", part)}, true
+	case "data":
+		return map[string]any{"type": textType, "text": marshalDataPart(part.Data)}, true
+	case "asset_ref":
+		return map[string]any{"type": textType, "text": formatAssetRef(part)}, true
+	default:
+		return nil, false
+	}
+}
+
+// responsesImagePart serializes an image ContentPart for the Responses API.
+func responsesImagePart(textType string, part contract.ContentPart) map[string]any {
+	if ref := urlOrDataURI(part, "image/png"); ref != "" {
+		return map[string]any{"type": "input_image", "image_url": ref}
+	}
+	return map[string]any{"type": textType, "text": formatMediaPlaceholder("image", part)}
+}
+
+// responsesFilePart serializes a file ContentPart for the Responses API.
+func responsesFilePart(textType string, part contract.ContentPart) map[string]any {
+	if part.URL != "" {
+		return map[string]any{"type": "input_file", "file_url": part.URL, "filename": part.Filename}
+	}
+	if dataURI := urlOrDataURI(part, "application/octet-stream"); dataURI != "" {
+		return map[string]any{"type": "input_file", "file_data": dataURI, "filename": part.Filename}
+	}
+	return map[string]any{"type": textType, "text": formatMediaPlaceholder("file", part)}
+}
+
+// responsesAudioPart serializes an audio ContentPart for the Responses API.
+func responsesAudioPart(textType string, part contract.ContentPart) map[string]any {
+	if part.Base64 != "" {
+		return map[string]any{
+			"type": "input_audio",
+			"input_audio": map[string]any{
+				"data":   part.Base64,
+				"format": audioFormat(part.MimeType),
+			},
+		}
+	}
+	return map[string]any{"type": textType, "text": formatMediaPlaceholder("audio", part)}
 }
 
 // convertResponsesTools formats canonical tool schemas as OpenAI Responses function tools.

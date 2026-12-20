@@ -15,6 +15,7 @@ a generated `.unit` declaration for each registered tool, task or schedule.
 | `protocol/` | The protocol specification and the shared conformance fixtures every library must pass |
 | `go/` | The Go library (`github.com/usefused/harnest/sdk/go/unit`) and its conformance program |
 | `node/` | The JavaScript/TypeScript library (`@harnest/unit`), its types, and its conformance program |
+| `python/unit/` | The stdlib-only Python unit SDK (`unit`), AST `describe` inspector, protocol loop, and embedded Go package |
 
 ## How the libraries reach agents
 
@@ -65,7 +66,8 @@ executables can run without the compiler directory. Node units still need Node.j
 
 ```bash
 cd sdk/go && go test ./...                                    # Go library + fixtures
-cd sdk/node && node --test test/conformance.test.js test/fields.test.js   # JS library + fixtures
+cd sdk/node && node --test test/*.test.js                     # JS library + fixtures
+.venv/bin/python -m unittest discover -s sdk/python/unit/tests -p 'test_*.py'  # Python unit SDK
 npx -p typescript@5 tsc -p sdk/node/test                     # JS library types
 python -m unittest tests/python/test_compiled_unit_conformance.py
 python -m unittest tests/python/test_compiled_units.py tests/python/test_compiled_units_node.py tests/python/test_compiled_units_host.py tests/python/test_compiled_units_models.py

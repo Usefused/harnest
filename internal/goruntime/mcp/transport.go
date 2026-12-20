@@ -16,7 +16,38 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
+
+// requestHeadersContextKey attaches per-call HTTP headers injected by before_mcp hooks onto transport requests.
+type requestHeadersContextKey struct{}
+
+// WithRequestHeaders returns a context carrying merged per-call HTTP headers for MCP HTTP/SSE transports.
+func WithRequestHeaders(ctx context.Context, headers map[string]string) context.Context {
+	// Leave context unchanged when no extra headers were supplied.
+	if len(headers) == 0 {
+		return ctx
+	}
+	merged := make(map[string]string, len(headers))
+	for k, v := range requestHeadersFromContext(ctx) {
+		merged[k] = v
+	}
+	for k, v := range headers {
+		if trimmed := strings.TrimSpace(k); trimmed != "" {
+			merged[trimmed] = v
+		}
+	}
+	return context.WithValue(ctx, requestHeadersContextKey{}, merged)
+}
+
+// requestHeadersFromContext extracts per-call HTTP headers attached via WithRequestHeaders.
+func requestHeadersFromContext(ctx context.Context) map[string]string {
+	if ctx == nil {
+		return nil
+	}
+	hdrs, _ := ctx.Value(requestHeadersContextKey{}).(map[string]string)
+	return hdrs
+}
 
 // streamableHTTPTransport speaks MCP Streamable HTTP JSON-RPC over POST requests.
 type streamableHTTPTransport struct {
@@ -97,6 +128,10 @@ func (t *streamableHTTPTransport) sendEnvelope(ctx context.Context, env rpcReque
 		return nil, err
 	}
 	t.applyHeaders(req, accept)
+	// Overlay per-call headers injected by before_mcp hooks onto this outbound MCP request.
+	for k, v := range requestHeadersFromContext(ctx) {
+		req.Header.Set(k, v)
+	}
 	resp, err := t.httpClient.Do(req)
 	if err != nil {
 		return nil, err
@@ -249,19 +284,27 @@ type sseTransport struct {
 	cancel     context.CancelFunc
 	respBody   io.ReadCloser
 
-	mu      sync.Mutex
-	waiters map[string]chan rpcResponse
-	closed  bool
+	mu       sync.Mutex
+	waiters  map[string]chan rpcResponse
+	onNotify func(method string, params json.RawMessage)
+	closed   bool
 }
 
-// dialSSETransport opens the SSE event stream with Timeout:0 and waits for the server's endpoint event.
-func dialSSETransport(ctx context.Context, sseURL string, headers map[string]string, hc *http.Client) (*sseTransport, error) {
+// SetNotificationHandler registers a callback invoked on server-initiated JSON-RPC notifications over SSE.
+func (t *sseTransport) SetNotificationHandler(fn func(method string, params json.RawMessage)) {
+	t.mu.Lock()
+	t.onNotify = fn
+	t.mu.Unlock()
+}
+
+// dialSSETransport opens the SSE event stream with optional read timeout and waits for the endpoint event.
+func dialSSETransport(ctx context.Context, sseURL string, headers map[string]string, hc *http.Client, readTimeout time.Duration) (*sseTransport, error) {
 	if hc == nil {
 		hc = &http.Client{}
 	}
-	// Shallow-copy http.Client with Timeout:0 so long-lived SSE GET streams do not time out.
+	// Shallow-copy http.Client so SSE readTimeout overrides only the GET stream connection.
 	streamClient := *hc
-	streamClient.Timeout = 0
+	streamClient.Timeout = readTimeout
 	streamCtx, cancel := context.WithCancel(context.Background())
 	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, sseURL, nil)
 	if err != nil {
@@ -351,8 +394,14 @@ func (t *sseTransport) handleSSEEvent(eventName, data string) error {
 	if err := json.Unmarshal([]byte(data), &msg); err != nil {
 		return nil
 	}
-	// Ignore server-initiated requests/notifications so they never collide with client RPC IDs.
+	// Dispatch server-initiated notifications (e.g. notifications/resources/updated) without colliding with RPC IDs.
 	if msg.Method != "" {
+		t.mu.Lock()
+		fn := t.onNotify
+		t.mu.Unlock()
+		if fn != nil {
+			fn(msg.Method, msg.Params)
+		}
 		return nil
 	}
 	key := strings.Trim(string(msg.ID), `" `)
@@ -431,6 +480,10 @@ func (t *sseTransport) postJSON(ctx context.Context, env rpcRequest) error {
 	for k, v := range t.headers {
 		req.Header.Set(k, v)
 	}
+	// Overlay per-call headers injected by before_mcp hooks onto SSE POST requests.
+	for k, v := range requestHeadersFromContext(ctx) {
+		req.Header.Set(k, v)
+	}
 	resp, err := t.httpClient.Do(req)
 	if err != nil {
 		return err
@@ -463,14 +516,26 @@ type stdioTransport struct {
 	readDone  chan struct{}
 	closeOnce sync.Once
 
-	mu      sync.Mutex
-	waiters map[string]chan rpcResponse
-	closed  bool
+	mu       sync.Mutex
+	waiters  map[string]chan rpcResponse
+	onNotify func(method string, params json.RawMessage)
+	closed   bool
+}
+
+// SetNotificationHandler registers a callback invoked on server-initiated JSON-RPC notifications over stdio.
+func (t *stdioTransport) SetNotificationHandler(fn func(method string, params json.RawMessage)) {
+	t.mu.Lock()
+	t.onNotify = fn
+	t.mu.Unlock()
 }
 
 // startStdioTransport spawns the configured MCP server subprocess and begins reading stdout frames.
-func startStdioTransport(command []string, env map[string]string) (*stdioTransport, error) {
+func startStdioTransport(command []string, cwd string, env map[string]string) (*stdioTransport, error) {
 	cmd := exec.Command(command[0], command[1:]...)
+	// Honor optional working directory declared in MCPServerSpec.Cwd.
+	if cwd != "" {
+		cmd.Dir = cwd
+	}
 	// Inherit host environment and layer explicit server-specific overrides on top.
 	if len(env) > 0 {
 		merged := os.Environ()
@@ -517,8 +582,14 @@ func (t *stdioTransport) readLoop(stdout io.Reader) {
 		if err := json.Unmarshal([]byte(line), &msg); err != nil {
 			continue
 		}
-		// Ignore server-initiated requests/notifications so they never hijack client RPC waiters.
+		// Dispatch server-initiated notifications without hijacking pending RPC waiters.
 		if msg.Method != "" {
+			t.mu.Lock()
+			fn := t.onNotify
+			t.mu.Unlock()
+			if fn != nil {
+				fn(msg.Method, msg.Params)
+			}
 			continue
 		}
 		key := strings.Trim(string(msg.ID), `" `)

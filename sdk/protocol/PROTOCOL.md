@@ -16,17 +16,20 @@ All messages are single JSON objects encoded as UTF-8. Every message carries
 | --- | --- | --- |
 | `v` | integer | Always `1` |
 | `id` | string | Echoed in the response. Unique per in-flight request |
-| `op` | string | `describe`, `invoke`, or `resume` |
-| `unit` | string | Unit name from `describe`. Absent for `describe` |
+| `op` | string | `describe`, `describe.app`, `invoke`, or `resume` |
+| `unit` | string | Unit name from `describe`. Absent for `describe` and `describe.app` |
 | `input` | object | Unit input, valid against the unit's `input_schema`. `invoke` only |
 | `state` | any JSON | The `state` the unit returned when it suspended. `resume` only |
-| `decision` | object | `{"approved": true|false}`. `resume` only |
+| `decision` | object | `{"approved": true|false, "reason"?: "..."}`. `resume` only |
 | `ctx` | object | Invocation context, below |
 
 `ctx` fields: `invocation_id` (string, the Harnest agent run the call belongs
 to; every call in one run shares it), `call_id` (string, unique to this call),
 `principal` (string or null), and `deadline_ms` (integer milliseconds the unit
-may run, or null).
+may run, or null). Extended optional `ctx` fields: `session_id` (string),
+`framework` (string), `agent_name` (string), `parent_agent_name` (string),
+`depth` (integer, 0 for root), `is_root` (boolean), `idempotency_key` (string),
+and `metadata` (object).
 
 ### Response
 
@@ -37,6 +40,7 @@ Exactly one of `done`, `suspend`, `failed`, or `describe`, plus `v` and `id`.
 {"v": 1, "id": "r-1", "suspend": {"reason": "approval", "message": "Refund £250?", "state": {"order_id": "A1"}}}
 {"v": 1, "id": "r-1", "failed": {"message": "provider timeout", "retryable": true}}
 {"v": 1, "id": "d-1", "describe": {"units": []}}
+{"v": 1, "id": "a-1", "describe": {"units": [], "app": null}}
 ```
 
 - `done` holds the unit's JSON result. `effects` is optional (default `[]`).
@@ -44,6 +48,8 @@ Exactly one of `done`, `suspend`, `failed`, or `describe`, plus `v` and `id`.
   approver. `state` is opaque JSON that Harnest stores and returns on `resume`.
 - `failed.retryable` is advisory in version 1: queued tasks retry up to their
   `max_retries` either way.
+- `failed.kind` is an optional stable machine-readable error class:
+  `unsupported_op`, `unsupported_version`, or `app_description_failed`.
 
 ### Effects
 
@@ -75,7 +81,12 @@ Options by kind:
 - tool: `approval` (string message, optional; Harnest asks a human before
   every call), `on_deny` (`tell_model` or `end_run`, default `tell_model`; what
   happens after the human denies `approval`), `timeout_seconds` (integer,
-  optional).
+  optional), `client_tool` (boolean, optional; executed by the client/browser
+  session), `permission` (string, optional; Agent Runtime Principal permission
+  required to expose and run the tool), `private_input` (boolean, optional;
+  one-shot private input excluded from durable history),
+  `approval_timeout_seconds` (integer, optional; TTL for approval waits),
+  `client_tool_timeout_seconds` (integer, optional; TTL for client-tool waits).
 - task: `queue` (string, default `default`), `max_retries` (integer 0–100,
   default 3), `timeout_seconds`.
 - cron: `schedule` (five-column UTC cron expression, required), `queue`,
@@ -115,6 +126,37 @@ only valid until the unit sends its final response.
 | `tool.call` | `name`, `input` (object) | The tool's result. Any of the agent's root tools, in any language; approvals apply |
 | `sandbox.run` | `name`, `code`, `files` (list of `{name, content_base64, mime_type}`) | `{status, exit_code, stdout, stderr, files}` from one of the agent's sandboxes |
 | `storage.call` | `name`, `method`, `args` (object) | The result of calling the public method on one of the agent's custom stores, with `args` as keyword arguments |
+| `state.get` | `{}` | Public session state snapshot map |
+| `state.set` | `key`, `value` | `{"saved": true}` after writing one public session state key |
+| `state.update` | `updates` (object) | `{"saved": true}` after merging multiple public session state entries |
+| `state.delete` | `key` | `{"deleted": true}` after deleting one public session state key |
+| `state.server_get` | `key` | `{"found": boolean, "value": any}` from server-private session state |
+| `state.server_set` | `key`, `value` | `{"saved": true}` after writing one server-private session state key |
+| `state.server_delete` | `key` | `{"deleted": true}` after deleting one server-private session state key |
+| `state.server_snapshot` | `{}` | Server-private session state snapshot map |
+| `journal.get` | `key` | `{"found": boolean, "value": any}` from the durable session journal |
+| `journal.put` | `key`, `value` | `{"saved": true}` after persisting a durable journal entry |
+| `asset.put` | `filename`, `mime_type`, `data_base64` (or `data`), optional `id` | Stored asset metadata object |
+| `asset.get` | `asset_id` (or `id`) | Asset metadata plus `data_base64` payload |
+| `asset.stat` | `asset_id` (or `id`) | Asset metadata without raw bytes |
+| `asset.delete` | `asset_id` (or `id`) | `{"deleted": true}` |
+| `asset.url` | `asset_id` (or `id`), `ttl_seconds` | `{"url": "<signed url>"}` |
+| `credential.get` | `name` (or `key`), optional `scopes` (string array) | `{"name": "...", "value": "..."}` (hosts implementing scoped credentials honor `scopes`) |
+| `task.defer` | `task`, `input` (object), optional `queue`, `delay_ms` / `delay_seconds` | `{"task_id": "..."}` |
+| `ui.emit` | `event` (object, max 64 KiB JSON) | `{"emitted": true}` |
+| `approval.request` | `message`, optional `tool_name`, `input`, `state` | `{"approved": boolean, "reason": "..."}` (or error `kind: "suspend"`) |
+| `client_tool.request` | `name`, `input` (object) | Client tool output (or error `kind: "suspend"`) |
+| `memory.search` | `scope`, `prefix`, `limit` | Matching scoped long-term memory map |
+| `memory.store` | `scope`, `key`, `value` | `{"stored": true}` |
+| `skill.list` | `{}` | Array of available skill descriptors |
+| `skill.load` | `id`, optional `version` | Skill descriptor and markdown content |
+| `skill.load_resource` | `id`, `path` | Skill resource content string (or `{"content": "..."}`) |
+| `skill.record_outcome` | `successful` (boolean) | `{"recorded": true}` |
+| `skill.propose` | `name`, optional `reason` | `{"proposed": boolean}` or `{"accepted": boolean}` |
+| `mcp.call` | `server`, `tool`, `args` (object) | MCP tool result |
+| `mcp.read_resource` | `server`, `uri` | MCP resource contents |
+| `mcp.get_prompt` | `server`, `name`, `args` (object) | MCP prompt messages/result |
+| `resource.get` | `name` (or `uri`) | Invocation-scoped dependency or resource |
 
 Error `kind` is `not_found`, `denied` (a human denied a nested approval),
 `error`, `unavailable`, or `cancelled`.
@@ -158,3 +200,122 @@ In both modes stdout carries only protocol messages. Unit logs go to stderr.
 - Harnest stops a call at its timeout, killing the process in exec mode.
 - Responses larger than 4 MiB and stderr beyond 1 MiB per call are rejected or
   truncated.
+
+## App-level description (`describe.app`)
+
+`describe.app` extends protocol version 1 additively so an app binary or
+language worker can describe both its units and its full application graph in
+one message.
+
+### Request and response
+
+```json
+{"v": 1, "id": "a-1", "op": "describe.app"}
+{"v": 1, "id": "a-1", "describe": {"units": [...], "app": <AppDescription> | null}}
+```
+
+- Unit-only workers (no app description provider registered) return
+  `"app": null` alongside their sorted `units` list.
+- Plain `describe` omits `app` and remains unchanged.
+- Unit declaration errors fail `describe.app` exactly as they fail `describe`.
+- If a registered app description provider throws, panics, or returns
+  non-JSON-serialisable data, the worker returns `failed` with
+  `"kind": "app_description_failed"` and `"retryable": false` rather than
+  advertising a unit-only worker.
+
+### `AppDescription` shape
+
+The normative JSON Schema is published at
+`schemas/app-describe.schema.json`. It combines the canonical
+`harnest.dev/ir/v1` document fields with runtime `capabilities`:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `apiVersion` | string | Required. Always `"harnest.dev/ir/v1"` |
+| `digest` | string | Optional. `"sha256:<hex>"` over the canonical IR JSON |
+| `metadata` | object | Optional for nil-root apps. `{name, displayName?, description?}` |
+| `entrypoint` | object | Optional for nil-root apps. `{kind: "agent"|"graph", id}` |
+| `models` | map | Model specs keyed by ID (`provider`, `model`, `apiStyle`, `*Env` refs) |
+| `agents` | map | Agent specs keyed by ID, including subagents referenced via `agents.<id>.subagents` |
+| `graphs` | map | Graph specs with typed `nodes` and `edges` |
+| `tools`, `tasks`, `crons`, `hooks` | map | Declared callable units and hook units with runtime descriptors |
+| `mcpServers` | map | MCP server transport and policy metadata |
+| `skills` | map | Skill metadata and paths |
+| `extensions` | map | Extension manifests, capabilities, and contributed symbols |
+| `sandboxes` | map | Sandbox provider declarations and budgets |
+| `remoteAgents` | map | Remote A2A agent endpoints (`url`, `agentCardUrl`, `headersEnv`) |
+| `dataModels` | map | Structured schema definitions |
+| `runtime` | object | Server, storage, telemetry, permissions, secrets, auth, learning config |
+| `capabilities` | object | Required. Runtime hooks, stores, and providers hosted by the worker |
+
+`capabilities` fields: `phases`, `modelLifecycles`, `sessionStore`,
+`protectedStateKeys`, `assetStore`, `memoryStore`, `durabilityStore`,
+`durabilityCodec` (optional boolean), `customStores`, `credentialProvider`,
+`skillSources`, `httpRoutes`, `outputPolicy` (`{thinking}` or `null`),
+`feedbackConfig` (`{enabled, ttl_seconds?, form?}` or `null`),
+`telemetryExporter`, `resources`, and `sandboxProviders`.
+
+### Mapping to `agent-ir.json`
+
+`agent-ir.json` is a cached, deterministic projection of `describe.app` rather
+than a separate authoring format:
+
+- Every field of `AppDescription` except `capabilities` and `digest` forms the
+  IR document (`apiVersion`, `metadata`, `entrypoint`, `models`, `agents`,
+  `graphs`, `tools`, `tasks`, `crons`, `hooks`, `sandboxes`, `remoteAgents`,
+  `extensions`, `mcpServers`, `skills`, `dataModels`, `runtime`).
+- `digest` is `"sha256:"` followed by the lowercase hex SHA-256 of that IR
+  document encoded as compact UTF-8 JSON with sorted object keys and no HTML
+  escaping.
+- In `sdk/go/harnest`, `AppManifest.Description()` derives `AppDescription`
+  directly from the same `BuildManifest` call that powers `--emit-ir`, so both
+  surfaces share a single source of truth.
+
+### Version and capability negotiation
+
+- Every message remains `"v": 1`. Workers receiving any other version respond
+  with `failed.kind = "unsupported_version"` and `retryable: false`.
+- Workers receiving an unknown `op` respond with
+  `failed.kind = "unsupported_op"` and `retryable: false`.
+- Hosts negotiate by sending `describe.app` first. If an older worker replies
+  with `failed.kind == "unsupported_op"`, the host treats it as a unit-only
+  worker and falls back to `describe`.
+- Capability flags in `capabilities` inform the host which lifecycle phases,
+  model transports, stores, routes, and sandbox providers are served by the
+  worker process.
+
+### Deadlines and cancellation
+
+- `describe` and `describe.app` are pure metadata queries with no model,
+  network, or tool side effects; they must return promptly and never issue
+  reverse `call` frames.
+- For `invoke` and `resume`, hosts pass `ctx.deadline_ms` and enforce the same
+  budget externally. Time spent waiting on reverse `call` replies pauses the
+  deadline on both sides.
+- When stdin closes or the host cancels a call, in-flight reverse calls fail
+  with `kind: "cancelled"` and the worker drains active responses before
+  exiting.
+
+### No secrets in descriptions
+
+`AppDescription` and unit descriptors are logged, cached as `agent-ir.json`,
+and inspected by tooling and UIs. They **must never contain literal secret
+values** (API keys, bearer tokens, private keys, database passwords, or raw
+credential contents). Reference secrets exclusively by environment variable name
+(`apiKeyEnv`, `baseUrlEnv`, `modelEnv`, `headersEnv`, `tokenEnv`, `urlEnv`,
+`jwksUrlEnv`, `endpointEnv`) or `secretRef` bindings.
+
+### Governance: host-mediated ops vs direct egress
+
+- **Host-mediated operations** (every reverse `call` such as `tool.call`,
+  `sandbox.run`, `storage.call`, `asset.*`, `credential.get`, `task.defer`,
+  `ui.emit`, and `approval.request`) traverse the Harnest host boundary. The
+  host enforces pack policy, allow/deny rules, redaction, human approvals,
+  principal scoping, and audit logging before executing them.
+- **Direct egress** from a unit process (arbitrary sockets, HTTP clients, or
+  filesystem access performed directly inside unit code) bypasses host
+  mediation. Under governed packs, direct egress must be restricted by an
+  isolation boundary (container network policy or WASM capability sandbox),
+  and the runtime reports the enforcement level it actually achieved.
+- Packs that require governance coverage must refuse to deploy on an engine or
+  worker configuration that cannot satisfy the declared boundary.

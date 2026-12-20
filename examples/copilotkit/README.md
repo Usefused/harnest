@@ -20,7 +20,7 @@ an existing one), then install the framework dependencies:
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e ".[all]"
+python -m pip install -e ".[all]" ./packages/harnest-adk ./packages/harnest-langgraph
 
 cd examples/copilotkit
 npm ci

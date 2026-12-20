@@ -133,7 +133,7 @@ func scaffoldFolderGuides() map[string]string {
 
 Optional: Yes. Delete this folder if the model does not need authored tools.
 
-Create a starter with ` + "`harnest add tool lookup`" + ` (or ` + "`--lang go|ts|js`" + ` for compiled units).
+Create a starter with ` + "`harnest add tool lookup`" + `.
 Add one @tool callable per public Python file. For example,
 ` + "`tools/lookup.py`" + ` can contain:
 
@@ -147,12 +147,7 @@ def lookup(topic: str) -> str:
     return f"No indexed result for {topic}."
 ` + "```" + `
 
-Non-Python tools live beside Python files in this same folder:
-- **Go (` + "`tools/lookup.go`" + `):** ` + "`package tools`" + ` with ` + "`var Lookup = unit.Tool(...)`" + ` from ` + "`github.com/usefused/harnest/sdk/go/unit`" + ` (no ` + "`main()`" + ` needed; run ` + "`harnest units sync`" + ` for editor support).
-- **TypeScript / JavaScript (` + "`tools/lookup.ts`" + `):** ` + "`export default tool({ ... })`" + ` from ` + "`@harnest/unit`" + `.
-- **Other languages (Rust, Java, etc.):** configure ` + "`spec.units.<language>`" + ` in ` + "`config.yaml`" + ` (` + "`build`" + `, ` + "`artifact`" + `, optional ` + "`command`" + `, ` + "`mode`" + `) for any program speaking the unit protocol (` + "`sdk/protocol/PROTOCOL.md`" + `).
-
-The filename is the tool name; files starting with ` + "`_`" + ` or ` + "`.`" + ` are ignored.
+The filename is the tool module; Harnest discovers the decorated callable.
 `,
 		"tasks": `# Queued tasks
 

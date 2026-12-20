@@ -19,9 +19,12 @@ import (
 const (
 	// maxProtocolLineBytes caps individual NDJSON response frames at 4 MiB to prevent memory exhaustion.
 	maxProtocolLineBytes = 4 * 1024 * 1024
-	// defaultDescribeTimeout bounds compile-time unit discovery via describe.
-	defaultDescribeTimeout = 15 * time.Second
+	// defaultDescribeTimeout bounds compile-time unit discovery via describe and describe.app.
+	defaultDescribeTimeout = 30 * time.Second
 )
+
+// errUnsupportedDescribeOp marks workers that reject describe.app with kind="unsupported_op".
+var errUnsupportedDescribeOp = errors.New("describe.app unsupported")
 
 // UnitDescriptor holds one unit entry returned by a compiled unit program's describe response.
 type UnitDescriptor struct {
@@ -68,9 +71,26 @@ func (d UnitDescriptor) OptionInt(key string) int {
 
 // Describe spawns a compiled unit command in exec mode and returns its protocol v1 unit catalog.
 func Describe(ctx context.Context, command []string, baseDir string, extraEnv map[string]string) ([]UnitDescriptor, error) {
+	units, _, err := runDescribeOp(ctx, command, baseDir, extraEnv, "describe")
+	return units, err
+}
+
+// DescribeApp probes a compiled unit program with describe.app and falls back to describe on unsupported_op.
+func DescribeApp(ctx context.Context, command []string, baseDir string, extraEnv map[string]string) ([]UnitDescriptor, json.RawMessage, error) {
+	units, appRaw, err := runDescribeOp(ctx, command, baseDir, extraEnv, "describe.app")
+	// Older unit-only workers report unsupported_op for describe.app; fall back to plain describe cleanly.
+	if errors.Is(err, errUnsupportedDescribeOp) {
+		units, _, fallbackErr := runDescribeOp(ctx, command, baseDir, extraEnv, "describe")
+		return units, nil, fallbackErr
+	}
+	return units, appRaw, err
+}
+
+// runDescribeOp executes one describe or describe.app probe frame against command in exec mode.
+func runDescribeOp(ctx context.Context, command []string, baseDir string, extraEnv map[string]string, op string) ([]UnitDescriptor, json.RawMessage, error) {
 	resolved, err := ResolveCommand(command, baseDir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	descCtx, cancel := context.WithTimeout(ctx, defaultDescribeTimeout)
 	defer cancel()
@@ -82,55 +102,62 @@ func Describe(ctx context.Context, command []string, baseDir string, extraEnv ma
 	cmd.Env = buildUnitEnv("exec", extraEnv)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	cmd.Stdin = bytes.NewReader([]byte("{\"v\":1,\"id\":\"describe-1\",\"op\":\"describe\"}\n"))
+	probeFrame := fmt.Sprintf("{\"v\":1,\"id\":\"describe-1\",\"op\":%q}\n", op)
+	cmd.Stdin = bytes.NewReader([]byte(probeFrame))
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, fmt.Errorf("procunit describe stdout pipe: %w", err)
+		return nil, nil, fmt.Errorf("procunit describe stdout pipe: %w", err)
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start unit program %q: %w", resolved[0], err)
+		return nil, nil, fmt.Errorf("start unit program %q: %w", resolved[0], err)
 	}
 	raw, readErr := readBoundedAll(stdout, maxProtocolLineBytes)
 	waitErr := cmd.Wait()
 	if readErr != nil {
-		return nil, fmt.Errorf("read describe response: %w", readErr)
+		return nil, nil, fmt.Errorf("read describe response: %w", readErr)
 	}
 	if waitErr != nil && len(bytes.TrimSpace(raw)) == 0 {
-		return nil, fmt.Errorf("unit describe failed: %w (%s)", waitErr, strings.TrimSpace(stderr.String()))
+		return nil, nil, fmt.Errorf("unit describe failed: %w (%s)", waitErr, strings.TrimSpace(stderr.String()))
 	}
-	return parseDescribeResponse(raw)
+	return parseDescribeAppResponse(raw)
 }
 
-// parseDescribeResponse decodes the protocol v1 describe envelope and validates unit entries.
-func parseDescribeResponse(raw []byte) ([]UnitDescriptor, error) {
+// parseDescribeAppResponse decodes a describe or describe.app response envelope, surfacing unsupported_op explicitly.
+func parseDescribeAppResponse(raw []byte) ([]UnitDescriptor, json.RawMessage, error) {
 	line := firstNonEmptyLine(raw)
 	if len(line) == 0 {
-		return nil, fmt.Errorf("unit program emitted empty describe response")
+		return nil, nil, fmt.Errorf("unit program emitted empty describe response")
 	}
 	var env struct {
 		V        int `json:"v"`
 		Describe *struct {
 			Units []UnitDescriptor `json:"units"`
+			App   json.RawMessage  `json:"app"`
 		} `json:"describe"`
 		Failed *struct {
 			Message string `json:"message"`
+			Kind    string `json:"kind"`
 		} `json:"failed"`
 	}
 	if err := json.Unmarshal(line, &env); err != nil {
-		return nil, fmt.Errorf("decode describe JSON: %w", err)
+		return nil, nil, fmt.Errorf("decode describe JSON: %w", err)
 	}
 	// Reject responses whose protocol version does not match v1.
 	if env.V != 1 {
-		return nil, fmt.Errorf("unsupported unit protocol version %d in describe response", env.V)
+		return nil, nil, fmt.Errorf("unsupported unit protocol version %d in describe response", env.V)
 	}
 	if env.Failed != nil {
-		return nil, fmt.Errorf("unit describe failed: %s", env.Failed.Message)
+		// Return sentinel error on unsupported_op so DescribeApp can fall back to plain describe.
+		if env.Failed.Kind == "unsupported_op" {
+			return nil, nil, errUnsupportedDescribeOp
+		}
+		return nil, nil, fmt.Errorf("unit describe failed: %s", env.Failed.Message)
 	}
 	if env.Describe == nil || len(env.Describe.Units) == 0 {
-		return nil, fmt.Errorf("unit program describe returned no units")
+		return nil, nil, fmt.Errorf("unit program describe returned no units")
 	}
-	return env.Describe.Units, nil
+	return env.Describe.Units, env.Describe.App, nil
 }
 
 // firstNonEmptyLine extracts the first non-whitespace NDJSON line from raw output.
@@ -212,10 +239,19 @@ func ensureContainedPath(absBase, candidate string) (string, error) {
 
 // buildUnitEnv constructs subprocess environment preserving host variables and setting HARNEST_UNIT_MODE.
 func buildUnitEnv(mode string, extra map[string]string) []string {
+	return buildUnitEnvWithPermissions(mode, extra, nil)
+}
+
+// buildUnitEnvWithPermissions constructs subprocess environment respecting optional Permissions scoping.
+func buildUnitEnvWithPermissions(mode string, extra map[string]string, perms *Permissions) []string {
 	merged := map[string]string{}
-	for _, kv := range os.Environ() {
-		if k, v, ok := strings.Cut(kv, "="); ok {
-			merged[k] = v
+	// Inherit host environment variables unless denied or filtered by Permissions.
+	if perms == nil || !perms.DenyAllEnv {
+		allowed := buildEnvAllowSet(perms)
+		for _, kv := range os.Environ() {
+			if k, v, ok := strings.Cut(kv, "="); ok && (allowed == nil || allowed[k]) {
+				merged[k] = v
+			}
 		}
 	}
 	for k, v := range extra {
@@ -227,6 +263,20 @@ func buildUnitEnv(mode string, extra map[string]string) []string {
 		out = append(out, k+"="+v)
 	}
 	return out
+}
+
+// buildEnvAllowSet builds a lookup set when Permissions restricts inherited host env keys.
+func buildEnvAllowSet(perms *Permissions) map[string]bool {
+	if perms == nil || len(perms.AllowedEnv) == 0 {
+		return nil
+	}
+	set := make(map[string]bool, len(perms.AllowedEnv))
+	for _, key := range perms.AllowedEnv {
+		if trimmed := strings.TrimSpace(key); trimmed != "" {
+			set[trimmed] = true
+		}
+	}
+	return set
 }
 
 // readBoundedAll reads up to limit bytes from r, failing if the stream exceeds limit.

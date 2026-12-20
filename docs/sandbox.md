@@ -85,11 +85,13 @@ provider integration; it does not weaken the runtime capability validation.
 
 ## Provider execution boundary
 
-Core Harnest does not ship a container daemon client or a built-in container
-factory. `Sandbox.provider()` is the provider-neutral declaration boundary, and
-Harnest Extensions own their SDK dependency, configuration helper, isolation
-mechanism, and provider-specific conformance tests. Extensions return the same
-`SandboxRequest` / `SandboxResult` contract to both frameworks.
+The Python runtime does not ship a container daemon client or a built-in container
+factory. In the native Go runtime, `internal/goruntime/sandbox.DockerExecutor`
+provides a built-in executor that runs commands via the `docker` CLI with IR
+limits and file staging. `Sandbox.provider()` is the provider-neutral declaration
+boundary, and Harnest Extensions own their SDK dependency, configuration helper,
+isolation mechanism, and provider-specific conformance tests. Extensions return
+the same `SandboxRequest` / `SandboxResult` contract to both frameworks.
 
 - `SandboxBudget` is a portable resource request. A provider must translate it
   into controls it genuinely enforces and fail when it cannot satisfy the

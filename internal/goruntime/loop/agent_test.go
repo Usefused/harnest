@@ -237,7 +237,6 @@ func TestGuardrailsMaxStepsTokensAndDoomLoop(t *testing.T) {
 // TestApprovalAndClientToolSuspendResume verifies checkpointing and Resume across approval and client tools.
 func TestApprovalAndClientToolSuspendResume(t *testing.T) {
 	memStore := store.NewMemoryStore()
-	always := "always"
 	mock := &scriptedLLM{
 		steps: []llm.StreamResult{
 			{ToolCalls: []llm.ToolCall{{ID: "ap1", Name: "refund", Arguments: map[string]any{"amount": 50}}}},
@@ -252,7 +251,7 @@ func TestApprovalAndClientToolSuspendResume(t *testing.T) {
 		Tools: map[string]ToolBinding{
 			"refund": {
 				Schema:  contract.ToolSchema{Name: "refund"},
-				Options: &agentir.ToolOptionsSpec{Approval: &always},
+				Options: &agentir.ToolOptionsSpec{Approval: agentir.StringApproval("Confirm refund")},
 				Executor: funcExecutor(func(_ context.Context, _ contract.ToolCallRequest) (contract.ToolCallResult, error) {
 					return contract.ToolCallResult{Output: "refunded"}, nil
 				}),
@@ -264,14 +263,29 @@ func TestApprovalAndClientToolSuspendResume(t *testing.T) {
 		},
 	})
 
+	assertApprovalThenClientResume(t, agent)
+}
+
+// assertApprovalThenClientResume verifies approval prompt suspension, client_tool handoff, and final completion.
+func assertApprovalThenClientResume(t *testing.T, agent *Agent) {
+	t.Helper()
 	r1, err := agent.Run(context.Background(), contract.RunRequest{RunID: "run1", SessionID: "sess1", Input: "refund"}, nil)
 	if err != nil || r1.Status != contract.StatusSuspended || r1.Suspend.Reason != "approval" {
 		t.Fatalf("expected approval suspend, got %+v err=%v", r1, err)
 	}
+	if r1.Suspend.Message != "Confirm refund" {
+		t.Fatalf("expected custom approval prompt, got %q", r1.Suspend.Message)
+	}
+	assertClientToolThenDone(t, agent, r1.Suspend.ContinuationID)
+}
+
+// assertClientToolThenDone resumes past approval into client_tool suspension and verifies final completion.
+func assertClientToolThenDone(t *testing.T, agent *Agent, aprContID string) {
+	t.Helper()
 	r2, err := agent.Resume(context.Background(), contract.ResumeRequest{
 		RunID:          "run1",
 		SessionID:      "sess1",
-		ContinuationID: r1.Suspend.ContinuationID,
+		ContinuationID: aprContID,
 		Reason:         "approval",
 		Payload:        map[string]any{"approved": true},
 	}, nil)
@@ -378,7 +392,6 @@ func TestApprovalBypassRejectionAndOnDenyEndRun(t *testing.T) {
 
 // newDualFlaggedTestAgent constructs an agent whose tool requires both approval (onDeny=end_run) and client execution.
 func newDualFlaggedTestAgent(mem *store.MemoryStore) (*Agent, *bool) {
-	always := "always"
 	endRun := "end_run"
 	var executed bool
 	agent, _ := NewAgent(Config{
@@ -391,7 +404,7 @@ func newDualFlaggedTestAgent(mem *store.MemoryStore) (*Agent, *bool) {
 		Tools: map[string]ToolBinding{
 			"danger": {
 				Schema:  contract.ToolSchema{Name: "danger"},
-				Options: &agentir.ToolOptionsSpec{Approval: &always, OnDeny: &endRun, ClientTool: true},
+				Options: &agentir.ToolOptionsSpec{Approval: agentir.StringApproval("Approve danger"), OnDeny: &endRun, ClientTool: true},
 				Executor: funcExecutor(func(_ context.Context, _ contract.ToolCallRequest) (contract.ToolCallResult, error) {
 					executed = true
 					return contract.ToolCallResult{Output: "boom"}, nil

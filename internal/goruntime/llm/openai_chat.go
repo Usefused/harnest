@@ -23,14 +23,14 @@ type chatAccumulator struct {
 
 // streamOpenAIChat invokes the OpenAI Chat Completions API over SSE and aggregates the turn result.
 func streamOpenAIChat(ctx context.Context, hc *http.Client, req StreamRequest, emit contract.EmitFunc) (StreamResult, error) {
-	body, err := buildChatPayload(req)
-	// Fail before entering retry loop when payload serialization fails.
-	if err != nil {
-		return StreamResult{}, err
-	}
 	endpoint := joinURL(req.Model.BaseURL, "/chat/completions")
 	resp, err := doWithRetry(ctx, hc, req.Model, func() (*http.Request, error) {
-		return newJSONRequest(endpoint, req.Model.APIKey, body)
+		httpReq, reqErr := newJSONRequest(endpoint, req.Model.APIKey, req.Model.Headers, nil)
+		// Abort immediately if request URL or headers fail validation.
+		if reqErr != nil {
+			return nil, reqErr
+		}
+		return finalizeRequestWithLifecycle(ctx, req.Model, httpReq, buildChatPayloadMap(req))
 	})
 	// Propagate terminal HTTP or context errors to the turn loop.
 	if err != nil {
@@ -50,8 +50,8 @@ func streamOpenAIChat(ctx context.Context, hc *http.Client, req StreamRequest, e
 	return acc.result(), nil
 }
 
-// buildChatPayload translates a canonical StreamRequest into OpenAI Chat Completions JSON.
-func buildChatPayload(req StreamRequest) ([]byte, error) {
+// buildChatPayloadMap translates a canonical StreamRequest into an OpenAI Chat Completions JSON map.
+func buildChatPayloadMap(req StreamRequest) map[string]any {
 	payload := map[string]any{
 		"model":          req.Model.Model,
 		"messages":       convertChatMessages(req.Instructions, req.Messages),
@@ -62,8 +62,19 @@ func buildChatPayload(req StreamRequest) ([]byte, error) {
 	if len(req.Tools) > 0 {
 		payload["tools"] = convertChatTools(req.Tools)
 	}
+	// Wire structured JSON Schema output into OpenAI Chat response_format when declared.
+	if len(req.OutputSchema) > 0 {
+		payload["response_format"] = map[string]any{
+			"type": "json_schema",
+			"json_schema": map[string]any{
+				"name":   "output",
+				"schema": req.OutputSchema,
+				"strict": true,
+			},
+		}
+	}
 	applyChatGeneration(payload, req.Model)
-	return json.Marshal(payload)
+	return payload
 }
 
 // applyChatGeneration copies sampling and reasoning effort parameters into the Chat payload.
@@ -80,9 +91,23 @@ func applyChatGeneration(payload map[string]any, cfg ModelConfig) {
 	if cfg.TopP != nil {
 		payload["top_p"] = *cfg.TopP
 	}
-	// Attach reasoning_effort when configured for reasoning-capable models.
+	applyChatReasoning(payload, cfg)
+}
+
+// applyChatReasoning maps ReasoningEffort or tri-state EffectiveThinking onto Chat reasoning_effort.
+func applyChatReasoning(payload map[string]any, cfg ModelConfig) {
+	// Attach explicit reasoning_effort when configured for reasoning-capable models.
 	if cfg.ReasoningEffort != "" {
 		payload["reasoning_effort"] = cfg.ReasoningEffort
+		return
+	}
+	// Honor tri-state thinking flags so explicit false disables reasoning on Chat Completions models.
+	if eff := cfg.EffectiveThinking(); eff != nil {
+		effort := "none"
+		if *eff {
+			effort = "medium"
+		}
+		payload["reasoning_effort"] = effort
 	}
 }
 
@@ -109,9 +134,16 @@ func convertSingleChatMessage(msg contract.Message) map[string]any {
 	if role == "" {
 		role = "user"
 	}
+	var content any = messageText(msg)
+	// Tool outputs stay plain strings in Chat Completions; user/assistant messages may carry multimodal arrays.
+	if role == "tool" {
+		content = formatToolMessageText(msg)
+	} else if hasMultimodalParts(msg) {
+		content = convertChatParts(msg.Content)
+	}
 	item := map[string]any{
 		"role":    role,
-		"content": messageText(msg),
+		"content": content,
 	}
 	// Attach tool_call_id on tool result messages.
 	if role == "tool" && msg.ToolCallID != "" {
@@ -122,6 +154,79 @@ func convertSingleChatMessage(msg contract.Message) map[string]any {
 		item["tool_calls"] = encodeChatToolCalls(calls)
 	}
 	return item
+}
+
+// convertChatParts encodes canonical ContentParts into OpenAI Chat Completions content blocks.
+func convertChatParts(parts []contract.ContentPart) []map[string]any {
+	out := make([]map[string]any, 0, len(parts))
+	for _, part := range parts {
+		if part.Type == "tool_call" {
+			continue
+		}
+		if item, ok := chatContentPart(part); ok {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+// chatContentPart maps a single ContentPart into an OpenAI Chat Completions content object.
+func chatContentPart(part contract.ContentPart) (map[string]any, bool) {
+	if isTextPart(part) {
+		if part.Text == "" {
+			return nil, false
+		}
+		return map[string]any{"type": "text", "text": part.Text}, true
+	}
+	switch part.Type {
+	case "image":
+		return chatImagePart(part), true
+	case "audio":
+		return chatAudioPart(part), true
+	case "file":
+		return chatFilePart(part), true
+	case "video":
+		return map[string]any{"type": "text", "text": formatMediaPlaceholder("video", part)}, true
+	case "data":
+		return map[string]any{"type": "text", "text": marshalDataPart(part.Data)}, true
+	case "asset_ref":
+		return map[string]any{"type": "text", "text": formatAssetRef(part)}, true
+	default:
+		return nil, false
+	}
+}
+
+// chatImagePart serializes an image ContentPart for Chat Completions.
+func chatImagePart(part contract.ContentPart) map[string]any {
+	if ref := urlOrDataURI(part, "image/png"); ref != "" {
+		return map[string]any{"type": "image_url", "image_url": map[string]any{"url": ref}}
+	}
+	return map[string]any{"type": "text", "text": formatMediaPlaceholder("image", part)}
+}
+
+// chatAudioPart serializes an audio ContentPart for Chat Completions.
+func chatAudioPart(part contract.ContentPart) map[string]any {
+	if part.Base64 != "" {
+		return map[string]any{
+			"type": "input_audio",
+			"input_audio": map[string]any{
+				"data":   part.Base64,
+				"format": audioFormat(part.MimeType),
+			},
+		}
+	}
+	return map[string]any{"type": "text", "text": formatMediaPlaceholder("audio", part)}
+}
+
+// chatFilePart serializes a file ContentPart for Chat Completions.
+func chatFilePart(part contract.ContentPart) map[string]any {
+	if part.URL != "" {
+		return map[string]any{"type": "file", "file": map[string]any{"filename": part.Filename, "file_url": part.URL}}
+	}
+	if dataURI := urlOrDataURI(part, "application/octet-stream"); dataURI != "" {
+		return map[string]any{"type": "file", "file": map[string]any{"filename": part.Filename, "file_data": dataURI}}
+	}
+	return map[string]any{"type": "text", "text": formatMediaPlaceholder("file", part)}
 }
 
 // encodeChatToolCalls formats canonical ToolCalls into OpenAI Chat assistant tool_calls objects.

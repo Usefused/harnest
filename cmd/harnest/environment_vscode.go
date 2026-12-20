@@ -8,9 +8,40 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 const vscodeInterpreterKey = "python.defaultInterpreterPath"
+
+// followManagedVSCodeInterpreter only moves an existing Harnest selection during automatic syncs.
+func followManagedVSCodeInterpreter(project, python string) {
+	directory := filepath.Join(project, ".vscode")
+	if info, err := os.Lstat(directory); err != nil || !info.IsDir() {
+		return
+	}
+	contents, _, err := readVSCodeSettings(filepath.Join(directory, "settings.json"))
+	if err != nil {
+		return
+	}
+	masked, err := maskVSCodeComments(contents)
+	if err != nil {
+		return
+	}
+	var settings map[string]json.RawMessage
+	if json.Unmarshal(maskVSCodeTrailingCommas(masked), &settings) != nil {
+		return
+	}
+	var current string
+	if json.Unmarshal(settings[vscodeInterpreterKey], &current) != nil {
+		return
+	}
+	relative, ok := strings.CutPrefix(current, "${workspaceFolder}/.harnest/environments/")
+	slot := filepath.Dir(filepath.Dir(filepath.FromSlash(relative)))
+	if ok && managedEnvironmentName(slot) && relative == filepath.ToSlash(runtimePythonPath(slot)) {
+		// Editor preferences are optional. A read-only settings file must never block a command.
+		_, _ = syncVSCodeInterpreterSettings(project, python)
+	}
+}
 
 // syncVSCodeInterpreterSettings records the explicitly synchronized interpreter, independently of .venv.
 func syncVSCodeInterpreterSettings(project, python string) (string, error) {

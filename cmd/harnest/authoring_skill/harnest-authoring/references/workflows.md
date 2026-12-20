@@ -22,18 +22,22 @@ identify any remaining non-writable or unrelated command collision.
 ## Initialize and inspect
 
 ```bash
+harnest init support-agent                          # default: Python ADK (agent.py)
 harnest init support-agent --framework adk
 harnest init support-graph --framework langgraph
 harnest init direct-graph --framework langgraph --mode advanced
+harnest init loop-agent --framework harnest         # beta Go loop: config.yaml + instructions.md, no agent.py
+harnest init loop-go --framework harnest --lang go  # beta Go loop with agent.go + go.mod
 harnest init minimal-agent --framework adk --minimal
 cd minimal-agent
 harnest add subagent researcher
 harnest add tool customer-lookup
 harnest init example-agent --framework adk --example
-harnest env sync support-agent
 harnest doctor
 ```
 
+`init` and `upgrade --apply` sync the runtime environment and lock for Python projects.
+Use `env sync` to retry failed installs or after changing dependencies.
 `init` refuses a non-empty destination. Treat generated source as editable
 starter material; treat `.harnest/` as disposable build output. Use `--minimal`
 to create only runnable core files. Add a named `tool`, `subagent`, `task`,
@@ -79,7 +83,7 @@ CI, use `harnest env sync AGENT_DIR --profile development --frozen` before
 ordinary tests, or use the eval profile before `test --evals`, to reject lock drift.
 
 Before editing an existing project, inspect `config.yaml`, any legacy `server.yaml`,
-`agent.py`, `instructions.md`, `agent-card.yaml`, and only the resource folders
+`agent.go` or `agent.py` (when present), `instructions.md`, `agent-card.yaml`, and only the resource folders
 relevant to the request. Preserve unrelated user changes. If multiple resources need the
 same ordinary Python implementation, add it once under root `lib/` and import
 it below `harnest.lib`; do not turn a helper into a discovered resource.

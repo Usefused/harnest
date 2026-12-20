@@ -130,8 +130,8 @@ func rejectCompilerOwnedRequirement(requirement, source string, owned map[string
 // agent, which authored projects may not also declare. A plugin framework's
 // adapter package is owned by spec.framework.package.
 func compilerOwnedDistributions(selected engine.AgentFramework) (map[string]struct{}, error) {
-	// Native Go bundles use the built-in harnest runtime rather than a Python framework catalogue entry.
-	if selected.EffectiveName() == nativeFrameworkName {
+	// Loop engine bundles use the built-in Go runtime rather than a Python framework catalogue entry.
+	if selected.IsLoopEngine() {
 		return allCompilerOwnedDistributions(), nil
 	}
 	if err := frameworks.ValidateSelection(selected.Name, selected.Package); err != nil {
@@ -148,6 +148,8 @@ func compilerOwnedDistributions(selected engine.AgentFramework) (map[string]stru
 func allCompilerOwnedDistributions() map[string]struct{} {
 	owned := map[string]struct{}{"harnest": {}}
 	for _, framework := range frameworks.All() {
+		// A project pin could otherwise replace the companion matched to this SDK.
+		owned[normalizedRequirementName("harnest-"+framework.InstallExtra)] = struct{}{}
 		requirements := append(framework.RuntimeRequirements(), framework.MCPRequirements...)
 		for _, requirement := range requirements {
 			owned[normalizedRequirementName(requirement)] = struct{}{}

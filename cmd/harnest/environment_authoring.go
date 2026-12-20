@@ -587,7 +587,7 @@ func (a *application) runAuthoringUVInstall(
 // authoringInstallArguments builds the single uv pip install invocation for a pack or extension workspace.
 func authoringInstallArguments(python, wheelPath string, plan authoringDependencyPlan) []string {
 	wheelSpec := fmt.Sprintf("harnest[%s] @ %s", strings.Join(plan.extras, ","), runtimeWheelURI(wheelPath))
-	arguments := []string{"pip", "install", "--python", python, wheelSpec}
+	arguments := withAdapterWheels(wheelPath, "pip", "install", "--python", python, wheelSpec)
 	for _, pkg := range plan.packages {
 		// Install local package directories editably, local wheels directly, and PyPI specs verbatim.
 		switch {

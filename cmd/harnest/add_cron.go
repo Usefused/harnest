@@ -30,16 +30,19 @@ Use --dynamic to set the schedule later with harnest.cron.create.`,
 			}
 			// Validate fixed schedules up front before writing any scaffold file.
 			if !dynamic {
+				// Reject malformed five-column cron expressions before scaffolding files.
 				if err := engine.ValidateCronSchedule(schedule); err != nil {
 					return fmt.Errorf("--schedule: %w", err)
 				}
 			}
-			scaffold, err := cronScaffold(schedule, dynamic, language)
+			resolvedLang := resolveDefaultUnitLanguage(command, project, language)
+			scaffold, err := cronScaffoldForProject(project, schedule, dynamic, resolvedLang)
 			// Reject invalid --lang or --dynamic combinations before writing files.
 			if err != nil {
 				return err
 			}
 			created, name, err := addUnitResource(command.OutOrStdout(), project, arguments[0], scaffold)
+			// Abort on project validation or duplicate cron unit collisions.
 			if err != nil {
 				return err
 			}
@@ -56,8 +59,23 @@ Use --dynamic to set the schedule later with harnest.cron.create.`,
 	command.Flags().StringVar(&project, "project", ".", "Harnest agent root containing config.yaml")
 	command.Flags().StringVar(&schedule, "schedule", "0 9 * * *", "five-column UTC cron expression")
 	command.Flags().BoolVar(&dynamic, "dynamic", false, "create a target without a fixed schedule")
-	command.Flags().StringVar(&language, "lang", "python", "unit language: python, go, ts, or js")
+	command.Flags().StringVar(&language, "lang", "python", "unit language: python, go, ts, js, yaml, or wasm")
 	return command
+}
+
+// cronScaffoldForProject enables yaml and wasm cron scaffolds on native Go bundles without altering Python behavior.
+func cronScaffoldForProject(project, schedule string, dynamic bool, language string) (agentResourceScaffold, error) {
+	if language == "yaml" || language == "wasm" {
+		if !isNativeProjectRoot(project) {
+			return agentResourceScaffold{}, fmt.Errorf("--lang %s is only supported for native Go (harnest) bundles", language)
+		}
+		if dynamic {
+			return agentResourceScaffold{}, fmt.Errorf("--dynamic is only available for Python cron jobs; give a --schedule")
+		}
+		base := agentResourceScaffold{Kind: "cron", Directory: "cron"}
+		return nativeScaffoldForLanguage(base, language)
+	}
+	return cronScaffold(schedule, dynamic, language)
 }
 
 // cronScaffold selects the Python or compiled-language cron scaffold template.

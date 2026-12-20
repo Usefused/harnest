@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
-
-	"harnest.dev/harnest/internal/frameworks"
 )
 
 // ValidateDeep checks structural, cross-reference, graph, and runtime invariants on a Document.
@@ -24,35 +22,33 @@ func (d *Document) ValidateDeep() error {
 	if err := d.Validate(); err != nil {
 		return err
 	}
-	// Validate model provider and generation settings before agent references.
-	if err := validateModelsDeep(d.Models); err != nil {
-		return err
+	return d.validateEntitiesDeep()
+}
+
+// validateEntitiesDeep runs each domain validator in dependency order to keep ValidateDeep concise.
+func (d *Document) validateEntitiesDeep() error {
+	validators := []func() error{
+		func() error { return validateModelsDeep(d.Models) },
+		func() error { return validateDataModelsDeep(d.DataModels) },
+		func() error { return validateSandboxesDeep(d.Sandboxes) },
+		func() error { return validateRemoteAgentsDeep(d.RemoteAgents) },
+		func() error { return validateExtensionsDeep(d.Extensions) },
+		func() error { return validateHookUnitsDeep(d.Hooks) },
+		func() error { return validateTasksDeep(d.Tasks) },
+		func() error { return validateCronsDeep(d) },
+		func() error { return validateAgentsDeep(d) },
+		func() error { return validateGraphsDeep(d) },
+		func() error { return validateToolsDeep(d.Tools) },
+		func() error { return validateMCPServersDeep(d.MCPServers) },
+		func() error { return validateSkillsDeep(d.Skills) },
+		func() error { return validateRuntimeDeep(d) },
 	}
-	// Validate agent definitions, tool/MCP/skill/subagent links, hooks, and loop bounds.
-	if err := validateAgentsDeep(d); err != nil {
-		return err
+	for _, fn := range validators {
+		if err := fn(); err != nil {
+			return err
+		}
 	}
-	// Validate graph topology, node references, join constraints, and reachability.
-	if err := validateGraphsDeep(d); err != nil {
-		return err
-	}
-	// Validate tool runtimes and execution options.
-	if err := validateToolsDeep(d.Tools); err != nil {
-		return err
-	}
-	// Validate MCP server transports and tool filters.
-	if err := validateMCPServersDeep(d.MCPServers); err != nil {
-		return err
-	}
-	// Validate progressive-disclosure skill paths and resource lists.
-	if err := validateSkillsDeep(d.Skills); err != nil {
-		return err
-	}
-	// Validate external loop frameworks and transport endpoints.
-	if err := validateExternalLoopsDeep(d.ExternalLoops); err != nil {
-		return err
-	}
-	return validateRuntimeDeep(d)
+	return nil
 }
 
 // validateModelsDeep checks every declared model endpoint specification.
@@ -81,18 +77,25 @@ func validateModelSpec(id string, spec ModelSpec) error {
 	default:
 		return fmt.Errorf("model %q: unsupported apiStyle %q", id, spec.APIStyle)
 	}
-	if err := validateModelLimits(id, spec.Generation, spec.Retry); err != nil {
-		return err
-	}
-	return nil
+	return validateModelLimits(id, spec)
 }
 
-// validateModelLimits validates optional generation and retry bounds for a model.
-func validateModelLimits(id string, gen *GenerationSpec, retry *RetrySpec) error {
+// validateModelLimits validates optional thinking budget, generation, and retry bounds for a model.
+func validateModelLimits(id string, spec ModelSpec) error {
+	// Disallow negative thinking token budgets while permitting 0 to explicitly cap reasoning off.
+	if spec.ThinkingBudget != nil && *spec.ThinkingBudget < 0 {
+		return fmt.Errorf("model %q: thinkingBudget must be >= 0", id)
+	}
+	gen := spec.Generation
 	// Enforce positive token caps when generation overrides are supplied.
 	if gen != nil && gen.MaxOutputTokens != nil && *gen.MaxOutputTokens < 1 {
 		return fmt.Errorf("model %q: generation.maxOutputTokens must be >= 1", id)
 	}
+	return validateModelRetry(id, spec.Retry)
+}
+
+// validateModelRetry validates optional retry attempt count and initial backoff duration.
+func validateModelRetry(id string, retry *RetrySpec) error {
 	if retry == nil {
 		return nil
 	}
@@ -107,37 +110,302 @@ func validateModelLimits(id string, gen *GenerationSpec, retry *RetrySpec) error
 	return nil
 }
 
-// validateAgentsDeep checks each agent's fields, references, hooks, loop bounds, and subagent DAG.
+// validateDataModelsDeep verifies declared JSON Schema data models have non-blank names and objects.
+func validateDataModelsDeep(models map[string]map[string]any) error {
+	for id, schema := range models {
+		// Reject blank schema identifiers or nil schema objects.
+		if strings.TrimSpace(id) == "" {
+			return fmt.Errorf("dataModel name must be non-empty")
+		}
+		if schema == nil {
+			return fmt.Errorf("dataModel %q: schema must be a non-null object", id)
+		}
+	}
+	return nil
+}
+
+// validateSandboxesDeep checks every sandbox profile and optional resource budget.
+func validateSandboxesDeep(sandboxes map[string]SandboxSpec) error {
+	for id, sb := range sandboxes {
+		// Require sandbox name and provider so runtime adapters can resolve isolation policy.
+		if strings.TrimSpace(sb.Name) == "" || strings.TrimSpace(sb.Provider) == "" {
+			return fmt.Errorf("sandbox %q: name and provider must be non-empty", id)
+		}
+		if err := validateOptionalPositiveInt("sandbox "+id+".timeoutSeconds", sb.TimeoutSeconds); err != nil {
+			return err
+		}
+		// Reject non-positive output byte caps when configured.
+		if sb.MaxOutputBytes != nil && *sb.MaxOutputBytes < 1 {
+			return fmt.Errorf("sandbox %q: maxOutputBytes must be >= 1", id)
+		}
+		if err := validateSandboxBudget(id, sb.Budget); err != nil {
+			return err
+		}
+		if err := validateSandboxNetwork(id, sb.Network); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateSandboxNetwork validates structured sandbox egress hosts and port numbers when provided.
+func validateSandboxNetwork(id string, net *SandboxNetworkPolicySpec) error {
+	if net == nil {
+		return nil
+	}
+	// Reject blank host entries inside sandbox network allowlists.
+	if err := validateNonBlankList("sandbox "+id+".network.allowedHosts", net.AllowedHosts); err != nil {
+		return err
+	}
+	for _, port := range net.AllowedPorts {
+		// Enforce valid TCP/UDP port numbers for outbound allowlist rules.
+		if port < 1 || port > 65535 {
+			return fmt.Errorf("sandbox %q: network.allowedPorts entry %d must be in [1, 65535]", id, port)
+		}
+	}
+	return nil
+}
+
+// validateSandboxBudget ensures all configured sandbox resource limits are positive.
+func validateSandboxBudget(id string, b *SandboxBudgetSpec) error {
+	if b == nil {
+		return nil
+	}
+	// Enforce strictly positive CPU share when specified.
+	if b.CPU != nil && *b.CPU <= 0 {
+		return fmt.Errorf("sandbox %q: budget.cpu must be > 0", id)
+	}
+	if b.MemoryBytes != nil && *b.MemoryBytes < 1 {
+		return fmt.Errorf("sandbox %q: budget.memoryBytes must be >= 1", id)
+	}
+	if b.PIDs != nil && *b.PIDs < 1 {
+		return fmt.Errorf("sandbox %q: budget.pids must be >= 1", id)
+	}
+	if b.ScratchBytes != nil && *b.ScratchBytes < 1 {
+		return fmt.Errorf("sandbox %q: budget.scratchBytes must be >= 1", id)
+	}
+	return nil
+}
+
+// validateRemoteAgentsDeep verifies every remote A2A agent endpoint and timeout.
+func validateRemoteAgentsDeep(remotes map[string]RemoteAgentSpec) error {
+	for id, remote := range remotes {
+		// Require non-empty name for subagent and graph node routing.
+		if strings.TrimSpace(remote.Name) == "" {
+			return fmt.Errorf("remoteAgent %q: name must be non-empty", id)
+		}
+		if err := validateHTTPOrTemplateURL("remoteAgent "+id, remote.URL); err != nil {
+			return err
+		}
+		if err := validateOptionalPositiveInt("remoteAgent "+id+".timeoutSeconds", remote.TimeoutSeconds); err != nil {
+			return err
+		}
+		// Reject blank host patterns inside remote A2A allowedHosts.
+		if err := validateNonBlankList("remoteAgent "+id+".allowedHosts", remote.AllowedHosts); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateExtensionsDeep verifies discovered extension metadata contains required identity fields.
+func validateExtensionsDeep(exts map[string]ExtensionSpec) error {
+	for id, ext := range exts {
+		// Require name, version, and relative bundle path for extension diagnostics.
+		if strings.TrimSpace(ext.Name) == "" || strings.TrimSpace(ext.Version) == "" || strings.TrimSpace(ext.Path) == "" {
+			return fmt.Errorf("extension %q: name, version, and path must be non-empty", id)
+		}
+	}
+	return nil
+}
+
+// validateHookUnitsDeep verifies every private hook unit runtime and optional timeout.
+func validateHookUnitsDeep(hooks map[string]HookUnitSpec) error {
+	for id, h := range hooks {
+		// Require non-empty hook name for lifecycle registration lookups.
+		if strings.TrimSpace(h.Name) == "" {
+			return fmt.Errorf("hook %q: name must be non-empty", id)
+		}
+		if err := validateUnitRuntime("hook", id, h.Runtime); err != nil {
+			return err
+		}
+		if err := validateOptionalPositiveInt("hook "+id+".timeoutSeconds", h.TimeoutSeconds); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateTasksDeep verifies every background task unit runtime, retry cap, and timeout.
+func validateTasksDeep(tasks map[string]TaskSpec) error {
+	for id, task := range tasks {
+		// Require non-empty task name for queue dispatch.
+		if strings.TrimSpace(task.Name) == "" {
+			return fmt.Errorf("task %q: name must be non-empty", id)
+		}
+		if err := validateUnitRuntime("task", id, task.Runtime); err != nil {
+			return err
+		}
+		if err := validateRetryBounds("task "+id, task.MaxRetries, task.TimeoutSeconds); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateCronsDeep verifies every UTC cron schedule targets either a declared task or inline runtime.
+func validateCronsDeep(d *Document) error {
+	for id, cron := range d.Crons {
+		if err := validateCronSpec(d, id, cron); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateCronSpec checks identity, 5-field schedule syntax, target binding, and limits on one CronSpec.
+func validateCronSpec(d *Document, id string, cron CronSpec) error {
+	// Require non-empty cron name and strict 5-column cron schedule expression.
+	if strings.TrimSpace(cron.Name) == "" {
+		return fmt.Errorf("cron %q: name must be non-empty", id)
+	}
+	if len(strings.Fields(cron.Schedule)) != 5 {
+		return fmt.Errorf("cron %q: schedule %q must contain 5 whitespace-separated fields", id, cron.Schedule)
+	}
+	if err := validateCronTarget(d, id, cron); err != nil {
+		return err
+	}
+	return validateRetryBounds("cron "+id, cron.MaxRetries, cron.TimeoutSeconds)
+}
+
+// validateCronTarget verifies a cron job references a declared task or provides a valid runtime.
+func validateCronTarget(d *Document, id string, cron CronSpec) error {
+	taskRef := strings.TrimSpace(derefString(cron.Task))
+	hasTask := taskRef != ""
+	hasRuntime := cron.Runtime != nil
+	// Require at least one execution target so scheduled ticks can dispatch work.
+	if !hasTask && !hasRuntime {
+		return fmt.Errorf("cron %q: must specify task or runtime", id)
+	}
+	// Resolve named task targets against d.Tasks when supplied.
+	if hasTask {
+		if _, ok := d.Tasks[taskRef]; !ok {
+			return fmt.Errorf("cron %q: references unknown task %q", id, taskRef)
+		}
+	}
+	if hasRuntime {
+		return validateUnitRuntime("cron", id, *cron.Runtime)
+	}
+	return nil
+}
+
+// validateRetryBounds checks shared retry count (0..100) and positive timeout invariants.
+func validateRetryBounds(label string, maxRetries, timeoutSeconds *int) error {
+	// Match schemas/agent-ir.schema.json bounds for task/cron maxRetries.
+	if maxRetries != nil && (*maxRetries < 0 || *maxRetries > 100) {
+		return fmt.Errorf("%s: maxRetries must be in [0, 100]", label)
+	}
+	return validateOptionalPositiveInt(label+".timeoutSeconds", timeoutSeconds)
+}
+
+// validateOptionalPositiveInt fails when an optional integer pointer is explicitly less than 1.
+func validateOptionalPositiveInt(label string, val *int) error {
+	if val != nil && *val < 1 {
+		return fmt.Errorf("%s must be >= 1", label)
+	}
+	return nil
+}
+
+// validateAgentsDeep checks each agent's fields, references, hooks, loop bounds, and local subagent DAG.
 func validateAgentsDeep(d *Document) error {
 	for id, agent := range d.Agents {
-		// Require non-empty agent name for logs and tool attribution.
-		if strings.TrimSpace(agent.Name) == "" {
-			return fmt.Errorf("agent %q: name must be non-empty", id)
-		}
-		if err := validateAgentHistory(id, agent.History); err != nil {
-			return err
-		}
-		if err := validateAgentInstruction(id, agent.Instruction); err != nil {
-			return err
-		}
-		if err := validateAgentRefs(d, id, agent); err != nil {
-			return err
-		}
-		if err := validateAgentHooks(id, agent.Hooks); err != nil {
-			return err
-		}
-		if err := validateAgentLoop(id, agent.Loop); err != nil {
+		if err := validateSingleAgent(d, id, agent); err != nil {
 			return err
 		}
 	}
 	return validateSubagentCycles(d.Agents)
 }
 
+// validateSingleAgent checks all invariants on one AgentSpec entry.
+func validateSingleAgent(d *Document, id string, agent AgentSpec) error {
+	// Require non-empty agent name for logs and tool attribution.
+	if strings.TrimSpace(agent.Name) == "" {
+		return fmt.Errorf("agent %q: name must be non-empty", id)
+	}
+	if err := validateAgentHistory(id, agent.History); err != nil {
+		return err
+	}
+	if err := validateAgentInstruction(id, agent.Instruction); err != nil {
+		return err
+	}
+	if err := validateAgentRefs(d, id, agent); err != nil {
+		return err
+	}
+	if err := validateAgentHooks(d, id, agent.Hooks); err != nil {
+		return err
+	}
+	if err := validateAgentLoop(id, agent.Loop); err != nil {
+		return err
+	}
+	if err := validateTokenPolicy(id, agent.TokenPolicy); err != nil {
+		return err
+	}
+	if err := validateSkillSelection(id, agent.SkillSelection); err != nil {
+		return err
+	}
+	return validateOutputPolicy(id, agent.OutputPolicy)
+}
+
+// validateTokenPolicy ensures optional per-agent token budgets and truncation limits are strictly positive.
+func validateTokenPolicy(id string, pol *TokenPolicySpec) error {
+	if pol == nil {
+		return nil
+	}
+	if err := validateOptionalPositiveInt("agent "+id+".tokenPolicy.maxInputTokens", pol.MaxInputTokens); err != nil {
+		return err
+	}
+	if err := validateOptionalPositiveInt("agent "+id+".tokenPolicy.maxOutputTokens", pol.MaxOutputTokens); err != nil {
+		return err
+	}
+	if err := validateOptionalPositiveInt("agent "+id+".tokenPolicy.maxTotalTokens", pol.MaxTotalTokens); err != nil {
+		return err
+	}
+	if err := validateOptionalPositiveInt("agent "+id+".tokenPolicy.keepRecentTurns", pol.KeepRecentTurns); err != nil {
+		return err
+	}
+	return validateOptionalPositiveInt("agent "+id+".tokenPolicy.maxToolResultChars", pol.MaxToolResultChars)
+}
+
+// validateSkillSelection checks optional positive bounds on dynamic skill selection settings.
+func validateSkillSelection(id string, sel *SkillSelectionSpec) error {
+	if sel == nil {
+		return nil
+	}
+	if err := validateOptionalPositiveInt("agent "+id+".skillSelection.timeoutSeconds", sel.TimeoutSeconds); err != nil {
+		return err
+	}
+	return validateOptionalPositiveInt("agent "+id+".skillSelection.maxCandidates", sel.MaxCandidates)
+}
+
+// validateOutputPolicy checks AgentMetadataMode values when explicitly configured.
+func validateOutputPolicy(id string, pol *OutputPolicySpec) error {
+	if pol == nil || pol.AgentMetadataMode == nil {
+		return nil
+	}
+	// Accept only canonical metadata visibility modes to avoid silent fallback surprises.
+	switch strings.ToLower(strings.TrimSpace(*pol.AgentMetadataMode)) {
+	case "", "normalized", "suppress", "raw":
+		return nil
+	default:
+		return fmt.Errorf("agent %q: unsupported outputPolicy.agentMetadataMode %q", id, *pol.AgentMetadataMode)
+	}
+}
+
 // validateAgentHistory ensures history mode matches supported IR semantics.
 func validateAgentHistory(id, history string) error {
-	// Empty history defaults to session in the runtime; reject unknown explicit values.
+	// Empty history defaults to session in the runtime; reject legacy "last_turn" or unknown values.
 	switch history {
-	case "", "session", "none", "last_turn":
+	case "", "session", "turn", "none":
 		return nil
 	default:
 		return fmt.Errorf("agent %q: unsupported history mode %q", id, history)
@@ -162,7 +430,7 @@ func validateAgentInstruction(id string, inst *InstructionSpec) error {
 	return nil
 }
 
-// validateAgentRefs verifies all tools, MCP servers, skills, and subagents resolve in the Document.
+// validateAgentRefs verifies all tools, MCP servers, skills, sandboxes, and subagents resolve in the Document.
 func validateAgentRefs(d *Document, id string, agent AgentSpec) error {
 	if err := checkStringRefs("agent "+id+" tool", agent.Tools, d.Tools); err != nil {
 		return err
@@ -173,12 +441,23 @@ func validateAgentRefs(d *Document, id string, agent AgentSpec) error {
 	if err := checkStringRefs("agent "+id+" skill", agent.Skills, d.Skills); err != nil {
 		return err
 	}
-	for _, sub := range agent.Subagents {
-		// Prevent immediate self-recursion before running full cycle detection.
+	if err := checkStringRefs("agent "+id+" sandbox", agent.Sandboxes, d.Sandboxes); err != nil {
+		return err
+	}
+	return validateAgentSubagentRefs(d, id, agent.Subagents)
+}
+
+// validateAgentSubagentRefs allows subagents targeting either local agents or remote A2A agents.
+func validateAgentSubagentRefs(d *Document, id string, subs []string) error {
+	for _, sub := range subs {
+		// Prevent immediate self-recursion before running full local cycle detection.
 		if sub == id {
 			return fmt.Errorf("agent %q cannot reference itself as a subagent", id)
 		}
-		if _, ok := d.Agents[sub]; !ok {
+		_, isLocal := d.Agents[sub]
+		_, isRemote := d.RemoteAgents[sub]
+		// Accept either a local AgentSpec or a declared RemoteAgentSpec.
+		if !isLocal && !isRemote {
 			return fmt.Errorf("agent %q references unknown subagent %q", id, sub)
 		}
 	}
@@ -196,9 +475,9 @@ func checkStringRefs[V any](label string, refs []string, targetMap map[string]V)
 	return nil
 }
 
-// validateSubagentCycles detects delegation cycles across agent subagent trees.
+// validateSubagentCycles detects delegation cycles across local agent subagent trees.
 func validateSubagentCycles(agents map[string]AgentSpec) error {
-	// Track 0=unvisited, 1=visiting, 2=visited per agent ID.
+	// Track 0=unvisited, 1=visiting, 2=visited per local agent ID.
 	state := make(map[string]int, len(agents))
 	for id := range agents {
 		if state[id] != 0 {
@@ -211,10 +490,14 @@ func validateSubagentCycles(agents map[string]AgentSpec) error {
 	return nil
 }
 
-// visitSubagentDFS performs three-color DFS to detect subagent cycles.
+// visitSubagentDFS performs three-color DFS across local agents, skipping remote A2A targets.
 func visitSubagentDFS(id string, agents map[string]AgentSpec, state map[string]int) error {
 	state[id] = 1
 	for _, sub := range agents[id].Subagents {
+		// Skip remote A2A agents since they cannot participate in local agent recursion cycles.
+		if _, isLocal := agents[sub]; !isLocal {
+			continue
+		}
 		// Encountering an active ancestor indicates a delegation cycle.
 		if state[sub] == 1 {
 			return fmt.Errorf("agent %q has cyclic subagent reference to %q", id, sub)
@@ -229,12 +512,32 @@ func visitSubagentDFS(id string, agents map[string]AgentSpec, state map[string]i
 	return nil
 }
 
-// validateAgentHooks verifies hook phase names and callback symbols are non-empty.
-func validateAgentHooks(id string, hooks map[string]string) error {
-	for phase, target := range hooks {
-		// Reject blank phase names or missing target symbols.
-		if strings.TrimSpace(phase) == "" || strings.TrimSpace(target) == "" {
-			return fmt.Errorf("agent %q: hook %q must have a non-empty phase and target", id, phase)
+// validateAgentHooks verifies hook phases, ordered lists, and unit or legacy module:symbol targets.
+func validateAgentHooks(d *Document, id string, hooks map[string]HookList) error {
+	for phase, refs := range hooks {
+		// Reject blank phase names or empty hook lists.
+		if strings.TrimSpace(phase) == "" || len(refs) == 0 {
+			return fmt.Errorf("agent %q: hook %q must have a non-empty phase and at least one unit ref", id, phase)
+		}
+		for _, ref := range refs {
+			if err := validateSingleHookRef(d, id, phase, ref); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// validateSingleHookRef checks one HookRefSpec against d.Hooks or legacy Python module:symbol syntax.
+func validateSingleHookRef(d *Document, agentID, phase string, ref HookRefSpec) error {
+	unit := strings.TrimSpace(ref.Unit)
+	if unit == "" {
+		return fmt.Errorf("agent %q: hook %q contains empty unit ref", agentID, phase)
+	}
+	// When d.Hooks is populated, require non-legacy hook refs to resolve to a declared hook unit.
+	if len(d.Hooks) > 0 {
+		if _, exists := d.Hooks[unit]; !exists && !strings.Contains(unit, ":") {
+			return fmt.Errorf("agent %q: hook %q references unknown hook unit %q", agentID, phase, unit)
 		}
 	}
 	return nil
@@ -283,8 +586,8 @@ func validateGraphSpec(d *Document, id string, graph GraphSpec) error {
 		return fmt.Errorf("graph %q: name must be non-empty", id)
 	}
 	// Enforce positive concurrency limits when explicitly set.
-	if graph.MaxConcurrency != nil && *graph.MaxConcurrency < 1 {
-		return fmt.Errorf("graph %q: maxConcurrency must be >= 1", id)
+	if err := validateOptionalPositiveInt("graph "+id+".maxConcurrency", graph.MaxConcurrency); err != nil {
+		return err
 	}
 	// Reject empty graphs that cannot execute any node from START.
 	if len(graph.Nodes) == 0 {
@@ -325,8 +628,8 @@ func validateGraphNodeRef(d *Document, graphID, nodeID string, node GraphNodeSpe
 		return checkNodeTarget(graphID, nodeID, "agent", ref, d.Agents)
 	case "unit":
 		return checkNodeTarget(graphID, nodeID, "unit", ref, d.Tools)
-	case "external_loop":
-		return checkNodeTarget(graphID, nodeID, "external_loop", ref, d.ExternalLoops)
+	case "remote_a2a":
+		return checkNodeTarget(graphID, nodeID, "remote_a2a", ref, d.RemoteAgents)
 	case "join":
 		// Join barriers coordinate incoming branches and must not reference another entity.
 		if strings.TrimSpace(ref) != "" {
@@ -456,22 +759,7 @@ func validateGraphReachability(graphID string, nodes map[string]GraphNodeSpec, e
 	for _, edge := range edges {
 		adj[edge.Source] = append(adj[edge.Source], edge.Target)
 	}
-	visited := make(map[string]bool, len(nodes))
-	queue := []string{"START"}
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		for _, next := range adj[cur] {
-			// Skip END sentinel because it is a terminal sink, not a declared node.
-			if next == "END" {
-				continue
-			}
-			if !visited[next] {
-				visited[next] = true
-				queue = append(queue, next)
-			}
-		}
-	}
+	visited := bfsReachable(adj, len(nodes))
 	for nodeID := range nodes {
 		// Fail when any declared node cannot be reached from START.
 		if !visited[nodeID] {
@@ -481,6 +769,25 @@ func validateGraphReachability(graphID string, nodes map[string]GraphNodeSpec, e
 	return nil
 }
 
+// bfsReachable returns all non-END nodes reachable from START in adj.
+func bfsReachable(adj map[string][]string, hint int) map[string]bool {
+	visited := make(map[string]bool, hint)
+	queue := []string{"START"}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, next := range adj[cur] {
+			// Skip END sentinel because it is a terminal sink, not a declared node.
+			if next == "END" || visited[next] {
+				continue
+			}
+			visited[next] = true
+			queue = append(queue, next)
+		}
+	}
+	return visited
+}
+
 // validateToolsDeep checks every declared tool specification and its runtime binding.
 func validateToolsDeep(tools map[string]ToolSpec) error {
 	for id, tool := range tools {
@@ -488,7 +795,7 @@ func validateToolsDeep(tools map[string]ToolSpec) error {
 		if strings.TrimSpace(tool.Name) == "" {
 			return fmt.Errorf("tool %q: name must be non-empty", id)
 		}
-		if err := validateToolRuntime(id, tool.Runtime); err != nil {
+		if err := validateUnitRuntime("tool", id, tool.Runtime); err != nil {
 			return err
 		}
 		if err := validateToolOptions(id, tool.Options); err != nil {
@@ -498,67 +805,68 @@ func validateToolsDeep(tools map[string]ToolSpec) error {
 	return nil
 }
 
-// validateToolRuntime verifies required fields for each supported tool runtime kind.
-func validateToolRuntime(id string, rt ToolRuntimeSpec) error {
-	// Dispatch validation by tool execution runtime kind.
+// validateUnitRuntime verifies required fields for each supported tool/task/cron/hook runtime kind.
+func validateUnitRuntime(entityKind, id string, rt ToolRuntimeSpec) error {
+	label := fmt.Sprintf("%s %q", entityKind, id)
+	// Dispatch validation by unit execution runtime kind.
 	switch rt.Kind {
 	case "native_go":
-		return validateNativeGoTool(id, rt)
+		return validateNativeGoUnit(label, rt)
 	case "wasm":
-		return requireNonBlankField(id, "wasm runtime requires module", rt.Module)
+		return requireNonBlankField(label, "wasm runtime requires module", rt.Module)
 	case "python_unit":
-		return validatePythonUnitTool(id, rt)
+		return validatePythonUnit(label, rt)
 	case "process_unit":
-		return validateProcessUnitTool(id, rt)
+		return validateProcessUnit(label, rt)
 	case "http":
-		return validateHTTPToolURL(id, derefString(rt.URL))
+		return validateHTTPOrTemplateURL(label, derefString(rt.URL))
 	default:
-		return fmt.Errorf("tool %q: unsupported runtime.kind %q", id, rt.Kind)
+		return fmt.Errorf("%s: unsupported runtime.kind %q", label, rt.Kind)
 	}
 }
 
-// validateNativeGoTool ensures native Go tools identify a built-in symbol or entrypoint.
-func validateNativeGoTool(id string, rt ToolRuntimeSpec) error {
+// validateNativeGoUnit ensures native Go units identify a built-in symbol or entrypoint.
+func validateNativeGoUnit(label string, rt ToolRuntimeSpec) error {
 	// Require at least one of symbol or entrypoint for native Go dispatch.
 	if strings.TrimSpace(derefString(rt.Symbol)) == "" && strings.TrimSpace(derefString(rt.Entrypoint)) == "" {
-		return fmt.Errorf("tool %q: native_go runtime requires symbol or entrypoint", id)
+		return fmt.Errorf("%s: native_go runtime requires symbol or entrypoint", label)
 	}
 	return nil
 }
 
-// validatePythonUnitTool ensures python_unit tools specify both module and symbol.
-func validatePythonUnitTool(id string, rt ToolRuntimeSpec) error {
+// validatePythonUnit ensures python_unit runtimes specify both module and symbol.
+func validatePythonUnit(label string, rt ToolRuntimeSpec) error {
 	// Reject incomplete module:symbol coordinates before Python unit execution.
 	if strings.TrimSpace(derefString(rt.Module)) == "" || strings.TrimSpace(derefString(rt.Symbol)) == "" {
-		return fmt.Errorf("tool %q: python_unit runtime requires module and symbol", id)
+		return fmt.Errorf("%s: python_unit runtime requires module and symbol", label)
 	}
 	return nil
 }
 
-// validateProcessUnitTool ensures process_unit tools specify an executable command slice.
-func validateProcessUnitTool(id string, rt ToolRuntimeSpec) error {
+// validateProcessUnit ensures process_unit runtimes specify an executable command slice.
+func validateProcessUnit(label string, rt ToolRuntimeSpec) error {
 	// Require a non-empty binary name as the first command argument.
 	if len(rt.Command) == 0 || strings.TrimSpace(rt.Command[0]) == "" {
-		return fmt.Errorf("tool %q: process_unit runtime requires non-empty command", id)
+		return fmt.Errorf("%s: process_unit runtime requires non-empty command", label)
 	}
 	return nil
 }
 
 // requireNonBlankField returns a formatted error when an optional pointer field is missing or blank.
-func requireNonBlankField(id, message string, val *string) error {
+func requireNonBlankField(label, message string, val *string) error {
 	// Reject nil or whitespace-only fields.
 	if strings.TrimSpace(derefString(val)) == "" {
-		return fmt.Errorf("tool %q: %s", id, message)
+		return fmt.Errorf("%s: %s", label, message)
 	}
 	return nil
 }
 
-// validateHTTPToolURL ensures an HTTP tool specifies a valid URL or env placeholder.
-func validateHTTPToolURL(id, rawURL string) error {
+// validateHTTPOrTemplateURL ensures an HTTP URL is a valid absolute URI or contains a ${VAR} placeholder.
+func validateHTTPOrTemplateURL(label, rawURL string) error {
 	trimmed := strings.TrimSpace(rawURL)
-	// Reject blank HTTP tool URLs before runtime dispatch.
+	// Reject blank HTTP URLs before runtime dispatch.
 	if trimmed == "" {
-		return fmt.Errorf("tool %q: http runtime requires url", id)
+		return fmt.Errorf("%s: http runtime requires url", label)
 	}
 	// Allow ${VAR} templates that are expanded from deployment env at runtime.
 	if strings.Contains(trimmed, "${") {
@@ -566,7 +874,7 @@ func validateHTTPToolURL(id, rawURL string) error {
 	}
 	parsed, err := url.ParseRequestURI(trimmed)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return fmt.Errorf("tool %q: invalid http url %q", id, rawURL)
+		return fmt.Errorf("%s: invalid http url %q", label, rawURL)
 	}
 	return nil
 }
@@ -576,22 +884,46 @@ func validateToolOptions(id string, opts *ToolOptionsSpec) error {
 	if opts == nil {
 		return nil
 	}
-	// Restrict onDeny to the supported denial recovery behaviors.
+	if err := validateApprovalSpec("tool "+id+".options.approval", opts.Approval); err != nil {
+		return err
+	}
+	// Restrict onDeny to the two canonical denial recovery behaviors.
 	if opts.OnDeny != nil {
 		switch *opts.OnDeny {
-		case "tell_model", "fail", "end_run":
+		case "tell_model", "end_run":
 		default:
 			return fmt.Errorf("tool %q: unsupported options.onDeny %q", id, *opts.OnDeny)
 		}
 	}
-	// Require positive timeouts when explicitly configured.
-	if opts.TimeoutSeconds != nil && *opts.TimeoutSeconds < 1 {
-		return fmt.Errorf("tool %q: options.timeoutSeconds must be >= 1", id)
+	if err := validateOptionalPositiveInt("tool "+id+".options.timeoutSeconds", opts.TimeoutSeconds); err != nil {
+		return err
+	}
+	if err := validateOptionalPositiveInt("tool "+id+".options.approvalTimeoutSeconds", opts.ApprovalTimeoutSeconds); err != nil {
+		return err
+	}
+	return validateOptionalPositiveInt("tool "+id+".options.clientToolTimeoutSeconds", opts.ClientToolTimeoutSeconds)
+}
+
+// validateApprovalSpec checks prompt message and selective tool entries on an ApprovalSpec.
+func validateApprovalSpec(label string, a *ApprovalSpec) error {
+	if a == nil {
+		return nil
+	}
+	// Reject blank scalar prompts or explicitly blank message overrides.
+	if (a.scalar && (a.Message == nil || strings.TrimSpace(*a.Message) == "")) ||
+		(a.Message != nil && strings.TrimSpace(*a.Message) == "") {
+		return fmt.Errorf("%s: message must be non-empty", label)
+	}
+	for _, toolName := range a.Tools {
+		// Reject blank tool names inside selective approval lists.
+		if strings.TrimSpace(toolName) == "" {
+			return fmt.Errorf("%s: tools cannot contain empty entries", label)
+		}
 	}
 	return nil
 }
 
-// validateMCPServersDeep validates all declared MCP server transports and filters.
+// validateMCPServersDeep validates all declared MCP server transports, limits, and filters.
 func validateMCPServersDeep(servers map[string]MCPServerSpec) error {
 	for id, srv := range servers {
 		if err := validateMCPServer(id, srv); err != nil {
@@ -601,40 +933,99 @@ func validateMCPServersDeep(servers map[string]MCPServerSpec) error {
 	return nil
 }
 
-// validateMCPServer checks transport-specific fields and allow/deny tool lists.
+// validateMCPServer checks transport-specific fields, policy limits, approval, and filters.
 func validateMCPServer(id string, srv MCPServerSpec) error {
-	// Validate transport-specific endpoint or command requirements.
+	if err := validateMCPTransport(id, srv); err != nil {
+		return err
+	}
+	if err := validateMCPLimitsAndApproval(id, srv); err != nil {
+		return err
+	}
+	if err := validateMCPFilters(id, srv.AllowTools, srv.DenyTools); err != nil {
+		return err
+	}
+	if err := validateNonBlankList("mcpServer "+id+".resourcesAllow", srv.ResourcesAllow); err != nil {
+		return err
+	}
+	return validateNonBlankList("mcpServer "+id+".promptsAllow", srv.PromptsAllow)
+}
+
+// validateMCPTransport checks transport-specific endpoint or command requirements.
+func validateMCPTransport(id string, srv MCPServerSpec) error {
 	switch srv.Transport {
 	case "streamable_http", "sse":
-		if strings.TrimSpace(derefString(srv.URL)) == "" {
-			return fmt.Errorf("mcpServer %q: %s transport requires url", id, srv.Transport)
-		}
-		if len(srv.Command) > 0 {
-			return fmt.Errorf("mcpServer %q: %s transport cannot set command", id, srv.Transport)
-		}
+		return validateRemoteMCPTransport(id, srv)
 	case "stdio":
-		if len(srv.Command) == 0 || strings.TrimSpace(srv.Command[0]) == "" {
-			return fmt.Errorf("mcpServer %q: stdio transport requires non-empty command", id)
-		}
-		if strings.TrimSpace(derefString(srv.URL)) != "" {
-			return fmt.Errorf("mcpServer %q: stdio transport cannot set url", id)
-		}
+		return validateStdioMCPTransport(id, srv)
+	case "openapi":
+		return validateOpenAPIMCPTransport(id, srv)
 	default:
 		return fmt.Errorf("mcpServer %q: unsupported transport %q", id, srv.Transport)
 	}
-	return validateMCPFilters(id, srv.AllowTools, srv.DenyTools)
+}
+
+// validateRemoteMCPTransport verifies HTTP/SSE transports specify url and omit command.
+func validateRemoteMCPTransport(id string, srv MCPServerSpec) error {
+	if strings.TrimSpace(derefString(srv.URL)) == "" {
+		return fmt.Errorf("mcpServer %q: %s transport requires url", id, srv.Transport)
+	}
+	if len(srv.Command) > 0 {
+		return fmt.Errorf("mcpServer %q: %s transport cannot set command", id, srv.Transport)
+	}
+	return nil
+}
+
+// validateStdioMCPTransport verifies stdio transports specify command and omit url.
+func validateStdioMCPTransport(id string, srv MCPServerSpec) error {
+	if len(srv.Command) == 0 || strings.TrimSpace(srv.Command[0]) == "" {
+		return fmt.Errorf("mcpServer %q: stdio transport requires non-empty command", id)
+	}
+	if strings.TrimSpace(derefString(srv.URL)) != "" {
+		return fmt.Errorf("mcpServer %q: stdio transport cannot set url", id)
+	}
+	return nil
+}
+
+// validateOpenAPIMCPTransport verifies OpenAPI-backed MCP entries specify openApiSpec and omit command.
+func validateOpenAPIMCPTransport(id string, srv MCPServerSpec) error {
+	// OpenAPI-backed MCP entries derive tools from openApiSpec and cannot spawn stdio commands.
+	if strings.TrimSpace(derefString(srv.OpenAPISpec)) == "" {
+		return fmt.Errorf("mcpServer %q: openapi transport requires openApiSpec", id)
+	}
+	if len(srv.Command) > 0 {
+		return fmt.Errorf("mcpServer %q: openapi transport cannot set command", id)
+	}
+	return nil
+}
+
+// validateMCPLimitsAndApproval validates timeouts, maxContentBytes, and approval settings on an MCP server.
+func validateMCPLimitsAndApproval(id string, srv MCPServerSpec) error {
+	if err := validateOptionalPositiveInt("mcpServer "+id+".timeoutSeconds", srv.TimeoutSeconds); err != nil {
+		return err
+	}
+	if err := validateOptionalPositiveInt("mcpServer "+id+".sseReadTimeoutSeconds", srv.SSEReadTimeoutSeconds); err != nil {
+		return err
+	}
+	if srv.MaxContentBytes != nil && *srv.MaxContentBytes < 1 {
+		return fmt.Errorf("mcpServer %q: maxContentBytes must be >= 1", id)
+	}
+	return validateApprovalSpec("mcpServer "+id+".approval", srv.Approval)
 }
 
 // validateMCPFilters ensures allowTools and denyTools contain no blank entries.
 func validateMCPFilters(id string, allow, deny []string) error {
-	for _, toolName := range allow {
-		if strings.TrimSpace(toolName) == "" {
-			return fmt.Errorf("mcpServer %q: allowTools cannot contain empty entries", id)
-		}
+	if err := validateNonBlankList("mcpServer "+id+".allowTools", allow); err != nil {
+		return err
 	}
-	for _, toolName := range deny {
-		if strings.TrimSpace(toolName) == "" {
-			return fmt.Errorf("mcpServer %q: denyTools cannot contain empty entries", id)
+	return validateNonBlankList("mcpServer "+id+".denyTools", deny)
+}
+
+// validateNonBlankList rejects empty or whitespace-only entries in string policy lists.
+func validateNonBlankList(label string, items []string) error {
+	for _, item := range items {
+		// Reject blank entries that would match unintentionally or fail runtime policy checks.
+		if strings.TrimSpace(item) == "" {
+			return fmt.Errorf("%s cannot contain empty entries", label)
 		}
 	}
 	return nil
@@ -656,58 +1047,299 @@ func validateSkillsDeep(skills map[string]SkillSpec) error {
 	return nil
 }
 
-// validateExternalLoopsDeep validates every external LoopProtocol adapter configuration.
-func validateExternalLoopsDeep(loops map[string]ExternalLoopSpec) error {
-	for id, loop := range loops {
-		// Require explicit name and framework label for LoopProtocol routing.
-		if strings.TrimSpace(loop.Name) == "" || strings.TrimSpace(loop.Framework) == "" {
-			return fmt.Errorf("externalLoop %q: name and framework must be non-empty", id)
+// validateRuntimeDeep verifies storage backends, TLS, auth, and Python runtime consistency.
+func validateRuntimeDeep(d *Document) error {
+	if err := validateAllStorageBackends(&d.Runtime.Storage); err != nil {
+		return err
+	}
+	if err := validateTLSRuntime(d.Runtime.Server.TLS); err != nil {
+		return err
+	}
+	if err := validateServerRuntime(&d.Runtime.Server); err != nil {
+		return err
+	}
+	if err := validateAuthRuntime(d.Runtime.Auth); err != nil {
+		return err
+	}
+	if err := validateLearningRuntime(d.Runtime.Learning); err != nil {
+		return err
+	}
+	// Validate runtime.agentCard structurally whenever provided directly or loaded from agent-card.yaml.
+	if d.Runtime.AgentCard != nil {
+		if err := validateAgentCard(d.Runtime.AgentCard); err != nil {
+			return err
 		}
-		if err := validateExternalLoopTransport(id, loop.Transport); err != nil {
+	}
+	// Require runtime.python.required=true whenever any Python unit, legacy hook, or Python loop is present.
+	if documentUsesPython(d) && !d.Runtime.Python.Required {
+		return fmt.Errorf("runtime.python.required must be true when python_unit tools, tasks, crons, hooks, legacy Python hooks, or Python external loops are declared")
+	}
+	return nil
+}
+
+// validateServerRuntime checks server port, concurrency limit, and agentPrincipal policy mode.
+func validateServerRuntime(srv *ServerRuntimeSpec) error {
+	// Enforce standard TCP port range when an explicit listen port is configured.
+	if srv.Port != nil && (*srv.Port < 1 || *srv.Port > 65535) {
+		return fmt.Errorf("runtime.server.port must be in [1, 65535]")
+	}
+	if err := validateOptionalPositiveInt("runtime.server.maxConcurrentRequests", srv.MaxConcurrentRequests); err != nil {
+		return err
+	}
+	// Restrict agentPrincipal to documented HTTP principal modes when explicitly configured.
+	if srv.AgentPrincipal != nil {
+		switch strings.TrimSpace(*srv.AgentPrincipal) {
+		case "", "optional", "required":
+		default:
+			return fmt.Errorf("runtime.server.agentPrincipal: unsupported mode %q", *srv.AgentPrincipal)
+		}
+	}
+	// Reject blank state prefixes so prefix protection guards cannot match every state key.
+	return validateNonBlankList("runtime.server.protectedStatePrefixes", srv.ProtectedStatePrefixes)
+}
+
+// validateAgentCard verifies required identity fields and structural validity of A2A agent card fields.
+func validateAgentCard(card map[string]any) error {
+	if len(card) == 0 {
+		return fmt.Errorf("agent-card.yaml must be a non-empty mapping")
+	}
+	for _, field := range []string{"name", "description"} {
+		if err := requireNonEmptyCardString(card, field); err != nil {
+			return err
+		}
+	}
+	if err := validateOptionalCardString(card, "version"); err != nil {
+		return err
+	}
+	if err := validateAgentCardEndpoints(card); err != nil {
+		return err
+	}
+	if err := validateAgentCardCapabilities(card); err != nil {
+		return err
+	}
+	if err := validateAgentCardModes(card, "defaultInputModes"); err != nil {
+		return err
+	}
+	return validateAgentCardModes(card, "defaultOutputModes")
+}
+
+// requireNonEmptyCardString ensures key exists in card and holds a non-empty string.
+func requireNonEmptyCardString(card map[string]any, key string) error {
+	raw, ok := card[key]
+	if !ok {
+		return fmt.Errorf("agent-card.yaml: missing required field %q", key)
+	}
+	s, ok := raw.(string)
+	if !ok || strings.TrimSpace(s) == "" {
+		return fmt.Errorf("agent-card.yaml: field %q must be a non-empty string", key)
+	}
+	return nil
+}
+
+// validateOptionalCardString verifies key holds a non-empty string whenever present in card.
+func validateOptionalCardString(card map[string]any, key string) error {
+	raw, ok := card[key]
+	if !ok {
+		return nil
+	}
+	s, ok := raw.(string)
+	if !ok || strings.TrimSpace(s) == "" {
+		return fmt.Errorf("agent-card.yaml: field %q must be a non-empty string", key)
+	}
+	return nil
+}
+
+// validateAgentCardEndpoints checks optional legacy url and A2A 1.0 supportedInterfaces entries.
+func validateAgentCardEndpoints(card map[string]any) error {
+	if rawURL, ok := card["url"]; ok {
+		if err := validateCardURLField("url", rawURL); err != nil {
+			return err
+		}
+	}
+	rawIfaces, ok := card["supportedInterfaces"]
+	if !ok {
+		return nil
+	}
+	items, ok := rawIfaces.([]any)
+	if !ok || len(items) == 0 {
+		return fmt.Errorf("agent-card.yaml: supportedInterfaces must be a non-empty list")
+	}
+	for i, item := range items {
+		if err := validateCardInterface(i, item); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// validateExternalLoopTransport verifies transport-specific connection fields.
-func validateExternalLoopTransport(id string, tr ExternalLoopTransportSpec) error {
-	// Dispatch transport validation by LoopProtocol transport kind.
-	switch tr.Kind {
-	case "stdio":
-		if len(tr.Command) == 0 || strings.TrimSpace(tr.Command[0]) == "" {
-			return fmt.Errorf("externalLoop %q: stdio transport requires non-empty command", id)
+// validateCardInterface verifies one supportedInterfaces entry carries url, protocolBinding, and protocolVersion.
+func validateCardInterface(idx int, raw any) error {
+	obj, ok := raw.(map[string]any)
+	if !ok {
+		return fmt.Errorf("agent-card.yaml: supportedInterfaces[%d] must be a mapping", idx)
+	}
+	if err := validateCardURLField(fmt.Sprintf("supportedInterfaces[%d].url", idx), obj["url"]); err != nil {
+		return err
+	}
+	for _, field := range []string{"protocolBinding", "protocolVersion"} {
+		s, ok := obj[field].(string)
+		if !ok || strings.TrimSpace(s) == "" {
+			return fmt.Errorf("agent-card.yaml: supportedInterfaces[%d].%s must be a non-empty string", idx, field)
 		}
-	case "unix":
-		if strings.TrimSpace(derefString(tr.SocketPath)) == "" {
-			return fmt.Errorf("externalLoop %q: unix transport requires socketPath", id)
-		}
-	case "http_sse":
-		if strings.TrimSpace(derefString(tr.URL)) == "" {
-			return fmt.Errorf("externalLoop %q: http_sse transport requires url", id)
-		}
-	default:
-		return fmt.Errorf("externalLoop %q: unsupported transport.kind %q", id, tr.Kind)
 	}
 	return nil
 }
 
-// validateRuntimeDeep verifies storage backend kinds and Python runtime consistency.
-func validateRuntimeDeep(d *Document) error {
+// validateCardURLField ensures an agent-card URL field is a string with a valid scheme and host.
+func validateCardURLField(label string, raw any) error {
+	s, ok := raw.(string)
+	if !ok || strings.TrimSpace(s) == "" {
+		return fmt.Errorf("agent-card.yaml: %s must be a non-empty URL string", label)
+	}
+	parsed, err := url.Parse(strings.TrimSpace(s))
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return fmt.Errorf("agent-card.yaml: %s must be an absolute URL with scheme and host", label)
+	}
+	return nil
+}
+
+// validateAgentCardCapabilities checks that optional capabilities is a mapping with boolean flags and object extensions.
+func validateAgentCardCapabilities(card map[string]any) error {
+	raw, ok := card["capabilities"]
+	if !ok {
+		return nil
+	}
+	caps, ok := raw.(map[string]any)
+	if !ok {
+		return fmt.Errorf("agent-card.yaml: capabilities must be a mapping")
+	}
+	for _, flag := range []string{"streaming", "pushNotifications", "extendedAgentCard"} {
+		if val, exists := caps[flag]; exists {
+			if _, isBool := val.(bool); !isBool {
+				return fmt.Errorf("agent-card.yaml: capabilities.%s must be a boolean", flag)
+			}
+		}
+	}
+	if exts, exists := caps["extensions"]; exists {
+		if _, isSlice := exts.([]any); !isSlice {
+			return fmt.Errorf("agent-card.yaml: capabilities.extensions must be a list")
+		}
+	}
+	return nil
+}
+
+// validateAgentCardModes checks that optional defaultInputModes/defaultOutputModes holds non-empty strings.
+func validateAgentCardModes(card map[string]any, key string) error {
+	raw, ok := card[key]
+	if !ok {
+		return nil
+	}
+	switch modes := raw.(type) {
+	case []any:
+		return validateCardModeAnySlice(key, modes)
+	case []string:
+		return validateCardModeStringSlice(key, modes)
+	default:
+		return fmt.Errorf("agent-card.yaml: %s must be a non-empty list of strings", key)
+	}
+}
+
+// validateCardModeAnySlice validates decoded YAML string lists for agent-card mode fields.
+func validateCardModeAnySlice(key string, modes []any) error {
+	if len(modes) == 0 {
+		return fmt.Errorf("agent-card.yaml: %s must be non-empty", key)
+	}
+	for i, item := range modes {
+		s, ok := item.(string)
+		if !ok || strings.TrimSpace(s) == "" {
+			return fmt.Errorf("agent-card.yaml: %s[%d] must be a non-empty string", key, i)
+		}
+	}
+	return nil
+}
+
+// validateCardModeStringSlice validates typed Go string lists for agent-card mode fields.
+func validateCardModeStringSlice(key string, modes []string) error {
+	if len(modes) == 0 {
+		return fmt.Errorf("agent-card.yaml: %s must be non-empty", key)
+	}
+	for i, s := range modes {
+		if strings.TrimSpace(s) == "" {
+			return fmt.Errorf("agent-card.yaml: %s[%d] must be a non-empty string", key, i)
+		}
+	}
+	return nil
+}
+
+// validateLearningRuntime checks skill-learning mode and numeric thresholds when configured.
+func validateLearningRuntime(l *LearningRuntimeSpec) error {
+	if l == nil {
+		return nil
+	}
+	// Restrict learning mode to supported lifecycle states.
+	switch strings.TrimSpace(l.Mode) {
+	case "", "automatic", "review", "off":
+	default:
+		return fmt.Errorf("runtime.learning.mode: unsupported mode %q", l.Mode)
+	}
+	if err := validateOptionalPositiveInt("runtime.learning.minPatternCount", l.MinPatternCount); err != nil {
+		return err
+	}
+	if err := validateOptionalPositiveInt("runtime.learning.maxVersions", l.MaxVersions); err != nil {
+		return err
+	}
+	if err := validateOptionalPositiveInt("runtime.learning.maxStepsPerRun", l.MaxStepsPerRun); err != nil {
+		return err
+	}
+	// Keep evaluation pass thresholds strictly inside [0, 1].
+	if l.EvalPassThreshold != nil && (*l.EvalPassThreshold < 0 || *l.EvalPassThreshold > 1) {
+		return fmt.Errorf("runtime.learning.evalPassThreshold must be in [0, 1]")
+	}
+	return nil
+}
+
+// validateAllStorageBackends checks fixed storage slots and every custom named store.
+func validateAllStorageBackends(s *StorageRuntimeSpec) error {
 	for label, backend := range map[string]*StorageBackendSpec{
-		"sessions":   d.Runtime.Storage.Sessions,
-		"durability": d.Runtime.Storage.Durability,
-		"assets":     d.Runtime.Storage.Assets,
+		"sessions":   s.Sessions,
+		"durability": s.Durability,
+		"assets":     s.Assets,
+		"memory":     s.Memory,
+		"feedback":   s.Feedback,
 	} {
 		if err := validateStorageBackend(label, backend); err != nil {
 			return err
 		}
 	}
-	// Require runtime.python.required=true whenever Python tools or hooks are present.
-	if documentUsesPython(d) && !d.Runtime.Python.Required {
-		return fmt.Errorf("runtime.python.required must be true when python_unit tools, hooks, or Python external loops are declared")
+	// Validate eval capture storage against its narrower supported backend set.
+	if err := validateEvalsStorageBackend(s.Evals); err != nil {
+		return err
+	}
+	for name, backend := range s.Custom {
+		if strings.TrimSpace(name) == "" {
+			return fmt.Errorf("runtime.storage.custom: store name must be non-empty")
+		}
+		b := backend
+		if err := validateStorageBackend("custom."+name, &b); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// validateEvalsStorageBackend ensures runtime.storage.evals uses only supported capture kinds ("none", "memory", "sqlite").
+func validateEvalsStorageBackend(backend *StorageBackendSpec) error {
+	// Allow omitted evals storage to default to in-memory capture at runtime.
+	if backend == nil {
+		return nil
+	}
+	// Restrict eval capture storage to backends implemented by internal/goruntime/evals.
+	switch backend.Kind {
+	case "none", "memory", "sqlite":
+		return nil
+	default:
+		return fmt.Errorf("runtime.storage.evals: unsupported kind %q", backend.Kind)
+	}
 }
 
 // validateStorageBackend ensures an optional storage backend uses a known provider kind.
@@ -717,53 +1349,131 @@ func validateStorageBackend(label string, backend *StorageBackendSpec) error {
 	}
 	// Match storageBackend enum in schemas/agent-ir.schema.json.
 	switch backend.Kind {
-	case "none", "memory", "postgres", "redis", "filesystem", "s3":
+	case "none", "memory", "sqlite", "postgres", "redis", "filesystem", "s3":
 		return nil
 	default:
 		return fmt.Errorf("runtime.storage.%s: unsupported kind %q", label, backend.Kind)
 	}
 }
 
-// documentUsesPython reports whether any tool, hook, or external loop requires Python execution.
+// validateTLSRuntime checks cert/key pairing and mTLS CA requirements on server TLS configuration.
+func validateTLSRuntime(tlsCfg *TLSRuntimeSpec) error {
+	if tlsCfg == nil {
+		return nil
+	}
+	hasCert := strings.TrimSpace(tlsCfg.CertFile) != ""
+	hasKey := strings.TrimSpace(tlsCfg.KeyFile) != ""
+	// Require certFile and keyFile to be provided together.
+	if hasCert != hasKey {
+		return fmt.Errorf("runtime.server.tls: certFile and keyFile must both be set")
+	}
+	// Restrict clientAuth to documented TLS modes and require caCerts when enforced.
+	switch tlsCfg.ClientAuth {
+	case "", "none", "optional":
+		return nil
+	case "required":
+		if strings.TrimSpace(derefString(tlsCfg.CACerts)) == "" {
+			return fmt.Errorf("runtime.server.tls: caCerts is required when clientAuth is %q", "required")
+		}
+		return nil
+	default:
+		return fmt.Errorf("runtime.server.tls: unsupported clientAuth %q", tlsCfg.ClientAuth)
+	}
+}
+
+// validateAuthRuntime checks that server authentication mode matches supported modes.
+func validateAuthRuntime(auth *AuthRuntimeSpec) error {
+	if auth == nil || auth.Mode == "" {
+		return nil
+	}
+	// Match authRuntimeSpec.mode enum in schemas/agent-ir.schema.json.
+	switch auth.Mode {
+	case "anonymous", "bearer_env", "header", "jwt_jwks":
+		return nil
+	default:
+		return fmt.Errorf("runtime.auth: unsupported mode %q", auth.Mode)
+	}
+}
+
+// documentUsesPython reports whether any unit, legacy Python hook, external loop, or Python extension requires Python.
 func documentUsesPython(d *Document) bool {
-	for _, tool := range d.Tools {
-		if tool.Runtime.Kind == "python_unit" {
-			return true
-		}
+	// Check server-side python_unit tools, tasks, crons, or hook units.
+	if d.UnitKinds()["python_unit"] {
+		return true
 	}
-	for _, agent := range d.Agents {
-		if len(agent.Hooks) > 0 {
-			return true
-		}
+	// Check legacy module:symbol Python hook bindings on agents.
+	if hasPythonHookRefs(d) {
+		return true
 	}
-	for _, loop := range d.ExternalLoops {
-		if isPythonExternalLoop(loop) {
+	for _, ext := range d.Extensions {
+		// Require Python only for extensions targeting the Python runtime; pure Go extensions remain zero-Python.
+		if strings.EqualFold(ext.Language, "python") {
 			return true
 		}
 	}
 	return false
 }
 
-// isPythonExternalLoop reports whether a local stdio external loop targets a Python framework or interpreter.
-func isPythonExternalLoop(loop ExternalLoopSpec) bool {
-	// Remote http_sse and unix loops run outside the local runtime and do not require local Python.
-	if loop.Transport.Kind != "stdio" {
-		return false
+// UnitRuntimes enumerates server-side workers, excluding client-only tools and cron task references.
+func (d *Document) UnitRuntimes() []ToolRuntimeSpec {
+	units := make([]ToolRuntimeSpec, 0, len(d.Tools)+len(d.Tasks)+len(d.Crons)+len(d.Hooks))
+	for _, tool := range d.Tools {
+		if tool.Options == nil || !tool.Options.ClientTool {
+			units = append(units, tool.Runtime)
+		}
 	}
-	fw := strings.ToLower(strings.TrimSpace(loop.Framework))
-	// Registered built-in frameworks and explicit python targets require Python runtime packaging.
-	if frameworks.Known(fw) || fw == "python" {
-		return true
+	for _, task := range d.Tasks {
+		units = append(units, task.Runtime)
 	}
-	// Check stdio command executable name for python/uv invocations.
-	if len(loop.Transport.Command) > 0 {
-		cmd := strings.ToLower(loop.Transport.Command[0])
-		if strings.Contains(cmd, "python") || strings.HasSuffix(cmd, "/uv") || cmd == "uv" {
+	for _, cron := range d.Crons {
+		if cron.Runtime != nil {
+			units = append(units, *cron.Runtime)
+		}
+	}
+	for _, hook := range d.Hooks {
+		units = append(units, hook.Runtime)
+	}
+	return units
+}
+
+// UnitKinds inventories worker implementations shared by validation and packaging.
+func (d *Document) UnitKinds() map[string]bool {
+	kinds := make(map[string]bool)
+	for _, unit := range d.UnitRuntimes() {
+		kinds[unit.Kind] = true
+	}
+	return kinds
+}
+
+// hasPythonHookRefs reports whether any agent hook binding invokes a Python hook unit or legacy module:symbol.
+func hasPythonHookRefs(d *Document) bool {
+	for _, agent := range d.Agents {
+		for _, refs := range agent.Hooks {
+			if hookListUsesPython(d.Hooks, refs) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hookListUsesPython checks whether any entry in refs targets a python_unit hook or legacy Python symbol.
+func hookListUsesPython(units map[string]HookUnitSpec, refs HookList) bool {
+	for _, ref := range refs {
+		if unit, ok := units[ref.Unit]; ok {
+			if unit.Runtime.Kind == "python_unit" {
+				return true
+			}
+			continue
+		}
+		// Unregistered module:symbol refs represent legacy Python lifecycle callbacks.
+		if strings.Contains(ref.Unit, ":") {
 			return true
 		}
 	}
 	return false
 }
+
 
 // derefString converts a nullable string pointer to its value or empty string.
 func derefString(v *string) string {

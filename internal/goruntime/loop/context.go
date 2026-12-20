@@ -9,21 +9,51 @@ import (
 	"strings"
 
 	"harnest.dev/harnest/internal/goruntime/contract"
+	"harnest.dev/harnest/internal/goruntime/skills"
+	features "harnest.dev/harnest/internal/nativefeatures"
 )
 
-// loadSkillToolName is the canonical built-in tool name exposed when an agent declares skills.
-const loadSkillToolName = "load_skill"
+// loadSkillToolName and loadSkillResourceToolName are the built-in progressive-disclosure skill tools.
+const (
+	loadSkillToolName         = "load_skill"
+	loadSkillResourceToolName = "load_skill_resource"
+)
 
-// buildBaseInstructions assembles prompt-cache-stable static instructions, skill index summaries, and output schema hints.
-func buildBaseInstructions(cfg Config) string {
+// agentHasSkills reports whether progressive-disclosure skills (filesystem or dynamic SkillSource) are active for cfg.
+func agentHasSkills(cfg Config) bool {
+	return features.Skills && cfg.Skills != nil && (len(cfg.Agent.Skills) > 0 || cfg.Skills.HasSources())
+}
+
+// agentHasSkillResources reports whether any active skill declares auxiliary resources or dynamic SkillSources are registered.
+func agentHasSkillResources(cfg Config) bool {
+	// Dynamic SkillSources may serve supporting resources for any skill on demand.
+	if cfg.Skills.HasSources() {
+		return true
+	}
+	for _, s := range cfg.Skills.AgentSummaries(context.Background(), cfg.Agent.Skills) {
+		// Expose load_skill_resource whenever at least one attached skill declares resources.
+		if len(s.Resources) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// buildBaseInstructions assembles prompt-cache-stable static instructions, selected skill index summaries, and output schema hints.
+func buildBaseInstructions(ctx context.Context, cfg Config, query string) (string, error) {
 	var parts []string
 	// Place primary agent instructions first so prompt prefixes remain cacheable across steps.
 	if strings.TrimSpace(cfg.Instruction) != "" {
 		parts = append(parts, strings.TrimSpace(cfg.Instruction))
 	}
-	// Append concise skill summaries only when skills are attached to this agent.
-	if cfg.Skills != nil && len(cfg.Agent.Skills) > 0 {
-		if idx := cfg.Skills.IndexPrompt(cfg.Agent.Skills); idx != "" {
+	// Append concise skill summaries whenever static or pluggable SkillSource skills are active.
+	if agentHasSkills(cfg) {
+		idx, err := buildSkillIndexPrompt(ctx, cfg, query)
+		// Propagate strict DecisionSkillSelector errors instead of silently ignoring fallback=ERROR.
+		if err != nil {
+			return "", err
+		}
+		if idx != "" {
 			parts = append(parts, idx)
 		}
 	}
@@ -33,7 +63,51 @@ func buildBaseInstructions(cfg Config) string {
 			parts = append(parts, fmt.Sprintf("Respond with ONLY valid JSON matching this schema:\n%s", string(raw)))
 		}
 	}
-	return strings.Join(parts, "\n\n")
+	return strings.Join(parts, "\n\n"), nil
+}
+
+// buildSkillIndexPrompt applies an optional skills.Selector before formatting the progressive-disclosure index.
+func buildSkillIndexPrompt(ctx context.Context, cfg Config, query string) (string, error) {
+	cands := cfg.Skills.AgentSummaries(ctx, cfg.Agent.Skills)
+	// Format all active agent summaries directly when no selector is configured.
+	if cfg.SkillSelector == nil {
+		return skills.FormatPrompt(cands), nil
+	}
+	selected, err := cfg.SkillSelector.Select(ctx, query, cands, cfg.Agent.SkillSelection)
+	// Propagate errors from DecisionSkillSelector when keyword fallback is disabled (fallback=ERROR).
+	if err != nil {
+		if isStrictDecisionSelector(cfg.SkillSelector) {
+			return "", err
+		}
+		// Fall back to the full candidate index for non-decision or fallback-tolerant selectors.
+		return skills.FormatPrompt(cands), nil
+	}
+	return skills.FormatPrompt(selected), nil
+}
+
+// isStrictDecisionSelector reports whether sel is a DecisionSkillSelector with keyword fallback disabled.
+func isStrictDecisionSelector(sel skills.Selector) bool {
+	switch s := sel.(type) {
+	case skills.DecisionSkillSelector:
+		return !s.FallbackToKeyword
+	case *skills.DecisionSkillSelector:
+		return s != nil && !s.FallbackToKeyword
+	default:
+		return false
+	}
+}
+
+// extractQueryText extracts plain text from RunRequest.Input for dynamic skill selection.
+func extractQueryText(input any) string {
+	if s, ok := input.(string); ok {
+		return s
+	}
+	if m, ok := input.(map[string]any); ok {
+		if txt, ok := m["text"].(string); ok {
+			return txt
+		}
+	}
+	return ""
 }
 
 // buildActiveTools deterministically orders tool schemas for prompt-cache prefix stability.
@@ -46,9 +120,13 @@ func buildActiveTools(cfg Config, extra []contract.ToolSchema) []contract.ToolSc
 	for name, sub := range cfg.Subagents {
 		byName[name] = subagentToolSchema(name, sub.Description)
 	}
-	// Inject load_skill tool whenever progressive-disclosure skills are available.
-	if cfg.Skills != nil && len(cfg.Agent.Skills) > 0 {
+	// Inject load_skill and optional load_skill_resource tools whenever progressive-disclosure skills are available.
+	if agentHasSkills(cfg) {
 		byName[loadSkillToolName] = loadSkillToolSchema()
+		// Expose load_skill_resource when attached skills declare resources or dynamic SkillSources are registered.
+		if agentHasSkillResources(cfg) {
+			byName[loadSkillResourceToolName] = loadSkillResourceToolSchema()
+		}
 	}
 	// Layer request-provided runtime tools if not already bound statically.
 	for _, t := range extra {
@@ -76,10 +154,28 @@ func loadSkillToolSchema() contract.ToolSchema {
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"skill_name": map[string]any{"type": "string", "description": "Name of the skill to load"},
+				"skill_name": map[string]any{"type": "string", "description": "Name or ID of the skill to load"},
 				"resource":   map[string]any{"type": "string", "description": "Optional declared resource path inside the skill"},
+				"version":    map[string]any{"type": "string", "description": "Optional skill version"},
 			},
 			"required": []string{"skill_name"},
+		},
+	}
+}
+
+// loadSkillResourceToolSchema returns the canonical JSON schema for the built-in load_skill_resource tool.
+func loadSkillResourceToolSchema() contract.ToolSchema {
+	return contract.ToolSchema{
+		Name:        loadSkillResourceToolName,
+		Description: "Load a named supporting resource file belonging to an indexed skill.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"skill_name": map[string]any{"type": "string", "description": "Name or ID of the skill"},
+				"path":       map[string]any{"type": "string", "description": "Relative resource path within the skill"},
+				"version":    map[string]any{"type": "string", "description": "Optional skill version"},
+			},
+			"required": []string{"skill_name", "path"},
 		},
 	}
 }
@@ -103,33 +199,46 @@ func subagentToolSchema(name, desc string) contract.ToolSchema {
 	}
 }
 
-// loadInitialHistory returns the LLM prompt window, full persisted transcript, and merged state.
-func loadInitialHistory(ctx context.Context, cfg Config, req contract.RunRequest) ([]contract.Message, []contract.Message, map[string]any, error) {
-	state := cloneMap(req.State)
-	var promptHistory []contract.Message
-	var transcript []contract.Message
+// initialSessionHistory bundles loaded prompt messages, transcript, public state, server state, and metadata.
+type initialSessionHistory struct {
+	promptHistory []contract.Message
+	transcript    []contract.Message
+	state         map[string]any
+	serverState   map[string]any
+	metadata      map[string]any
+}
+
+// loadInitialHistory returns the LLM prompt window, full persisted transcript, and merged public/server state.
+func loadInitialHistory(ctx context.Context, cfg Config, req contract.RunRequest) (initialSessionHistory, error) {
+	out := initialSessionHistory{
+		state:       cloneMap(req.State),
+		serverState: map[string]any{},
+		metadata:    cloneMap(req.Metadata),
+	}
 	rec, err := loadSessionRecord(ctx, cfg.Store, req.SessionID)
 	if err != nil {
-		return nil, nil, nil, err
+		return initialSessionHistory{}, err
 	}
 	// Strip dangling unanswered assistant(tool_call) turns from abandoned suspensions before starting a fresh turn.
 	if rec != nil {
-		state = mergeMaps(rec.State, state)
+		out.state = mergeMaps(rec.State, out.state)
+		out.serverState = cloneMap(rec.ServerState)
+		out.metadata = mergeMaps(rec.Metadata, out.metadata)
 		cleanStored := sanitizeDanglingToolCalls(rec.Messages)
-		transcript = append([]contract.Message(nil), cleanStored...)
-		promptHistory = selectHistory(cleanStored, cfg.Agent.History)
+		out.transcript = append([]contract.Message(nil), cleanStored...)
+		out.promptHistory = selectHistory(cleanStored, cfg.Agent.History)
 	}
 	// Append explicit request messages when supplied (e.g., direct multi-turn call).
 	if len(req.Messages) > 0 {
-		promptHistory = append(promptHistory, req.Messages...)
-		transcript = append(transcript, req.Messages...)
+		out.promptHistory = append(out.promptHistory, req.Messages...)
+		out.transcript = append(out.transcript, req.Messages...)
 	}
 	// Append current turn user input as a canonical message when present.
 	if msg, ok := inputToMessage(req.Input); ok {
-		promptHistory = append(promptHistory, msg)
-		transcript = append(transcript, msg)
+		out.promptHistory = append(out.promptHistory, msg)
+		out.transcript = append(out.transcript, msg)
 	}
-	return promptHistory, transcript, state, nil
+	return out, nil
 }
 
 // sanitizeDanglingToolCalls removes unanswered assistant tool_call messages so future LLM requests stay valid.
@@ -207,18 +316,12 @@ func loadSessionRecord(ctx context.Context, store contract.SessionStore, session
 	return store.GetSession(ctx, sessionID)
 }
 
-// selectHistory filters stored messages based on the agent's history retention mode without splitting tool batches.
+// selectHistory filters stored messages based on the agent's history retention mode.
 func selectHistory(stored []contract.Message, mode string) []contract.Message {
 	switch mode {
-	case "none":
+	// Both "none" and "turn" isolate the current invocation from prior stored turns.
+	case "none", "turn":
 		return nil
-	case "last_turn":
-		// Retain the final user/assistant exchange without starting the suffix on an orphaned tool result.
-		if len(stored) <= 2 {
-			return append([]contract.Message(nil), stored...)
-		}
-		split := alignSplitBeforeTool(stored, len(stored)-2)
-		return append([]contract.Message(nil), stored[split:]...)
 	default:
 		return append([]contract.Message(nil), stored...)
 	}
@@ -270,40 +373,58 @@ func inputToMessage(input any) (contract.Message, bool) {
 	}
 }
 
-// maybeCompactHistory summarizes older messages when compaction is enabled and threshold is exceeded.
+// maybeCompactHistory preserves leading system messages and recent tool pairs while compacting older turns.
 func maybeCompactHistory(cfg Config, msgs []contract.Message, maxTokens int) []contract.Message {
 	comp := cfg.Agent.Loop
 	// Skip compaction unless explicitly enabled on the agent loop spec.
 	if comp == nil || comp.Compaction == nil || !comp.Compaction.Enabled {
 		return msgs
 	}
+	prefixLen := leadingSystemCount(msgs)
+	body := msgs[prefixLen:]
 	// Preserve short conversations so recent turns never collapse unnecessarily.
-	if len(msgs) <= 4 {
+	if len(body) <= 4 {
 		return msgs
 	}
-	charBudget := compactionCharBudget(cfg, maxTokens)
-	ratio := comp.Compaction.TriggerRatio
-	// Default compaction trigger ratio when IR omits or passes non-positive value.
-	if ratio <= 0 {
-		ratio = 0.8
-	}
-	threshold := int(float64(charBudget) * ratio)
+	threshold := compactionThreshold(cfg, comp.Compaction.TriggerRatio, maxTokens)
 	// Return unmodified history while total character weight remains under trigger threshold.
 	if totalMessageChars(msgs) <= threshold {
 		return msgs
 	}
 	// Walk backward so retained messages never begin with a tool result detached from its assistant tool_call.
-	split := alignSplitBeforeTool(msgs, len(msgs)-4)
+	split := alignSplitBeforeTool(body, len(body)-4)
 	if split <= 0 {
 		return msgs
 	}
-	summary := summarizeMessages(msgs[:split])
-	compacted := make([]contract.Message, 0, len(msgs)-split+1)
+	return assembleCompactedMessages(msgs[:prefixLen], body[:split], body[split:])
+}
+
+// leadingSystemCount counts contiguous leading system-role messages to preserve as an uncompacted prefix.
+func leadingSystemCount(msgs []contract.Message) int {
+	n := 0
+	for n < len(msgs) && msgs[n].Role == "system" {
+		n++
+	}
+	return n
+}
+
+// compactionThreshold computes the trigger character threshold from ratio and budget.
+func compactionThreshold(cfg Config, ratio float64, maxTokens int) int {
+	if ratio <= 0 {
+		ratio = 0.8
+	}
+	return int(float64(compactionCharBudget(cfg, maxTokens)) * ratio)
+}
+
+// assembleCompactedMessages joins preserved system prefix, summarized middle turns, and recent tail.
+func assembleCompactedMessages(prefix, middle, tail []contract.Message) []contract.Message {
+	compacted := make([]contract.Message, 0, len(prefix)+len(tail)+1)
+	compacted = append(compacted, prefix...)
 	compacted = append(compacted, contract.Message{
 		Role:    "user",
-		Content: []contract.ContentPart{{Type: "text", Text: summary}},
+		Content: []contract.ContentPart{{Type: "text", Text: summarizeMessages(middle)}},
 	})
-	compacted = append(compacted, msgs[split:]...)
+	compacted = append(compacted, tail...)
 	return compacted
 }
 

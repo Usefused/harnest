@@ -1,0 +1,19 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "harnest-adk"
+description = "Official Harnest adapter for Google ADK"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+dynamic = ["version", "dependencies", "optional-dependencies"]
+
+[tool.hatch.metadata.hooks.custom]
+path = "../../scripts/adapter_wheel.py"
+
+[tool.hatch.build.targets.wheel]
+bypass-selection = true
+
+[tool.hatch.build.targets.wheel.hooks.custom]
+path = "../../scripts/adapter_wheel.py"

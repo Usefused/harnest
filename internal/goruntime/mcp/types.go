@@ -32,6 +32,7 @@ type rpcResponse struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id"`
 	Method  string          `json:"method,omitempty"`
+	Params  json.RawMessage `json:"params,omitempty"`
 	Result  json.RawMessage `json:"result,omitempty"`
 	Error   *rpcError       `json:"error,omitempty"`
 }
@@ -48,11 +49,21 @@ func (e *rpcError) Error() string {
 	return fmt.Sprintf("mcp rpc error %d: %s", e.Code, e.Message)
 }
 
+// MCPToolAnnotations captures MCP tool safety hints advertised by servers in tools/list.
+type MCPToolAnnotations struct {
+	Title           string `json:"title,omitempty"`
+	ReadOnlyHint    *bool  `json:"readOnlyHint,omitempty"`
+	DestructiveHint *bool  `json:"destructiveHint,omitempty"`
+	IdempotentHint  *bool  `json:"idempotentHint,omitempty"`
+	OpenWorldHint   *bool  `json:"openWorldHint,omitempty"`
+}
+
 // mcpTool describes a tool entry returned by MCP tools/list.
 type mcpTool struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description,omitempty"`
-	InputSchema map[string]any `json:"inputSchema,omitempty"`
+	Name        string              `json:"name"`
+	Description string              `json:"description,omitempty"`
+	InputSchema map[string]any      `json:"inputSchema,omitempty"`
+	Annotations *MCPToolAnnotations `json:"annotations,omitempty"`
 }
 
 // toolsListResult models the paginated response from MCP tools/list.
@@ -124,23 +135,35 @@ func expandHeaderEnv(headerName, rawSpec string) (string, error) {
 	return val, nil
 }
 
-// filterTools applies allowTools and denyTools policies to discovered MCP tools.
-func filterTools(tools []mcpTool, allow, deny []string) []contract.ToolSchema {
+// filterTools applies allowTools, denyTools, and optional name prefixing to discovered MCP tools.
+func filterTools(tools []mcpTool, allow, deny []string, prefix string) ([]contract.ToolSchema, map[string]string, map[string]MCPToolAnnotations) {
 	allowSet := toNameSet(allow)
 	denySet := toNameSet(deny)
 	out := make([]contract.ToolSchema, 0, len(tools))
+	remoteNames := make(map[string]string, len(tools))
+	annotations := make(map[string]MCPToolAnnotations, len(tools))
+	trimmedPrefix := strings.TrimRight(strings.TrimSpace(prefix), "_")
 	for _, t := range tools {
-		// Skip tools excluded by allowlist or explicit denylist.
+		// Skip tools excluded by allowlist or explicit denylist (checked against server's remote name).
 		if !isToolPermitted(t.Name, allowSet, denySet) {
 			continue
 		}
+		exposed := t.Name
+		// Prefix exposed tool names when configured to avoid cross-server collisions.
+		if trimmedPrefix != "" {
+			exposed = trimmedPrefix + "_" + t.Name
+		}
+		remoteNames[exposed] = t.Name
+		if t.Annotations != nil {
+			annotations[exposed] = *t.Annotations
+		}
 		out = append(out, contract.ToolSchema{
-			Name:        t.Name,
+			Name:        exposed,
 			Description: t.Description,
 			InputSchema: t.InputSchema,
 		})
 	}
-	return out
+	return out, remoteNames, annotations
 }
 
 // isToolPermitted checks allowlist inclusion (when non-empty) and denylist exclusion.

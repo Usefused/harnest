@@ -8,15 +8,11 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"time"
 
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/contract"
-	"harnest.dev/harnest/internal/goruntime/loopclient"
-	"harnest.dev/harnest/internal/goruntime/mcp"
-	"harnest.dev/harnest/internal/goruntime/procunit"
-	"harnest.dev/harnest/internal/goruntime/pyunit"
-	"harnest.dev/harnest/internal/goruntime/wasm"
+	"harnest.dev/harnest/internal/goruntime/security"
+	features "harnest.dev/harnest/internal/nativefeatures"
 )
 
 // WiredRuntime bundles a built Runtime with cleanup tracking for WASM, Python unit, and external loop handles.
@@ -40,7 +36,7 @@ func (w *WiredRuntime) Close() error {
 			firstErr = err
 		}
 	}
-	// Release core MCP and session store resources after sidecars have stopped.
+	// Release core MCP, scheduler, telemetry, and storage resources after sidecars stop.
 	if w.Runtime != nil {
 		if err := w.Runtime.Close(); err != nil && firstErr == nil {
 			firstErr = err
@@ -49,7 +45,7 @@ func (w *WiredRuntime) Close() error {
 	return firstErr
 }
 
-// BuildFull constructs a complete Runtime wired with WASM (wazero), Python unit (pyunit), and LoopProtocol (loopclient) support.
+// BuildFull constructs a complete Runtime wired with WASM (wazero), process/Python units, and LoopProtocol support.
 func BuildFull(ctx context.Context, doc *agentir.Document, baseDir string, opts BuildOptions) (*WiredRuntime, error) {
 	// Reject nil IR documents upfront before creating tool factories or sidecar processes.
 	if doc == nil {
@@ -69,7 +65,7 @@ func BuildFull(ctx context.Context, doc *agentir.Document, baseDir string, opts 
 	return &WiredRuntime{Runtime: rt, closers: closers}, nil
 }
 
-// applyDefaultFactories injects WASM, Python unit, and LoopProtocol factories while preserving caller overrides.
+// applyDefaultFactories injects WASM, process/Python unit, and LoopProtocol factories while preserving all caller options.
 func applyDefaultFactories(
 	doc *agentir.Document,
 	cb contract.HarnessCallbacks,
@@ -81,20 +77,11 @@ func applyDefaultFactories(
 	if merged.Callbacks == nil {
 		merged.Callbacks = cb
 	}
-	return BuildOptions{
-		ToolFactory:         defaultToolFactory(doc, cb, opts.ToolFactory, opts.HTTPClient, closers),
-		ExternalLoopFactory: defaultLoopFactory(doc, cb, opts.ExternalLoopFactory, closers),
-		NativeGoTools:       merged.NativeGoTools,
-		Callbacks:           merged.Callbacks,
-		Logger:              merged.Logger,
-		HTTPClient:          merged.HTTPClient,
-		LLMClient:           merged.LLMClient,
-		Auth:                merged.Auth,
-		MaxConcurrency:      merged.MaxConcurrency,
-	}
+	merged.ToolFactory = defaultToolFactory(doc, cb, opts.ToolFactory, opts.HTTPClient, closers)
+	return merged
 }
 
-// defaultToolFactory resolves wasm and python_unit tools and falls back to caller overrides when registered.
+// defaultToolFactory resolves wasm, process_unit, python_unit, and HTTP units while honoring caller overrides.
 func defaultToolFactory(
 	doc *agentir.Document,
 	cb contract.HarnessCallbacks,
@@ -102,8 +89,14 @@ func defaultToolFactory(
 	hc *http.Client,
 	closers *[]io.Closer,
 ) ToolFactory {
+	var urlChecker func(string) error
+	if doc != nil && doc.Runtime.Permissions != nil {
+		if perms, err := security.NewPermissionPolicy(doc.Runtime.Permissions); err == nil {
+			urlChecker = perms.AllowURL
+		}
+	}
 	return func(ctx context.Context, id string, spec agentir.ToolSpec, baseDir string) (contract.ToolExecutor, error) {
-		// Defer to an explicit caller factory first so tests or plugins can override specific tools.
+		// Defer to an explicit caller factory first so tests or plugins can override specific units.
 		if custom != nil {
 			exec, err := custom(ctx, id, spec, baseDir)
 			if err == nil && exec != nil {
@@ -114,11 +107,11 @@ func defaultToolFactory(
 				return nil, err
 			}
 		}
-		return buildBuiltinToolExecutor(ctx, doc, spec, baseDir, cb, hc, closers)
+		return buildBuiltinToolExecutorWithChecker(ctx, doc, spec, baseDir, cb, hc, urlChecker, closers)
 	}
 }
 
-// buildBuiltinToolExecutor constructs a wazero WASM, process_unit, pyunit Python, or HTTP executor for compiled IR tools.
+// buildBuiltinToolExecutor constructs a wazero WASM, process_unit, pyunit Python, or HTTP executor for IR tools, tasks, crons, and hooks.
 func buildBuiltinToolExecutor(
 	ctx context.Context,
 	doc *agentir.Document,
@@ -128,48 +121,38 @@ func buildBuiltinToolExecutor(
 	hc *http.Client,
 	closers *[]io.Closer,
 ) (contract.ToolExecutor, error) {
+	return buildBuiltinToolExecutorWithChecker(ctx, doc, spec, baseDir, cb, hc, nil, closers)
+}
+
+// buildBuiltinToolExecutorWithChecker constructs a wazero WASM, process_unit, pyunit Python, or HTTP executor with URL policy checks.
+func buildBuiltinToolExecutorWithChecker(
+	ctx context.Context,
+	doc *agentir.Document,
+	spec agentir.ToolSpec,
+	baseDir string,
+	cb contract.HarnessCallbacks,
+	hc *http.Client,
+	urlChecker func(string) error,
+	closers *[]io.Closer,
+) (contract.ToolExecutor, error) {
 	// Client tools execute in the caller session and never construct a server-side executor.
 	if spec.Options != nil && spec.Options.ClientTool {
 		return nil, nil
 	}
-	// Dispatch by IR runtime.kind into pure-Go wazero, compiled process_unit, Python unit, or HTTP execution.
-	switch spec.Runtime.Kind {
-	case "wasm":
-		exec, err := wasm.NewExecutorFromToolSpec(ctx, spec, baseDir, cb, 0)
-		if err != nil {
-			return nil, err
-		}
-		*closers = append(*closers, wasmCloser{exec: exec})
-		return exec, nil
-	case "process_unit":
-		exec, err := procunit.NewExecutor(procunit.Config{
-			Tool:      spec,
-			BaseDir:   baseDir,
-			Callbacks: cb,
-		})
-		if err != nil {
-			return nil, err
-		}
-		*closers = append(*closers, exec)
-		return exec, nil
-	case "python_unit":
-		exec, err := pyunit.NewExecutor(pyunit.Config{
-			Tool:       spec,
-			PythonSpec: doc.Runtime.Python,
-			BaseDir:    baseDir,
-			Callbacks:  cb,
-		})
-		if err != nil {
-			return nil, err
-		}
-		*closers = append(*closers, exec)
-		return exec, nil
-	case "http":
-		return buildHTTPToolExecutor(spec, hc)
-	default:
-		return nil, fmt.Errorf("unsupported tool runtime.kind %q for tool %q", spec.Runtime.Kind, spec.Name)
+	if build := unitBuilders[spec.Runtime.Kind]; build != nil {
+		return build(ctx, doc, spec, baseDir, cb, closers)
 	}
+	if features.HTTPUnit && spec.Runtime.Kind == "http" {
+		return buildHTTPToolExecutorWithChecker(spec, hc, urlChecker)
+	}
+	return nil, fmt.Errorf("unsupported tool runtime.kind %q for tool %q", spec.Runtime.Kind, spec.Name)
 }
+
+// Each optional unit implementation registers its own factory so an unused
+// worker cannot retain its transport or engine through a shared switch.
+type unitBuilder func(context.Context, *agentir.Document, agentir.ToolSpec, string, contract.HarnessCallbacks, *[]io.Closer) (contract.ToolExecutor, error)
+
+var unitBuilders = map[string]unitBuilder{}
 
 // buildHTTPToolExecutor resolves environment placeholders in an HTTP tool URL and constructs its executor.
 func buildHTTPToolExecutor(spec agentir.ToolSpec, hc *http.Client) (contract.ToolExecutor, error) {
@@ -183,34 +166,6 @@ func buildHTTPToolExecutor(spec agentir.ToolSpec, hc *http.Client) (contract.Too
 		return nil, fmt.Errorf("http tool %q url expanded to empty string", spec.Name)
 	}
 	return &httpToolExecutor{url: expanded, hc: hc}, nil
-}
-
-// defaultLoopFactory constructs LoopProtocol v1 clients for external_loop declarations.
-func defaultLoopFactory(
-	doc *agentir.Document,
-	cb contract.HarnessCallbacks,
-	custom ExternalLoopFactory,
-	closers *[]io.Closer,
-) ExternalLoopFactory {
-	return func(ctx context.Context, id string, spec agentir.ExternalLoopSpec) (contract.Runnable, error) {
-		// Allow caller overrides when custom transport mocking or instrumentation is needed.
-		if custom != nil {
-			return custom(ctx, id, spec)
-		}
-		loopRunnable, err := loopclient.NewExternalLoop(ctx, spec, cb)
-		if err != nil {
-			return nil, err
-		}
-		// Track closeable clients so shutting down the runtime tears down sidecar subprocesses cleanly.
-		if closer, ok := loopRunnable.(io.Closer); ok {
-			*closers = append(*closers, closer)
-		}
-		// Advertise declared IR and MCP tools to external loops whenever exposeHarnessTools is enabled.
-		if spec.ExposeHarnessTools && (len(doc.Tools) > 0 || len(doc.MCPServers) > 0) {
-			return &exposedToolsRunnable{inner: loopRunnable, doc: doc, rt: cb.(*wiredCallbacks).rt}, nil
-		}
-		return loopRunnable, nil
-	}
 }
 
 type exposedToolsRunnable struct {
@@ -279,50 +234,62 @@ func closeAll(closers []io.Closer) {
 	}
 }
 
-type wasmCloser struct {
-	exec *wasm.Executor
-}
-
-// Close implements io.Closer by shutting down the compiled wazero runtime with a fresh bounded context.
-func (w wasmCloser) Close() error {
-	// Skip shutdown when the executor handle is already nil.
-	if w.exec == nil {
-		return nil
-	}
-	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	return w.exec.Close(closeCtx)
-}
-
+// wiredCallbacks implements all 13 contract.HarnessCallbacks methods backed by the assembled Runtime.
 type wiredCallbacks struct {
 	rt     **Runtime
 	custom contract.HarnessCallbacks
 }
 
+// runtime returns the assembled Runtime pointer or an error if initialization has not finished.
+func (w *wiredCallbacks) runtime() (*Runtime, error) {
+	if w.rt == nil || *w.rt == nil {
+		return nil, fmt.Errorf("runtime not initialized")
+	}
+	return *w.rt, nil
+}
+
 // CallTool routes reverse callbacks to a custom override first or the assembled runtime tool and MCP catalogs.
 func (w *wiredCallbacks) CallTool(ctx context.Context, req contract.ToolCallRequest) (contract.ToolCallResult, error) {
-	// Prefer caller-supplied callback hooks when configured.
 	if w.custom != nil {
 		return w.custom.CallTool(ctx, req)
 	}
-	// Ensure runtime pointer initialization completed before dispatching reverse tool invocations.
-	if w.rt == nil || *w.rt == nil {
-		return contract.ToolCallResult{}, fmt.Errorf("runtime not initialized")
+	rt, err := w.runtime()
+	if err != nil {
+		return contract.ToolCallResult{}, err
 	}
-	return dispatchWiredTool(ctx, *w.rt, req)
+	return dispatchWiredTool(ctx, rt, req)
 }
 
-// dispatchWiredTool resolves a tool call by IR tool ID, spec.Name, or connected MCP client catalog.
+// dispatchWiredTool resolves a tool call by IR tool ID, spec.Name, connected MCP tool catalog, or MCP capability tools.
 func dispatchWiredTool(ctx context.Context, rt *Runtime, req contract.ToolCallRequest) (contract.ToolCallResult, error) {
-	// First check direct IR tool ID registration or matching spec.Name.
 	if exec := findIRToolExecutor(rt, req.Name); exec != nil {
 		return exec.Execute(ctx, req)
 	}
-	// Finally search connected MCP clients' policy-filtered tool lists.
-	if client, ok := findMCPToolClient(rt, req.Name); ok {
-		return client.CallTool(ctx, req.Name, req.Input)
+	if serverID, client, ok := findMCPToolClient(rt, req.Name); ok {
+		return executeMCPToolWithHooks(ctx, rt.Hooks, serverID, client, req.Name, req)
+	}
+	if serverID, client, ok := findMCPCapabilityClient(rt, req.Name); ok {
+		return executeMCPCapabilityWithHooks(ctx, rt.Hooks, serverID, client, req.Name, req)
 	}
 	return contract.ToolCallResult{IsErr: true, Error: fmt.Sprintf("unknown tool %q", req.Name)}, nil
+}
+
+// findMCPCapabilityClient locates a connected MCP client exposing a resource or prompt capability tool by name.
+func findMCPCapabilityClient(rt *Runtime, name string) (string, mcpClient, bool) {
+	if mcpCapabilityTools == nil {
+		return "", nil, false
+	}
+	for serverID, client := range rt.MCPClients {
+		if client == nil {
+			continue
+		}
+		for _, schema := range mcpCapabilityTools(client) {
+			if schema.Name == name {
+				return serverID, client, true
+			}
+		}
+	}
+	return "", nil, false
 }
 
 // findIRToolExecutor looks up a tool executor by IR tool ID first, then by declared ToolSpec.Name.
@@ -341,24 +308,23 @@ func findIRToolExecutor(rt *Runtime, name string) contract.ToolExecutor {
 	return nil
 }
 
-// findMCPToolClient locates a connected MCP client exposing the requested policy-filtered tool name.
-func findMCPToolClient(rt *Runtime, name string) (*mcp.Client, bool) {
-	for _, client := range rt.MCPClients {
+// findMCPToolClient locates a connected MCP client and server ID exposing the requested policy-filtered tool name.
+func findMCPToolClient(rt *Runtime, name string) (string, mcpClient, bool) {
+	for serverID, client := range rt.MCPClients {
 		if client == nil {
 			continue
 		}
 		for _, schema := range client.Tools() {
 			if schema.Name == name {
-				return client, true
+				return serverID, client, true
 			}
 		}
 	}
-	return nil, false
+	return "", nil, false
 }
 
 // RequestApproval delegates approval requests to an explicit callback handler or suspends when none is configured.
 func (w *wiredCallbacks) RequestApproval(ctx context.Context, req contract.ApprovalRequest) (contract.ApprovalDecision, error) {
-	// Delegate synchronously when a custom callback handler is installed.
 	if w.custom != nil {
 		return w.custom.RequestApproval(ctx, req)
 	}
@@ -367,7 +333,6 @@ func (w *wiredCallbacks) RequestApproval(ctx context.Context, req contract.Appro
 
 // RequestClientTool delegates browser/client tool calls to an explicit callback handler or suspends when none is configured.
 func (w *wiredCallbacks) RequestClientTool(ctx context.Context, req contract.ClientToolRequest) (contract.ToolCallResult, error) {
-	// Delegate synchronously when a custom callback handler is installed.
 	if w.custom != nil {
 		return w.custom.RequestClientTool(ctx, req)
 	}
@@ -376,23 +341,20 @@ func (w *wiredCallbacks) RequestClientTool(ctx context.Context, req contract.Cli
 
 // GetState reads session state from the assembled session store when no custom callback overrides it.
 func (w *wiredCallbacks) GetState(ctx context.Context, sessionID string) (map[string]any, error) {
-	// Delegate to caller override when provided.
 	if w.custom != nil {
 		return w.custom.GetState(ctx, sessionID)
 	}
-	// Ensure runtime pointer initialization completed before reading state.
-	if w.rt == nil || *w.rt == nil {
-		return nil, fmt.Errorf("runtime not initialized")
-	}
-	// Return empty state map when no session store is configured.
-	if (*w.rt).Store == nil {
-		return map[string]any{}, nil
-	}
-	rec, err := (*w.rt).Store.GetSession(ctx, sessionID)
+	rt, err := w.runtime()
 	if err != nil {
 		return nil, err
 	}
-	// Treat missing sessions as having an empty state map rather than panicking on nil dereference.
+	if rt.Store == nil {
+		return map[string]any{}, nil
+	}
+	rec, err := rt.Store.GetSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
 	if rec == nil || rec.State == nil {
 		return map[string]any{}, nil
 	}
@@ -404,10 +366,15 @@ func (w *wiredCallbacks) GetJournal(ctx context.Context, sessionID, key string) 
 	if w.custom != nil {
 		return w.custom.GetJournal(ctx, sessionID, key)
 	}
-	if w.rt == nil || *w.rt == nil {
-		return nil, false, fmt.Errorf("runtime not initialized")
+	rt, err := w.runtime()
+	if err != nil {
+		return nil, false, err
 	}
-	return (*w.rt).Store.GetJournal(ctx, sessionID, key)
+	// Report cache miss cleanly when no SessionStore backend is configured.
+	if rt.Store == nil {
+		return nil, false, nil
+	}
+	return rt.Store.GetJournal(ctx, sessionID, key)
 }
 
 // PutJournal stores a durable step journal entry in the runtime session store.
@@ -415,8 +382,115 @@ func (w *wiredCallbacks) PutJournal(ctx context.Context, sessionID, key string, 
 	if w.custom != nil {
 		return w.custom.PutJournal(ctx, sessionID, key, value)
 	}
-	if w.rt == nil || *w.rt == nil {
-		return fmt.Errorf("runtime not initialized")
+	rt, err := w.runtime()
+	if err != nil {
+		return err
 	}
-	return (*w.rt).Store.PutJournal(ctx, sessionID, key, value)
+	// Ignore durable journal writes cleanly when no SessionStore backend is configured.
+	if rt.Store == nil {
+		return nil
+	}
+	return rt.Store.PutJournal(ctx, sessionID, key, value)
+}
+
+// GetAsset fetches a binary asset from the runtime AssetStore.
+func (w *wiredCallbacks) GetAsset(ctx context.Context, assetID string) (*contract.AssetRecord, error) {
+	if w.custom != nil {
+		return w.custom.GetAsset(ctx, assetID)
+	}
+	rt, err := w.runtime()
+	if err != nil {
+		return nil, err
+	}
+	if rt.Assets == nil {
+		return nil, fmt.Errorf("asset store unavailable")
+	}
+	return rt.Assets.Get(ctx, assetID)
+}
+
+// PutAsset writes a binary asset into the runtime AssetStore.
+func (w *wiredCallbacks) PutAsset(ctx context.Context, req contract.AssetPutRequest) (*contract.AssetRecord, error) {
+	if w.custom != nil {
+		return w.custom.PutAsset(ctx, req)
+	}
+	rt, err := w.runtime()
+	if err != nil {
+		return nil, err
+	}
+	if rt.Assets == nil {
+		return nil, fmt.Errorf("asset store unavailable")
+	}
+	return rt.Assets.Put(ctx, req)
+}
+
+// GetCredential resolves a credential via CredentialProvider ("audience" or "audience|scope1,scope2"), Principal.Credentials, or SecretResolver.
+func (w *wiredCallbacks) GetCredential(ctx context.Context, name string, principal contract.Principal) (string, error) {
+	if w.custom != nil {
+		return w.custom.GetCredential(ctx, name, principal)
+	}
+	rt, err := w.runtime()
+	if err != nil {
+		return "", err
+	}
+	return resolveRuntimeCredential(ctx, rt, name, principal)
+}
+
+// RunSandbox executes code inside a declared sandbox profile, enforcing per-agent non-inheriting grants when agent context is set.
+func (w *wiredCallbacks) RunSandbox(ctx context.Context, req contract.SandboxRunRequest) (contract.SandboxRunResult, error) {
+	if w.custom != nil {
+		return w.custom.RunSandbox(ctx, req)
+	}
+	rt, err := w.runtime()
+	if err != nil {
+		return contract.SandboxRunResult{}, err
+	}
+	// Enforce non-inheriting per-agent grants when executing on behalf of a named agent.
+	if agentName := agentNameFromContext(ctx); agentName != "" && rt.SandboxRegistry != nil {
+		return rt.SandboxRegistry.RunForAgent(ctx, agentName, req)
+	}
+	if rt.Sandboxes == nil {
+		return contract.SandboxRunResult{}, fmt.Errorf("sandbox executor unavailable")
+	}
+	return rt.Sandboxes.Run(ctx, req)
+}
+
+// CallCustomStore dispatches a dynamic method call to a registered custom store.
+func (w *wiredCallbacks) CallCustomStore(ctx context.Context, storeName, method string, args map[string]any) (any, error) {
+	if w.custom != nil {
+		return w.custom.CallCustomStore(ctx, storeName, method, args)
+	}
+	rt, err := w.runtime()
+	if err != nil {
+		return nil, err
+	}
+	if rt.CustomStores == nil {
+		return nil, fmt.Errorf("custom store registry unavailable")
+	}
+	return rt.CustomStores.Call(ctx, storeName, method, args)
+}
+
+// DeferTask enqueues a deferred background task on the runtime work.Scheduler.
+func (w *wiredCallbacks) DeferTask(ctx context.Context, effect contract.DeferTaskEffect) (string, error) {
+	if w.custom != nil {
+		return w.custom.DeferTask(ctx, effect)
+	}
+	rt, err := w.runtime()
+	if err != nil {
+		return "", err
+	}
+	if rt.Work == nil {
+		return "", fmt.Errorf("task scheduler unavailable")
+	}
+	return rt.Work.Enqueue(ctx, effect)
+}
+
+// EmitUI validates the 64 KiB cap and forwards UI events to a custom sink or active SSE/WS turn channel.
+func (w *wiredCallbacks) EmitUI(ctx context.Context, event map[string]any) error {
+	if err := contract.ValidateUIEventSize(event); err != nil {
+		return err
+	}
+	if w.custom != nil {
+		return w.custom.EmitUI(ctx, event)
+	}
+	return emitUIToContextSink(ctx, event)
 }

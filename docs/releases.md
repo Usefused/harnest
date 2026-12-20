@@ -3,7 +3,7 @@
 ## Install the standalone CLI
 
 Harnest releases contain a native `harnest` executable with the matching Python
-wheel and native `uv` bootstrapper embedded directly inside it. The installer
+SDK, official adapter wheels and native `uv` bootstrapper embedded directly inside it. The installer
 supports macOS and Linux on AMD64 and ARM64 and does not require a preinstalled
 Python. Normal Harnest commands use the installed managed environment
 automatically.
@@ -154,14 +154,14 @@ Direct ADK or LangGraph imports in advanced mode do not bypass this check.
 Releases use GoReleaser v2.18 or newer. Each platform archive contains:
 
 - the native `harnest` executable built from `cmd/harnest`, including its
-  version-matched universal Python wheel and platform-native `uv` bootstrapper;
+  version-matched SDK and adapter wheels and platform-native `uv` bootstrapper;
 - `THIRD_PARTY_NOTICES.md` and the redistributed `uv` license;
 - `README.md`; and
 - the Apache 2.0 `LICENSE`.
 
 GoReleaser also publishes `checksums.txt` with SHA-256 checksums for every
-archive and attaches the built universal Python wheel
-(`internal/runtimewheel/assets/harnest-*.whl`) to the GitHub Release and
+archive and attaches the SDK and adapter wheels
+(`internal/runtimewheel/assets/harnest*.whl`) to the GitHub Release and
 `checksums.txt` via `extra_files`. Releases are explicitly targeted at
 `Usefused/harnest`, matching the installer's default source.
 
@@ -186,10 +186,10 @@ bounded framework constraints together in `pyproject.toml` and
 `internal/frameworks/frameworks.json`; Python and Go tests fail if they drift.
 See [frameworks.md](frameworks.md). A release
 machine needs Go 1.24 or newer, Python 3.11 or newer, the build dependencies
-from `.[adk,quality]` with `requirements/frameworks.txt` constraints, GoReleaser, and permission to download the pinned `uv` assets and
+from `.[adk,quality]` and `./packages/harnest-adk` with `requirements/frameworks.txt` constraints, GoReleaser, and permission to download the pinned `uv` assets and
 publish to the GitHub repository.
 
-The embedded wheel also contains `harnest_builder`, its fixed browser asset set,
+The embedded SDK wheel also contains `harnest_builder`, its fixed browser asset set,
 and the compiled Studio assistant with the release's authoring skills. Pass
 `--no-studio` to `scripts/build_runtime_wheel.py` when building a lean
 standalone runtime wheel without Studio assets. The wheel

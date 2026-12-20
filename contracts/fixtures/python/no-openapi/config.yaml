@@ -1,0 +1,22 @@
+apiVersion: harnest.dev/v1alpha1
+kind: Agent
+metadata:
+  name: contract-python-no-openapi
+  displayName: Contract Python No OpenAPI
+spec:
+  enabled: true
+  entrypoint: agent:root_agent
+  framework:
+    name: adk
+    mode: managed
+  runtime:
+    version: "3.12"
+    dependencyFile: pyproject.toml
+  environment:
+    OPENAI_MODEL: gpt-4o-mini
+server:
+  openapi: false
+  playground:
+    enabled: true
+  http:
+    port: 1907

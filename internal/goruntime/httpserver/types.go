@@ -1,115 +1,309 @@
-// Package httpserver exposes the native Go HTTP, SSE, A2A, and AG-UI runtime endpoints.
+// Package httpserver exposes the native Go HTTP, SSE, A2A, AG-UI, and live runtime endpoints.
 package httpserver
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io/fs"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	features "harnest.dev/harnest/internal/nativefeatures"
+
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/contract"
+	"harnest.dev/harnest/internal/goruntime/durability"
+	"harnest.dev/harnest/internal/goruntime/evals"
+	"harnest.dev/harnest/internal/goruntime/feedback"
+	"harnest.dev/harnest/internal/goruntime/telemetry"
 )
+
+var embeddedPlayground fs.FS
+var mountLive func(*Server)
 
 type ctxKey string
 
 const (
-	traceparentCtxKey ctxKey = "traceparent"
-	maxCachedEntries         = 1000
-	defaultCacheTTL          = time.Hour
+	traceparentCtxKey    ctxKey = "traceparent"
+	authPrincipalCtxKey  ctxKey = "auth_principal"
+	agentPrincipalCtxKey ctxKey = "agent_principal"
+	agentInvokerCtxKey   ctxKey = "agent_invoker"
+	a2aJSONRPCCtxKey     ctxKey = "a2a_jsonrpc"
+	defaultMaxBody              = 1 << 20
+	defaultMaxConc              = 8
+	defaultReqTimeout           = 300 * time.Second
 )
 
 // AuthFunc authenticates an incoming HTTP request and returns its Principal.
 type AuthFunc func(r *http.Request) (contract.Principal, error)
 
+// AgentInvokerFunc invokes the entrypoint agent from a custom HTTP route handler.
+type AgentInvokerFunc func(ctx context.Context, req contract.RunRequest, emit contract.EmitFunc) (contract.RunResult, error)
+
+// UIEventSinkCallback receives live UI event payloads emitted during an active turn.
+type UIEventSinkCallback func(ctx context.Context, payload map[string]any) error
+
+// AttachUIEventSinkFunc binds a UIEventSinkCallback onto a turn execution context.
+type AttachUIEventSinkFunc func(ctx context.Context, emit UIEventSinkCallback) context.Context
+
+// CustomRoute mounts an application-defined HTTP handler on the runtime mux.
+type CustomRoute struct {
+	Pattern string
+	Handler http.Handler
+}
+
 // Config configures the HTTP server around a compiled IR Document and entrypoint Runnable.
 type Config struct {
-	Document       *agentir.Document
-	Runnable       contract.Runnable
-	Store          contract.SessionStore
-	Auth           AuthFunc
-	MaxConcurrency int
-	MaxBodyBytes   int64
-	RequestTimeout time.Duration
-}
-
-// pendingContinuation tracks suspended runs by continuation ID for approval/client-tool HTTP endpoints.
-type pendingContinuation struct {
-	RunID     string
-	SessionID string
-	UserID    string
-	Reason    string
-	State     map[string]any
-	CreatedAt time.Time
-}
-
-// cachedEntry stores an owner-scoped HTTP response or A2A task with eviction metadata.
-type cachedEntry struct {
-	UserID    string
-	SessionID string
-	Payload   map[string]any
-	UpdatedAt time.Time
+	Document               *agentir.Document
+	Runnable               contract.Runnable
+	Store                  contract.SessionStore
+	Durability             contract.DurabilityStore
+	RunCoordinator         *durability.RunCoordinator
+	Assets                 contract.AssetStore
+	Feedback               contract.FeedbackStore
+	DurableFeedbackStore   feedback.DurableFeedbackStore
+	FeedbackOutbox         feedback.FeedbackOutbox
+	Evals                  contract.EvalCaptureStore
+	PolicyRegistry         *evals.PolicyRegistry
+	DeferredQueue          *evals.DeferredQueue
+	LocalCaptureStore      *evals.LocalCaptureStore
+	EvalExporter           evals.EvaluationExporter
+	Work                   contract.TaskDispatcher
+	Telemetry              contract.TelemetryRecorder
+	Hooks                  contract.HookExecutor
+	FeedbackConfig         *contract.FeedbackConfig
+	ProtectedStateKeys     []string
+	ProtectedStatePrefixes []string
+	AttachUIEventSink      AttachUIEventSinkFunc
+	AgentInvoker           AgentInvokerFunc
+	Auth                   AuthFunc
+	CustomRoutes           []CustomRoute
+	PlaygroundFS           fs.FS
+	ReloadGeneration       string
+	MaxConcurrency         int
+	MaxBodyBytes           int64
+	RequestTimeout         time.Duration
+	AllowRemote            bool
 }
 
 // Server serves the Fused Go runtime HTTP API over standard net/http.
 type Server struct {
-	doc            *agentir.Document
-	runnable       contract.Runnable
-	store          contract.SessionStore
-	auth           AuthFunc
-	sem            chan struct{}
-	maxBodyBytes   int64
-	requestTimeout time.Duration
-	mux            *http.ServeMux
-	mu             sync.RWMutex
-	continuations  map[string]pendingContinuation
-	responses      map[string]cachedEntry
-	a2aTasks       map[string]cachedEntry
+	doc                    *agentir.Document
+	runnable               contract.Runnable
+	store                  contract.SessionStore
+	durability             contract.DurabilityStore
+	runCoordinator         *durability.RunCoordinator
+	assets                 contract.AssetStore
+	feedback               contract.FeedbackStore
+	durableFeedback        feedback.DurableFeedbackStore
+	feedbackOutbox         feedback.FeedbackOutbox
+	evals                  contract.EvalCaptureStore
+	evalPolicies           *evals.PolicyRegistry
+	evalDeferred           *evals.DeferredQueue
+	evalLocalCapture       *evals.LocalCaptureStore
+	evalExporter           evals.EvaluationExporter
+	work                   contract.TaskDispatcher
+	telemetry              contract.TelemetryRecorder
+	hooks                  contract.HookExecutor
+	feedbackCfg            *contract.FeedbackConfig
+	protectedStateKeys     []string
+	protectedStatePrefixes []string
+	attachUIEventSink      AttachUIEventSinkFunc
+	agentInvoker           AgentInvokerFunc
+	auth                   AuthFunc
+	customRoutes           []CustomRoute
+	a2aJSONRPCPaths        map[string]bool
+	playgroundFS           fs.FS
+	reloadGeneration       string
+	allowRemote            bool
+	sem                    chan struct{}
+	maxBodyBytes           int64
+	requestTimeout         time.Duration
+	mux                    *http.ServeMux
+	traces                 *playgroundTraceStore
+	evalRuns               *playgroundEvalRunStore
+	runEvents              *responseEventStore
+	sessionsMeta           *sessionMetaStore
+	sessionAssets          *sessionAssetIndex
+	sessionPlugins         *sessionPluginStore
+	feedbackState          *feedbackStateStore
+	workTracker            *playgroundWorkTracker
 }
 
-// New constructs an HTTP Server with core routes and opt-in A2A/AG-UI/telemetry support.
+// New constructs an HTTP Server with core routes and opt-in protocol, storage, and UI surfaces.
 func New(cfg Config) (*Server, error) {
+	// Require compiled IR document before reading runtime configuration flags.
 	if cfg.Document == nil {
 		return nil, fmt.Errorf("httpserver requires non-nil IR Document")
 	}
+	// Require an executable entrypoint Runnable to serve turn requests.
 	if cfg.Runnable == nil {
 		return nil, fmt.Errorf("httpserver requires non-nil entrypoint Runnable")
 	}
-	maxConc := cfg.MaxConcurrency
-	// Default to 64 concurrent in-flight executions when not specified.
-	if maxConc <= 0 {
-		maxConc = 64
+	// Reject unsupported A2A card capabilities and gRPC interfaces before serving requests.
+	if cfg.Document.Runtime.Server.A2A {
+		if err := validateA2ACardCapabilities(cfg.Document.Runtime.AgentCard); err != nil {
+			return nil, err
+		}
 	}
-	maxBody := cfg.MaxBodyBytes
-	// Default to 4 MiB JSON request limit to prevent unbounded body allocation.
-	if maxBody <= 0 {
-		maxBody = 4 << 20
+	durStore := cfg.Durability
+	// Default to an in-memory DurabilityStore so continuations, runs, and A2A tasks never rely on ad-hoc maps.
+	if durStore == nil {
+		durStore = durability.NewMemoryStore(nil)
 	}
 	s := &Server{
-		doc:            cfg.Document,
-		runnable:       cfg.Runnable,
-		store:          cfg.Store,
-		auth:           cfg.Auth,
-		sem:            make(chan struct{}, maxConc),
-		maxBodyBytes:   maxBody,
-		requestTimeout: cfg.RequestTimeout,
-		mux:            http.NewServeMux(),
-		continuations:  make(map[string]pendingContinuation),
-		responses:      make(map[string]cachedEntry),
-		a2aTasks:       make(map[string]cachedEntry),
+		doc:                    cfg.Document,
+		runnable:               cfg.Runnable,
+		store:                  cfg.Store,
+		durability:             durStore,
+		runCoordinator:         cfg.RunCoordinator,
+		assets:                 cfg.Assets,
+		feedback:               cfg.Feedback,
+		durableFeedback:        cfg.DurableFeedbackStore,
+		feedbackOutbox:         cfg.FeedbackOutbox,
+		evals:                  cfg.Evals,
+		evalPolicies:           cfg.PolicyRegistry,
+		evalDeferred:           cfg.DeferredQueue,
+		evalLocalCapture:       cfg.LocalCaptureStore,
+		evalExporter:           cfg.EvalExporter,
+		work:                   cfg.Work,
+		telemetry:              cfg.Telemetry,
+		hooks:                  cfg.Hooks,
+		feedbackCfg:            resolveStartupFeedbackConfig(cfg.FeedbackConfig, cfg.Hooks, cfg.Document.Metadata.Name),
+		protectedStateKeys:     append([]string(nil), cfg.ProtectedStateKeys...),
+		protectedStatePrefixes: append([]string(nil), cfg.ProtectedStatePrefixes...),
+		attachUIEventSink:      cfg.AttachUIEventSink,
+		agentInvoker:           resolveAgentInvoker(cfg),
+		auth:                   cfg.Auth,
+		customRoutes:           cfg.CustomRoutes,
+		playgroundFS:           resolvePlaygroundFS(cfg),
+		reloadGeneration:       resolveReloadGeneration(cfg.ReloadGeneration),
+		allowRemote:            cfg.AllowRemote || cfg.Document.Runtime.Server.AllowRemote,
+		sem:                    make(chan struct{}, resolveMaxConcurrency(cfg)),
+		maxBodyBytes:           resolveMaxBodyBytes(cfg),
+		requestTimeout:         resolveRequestTimeout(cfg),
+		mux:                    http.NewServeMux(),
+		runEvents:              newResponseEventStore(200),
+		sessionsMeta:           newSessionMetaStore(),
+		sessionAssets:          newSessionAssetIndex(),
+		sessionPlugins:         newSessionPluginStore(),
 	}
-	s.registerRoutes()
+	// An executable with no developer UI must not retain prompts in a trace buffer.
+	if s.playgroundEnabled() {
+		s.traces = newPlaygroundTraceStore(100)
+		s.evalRuns = newPlaygroundEvalRunStore(50)
+		s.workTracker = newPlaygroundWorkTracker(cfg.Document)
+	}
+	if s.feedbackEnabled() {
+		s.feedbackState = newFeedbackStateStoreWithConfig(s.feedbackCfg)
+	}
+	// Fail server construction when custom routes collide with reserved runtime endpoints.
+	if err := s.registerRoutes(); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 
-// Handler returns the http.Handler wrapped with telemetry propagation middleware.
+// resolveAgentInvoker preserves an explicit AgentInvoker callback or falls back to cfg.Runnable.Run.
+func resolveAgentInvoker(cfg Config) AgentInvokerFunc {
+	if cfg.AgentInvoker != nil {
+		return cfg.AgentInvoker
+	}
+	if cfg.Runnable == nil {
+		return nil
+	}
+	return cfg.Runnable.Run
+}
+
+// resolvePlaygroundFS falls back to embedded Playground assets when Playground is enabled without an override FS.
+func resolvePlaygroundFS(cfg Config) fs.FS {
+	// Preserve caller-supplied filesystem overrides (such as custom or test assets).
+	if cfg.PlaygroundFS != nil {
+		return cfg.PlaygroundFS
+	}
+	// Fall back to embedded v0.5.1 Playground files when Playground is enabled in IR.
+	if cfg.Document != nil && cfg.Document.Runtime.Server.Playground {
+		return embeddedPlayground
+	}
+	return nil
+}
+
+// resolveReloadGeneration keeps an explicit supervisor generation or mints a stable server boot ID.
+func resolveReloadGeneration(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	// Preserve explicit reload supervisor generation tokens verbatim.
+	if trimmed != "" {
+		return trimmed
+	}
+	return newRandomID("gen_")
+}
+
+// playgroundEnabled reports whether the Playground UI and dev endpoints are active on this server.
+func (s *Server) playgroundEnabled() bool {
+	return features.Playground && s.doc.Runtime.Server.Playground && s.playgroundFS != nil
+}
+
+// resolveMaxConcurrency prefers Config, then IR runtime.server.maxConcurrentRequests, then 8.
+func resolveMaxConcurrency(cfg Config) int {
+	// Honor explicit Go caller override first.
+	if cfg.MaxConcurrency > 0 {
+		return cfg.MaxConcurrency
+	}
+	// Honor IR runtime.server.maxConcurrentRequests when positive.
+	if cfg.Document.Runtime.Server.MaxConcurrentRequests != nil && *cfg.Document.Runtime.Server.MaxConcurrentRequests > 0 {
+		return *cfg.Document.Runtime.Server.MaxConcurrentRequests
+	}
+	return defaultMaxConc
+}
+
+// resolveMaxBodyBytes prefers explicit Config, then IR runtime.server.maxRequestBytes, then 1 MiB.
+func resolveMaxBodyBytes(cfg Config) int64 {
+	// Honor explicit Go caller override first.
+	if cfg.MaxBodyBytes > 0 {
+		return cfg.MaxBodyBytes
+	}
+	// Honor IR runtime.server.maxRequestBytes when positive.
+	if cfg.Document.Runtime.Server.MaxRequestBytes != nil && *cfg.Document.Runtime.Server.MaxRequestBytes > 0 {
+		return *cfg.Document.Runtime.Server.MaxRequestBytes
+	}
+	return defaultMaxBody
+}
+
+// resolveRequestTimeout prefers explicit Config, then IR runtime.server.requestTimeoutSeconds, then 300s.
+func resolveRequestTimeout(cfg Config) time.Duration {
+	// Honor explicit Go caller override first.
+	if cfg.RequestTimeout > 0 {
+		return cfg.RequestTimeout
+	}
+	// Honor IR runtime.server.requestTimeoutSeconds when positive.
+	if cfg.Document.Runtime.Server.RequestTimeoutSeconds != nil && *cfg.Document.Runtime.Server.RequestTimeoutSeconds > 0 {
+		return time.Duration(*cfg.Document.Runtime.Server.RequestTimeoutSeconds * float64(time.Second))
+	}
+	return defaultReqTimeout
+}
+
+// Handler returns the http.Handler wrapped with telemetry, CORS, HTTP lifecycle hooks, and JSON 404 fallback.
 func (s *Server) Handler() http.Handler {
-	return s.withTelemetry(s.mux)
+	return s.withTelemetry(s.withCORS(s.withHTTPHooks(s.withJSONNotFound(s.mux))))
+}
+
+// withJSONNotFound converts ServeMux plain-text 404 replies into canonical JSON error envelopes.
+func (s *Server) withJSONNotFound(next *http.ServeMux) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Return a JSON error body when no route pattern matches the incoming request.
+		if _, pattern := next.Handler(r); pattern == "" {
+			writeErrorJSON(w, http.StatusNotFound, "Not Found")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // ServeHTTP implements http.Handler directly on Server.
@@ -117,37 +311,127 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.Handler().ServeHTTP(w, r)
 }
 
-// registerRoutes mounts core routes unconditionally and optional protocols only when enabled in IR.
-func (s *Server) registerRoutes() {
+// registerRoutes mounts core routes unconditionally and optional surfaces only when enabled or wired.
+func (s *Server) registerRoutes() error {
 	s.mountMetaRoutes()
 	s.mountSessionRoutes()
 	s.mountResponseRoutes()
-	// Mount A2A discovery and RPC endpoints only when opted in via runtime.server.a2a.
-	if s.doc.Runtime.Server.A2A {
+	s.mountDurabilityRoutes()
+	s.mountOptionalProtocolRoutes()
+	s.mountOptionalStoreRoutes()
+	return s.mountCustomRoutes()
+}
+
+// mountOptionalProtocolRoutes registers A2A, AG-UI, Live WS, OpenAPI, and Playground routes when enabled.
+func (s *Server) mountOptionalProtocolRoutes() {
+	// Mount the Agent Card plus card-declared A2A bindings only when opted in via runtime.server.a2a.
+	if features.A2A && s.doc.Runtime.Server.A2A {
 		s.mountA2ARoutes()
 	}
 	// Mount AG-UI SSE endpoint only when opted in via runtime.server.agui.
-	if s.doc.Runtime.Server.AGUI {
+	if features.AGUI && s.doc.Runtime.Server.AGUI {
 		s.mountAGUIRoutes()
+	}
+	// Mount bidirectional WebSocket live endpoint only when opted in via runtime.server.live.
+	if features.Live && s.doc.Runtime.Server.Live {
+		mountLive(s)
+	}
+	// Mount dynamic OpenAPI spec and docs viewer only when opted in via runtime.server.openapi.
+	if features.OpenAPI && s.doc.Runtime.Server.OpenAPI {
+		s.mountOpenAPIRoutes()
+	}
+	// Mount embedded playground static assets and dev endpoints when enabled.
+	if s.playgroundEnabled() {
+		s.mountPlaygroundRoutes()
 	}
 }
 
-// withTelemetry propagates or mints W3C traceparent headers when runtime.telemetry.enabled is true.
+// mountOptionalStoreRoutes registers assets, feedback, and online eval routes when backed or enabled.
+func (s *Server) mountOptionalStoreRoutes() {
+	// Mount asset upload/download/delete only when an AssetStore is wired.
+	if s.assets != nil {
+		s.mountAssetRoutes()
+	}
+	// Mount feedback endpoints when a FeedbackStore is wired or explicitly enabled in IR.
+	if features.Feedback && s.feedbackEnabled() {
+		s.mountFeedbackRoutes()
+	}
+	// Mount the online evaluation review endpoint when an EvalCaptureStore is wired or explicitly enabled in IR.
+	if features.OnlineEval && s.onlineEvalEnabled() {
+		s.mountOnlineEvalRoutes()
+	}
+}
+
+// statusRecorder captures the HTTP response status code for privacy-safe telemetry attributes.
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+// WriteHeader records the status code before delegating to the underlying ResponseWriter.
+func (sr *statusRecorder) WriteHeader(code int) {
+	sr.status = code
+	sr.ResponseWriter.WriteHeader(code)
+}
+
+// Flush forwards SSE flushes to the wrapped ResponseWriter when supported.
+func (sr *statusRecorder) Flush() {
+	if fl, ok := sr.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+// Hijack forwards raw connection upgrades (such as WebSockets) to the wrapped ResponseWriter.
+func (sr *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hj, ok := sr.ResponseWriter.(http.Hijacker)
+	// Return an explicit error if the underlying ResponseWriter cannot hijack sockets.
+	if !ok {
+		return nil, nil, fmt.Errorf("response writer does not implement http.Hijacker")
+	}
+	return hj.Hijack()
+}
+
+// withTelemetry propagates W3C traceparent headers and wraps requests with TelemetryRecorder spans.
 func (s *Server) withTelemetry(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.doc.Runtime.Telemetry.Enabled {
-			next.ServeHTTP(w, r)
+		ctx := r.Context()
+		// Propagate or generate W3C traceparent when telemetry is enabled in IR.
+		if s.doc.Runtime.Telemetry.Enabled {
+			tp := strings.TrimSpace(r.Header.Get("traceparent"))
+			// Mint a valid W3C traceparent header when the caller omitted one.
+			if tp == "" {
+				tp = generateTraceparent()
+			}
+			w.Header().Set("traceparent", tp)
+			ctx = context.WithValue(ctx, traceparentCtxKey, tp)
+			ctx = telemetry.WithTraceparent(ctx, tp)
+		}
+		// Skip span creation when no TelemetryRecorder is configured.
+		if s.telemetry == nil {
+			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
-		tp := strings.TrimSpace(r.Header.Get("traceparent"))
-		// Generate a synthetic W3C traceparent when inbound caller did not supply one.
-		if tp == "" {
-			tp = generateTraceparent()
-		}
-		w.Header().Set("traceparent", tp)
-		ctx := context.WithValue(r.Context(), traceparentCtxKey, tp)
-		next.ServeHTTP(w, r.WithContext(ctx))
+		s.serveWithSpan(w, r.WithContext(ctx), next)
 	})
+}
+
+// serveWithSpan runs next inside a telemetry span containing only privacy-safe HTTP metadata.
+func (s *Server) serveWithSpan(w http.ResponseWriter, r *http.Request, next http.Handler) {
+	// Never attach prompts, bodies, query strings, headers, or secrets as span attributes.
+	ctx, span := s.telemetry.StartSpan(r.Context(), "http.request", map[string]any{
+		"http.method": r.Method,
+	})
+	defer span.End()
+	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+	next.ServeHTTP(rec, r.WithContext(ctx))
+	// Prefer the matched route pattern (no path parameter values) when populated by ServeMux.
+	if r.Pattern != "" {
+		span.SetAttribute("http.route", r.Pattern)
+	}
+	span.SetAttribute("http.status_code", rec.status)
+	if rec.status >= http.StatusInternalServerError {
+		span.RecordError(fmt.Errorf("http status %d", rec.status))
+	}
 }
 
 // traceparentFromContext reads the active traceparent header value if telemetry is enabled.
@@ -165,46 +449,41 @@ func generateTraceparent() string {
 	return fmt.Sprintf("00-%s-%s-01", hex.EncodeToString(traceID[:]), hex.EncodeToString(spanID[:]))
 }
 
-// authenticate resolves the request Principal via AuthFunc or falls back to default principal.
+// authenticate resolves the request Principal via context cache, AuthFunc, lifecycle auth hooks, or the default principal.
 func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (contract.Principal, bool) {
-	if s.auth == nil {
-		return contract.Principal{UserID: "default"}, true
-	}
-	p, err := s.auth(r)
-	if err != nil {
-		writeErrorJSON(w, http.StatusUnauthorized, err.Error())
-		return contract.Principal{}, false
-	}
-	if p.UserID == "" {
-		p.UserID = "default"
-	}
-	return p, true
+	principal, _, ok := s.authenticateWithAgentPrincipal(w, r)
+	return principal, ok
 }
 
-// acquireSlot enforces the server concurrency semaphore while respecting client cancellation.
-func (s *Server) acquireSlot(ctx context.Context) (func(), bool) {
+// authenticateWithAgentPrincipal resolves both the caller Principal and optional refined AgentRuntimePrincipal.
+func (s *Server) authenticateWithAgentPrincipal(w http.ResponseWriter, r *http.Request) (contract.Principal, *contract.AgentRuntimePrincipal, bool) {
+	// Reuse the principal resolved earlier by HTTP lifecycle middleware so auth hooks execute only once.
+	if cached, ok := r.Context().Value(authPrincipalCtxKey).(contract.Principal); ok {
+		ap, _ := r.Context().Value(agentPrincipalCtxKey).(*contract.AgentRuntimePrincipal)
+		return cached, ap, true
+	}
+	var p contract.Principal
+	// Run configured AuthFunc first when provided.
+	if s.auth != nil {
+		var err error
+		p, err = s.auth(r)
+		// Reject invalid or missing credentials with sanitized HTTP 401 without leaking raw errors.
+		if err != nil {
+			s.writeAuthErrorJSON(w, r, http.StatusUnauthorized, safeAuthErrorMessage(http.StatusUnauthorized))
+			return contract.Principal{}, nil, false
+		}
+	}
+	return s.authenticateWithHooks(w, r, p)
+}
+
+// acquireSlot acquires a concurrency slot immediately without blocking so saturated servers answer 503.
+func (s *Server) acquireSlot(_ context.Context) (func(), bool) {
 	select {
 	case s.sem <- struct{}{}:
 		return func() { <-s.sem }, true
-	case <-ctx.Done():
+	default:
 		return nil, false
 	}
-}
-
-// readJSONObject decodes a bounded JSON object body from an HTTP request.
-func (s *Server) readJSONObject(w http.ResponseWriter, r *http.Request) (map[string]any, bool) {
-	r.Body = http.MaxBytesReader(w, r.Body, s.maxBodyBytes)
-	defer r.Body.Close()
-	var payload map[string]any
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-		writeErrorJSON(w, http.StatusBadRequest, fmt.Sprintf("invalid JSON body: %v", err))
-		return nil, false
-	}
-	if payload == nil {
-		writeErrorJSON(w, http.StatusBadRequest, "expected JSON object")
-		return nil, false
-	}
-	return payload, true
 }
 
 // writeJSON serializes value as JSON with the given HTTP status code.
@@ -214,12 +493,7 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 
-// writeErrorJSON emits a structured error payload with the supplied HTTP status code.
-func writeErrorJSON(w http.ResponseWriter, status int, detail string) {
-	writeJSON(w, status, map[string]any{"detail": detail, "error": detail})
-}
-
-// withRequestTimeout wraps ctx with Config.RequestTimeout when a positive duration is configured.
+// withRequestTimeout wraps ctx with the configured request timeout when positive.
 func (s *Server) withRequestTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
 	// Skip creating a timer when no server-wide request timeout is set.
 	if s.requestTimeout <= 0 {
@@ -263,6 +537,7 @@ func (s *Server) persistTurnMessages(ctx context.Context, principal contract.Pri
 	}
 	rec = normalizeSessionForTurn(rec, sessID, principal.UserID)
 	appendTurnMessages(rec, input, res)
+	s.sessionsMeta.touch(sessID)
 	_ = s.store.PutSession(ctx, rec)
 }
 
@@ -296,19 +571,16 @@ func appendTurnMessages(rec *contract.SessionRecord, input any, res contract.Run
 	}
 }
 
-// formatTurnUserMessage converts a turn input value into a canonical user Message when non-empty.
+// formatTurnUserMessage converts a text or multimodal turn input into a canonical user Message when non-empty.
 func formatTurnUserMessage(input any) (contract.Message, bool) {
 	// Omit blank user messages.
 	if input == nil {
 		return contract.Message{}, false
 	}
-	var text string
-	if s, ok := input.(string); ok {
-		text = s
-	} else {
-		raw, _ := json.Marshal(input)
-		text = string(raw)
+	if parts, ok := parseMultimodalParts(input); ok && len(parts) > 0 {
+		return contract.Message{Role: "user", Content: parts}, true
 	}
+	text := stringifyInputValue(input)
 	if strings.TrimSpace(text) == "" {
 		return contract.Message{}, false
 	}
@@ -318,72 +590,202 @@ func formatTurnUserMessage(input any) (contract.Message, bool) {
 	}, true
 }
 
-// cleanupSessionEntries drops cached continuations, responses, and A2A tasks belonging to a deleted session.
-func (s *Server) cleanupSessionEntries(sessID string) {
+// stringifyInputValue converts a string or JSON-serializable input into text.
+func stringifyInputValue(input any) string {
+	if s, ok := input.(string); ok {
+		return s
+	}
+	raw, _ := json.Marshal(input)
+	return string(raw)
+}
+
+// parseMultimodalParts converts a JSON array of content part maps into canonical ContentPart values.
+func parseMultimodalParts(input any) ([]contract.ContentPart, bool) {
+	items, ok := input.([]any)
+	if !ok {
+		return nil, false
+	}
+	parts := make([]contract.ContentPart, 0, len(items))
+	for _, item := range items {
+		if part, ok := decodeContentPart(item); ok {
+			parts = append(parts, part)
+		}
+	}
+	return parts, true
+}
+
+// decodeContentPart converts a single raw content part value into a contract.ContentPart.
+func decodeContentPart(item any) (contract.ContentPart, bool) {
+	if s, ok := item.(string); ok && s != "" {
+		return contract.ContentPart{Type: "text", Text: s}, true
+	}
+	m, ok := item.(map[string]any)
+	if !ok {
+		return contract.ContentPart{}, false
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return contract.ContentPart{}, false
+	}
+	var part contract.ContentPart
+	if err := json.Unmarshal(raw, &part); err != nil {
+		return contract.ContentPart{}, false
+	}
+	if part.Type == "" {
+		part.Type = "text"
+	}
+	return part, true
+}
+
+// sessionAssetIndex tracks uploaded asset IDs per session so session deletion cleans up binary blobs.
+type sessionAssetIndex struct {
+	mu   sync.Mutex
+	byID map[string][]string
+}
+
+// newSessionAssetIndex creates an empty session-to-asset index.
+func newSessionAssetIndex() *sessionAssetIndex {
+	return &sessionAssetIndex{byID: map[string][]string{}}
+}
+
+// add records assetID as belonging to sessionID.
+func (idx *sessionAssetIndex) add(sessionID, assetID string) {
+	// Skip blank identifiers defensively.
+	if idx == nil || sessionID == "" || assetID == "" {
+		return
+	}
+	idx.mu.Lock()
+	idx.byID[sessionID] = append(idx.byID[sessionID], assetID)
+	idx.mu.Unlock()
+}
+
+// drain removes and returns all asset IDs recorded for sessionID.
+func (idx *sessionAssetIndex) drain(sessionID string) []string {
+	// Return nil when index is absent or sessionID is empty.
+	if idx == nil || sessionID == "" {
+		return nil
+	}
+	idx.mu.Lock()
+	ids := idx.byID[sessionID]
+	delete(idx.byID, sessionID)
+	idx.mu.Unlock()
+	return ids
+}
+
+// trackSessionAsset records a newly uploaded asset ID for post-delete cleanup.
+func (s *Server) trackSessionAsset(sessionID, assetID string) {
+	s.sessionAssets.add(sessionID, assetID)
+}
+
+// sessionPluginEntry retains validated plugin archive metadata uploaded on POST /sessions.
+type sessionPluginEntry struct {
+	Name    string
+	Files   []string
+	Archive []byte
+}
+
+// sessionPluginStore holds validated per-session plugin archives in memory until session deletion.
+type sessionPluginStore struct {
+	mu   sync.Mutex
+	byID map[string][]sessionPluginEntry
+}
+
+// newSessionPluginStore creates an empty per-session plugin archive store.
+func newSessionPluginStore() *sessionPluginStore {
+	return &sessionPluginStore{byID: map[string][]sessionPluginEntry{}}
+}
+
+// put saves validated plugin entries for sessionID.
+func (ps *sessionPluginStore) put(sessionID string, entries []sessionPluginEntry) {
+	// Skip empty plugin slices or missing session IDs.
+	if ps == nil || sessionID == "" || len(entries) == 0 {
+		return
+	}
+	ps.mu.Lock()
+	ps.byID[sessionID] = append([]sessionPluginEntry(nil), entries...)
+	ps.mu.Unlock()
+}
+
+// get returns a copy of stored plugin entries for sessionID, or nil when absent.
+func (ps *sessionPluginStore) get(sessionID string) []sessionPluginEntry {
+	// Skip lookup when store is nil or sessionID is empty.
+	if ps == nil || sessionID == "" {
+		return nil
+	}
+	ps.mu.Lock()
+	entries := ps.byID[sessionID]
+	ps.mu.Unlock()
+	if len(entries) == 0 {
+		return nil
+	}
+	return append([]sessionPluginEntry(nil), entries...)
+}
+
+// delete removes stored plugin archives for sessionID.
+func (ps *sessionPluginStore) delete(sessionID string) {
+	// Ignore blank session IDs.
+	if ps == nil || sessionID == "" {
+		return
+	}
+	ps.mu.Lock()
+	delete(ps.byID, sessionID)
+	ps.mu.Unlock()
+}
+
+// durabilitySessionCleaner is optionally implemented by DurabilityStores that can purge session statuses.
+type durabilitySessionCleaner interface {
+	DeleteSessionStatuses(ctx context.Context, sessionID, userID string) error
+}
+
+// cleanupSessionEntries deletes waits, buffered events, plugin archives, assets, and metadata for a deleted session.
+func (s *Server) cleanupSessionEntries(ctx context.Context, sessID, userID string) {
 	// Skip cleanup when session ID is blank.
 	if sessID == "" {
 		return
 	}
-	s.mu.Lock()
-	for id, c := range s.continuations {
-		if c.SessionID == sessID {
-			delete(s.continuations, id)
-		}
-	}
-	for id, r := range s.responses {
-		if r.SessionID == sessID {
-			delete(s.responses, id)
-		}
-	}
-	for id, t := range s.a2aTasks {
-		if t.SessionID == sessID {
-			delete(s.a2aTasks, id)
-		}
-	}
-	s.mu.Unlock()
+	s.sessionsMeta.delete(sessID)
+	s.sessionPlugins.delete(sessID)
+	s.runEvents.deleteSession(sessID)
+	s.cleanupSessionAssets(ctx, sessID)
+	s.cleanupSessionDurability(ctx, sessID, userID)
 }
 
-// evictCachedEntries removes expired entries and trims the oldest record if the map exceeds maxCachedEntries.
-func evictCachedEntries(entries map[string]cachedEntry, now time.Time) {
-	for id, entry := range entries {
-		if now.Sub(entry.UpdatedAt) > defaultCacheTTL {
-			delete(entries, id)
-		}
+// cleanupSessionAssets removes tracked binary assets scoped to sessID from the configured AssetStore.
+func (s *Server) cleanupSessionAssets(ctx context.Context, sessID string) {
+	ids := s.sessionAssets.drain(sessID)
+	// Skip asset deletion when no AssetStore is wired or no assets were tracked.
+	if s.assets == nil || len(ids) == 0 {
+		return
 	}
-	for len(entries) >= maxCachedEntries {
-		oldestID := ""
-		var oldestTime time.Time
-		for id, entry := range entries {
-			if oldestID == "" || entry.UpdatedAt.Before(oldestTime) {
-				oldestID = id
-				oldestTime = entry.UpdatedAt
-			}
-		}
-		delete(entries, oldestID)
+	for _, assetID := range ids {
+		_ = s.assets.Delete(ctx, assetID)
 	}
 }
 
-// evictContinuations removes expired continuations and trims the oldest record if the map exceeds maxCachedEntries.
-func evictContinuations(entries map[string]pendingContinuation, now time.Time) {
-	for id, entry := range entries {
-		if now.Sub(entry.CreatedAt) > defaultCacheTTL {
-			delete(entries, id)
-		}
+// cleanupSessionDurability removes pending waits and any optional session-scoped run statuses.
+func (s *Server) cleanupSessionDurability(ctx context.Context, sessID, userID string) {
+	// Skip durability cleanup when no durability store is configured.
+	if s.durability == nil {
+		return
 	}
-	for len(entries) >= maxCachedEntries {
-		oldestID := ""
-		var oldestTime time.Time
-		for id, entry := range entries {
-			if oldestID == "" || entry.CreatedAt.Before(oldestTime) {
-				oldestID = id
-				oldestTime = entry.CreatedAt
-			}
+	// Purge durable run statuses when the backend implements DeleteSessionStatuses.
+	if cleaner, ok := s.durability.(durabilitySessionCleaner); ok {
+		_ = cleaner.DeleteSessionStatuses(ctx, sessID, userID)
+	}
+	waits, err := s.durability.ListWaits(ctx, userID)
+	// Ignore wait listing errors during best-effort post-delete cleanup.
+	if err != nil {
+		return
+	}
+	for _, w := range waits {
+		// Remove only pending continuations scoped to the deleted session.
+		if w.SessionID == sessID {
+			_ = s.durability.DeleteWait(ctx, w.ContinuationID)
 		}
-		delete(entries, oldestID)
 	}
 }
 
-// newRandomID generates a prefixed random hex identifier for runs and sessions.
+// newRandomID generates a prefixed random hex identifier for runs, sessions, and assets.
 func newRandomID(prefix string) string {
 	var buf [8]byte
 	_, _ = rand.Read(buf[:])

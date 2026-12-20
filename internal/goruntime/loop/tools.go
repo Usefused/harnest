@@ -15,15 +15,19 @@ import (
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/llm"
+	features "harnest.dev/harnest/internal/nativefeatures"
 )
 
 // batchAction captures whether tool execution finished or hit an interactive suspend boundary.
 type batchAction struct {
-	Outcomes   []toolOutcome
-	Suspend    *contract.SuspendInfo
-	SuspendIdx int
-	FailedCode string
-	FailedMsg  string
+	Outcomes         []toolOutcome
+	Suspend          *contract.SuspendInfo
+	SuspendIdx       int
+	SuspendReason    string
+	MidCallToolState map[string]any
+	SubagentSuspend  *subagentSuspendState
+	FailedCode       string
+	FailedMsg        string
 }
 
 // executeToolBatch runs a step's tool calls concurrently up to maxToolConcurrency in deterministic order.
@@ -35,6 +39,10 @@ func executeToolBatch(ctx context.Context, cfg Config, st *turnState, calls []ll
 	outs := make([]toolOutcome, len(calls))
 	copy(outs, prior)
 	runParallelSlice(ctx, cfg, st, calls, startIdx, len(calls), outs)
+	// Surface the earliest mid-call suspension emitted during parallel execution.
+	if midIdx := findFirstMidCallSuspend(outs, startIdx, len(calls)); midIdx >= 0 {
+		return buildMidCallSuspendAction(outs, midIdx)
+	}
 	return batchAction{Outcomes: outs}
 }
 
@@ -45,22 +53,91 @@ func handleInteractivePrefix(ctx context.Context, cfg Config, st *turnState, cal
 	// Execute any preceding non-interactive tools deterministically before pausing at boundaryIdx.
 	if boundaryIdx > startIdx {
 		runParallelSlice(ctx, cfg, st, calls, startIdx, boundaryIdx, outs)
+		if midIdx := findFirstMidCallSuspend(outs, startIdx, boundaryIdx); midIdx >= 0 {
+			return buildMidCallSuspendAction(outs, midIdx)
+		}
 	}
 	tc := calls[boundaryIdx]
 	binding := cfg.Tools[tc.Name]
 	// Try synchronous callbacks first if host provided an interactive resolver.
-	if resolved, outcome, suspend, failCode, failMsg := resolveInteractiveCall(ctx, cfg, st, tc, binding); !resolved {
-		return batchAction{Outcomes: outs, Suspend: suspend, SuspendIdx: boundaryIdx}
-	} else if failCode != "" {
-		return batchAction{FailedCode: failCode, FailedMsg: failMsg}
-	} else {
-		outs[boundaryIdx] = outcome
+	resolved, outcome, suspend, failCode, failMsg := resolveInteractiveCall(ctx, cfg, st, tc, binding)
+	if !resolved {
+		return batchAction{Outcomes: outs, Suspend: suspend, SuspendIdx: boundaryIdx, SuspendReason: suspend.Reason}
 	}
+	if failCode != "" {
+		return batchAction{FailedCode: failCode, FailedMsg: failMsg}
+	}
+	// Propagate mid-call suspension returned by an approved tool executor.
+	if outcome.Result.Suspend != nil {
+		outs[boundaryIdx] = outcome
+		return buildMidCallSuspendAction(outs, boundaryIdx)
+	}
+	outs[boundaryIdx] = outcome
 	// Continue with remaining tools in the batch after boundaryIdx resolved synchronously.
 	if boundaryIdx+1 < len(calls) {
 		return executeToolBatch(ctx, cfg, st, calls, boundaryIdx+1, outs)
 	}
 	return batchAction{Outcomes: outs}
+}
+
+// findFirstMidCallSuspend returns the lowest index in [start, end) whose tool result requested suspension.
+func findFirstMidCallSuspend(outs []toolOutcome, start, end int) int {
+	for i := start; i < end; i++ {
+		if outs[i].Result.Suspend != nil {
+			return i
+		}
+	}
+	return -1
+}
+
+// buildMidCallSuspendAction wraps a tool- or subagent-returned SuspendInfo with checkpoint metadata.
+func buildMidCallSuspendAction(outs []toolOutcome, idx int) batchAction {
+	info := *outs[idx].Result.Suspend
+	suspendReason := "mid_call"
+	// Preserve subagent suspension marker so Resume dispatches back to the child subagent Runnable.
+	if outs[idx].SubagentSuspend != nil {
+		suspendReason = "subagent_suspend"
+		if info.Reason == "" {
+			info.Reason = suspendReason
+		}
+	} else if info.Reason == "" {
+		// Default reason to mid_call when the tool omitted an explicit suspension label.
+		info.Reason = "mid_call"
+	}
+	info.Payload = withSuspendedCallIdentity(info.Payload, outs[idx].Call)
+	return batchAction{
+		Outcomes:         outs,
+		Suspend:          &info,
+		SuspendIdx:       idx,
+		SuspendReason:    suspendReason,
+		MidCallToolState: cloneMap(info.State),
+		SubagentSuspend:  outs[idx].SubagentSuspend,
+	}
+}
+
+// withSuspendedCallIdentity copies a unit's suspend payload and fills tool_name, call_id, and input from
+// the suspended tool call, so mid-call approvals name the real tool (v0.5.1 PendingApproval.action)
+// instead of a generic "approval" with empty arguments. Unit-supplied keys always win.
+func withSuspendedCallIdentity(payload map[string]any, call llm.ToolCall) map[string]any {
+	out := make(map[string]any, len(payload)+3)
+	for k, v := range payload {
+		out[k] = v
+	}
+	// Only backfill missing identity keys; units may deliberately set their own action label.
+	if _, ok := out["tool_name"]; !ok && call.Name != "" {
+		out["tool_name"] = call.Name
+	}
+	// Preserve an explicit unit call_id, otherwise correlate with the model's tool call ID.
+	if _, ok := out["call_id"]; !ok && call.ID != "" {
+		out["call_id"] = call.ID
+	}
+	_, hasArgs := out["arguments"]
+	_, hasInput := out["input"]
+	// Surface the model's arguments for the approval card unless the unit already provided some.
+	if !hasArgs && !hasInput && call.Arguments != nil {
+		out["input"] = call.Arguments
+	}
+	return out
 }
 
 // findNextInteractiveIndex finds the earliest tool call in [startIdx, len) needing approval or client execution.
@@ -82,12 +159,21 @@ func requiresApproval(opts *agentir.ToolOptionsSpec) bool {
 	if opts == nil || opts.Approval == nil {
 		return false
 	}
-	mode := strings.ToLower(strings.TrimSpace(*opts.Approval))
-	return mode != "" && mode != "never" && mode != "none"
+	return opts.Approval.RequiresApproval()
 }
 
-// resolveInteractiveCall checks approval before client execution so dual-flagged tools always require confirmation first.
+// resolveInteractiveCall checks tool permission, then approval before client execution so dual-flagged tools require confirmation first.
 func resolveInteractiveCall(ctx context.Context, cfg Config, st *turnState, tc llm.ToolCall, binding ToolBinding) (bool, toolOutcome, *contract.SuspendInfo, string, string) {
+	_, bound := cfg.Tools[tc.Name]
+	// Reject unauthorized tools before requesting approval or delegating to the client session.
+	if errMsg := checkBoundToolPermission(ctx, cfg, st, tc.Name, binding, bound); errMsg != "" {
+		return true, toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: errMsg}, Err: errMsg}, nil, "", ""
+	}
+	// Reject durable: true on private_input tools so secrets are never written into durable replay journals.
+	if isPrivateInputTool(binding) && binding.Options != nil && binding.Options.Durable {
+		errMsg := fmt.Sprintf("tool %q cannot combine private_input with durable execution", tc.Name)
+		return true, toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: errMsg}, Err: errMsg}, nil, "", ""
+	}
 	// Enforce approval gates prior to delegating execution to the client session.
 	if requiresApproval(binding.Options) {
 		return trySyncApproval(ctx, cfg, st, tc, binding)
@@ -95,8 +181,95 @@ func resolveInteractiveCall(ctx context.Context, cfg Config, st *turnState, tc l
 	return trySyncClientTool(ctx, cfg, st, tc)
 }
 
+// privateInputConfirmation replaces secret client-tool payloads so sensitive values never enter LLM history or transcripts.
+const privateInputConfirmation = "Private input received (redacted)."
+
+// isPrivateInputTool reports whether binding marks client-submitted values as private/secret.
+func isPrivateInputTool(binding ToolBinding) bool {
+	return binding.Options != nil && binding.Options.PrivateInput
+}
+
+// isDisallowedPrivateDurable reports whether a bound tool illegally combines private_input and durable replay.
+func isDisallowedPrivateDurable(binding ToolBinding, bound bool) bool {
+	return bound && isPrivateInputTool(binding) && binding.Options.Durable
+}
+
+// validateBoundToolInput validates arguments against InputSchema when bound is true.
+func validateBoundToolInput(binding ToolBinding, bound bool, args map[string]any) string {
+	if !bound {
+		return ""
+	}
+	if err := validateToolInputSchema(binding.Schema.InputSchema, args); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
+// privateInputResponseText returns the configured safe response for a private_input tool or the default redacted confirmation.
+func privateInputResponseText(binding ToolBinding) string {
+	// Honor authored safe confirmation text when configured on the tool spec.
+	if binding.Options != nil && binding.Options.PrivateInputResponse != nil {
+		if txt := strings.TrimSpace(*binding.Options.PrivateInputResponse); txt != "" {
+			return txt
+		}
+	}
+	return privateInputConfirmation
+}
+
+// sanitizePrivateInputResult redacts secret client-tool output values before they reach model messages, transcripts, or events.
+func sanitizePrivateInputResult(binding ToolBinding, res contract.ToolCallResult) contract.ToolCallResult {
+	// Leave non-private tool results untouched.
+	if !isPrivateInputTool(binding) {
+		return res
+	}
+	// Strip output payloads on error as well so failed submissions cannot leak raw secret values.
+	if res.IsErr {
+		res.Output = nil
+		return res
+	}
+	res.Output = privateInputResponseText(binding)
+	return res
+}
+
+// approvalArgumentHash computes a deterministic SHA-256 hex digest of canonical JSON-encoded tool arguments.
+func approvalArgumentHash(args map[string]any) string {
+	// Encode empty/nil maps uniformly as "{}" so suspend and resume digests match reliably.
+	if len(args) == 0 {
+		sum := sha256.Sum256([]byte("{}"))
+		return hex.EncodeToString(sum[:])
+	}
+	raw, err := json.Marshal(args)
+	if err != nil {
+		sum := sha256.Sum256([]byte(fmt.Sprint(args)))
+		return hex.EncodeToString(sum[:])
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// interpolateApprovalPrompt substitutes {arg} placeholders in template using values from args.
+func interpolateApprovalPrompt(template string, args map[string]any) string {
+	// Skip scanning when no placeholders or arguments exist.
+	if len(args) == 0 || !strings.Contains(template, "{") {
+		return template
+	}
+	out := template
+	for k, v := range args {
+		placeholder := "{" + k + "}"
+		if strings.Contains(out, placeholder) {
+			out = strings.ReplaceAll(out, placeholder, fmt.Sprint(v))
+		}
+	}
+	return out
+}
+
 // trySyncClientTool invokes HarnessCallbacks.RequestClientTool or emits a client_tool suspension.
 func trySyncClientTool(ctx context.Context, cfg Config, st *turnState, tc llm.ToolCall) (bool, toolOutcome, *contract.SuspendInfo, string, string) {
+	binding, bound := cfg.Tools[tc.Name]
+	// Reject unauthorized client tools immediately before invoking callbacks or suspending the run.
+	if errMsg := checkBoundToolPermission(ctx, cfg, st, tc.Name, binding, bound); errMsg != "" {
+		return true, toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: errMsg}, Err: errMsg}, nil, "", ""
+	}
 	if cfg.Callbacks != nil {
 		res, err := cfg.Callbacks.RequestClientTool(ctx, contract.ClientToolRequest{
 			SessionID: st.sessionID,
@@ -106,34 +279,50 @@ func trySyncClientTool(ctx context.Context, cfg Config, st *turnState, tc llm.To
 			Input:     tc.Arguments,
 		})
 		if err == nil {
-			return true, toolOutcome{Call: tc, Result: res}, nil, "", ""
+			return true, toolOutcome{Call: tc, Result: sanitizePrivateInputResult(binding, res)}, nil, "", ""
 		}
 		if !errors.Is(err, ErrSuspendPending) {
 			return true, toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: err.Error()}, Err: err.Error()}, nil, "", ""
 		}
 	}
 	contID := fmt.Sprintf("ct_%s_%s", st.runID, tc.ID)
+	payload := map[string]any{
+		"tool_name": tc.Name,
+		"call_id":   tc.ID,
+		"input":     tc.Arguments,
+	}
+	// Signal private input to client UIs so secret entry can be masked during collection.
+	if isPrivateInputTool(binding) {
+		payload["private_input"] = true
+	}
+	// Propagate explicit client tool timeout into SuspendInfo payload for UI/host enforcement.
+	if binding.Options != nil && binding.Options.ClientToolTimeoutSeconds != nil && *binding.Options.ClientToolTimeoutSeconds > 0 {
+		payload["timeout_seconds"] = *binding.Options.ClientToolTimeoutSeconds
+	}
 	return false, toolOutcome{}, &contract.SuspendInfo{
 		Reason:         "client_tool",
 		ContinuationID: contID,
 		Message:        fmt.Sprintf("Client execution required for tool %q", tc.Name),
-		Payload: map[string]any{
-			"tool_name": tc.Name,
-			"call_id":   tc.ID,
-			"input":     tc.Arguments,
-		},
+		Payload:        payload,
 	}, "", ""
 }
 
 // trySyncApproval invokes HarnessCallbacks.RequestApproval or emits an approval suspension.
 func trySyncApproval(ctx context.Context, cfg Config, st *turnState, tc llm.ToolCall, binding ToolBinding) (bool, toolOutcome, *contract.SuspendInfo, string, string) {
+	promptFallback := fmt.Sprintf("Approval required to execute tool %q", tc.Name)
+	var approvalSpec *agentir.ApprovalSpec
+	if binding.Options != nil {
+		approvalSpec = binding.Options.Approval
+	}
+	promptMsg := interpolateApprovalPrompt(approvalSpec.PromptMessage(promptFallback), tc.Arguments)
+	argHash := approvalArgumentHash(tc.Arguments)
 	if cfg.Callbacks != nil {
 		dec, err := cfg.Callbacks.RequestApproval(ctx, contract.ApprovalRequest{
 			SessionID: st.sessionID,
 			RunID:     st.runID,
 			ToolName:  tc.Name,
 			CallID:    tc.ID,
-			Message:   fmt.Sprintf("Approve execution of tool %q", tc.Name),
+			Message:   promptMsg,
 			Input:     tc.Arguments,
 		})
 		if err == nil {
@@ -144,15 +333,21 @@ func trySyncApproval(ctx context.Context, cfg Config, st *turnState, tc llm.Tool
 		}
 	}
 	contID := fmt.Sprintf("apr_%s_%s", st.runID, tc.ID)
+	payload := map[string]any{
+		"tool_name":     tc.Name,
+		"call_id":       tc.ID,
+		"input":         tc.Arguments,
+		"argument_hash": argHash,
+	}
+	// Propagate explicit approval timeout into SuspendInfo payload for UI/host expiration.
+	if binding.Options != nil && binding.Options.ApprovalTimeoutSeconds != nil && *binding.Options.ApprovalTimeoutSeconds > 0 {
+		payload["timeout_seconds"] = *binding.Options.ApprovalTimeoutSeconds
+	}
 	return false, toolOutcome{}, &contract.SuspendInfo{
 		Reason:         "approval",
 		ContinuationID: contID,
-		Message:        fmt.Sprintf("Approval required to execute tool %q", tc.Name),
-		Payload: map[string]any{
-			"tool_name": tc.Name,
-			"call_id":   tc.ID,
-			"input":     tc.Arguments,
-		},
+		Message:        promptMsg,
+		Payload:        payload,
 	}, "", ""
 }
 
@@ -162,8 +357,8 @@ func handleApprovalDecision(ctx context.Context, cfg Config, st *turnState, tc l
 		out := executeSingleTool(ctx, cfg, st, tc)
 		return true, out, nil, "", ""
 	}
-	// Honor onDeny="fail" or "end_run" by aborting the turn; default "tell_model" feeds denial back as tool error.
-	if binding.Options != nil && binding.Options.OnDeny != nil && (*binding.Options.OnDeny == "fail" || *binding.Options.OnDeny == "end_run") {
+	// Honor onDeny="end_run" by aborting the turn; default "tell_model" feeds denial back as tool error.
+	if binding.Options != nil && binding.Options.OnDeny != nil && *binding.Options.OnDeny == "end_run" {
 		msg := "tool approval denied"
 		if reason != "" {
 			msg = reason
@@ -199,40 +394,273 @@ func runParallelSlice(ctx context.Context, cfg Config, st *turnState, calls []ll
 
 // executeSingleTool dispatches built-in skills, subagents, durable journal lookup, and tool execution.
 func executeSingleTool(ctx context.Context, cfg Config, st *turnState, tc llm.ToolCall) toolOutcome {
+	var out toolOutcome
 	// Route built-in load_skill calls directly to the progressive-disclosure loader.
-	if tc.Name == loadSkillToolName && cfg.Skills != nil {
-		return executeLoadSkill(cfg, st, tc)
+	if features.Skills && tc.Name == loadSkillToolName && cfg.Skills != nil {
+		out = executeLoadSkill(ctx, cfg, st, tc)
+	} else if features.Skills && tc.Name == loadSkillResourceToolName && cfg.Skills != nil {
+		// Route built-in load_skill_resource calls directly to the progressive-disclosure resource loader.
+		out = executeLoadSkillResource(ctx, cfg, st, tc)
+	} else if sub, ok := cfg.Subagents[tc.Name]; ok {
+		// Route declared subagent calls to their bound Runnable with inherited hooks and depth checks.
+		out = executeSubagentTool(ctx, cfg, st, tc, sub)
+	} else {
+		out = executeBoundOrCallbackTool(ctx, cfg, st, tc)
 	}
-	// Route declared subagent calls to their bound Runnable.
-	if sub, ok := cfg.Subagents[tc.Name]; ok {
-		return executeSubagentTool(ctx, st, tc, sub)
-	}
-	return executeBoundOrCallbackTool(ctx, cfg, st, tc)
+	recordExecutedTool(ctx, out)
+	return out
 }
 
-// executeBoundOrCallbackTool checks durable journal replay, executes the tool with timeout, and commits journal.
+// recordExecutedTool records completed non-error tool calls onto the turn ActiveRunTracker when present.
+func recordExecutedTool(ctx context.Context, out toolOutcome) {
+	// Skip failed or suspended tool calls so outcome learning reflects only completed executions.
+	if out.Result.IsErr || out.Err != "" || out.Result.Suspend != nil {
+		return
+	}
+	contract.ActiveRunTrackerFromContext(ctx).RecordTool(out.Call.Name)
+}
+
+// checkStepToolVisibility rejects hallucinated calls to tools hidden or excluded by before_model for the current step.
+func checkStepToolVisibility(st *turnState, name string) string {
+	// Skip step visibility checks when no turnState is attached.
+	if st == nil {
+		return ""
+	}
+	// Reject explicitly hidden tools even if the model ignored schema filtering.
+	if st.stepHiddenTools[name] {
+		return fmt.Sprintf("tool %q is hidden for this step", name)
+	}
+	// Reject tools absent from a non-nil before_model AllowedTools allowlist.
+	if st.stepAllowedTools != nil && !st.stepAllowedTools[name] {
+		return fmt.Sprintf("tool %q is not allowed for this step", name)
+	}
+	return ""
+}
+
+// executeBoundOrCallbackTool checks step visibility, permissions, schemas, durable journal replay, hooks, timeout, and executes the tool.
 func executeBoundOrCallbackTool(ctx context.Context, cfg Config, st *turnState, tc llm.ToolCall) toolOutcome {
+	spanCtx, span := startSpan(ctx, cfg.Telemetry, "tool.execute", map[string]any{
+		"tool":    tc.Name,
+		"call_id": tc.ID,
+	})
+	defer span.End()
+
+	// Block calls to tools hidden or disallowed by before_model even if the model hallucinates them.
+	if visErr := checkStepToolVisibility(st, tc.Name); visErr != "" {
+		return blockedToolOutcome(span, tc, visErr)
+	}
 	binding, bound := cfg.Tools[tc.Name]
+	// Reject unauthorized tool calls at execution time even if hallucinated despite schema filtering.
+	if errMsg := checkBoundToolPermission(spanCtx, cfg, st, tc.Name, binding, bound); errMsg != "" {
+		return failToolOutcome(spanCtx, span, cfg, st, tc, errMsg)
+	}
 	isDurable := bound && binding.Options != nil && binding.Options.Durable
+	// Reject durable: true combined with private_input so secrets are never persisted to replay journals.
+	if isDisallowedPrivateDurable(binding, bound) {
+		return blockedToolOutcome(span, tc, fmt.Sprintf("tool %q cannot combine private_input with durable execution", tc.Name))
+	}
 	jKey := durableJournalKey(tc)
 	// Return cached durable output on replay hit before re-invoking side-effectful tools.
-	if isDurable {
-		if hit, ok := checkDurableJournal(ctx, cfg, st.sessionID, jKey); ok {
-			return toolOutcome{Call: tc, Result: hit}
+	if hit, ok := maybeDurableReplay(spanCtx, span, cfg, st.sessionID, jKey, isDurable); ok {
+		return toolOutcome{Call: tc, Result: hit}
+	}
+	before := runBeforeToolHook(spanCtx, cfg, st, tc)
+	// Do not fire on_tool_error when before_tool intentionally blocks a tool call.
+	if before.errMsg != "" {
+		return blockedToolOutcome(span, before.call, before.errMsg)
+	}
+	if before.shortCircuit != nil {
+		return shortCircuitOutcome(before)
+	}
+	// Validate tool arguments against InputSchema before calling the executor so malformed calls get repair feedback.
+	if schemaErr := validateBoundToolInput(binding, bound, before.call.Arguments); schemaErr != "" {
+		return failToolOutcome(spanCtx, span, cfg, st, before.call, schemaErr)
+	}
+	callCtx, cancel := withToolTimeout(spanCtx, binding.Options)
+	defer cancel()
+	res, err := invokeToolExecutor(callCtx, cfg, st, before.call, binding, bound)
+	out := finalizeToolOutcome(spanCtx, span, cfg, st, before.call, binding.OutputSchema, isDurable, jKey, res, err)
+	return mergeHookDeltasIntoOutcome(out, before)
+}
+
+// checkBoundToolPermission enforces Authorizer or Options.Permission at call time and fails closed for undeclared permissions
+// whenever an active AgentRuntimePrincipal is present (matching mcp.Client.AuthorizeTool).
+func checkBoundToolPermission(ctx context.Context, cfg Config, st *turnState, name string, binding ToolBinding, bound bool) string {
+	// Skip permission checks only for non-bound runtime tools (such as callbacks not in cfg.Tools).
+	if !bound {
+		return ""
+	}
+	// Delegate to binding.Authorizer under an active principal so dynamic MCP classifiers and static maps stay authoritative.
+	if binding.Authorizer != nil {
+		if ap, ok := resolveToolPrincipal(ctx, cfg, st); ok && isActiveAgentPrincipal(ap) {
+			if err := binding.Authorizer(ctx, ap); err != nil {
+				return err.Error()
+			}
+			return ""
 		}
 	}
-	callCtx, cancel := withToolTimeout(ctx, binding.Options)
-	defer cancel()
-	res, err := invokeToolExecutor(callCtx, cfg, st, tc, binding, bound)
+	perm := boundToolPermission(binding)
+	// When no permission is declared on a bound tool, fail closed if an active AgentRuntimePrincipal enforces grants.
+	if perm == "" {
+		if ap, ok := resolveToolPrincipal(ctx, cfg, st); ok && isActiveAgentPrincipal(ap) {
+			return fmt.Sprintf("tool %q has no declared permission for active agent principal", name)
+		}
+		return ""
+	}
+	if hasToolPermission(ctx, perm, cfg, st) {
+		return ""
+	}
+	return fmt.Sprintf("permission denied for tool %q (%s)", name, perm)
+}
+
+// blockedToolOutcome records telemetry and returns a failed toolOutcome without firing on_tool_error.
+func blockedToolOutcome(span contract.TelemetrySpan, tc llm.ToolCall, errMsg string) toolOutcome {
+	span.SetAttribute("is_error", true)
+	span.SetAttribute("blocked_by_hook", true)
+	return toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: errMsg}, Err: errMsg}
+}
+
+// maybeDurableReplay returns a cached durable journal result when a matching replay entry exists.
+func maybeDurableReplay(ctx context.Context, span contract.TelemetrySpan, cfg Config, sessionID, jKey string, isDurable bool) (contract.ToolCallResult, bool) {
+	if !isDurable {
+		return contract.ToolCallResult{}, false
+	}
+	hit, ok := checkDurableJournal(ctx, cfg, sessionID, jKey)
+	if ok {
+		span.SetAttribute("durable_hit", true)
+	}
+	return hit, ok
+}
+
+// shortCircuitOutcome converts a before_tool short-circuit action into a completed toolOutcome.
+func shortCircuitOutcome(before beforeToolAction) toolOutcome {
+	return toolOutcome{
+		Call:             before.call,
+		Result:           *before.shortCircuit,
+		StateDelta:       before.stateDelta,
+		ServerState:      before.serverState,
+		HideTools:        before.hideTools,
+		SystemDirectives: before.systemDirectives,
+	}
+}
+
+// failToolOutcome records span errors, triggers on_tool_error, and returns a failed toolOutcome.
+func failToolOutcome(ctx context.Context, span contract.TelemetrySpan, cfg Config, st *turnState, tc llm.ToolCall, errMsg string) toolOutcome {
+	span.SetAttribute("is_error", true)
+	_, _ = runTurnHook(ctx, cfg, st, contract.PhaseOnToolError, tc.ID, map[string]any{"tool": tc.Name, "error": errMsg})
+	return toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: errMsg}, Err: errMsg}
+}
+
+// beforeToolAction carries mutations or short-circuits returned by before_tool without racing on turnState.
+type beforeToolAction struct {
+	call             llm.ToolCall
+	errMsg           string
+	shortCircuit     *contract.ToolCallResult
+	stateDelta       map[string]any
+	serverState      map[string]any
+	hideTools        []string
+	systemDirectives []string
+}
+
+// runBeforeToolHook executes the before_tool lifecycle hook and captures mutations for deterministic merging.
+func runBeforeToolHook(ctx context.Context, cfg Config, st *turnState, tc llm.ToolCall) beforeToolAction {
+	action := beforeToolAction{call: tc}
+	resp, err := runTurnHook(ctx, cfg, st, contract.PhaseBeforeTool, tc.ID, map[string]any{
+		"tool":  tc.Name,
+		"input": tc.Arguments,
+	})
+	if err != nil || resp.Error != "" {
+		action.errMsg = hookErrorMessage(resp, err)
+		return action
+	}
+	action.stateDelta = cloneMap(resp.StateDelta)
+	action.serverState = cloneMap(resp.ServerState)
+	action.hideTools = append([]string(nil), resp.HideTools...)
+	action.systemDirectives = append([]string(nil), resp.SystemDirectives...)
+	// Apply rewritten tool arguments when hook returns an object map.
+	if rewritten, ok := resp.RewrittenInput.(map[string]any); ok {
+		action.call.Arguments = cloneMap(rewritten)
+	}
+	// Allow before_tool to short-circuit execution with synthetic output.
+	if resp.ShortCircuitText != nil {
+		sc := contract.ToolCallResult{Output: *resp.ShortCircuitText}
+		action.shortCircuit = &sc
+	} else if resp.FinishResult != nil {
+		sc := contract.ToolCallResult{Output: resp.FinishResult}
+		action.shortCircuit = &sc
+	}
+	return action
+}
+
+// mergeHookDeltasIntoOutcome merges before_tool mutations beneath after_tool mutations on one toolOutcome.
+func mergeHookDeltasIntoOutcome(out toolOutcome, before beforeToolAction) toolOutcome {
+	if len(before.stateDelta) > 0 {
+		out.StateDelta = mergeMaps(before.stateDelta, out.StateDelta)
+	}
+	if len(before.serverState) > 0 {
+		out.ServerState = mergeMaps(before.serverState, out.ServerState)
+	}
+	if len(before.hideTools) > 0 {
+		out.HideTools = append(append([]string(nil), before.hideTools...), out.HideTools...)
+	}
+	if len(before.systemDirectives) > 0 {
+		out.SystemDirectives = append(append([]string(nil), before.systemDirectives...), out.SystemDirectives...)
+	}
+	return out
+}
+
+// finalizeToolOutcome validates OutputSchema, records telemetry/journal entries, and applies after_tool mutations.
+func finalizeToolOutcome(ctx context.Context, span contract.TelemetrySpan, cfg Config, st *turnState, tc llm.ToolCall, outputSchema map[string]any, isDurable bool, jKey string, res contract.ToolCallResult, err error) toolOutcome {
 	// Convert Go execution error into a tool error outcome for the model/doom-loop tracker.
 	if err != nil {
+		span.RecordError(err)
+		span.SetAttribute("is_error", true)
+		_, _ = runTurnHook(ctx, cfg, st, contract.PhaseOnToolError, tc.ID, map[string]any{"tool": tc.Name, "error": err.Error()})
 		return toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: err.Error()}, Err: err.Error()}
 	}
-	// Commit durable journal entry only after successful non-error execution.
-	if isDurable && !res.IsErr {
-		_ = putDurableJournal(ctx, cfg, st.sessionID, jKey, res)
+	if res.IsErr {
+		span.SetAttribute("is_error", true)
+		_, _ = runTurnHook(ctx, cfg, st, contract.PhaseOnToolError, tc.ID, map[string]any{"tool": tc.Name, "error": res.Error})
+		return toolOutcome{Call: tc, Result: res, Err: res.Error}
 	}
-	return toolOutcome{Call: tc, Result: res}
+	if res.Suspend != nil {
+		return toolOutcome{Call: tc, Result: res}
+	}
+	// Validate returned output against ToolSpec.OutputSchema before journaling or exposing to the model.
+	if schemaErr := validateToolOutputSchema(outputSchema, res.Output); schemaErr != nil {
+		return failToolOutcome(ctx, span, cfg, st, tc, schemaErr.Error())
+	}
+	out := applyAfterToolHook(ctx, cfg, st, tc, res)
+	// Commit durable journal entry only after successful non-errored execution.
+	if isDurable && !out.Result.IsErr {
+		_ = putDurableJournal(ctx, cfg, st.sessionID, jKey, out.Result)
+	}
+	return out
+}
+
+// applyAfterToolHook runs after_tool and applies output rewrites, short-circuits, errors, and deferred mutations.
+func applyAfterToolHook(ctx context.Context, cfg Config, st *turnState, tc llm.ToolCall, res contract.ToolCallResult) toolOutcome {
+	out := toolOutcome{Call: tc, Result: res}
+	resp, err := runTurnHook(ctx, cfg, st, contract.PhaseAfterTool, tc.ID, map[string]any{"tool": tc.Name, "output": res.Output})
+	if err != nil || resp.Error != "" {
+		errMsg := hookErrorMessage(resp, err)
+		out.Result = contract.ToolCallResult{IsErr: true, Error: errMsg}
+		out.Err = errMsg
+		return out
+	}
+	out.StateDelta = cloneMap(resp.StateDelta)
+	out.ServerState = cloneMap(resp.ServerState)
+	out.HideTools = append([]string(nil), resp.HideTools...)
+	out.SystemDirectives = append([]string(nil), resp.SystemDirectives...)
+	if resp.RewrittenOutput != nil {
+		out.Result.Output = resp.RewrittenOutput
+	}
+	if resp.ShortCircuitText != nil {
+		out.Result.Output = *resp.ShortCircuitText
+	} else if resp.FinishResult != nil {
+		out.Result.Output = resp.FinishResult
+	}
+	return out
 }
 
 // withToolTimeout applies tool.options.timeoutSeconds when configured.
@@ -262,21 +690,31 @@ func invokeToolExecutor(ctx context.Context, cfg Config, st *turnState, tc llm.T
 	return contract.ToolCallResult{}, fmt.Errorf("unknown tool %q", tc.Name)
 }
 
-// executeLoadSkill validates the requested skill against cfg.Agent.Skills and returns its deferred loaded-skill marker.
-func executeLoadSkill(cfg Config, _ *turnState, tc llm.ToolCall) toolOutcome {
-	skillName, _ := tc.Arguments["skill_name"].(string)
-	resourcePath, _ := tc.Arguments["resource"].(string)
-	// Restrict load_skill calls strictly to skills attached to this agent.
-	if !isAllowedAgentSkill(cfg, skillName) {
+// executeLoadSkill validates the requested skill against active agent skills and returns its deferred loaded-skill marker.
+func executeLoadSkill(ctx context.Context, cfg Config, _ *turnState, tc llm.ToolCall) toolOutcome {
+	skillName := extractSkillArg(tc.Arguments, "skill_name", "skill_id", "id")
+	resourcePath := extractSkillArg(tc.Arguments, "resource", "path")
+	version := extractSkillArg(tc.Arguments, "version")
+	// Restrict load_skill calls strictly to skills attached to this agent or registered SkillSources.
+	if !isAllowedAgentSkill(ctx, cfg, skillName) {
 		errMsg := fmt.Sprintf("skill %q is not enabled for this agent", skillName)
 		return toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: errMsg}, Err: errMsg}
 	}
+	// Delegate directly to LoadSkillResource when an inline resource path was passed to load_skill.
 	if resourcePath != "" {
-		content, err := cfg.Skills.ReadResource(skillName, resourcePath)
+		res, err := cfg.Skills.LoadSkillResource(ctx, skillName, resourcePath, version)
 		if err != nil {
 			return toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: err.Error()}, Err: err.Error()}
 		}
-		return toolOutcome{Call: tc, Result: contract.ToolCallResult{Output: content}}
+		return toolOutcome{Call: tc, Result: contract.ToolCallResult{Output: res.Content}}
+	}
+	// Use version-aware LoadSkill when a specific version was requested on a dynamic SkillSource.
+	if version != "" {
+		doc, err := cfg.Skills.LoadSkill(ctx, skillName, version)
+		if err != nil {
+			return toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: err.Error()}, Err: err.Error()}
+		}
+		return toolOutcome{Call: tc, Result: contract.ToolCallResult{Output: doc}, LoadedSkill: firstNonEmpty(doc.Descriptor.ID, skillName)}
 	}
 	loaded, err := cfg.Skills.Load(skillName)
 	if err != nil {
@@ -286,18 +724,49 @@ func executeLoadSkill(cfg Config, _ *turnState, tc llm.ToolCall) toolOutcome {
 	return toolOutcome{Call: tc, Result: contract.ToolCallResult{Output: loaded}, LoadedSkill: loaded.Name}
 }
 
-// isAllowedAgentSkill reports whether skillName matches an entry or resolved summary name in cfg.Agent.Skills.
-func isAllowedAgentSkill(cfg Config, skillName string) bool {
+// executeLoadSkillResource loads one supporting file belonging to an active agent skill via LoadSkillResource.
+func executeLoadSkillResource(ctx context.Context, cfg Config, _ *turnState, tc llm.ToolCall) toolOutcome {
+	skillName := extractSkillArg(tc.Arguments, "skill_name", "skill_id", "id")
+	resourcePath := extractSkillArg(tc.Arguments, "path", "resource")
+	version := extractSkillArg(tc.Arguments, "version")
+	// Reject unauthorized skill names before touching filesystem or SkillSource backends.
+	if !isAllowedAgentSkill(ctx, cfg, skillName) {
+		errMsg := fmt.Sprintf("skill %q is not enabled for this agent", skillName)
+		return toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: errMsg}, Err: errMsg}
+	}
+	res, err := cfg.Skills.LoadSkillResource(ctx, skillName, resourcePath, version)
+	// Surface missing or path-escaping resource errors to the model turn loop.
+	if err != nil {
+		return toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: err.Error()}, Err: err.Error()}
+	}
+	return toolOutcome{Call: tc, Result: contract.ToolCallResult{Output: res.Content}}
+}
+
+// extractSkillArg reads the first non-empty string argument among candidate keys.
+func extractSkillArg(args map[string]any, keys ...string) string {
+	for _, k := range keys {
+		// Return the earliest populated string parameter.
+		if s, ok := args[k].(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
+}
+
+// isAllowedAgentSkill reports whether skillName matches an entry in cfg.Agent.Skills or an active AgentSummaries entry.
+func isAllowedAgentSkill(ctx context.Context, cfg Config, skillName string) bool {
 	// Reject blank skill names immediately.
 	if strings.TrimSpace(skillName) == "" {
 		return false
 	}
 	for _, declared := range cfg.Agent.Skills {
-		if declared == skillName {
+		// Direct match against IR-declared skill identifiers.
+		if declared == skillName || declared == "*" {
 			return true
 		}
 	}
-	for _, summary := range cfg.Skills.Summaries(cfg.Agent.Skills) {
+	for _, summary := range cfg.Skills.AgentSummaries(ctx, cfg.Agent.Skills) {
+		// Match resolved static skill names and dynamic SkillSource descriptor IDs/names.
 		if summary.Name == skillName {
 			return true
 		}
@@ -305,8 +774,13 @@ func isAllowedAgentSkill(cfg Config, skillName string) bool {
 	return false
 }
 
-// executeSubagentTool invokes a nested subagent Runnable in an isolated child session and defers StateDelta merging.
-func executeSubagentTool(ctx context.Context, st *turnState, tc llm.ToolCall, sub SubagentBinding) toolOutcome {
+// executeSubagentTool invokes a nested subagent Runnable inheriting parent hooks and propagating suspensions.
+func executeSubagentTool(ctx context.Context, cfg Config, st *turnState, tc llm.ToolCall, sub SubagentBinding) toolOutcome {
+	// Guard against unbounded recursive subagent delegation chains.
+	if subagentDepthFromContext(ctx) >= MaxSubagentDepth {
+		errMsg := fmt.Sprintf("subagent %q exceeded MaxSubagentDepth (%d)", sub.Name, MaxSubagentDepth)
+		return toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: errMsg}, Err: errMsg}
+	}
 	prompt, _ := tc.Arguments["input"].(string)
 	if prompt == "" {
 		prompt, _ = tc.Arguments["message"].(string)
@@ -316,27 +790,41 @@ func executeSubagentTool(ctx context.Context, st *turnState, tc llm.ToolCall, su
 	if st.sessionID != "" {
 		childSessionID = fmt.Sprintf("%s::sub:%s", st.sessionID, tc.ID)
 	}
-	res, err := sub.Runnable.Run(ctx, contract.RunRequest{
+	emitEvent(st.emit, "subagent.message", map[string]any{"subagent": sub.Name, "call_id": tc.ID, "input": prompt})
+	target := attachParentHooks(sub.Runnable, cfg.Hooks, cfg.OutputPolicy, cfg.AgentPrincipal)
+	childCtx := withSubagentDepth(ctx, subagentDepthFromContext(ctx)+1)
+	res, err := target.Run(childCtx, contract.RunRequest{
 		RunID:     fmt.Sprintf("%s_%s", st.runID, tc.ID),
 		SessionID: childSessionID,
 		Input:     prompt,
 		State:     cloneMap(st.state),
 		Principal: st.principal,
 	}, st.emit)
+	return convertSubagentResult(tc, sub.Name, childSessionID, res, err)
+}
+
+// convertSubagentResult translates a subagent RunResult into a toolOutcome, preserving suspensions intact.
+func convertSubagentResult(tc llm.ToolCall, subName, childSessionID string, res contract.RunResult, err error) toolOutcome {
 	if err != nil {
 		return toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: err.Error()}, Err: err.Error()}
 	}
 	if res.Status == contract.StatusFailed {
 		return toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: res.ErrorMessage}, Err: res.ErrorMessage}
 	}
-	// Surface subagent suspensions as an explicit error instead of returning an empty tool success.
-	if res.Status == contract.StatusSuspended {
-		reason := ""
-		if res.Suspend != nil {
-			reason = res.Suspend.Reason
+	// Propagate subagent approval or client-tool suspensions cleanly so the parent suspends instead of failing.
+	if res.Status == contract.StatusSuspended && res.Suspend != nil {
+		info := *res.Suspend
+		return toolOutcome{
+			Call:   tc,
+			Result: contract.ToolCallResult{Suspend: &info},
+			SubagentSuspend: &subagentSuspendState{
+				Name:                subName,
+				ChildSessionID:      childSessionID,
+				ChildContinuationID: info.ContinuationID,
+				ChildState:          cloneMap(info.State),
+			},
+			StateDelta: cloneMap(res.StateDelta),
 		}
-		errMsg := fmt.Sprintf("subagent %q suspended (%s)", sub.Name, reason)
-		return toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: errMsg}, Err: errMsg}
 	}
 	out := any(res.Text)
 	// Prefer structured output when the subagent produced a typed Output payload.

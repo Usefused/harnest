@@ -1,0 +1,29 @@
+apiVersion: harnest.dev/v1alpha1
+kind: Agent
+metadata:
+  name: contract-python
+  displayName: Contract Python Agent
+spec:
+  enabled: true
+  entrypoint: agent:root_agent
+  framework:
+    name: adk
+    mode: managed
+  runtime:
+    version: "3.12"
+    dependencyFile: pyproject.toml
+  environment:
+    OPENAI_MODEL: gpt-4o-mini
+    OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT: NO_CONTENT
+    ADK_CAPTURE_MESSAGE_CONTENT_IN_SPANS: "false"
+server:
+  a2a: true
+  agui: true
+  live: true
+  openapi: true
+  playground:
+    enabled: true
+  limits:
+    maxRequestBytes: 65536
+  http:
+    port: 1907
