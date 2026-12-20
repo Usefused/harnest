@@ -97,7 +97,7 @@ func (s *sharedCleanupHolder) Fatalf(format string, args ...any) {
 // runCleanups executes recorded teardown hooks in reverse order and deletes temp files.
 func (s *sharedCleanupHolder) runCleanups() {
 	s.mu.Lock()
-	fns := append([]func( ){}, s.cleanups...)
+	fns := append([]func(){}, s.cleanups...)
 	dir := s.tmpDir
 	s.cleanups = nil
 	s.mu.Unlock()

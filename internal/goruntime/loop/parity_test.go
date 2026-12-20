@@ -68,10 +68,10 @@ func (m *mutatingHooks) RunPhase(_ context.Context, req contract.HookRequest) (c
 		}, nil
 	case contract.PhaseAfterTool:
 		return contract.HookResponse{
-			RewrittenOutput: "tool-rewritten",
-			HideTools:       []string{"echo"},
+			RewrittenOutput:  "tool-rewritten",
+			HideTools:        []string{"echo"},
 			SystemDirectives: []string{"DIR-AFTER-TOOL"},
-			StateDelta:      map[string]any{"at": true},
+			StateDelta:       map[string]any{"at": true},
 		}, nil
 	case contract.PhaseAfterModel:
 		// Only rewrite final text when no tool calls remain.

@@ -20,24 +20,24 @@ const APIVersion = "harnest.dev/ir/v1"
 
 // Document represents a compiled Harnest agent-ir.json artifact.
 type Document struct {
-	APIVersion    string                      `json:"apiVersion" yaml:"apiVersion"`
-	Digest        string                      `json:"digest,omitempty" yaml:"digest,omitempty"`
-	Metadata      Metadata                    `json:"metadata" yaml:"metadata"`
-	Entrypoint    Entrypoint                  `json:"entrypoint" yaml:"entrypoint"`
-	Models        map[string]ModelSpec        `json:"models,omitempty" yaml:"models,omitempty"`
-	DataModels    map[string]map[string]any   `json:"dataModels,omitempty" yaml:"dataModels,omitempty"`
-	Agents        map[string]AgentSpec        `json:"agents,omitempty" yaml:"agents,omitempty"`
-	Graphs        map[string]GraphSpec        `json:"graphs,omitempty" yaml:"graphs,omitempty"`
-	Tools         map[string]ToolSpec         `json:"tools,omitempty" yaml:"tools,omitempty"`
-	Tasks         map[string]TaskSpec         `json:"tasks,omitempty" yaml:"tasks,omitempty"`
-	Crons         map[string]CronSpec         `json:"crons,omitempty" yaml:"crons,omitempty"`
-	Hooks         map[string]HookUnitSpec     `json:"hooks,omitempty" yaml:"hooks,omitempty"`
-	Sandboxes     map[string]SandboxSpec      `json:"sandboxes,omitempty" yaml:"sandboxes,omitempty"`
-	RemoteAgents  map[string]RemoteAgentSpec  `json:"remoteAgents,omitempty" yaml:"remoteAgents,omitempty"`
-	Extensions    map[string]ExtensionSpec    `json:"extensions,omitempty" yaml:"extensions,omitempty"`
-	MCPServers    map[string]MCPServerSpec    `json:"mcpServers,omitempty" yaml:"mcpServers,omitempty"`
-	Skills        map[string]SkillSpec        `json:"skills,omitempty" yaml:"skills,omitempty"`
-	Runtime       RuntimeSpec                 `json:"runtime" yaml:"runtime"`
+	APIVersion   string                     `json:"apiVersion" yaml:"apiVersion"`
+	Digest       string                     `json:"digest,omitempty" yaml:"digest,omitempty"`
+	Metadata     Metadata                   `json:"metadata" yaml:"metadata"`
+	Entrypoint   Entrypoint                 `json:"entrypoint" yaml:"entrypoint"`
+	Models       map[string]ModelSpec       `json:"models,omitempty" yaml:"models,omitempty"`
+	DataModels   map[string]map[string]any  `json:"dataModels,omitempty" yaml:"dataModels,omitempty"`
+	Agents       map[string]AgentSpec       `json:"agents,omitempty" yaml:"agents,omitempty"`
+	Graphs       map[string]GraphSpec       `json:"graphs,omitempty" yaml:"graphs,omitempty"`
+	Tools        map[string]ToolSpec        `json:"tools,omitempty" yaml:"tools,omitempty"`
+	Tasks        map[string]TaskSpec        `json:"tasks,omitempty" yaml:"tasks,omitempty"`
+	Crons        map[string]CronSpec        `json:"crons,omitempty" yaml:"crons,omitempty"`
+	Hooks        map[string]HookUnitSpec    `json:"hooks,omitempty" yaml:"hooks,omitempty"`
+	Sandboxes    map[string]SandboxSpec     `json:"sandboxes,omitempty" yaml:"sandboxes,omitempty"`
+	RemoteAgents map[string]RemoteAgentSpec `json:"remoteAgents,omitempty" yaml:"remoteAgents,omitempty"`
+	Extensions   map[string]ExtensionSpec   `json:"extensions,omitempty" yaml:"extensions,omitempty"`
+	MCPServers   map[string]MCPServerSpec   `json:"mcpServers,omitempty" yaml:"mcpServers,omitempty"`
+	Skills       map[string]SkillSpec       `json:"skills,omitempty" yaml:"skills,omitempty"`
+	Runtime      RuntimeSpec                `json:"runtime" yaml:"runtime"`
 }
 
 // Metadata identifies the compiled agent bundle.

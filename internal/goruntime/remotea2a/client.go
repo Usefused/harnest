@@ -31,15 +31,15 @@ type ClientOptions struct {
 
 // Client calls a remote A2A agent endpoint over JSON-RPC 2.0 or HTTP+JSON.
 type Client struct {
-	spec         agentir.RemoteAgentSpec
-	opts         ClientOptions
-	baseURL      string
-	baseHost     string
-	headers      map[string]string
-	httpClient   *http.Client
-	timeout      time.Duration
-	card         map[string]any
-	nextID       atomic.Int64
+	spec       agentir.RemoteAgentSpec
+	opts       ClientOptions
+	baseURL    string
+	baseHost   string
+	headers    map[string]string
+	httpClient *http.Client
+	timeout    time.Duration
+	card       map[string]any
+	nextID     atomic.Int64
 }
 
 // NewClient validates spec, resolves env-backed headers, and constructs an A2A Runnable client.

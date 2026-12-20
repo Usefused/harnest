@@ -25,19 +25,19 @@ func (s *Server) handleAgentInfo(w http.ResponseWriter, r *http.Request) {
 	displayName, desc := s.metadataIdentity()
 	inSchema, outSchema := s.entrypointSchemas()
 	payload := map[string]any{
-		"id":                s.doc.Metadata.Name,
-		"name":              displayName,
-		"description":       desc,
-		"entrypoint":        s.doc.Entrypoint,
-		"card":              s.buildAgentCard(),
-		"endpoints":         s.enabledEndpoints(),
-		"resources":         s.discoveryResources(),
-		"inputSchema":                     inSchema,
-		"outputSchema":                    outSchema,
-		"lifecycleCoverage":               s.lifecycleCoverage(),
+		"id":                               s.doc.Metadata.Name,
+		"name":                             displayName,
+		"description":                      desc,
+		"entrypoint":                       s.doc.Entrypoint,
+		"card":                             s.buildAgentCard(),
+		"endpoints":                        s.enabledEndpoints(),
+		"resources":                        s.discoveryResources(),
+		"inputSchema":                      inSchema,
+		"outputSchema":                     outSchema,
+		"lifecycleCoverage":                s.lifecycleCoverage(),
 		"agentPrincipalProjectionComplete": s.agentPrincipalProjectionComplete(),
-		"framework":                       "harnest",
-		"mode":                            "managed",
+		"framework":                        "harnest",
+		"mode":                             "managed",
 	}
 	// Expose Playground feedback UI capability flag when feedback routes are mounted.
 	if s.feedbackEnabled() {

@@ -387,7 +387,9 @@ func agentResourceScaffolds() []agentResourceScaffold {
 		{
 			Kind: "subagent", Directory: "subagents", ManagedOnly: true,
 			Description: "Add a managed subagent folder",
-			Source:      func(name string) string { return fmt.Sprintf("Handle delegated tasks for %s concisely and accurately.\n", name) },
+			Source: func(name string) string {
+				return fmt.Sprintf("Handle delegated tasks for %s concisely and accurately.\n", name)
+			},
 			Next: func(string) string {
 				return "customize instructions.md; Harnest discovers and attaches it automatically"
 			},

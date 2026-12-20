@@ -541,9 +541,9 @@ func TestWave5BSkillLearningPersistenceOverlapAndSelector(t *testing.T) {
 	doc.Agents["main"] = agentSpec
 
 	rt, err := Build(context.Background(), doc, dir, BuildOptions{
-		SkillLearningStorageDir:       dir,
-		SkillSelectionInstructions:    "rank carefully",
-		SkillSelectionTimeout:         3 * time.Second,
+		SkillLearningStorageDir:         dir,
+		SkillSelectionInstructions:      "rank carefully",
+		SkillSelectionTimeout:           3 * time.Second,
 		SkillSelectionFallbackToKeyword: true,
 		DecisionProvider:                decisions.NewFixtureDecisionProvider(),
 	})

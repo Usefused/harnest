@@ -809,8 +809,8 @@ func TestCanonicalSessionAssetsFeedbackInboxAndOnlineEvaluations(t *testing.T) {
 				"playground":          true,
 			},
 		},
-		Evals:    evalsStore,
-		Auth:     claimTestAuth,
+		Evals: evalsStore,
+		Auth:  claimTestAuth,
 		Runnable: &fakeRunnable{
 			runFn: func(_ context.Context, _ contract.RunRequest, _ contract.EmitFunc) (contract.RunResult, error) {
 				return contract.RunResult{Status: contract.StatusDone, Text: "helpful answer"}, nil

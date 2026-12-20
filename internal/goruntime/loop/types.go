@@ -32,14 +32,14 @@ type SubagentBinding struct {
 
 // Config configures a native Go turn-loop Agent implementing contract.Runnable.
 type Config struct {
-	Agent           agentir.AgentSpec
-	Model           llm.ModelConfig
-	Instruction     string
-	LLM             llm.Client
-	Store           contract.SessionStore
-	Callbacks       contract.HarnessCallbacks
-	Hooks           contract.HookExecutor
-	Telemetry       contract.TelemetryRecorder
+	Agent               agentir.AgentSpec
+	Model               llm.ModelConfig
+	Instruction         string
+	LLM                 llm.Client
+	Store               contract.SessionStore
+	Callbacks           contract.HarnessCallbacks
+	Hooks               contract.HookExecutor
+	Telemetry           contract.TelemetryRecorder
 	OutputPolicy        *contract.OutputPolicy
 	TokenPolicy         *contract.TokenPolicy
 	AgentPrincipal      *contract.AgentRuntimePrincipal

@@ -1066,10 +1066,10 @@ func (r *Runtime) FilterAuthorizedMCPTools(mcpID string, principal contract.Agen
 
 // observationTracker tracks executed tool names, errors, and overlapping concurrent calls across stream events.
 type observationTracker struct {
-	tools   []string
+	tools    []string
 	inFlight map[string]struct{}
-	toolErr bool
-	overlap bool
+	toolErr  bool
+	overlap  bool
 }
 
 // newObservationTracker initializes an empty observationTracker.

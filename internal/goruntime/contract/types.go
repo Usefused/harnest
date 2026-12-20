@@ -484,7 +484,7 @@ type AssetPutRequest struct {
 	Transient bool   `json:"transient,omitempty"`
 }
 
-// Canonical lifecycle hook phase names matching v0.5.1 src/harnest/lifecycle.py.
+// Canonical lifecycle hook phase names supported by the Harnest Loop runtime.
 const (
 	PhaseAuthenticate        = "authenticate"
 	PhaseBeforeInvoke        = "before_invoke"

@@ -105,9 +105,9 @@ func (s *Server) handlePropose(w http.ResponseWriter, r *http.Request) {
 // handleAGUI streams AG-UI SSE events matching studio/assets/agui.js expectations.
 func (s *Server) handleAGUI(w http.ResponseWriter, r *http.Request) {
 	var envelope struct {
-		ThreadID       string `json:"threadId"`
-		RunID          string `json:"runId"`
-		Messages       []struct {
+		ThreadID string `json:"threadId"`
+		RunID    string `json:"runId"`
+		Messages []struct {
 			Role    string `json:"role"`
 			Content string `json:"content"`
 		} `json:"messages"`

@@ -451,7 +451,9 @@ func TestOnlineEvalCountersAndCursorPagination(t *testing.T) {
 	reg := evals.NewPolicyRegistry(&evals.EnvConfig{OnlineEnabled: true, CaptureEnabled: true, CaptureSampleRate: 1.0})
 	_ = reg.RegisterOnline(evals.OnlinePolicy{
 		Name: "p1", PolicyVersion: "v1", Selector: evals.Selector{SampleRate: 1.0},
-		Evaluate: func(context.Context, evals.OnlineEvent) (map[string]any, error) { return map[string]any{"ok": 1.0}, nil },
+		Evaluate: func(context.Context, evals.OnlineEvent) (map[string]any, error) {
+			return map[string]any{"ok": 1.0}, nil
+		},
 	})
 	_, _ = reg.Process(context.Background(), evals.OnlineEvent{ResponseID: "r1", Outcome: "completed"})
 	reg.RecordPersisted()

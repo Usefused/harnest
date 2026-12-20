@@ -1474,7 +1474,6 @@ func hookListUsesPython(units map[string]HookUnitSpec, refs HookList) bool {
 	return false
 }
 
-
 // derefString converts a nullable string pointer to its value or empty string.
 func derefString(v *string) string {
 	if v == nil {
