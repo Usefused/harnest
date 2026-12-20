@@ -652,7 +652,7 @@ func (a *application) stageAgentEnvironment(
 	} else if statErr != nil && !os.IsNotExist(statErr) {
 		return stagedAgentEnvironment{}, nil, fmt.Errorf("inspect agent environment: %w", statErr)
 	}
-	// Prefer a system-installed uv binary before falling back to the embedded uv artifact.
+	// Resolve the host uv executable from HARNEST_UV or PATH.
 	uvPath, cleanupUV, err := a.resolveUV()
 	if err != nil {
 		return stagedAgentEnvironment{}, nil, fmt.Errorf("load uv: %w", err)

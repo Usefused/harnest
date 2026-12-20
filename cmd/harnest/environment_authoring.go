@@ -17,7 +17,6 @@ import (
 
 	"harnest.dev/harnest/internal/frameworks"
 	"harnest.dev/harnest/internal/runtimewheel"
-	"harnest.dev/harnest/internal/uvbootstrap"
 )
 
 type authoringEnvironmentKind string
@@ -438,7 +437,7 @@ func authoringEnvironmentFingerprint(
 	for _, value := range []string{
 		"authoring-1",
 		string(plan.kind),
-		uvbootstrap.SupportedPythonSpec,
+		supportedPythonSpec,
 		strings.Join(plan.extras, ","),
 		wheel.Name,
 	} {
@@ -501,7 +500,7 @@ func (a *application) installAuthoringEnvironment(
 	if err != nil {
 		return pythonSelection{}, err
 	}
-	// Prefer a system-installed uv binary before falling back to the embedded uv artifact.
+	// Resolve the host uv executable from HARNEST_UV or PATH.
 	uvPath, cleanupUV, err := a.resolveUV()
 	if err != nil {
 		return pythonSelection{}, fmt.Errorf("load uv: %w", err)
@@ -561,7 +560,7 @@ func (a *application) runAuthoringUVInstall(
 		environment,
 		uvPath,
 		"venv",
-		"--python", uvbootstrap.SupportedPythonSpec,
+		"--python", supportedPythonSpec,
 		"--python-preference", "system",
 		"--clear",
 		directory,

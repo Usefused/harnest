@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"harnest.dev/harnest/internal/uvbootstrap"
 )
 
 // TestFindAllPathCandidatesSkipsWindowsAppsStubsFirst verifies later real PATH Pythons beat earlier Store stubs.
@@ -195,46 +193,52 @@ func TestUVEnvironmentForOSEnablesWindowsSystemCertsByDefault(t *testing.T) {
 	}
 }
 
-// TestRuntimeInstallRetriesEmbeddedUVWhenSystemUVFailsManagedInstall verifies an older failing system uv falls back to embedded uv.
-func TestRuntimeInstallRetriesEmbeddedUVWhenSystemUVFailsManagedInstall(t *testing.T) {
-	record := filepath.Join(t.TempDir(), "retry-embedded-uv.txt")
+// TestRuntimeInstallManagedPythonEnablesAutomaticDownloadsAndRequiresUV verifies UV_PYTHON_DOWNLOADS=automatic and missing-uv diagnostics.
+func TestRuntimeInstallManagedPythonEnablesAutomaticDownloadsAndRequiresUV(t *testing.T) {
+	record := filepath.Join(t.TempDir(), "managed-downloads-uv.txt")
 	t.Setenv("HARNEST_TEST_RECORD", record)
 	t.Setenv("UV_PYTHON_DOWNLOADS", "")
+	t.Setenv("HARNEST_UV", "")
 
-	failingSystemUV := writeExecutable(t, `#!/bin/sh
+	systemUV := writeExecutable(t, `#!/bin/sh
 printf 'SYSUV\tDOWNLOADS=%s\tARGS=%s\n' "${UV_PYTHON_DOWNLOADS:-}" "$*" >> "$HARNEST_TEST_RECORD"
-exit 2
-`)
-	sys := defaultSystem()
-	sys.embeddedWheel = testEmbeddedWheel(t)
-	sys.lookPath = func(name string) (string, error) {
-		if name == "uv" {
-			return failingSystemUV, nil
-		}
-		return "", os.ErrNotExist
-	}
-	sys.embeddedUV = func() (uvbootstrap.Artifact, error) {
-		return uvbootstrap.Artifact{Name: "uv", Contents: []byte(`#!/bin/sh
-printf 'EMBUV\tDOWNLOADS=%s\tARGS=%s\n' "${UV_PYTHON_DOWNLOADS:-}" "$*" >> "$HARNEST_TEST_RECORD"
 if [ "$1" = "venv" ]; then
   for target in "$@"; do :; done
   /bin/mkdir -p "$target/bin"
   printf '%s\n' '#!/bin/sh' > "$target/bin/python"
   /bin/chmod 0755 "$target/bin/python"
 fi
-`)}, nil
+`)
+	sys := defaultSystem()
+	sys.embeddedWheel = testEmbeddedWheel(t)
+	sys.lookPath = func(name string) (string, error) {
+		// Expose only the test uv stub so runtime install takes the managed-Python path.
+		if name == "uv" || name == systemUV {
+			return systemUV, nil
+		}
+		return "", os.ErrNotExist
 	}
 	runtimeDirectory := filepath.Join(t.TempDir(), "runtime")
 
+	// Managed Python installation must succeed with UV_PYTHON_DOWNLOADS=automatic injected.
 	if _, _, err := executeForTest(t, sys, "runtime", "install", "--directory", runtimeDirectory); err != nil {
-		t.Fatalf("expected embedded uv fallback to succeed, got: %v", err)
+		t.Fatalf("expected managed Python install with system uv to succeed, got: %v", err)
 	}
 	calls := string(mustReadTestFile(t, record))
-	assertContainsAll(t, "embedded uv retry calls", calls, []string{
+	assertContainsAll(t, "managed uv automatic download calls", calls, []string{
 		"SYSUV\tDOWNLOADS=automatic\tARGS=venv --python 3.14 --managed-python --clear " + runtimeDirectory,
-		"EMBUV\tDOWNLOADS=automatic\tARGS=venv --python 3.14 --managed-python --clear " + runtimeDirectory,
-		"EMBUV\tDOWNLOADS=automatic\tARGS=pip install --python " + runtimePythonPath(runtimeDirectory),
+		"SYSUV\tDOWNLOADS=automatic\tARGS=pip install --python " + runtimePythonPath(runtimeDirectory),
 	})
+
+	// When neither a supported Python nor uv is present, runtime install must surface the missing-uv error.
+	noUVSys := defaultSystem()
+	noUVSys.embeddedWheel = testEmbeddedWheel(t)
+	noUVSys.lookPath = func(string) (string, error) { return "", os.ErrNotExist }
+	_, _, err := executeForTest(t, noUVSys, "runtime", "install", "--directory", filepath.Join(t.TempDir(), "missing-uv"))
+	// Ensure callers see both the missing host Python context and the uv installation hint.
+	if err == nil || !strings.Contains(err.Error(), "uv executable not found on PATH (install uv or set HARNEST_UV)") {
+		t.Fatalf("expected missing uv error during managed bootstrap, got: %v", err)
+	}
 }
 
 // TestRuntimeInstallFallsBackToUVSystemDiscoveryWhenManagedDownloadFails verifies offline hosts fall back to uv only-system discovery.
@@ -242,11 +246,7 @@ func TestRuntimeInstallFallsBackToUVSystemDiscoveryWhenManagedDownloadFails(t *t
 	record := filepath.Join(t.TempDir(), "only-system-uv.txt")
 	t.Setenv("HARNEST_TEST_RECORD", record)
 
-	sys := defaultSystem()
-	sys.embeddedWheel = testEmbeddedWheel(t)
-	sys.lookPath = func(string) (string, error) { return "", os.ErrNotExist }
-	sys.embeddedUV = func() (uvbootstrap.Artifact, error) {
-		return uvbootstrap.Artifact{Name: "uv", Contents: []byte(`#!/bin/sh
+	fakeUV := writeNamedExecutable(t, t.TempDir(), "uv", `#!/bin/sh
 printf 'UV\tARGS=%s\n' "$*" >> "$HARNEST_TEST_RECORD"
 if [ "$1" = "venv" ]; then
   for arg in "$@"; do
@@ -259,10 +259,19 @@ if [ "$1" = "venv" ]; then
   printf '%s\n' '#!/bin/sh' > "$target/bin/python"
   /bin/chmod 0755 "$target/bin/python"
 fi
-`)}, nil
+`)
+	sys := defaultSystem()
+	sys.embeddedWheel = testEmbeddedWheel(t)
+	sys.lookPath = func(name string) (string, error) {
+		// Expose only the offline-simulating uv stub on PATH.
+		if name == "uv" || name == fakeUV {
+			return fakeUV, nil
+		}
+		return "", os.ErrNotExist
 	}
 	runtimeDirectory := filepath.Join(t.TempDir(), "runtime")
 
+	// Offline managed download failure must fall back to uv --python-preference only-system.
 	if _, _, err := executeForTest(t, sys, "runtime", "install", "--directory", runtimeDirectory); err != nil {
 		t.Fatalf("expected uv only-system fallback to succeed, got: %v", err)
 	}
@@ -293,19 +302,23 @@ if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then
 fi
 exit 1
 `)
+	failingUV := writeNamedExecutable(t, t.TempDir(), "uv", "#!/bin/sh\nexit 2\n")
 	sys := defaultSystem()
 	sys.embeddedWheel = testEmbeddedWheel(t)
 	sys.lookPath = func(name string) (string, error) {
+		// Expose a working host Python 3.12 alongside a failing uv binary to exercise stdlib venv fallback.
 		if name == "python3.12" {
 			return hostPython, nil
 		}
+		// Route uv lookups to the failing stub so uv venv fails before stdlib venv runs.
+		if name == "uv" || name == failingUV {
+			return failingUV, nil
+		}
 		return "", os.ErrNotExist
-	}
-	sys.embeddedUV = func() (uvbootstrap.Artifact, error) {
-		return uvbootstrap.Artifact{Name: "uv", Contents: []byte("#!/bin/sh\nexit 2\n")}, nil
 	}
 	runtimeDirectory := filepath.Join(t.TempDir(), "runtime")
 
+	// Host Python stdlib venv + pip must succeed when uv fails to create the environment.
 	if _, _, err := executeForTest(t, sys, "runtime", "install", "--directory", runtimeDirectory); err != nil {
 		t.Fatalf("expected stdlib venv fallback to succeed, got: %v", err)
 	}

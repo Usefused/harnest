@@ -17,7 +17,6 @@ import (
 
 	"harnest.dev/harnest/internal/packbinary"
 	"harnest.dev/harnest/internal/runtimewheel"
-	"harnest.dev/harnest/internal/uvbootstrap"
 )
 
 // writePackFixtureFile creates parent directories and writes one regular test fixture file.
@@ -335,6 +334,19 @@ fi
 `)
 }
 
+// stubTestUVLookPath writes a fake uv executable and returns a hermetic lookPath stub resolving only uv.
+func stubTestUVLookPath(t *testing.T, script []byte) func(string) (string, error) {
+	t.Helper()
+	fakeUV := writeNamedExecutable(t, t.TempDir(), "uv", string(script))
+	return func(name string) (string, error) {
+		// Expose only the test uv stub so host binaries cannot leak into hermetic tests.
+		if name == "uv" || name == fakeUV {
+			return fakeUV, nil
+		}
+		return "", os.ErrNotExist
+	}
+}
+
 // TestInstallPackCLIEnvironmentPinsWorkingDirectoryOutsideClearedTarget verifies CLI bootstrap survives an unlinked CWD and --clear.
 func TestInstallPackCLIEnvironmentPinsWorkingDirectoryOutsideClearedTarget(t *testing.T) {
 	root := t.TempDir()
@@ -344,11 +356,7 @@ func TestInstallPackCLIEnvironmentPinsWorkingDirectoryOutsideClearedTarget(t *te
 
 	var recorded []*exec.Cmd
 	sys := defaultSystem()
-	// Force embedded uv fallback so this test deterministically exercises the clear-simulating stub.
-	sys.lookPath = func(string) (string, error) { return "", os.ErrNotExist }
-	sys.embeddedUV = func() (uvbootstrap.Artifact, error) {
-		return uvbootstrap.Artifact{Name: "uv", Contents: clearSimulatingUVScript()}, nil
-	}
+	sys.lookPath = stubTestUVLookPath(t, clearSimulatingUVScript())
 	sys.commandContext = func(ctx context.Context, name string, args ...string) *exec.Cmd {
 		cmd := exec.CommandContext(ctx, name, args...)
 		recorded = append(recorded, cmd)

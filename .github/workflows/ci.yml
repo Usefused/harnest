@@ -89,12 +89,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/uv
-          key: uv-${{ runner.os }}-py314-${{ hashFiles('pyproject.toml', 'requirements/frameworks.txt', 'internal/uvbootstrap/version.txt') }}
+          key: uv-0.12.6-${{ runner.os }}-py314-${{ hashFiles('pyproject.toml', 'requirements/frameworks.txt') }}
 
       - &install-python
         name: Install Python dependencies
         run: |
-          python -m pip install "uv==$(cat internal/uvbootstrap/version.txt)"
+          python -m pip install "uv==0.12.6"
           uv pip install --python "$(command -v python)" build ".[all,quality]" ./packages/harnest-adk ./packages/harnest-langgraph -c requirements/frameworks.txt
 
       - &setup-node

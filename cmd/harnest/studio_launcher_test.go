@@ -11,7 +11,6 @@ import (
 
 	"github.com/spf13/cobra"
 	"harnest.dev/harnest/internal/runtimewheel"
-	"harnest.dev/harnest/internal/uvbootstrap"
 )
 
 // TestStudioDefaultsToCallerDirectory verifies the subprocess receives cwd, not a cache/project default.
@@ -129,9 +128,8 @@ func TestStudioCachesOnlyCompleteReleaseRuntime(t *testing.T) {
 func TestStudioFailedInstallCannotPublishReadiness(t *testing.T) {
 	root := t.TempDir()
 	sys := defaultSystem()
-	// Ensure neither system uv nor embedded uv is available when verifying failure handling.
+	// Ensure host uv is unavailable when verifying failure handling.
 	sys.lookPath = func(string) (string, error) { return "", os.ErrNotExist }
-	sys.embeddedUV = func() (uvbootstrap.Artifact, error) { return uvbootstrap.Artifact{}, errors.New("unavailable") }
 	app := &application{system: sys}
 	_, err := app.prepareStudioEnvironment(&cobra.Command{}, root, runtimewheel.Artifact{Contents: []byte("release")})
 	if err == nil {
@@ -165,11 +163,7 @@ func TestInstallStudioEnvironmentPinsWorkingDirectoryOutsideClearedTarget(t *tes
 
 	var recorded []*exec.Cmd
 	sys := defaultSystem()
-	// Force embedded uv fallback so this test deterministically exercises the clear-simulating stub.
-	sys.lookPath = func(string) (string, error) { return "", os.ErrNotExist }
-	sys.embeddedUV = func() (uvbootstrap.Artifact, error) {
-		return uvbootstrap.Artifact{Name: "uv", Contents: clearSimulatingUVScript()}, nil
-	}
+	sys.lookPath = stubTestUVLookPath(t, clearSimulatingUVScript())
 	sys.commandContext = func(ctx context.Context, name string, args ...string) *exec.Cmd {
 		cmd := exec.CommandContext(ctx, name, args...)
 		recorded = append(recorded, cmd)

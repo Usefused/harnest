@@ -48,7 +48,7 @@ jobs:
           python-version: "3.14"
           cache: pip
       - name: Install compiler and build dependencies
-        run: python -m pip install ".[adk,quality]" ./packages/harnest-adk -c requirements/frameworks.txt
+        run: python -m pip install "uv==0.12.6" ".[adk,quality]" ./packages/harnest-adk -c requirements/frameworks.txt
       - name: Test executable storage and native process behavior
         run: go test ./internal/agentpack ./cmd/harnest-agent
       - name: Test compiler executable packaging
@@ -59,7 +59,6 @@ jobs:
           version=$(python -c 'import pathlib,tomllib; print(tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"])')
           python scripts/prepare_agent_launchers.py --target "$(go env GOOS)-$(go env GOARCH)"
           go test -tags harnest_release ./internal/agentlauncher
-          python scripts/prepare_uv_assets.py --target "$(go env GOOS)-$(go env GOARCH)"
           python scripts/build_runtime_wheel.py --version "$version" --outdir internal/runtimewheel/assets --no-isolation
           go build -tags harnest_release -ldflags "-X main.version=$version" -o .cache/studio-release/harnest.exe ./cmd/harnest
       - name: Test Windows installer, Python discovery, and upgrade moves

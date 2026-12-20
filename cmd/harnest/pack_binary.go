@@ -20,7 +20,6 @@ import (
 	"harnest.dev/harnest/internal/agentpack"
 	"harnest.dev/harnest/internal/packbinary"
 	"harnest.dev/harnest/internal/runtimewheel"
-	"harnest.dev/harnest/internal/uvbootstrap"
 )
 
 const (
@@ -215,7 +214,7 @@ func (a *application) preparePackCLIEnvironment(
 	return pythonSelection{Executable: runtimePythonPath(directory), Source: "CLI runtime"}, nil
 }
 
-// installPackCLIEnvironment installs only the embedded Harnest wheel using system or embedded uv.
+// installPackCLIEnvironment installs only the embedded Harnest wheel using host uv.
 func (a *application) installPackCLIEnvironment(
 	command *cobra.Command, directory string, wheel runtimewheel.Artifact,
 ) error {
@@ -224,8 +223,9 @@ func (a *application) installPackCLIEnvironment(
 	if err != nil {
 		return err
 	}
-	// Prefer a system-installed uv binary before falling back to embedded uv.
+	// Resolve the host uv executable from HARNEST_UV or PATH.
 	uv, cleanupUV, err := a.resolveUV()
+	// Fail clearly if no uv binary is configured or installed on PATH.
 	if err != nil {
 		return fmt.Errorf("load CLI Python bootstrap: %w", err)
 	}
@@ -240,7 +240,7 @@ func (a *application) installPackCLIEnvironment(
 	workingDirectory := runtimeCommandWorkingDirectory(target, uv)
 	// Prefer any supported system Python (3.11-3.14) before falling back to a uv-managed 3.14 download;
 	// pin process.Dir outside target so --clear never deletes uv's CWD and unlinked shell CWDs cannot fail bootstrap.
-	if err := a.runRuntimeCommandInDirectory(command, workingDirectory, environment, uv, "venv", "--python", uvbootstrap.SupportedPythonSpec, "--python-preference", "system", "--clear", target); err != nil {
+	if err := a.runRuntimeCommandInDirectory(command, workingDirectory, environment, uv, "venv", "--python", supportedPythonSpec, "--python-preference", "system", "--clear", target); err != nil {
 		return fmt.Errorf("create CLI runtime environment: %w", err)
 	}
 	python := runtimePythonPath(target)

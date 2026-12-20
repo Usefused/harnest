@@ -71,7 +71,7 @@ by the agent.
      point the CLI at a Python with your checkout installed in editable mode:
      `HARNEST_PYTHON=$PWD/.venv/bin/python bin/harnest serve my-agent`. Source
      builds have no embedded wheel, so they use that interpreter directly.
-   - **For release:** `.goreleaser.yaml` builds the wheel, uv, and agent
+   - **For release:** `.goreleaser.yaml` builds the wheel and agent
      launchers, then compiles the CLI with the `harnest_release` tag so it
      embeds them. Run it with your own version and distribution settings.
 

@@ -16,7 +16,13 @@ import (
 	"github.com/spf13/cobra"
 
 	"harnest.dev/harnest/internal/runtimewheel"
-	"harnest.dev/harnest/internal/uvbootstrap"
+)
+
+const (
+	// managedPythonVersion is downloaded by uv when no compatible system Python is available.
+	managedPythonVersion = "3.14"
+	// supportedPythonSpec matches any host interpreter supported by Harnest before falling back to uv-managed Python.
+	supportedPythonSpec = ">=3.11,<3.15"
 )
 
 type runtimeInstallOptions struct {
@@ -118,39 +124,18 @@ func (a *application) installRuntimeWithPython(
 	if err != nil {
 		return err
 	}
-	// Prefer system or embedded uv with the host Python so UV_INDEX_URL, UV_DEFAULT_INDEX, and uv.toml are honored.
-	if uvPath, embeddedUV, cleanupUV, uvErr := a.resolveUVWithOrigin(); uvErr == nil {
+	// Prefer host uv with the discovered Python so UV_INDEX_URL, UV_DEFAULT_INDEX, and uv.toml are honored.
+	if uvPath, cleanupUV, uvErr := a.resolveUV(); uvErr == nil {
 		defer cleanupUV()
-		if err := a.installHostPythonWithUV(command, target, uvPath, embeddedUV, bootstrap, wheelPath); err == nil {
-			return nil
-		} else if !isRuntimeBootstrapError(err) {
+		err := a.installRuntimeWithUV(command, target, uvPath, bootstrap, wheelPath, false)
+		// Return immediately when uv succeeded or failed after venv bootstrap (such as a wheel installation error).
+		if err == nil || !isRuntimeBootstrapError(err) {
 			return err
 		}
 		// Fall back to the host interpreter's stdlib venv + pip when uv cannot initialize the host Python venv.
 		return a.installRuntimeWithStdlibVenv(command, target, bootstrap, wheelPath)
 	}
 	return a.installRuntimeWithStdlibVenv(command, target, bootstrap, wheelPath)
-}
-
-// installHostPythonWithUV creates the host-Python venv via resolved uv and retries embedded uv if system uv fails.
-func (a *application) installHostPythonWithUV(
-	command *cobra.Command,
-	target, uvPath string,
-	embeddedUV bool,
-	bootstrap, wheelPath string,
-) error {
-	err := a.installRuntimeWithUV(command, target, uvPath, bootstrap, wheelPath, false)
-	// Return immediately on success or when embedded uv / explicit HARNEST_UV was already used.
-	if err == nil || embeddedUV || strings.TrimSpace(a.system.getenv("HARNEST_UV")) != "" {
-		return err
-	}
-	embPath, embCleanup, embErr := a.stageEmbeddedUV()
-	// Keep the original system-uv error if no embedded uv fallback is available in this build.
-	if embErr != nil {
-		return err
-	}
-	defer embCleanup()
-	return a.installRuntimeWithUV(command, target, embPath, bootstrap, wheelPath, false)
 }
 
 // installRuntimeWithStdlibVenv creates the managed runtime using the host interpreter's stdlib venv and pip.
@@ -182,7 +167,7 @@ func isRuntimeBootstrapError(err error) bool {
 	return errors.As(err, &bootstrapErr)
 }
 
-// installRuntimeWithManagedPython bootstraps a managed Python interpreter and Harnest wheel via system or embedded uv.
+// installRuntimeWithManagedPython bootstraps a managed Python interpreter and Harnest wheel via host uv.
 func (a *application) installRuntimeWithManagedPython(
 	command *cobra.Command,
 	directory, wheelPath string,
@@ -193,29 +178,17 @@ func (a *application) installRuntimeWithManagedPython(
 	if err != nil {
 		return err
 	}
-	uvPath, embeddedUV, cleanup, err := a.resolveUVWithOrigin()
+	uvPath, cleanup, err := a.resolveUV()
 	// Surface missing uv alongside the earlier host-Python discovery failure.
 	if err != nil {
 		return fmt.Errorf("bootstrap managed Python after %v: %w", discoveryErr, err)
 	}
 	defer cleanup()
-	writeManagedPythonBootstrapNotice(command.OutOrStdout(), uvPath, embeddedUV)
-	managedErr := a.installRuntimeWithUV(command, target, uvPath, uvbootstrap.ManagedPythonVersion, wheelPath, true)
+	writeManagedPythonBootstrapNotice(command.OutOrStdout(), uvPath)
+	managedErr := a.installRuntimeWithUV(command, target, uvPath, managedPythonVersion, wheelPath, true)
+	// Stop once managed CPython and the runtime wheel install cleanly.
 	if managedErr == nil {
 		return nil
-	}
-	// Retry with bundled embedded uv when an older or misconfigured system uv on PATH failed to install Python 3.14.
-	if !embeddedUV && strings.TrimSpace(a.system.getenv("HARNEST_UV")) == "" {
-		if embPath, embCleanup, embErr := a.stageEmbeddedUV(); embErr == nil {
-			defer embCleanup()
-			if retryErr := a.installRuntimeWithUV(command, target, embPath, uvbootstrap.ManagedPythonVersion, wheelPath, true); retryErr == nil {
-				return nil
-			}
-			// If managed Python downloads are blocked (e.g. offline corporate firewall), let embedded uv probe host/registry Pythons.
-			if fallbackErr := a.installRuntimeWithUVSystemDiscovery(command, target, embPath, wheelPath); fallbackErr == nil {
-				return nil
-			}
-		}
 	}
 	// Last resort when managed download fails: let uv use any compatible system or Windows Registry Python directly.
 	if fallbackErr := a.installRuntimeWithUVSystemDiscovery(command, target, uvPath, wheelPath); fallbackErr == nil {
@@ -225,21 +198,11 @@ func (a *application) installRuntimeWithManagedPython(
 }
 
 // writeManagedPythonBootstrapNotice prints which uv executable is being used for managed Python installation.
-func writeManagedPythonBootstrapNotice(out io.Writer, uvPath string, embeddedUV bool) {
-	// Report accurately whether managed Python is being installed via system uv or embedded uv.
-	if embeddedUV {
-		fmt.Fprintf(
-			out,
-			"No compatible system Python found; installing managed Python %s with embedded uv %s.\n",
-			uvbootstrap.ManagedPythonVersion,
-			uvbootstrap.Version,
-		)
-		return
-	}
+func writeManagedPythonBootstrapNotice(out io.Writer, uvPath string) {
 	fmt.Fprintf(
 		out,
 		"No compatible system Python found; installing managed Python %s with system uv (%s).\n",
-		uvbootstrap.ManagedPythonVersion,
+		managedPythonVersion,
 		uvPath,
 	)
 }
@@ -300,7 +263,7 @@ func (a *application) installRuntimeWithUVSystemDiscovery(
 		workingDirectory,
 		environment,
 		uvPath,
-		"venv", "--python", uvbootstrap.SupportedPythonSpec, "--python-preference", "only-system", "--clear", target,
+		"venv", "--python", supportedPythonSpec, "--python-preference", "only-system", "--clear", target,
 	); err != nil {
 		return err
 	}
@@ -314,42 +277,22 @@ func (a *application) installRuntimeWithUVSystemDiscovery(
 	)
 }
 
-// stageEmbeddedUV extracts the release-bundled uv binary to a temporary directory for isolated execution.
-func (a *application) stageEmbeddedUV() (string, func(), error) {
-	artifact, err := a.system.embeddedUV()
-	if err != nil {
-		return "", nil, err
-	}
-	return stageUV(artifact)
-}
-
-// resolveUV prefers HARNEST_UV or a system-installed uv on PATH before staging the embedded uv binary.
+// resolveUV locates the uv executable from HARNEST_UV or the host PATH.
 func (a *application) resolveUV() (string, func(), error) {
-	path, _, cleanup, err := a.resolveUVWithOrigin()
-	return path, cleanup, err
-}
-
-// resolveUVWithOrigin resolves the preferred uv executable and reports whether it came from the embedded bundle.
-func (a *application) resolveUVWithOrigin() (string, bool, func(), error) {
 	// Honor an explicit HARNEST_UV override when configured by the user or corporate tooling.
 	if override := strings.TrimSpace(a.system.getenv("HARNEST_UV")); override != "" {
 		resolved, err := a.system.lookPath(override)
-		// Fail loudly on an explicit HARNEST_UV override instead of silently falling back.
+		// Fail loudly on an explicit HARNEST_UV override instead of silently falling back to PATH.
 		if err != nil {
-			return "", false, nil, fmt.Errorf("HARNEST_UV executable %q is unavailable: %w", override, err)
+			return "", nil, fmt.Errorf("HARNEST_UV executable %q is unavailable: %w", override, err)
 		}
-		return resolved, false, func() {}, nil
+		return resolved, func() {}, nil
 	}
-	// Prefer an already-installed system uv on PATH so host wrappers, certs, and caches are reused first.
+	// Resolve an installed uv binary from PATH so host wrappers, certs, and caches are used.
 	if executable, err := a.system.lookPath("uv"); err == nil && strings.TrimSpace(executable) != "" {
-		return executable, false, func() {}, nil
+		return executable, func() {}, nil
 	}
-	// Fall back to the embedded uv binary bundled in released Harnest executables.
-	stagedPath, cleanup, err := a.stageEmbeddedUV()
-	if err != nil {
-		return "", false, nil, err
-	}
-	return stagedPath, true, cleanup, nil
+	return "", nil, errors.New("uv executable not found on PATH (install uv or set HARNEST_UV)")
 }
 
 // uvEnvironment builds subprocess env vars for uv, preserving user uv.toml, platform system certs, Python mirror, and legacy PIP_INDEX_URL.
@@ -700,10 +643,6 @@ func withAdapterWheels(wheel string, arguments ...string) []string {
 		}
 	}
 	return arguments
-}
-
-func stageUV(artifact uvbootstrap.Artifact) (string, func(), error) {
-	return stageEmbeddedArtifact("harnest-embedded-uv-", artifact.Name, artifact.Contents, 0o700)
 }
 
 func stageEmbeddedArtifact(prefix, name string, contents []byte, mode os.FileMode) (string, func(), error) {

@@ -157,7 +157,7 @@ func requireNewPackPath(output string) error {
 	return os.MkdirAll(filepath.Dir(output), 0755)
 }
 
-// packUV prefers a system-installed uv binary before falling back to the embedded uv artifact.
+// packUV resolves the host uv executable used to assemble portable runtime packs.
 func (a *application) packUV() (string, func(), error) {
 	return a.resolveUV()
 }

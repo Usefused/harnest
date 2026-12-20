@@ -13,7 +13,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"harnest.dev/harnest/internal/runtimewheel"
-	"harnest.dev/harnest/internal/uvbootstrap"
 )
 
 func TestEnvironmentSyncIsIsolatedLockedAndCached(t *testing.T) {
@@ -711,6 +710,7 @@ func TestCompileUsesSynchronizedAgentPython(t *testing.T) {
 	}
 }
 
+// environmentTestSystem configures a hermetic CLI test system backed by a recording uv stub and embedded wheel.
 func environmentTestSystem(t *testing.T, root string) system {
 	t.Helper()
 	script := `#!/bin/sh
@@ -735,16 +735,20 @@ if [ "$1" = "pip" ] && [ "$2" = "compile" ]; then
 	printf 'harnest @ %s \\\n    --hash=sha256:0000000000000000000000000000000000000000000000000000000000000000\nresolved-runtime-dependencies\n' "$wheel_uri" > "$output"
 fi
 `
+	uvPath := writeNamedExecutable(t, t.TempDir(), "uv", script)
 	sys := defaultSystem()
 	sys.userHomeDir = func() (string, error) { return root, nil }
-	// Isolate embedded-uv tests from any host uv binary installed on PATH.
-	sys.lookPath = func(string) (string, error) { return "", os.ErrNotExist }
+	// Isolate environment sync tests from host executables by exposing only the hermetic uv stub.
+	sys.lookPath = func(name string) (string, error) {
+		// Return the hermetic uv stub when resolved by command name or explicit path.
+		if name == "uv" || name == uvPath {
+			return uvPath, nil
+		}
+		return "", os.ErrNotExist
+	}
 	sys.commandContext = exec.CommandContext
 	sys.embeddedWheel = func(string) (runtimewheel.Artifact, error) {
 		return runtimewheel.Artifact{Name: "harnest-test.whl", Contents: []byte("wheel")}, nil
-	}
-	sys.embeddedUV = func() (uvbootstrap.Artifact, error) {
-		return uvbootstrap.Artifact{Name: "uv", Contents: []byte(script)}, nil
 	}
 	return sys
 }

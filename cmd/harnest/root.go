@@ -14,7 +14,6 @@ import (
 	"harnest.dev/harnest/engine"
 	"harnest.dev/harnest/internal/packbinary"
 	"harnest.dev/harnest/internal/runtimewheel"
-	"harnest.dev/harnest/internal/uvbootstrap"
 )
 
 const rootDescription = `Harnest builds self-contained ADK or LangGraph agents from ordinary folders.
@@ -102,7 +101,6 @@ type system struct {
 	discoverPythons      func(context.Context) []string
 	commandContext       func(context.Context, string, ...string) *exec.Cmd
 	embeddedWheel        func(string) (runtimewheel.Artifact, error)
-	embeddedUV           func() (uvbootstrap.Artifact, error)
 	loadCompiledArtifact func(string, engine.Bundle) (engine.CompiledArtifact, error)
 	userCacheDir         func() (string, error)
 	executablePath       func() (string, error)
@@ -111,6 +109,7 @@ type system struct {
 	pypiBaseURL          string
 }
 
+// defaultSystem wires OS-backed process, filesystem, and embedded-wheel providers for the CLI.
 func defaultSystem() system {
 	return system{
 		getenv:               os.Getenv,
@@ -118,7 +117,6 @@ func defaultSystem() system {
 		lookPath:             exec.LookPath,
 		commandContext:       exec.CommandContext,
 		embeddedWheel:        runtimewheel.Embedded,
-		embeddedUV:           uvbootstrap.Embedded,
 		loadCompiledArtifact: engine.LoadCompiledArtifact,
 		userCacheDir:         os.UserCacheDir,
 		executablePath:       os.Executable,

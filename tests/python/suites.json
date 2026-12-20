@@ -93,7 +93,6 @@
       "test_transient_media",
       "test_transient_media_privacy",
       "test_upgrade_framework_source",
-      "test_uv_assets",
       "test_response_cancel",
       "test_store_sqlite"
     ],

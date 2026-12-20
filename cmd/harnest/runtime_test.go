@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"harnest.dev/harnest/internal/runtimewheel"
-	"harnest.dev/harnest/internal/uvbootstrap"
 )
 
 // TestBootstrapPythonMinimum executes the actual probe at the supported version boundary.
@@ -77,6 +76,7 @@ exit 1
 	})
 }
 
+// TestRuntimeInstallFallsBackWhenHostPythonCannotCreateEnvironment verifies broken host venv creation falls back to managed Python via uv.
 func TestRuntimeInstallFallsBackWhenHostPythonCannotCreateEnvironment(t *testing.T) {
 	record := filepath.Join(t.TempDir(), "uv-calls.txt")
 	t.Setenv("HARNEST_TEST_RECORD", record)
@@ -87,45 +87,53 @@ if [ "$1" = "-c" ]; then
 fi
 exit 1
 `)
-	sys := defaultSystem()
-	sys.lookPath = func(candidate string) (string, error) {
-		if candidate == "python3.11" {
-			return hostPython, nil
-		}
-		return "", os.ErrNotExist
-	}
-	sys.embeddedWheel = testEmbeddedWheel(t)
-	sys.embeddedUV = func() (uvbootstrap.Artifact, error) {
-		return uvbootstrap.Artifact{Name: "uv", Contents: []byte(`#!/bin/sh
+	fakeUV := writeNamedExecutable(t, t.TempDir(), "uv", `#!/bin/sh
 printf 'UV\t%s\t%s\t%s\n' "$0" "$UV_PYTHON_INSTALL_DIR" "$*" >> "$HARNEST_TEST_RECORD"
 if [ "$1" = "venv" ]; then
+  if [ "$4" != "--managed-python" ]; then
+    exit 1
+  fi
   /bin/mkdir -p "$6/bin"
   printf '%s\n' '#!/bin/sh' > "$6/bin/python"
   /bin/chmod 0755 "$6/bin/python"
 fi
-`)}, nil
+`)
+	sys := defaultSystem()
+	sys.lookPath = func(candidate string) (string, error) {
+		// Expose the broken-venv host Python alongside the managed-Python uv stub.
+		if candidate == "python3.11" {
+			return hostPython, nil
+		}
+		// Resolve uv to the hermetic stub so managed Python fallback can complete offline.
+		if candidate == "uv" || candidate == fakeUV {
+			return fakeUV, nil
+		}
+		return "", os.ErrNotExist
 	}
+	sys.embeddedWheel = testEmbeddedWheel(t)
 	runtimeDirectory := filepath.Join(t.TempDir(), "runtime")
 
 	stdout, _, err := executeForTest(t, sys, "runtime", "install", "--directory", runtimeDirectory)
+	// Managed Python fallback must recover cleanly when host Python lacks working venv creation.
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertContainsAll(t, "managed Python output", stdout, []string{
-		"installing managed Python 3.14 with embedded uv 0.12.6",
+		"installing managed Python 3.14 with system uv (" + fakeUV + ")",
 		"Installed embedded Harnest runtime test-version",
 	})
 	calls, err := os.ReadFile(record)
+	// Ensure the uv invocation transcript was written to disk.
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertContainsAll(t, "embedded uv calls", string(calls), []string{
+	assertContainsAll(t, "system uv calls", string(calls), []string{
 		managedPythonDirectory(runtimeDirectory),
 		"venv --python 3.14 --managed-python --clear " + runtimeDirectory,
 		"pip install --python " + runtimePythonPath(runtimeDirectory) + " --upgrade ",
 		"harnest-test-version-py3-none-any.whl",
 	})
-	assertStagedUVRemoved(t, string(calls))
+	assertStagedWheelRemoved(t, string(calls))
 }
 
 func TestRuntimeInstallBootstrapsFromEmbeddedWheel(t *testing.T) {
@@ -141,7 +149,7 @@ if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then
 fi
 `)
 	sys := defaultSystem()
-	// Exercise the stdlib venv + pip fallback when neither system uv nor embedded uv is available.
+	// Exercise the stdlib venv + pip fallback when uv is not available on PATH.
 	sys.lookPath = func(name string) (string, error) {
 		if name == "uv" {
 			return "", os.ErrNotExist
@@ -204,20 +212,6 @@ func assertStagedWheelRemoved(t *testing.T, calls string) {
 	t.Fatal("pip invocation did not include a staged wheel")
 }
 
-func assertStagedUVRemoved(t *testing.T, calls string) {
-	t.Helper()
-	for _, line := range strings.Split(calls, "\n") {
-		fields := strings.Split(line, "\t")
-		if len(fields) > 1 && fields[0] == "UV" {
-			if _, err := os.Stat(fields[1]); !os.IsNotExist(err) {
-				t.Fatalf("staged uv was not removed: %v", err)
-			}
-			return
-		}
-	}
-	t.Fatal("uv invocation was not recorded")
-}
-
 func writeNamedExecutable(t *testing.T, directory, name, contents string) string {
 	t.Helper()
 	path := filepath.Join(directory, name)
@@ -248,12 +242,16 @@ func TestInstallRuntimeWithManagedPythonPinsWorkingDirectory(t *testing.T) {
 			}
 
 			var recorded []*exec.Cmd
+			fakeUV := writeNamedExecutable(t, t.TempDir(), "uv", string(clearSimulatingUVScript()))
 			sys := defaultSystem()
-			sys.lookPath = func(string) (string, error) { return "", os.ErrNotExist }
-			sys.embeddedWheel = testEmbeddedWheel(t)
-			sys.embeddedUV = func() (uvbootstrap.Artifact, error) {
-				return uvbootstrap.Artifact{Name: "uv", Contents: clearSimulatingUVScript()}, nil
+			sys.lookPath = func(name string) (string, error) {
+				// Expose only the clear-simulating uv stub and hide all host Python interpreters.
+				if name == "uv" || name == fakeUV {
+					return fakeUV, nil
+				}
+				return "", os.ErrNotExist
 			}
+			sys.embeddedWheel = testEmbeddedWheel(t)
 			sys.commandContext = func(ctx context.Context, name string, args ...string) *exec.Cmd {
 				cmd := exec.CommandContext(ctx, name, args...)
 				recorded = append(recorded, cmd)
@@ -302,18 +300,16 @@ func assertPinnedManagedRuntimeDirs(
 	}
 }
 
-// TestResolveUVPrefersSystemUVAndHARNESTUVBeforeEmbedded verifies system uv is used before embedded uv.
-func TestResolveUVPrefersSystemUVAndHARNESTUVBeforeEmbedded(t *testing.T) {
+// TestResolveUVChecksHARNESTUVAndPATHAndErrorsWhenMissing verifies HARNEST_UV precedence, PATH lookup, and missing-uv errors.
+func TestResolveUVChecksHARNESTUVAndPATHAndErrorsWhenMissing(t *testing.T) {
+	t.Setenv("HARNEST_UV", "")
 	sys := defaultSystem()
-	embeddedCalled := false
-	sys.embeddedUV = func() (uvbootstrap.Artifact, error) {
-		embeddedCalled = true
-		return uvbootstrap.Artifact{Name: "uv", Contents: []byte("embedded")}, nil
-	}
 	sys.lookPath = func(name string) (string, error) {
+		// Return distinct synthetic paths for PATH uv versus an explicit corporate uv override.
 		if name == "uv" {
 			return "/usr/local/bin/uv", nil
 		}
+		// Simulate a valid corporate uv binary at /opt/corp/uv.
 		if name == "/opt/corp/uv" {
 			return "/opt/corp/uv", nil
 		}
@@ -321,20 +317,32 @@ func TestResolveUVPrefersSystemUVAndHARNESTUVBeforeEmbedded(t *testing.T) {
 	}
 	app := &application{system: sys, version: "test-version"}
 	uvPath, cleanup, err := app.resolveUV()
+	// PATH uv must resolve cleanly when HARNEST_UV is unset.
 	if err != nil {
 		t.Fatalf("resolveUV failed: %v", err)
 	}
 	defer cleanup()
-	if uvPath != "/usr/local/bin/uv" || embeddedCalled {
-		t.Fatalf("got uv=%q embeddedCalled=%v, want system uv without embedded extraction", uvPath, embeddedCalled)
+	// Require the resolved executable to match the PATH uv entry.
+	if uvPath != "/usr/local/bin/uv" {
+		t.Fatalf("got uv=%q, want /usr/local/bin/uv", uvPath)
 	}
 	// Explicit HARNEST_UV must take precedence over PATH uv.
 	t.Setenv("HARNEST_UV", "/opt/corp/uv")
 	overridePath, cleanupOverride, err := app.resolveUV()
-	if err != nil || overridePath != "/opt/corp/uv" || embeddedCalled {
-		t.Fatalf("got override=%q err=%v embeddedCalled=%v, want /opt/corp/uv", overridePath, err, embeddedCalled)
+	// Verify the explicit HARNEST_UV override wins without error.
+	if err != nil || overridePath != "/opt/corp/uv" {
+		t.Fatalf("got override=%q err=%v, want /opt/corp/uv", overridePath, err)
 	}
 	cleanupOverride()
+
+	// Missing uv on PATH with no HARNEST_UV must return an actionable error message.
+	t.Setenv("HARNEST_UV", "")
+	app.system.lookPath = func(string) (string, error) { return "", os.ErrNotExist }
+	_, _, err = app.resolveUV()
+	// Verify callers receive clear installation and HARNEST_UV instructions.
+	if err == nil || !strings.Contains(err.Error(), "uv executable not found on PATH (install uv or set HARNEST_UV)") {
+		t.Fatalf("expected missing uv error, got: %v", err)
+	}
 }
 
 // TestRuntimeInstallUsesSystemUVWithHostPythonAndRespectsUVConfig verifies runtime install uses system uv and honors UV_INDEX_URL / PIP_INDEX_URL.
@@ -357,10 +365,6 @@ fi
 `)
 	sys := defaultSystem()
 	sys.embeddedWheel = testEmbeddedWheel(t)
-	sys.embeddedUV = func() (uvbootstrap.Artifact, error) {
-		t.Fatal("embeddedUV should not be called when system uv is on PATH")
-		return uvbootstrap.Artifact{}, nil
-	}
 	sys.lookPath = func(name string) (string, error) {
 		if name == "uv" {
 			return systemUV, nil
@@ -401,10 +405,6 @@ fi
 `)
 	sys := defaultSystem()
 	sys.embeddedWheel = testEmbeddedWheel(t)
-	sys.embeddedUV = func() (uvbootstrap.Artifact, error) {
-		t.Fatal("embeddedUV should not be called when system uv is available")
-		return uvbootstrap.Artifact{}, nil
-	}
 	// Expose only system uv and no compatible host Python so managed Python installs via system uv.
 	sys.lookPath = func(name string) (string, error) {
 		if name == "uv" {
@@ -414,7 +414,7 @@ fi
 	}
 	runtimeDirectory := filepath.Join(t.TempDir(), "runtime")
 	stdout, _, err := executeForTest(t, sys, "runtime", "install", "--directory", runtimeDirectory)
-	// Managed Python installation must succeed via system uv without touching embedded uv.
+	// Managed Python installation must succeed via system uv.
 	if err != nil {
 		t.Fatalf("managed runtime install with system uv failed: %v", err)
 	}

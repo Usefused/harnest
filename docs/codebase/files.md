@@ -520,7 +520,6 @@ Small helpers used across areas.
 - [`live_test_telemetry_exporters.py`](../../scripts/live_test_telemetry_exporters.py): Live OTLP fan-out probe for one compiled Harnest agent.
 - [`package_windows_release.py`](../../scripts/package_windows_release.py): Build MSI assets from checksum-verified Windows binaries in an existing release.
 - [`prepare_agent_launchers.py`](../../scripts/prepare_agent_launchers.py): Prepare the Python launcher and offline native build inputs for each release target.
-- [`prepare_uv_assets.py`](../../scripts/prepare_uv_assets.py): Download, verify, and stage pinned uv executables for Go cross-builds.
 - [`run_python_tests.py`](../../scripts/run_python_tests.py): Run explicitly classified Harnest Python test tiers.
 - [`smoke_agent_executable.py`](../../scripts/smoke_agent_executable.py): Build and launch portable agents on each native CI host, without a model provider.
 - [`smoke_studio_release.py`](../../scripts/smoke_studio_release.py): Exercise the shipped CLI and Studio bundle without source paths or a model provider.
@@ -1063,22 +1062,6 @@ Small helpers used across areas.
 
 - [`adapters.go`](../../internal/runtimewheel/adapters.go): Companion wheels tie the official Python adapters to the exact SDK build shipped by the CLI.
 - [`wheel.go`](../../internal/runtimewheel/wheel.go): Package runtimewheel owns the Python wheel embedded in release CLI binaries.
-
-### internal/uvbootstrap/
-
-- [`asset_darwin_amd64.go`](../../internal/uvbootstrap/asset_darwin_amd64.go): Embeds a placeholder in place of uv for development builds on macOS amd64.
-- [`asset_darwin_arm64.go`](../../internal/uvbootstrap/asset_darwin_arm64.go): Embeds a placeholder in place of uv for development builds on macOS arm64.
-- [`asset_linux_amd64.go`](../../internal/uvbootstrap/asset_linux_amd64.go): Embeds a placeholder in place of uv for development builds on Linux amd64.
-- [`asset_linux_arm64.go`](../../internal/uvbootstrap/asset_linux_arm64.go): Embeds a placeholder in place of uv for development builds on Linux arm64.
-- [`asset_release_darwin_amd64.go`](../../internal/uvbootstrap/asset_release_darwin_amd64.go): Embeds the uv binary for release builds on macOS amd64.
-- [`asset_release_darwin_arm64.go`](../../internal/uvbootstrap/asset_release_darwin_arm64.go): Embeds the uv binary for release builds on macOS arm64.
-- [`asset_release_linux_amd64.go`](../../internal/uvbootstrap/asset_release_linux_amd64.go): Embeds the uv binary for release builds on Linux amd64.
-- [`asset_release_linux_arm64.go`](../../internal/uvbootstrap/asset_release_linux_arm64.go): Embeds the uv binary for release builds on Linux arm64.
-- [`asset_release_windows_amd64.go`](../../internal/uvbootstrap/asset_release_windows_amd64.go): Embeds the uv binary for release builds on Windows amd64.
-- [`asset_release_windows_arm64.go`](../../internal/uvbootstrap/asset_release_windows_arm64.go): Embeds the uv binary for release builds on Windows arm64.
-- [`asset_windows_amd64.go`](../../internal/uvbootstrap/asset_windows_amd64.go): Embeds a placeholder in place of uv for development builds on Windows amd64.
-- [`asset_windows_arm64.go`](../../internal/uvbootstrap/asset_windows_arm64.go): Embeds a placeholder in place of uv for development builds on Windows arm64.
-- [`bootstrap.go`](../../internal/uvbootstrap/bootstrap.go): Package uvbootstrap owns the native uv executable embedded in release CLIs.
 
 ### schemas/
 

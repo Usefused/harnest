@@ -787,13 +787,11 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 self.assertTrue(any(item["object"] in bundle.namelist() for item in packages))
 
     def test_goreleaser_embeds_the_versioned_wheel_before_go_build(self):
-        """Release builds carry the resolver, native agent launcher, and matching wheel."""
+        """Release builds carry the native agent launcher and matching wheel."""
         config = load_yaml(".goreleaser.yaml")
-        uv_hook = config["before"]["hooks"][1]
-        launcher_hook = config["before"]["hooks"][2]
-        wheel_hook = config["before"]["hooks"][3]
+        launcher_hook = config["before"]["hooks"][1]
+        wheel_hook = config["before"]["hooks"][2]
 
-        self.assertEqual(uv_hook, "python3 scripts/prepare_uv_assets.py")
         self.assertEqual(launcher_hook, "python3 scripts/prepare_agent_launchers.py")
         self.assertEqual(
             wheel_hook,
@@ -815,7 +813,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(config["builds"][0]["tags"], ["harnest_release"])
         self.assertEqual(
             config["archives"][0]["files"],
-            ["LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/uv-LICENSE-MIT", "README.md"],
+            ["LICENSE", "THIRD_PARTY_NOTICES.md", "README.md"],
         )
         self.assertEqual(config["snapshot"]["version_template"], "{{ incpatch .Version }}.dev0")
 

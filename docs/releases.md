@@ -3,7 +3,7 @@
 ## Install the standalone CLI
 
 Harnest releases contain a native `harnest` executable with the matching Python
-SDK, official adapter wheels and native `uv` bootstrapper embedded directly inside it. The installer
+SDK and official adapter wheels embedded directly inside it. The installer
 supports macOS and Linux on AMD64 and ARM64 and does not require a preinstalled
 Python. Normal Harnest commands use the installed managed environment
 automatically.
@@ -58,7 +58,7 @@ The installer checks versioned Python commands from 3.14 down to 3.11, then
 `python3` and `python`, and uses the first interpreter that actually reports
 Python 3.11 or newer. This avoids selecting an older operating-system `python3`
 when a supported Homebrew, pyenv, or other installation is present. If none is
-compatible, embedded `uv` installs pinned CPython 3.14 under the Harnest data
+compatible, `uv` installs pinned CPython 3.14 under the Harnest data
 directory and creates the runtime from it. Harnest does not modify the system
 Python installation. `HARNEST_BOOTSTRAP_PYTHON` requires an exact host
 interpreter instead of allowing the managed fallback.
@@ -88,7 +88,7 @@ non-writable locations, the installer prints one PATH setup command before the
 normal, portable `harnest ...` workflow.
 
 That private CLI runtime is not shared with authored agents. Released
-`compile`, `test`, and `serve` commands use the embedded `uv` and wheel to
+`compile`, `test`, and `serve` commands use `uv` and the embedded wheel to
 synchronize each agent's `pyproject.toml` into fingerprinted production runtime,
 development, and eval environments below its `.harnest/` directory. The corresponding
 `harnest-runtime.lock`, `harnest-development.lock`, or `harnest-eval.lock` covers the
@@ -154,8 +154,8 @@ Direct ADK or LangGraph imports in advanced mode do not bypass this check.
 Releases use GoReleaser v2.18 or newer. Each platform archive contains:
 
 - the native `harnest` executable built from `cmd/harnest`, including its
-  version-matched SDK and adapter wheels and platform-native `uv` bootstrapper;
-- `THIRD_PARTY_NOTICES.md` and the redistributed `uv` license;
+  version-matched SDK and adapter wheels;
+- `THIRD_PARTY_NOTICES.md`;
 - `README.md`; and
 - the Apache 2.0 `LICENSE`.
 
@@ -186,7 +186,7 @@ bounded framework constraints together in `pyproject.toml` and
 `internal/frameworks/frameworks.json`; Python and Go tests fail if they drift.
 See [frameworks.md](frameworks.md). A release
 machine needs Go 1.24 or newer, Python 3.11 or newer, the build dependencies
-from `.[adk,quality]` and `./packages/harnest-adk` with `requirements/frameworks.txt` constraints, GoReleaser, and permission to download the pinned `uv` assets and
+from `.[adk,quality]` and `./packages/harnest-adk` with `requirements/frameworks.txt` constraints, GoReleaser, and permission to
 publish to the GitHub repository.
 
 The embedded SDK wheel also contains `harnest_builder`, its fixed browser asset set,

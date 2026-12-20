@@ -3,7 +3,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,7 +10,6 @@ import (
 	"testing"
 
 	"harnest.dev/harnest/internal/runtimewheel"
-	"harnest.dev/harnest/internal/uvbootstrap"
 )
 
 // TestProjectSyncAfterWrite checks a release change with no Python source migrations.
@@ -30,11 +28,13 @@ func TestProjectSyncAfterWrite(t *testing.T) {
 	before := string(mustReadTestFile(t, lock))
 	assertVSCodeInterpreter(t, agent)
 	python, _ := recordingPython(t)
+	baseLookPath := sys.lookPath
 	sys.lookPath = func(path string) (string, error) {
+		// Allow the explicit recording Python interpreter while retaining the hermetic uv stub for env sync.
 		if path == python {
 			return path, nil
 		}
-		return "", os.ErrNotExist
+		return baseLookPath(path)
 	}
 	// A different SDK changes the lock digest even when every authored byte is unchanged.
 	sys.embeddedWheel = func(string) (runtimewheel.Artifact, error) {
@@ -87,11 +87,13 @@ func TestProjectSyncPackJSON(t *testing.T) {
 	sys := environmentTestSystem(t, root)
 	t.Setenv("HARNEST_ENV_TEST_CALLS", filepath.Join(root, "calls"))
 	python := writeExecutable(t, "#!/bin/sh\necho '{\"changes\":[]}'\n")
+	baseLookPath := sys.lookPath
 	sys.lookPath = func(path string) (string, error) {
+		// Allow the stub planner Python while keeping the hermetic uv stub available for --apply sync.
 		if path == python {
 			return exec.LookPath(path)
 		}
-		return "", os.ErrNotExist
+		return baseLookPath(path)
 	}
 	pack := filepath.Join(root, "demo-pack")
 	if err := createProjectPackScaffold(pack, "demo"); err != nil {
@@ -113,11 +115,13 @@ func TestProjectSyncPackJSON(t *testing.T) {
 func TestProjectSyncFailureKeepsScaffold(t *testing.T) {
 	root := t.TempDir()
 	sys := environmentTestSystem(t, root)
-	sys.embeddedUV = func() (uvbootstrap.Artifact, error) {
-		return uvbootstrap.Artifact{}, errors.New("installer unavailable")
+	// Simulate missing host uv so post-init environment sync fails after writing the project scaffold.
+	sys.lookPath = func(string) (string, error) {
+		return "", os.ErrNotExist
 	}
 	agent := filepath.Join(root, "retry")
 	_, _, err := executeForTest(t, sys, "init", agent, "--framework", "langgraph")
+	// Require the error to direct the user to `env sync` once uv is available.
 	if err == nil || !strings.Contains(err.Error(), "env sync") {
 		t.Fatalf("missing retry instructions: %v", err)
 	}

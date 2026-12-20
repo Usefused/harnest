@@ -8,8 +8,6 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
-
-	"harnest.dev/harnest/internal/uvbootstrap"
 )
 
 // TestEnvironmentSlotsRemainBounded exercises profile changes, cache invalidation, and dependency edits.
@@ -157,11 +155,25 @@ func TestEnvironmentSlotsRetryFailedSync(t *testing.T) {
 	sys := environmentTestSystem(t, root)
 	mustSyncAgentEnvironment(t, sys, agent)
 	mustChangeEnvironmentDependencyInput(t, agent)
+	baseUV, err := sys.lookPath("uv")
+	// Require the hermetic uv stub from environmentTestSystem before deriving the failing variant.
+	if err != nil {
+		t.Fatal(err)
+	}
+	failingScript := strings.Replace(
+		string(mustReadTestFile(t, baseUV)),
+		"#!/bin/sh",
+		"#!/bin/sh\nif [ \"$1\" = \"pip\" ] && [ \"$2\" = \"sync\" ]; then exit 42; fi",
+		1,
+	)
+	failingUV := writeNamedExecutable(t, t.TempDir(), "uv", failingScript)
 	failing := sys
-	failing.embeddedUV = func() (uvbootstrap.Artifact, error) {
-		artifact, err := sys.embeddedUV()
-		artifact.Contents = []byte(strings.Replace(string(artifact.Contents), "#!/bin/sh", "#!/bin/sh\nif [ \"$1\" = \"pip\" ] && [ \"$2\" = \"sync\" ]; then exit 42; fi", 1))
-		return artifact, err
+	failing.lookPath = func(name string) (string, error) {
+		// Route uv lookups to the pip-sync-failing stub while keeping sys's original stub untouched for retry.
+		if name == "uv" || name == failingUV {
+			return failingUV, nil
+		}
+		return "", os.ErrNotExist
 	}
 	if _, _, err := executeForTest(t, failing, "env", "sync", agent); err == nil {
 		t.Fatal("expected sync failure")

@@ -24,7 +24,7 @@ common changes. To use Harnest rather than change it, read the public docs at
 | `cmd/harnest/` | The `harnest` CLI, written in Go: commands, managed Python environments, scaffolding, packaging, hot reload |
 | `cmd/harnest-agent/` | The small native launcher placed inside agent executables |
 | `engine/` | Go library shared by the CLI and deployment tooling: load bundles, compile through Python, deploy |
-| `internal/` | Go internals: `frameworks` (framework metadata), `runtimewheel` (the SDK and adapter wheels embedded in release CLIs), `uvbootstrap` (embedded uv), `agentpack` and `agentlauncher` (agent executables), `agentscaffold`, `pysource` (the Python files the CLI writes into agents or runs, see [its README](../../internal/pysource/README.md)), `features` |
+| `internal/` | Go internals: `frameworks` (framework metadata), `runtimewheel` (the SDK and adapter wheels embedded in release CLIs), `agentpack` and `agentlauncher` (agent executables), `agentscaffold`, `pysource` (the Python files the CLI writes into agents or runs, see [its README](../../internal/pysource/README.md)), `features` |
 | `src/harnest/` | The Python package: the authoring API agents import, the compiler, the runtime, and the framework adapters |
 | `studio/` | Harnest Studio: its Python server (`src/harnest_builder`) and editor frontend |
 | `official-extensions/` | Official Threadify extension. Docker and Hatchet live in `examples/extensions/` and RAG in `examples/rag-agent/extensions/`. |
@@ -56,7 +56,7 @@ executable in `cmd/harnest/native_bench_test.go`. The independent
 ## Python framework projects
 
 The `harnest` binary is Go. It never imports agent code. It finds agent
-folders, creates and locks each agent's Python environment with an embedded
+folders, creates and locks each agent's Python environment with
 uv, scaffolds files, packages artifacts and executables, and supervises the
 server process.
 
