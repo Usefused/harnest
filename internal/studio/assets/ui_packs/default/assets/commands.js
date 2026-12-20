@@ -3,10 +3,11 @@ export function commandText(argv) {
   return argv.map(value=>/^[a-zA-Z0-9_./:@=+-]+$/.test(value)?value:"'"+value.replaceAll("'","'\"'\"'")+"'").join(" ");
 }
 
-/** Mirror the server-owned CLI prefix and company initialization options. */
-export function initCommand(cli, {directory,name,framework,mode,profile}) {
-  const args=[...(cli?.command||["harnest"]),"init",`${directory.replace(/\/$/,"")}/${name||"my-agent"}`,"--framework",framework,"--mode",mode];
-  if(profile!=="guided")args.push(`--${profile}`);
+/** Mirror the server-owned CLI prefix and Harnest Loop initialization options. */
+export function initCommand(cli, {directory,name,language,profile}) {
+  const args=[...(cli?.command||["harnest"]),"init",`${directory.replace(/\/$/,"")}/${name||"my-agent"}`];
+  if(language==="go")args.push("--lang","go");
+  if(profile&&profile!=="guided")args.push(`--${profile}`);
   return commandText([...args,...(cli?.init_args||[])]);
 }
 

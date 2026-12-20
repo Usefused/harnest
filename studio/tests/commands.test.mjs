@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {commandText,initCommand,jobCommand} from '../../internal/studio/assets/ui_packs/default/assets/commands.js';
 
-test('company init preview retains argv, profile and configured pack options',()=>{
+test('company init preview retains argv, language, profile and configured pack options',()=>{
   const cli={command:['acme'],init_args:['--team','customer success']};
-  assert.equal(initCommand(cli,{directory:'/tmp/Team work/',name:'agent',framework:'adk',mode:'advanced',profile:'example'}),"acme init '/tmp/Team work/agent' --framework adk --mode advanced --example --team 'customer success'");
-  assert.equal(jobCommand({command:['python','/tmp/team cli.py'],args:['compile','/tmp/my agent'],argv:[]}),"python '/tmp/team cli.py' compile '/tmp/my agent'");
+  assert.equal(initCommand(cli,{directory:'/tmp/Team work/',name:'agent',language:'go',profile:'example'}),"acme init '/tmp/Team work/agent' --lang go --example --team 'customer success'");
+  assert.equal(initCommand(cli,{directory:'/tmp/Team work/',name:'agent',language:'zero-code',profile:'minimal'}),"acme init '/tmp/Team work/agent' --minimal --team 'customer success'");
+  assert.equal(jobCommand({command:['acme'],args:['compile','/tmp/my agent'],argv:[]}),"acme compile '/tmp/my agent'");
 });
 
 test('copyable commands quote shell syntax and preserve empty arguments',()=>{

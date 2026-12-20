@@ -1,4 +1,5 @@
 import {el, button, field, select, modal, renderDiff, status} from './ui.js';
+import {projectRoot} from './canvas.js';
 
 /** Review the same immutable plan for both UI selections and model suggestions. */
 export function reviewMCP(api, proposal, applied) {
@@ -49,10 +50,13 @@ function fusedSettings(host,api,connection,project,applied) {
   host.append(actions);
 }
 
-/** Keep destination ownership explicit for projects with multiple agent files. */
+/** Keep destination ownership explicit for projects with nested subagents. */
 function destination(form,project){
+  const rootId=projectRoot(project);
   const resource=field(form,'Resource name','fused',{required:true,pattern:'[a-z][a-z0-9_]{0,62}'});
-  const owner=select(form,'Agent owner',project.files.filter(path=>path==='agent.py'||path.endsWith('/agent.py')).map(path=>[path,path]),'agent.py');
+  const candidates=[rootId,...project.files.filter(path=>/^subagents\/[^/]+\/(config\.yaml|agent\.go|instructions\.md)$/.test(path)||/^subagents\/[^/]+\.yaml$/.test(path))];
+  const unique=[...new Set(candidates)];
+  const owner=select(form,'Agent owner',unique.map(path=>[path,path]),rootId);
   return ()=>({project:project.id,resource:resource.value,owner:owner.value});
 }
 

@@ -33,16 +33,16 @@ test('cron modes expose and submit only their own policy with or without existin
 
 test('run actions exclude hidden invalid fields and preserve distinct evaluation and sync policies',()=>{
   const form=new Element('form'),action={value:'serve'},read=executionFields(form,action);
-  const [input,port,extension,trajectory,profile]=controls(form);
+  const [input,port,extension,trajectory]=controls(form);
   assert.deepEqual(read(),{port:1907});assert.equal(port.disabled,false);
   port.value='';action.value='test';form.dispatchEvent(new Event('change'));
   assert.equal(port.disabled,true);assert.deepEqual(read(),{});
   action.value='eval';form.dispatchEvent(new Event('change'));trajectory.value='strict';
-  assert.equal(trajectory.disabled,false);assert.equal(profile.disabled,true);
+  assert.equal(trajectory.disabled,false);
   assert.deepEqual(read(),{eval_trajectory:'strict'});
-  action.value='sync';form.dispatchEvent(new Event('change'));profile.value='eval';
-  assert.equal(trajectory.disabled,true);assert.equal(profile.disabled,false);
-  assert.deepEqual(read(),{environment_profile:'eval'});
+  action.value='sync';form.dispatchEvent(new Event('change'));
+  assert.equal(trajectory.disabled,true);
+  assert.deepEqual(read(),{});
   action.value='run';form.dispatchEvent(new Event('change'));input.value='Hello';
   assert.equal(input.required,true);assert.deepEqual(read(),{input:'Hello'});
   action.value='install-extension';form.dispatchEvent(new Event('change'));extension.value='postgres';

@@ -3,19 +3,19 @@ import test from 'node:test';
 import {architectureNodes, resourcesForNode, Canvas} from '../../internal/studio/assets/ui_packs/default/assets/canvas.js';
 
 const project = {
-  id:'sample', config:{name:'Sample'},
-  files:['agent.py','config.yaml','instructions.md','agent-card.yaml','pyproject.toml',
-    'tools/search.py','tools/summarize.py','mcp/docs.py','extensions/docker/extension.py',
-    'extensions/docker/extension.yaml','extensions/docker/lib/runtime.py',
-    'extensions/demo/extension.py','extensions/demo/pyproject.toml','extensions/demo/__init__.py',
-    'harnest.lock','tests/unit/test_agent.py'],
+  id:'sample', root:'agent.go', config:{name:'Sample'},
+  files:['agent.go','config.yaml','instructions.md','agent-card.yaml','go.mod',
+    'tools/search.go','tools/summarize.py','mcp/docs.yaml','extensions/docker/extension.go',
+    'extensions/docker/extension.yaml','extensions/docker/lib/runtime.go',
+    'extensions/demo/extension.go','extensions/demo/go.mod',
+    'harnest.lock','tests/unit/agent_test.go'],
   graph:{available:true,nodes:[{id:'search',reference:'search',expression:'"search"'}],edges:[{source:'START',target:'search'}]},
 };
 
-test('offline suites expand directly under Evaluations and stay separate from pytest files',()=>{
+test('offline suites expand directly under Evaluations and stay separate from unit test files',()=>{
   const suite='tests/evals/answers.evalset.json';
   const nodes=architectureNodes({...project,files:[...project.files,suite]},new Set(['category:eval']));
-  assert.deepEqual(nodes.find(node=>node.id==='category:test').files,['tests/unit/test_agent.py']);
+  assert.deepEqual(nodes.find(node=>node.id==='category:test').files,['tests/unit/agent_test.go']);
   assert.equal(nodes.find(node=>node.id==='category:eval').path,'tests/evals/');
   assert.equal(nodes.find(node=>node.id===suite).parent,'category:eval');
 });
@@ -25,8 +25,8 @@ test('collapsed architecture shows one node per capability, never individual pac
   assert.deepEqual(nodes.filter(n=>n.group).map(n=>n.title),['Tools','MCP connections','Extensions','Tests']);
   assert.equal(nodes.length,9);
   assert.equal(nodes.find(n=>n.id==='category:extension').files.length,5);
-  assert.equal(nodes.some(n=>n.id==='extensions/docker/extension.py'),false);
-  for(const node of nodes.filter(n=>n.group)) assert.equal(node.parent,'agent.py');
+  assert.equal(nodes.some(n=>n.id==='extensions/docker/extension.go'),false);
+  for(const node of nodes.filter(n=>n.group)) assert.equal(node.parent,'agent.go');
 });
 
 test('expanding extensions reveals packages, then only the selected package and its nested folders',()=>{
@@ -37,10 +37,10 @@ test('expanding extensions reveals packages, then only the selected package and 
   assert.ok(ids.includes('extensions/docker/extension.yaml'));
   assert.ok(ids.includes('folder:extensions/docker/lib'));
   assert.ok(!ids.includes('extensions/docker/lib/runtime.py'));
-  assert.ok(!ids.includes('extensions/demo/extension.py'));
+  assert.ok(!ids.includes('extensions/demo/extension.go'));
   assert.equal(nodes.find(n=>n.id==='extensions/docker/extension.yaml').parent,'folder:extensions/docker');
   expanded.add('folder:extensions/docker/lib');
-  assert.ok(architectureNodes(project,expanded).some(n=>n.id==='extensions/docker/lib/runtime.py'));
+  assert.ok(architectureNodes(project,expanded).some(n=>n.id==='extensions/docker/lib/runtime.go'));
   expanded.delete('category:extension');
   assert.equal(architectureNodes(project,expanded).filter(n=>n.kind==='extension').length,1);
 });
@@ -57,16 +57,16 @@ test('multiple expanded categories allocate nonoverlapping rows and preserve exp
 
 test('source ownership edges link each visible file to its category or folder',()=>{
   const nodes=architectureNodes(project,new Set(['category:tool']));
-  const edge=node=>Canvas.prototype.ownershipEdge(node);
-  assert.deepEqual(edge(nodes.find(n=>n.id==='tools/search.py')),{source:'category:tool',target:'tools/search.py'});
-  assert.deepEqual(edge(nodes.find(n=>n.id==='config.yaml')),{source:'config.yaml',target:'agent.py'});
+  const edge=node=>Canvas.prototype.ownershipEdge.call({project},node);
+  assert.deepEqual(edge(nodes.find(n=>n.id==='tools/search.go')),{source:'category:tool',target:'tools/search.go'});
+  assert.deepEqual(edge(nodes.find(n=>n.id==='config.yaml')),{source:'config.yaml',target:'agent.go'});
 });
 
 test('explicit workflow topology still exposes executable nodes and original source paths',()=>{
   const canvas={positions:{},nodeSource:Canvas.prototype.nodeSource};
   const nodes=Canvas.prototype.workflowNodes.call(canvas,project);
   assert.deepEqual(nodes.map(n=>n.id),['START','search']);
-  assert.equal(nodes[1].path,'tools/search.py');
+  assert.equal(nodes[1].path,'tools/search.go');
   assert.equal(nodes.some(n=>n.group),false);
 });
 

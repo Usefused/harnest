@@ -1,12 +1,15 @@
-// `harnest studio`: starts the native Go Harnest Studio server (wired in Stage 5).
+// `harnest studio`: starts the native Go Harnest Studio server on loopback.
 package main
 
 import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
+
+	"harnest.dev/harnest/internal/studio"
 )
 
 // newStudioCommand configures the local Harnest Studio server command.
@@ -23,13 +26,28 @@ func (a *application) newStudioCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			_, err = resolvePackFolders(a.prependEmbeddedPack(packs))
+			resolvedPacks, err := resolvePackFolders(a.prependEmbeddedPack(packs))
 			if err != nil {
 				return err
 			}
-			_ = trustedUI
-			_ = options
-			return fmt.Errorf("Go-native Harnest Studio server for %s is pending Stage 5", directory)
+			parsedOptions, err := parseStudioOptions(options)
+			if err != nil {
+				return err
+			}
+			srv, err := studio.New(studio.Config{
+				Workspace:      directory,
+				Port:           port,
+				CLICommand:     []string{a.cliName()},
+				Packs:          resolvedPacks,
+				TrustedUIPacks: trustedUI,
+				Options:        parsedOptions,
+				Stdout:         command.OutOrStdout(),
+				Stderr:         command.ErrOrStderr(),
+			})
+			if err != nil {
+				return err
+			}
+			return srv.Run(command.Context())
 		},
 	}
 	command.Flags().StringVar(&workspace, "workspace", ".", "existing workspace folder (default: current working directory)")
@@ -56,4 +74,18 @@ func studioWorkspace(workspace string, port int) (string, error) {
 		return "", fmt.Errorf("--workspace must be an existing directory: %s", directory)
 	}
 	return directory, nil
+}
+
+// parseStudioOptions splits repeatable key=value flags into a map.
+func parseStudioOptions(entries []string) (map[string]string, error) {
+	out := make(map[string]string, len(entries))
+	for _, raw := range entries {
+		key, val, ok := strings.Cut(raw, "=")
+		// Reject malformed --option flags lacking an equals sign or empty key.
+		if !ok || strings.TrimSpace(key) == "" {
+			return nil, fmt.Errorf("--option must be key=value, got %q", raw)
+		}
+		out[strings.TrimSpace(key)] = val
+	}
+	return out, nil
 }

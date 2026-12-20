@@ -12,10 +12,16 @@ function svg(tag, attributes = {}, text = "") {
   node.textContent = text; return node;
 }
 
+/** Resolve the project root node without hardcoding a Python entrypoint. */
+export function projectRoot(project) {
+  if(project?.root) return project.root;
+  return project?.files?.includes("agent.go") ? "agent.go" : "config.yaml";
+}
+
 /** Classify authored paths without pretending every folder defines execution order. */
 export function kindOf(path) {
-  const core = {"agent.py":"agent", "instructions.md":"instructions", "config.yaml":"config", "agent-card.yaml":"card", "pyproject.toml":"dependencies"};
-  const groups = {tools:"tool", subagents:"subagent", tasks:"task", mcp:"mcp", skills:"skill", "agent-plugins":"plugin", extensions:"extension", sandbox:"sandbox", cron:"cron", lifecycle:"lifecycle", models:"model", lib:"library", tests:"test"};
+  const core = {"agent.go":"agent", "instructions.md":"instructions", "config.yaml":"config", "agent-card.yaml":"card", "go.mod":"dependencies"};
+  const groups = {tools:"tool", subagents:"subagent", tasks:"task", hooks:"hook", mcp:"mcp", skills:"skill", "agent-plugins":"plugin", extensions:"extension", sandbox:"sandbox", cron:"cron", lifecycle:"lifecycle", models:"model", lib:"library", tests:"test"};
   if (path.startsWith("tests/evals/")) return "eval";
   return core[path] || groups[path.split("/")[0]] || "source";
 }
@@ -41,7 +47,7 @@ function members(files, prefix, kind) {
 }
 
 /** Build categories inside each native agent scope, including nested subagent capabilities. */
-function scopeCategories(project, owner) {
+function scopeCategories(project, owner, rootId=projectRoot(project)) {
   const owners=project.ownership?.available?project.ownership.agents:[];
   const children=owners.filter(agent=>agent.id!==owner.id && agent.path.startsWith(owner.folder+"subagents/") && !agent.path.slice((owner.folder+"subagents/").length).includes("/subagents/"));
   const files=project.files.filter(path=>visible(path) && path.startsWith(owner.folder) && !children.some(agent=>path===agent.path || (!agent.flat && path.startsWith(agent.folder))));
@@ -53,29 +59,31 @@ function scopeCategories(project, owner) {
     const prefix=kind==="source"?owner.folder:owner.folder+directory+"/";
     const items=members(paths,prefix,kind);
     if(kind==="subagent") for(const agent of children) {
-      const nested=agent.flat?[]:scopeCategories(project,agent);
+      const nested=agent.flat?[]:scopeCategories(project,agent,rootId);
       items.push({id:agent.id,path:agent.path,title:agent.name,kind:"subagent",ownerId:agent.id,group:nested.length>0,files:project.files.filter(path=>path===agent.path||(!agent.flat&&path.startsWith(agent.folder))),children:nested});
     }
     if(!items.length) continue;
-    categories.push({id:`category:${kind}${owner.id==="agent.py"?"":":"+owner.id}`,path:prefix,title,kind,group:true,files:items.flatMap(item=>item.files),children:items});
+    categories.push({id:`category:${kind}${owner.id===rootId?"":":"+owner.id}`,path:prefix,title,kind,group:true,files:items.flatMap(item=>item.files),children:items});
   }
   return categories;
 }
 
 /** Project actual folder ownership into collapsible categories and movable capability leaves. */
 export function architectureNodes(project, expanded=new Set(), positions={}) {
+  const rootId=projectRoot(project);
   const files=project.files.filter(visible), nodes=[];
   let input=0, row=0;
   for(const path of files) {
     const kind=kindOf(path);
-    if(kind!=="agent"&&!INPUT_KINDS.has(kind)) continue;
-    const position=kind==="agent"?{x:345,y:205}:{x:30,y:35+input++*ROW};
-    nodes.push({id:path,path,title:kind==="agent"?project.config.name:path,kind,...position,...positions[path],...(kind==="agent"?{ownerId:path}:{})});
+    const isRoot=path===rootId;
+    if(!isRoot&&kind!=="agent"&&!INPUT_KINDS.has(kind)) continue;
+    const position=isRoot?{x:345,y:205}:{x:30,y:35+input++*ROW};
+    nodes.push({id:path,path,title:isRoot?project.config.name:path,kind:isRoot?"agent":kind,...position,...positions[path],...(isRoot?{ownerId:path}:{})});
   }
-  for(const category of scopeCategories(project,{id:"agent.py",folder:""})) {
-    row=layoutBranch(category,"agent.py",0,row,nodes,expanded,positions);
+  for(const category of scopeCategories(project,{id:rootId,folder:""},rootId)) {
+    row=layoutBranch(category,rootId,0,row,nodes,expanded,positions);
   }
-  const root=nodes.find(node=>node.id==="agent.py");
+  const root=nodes.find(node=>node.id===rootId);
   if(root && !positions[root.id]) root.y=35+(Math.max(input,row)-1)*ROW/2;
   for(const node of nodes) {
     node.resources=resourcesForNode(node,project.ownership?.resources||[]);
@@ -141,8 +149,9 @@ export class Canvas {
     this.expanded = new Set(preference(`expanded:${project?.id}`) || []);
     this.host.replaceChildren();
     if (!project) return;
+    const rootId=projectRoot(project);
     this.nodes = mode === "workflow" && project.graph.available ? this.workflowNodes(project) : architectureNodes(project,this.expanded,this.positions);
-    this.edges = mode === "workflow" && project.graph.available ? project.graph.edges.map((edge, index) => ({...edge, index})) : this.nodes.filter(n => n.id !== "agent.py").map(n => this.ownershipEdge(n));
+    this.edges = mode === "workflow" && project.graph.available ? project.graph.edges.map((edge, index) => ({...edge, index})) : this.nodes.filter(n => n.id !== rootId).map(n => this.ownershipEdge(n));
     this.root = svg("svg", {role:"group", "aria-label":mode === "workflow" ? "Agent workflow. Connect output ports to input ports." : "Agent source architecture. Click categories to expand or collapse. Drag cards to arrange. Double-click files to edit. Drag any edge or its endpoint onto a node to validate a new connection."});
     const defs = svg("defs"), marker = svg("marker", {id:"arrow", viewBox:"0 0 10 10", refX:9, refY:5, markerWidth:5, markerHeight:5, orient:"auto-start-reverse"});
     marker.append(svg("path", {d:"M 0 0 L 10 5 L 0 10 z", fill:"context-stroke"})); defs.append(marker); this.root.append(defs);
@@ -156,21 +165,27 @@ export class Canvas {
 
   /** Configuration informs the agent; authored capabilities belong to its source scope. */
   ownershipEdge(node) {
+    const rootId=projectRoot(this.project);
     if(node.parent) return {source:node.parent,target:node.id,...(node.resource?{resource:node.resource}: {})};
     const input=INPUT_KINDS.has(node.kind);
-    return {source:input?node.id:"agent.py",target:input?"agent.py":node.id};
+    return {source:input?node.id:rootId,target:input?rootId:node.id};
   }
 
   /** Reflect explicit Graph node identities rather than inferring edges from folder order. */
   workflowNodes(project) {
-    const start = {id:"START", path:"agent.py", title:"Start", kind:"node", x:30, y:90};
+    const start = {id:"START", path:projectRoot(project), title:"Start", kind:"node", x:30, y:90};
     const nodes = project.graph.nodes.map((node,index) => ({id:node.id,path:this.nodeSource(project,node),title:node.id,kind:"node",expression:node.expression,x:345 + (index % 3) * 295,y:90 + Math.floor(index/3) * 190}));
     return [start,...nodes].map(node => ({...node,...this.positions[node.id]}));
   }
 
-  /** Open the discovered subagent or tool file when graph nodes refer to resource names. */
+  /** Open the discovered subagent, tool, task, cron, hook, MCP, or skill source file for a graph node. */
   nodeSource(project,node) {
-    return ["subagents","tools"].map(folder=>`${folder}/${node.reference}.py`).find(path=>project.files.includes(path))||"agent.py";
+    const candidates=[];
+    for(const folder of ["subagents","tools","tasks","cron","hooks","mcp","skills"]) {
+      for(const ext of [".go",".ts",".js",".py",".yaml",".md"]) candidates.push(`${folder}/${node.reference}${ext}`);
+      candidates.push(`${folder}/${node.reference}/instructions.md`,`${folder}/${node.reference}/SKILL.md`,`${folder}/${node.reference}/config.yaml`);
+    }
+    return candidates.find(path=>project.files.includes(path))||projectRoot(project);
   }
 
   /** Support pointer movement and keyboard source inspection on every node. */

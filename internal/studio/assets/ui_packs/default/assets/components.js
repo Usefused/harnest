@@ -9,7 +9,7 @@ export function activeField(control, active, required=false) {
 
 /** Use native controls and serialize only the fields relevant to the chosen mode. */
 export function cronFields(form, files) {
-  const tasks=files.filter(p=>/^tasks\/[^_][^/]*\.py$/.test(p)).map(p=>[p.slice(6,-3),p.slice(6,-3)]);
+  const tasks=files.filter(p=>/^tasks\/[^_][^/]*\.(go|ts|js|py)$/.test(p)).map(p=>{const name=p.slice(6).replace(/\.(go|ts|js|py)$/,"");return [name,name];});
   const modes=[["fixed","Fixed schedule · new cron function"],["dynamic","Dynamic target · schedule from code"]];
   if(tasks.length)modes.push(["existing","Schedule an existing task"]);
   const mode=select(form,"Schedule mode",modes,"fixed");
@@ -45,7 +45,7 @@ export function runtimeFields(kind, form, files) {
 /** Display backend prerequisites alongside CLI-owned metric IDs, including custom scorers. */
 export function evaluationFields(form, metrics) {
   const metric=select(form,"Evaluation metric",metrics.map(item=>[item.id,`${item.label} · ${item.backend}`]),"response_match_score");
-  form.append(el("p","Works with ADK and LangGraph. Criteria apply to all evaluation sets and existing settings are preserved. Judge, simulator, and Vertex presets need provider configuration. Custom creates a Python scorer stub to implement and register in tests/evals/test_config.json. Live evaluations call the agent's model and tools.","empty-note"));
+  form.append(el("p","Runs on the built-in Harnest Loop evaluator. Criteria apply to all evaluation sets and existing settings are preserved. Judge and simulator presets need provider configuration. Custom creates a Go scorer stub under lib/. Live evaluations call the agent's model and tools.","empty-note"));
   return metric;
 }
 
@@ -55,18 +55,17 @@ export function executionFields(form, action) {
   const port=field(form,"Local server port","1907",{type:"number",min:1024,max:65535});
   const extension=field(form,"Extension package or slug","threadify",{placeholder:"threadify or a package name"});
   const trajectory=select(form,"Tool trajectory matching",[["business","Business · required calls in order"],["strict","Strict · exact authored call sequence"]],"business");
-  const profile=select(form,"Dependency profile",[["runtime","Runtime · serving dependencies"],["compile","Compile · artifact creation"],["development","Development · local testing"],["eval","Evaluation · scoring dependencies"]],"runtime");
   const hint=el("p","","empty-note");form.append(hint);
   const update=()=>{
     activeField(input,action.value==="run",true);activeField(port,action.value==="serve",true);
     activeField(extension,action.value==="install-extension",true);
-    activeField(trajectory,action.value==="eval");activeField(profile,action.value==="sync");
-    const notes={serve:`The server will listen at http://127.0.0.1:${port.value}. Watch command output for readiness.`,run:"Enable spec.interfaces.cli: true in config.yaml. Live calls use the agent's configured model and tools; results appear in the terminal.",eval:"Evaluations call the agent's configured models and tools. Business matching allows extra calls; strict matching requires the exact authored sequence.",sync:"Sync updates the selected profile's lock and environment. Commit the lock files used by your project and CI."};
+    activeField(trajectory,action.value==="eval");
+    const notes={serve:`The server will listen at http://127.0.0.1:${port.value}. Watch command output for readiness.`,run:"Enable spec.interfaces.cli: true in config.yaml. Live calls use the agent's configured model and tools; results appear in the terminal.",eval:"Evaluations call the agent's configured models and tools. Business matching allows extra calls; strict matching requires the exact authored sequence.",sync:"Runs `harnest units sync` to refresh Go, Node, and Python unit SDK dependencies."};
     hint.textContent=notes[action.value]||"Commands use the project on disk. Results and failures appear in the terminal.";
   };
   form.addEventListener("change",update);update();
   return ()=>{
-    const values={run:{input:input.value},serve:{port:Number(port.value)},"install-extension":{name:extension.value},eval:{eval_trajectory:trajectory.value},sync:{environment_profile:profile.value}};
+    const values={run:{input:input.value},serve:{port:Number(port.value)},"install-extension":{name:extension.value},eval:{eval_trajectory:trajectory.value},sync:{}};
     return values[action.value]||{};
   };
 }

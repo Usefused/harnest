@@ -39,7 +39,12 @@ func TestAddCronRejectsInvalidSchedulesBeforeWriting(t *testing.T) {
 	if after := string(mustReadTestFile(t, path)); after != before {
 		t.Fatal("duplicate overwrote authored source")
 	}
-	// Verify --dynamic creates a schedule-less Python cron template in a fresh project.
+	assertDynamicPythonCronScaffold(t)
+}
+
+// assertDynamicPythonCronScaffold verifies --dynamic creates a schedule-less Python cron template.
+func assertDynamicPythonCronScaffold(t *testing.T) {
+	t.Helper()
 	dynamicRoot := filepath.Join(t.TempDir(), "dynamic-cron-agent")
 	if _, _, err := executeForTest(t, defaultSystem(), "init", dynamicRoot, "--minimal"); err != nil {
 		t.Fatal(err)

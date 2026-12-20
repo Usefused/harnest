@@ -4,7 +4,7 @@ import {AgentExperience, agentName} from "./experience.js";
 import {runtimeFields, evaluationFields, executionFields} from "./components.js";
 import {mcpPanel,reviewMCP} from "./mcp.js";
 import {$, el, on, error, status, button, field, select, modal, preference, sendDraft, renderDiff, renderCommandOutput, commandOutputText, copyCommandText, buildFileTree, renderFileTree} from "./ui.js";
-import {Canvas, ICONS, kindOf} from "./canvas.js";
+import {Canvas, ICONS, kindOf, projectRoot} from "./canvas.js";
 import {attachDrawer} from "./drawer.js";
 import {commandText, initCommand, jobCommand} from "./commands.js";
 
@@ -123,7 +123,7 @@ async function openProject(identity, force=false) {
   const previous=state.project?.id;
   if(changed)selectConversation(previous,identity);
   state.project=project; studio.state.publish("project",{id:project.id,name:project.config.name,framework:project.config.framework}); preference("project",identity); preference("last-folder",project.path); $("project-select").value=identity;$("mobile-project-select").value=identity;
-  if(changed) { state.fileRequest++; state.inspectorRequest++; state.document=null; state.context=new Set(["agent.py","instructions.md","config.yaml","pyproject.toml"].filter(p=>project.files.includes(p))); resetEditor(); setView("canvas"); }
+  if(changed) { state.fileRequest++; state.inspectorRequest++; state.document=null; const rootId=projectRoot(project); state.context=new Set([rootId,"instructions.md","config.yaml","go.mod"].filter(p=>project.files.includes(p))); resetEditor(); setView("canvas"); }
   $("project-title").textContent=project.config.name;
   $("framework-tag").textContent=project.config.framework.toUpperCase(); $("framework-tag").hidden=false;
   $("project-description").textContent=`${project.config.framework} · ${project.config.mode} · ${project.files.length} files`;
@@ -219,11 +219,10 @@ function createProject(draft={}) {
   const directory=field(optionsHost,"Save in folder",draft.directory||state.workspace.path,{required:true,hint:"A new folder with the project name will be created here."});
   const browse=el("div");optionsHost.append(browse);
   const row=el("div","","dialog-grid");optionsHost.append(row);
-  const framework=select(row,"Framework",[["adk","Google ADK"],["langgraph","LangGraph"]],draft.framework||"adk");
-  const mode=select(row,"Authoring mode",[["managed","Managed · automatic discovery"],["advanced","Advanced · native wiring"]],draft.mode||"managed");
-  const profile=select(optionsHost,"Starting point",[["minimal","Minimal · just the essentials"],["guided","Guided · folder guides"],["example","Examples · optional sample files"]],draft.profile||"minimal");
+  const language=select(row,"Authoring style",[["zero-code","Zero-code (YAML + Markdown)"],["go","Go (agent.go)"]],draft.language||"zero-code");
+  const profile=select(row,"Starting point",[["minimal","Minimal · just the essentials"],["guided","Guided · folder guides"],["example","Examples · optional sample files"]],draft.profile||"minimal");
   let named=Boolean(draft.name);name.addEventListener("input",()=>{named=true;});prompt.addEventListener("input",()=>{if(!named)name.value=agentName(prompt.value);});
-  const snapshot=()=>({name:name.value,framework:framework.value,mode:mode.value,profile:profile.value,prompt:prompt.value,directory:directory.value,model:model.value});
+  const snapshot=()=>({name:name.value,language:language.value,profile:profile.value,prompt:prompt.value,directory:directory.value,model:model.value});
   browse.append(button("Browse folders…",()=>{
     const saved=snapshot();
     return chooseFolder("Choose save location",saved.directory,path=>{createProject({...saved,directory:path});return false;},()=>createProject(saved));
@@ -375,7 +374,7 @@ async function addComponent(kind,point) {
   if(kind==="mcp") {url=field(form,"MCP server URL","",{type:"url",required:true,placeholder:"https://your-server.example/mcp"});tokenEnv=field(form,"Token environment variable (optional)","",{placeholder:"MCP_API_TOKEN",hint:"Stores only the environment variable reference, never the secret."});}
   options=runtimeFields(kind,form,state.project.files);
   if(kind==="eval")metric=evaluationFields(form,metrics);
-  const notes={sandbox:"Use Run & test → Install extension with the absolute path to examples/extensions/docker in a Harnest checkout, then assign this sandbox name to an Agent. Docker is needed when it executes.",node:"This creates a subagent source file and adds it to Graph.nodes. Connect it in Workflow to include it in execution.",storage:"Only one provider may own each storage role. Replace an existing provider instead of creating duplicate authorities.",subagent:"The CLI adds discovered subagents to managed ADK agents. For a Graph, use Graph agent instead.",tool:"The CLI validates framework and authoring mode. Advanced agents wire tools explicitly in source."};
+  const notes={sandbox:"Assign this sandbox name in config.yaml or agent.go to grant isolated code execution.",node:"This creates a subagent folder and adds it to the workflow. Connect it in Workflow to include it in execution.",storage:"Only one provider may own each storage role. Replace an existing provider instead of creating duplicate authorities.",subagent:"Creates subagents/<name>/instructions.md; Harnest Loop discovers and attaches it automatically.",tool:"Creates a unit in Go, TypeScript, JavaScript, or Python (stdlib-only unit SDK)."};
   if(notes[kind]) form.append(el("p",notes[kind],"empty-note"));
 }
 
@@ -399,7 +398,7 @@ function convertWorkflow() {
     await api("graph/convert","POST",{project:project.id,revision:project.graph.revision});
     await refreshProject();$("canvas-mode").value="workflow";renderCanvas();
   });
-  form.append(el("p","This wraps the existing root Agent in a Graph with a START → respond connection. Its current instructions become explicit node instructions in agent.py.","empty-note"));
+  form.append(el("p",`This wraps the existing root agent in a workflow graph with a START → respond connection in ${projectRoot(project)}.`,"empty-note"));
 }
 
 /** Create arbitrary native text contracts for supported capabilities beyond the starter palette. */
@@ -538,7 +537,8 @@ async function reconnectEdge(edge,endpoint,target) {
     const edges=state.project.graph.edges.map((item,index)=>index===edge.index?next:item);
     await saveEdges(state.project,edges);return;
   }
-  const subject=canvas.nodes.find(node=>node.id===(edge.target==="agent.py"?edge.source:edge.target));
+  const rootId=projectRoot(state.project);
+  const subject=canvas.nodes.find(node=>node.id===(edge.target===rootId?edge.source:edge.target));
   await editOwnership(subject,target?.ownerId||target?.id);
 }
 
@@ -561,11 +561,12 @@ async function finishOwnership(project,result,paths,owner) {
   const documentPath=movedPath(state.document?.path,result.moves);
   const expanded=new Set(preference(`expanded:${project.id}`)||[]);
   const agentPath=movedPath(owner,result.moves);
+  const rootId=projectRoot(project);
   for(const agent of project.ownership.agents) {
     const path=movedPath(agent.id,result.moves);
-    expanded.add(path);expanded.add(`category:subagent${path==="agent.py"?"":":"+path}`);
+    expanded.add(path);expanded.add(`category:subagent${path===rootId?"":":"+path}`);
   }
-  for(const kind of ["tool","mcp","skill","subagent"])expanded.add(`category:${kind}${agentPath==="agent.py"?"":":"+agentPath}`);
+  for(const kind of ["tool","mcp","skill","subagent"])expanded.add(`category:${kind}${agentPath===rootId?"":":"+agentPath}`);
   for(const path of paths)expanded.add("folder:"+movedPath(path,result.moves));
   preference(`expanded:${project.id}`,[...expanded]);
   await refreshProject();
@@ -584,7 +585,7 @@ async function editOwnership(subject,suggestedOwner) {
   const selected=node?.resources || ownership.resources.filter(item=>item.path===subject);
   const paths=selected.length?selected.map(item=>item.path):[node?.path||String(subject)];
   const content=el("div","","dialog-form");
-  const owner=select(content,"Assign to agent",ownership.agents.map(agent=>[agent.id,agent.name]),suggestedOwner||selected[0]?.owner||"agent.py");
+  const owner=select(content,"Assign to agent",ownership.agents.map(agent=>[agent.id,agent.name]),suggestedOwner||selected[0]?.owner||projectRoot(project));
   const preview=el("pre","","command-preview");content.append(preview);
   const body=destination=>({project:project.id,resources:paths,owner:destination,revision:ownership.revision});
   const render=result=>{preview.textContent=result.moves.map(move=>`${move.from}\n→ ${move.to}`).join("\n\n")+result.created.map(path=>`\nCreate ${path}`).join("");};
@@ -610,7 +611,7 @@ function editConnection(edge={}) {
   if(!state.project?.graph.available) return;
   const project=state.project, graph=project.graph;
   let source,target,route;
-  const form=modal(edge.index===undefined?"Connect workflow nodes":"Edit connection","Connections are saved as Edge declarations in agent.py.","Save connection",async()=>{
+  const form=modal(edge.index===undefined?"Connect workflow nodes":"Edit connection",`Connections are saved to ${projectRoot(project)}.`,"Save connection",async()=>{
     const next={source:source.value,target:target.value,route:route.value||null};
     const edges=graph.edges.filter((_,i)=>i!==edge.index);edges.push(next);
     await saveEdges(project,edges);
@@ -624,9 +625,10 @@ function editConnection(edge={}) {
 
 /** Source revisions prevent visual graph edits from overwriting external code changes. */
 async function saveEdges(project,edges) {
-  if(state.dirty && state.document?.path==="agent.py") throw new Error("Save or reload your unsaved agent.py edits before changing the graph.");
+  const rootId=projectRoot(project);
+  if(state.dirty && state.document?.path===rootId) throw new Error(`Save or reload your unsaved ${rootId} edits before changing the graph.`);
   await api("graph","PUT",{project:project.id,revision:project.graph.revision,edges});
-  await refreshProject();status("Workflow saved to agent.py.");
+  await refreshProject();status(`Workflow saved to ${rootId}.`);
 }
 
 /** Launch fixed public CLI operations and reveal their actual output immediately. */
