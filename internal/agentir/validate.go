@@ -32,6 +32,7 @@ func (d *Document) validateEntitiesDeep() error {
 		func() error { return validateDataModelsDeep(d.DataModels) },
 		func() error { return validateSandboxesDeep(d.Sandboxes) },
 		func() error { return validateRemoteAgentsDeep(d.RemoteAgents) },
+		func() error { return validateExternalLoopsDeep(d.ExternalLoops) },
 		func() error { return validateExtensionsDeep(d.Extensions) },
 		func() error { return validateHookUnitsDeep(d.Hooks) },
 		func() error { return validateTasksDeep(d.Tasks) },
@@ -42,6 +43,7 @@ func (d *Document) validateEntitiesDeep() error {
 		func() error { return validateMCPServersDeep(d.MCPServers) },
 		func() error { return validateSkillsDeep(d.Skills) },
 		func() error { return validateRuntimeDeep(d) },
+		func() error { return validateGovernanceRuntime(d) },
 	}
 	for _, fn := range validators {
 		if err := fn(); err != nil {
@@ -630,6 +632,9 @@ func validateGraphNodeRef(d *Document, graphID, nodeID string, node GraphNodeSpe
 		return checkNodeTarget(graphID, nodeID, "unit", ref, d.Tools)
 	case "remote_a2a":
 		return checkNodeTarget(graphID, nodeID, "remote_a2a", ref, d.RemoteAgents)
+	case "external_loop":
+		// Allow graph nodes to delegate to declared stdio external loops.
+		return checkNodeTarget(graphID, nodeID, "external_loop", ref, d.ExternalLoops)
 	case "join":
 		// Join barriers coordinate incoming branches and must not reference another entity.
 		if strings.TrimSpace(ref) != "" {

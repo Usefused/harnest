@@ -20,24 +20,25 @@ const APIVersion = "harnest.dev/ir/v1"
 
 // Document represents a compiled Harnest agent-ir.json artifact.
 type Document struct {
-	APIVersion   string                     `json:"apiVersion" yaml:"apiVersion"`
-	Digest       string                     `json:"digest,omitempty" yaml:"digest,omitempty"`
-	Metadata     Metadata                   `json:"metadata" yaml:"metadata"`
-	Entrypoint   Entrypoint                 `json:"entrypoint" yaml:"entrypoint"`
-	Models       map[string]ModelSpec       `json:"models,omitempty" yaml:"models,omitempty"`
-	DataModels   map[string]map[string]any  `json:"dataModels,omitempty" yaml:"dataModels,omitempty"`
-	Agents       map[string]AgentSpec       `json:"agents,omitempty" yaml:"agents,omitempty"`
-	Graphs       map[string]GraphSpec       `json:"graphs,omitempty" yaml:"graphs,omitempty"`
-	Tools        map[string]ToolSpec        `json:"tools,omitempty" yaml:"tools,omitempty"`
-	Tasks        map[string]TaskSpec        `json:"tasks,omitempty" yaml:"tasks,omitempty"`
-	Crons        map[string]CronSpec        `json:"crons,omitempty" yaml:"crons,omitempty"`
-	Hooks        map[string]HookUnitSpec    `json:"hooks,omitempty" yaml:"hooks,omitempty"`
-	Sandboxes    map[string]SandboxSpec     `json:"sandboxes,omitempty" yaml:"sandboxes,omitempty"`
-	RemoteAgents map[string]RemoteAgentSpec `json:"remoteAgents,omitempty" yaml:"remoteAgents,omitempty"`
-	Extensions   map[string]ExtensionSpec   `json:"extensions,omitempty" yaml:"extensions,omitempty"`
-	MCPServers   map[string]MCPServerSpec   `json:"mcpServers,omitempty" yaml:"mcpServers,omitempty"`
-	Skills       map[string]SkillSpec       `json:"skills,omitempty" yaml:"skills,omitempty"`
-	Runtime      RuntimeSpec                `json:"runtime" yaml:"runtime"`
+	APIVersion    string                      `json:"apiVersion" yaml:"apiVersion"`
+	Digest        string                      `json:"digest,omitempty" yaml:"digest,omitempty"`
+	Metadata      Metadata                    `json:"metadata" yaml:"metadata"`
+	Entrypoint    Entrypoint                  `json:"entrypoint" yaml:"entrypoint"`
+	Models        map[string]ModelSpec        `json:"models,omitempty" yaml:"models,omitempty"`
+	DataModels    map[string]map[string]any   `json:"dataModels,omitempty" yaml:"dataModels,omitempty"`
+	Agents        map[string]AgentSpec        `json:"agents,omitempty" yaml:"agents,omitempty"`
+	Graphs        map[string]GraphSpec        `json:"graphs,omitempty" yaml:"graphs,omitempty"`
+	Tools         map[string]ToolSpec         `json:"tools,omitempty" yaml:"tools,omitempty"`
+	Tasks         map[string]TaskSpec         `json:"tasks,omitempty" yaml:"tasks,omitempty"`
+	Crons         map[string]CronSpec         `json:"crons,omitempty" yaml:"crons,omitempty"`
+	Hooks         map[string]HookUnitSpec     `json:"hooks,omitempty" yaml:"hooks,omitempty"`
+	Sandboxes     map[string]SandboxSpec      `json:"sandboxes,omitempty" yaml:"sandboxes,omitempty"`
+	RemoteAgents  map[string]RemoteAgentSpec  `json:"remoteAgents,omitempty" yaml:"remoteAgents,omitempty"`
+	ExternalLoops map[string]ExternalLoopSpec `json:"externalLoops,omitempty" yaml:"externalLoops,omitempty"`
+	Extensions    map[string]ExtensionSpec    `json:"extensions,omitempty" yaml:"extensions,omitempty"`
+	MCPServers    map[string]MCPServerSpec    `json:"mcpServers,omitempty" yaml:"mcpServers,omitempty"`
+	Skills        map[string]SkillSpec        `json:"skills,omitempty" yaml:"skills,omitempty"`
+	Runtime       RuntimeSpec                 `json:"runtime" yaml:"runtime"`
 }
 
 // Metadata identifies the compiled agent bundle.
@@ -930,15 +931,16 @@ type LearningRuntimeSpec struct {
 
 // RuntimeSpec holds runtime-wide server, storage, Python packaging, telemetry, security, and card settings.
 type RuntimeSpec struct {
-	Server      ServerRuntimeSpec    `json:"server" yaml:"server"`
-	Storage     StorageRuntimeSpec   `json:"storage" yaml:"storage"`
-	Python      PythonRuntimeSpec    `json:"python" yaml:"python"`
-	Telemetry   TelemetryRuntimeSpec `json:"telemetry" yaml:"telemetry"`
-	Permissions *PermissionsSpec     `json:"permissions,omitempty" yaml:"permissions,omitempty"`
-	Secrets     []SecretBindingSpec  `json:"secrets,omitempty" yaml:"secrets,omitempty"`
-	Auth        *AuthRuntimeSpec     `json:"auth,omitempty" yaml:"auth,omitempty"`
-	Learning    *LearningRuntimeSpec `json:"learning,omitempty" yaml:"learning,omitempty"`
-	AgentCard   map[string]any       `json:"agentCard,omitempty" yaml:"agentCard,omitempty"`
+	Server      ServerRuntimeSpec      `json:"server" yaml:"server"`
+	Storage     StorageRuntimeSpec     `json:"storage" yaml:"storage"`
+	Python      PythonRuntimeSpec      `json:"python" yaml:"python"`
+	Telemetry   TelemetryRuntimeSpec   `json:"telemetry" yaml:"telemetry"`
+	Permissions *PermissionsSpec       `json:"permissions,omitempty" yaml:"permissions,omitempty"`
+	Secrets     []SecretBindingSpec    `json:"secrets,omitempty" yaml:"secrets,omitempty"`
+	Auth        *AuthRuntimeSpec       `json:"auth,omitempty" yaml:"auth,omitempty"`
+	Learning    *LearningRuntimeSpec   `json:"learning,omitempty" yaml:"learning,omitempty"`
+	Governance  *GovernanceRuntimeSpec `json:"governance,omitempty" yaml:"governance,omitempty"`
+	AgentCard   map[string]any         `json:"agentCard,omitempty" yaml:"agentCard,omitempty"`
 }
 
 // Decode parses raw JSON bytes strictly into a validated IR Document.
@@ -1070,6 +1072,11 @@ func validateEntrypoint(d *Document) error {
 	case "graph":
 		if _, ok := d.Graphs[d.Entrypoint.ID]; !ok {
 			return fmt.Errorf("entrypoint graph %q not found", d.Entrypoint.ID)
+		}
+	case "external_loop":
+		// Verify external_loop entrypoints resolve to a declared stdio external loop spec.
+		if _, ok := d.ExternalLoops[d.Entrypoint.ID]; !ok {
+			return fmt.Errorf("entrypoint external_loop %q not found", d.Entrypoint.ID)
 		}
 	default:
 		return fmt.Errorf("unsupported entrypoint.kind %q", d.Entrypoint.Kind)
