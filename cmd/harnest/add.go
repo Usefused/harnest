@@ -266,7 +266,7 @@ func runAddResource(
 
 // resolveAddUnitScaffold validates --lang selection and enforces native-only YAML/WASM targets.
 func resolveAddUnitScaffold(scaffold agentResourceScaffold, project, language string) (agentResourceScaffold, error) {
-	chosen, err := nativeScaffoldForLanguage(scaffold, language)
+	chosen, err := nativeScaffoldForProjectLanguage(project, scaffold, language, "")
 	// Reject unknown --lang values before inspecting or touching agent files.
 	if err != nil {
 		return agentResourceScaffold{}, err

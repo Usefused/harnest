@@ -11,11 +11,19 @@ import (
 
 // nativeAssetFilter keeps dynamic project resources when workers can read paths outside the IR.
 func nativeAssetFilter(doc *agentir.Document) func(string) bool {
+	return nativeAssetFilterForMode(doc, false)
+}
+
+// nativeAssetFilterForMode builds the archive asset filter while omitting sidecar Go binaries when linked single-process.
+func nativeAssetFilterForMode(doc *agentir.Document, inProcessGo bool) func(string) bool {
 	files := map[string]bool{
-		"agent-ir.json":              true,
-		".harnest/go-app.json":       true,
-		".harnest/bin/agent-app":     true,
-		".harnest/bin/agent-app.exe": true,
+		"agent-ir.json": true,
+	}
+	// Retain sidecar Go binaries only when the launcher was not linked with user Go packages in-process.
+	if !inProcessGo {
+		files[".harnest/go-app.json"] = true
+		files[".harnest/bin/agent-app"] = true
+		files[".harnest/bin/agent-app.exe"] = true
 	}
 	for _, agent := range doc.Agents {
 		if instr := agent.Instruction; instr != nil && instr.File != nil {
@@ -39,12 +47,12 @@ func nativeAssetFilter(doc *agentir.Document) func(string) bool {
 			files[path.Join(dir, filepath.ToSlash(res))] = true
 		}
 	}
-	return selectUnitAssets(doc, files, resourceDirs)
+	return selectUnitAssets(doc, files, resourceDirs, inProcessGo)
 }
 
 // selectUnitAssets includes exact compiled module paths and preserves dynamic worker imports.
 // Studio also needs the original sources for its read-only project view.
-func selectUnitAssets(doc *agentir.Document, files map[string]bool, resourceDirs []string) func(string) bool {
+func selectUnitAssets(doc *agentir.Document, files map[string]bool, resourceDirs []string, inProcessGo bool) func(string) bool {
 	dynamic := needsProjectFiles(doc)
 	for _, unit := range doc.UnitRuntimes() {
 		if unit.Kind == "wasm" && unit.Module != nil {
@@ -54,12 +62,16 @@ func selectUnitAssets(doc *agentir.Document, files map[string]bool, resourceDirs
 			dynamic = true
 		}
 	}
-	return runtimeFileFilter(files, resourceDirs, dynamic)
+	return runtimeFileFilter(files, resourceDirs, dynamic, inProcessGo)
 }
 
 // runtimeFileFilter preserves files reachable through runtime lookups while excluding build-only artifacts.
-func runtimeFileFilter(files map[string]bool, resourceDirs []string, dynamic bool) func(string) bool {
+func runtimeFileFilter(files map[string]bool, resourceDirs []string, dynamic, inProcessGo bool) func(string) bool {
 	return func(name string) bool {
+		// Always exclude sidecar Go binaries when user Go code was already linked into the launcher binary.
+		if inProcessGo && (name == ".harnest/go-app.json" || name == ".harnest/bin/agent-app" || name == ".harnest/bin/agent-app.exe") {
+			return false
+		}
 		if files[name] {
 			return true
 		}

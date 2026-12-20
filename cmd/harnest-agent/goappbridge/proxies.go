@@ -54,6 +54,7 @@ func (b *Bridge) wireNativeGoUnits(doc *agentir.Document, opts *goruntime.BuildO
 	}
 	b.wireNativeGoTools(doc.Tools, opts.NativeGoTools)
 	b.wireNativeGoTasksAndCrons(doc.Tasks, doc.Crons, opts.NativeGoTools)
+	b.wireNativeGoHookUnits(doc.Hooks, opts)
 }
 
 // wireNativeGoTools registers server-executed native_go tools into dst.
@@ -89,6 +90,56 @@ func (b *Bridge) wireNativeGoTasksAndCrons(
 			b.registerUnitProxy(dst, id, spec.Name, spec.Runtime.Symbol)
 		}
 	}
+}
+
+// wireNativeGoHookUnits binds private native_go hook units into opts.HookUnits.
+func (b *Bridge) wireNativeGoHookUnits(hooks map[string]agentir.HookUnitSpec, opts *goruntime.BuildOptions) {
+	// Skip allocation when no IR hooks map exists.
+	if len(hooks) == 0 {
+		return
+	}
+	for id, spec := range hooks {
+		// Bind only native_go private hook units onto opts.HookUnits.
+		if spec.Runtime.Kind != "native_go" {
+			continue
+		}
+		if opts.HookUnits == nil {
+			opts.HookUnits = make(map[string]contract.HookExecutor, len(hooks))
+		}
+		opts.HookUnits[id] = &hookUnitProxy{
+			tool: &toolProxy{bridge: b, symbol: resolveNativeSymbol(id, spec.Name, spec.Runtime.Symbol)},
+		}
+	}
+}
+
+// hookUnitProxy adapts a native_go private hook unit executed via /tool/execute into contract.HookExecutor.
+type hookUnitProxy struct {
+	tool *toolProxy
+}
+
+// RunPhase invokes the private native_go hook unit with req encoded as its JSON input object.
+func (h *hookUnitProxy) RunPhase(ctx context.Context, req contract.HookRequest) (contract.HookResponse, error) {
+	rawReq, _ := json.Marshal(req)
+	var inMap map[string]any
+	_ = json.Unmarshal(rawReq, &inMap)
+	res, err := h.tool.Execute(ctx, contract.ToolCallRequest{
+		InvocationID: req.InvocationID,
+		CallID:       req.CallID,
+		SessionID:    req.SessionID,
+		Input:        inMap,
+		Principal:    contract.Principal{UserID: req.Principal.UserID, Claims: req.Principal.Claims, Credentials: req.Principal.Credentials},
+	})
+	// Propagate transport or execution failures directly.
+	if err != nil {
+		return contract.HookResponse{}, err
+	}
+	if res.IsErr {
+		return contract.HookResponse{Error: res.Error}, nil
+	}
+	rawOut, _ := json.Marshal(res.Output)
+	var resp contract.HookResponse
+	_ = json.Unmarshal(rawOut, &resp)
+	return resp, nil
 }
 
 // registerUnitProxy binds a toolProxy under both its IR map ID and authored Name in dst.
@@ -171,11 +222,15 @@ func (t *toolProxy) Resume(
 	return res, nil
 }
 
-// ensureCallbackServer lazily starts an ephemeral loopback HTTP listener forwarding reverse tool ops to HarnessCallbacks.
+// ensureCallbackServer returns the in-memory callback URL or lazily starts an ephemeral loopback HTTP listener.
 func (b *Bridge) ensureCallbackServer() (string, string) {
-	// Skip reverse callback listener when no runtime callbacks provider was configured.
+	// Skip reverse callback wiring when no runtime callbacks provider was configured.
 	if b.callbacks == nil {
 		return "", ""
+	}
+	// Use zero-TCP in-memory callback routing when running single-process.
+	if b.inproc {
+		return b.cbServerURL, b.cbServerTok
 	}
 	b.cbServerOnce.Do(func() {
 		tok, err := generateBridgeToken()

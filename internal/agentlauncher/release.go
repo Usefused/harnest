@@ -17,3 +17,9 @@ func Native(ctx context.Context, plan Plan) ([]byte, error) {
 	}
 	return buildOffline(ctx, inputs, plan)
 }
+
+// NativeWithGoApp builds the specialized release launcher from embedded archives when no source checkout is used.
+func NativeWithGoApp(ctx context.Context, plan Plan, _ *InProcessGoApp) ([]byte, bool, error) {
+	raw, err := Native(ctx, plan)
+	return raw, false, err
+}

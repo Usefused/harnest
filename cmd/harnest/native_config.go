@@ -393,8 +393,8 @@ func shouldUseDeclarativeBundle(bundle engine.Bundle, hasExplicit bool) bool {
 	if hasExplicit {
 		return false
 	}
-	// Defer to Go app or Python IR emission when a programmatic root or Go lifecycle/extension exists.
-	if hasNativeGoApp(bundle.Directory) || fileExists(filepath.Join(bundle.Directory, "agent.py")) {
+	// Defer to Go app or Python IR emission when Go code or agent.py exists in the bundle.
+	if hasNativeGoBundle(bundle) || fileExists(filepath.Join(bundle.Directory, "agent.py")) {
 		return false
 	}
 	return fileExists(filepath.Join(bundle.Directory, "instructions.md"))

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,8 +18,6 @@ import (
 )
 
 const scalarApprovalStateKey = "__harnest_scalar_state__"
-
-var stdioSwapMu sync.Mutex
 
 // BridgeDeferTaskEffect captures a deferred task enqueue requested by ctx.DeferTask.
 type BridgeDeferTaskEffect struct {
@@ -138,10 +135,10 @@ type unitRunner struct {
 	reg        *Registry
 	cronTasks  map[string]string
 	hasUnits   bool
-	inR        *os.File
-	inW        *os.File
-	outR       *os.File
-	outW       *os.File
+	inR        *io.PipeReader
+	inW        *io.PipeWriter
+	outR       *io.PipeReader
+	outW       *io.PipeWriter
 	writeMu    sync.Mutex
 	pendingMu  sync.Mutex
 	pending    map[string]*pendingUnitCall
@@ -151,23 +148,33 @@ type unitRunner struct {
 	httpClient *http.Client
 }
 
-// newUnitRunner starts an in-process unit.Run dispatcher for all server-side tools, tasks, and crons in reg; root backs its describe.app answer.
+// newUnitRunner starts an in-process unit.Serve dispatcher for all server-side tools, tasks, crons, and hooks in reg.
 func newUnitRunner(reg *Registry, root any) (*unitRunner, error) {
+	return newUnitRunnerWithTransport(reg, root, nil)
+}
+
+// newUnitRunnerWithTransport starts an in-process unit.Serve dispatcher using an optional custom callback RoundTripper.
+func newUnitRunnerWithTransport(reg *Registry, root any, cbTransport http.RoundTripper) (*unitRunner, error) {
 	registrations, cronTasks := collectUnitRegistrations(reg)
+	hc := &http.Client{Timeout: 2 * time.Minute}
+	// Route reverse callbacks through an in-memory RoundTripper when running single-process.
+	if cbTransport != nil {
+		hc.Transport = cbTransport
+	}
 	runner := &unitRunner{
 		reg:        reg,
 		cronTasks:  cronTasks,
 		hasUnits:   len(registrations) > 0,
 		pending:    make(map[string]*pendingUnitCall),
 		doneCh:     make(chan struct{}),
-		httpClient: &http.Client{Timeout: 2 * time.Minute},
+		httpClient: hc,
 	}
 	// Skip pipe allocation when the project registers no server-executed units.
 	if !runner.hasUnits {
 		close(runner.doneCh)
 		return runner, nil
 	}
-	// Boot the in-process NDJSON pipe worker for registered server units.
+	// Boot the in-memory io.Pipe worker for registered server units.
 	if err := runner.bootPipeLoop(registrations, []unit.Option{unit.WithAppDescription(reg.AppDescriptionProvider(root))}); err != nil {
 		return nil, err
 	}
@@ -208,33 +215,45 @@ func collectUnitRegistrations(reg *Registry) ([]unit.Registration, map[string]st
 			list = append(list, u)
 		}
 	}
+	for _, h := range reg.hookUnits {
+		// Include private host-invoked hook units.
+		if u, ok := h.unitRegistration(); ok {
+			list = append(list, u)
+		}
+	}
 	return list, cronTasks
 }
 
-// bootPipeLoop binds os.Pipe streams to unit.Run without mutating sdk/go/unit and verifies unit declarations via describe.
+// bootPipeLoop binds in-memory io.Pipe streams directly to unit.Serve without touching os.Stdin/os.Stdout.
 func (u *unitRunner) bootPipeLoop(registrations []unit.Registration, options []unit.Option) error {
-	inR, inW, err := os.Pipe()
-	// Fail cleanly if OS file descriptors are exhausted.
-	if err != nil {
-		return err
-	}
-	outR, outW, err := os.Pipe()
-	// Close first pipe pair if second pipe allocation fails.
-	if err != nil {
-		_ = inR.Close()
-		_ = inW.Close()
-		return err
-	}
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
 	u.inR, u.inW, u.outR, u.outW = inR, inW, outR, outW
 
-	reader, bootLine, err := swapStdioAndBoot(inR, inW, outR, outW, u.doneCh, registrations, options)
+	go func() {
+		defer close(u.doneCh)
+		_ = unit.Serve(inR, outW, options, registrations...)
+		_ = outW.Close()
+	}()
+
+	// Send describe handshake on a helper goroutine or synchronously while unit.Serve reads from inR.
+	writeErrCh := make(chan error, 1)
+	go func() {
+		_, werr := inW.Write([]byte(`{"v":1,"id":"__boot__","op":"describe"}` + "\n"))
+		writeErrCh <- werr
+	}()
+	reader := bufio.NewReaderSize(outR, 64<<10)
+	bootLine, err := reader.ReadBytes('\n')
+	if werr := <-writeErrCh; err == nil && werr != nil {
+		err = werr
+	}
 	// Clean up pipes if boot describe handshake failed.
 	if err != nil {
 		u.closePipes()
 		return err
 	}
 	var bootEnv unitWireEnvelope
-	// Verify that unit.Run validated all unit declarations cleanly during describe.
+	// Verify that unit.Serve validated all unit declarations cleanly during describe.
 	if err := json.Unmarshal(bootLine, &bootEnv); err != nil {
 		u.closePipes()
 		return fmt.Errorf("decode unit describe handshake: %w", err)
@@ -246,34 +265,6 @@ func (u *unitRunner) bootPipeLoop(registrations []unit.Registration, options []u
 	}
 	go u.readLoop(reader)
 	return nil
-}
-
-// swapStdioAndBoot captures pipe descriptors into unit.Run and restores os.Stdin/os.Stdout before returning.
-func swapStdioAndBoot(inR, inW, outR, outW *os.File, doneCh chan struct{}, registrations []unit.Registration, options []unit.Option) (*bufio.Reader, []byte, error) {
-	stdioSwapMu.Lock()
-	defer stdioSwapMu.Unlock()
-
-	origIn, origOut := os.Stdin, os.Stdout
-	os.Stdin = inR
-	os.Stdout = outW
-	// Always restore global os.Stdin and os.Stdout before releasing stdioSwapMu.
-	defer func() {
-		os.Stdin = origIn
-		os.Stdout = origOut
-	}()
-
-	go func() {
-		defer close(doneCh)
-		unit.RunWith(options, registrations...)
-	}()
-
-	// Send describe handshake so unit.Run has entered serve() and captured inR/outW on its stack frame.
-	if _, err := inW.Write([]byte(`{"v":1,"id":"__boot__","op":"describe"}` + "\n")); err != nil {
-		return nil, nil, err
-	}
-	reader := bufio.NewReaderSize(outR, 64<<10)
-	line, err := reader.ReadBytes('\n')
-	return reader, line, err
 }
 
 // Execute invokes a registered Go tool, task, or cron unit by name.
@@ -755,13 +746,20 @@ func (u *unitRunner) Close() error {
 	return nil
 }
 
-// closePipes closes any remaining open pipe handles.
+// closePipes closes any remaining open pipe handles without wrapping typed-nil pointers in interfaces.
 func (u *unitRunner) closePipes() {
-	for _, f := range []*os.File{u.inW, u.outW, u.inR, u.outR} {
-		// Skip nil pipe pointers already closed during shutdown.
-		if f != nil {
-			_ = f.Close()
-		}
+	// Close each pipe side individually when non-nil.
+	if u.inW != nil {
+		_ = u.inW.Close()
+	}
+	if u.outW != nil {
+		_ = u.outW.Close()
+	}
+	if u.inR != nil {
+		_ = u.inR.Close()
+	}
+	if u.outR != nil {
+		_ = u.outR.Close()
 	}
 }
 

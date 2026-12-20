@@ -157,7 +157,7 @@ func (a *application) newAddHookCommand() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, arguments []string) error {
 			scaffold := nativeHookScaffold()
-			chosen, err := nativeScaffoldForLanguage(scaffold, language)
+			chosen, err := nativeScaffoldForProjectLanguage(project, scaffold, language, "")
 			if err != nil {
 				return err
 			}
@@ -190,6 +190,26 @@ func nativeHookScaffold() agentResourceScaffold {
 			return "configure the hook target URL and run `harnest test .`"
 		},
 	}
+}
+
+// nativeScaffoldForProjectLanguage uses sdk/go/harnest Go scaffolds on native bundles while preserving sdk/go/unit for Python bundles.
+func nativeScaffoldForProjectLanguage(
+	project string,
+	scaffold agentResourceScaffold,
+	language, schedule string,
+) (agentResourceScaffold, error) {
+	if strings.EqualFold(strings.TrimSpace(language), "go") && isNativeProjectRoot(project) {
+		kind := scaffold.Kind
+		scaffold.Extension = ".go"
+		scaffold.Source = func(name string) string {
+			return renderNativeGoFolderUnitSource(kind, strings.ReplaceAll(name, "-", "_"), schedule)
+		}
+		scaffold.Next = func(string) string {
+			return "run `harnest test .`; Go 1.22+ must be on PATH"
+		}
+		return scaffold, nil
+	}
+	return nativeScaffoldForLanguage(scaffold, language)
 }
 
 // nativeScaffoldForLanguage extends scaffoldForLanguage with declarative yaml and prebuilt wasm stubs.

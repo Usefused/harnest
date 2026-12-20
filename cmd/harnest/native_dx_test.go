@@ -251,9 +251,9 @@ func TestAddUnitAutoDetectsLanguageForNativeProjects(t *testing.T) {
 	runCLICommand(t, "add", "cron", "hourly_audit", "--project", goProj)
 
 	goTool := string(mustReadTestFile(t, filepath.Join(goProj, "tools", "lookup_order.go")))
-	// Verify omitted --lang created a Go unit file and go.mod manifest.
-	if !strings.Contains(goTool, "var LookupOrder = unit.Tool(") || !fileExists(filepath.Join(goProj, "go.mod")) {
-		t.Fatalf("expected Go tool unit and go.mod, got:\n%s", goTool)
+	// Verify omitted --lang created a native harnest Go tool file and go.mod manifest without importing sdk/go/unit.
+	if !strings.Contains(goTool, "var LookupOrder = harnest.NewTool(") || strings.Contains(goTool, "sdk/go/unit") || !fileExists(filepath.Join(goProj, "go.mod")) {
+		t.Fatalf("expected native Go tool and go.mod, got:\n%s", goTool)
 	}
 	// Verify task and cron also defaulted to Go unit files.
 	if !fileExists(filepath.Join(goProj, "tasks", "sync_order.go")) || !fileExists(filepath.Join(goProj, "cron", "hourly_audit.go")) {

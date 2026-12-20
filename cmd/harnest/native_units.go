@@ -111,7 +111,7 @@ func compileDirectoryUnits(
 	return builtins || wasmBuilt || customBuilt, nil
 }
 
-// compileBuiltinUnits builds Go and Node single-file units unless overridden by spec.units artifacts.
+// compileBuiltinUnits builds Node single-file units for native bundles (Go folder units compile natively into native_go).
 func compileBuiltinUnits(
 	ctx context.Context,
 	dir string,
@@ -121,15 +121,6 @@ func compileBuiltinUnits(
 	slugPrefix string,
 	configured engine.CompiledUnits,
 ) (bool, error) {
-	goBuilt := false
-	// Use the built-in Go builder unless spec.units.go supplies a custom artifact override.
-	if !hasCustomArtifact(configured, "go") {
-		built, err := buildBuiltinGoUnits(ctx, dir, output, doc, agentID, slugPrefix, configured["go"])
-		if err != nil {
-			return false, err
-		}
-		goBuilt = built
-	}
 	nodeBuilt := false
 	// Use the built-in Node builder unless spec.units.node supplies a custom artifact override.
 	if !hasCustomArtifact(configured, "node") {
@@ -139,7 +130,7 @@ func compileBuiltinUnits(
 		}
 		nodeBuilt = built
 	}
-	return goBuilt || nodeBuilt, nil
+	return nodeBuilt, nil
 }
 
 // compileSubagentUnits builds single-file Go and Node units declared inside subagents/<name> folders.

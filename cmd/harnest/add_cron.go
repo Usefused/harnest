@@ -75,6 +75,13 @@ func cronScaffoldForProject(project, schedule string, dynamic bool, language str
 		base := agentResourceScaffold{Kind: "cron", Directory: "cron"}
 		return nativeScaffoldForLanguage(base, language)
 	}
+	if language == "go" && isNativeProjectRoot(project) {
+		if dynamic {
+			return agentResourceScaffold{}, fmt.Errorf("--dynamic is only available for Python cron jobs; give a --schedule")
+		}
+		base := agentResourceScaffold{Kind: "cron", Directory: "cron"}
+		return nativeScaffoldForProjectLanguage(project, base, language, schedule)
+	}
 	return cronScaffold(schedule, dynamic, language)
 }
 

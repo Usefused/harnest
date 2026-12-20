@@ -17,6 +17,7 @@ func mergeEmittedGoAppManifest(
 	bundle engine.Bundle,
 	hasRoot bool,
 	manifest *emittedGoAppManifest,
+	folderUnits []scopedGoFolderUnit,
 ) (*agentir.Document, error) {
 	declDoc, err := agentir.LoadDeclarativeBundle(bundle.Directory, bundle.Config.Metadata.Name)
 	// Propagate folder discovery or manifest validation errors when config.yaml + instructions.md/agent.go exist.
@@ -30,6 +31,7 @@ func mergeEmittedGoAppManifest(
 	} else {
 		doc = mergeDeclarativeResourcesIntoGoDoc(bundle, &manifest.IR, declDoc)
 	}
+	attachScopedFolderToolsToIR(doc, folderUnits)
 	applyGoAppCapabilityRuntimeFlags(doc, manifest.Capabilities)
 	return doc, nil
 }
@@ -41,6 +43,7 @@ func mergeGoResourcesIntoDeclarativeDoc(declDoc, appDoc *agentir.Document) *agen
 	copyAbsentMapEntries(&declDoc.Tools, appDoc.Tools)
 	copyAbsentMapEntries(&declDoc.Tasks, appDoc.Tasks)
 	copyAbsentMapEntries(&declDoc.Crons, appDoc.Crons)
+	copyAbsentMapEntries(&declDoc.Hooks, appDoc.Hooks)
 	copyAbsentMapEntries(&declDoc.MCPServers, appDoc.MCPServers)
 	mergeGoExtensionsMap(declDoc, appDoc.Extensions)
 	rootID := resolveNativeRootAgentID(declDoc)

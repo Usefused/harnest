@@ -48,6 +48,8 @@ type Bridge struct {
 	cbServerURL  string
 	cbServerTok  string
 	cbServerStop func()
+	inproc       bool
+	inprocClose  func(context.Context) error
 	closeOnce    sync.Once
 	closeErr     error
 }
@@ -91,6 +93,13 @@ func Attach(
 	opts *goruntime.BuildOptions,
 	callbacksFn func() contract.HarnessCallbacks,
 ) (*Bridge, error) {
+	inprocStarterMu.RLock()
+	starter := inprocStarter
+	inprocStarterMu.RUnlock()
+	// Run single-process in memory with zero child binaries or TCP sockets when an in-process starter is linked.
+	if starter != nil {
+		return attachInProcess(ctx, starter, doc, opts, callbacksFn)
+	}
 	meta, ok, err := LoadMetadata(artifactDir)
 	// Return early without spawning anything when no Go App metadata is present or when loading fails.
 	if err != nil || !ok {
@@ -222,6 +231,15 @@ func (b *Bridge) Close(ctx context.Context) error {
 		return nil
 	}
 	b.closeOnce.Do(func() {
+		// Clean up in-process app resources directly without subprocess or HTTP /shutdown calls.
+		if b.inproc {
+			if b.inprocClose != nil {
+				shutCtx, cancel := context.WithTimeout(nonNilContext(ctx), shutdownGraceTimeout)
+				defer cancel()
+				b.closeErr = b.inprocClose(shutCtx)
+			}
+			return
+		}
 		// Stop the reverse tool-callback HTTP server if one was lazily started.
 		if b.cbServerStop != nil {
 			b.cbServerStop()

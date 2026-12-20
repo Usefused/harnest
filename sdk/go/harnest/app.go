@@ -155,6 +155,44 @@ func (r *Registry) StartServer(ctx context.Context, root any, addr string) (*App
 	return r.launchBridgeHTTPServer(ln, runner, started), nil
 }
 
+// StartInProcess initializes root resources and returns an in-memory HTTP handler and cleanup function without opening any TCP port.
+func (r *Registry) StartInProcess(
+	ctx context.Context,
+	root any,
+	cbTransport http.RoundTripper,
+) (http.Handler, *AppManifest, func(context.Context) error, error) {
+	// Register root-owned agents, tools, MCP servers, and models before building manifest or units.
+	if err := r.registerRootResources(root); err != nil {
+		return nil, nil, nil, err
+	}
+	manifest, err := r.BuildManifest(root)
+	// Abort before starting resources if the authored manifest is invalid.
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	started, err := r.startManagedResources(ctx)
+	// Abort if any ManagedResource failed to initialize.
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	runner, err := newUnitRunnerWithTransport(r, root, cbTransport)
+	// Roll back started resources if unit declarations failed describe validation.
+	if err != nil {
+		rollbackStartedResources(ctx, started)
+		return nil, nil, nil, err
+	}
+	srv := &AppServer{
+		reg:              r,
+		units:            runner,
+		startedResources: started,
+		stoppedCh:        make(chan struct{}),
+	}
+	close(srv.stoppedCh)
+	mux := http.NewServeMux()
+	srv.registerBridgeRoutes(mux)
+	return mux, manifest, srv.closeResources, nil
+}
+
 // launchBridgeHTTPServer wires routes and auth middleware and begins serving HTTP requests on ln.
 func (r *Registry) launchBridgeHTTPServer(ln net.Listener, runner *unitRunner, started []namedResource) *AppServer {
 	srv := &AppServer{

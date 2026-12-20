@@ -644,6 +644,7 @@ Small helpers used across areas.
 - [`native_config.go`](../../cmd/harnest/native_config.go): Merges config.yaml sections into compiled agent-ir documents and stages optional embedded Python project dependencies.
 - [`native_go_app.go`](../../cmd/harnest/native_go_app.go): Compiles Go-authored Harnest bundles (agent.go, lifecycle/*.go, extensions/*/extension.go) into .harnest/bin/agent-app and emits IR.
 - [`native_go_app_merge.go`](../../cmd/harnest/native_go_app_merge.go): Merges Go App `--emit-ir` manifests with declarative bundle resources (instructions.md, skills/, mcp/, subagents/, extensions/).
+- [`native_go_folder_units.go`](../../cmd/harnest/native_go_folder_units.go): Discovers folder-authored Go tools, tasks, crons, and hooks for native compilation and single-binary in-process linking.
 - [`native_go_scaffold.go`](../../cmd/harnest/native_go_scaffold.go): Renders Go starter scaffolds for `harnest init --lang go`, `harnest add lifecycle`, and `harnest extensions init --lang go`.
 - [`native_playground_routes.go`](../../cmd/harnest/native_playground_routes.go): Wires Playground Builder, Studio, MCP, Connectors, dynamic crons, and skill-learning review routes into native `harnest serve`.
 - [`native_reload.go`](../../cmd/harnest/native_reload.go): Polls authored files and gracefully compiles, builds, and swaps an in-process native Go HTTP server on changes.
@@ -697,6 +698,7 @@ Small helpers used across areas.
 
 - [`agent_invoker.go`](../../cmd/harnest-agent/goappbridge/agent_invoker.go): Cross-agent invocation interfaces and context accessors (AgentInvoker, AgentResponse) for GoAppBridge.
 - [`client.go`](../../cmd/harnest-agent/goappbridge/client.go): Spawns compiled .harnest/bin/agent-app --serve-app workers and populates goruntime.BuildOptions over authenticated loopback HTTP.
+- [`inproc.go`](../../cmd/harnest-agent/goappbridge/inproc.go): In-process zero-TCP, zero-subprocess Go App runtime attachment for single-binary Harnest executables.
 - [`metadata.go`](../../cmd/harnest-agent/goappbridge/metadata.go): Metadata types and persistence helpers for compiled Go App sidecars (.harnest/go-app.json) in Harnest by Fused.
 - [`model_stream.go`](../../cmd/harnest-agent/goappbridge/model_stream.go): Streams LLM inference turns over POST /model/stream for Go models declaring custom ModelLifecycle transports or hooks.
 - [`proxies.go`](../../cmd/harnest-agent/goappbridge/proxies.go): HTTP runtime bridge proxies for Go tools, lifecycle hooks, credentials, skills, telemetry, sandboxes, and custom routes.
@@ -783,6 +785,7 @@ Small helpers used across areas.
 - [`asset_windows_amd64.go`](../../internal/agentlauncher/asset_windows_amd64.go): Embeds the prebuilt agent launcher for Windows amd64 release builds.
 - [`asset_windows_arm64.go`](../../internal/agentlauncher/asset_windows_arm64.go): Embeds the prebuilt agent launcher for Windows arm64 release builds.
 - [`development.go`](../../internal/agentlauncher/development.go): Builds the launcher from source for contributor (non-release) builds.
+- [`inproc_types.go`](../../internal/agentlauncher/inproc_types.go): Types for linking authored Go packages directly into a single in-process Harnest launcher executable.
 - [`launcher.go`](../../internal/agentlauncher/launcher.go): Package agentlauncher supplies the Python pack bootstrap and native build inputs.
 - [`offline.go`](../../internal/agentlauncher/offline.go): Package agentlauncher builds specialized launchers offline with the release's Go compiler, linker and target archives.
 - [`plan.go`](../../internal/agentlauncher/plan.go): Package agentlauncher selects the optional Go code linked into one executable from its final IR.
@@ -1102,6 +1105,7 @@ Small helpers used across areas.
 - [`bridge.go`](../../sdk/go/harnest/bridge.go): Local HTTP runtime bridge handlers (--serve-app) for tools, hooks, model streaming, skills, telemetry, sandboxes, and custom routes.
 - [`bridge_stores.go`](../../sdk/go/harnest/bridge_stores.go): HTTP bridge endpoints for CustomStore, SessionStore, AssetStore, MemoryStore, and DurabilityStore in --serve-app.
 - [`extension.go`](../../sdk/go/harnest/extension.go): Extension authoring builders and capability contribution registries for Harnest by Fused.
+- [`folder_units.go`](../../sdk/go/harnest/folder_units.go): Native Go folder authoring builders (tools/*.go, tasks/*.go, cron/*.go, hooks/*.go) and Ctx type aliases for Harnest by Fused.
 - [`graph.go`](../../sdk/go/harnest/graph.go): Deterministic directed workflow graph definitions (Agent, Tool unit, and Join nodes) for Harnest by Fused.
 - [`ir.go`](../../sdk/go/harnest/ir.go): Canonical harnest.dev/ir/v1 manifest generation (--emit-ir) for Harnest by Fused.
 - [`lifecycle.go`](../../sdk/go/harnest/lifecycle.go): Lifecycle hook phases, typed contexts, fluent model call modifiers, and Registry definitions for Harnest by Fused.

@@ -108,8 +108,8 @@ func (a *application) loadOrEmitRawBundleIR(
 	if isPythonRootEntrypoint(bundle.Directory, entry, hasExplicit) {
 		return nil, fmt.Errorf("The harnest loop engine does not support agent.py. Use zero-code folders, agent.go, or units (tools/*.py are still supported). See docs.")
 	}
-	// Compile and emit IR from agent-app when Go root, lifecycle, or extension code is present.
-	if hasNativeGoApp(bundle.Directory) {
+	// Compile and emit IR from agent-app when Go root, folder units, lifecycle, or extension code is present.
+	if hasNativeGoBundle(bundle) {
 		return a.compileAndEmitNativeGoApp(command.Context(), bundle, output, entry, hasExplicit)
 	}
 	// Synthesize zero-code single-agent native bundles directly from config.yaml, instructions.md, and resource folders.
@@ -394,7 +394,11 @@ func (a *application) compileNativeExecutable(
 	if err != nil {
 		return err
 	}
-	return a.writeAndSignNativeBinary(command, output, artifact, runtimeDir, doc, bundle.Config.Spec.Environment)
+	goApp, err := prepareInProcessGoLauncher(command.Context(), bundle, temporary, entrypoint)
+	if err != nil {
+		return err
+	}
+	return a.writeAndSignNativeBinary(command, output, artifact, runtimeDir, doc, bundle.Config.Spec.Environment, goApp)
 }
 
 // stageOptionalEmbeddedPython bundles standalone CPython when --embed-python or packaging=embedded is set and Python is required.
@@ -457,11 +461,18 @@ func (a *application) writeAndSignNativeBinary(
 	output, artifact, runtimeDir string,
 	doc *agentir.Document,
 	environment map[string]string,
+	goApp *agentlauncher.InProcessGoApp,
 ) error {
 	plan := agentlauncher.ForDocument(doc)
-	raw, err := agentlauncher.Native(command.Context(), plan)
+	raw, inprocLinked, err := agentlauncher.NativeWithGoApp(command.Context(), plan, goApp)
 	if err != nil {
 		return err
+	}
+	// Strip sidecar Go binaries from the packaged archive once Go packages are linked directly into the launcher.
+	if inprocLinked {
+		_ = os.Remove(filepath.Join(artifact, ".harnest", "go-app.json"))
+		_ = os.Remove(filepath.Join(artifact, ".harnest", "bin", "agent-app"))
+		_ = os.Remove(filepath.Join(artifact, ".harnest", "bin", "agent-app.exe"))
 	}
 	launcher, err := prepareLauncher(command, raw)
 	if err != nil {
@@ -476,7 +487,7 @@ func (a *application) writeAndSignNativeBinary(
 	}
 	defer os.RemoveAll(stage)
 	stagedBin := filepath.Join(stage, "agent")
-	payload := agentpack.NativePayload{Include: nativeAssetFilter(doc)}
+	payload := agentpack.NativePayload{Include: nativeAssetFilterForMode(doc, inprocLinked)}
 	if err := payload.WriteExecutable(stagedBin, launcher, artifact, runtimeDir, doc.Digest, environment); err != nil {
 		return err
 	}
@@ -487,7 +498,7 @@ func (a *application) writeAndSignNativeBinary(
 	if err := os.Rename(stagedBin, output); err != nil {
 		return err
 	}
-	if err := writeNativeBuildReport(output, doc, runtimeDir != "", plan, len(launcher)); err != nil {
+	if err := writeNativeBuildReportWithMode(output, doc, runtimeDir != "", inprocLinked, plan, len(launcher)); err != nil {
 		return err
 	}
 	fmt.Fprintf(command.OutOrStdout(), "Native agent executable: %s\nPackaging: %s (python required: %t)\nReport: %s.build-report.json\n",
@@ -495,8 +506,13 @@ func (a *application) writeAndSignNativeBinary(
 	return nil
 }
 
-// writeNativeBuildReport records native runtime capabilities and Python packaging beside the built binary.
+// writeNativeBuildReport preserves compatibility for callers without in-process Go linking metadata.
 func writeNativeBuildReport(output string, doc *agentir.Document, embeddedPython bool, plan agentlauncher.Plan, launcherBytes int) error {
+	return writeNativeBuildReportWithMode(output, doc, embeddedPython, false, plan, launcherBytes)
+}
+
+// writeNativeBuildReportWithMode records native runtime capabilities, single-process Go status, and Python packaging beside output.
+func writeNativeBuildReportWithMode(output string, doc *agentir.Document, embeddedPython, inProcessGo bool, plan agentlauncher.Plan, launcherBytes int) error {
 	info, err := os.Stat(output)
 	if err != nil {
 		return err
@@ -508,6 +524,7 @@ func writeNativeBuildReport(output string, doc *agentir.Document, embeddedPython
 		"pythonRequired": doc.Runtime.Python.Required,
 		"packaging":      doc.Runtime.Python.Packaging,
 		"embeddedPython": embeddedPython,
+		"inProcessGo":    inProcessGo,
 		"binaryBytes":    info.Size(),
 		"launcherBytes":  launcherBytes,
 		"capabilities":   plan,

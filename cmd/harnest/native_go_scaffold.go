@@ -4,6 +4,7 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	sdkgo "github.com/usefused/harnest/sdk/go"
 	"harnest.dev/harnest/internal/agentscaffold"
@@ -90,12 +91,12 @@ func addNativeExampleAssetsForLanguage(files map[string]string, agentName, lang 
 	files["extensions/_example/extension.go"] = extensionGoScaffold("_example")
 }
 
-// renderNativeExampleEchoToolGo returns a starter Go unit tool for `harnest init --lang go --example`.
+// renderNativeExampleEchoToolGo returns a starter Go tool for `harnest init --lang go --example`.
 func renderNativeExampleEchoToolGo() string {
 	return `// Echo starter tool for Fused Harnest bundles.
 package tools
 
-import "github.com/usefused/harnest/sdk/go/unit"
+import "github.com/usefused/harnest/sdk/go/harnest"
 
 // EchoInput carries a message string to echo back to the caller.
 type EchoInput struct {
@@ -103,10 +104,71 @@ type EchoInput struct {
 }
 
 // Echo returns the supplied message verbatim.
-var Echo = unit.Tool(func(ctx *unit.Ctx, in EchoInput) (any, error) {
+var Echo = harnest.NewTool(func(ctx *harnest.Ctx, in EchoInput) (any, error) {
 	return map[string]string{"echo": in.Message}, nil
 })
 `
+}
+
+// renderNativeGoFolderUnitSource renders a native Go tool, task, cron, or hook file importing sdk/go/harnest.
+func renderNativeGoFolderUnitSource(kind, name, schedule string) string {
+	ident := snakeToGoIdent(strings.ReplaceAll(name, "-", "_"))
+	switch kind {
+	case "task":
+		return fmt.Sprintf(`// Task %s for this Fused Harnest bundle.
+package tasks
+
+import "github.com/usefused/harnest/sdk/go/harnest"
+
+// %sInput carries the payload for %s.
+type %sInput struct {
+	Value string `+"`json:\"value\" desc:\"Task input value\"`"+`
+}
+
+// %s executes background work on the default queue.
+var %s = harnest.NewTask(func(ctx *harnest.Ctx, in %sInput) (any, error) {
+	return map[string]any{"status": "completed", "value": in.Value}, nil
+})
+`, name, ident, name, ident, ident, ident, ident)
+	case "cron":
+		return fmt.Sprintf(`// Scheduled job %s for this Fused Harnest bundle.
+package cron
+
+import "github.com/usefused/harnest/sdk/go/harnest"
+
+// %s runs on its configured UTC cron schedule.
+var %s = harnest.NewCron(%q, func(ctx *harnest.Ctx) (any, error) {
+	return map[string]any{"status": "completed"}, nil
+})
+`, name, ident, ident, schedule)
+	case "hook":
+		return fmt.Sprintf(`// Private hook %s for this Fused Harnest bundle.
+package hooks
+
+import "github.com/usefused/harnest/sdk/go/harnest"
+
+// %s handles private runtime hook invocations.
+var %s = harnest.NewHookFunc(func(ctx *harnest.Ctx) (any, error) {
+	return map[string]any{}, nil
+})
+`, name, ident, ident)
+	default:
+		return fmt.Sprintf(`// Tool %s for this Fused Harnest bundle.
+package tools
+
+import "github.com/usefused/harnest/sdk/go/harnest"
+
+// %sInput carries the input arguments for %s.
+type %sInput struct {
+	Query string `+"`json:\"query\" desc:\"Input query\"`"+`
+}
+
+// %s handles model tool invocations.
+var %s = harnest.NewTool(func(ctx *harnest.Ctx, in %sInput) (any, error) {
+	return map[string]any{"result": in.Query}, nil
+})
+`, name, ident, name, ident, ident, ident, ident)
+	}
 }
 
 // renderGoLifecycleSource emits a lifecycle/<name>.go file registering harnest.AfterAgent.

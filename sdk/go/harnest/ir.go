@@ -163,6 +163,7 @@ type IRDocument struct {
 	Tools      map[string]IRToolSpec      `json:"tools,omitempty"`
 	Tasks      map[string]IRTaskSpec      `json:"tasks,omitempty"`
 	Crons      map[string]IRCronSpec      `json:"crons,omitempty"`
+	Hooks      map[string]IRHookUnitSpec  `json:"hooks,omitempty"`
 	Sandboxes  map[string]IRSandboxSpec   `json:"sandboxes,omitempty"`
 	Extensions map[string]IRExtensionSpec `json:"extensions,omitempty"`
 	MCPServers map[string]IRMCPServerSpec `json:"mcpServers,omitempty"`
@@ -449,6 +450,14 @@ type IRCronSpec struct {
 	MaxRetries     *int               `json:"maxRetries,omitempty"`
 	Durable        bool               `json:"durable,omitempty"`
 	TimeoutSeconds *int               `json:"timeoutSeconds,omitempty"`
+}
+
+// IRHookUnitSpec serializes a private HookUnitDef into canonical Harnest IR.
+type IRHookUnitSpec struct {
+	Name           string            `json:"name"`
+	Description    *string           `json:"description,omitempty"`
+	Runtime        IRUnitRuntimeSpec `json:"runtime"`
+	TimeoutSeconds *int              `json:"timeoutSeconds,omitempty"`
 }
 
 // IRSandboxNetworkPolicySpec serializes structured sandbox egress policy rules into IR.
@@ -921,7 +930,26 @@ func (r *Registry) populateRegisteredIR(doc *IRDocument, hasRoot bool) {
 		}
 	}
 	r.populateUnitsAndExtensionsLocked(doc)
+	r.attachFolderToolsLocked(doc)
 	r.populateRuntimeAndSandboxesLocked(doc)
+}
+
+// attachFolderToolsLocked attaches folder-discovered Go tools (tools/*.go) onto the root or subagent specs.
+func (r *Registry) attachFolderToolsLocked(doc *IRDocument) {
+	// Attach root folder tools onto the root agent when entrypoint targets an agent.
+	if len(r.folderTools) > 0 && doc.Entrypoint != nil && doc.Entrypoint.Kind == "agent" {
+		if root, ok := doc.Agents[doc.Entrypoint.ID]; ok {
+			root.Tools = appendUniqueNonEmpty(root.Tools, r.folderTools...)
+			doc.Agents[doc.Entrypoint.ID] = root
+		}
+	}
+	for subID, tools := range r.subagentTools {
+		// Attach subagent-local Go tools when the subagent spec is already lowered in doc.Agents.
+		if sub, ok := doc.Agents[subID]; ok {
+			sub.Tools = appendUniqueNonEmpty(sub.Tools, tools...)
+			doc.Agents[subID] = sub
+		}
+	}
 }
 
 // populateRuntimeAndSandboxesLocked lowers registered SandboxConfigs, SkillLearningConfig, and ServerConfig into doc.
@@ -1078,6 +1106,18 @@ func (r *Registry) populateCallableUnitsLocked(doc *IRDocument) {
 		doc.Crons = make(map[string]IRCronSpec, len(r.crons))
 		for name, c := range r.crons {
 			doc.Crons[name] = buildIRCronSpec(c)
+		}
+	}
+	// Emit hooks map when one or more private hook units are registered.
+	if len(r.hookUnits) > 0 {
+		doc.Hooks = make(map[string]IRHookUnitSpec, len(r.hookUnits))
+		for name, h := range r.hookUnits {
+			doc.Hooks[name] = IRHookUnitSpec{
+				Name:           h.name,
+				Description:    optStringPtr(h.description),
+				Runtime:        IRUnitRuntimeSpec{Kind: "native_go", Symbol: String(h.name)},
+				TimeoutSeconds: durationToSecondsPtr(h.timeout),
+			}
 		}
 	}
 }

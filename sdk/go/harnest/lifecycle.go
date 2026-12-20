@@ -584,6 +584,9 @@ type Registry struct {
 	taskOrder                []string
 	crons                    map[string]*CronDef
 	cronOrder                []string
+	hookUnits                map[string]*HookUnitDef
+	folderTools              []string
+	subagentTools            map[string][]string
 	mcpServers               map[string]*MCPServer
 	mcpOrder                 []string
 	extensions               map[string]*Extension

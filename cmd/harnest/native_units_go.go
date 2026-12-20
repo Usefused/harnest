@@ -114,7 +114,7 @@ func parseGoUnitFile(path, folder, kind string) (discoveredUnitFile, error) {
 	declPattern := regexp.MustCompile(`(?m)^var\s+` + regexp.QuoteMeta(variable) + `\s*=`)
 	loc := declPattern.FindStringIndex(text)
 	if loc == nil {
-		return discoveredUnitFile{}, fmt.Errorf("%s/%s must declare `var %s = unit.%s(...)`", folder, filepath.Base(path), variable, strings.ToUpper(kind[:1])+kind[1:])
+		return discoveredUnitFile{}, fmt.Errorf("%s/%s must declare `var %s = harnest.New%s(...)`", folder, filepath.Base(path), variable, strings.ToUpper(kind[:1])+kind[1:])
 	}
 	return discoveredUnitFile{
 		name:     stem,
