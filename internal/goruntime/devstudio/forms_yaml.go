@@ -146,14 +146,12 @@ func (s *Store) describeForm(ctx context.Context, root, relPath string, line int
 	}
 	ext := strings.ToLower(path.Ext(relPath))
 	var desc map[string]any
-	// Dispatch Python files to the AST bridge and YAML files to the yaml.Node inspector.
+	// Dispatch YAML files to the yaml.Node inspector; reject non-YAML declarations cleanly.
 	switch ext {
-	case ".py":
-		desc, err = s.pythonFormDescribe(ctx, doc.Text, line)
 	case ".yaml", ".yml":
 		desc, err = describeYAMLForm(relPath, doc.Text)
 	default:
-		return nil, newStatusError(http.StatusUnprocessableEntity, "Form editing is supported only for YAML and Python declarations")
+		return nil, newStatusError(http.StatusUnprocessableEntity, "Form editing is supported only for YAML declarations")
 	}
 	// Propagate form parsing failures.
 	if err != nil {
@@ -226,14 +224,12 @@ func (s *Store) patchFormSource(ctx context.Context, relPath, text string, line 
 		fields = map[string]any{}
 	}
 	ext := strings.ToLower(path.Ext(relPath))
-	// Route Python declarations to the AST bridge and YAML declarations to yaml.Node patching.
+	// Route YAML declarations to source-preserving yaml.Node patching; reject other formats cleanly.
 	switch ext {
-	case ".py":
-		return s.pythonFormPatch(ctx, text, line, fields, workflow)
 	case ".yaml", ".yml":
 		return patchYAMLForm(relPath, text, fields, workflow)
 	default:
-		return "", newStatusError(http.StatusUnprocessableEntity, "Form editing is supported only for YAML and Python declarations")
+		return "", newStatusError(http.StatusUnprocessableEntity, "Form editing is supported only for YAML declarations")
 	}
 }
 

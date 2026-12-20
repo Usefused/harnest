@@ -44,9 +44,6 @@ func (s *Store) validateDocument(ctx context.Context, relPath, text string) erro
 	case ".toml":
 		// Verify TOML syntax for pyproject.toml or manifest edits.
 		err = validateTOMLText(text)
-	case ".py":
-		// Parse Python AST in an isolated subprocess without importing user modules.
-		err = s.validatePythonSyntax(ctx, text)
 	default:
 		return nil
 	}

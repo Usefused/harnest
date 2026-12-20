@@ -30,7 +30,7 @@ import (
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/httpserver"
 	unitpy "harnest.dev/harnest/sdk/python/unit"
-	playground "harnest.dev/harnest/src/harnest/_playground"
+	playground "harnest.dev/harnest/internal/playground"
 )
 
 const (

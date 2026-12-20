@@ -81,7 +81,7 @@ def build_launcher(target: str, destination: Path) -> None:
         temporary = Path(directory)
         launcher = temporary / "pack"
         subprocess.run(
-            ["go", "build", "-trimpath", "-buildvcs=false", "-tags=harnest_pack",
+            ["go", "build", "-trimpath", "-buildvcs=false",
              "-ldflags=-s -w", "-o", str(launcher), MAIN],
             cwd=ROOT, env=environment, check=True,
         )

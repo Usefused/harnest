@@ -44,16 +44,6 @@ type connectionRemoveRequest struct {
 	Revision string `json:"revision"`
 }
 
-// isPythonProjectDir reports whether root contains a regular (non-symlink) agent.py entrypoint.
-func isPythonProjectDir(root string) bool {
-	// Return false immediately when no project root is configured.
-	if strings.TrimSpace(root) == "" {
-		return false
-	}
-	info, err := os.Lstat(filepath.Join(root, "agent.py"))
-	return err == nil && info.Mode().IsRegular()
-}
-
 // resolveWritableWorkspace determines the canonical workspace root and evalOnly flag for document operations.
 func (s *Store) resolveWritableWorkspace(allowEvalCapture bool) (string, bool, error) {
 	// Full reload authoring mode grants access to ProjectDir across all permitted workspace documents.
@@ -203,12 +193,11 @@ func hasRootAgentFile(root string) bool {
 func deriveScopesFromBlocks(root string, blocks []studioBlock) ([]string, []string) {
 	scopeSet := map[string]bool{}
 	connSet := map[string]bool{}
-	isPy := isPythonProjectDir(root)
 	for _, b := range blocks {
-		addBlockScope(b, isPy, scopeSet, connSet)
+		addBlockScope(b, false, scopeSet, connSet)
 	}
 	// Ensure native declarative workspaces always expose "." when root agent files exist.
-	if !isPy && hasRootAgentFile(root) {
+	if hasRootAgentFile(root) {
 		scopeSet["."] = true
 		connSet["."] = true
 	}
@@ -426,8 +415,8 @@ func (s *Store) resolvePermittedAuthoringTarget(ctx context.Context, root, rel s
 		return nil, "", err
 	}
 	indexed := s.collectIndexedPathSet(ctx, root, evalOnly)
-	// Reject unindexed arbitrary filenames (such as "other.py") or non-suite paths in evalOnly mode.
-	if !s.isPermittedAuthoringPath(rel, parts, evalOnly, indexed, isPythonProjectDir(root)) {
+	// Reject unindexed arbitrary filenames or non-suite paths in evalOnly mode.
+	if !s.isPermittedAuthoringPath(rel, parts, evalOnly, indexed, false) {
 		return nil, "", newStatusError(http.StatusNotFound, "Source file not available")
 	}
 	return parts, absTarget, nil
@@ -696,16 +685,6 @@ func (s *Store) persistMCPInScope(ctx context.Context, root, scope, rawName stri
 	if err != nil {
 		return authoringDoc{}, err
 	}
-	// Route Python-authored projects through host Python mcp_source so mcp/<name>.py retains v0.5.1 factory format.
-	if isPythonProjectDir(root) {
-		relPath := scopedRelativePath(scope, "mcp/"+name+".py")
-		pyText, pyErr := s.generatePythonMCPSource(ctx, name, validated, tokenEnv)
-		// Abort without writing if host Python is unavailable or rejected factory parameters.
-		if pyErr != nil {
-			return authoringDoc{}, pyErr
-		}
-		return s.saveAuthoringDocument(ctx, root, relPath, pyText, "", false)
-	}
 	// Prevent duplicate MCP server definitions across .yaml, .yml, and .json extensions in the same scope.
 	if err := checkExistingNativeMCPCollision(root, scope, name); err != nil {
 		return authoringDoc{}, err
@@ -778,8 +757,8 @@ func (s *Store) removeMCPFile(ctx context.Context, root, rel, expectedRev string
 	if err != nil {
 		return err
 	}
-	// Refuse to delete non-MCP documents (such as instructions.md or config.yaml) with 422 matching v0.5.1.
-	if !isRemovableMCPPath(rel, isPythonProjectDir(root)) {
+	// Refuse to delete non-MCP documents (such as instructions.md or config.yaml) with 422.
+	if !isRemovableMCPPath(rel, false) {
 		return newStatusError(http.StatusUnprocessableEntity, "Only MCP connection files can be removed here")
 	}
 	s.mu.Lock()

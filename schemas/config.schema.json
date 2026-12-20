@@ -93,28 +93,15 @@
         },
         "framework": {
           "type": "object",
-          "description": "Agent framework and managed or advanced authoring mode. Default frameworks ship with Harnest (including native harnest); any other name is a plugin framework installed from package.",
+          "description": "Built-in Go Harnest loop engine selection. Defaults to harnest when omitted.",
           "additionalProperties": false,
-          "required": ["name"],
           "properties": {
             "name": {
-              "type": "string",
-              "anyOf": [{ "enum": ["adk", "langgraph"] }, { "pattern": "^[a-z][a-z0-9_-]{0,62}$" }],
-              "description": "A default framework, 'harnest' for native Go execution, or the entry-point name of a plugin framework."
+              "const": "harnest",
+              "default": "harnest",
+              "description": "Selects the built-in Go Harnest loop engine."
             },
-            "mode": { "enum": ["managed", "advanced"], "default": "managed" },
-            "package": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9][^\\u0000-\\u001f\\u007f]{0,511}$",
-              "description": "Python requirement that installs a plugin framework's adapter, for example harnest-crewai>=0.1,<1. Only for plugin frameworks."
-            }
-          },
-          "if": { "properties": { "name": { "enum": ["adk", "langgraph"] } } },
-          "then": { "not": { "required": ["package"] } },
-          "else": {
-            "if": { "properties": { "name": { "const": "harnest" } } },
-            "then": { "not": { "required": ["package"] } },
-            "else": { "required": ["package"] }
+            "mode": { "const": "managed", "default": "managed" }
           }
         },
         "evaluation": {
@@ -141,10 +128,10 @@
               "items": {
                 "oneOf": [
                   {"type": "object", "additionalProperties": false, "required": ["name"],
-                   "properties": {"name": {"const": "adk"}}},
+                   "properties": {"name": {"const": "harnest"}}},
                   {"type": "object", "additionalProperties": false, "required": ["name", "entrypoint"],
                    "properties": {
-                     "name": {"$ref": "#/$defs/componentName", "not": {"const": "adk"}},
+                     "name": {"$ref": "#/$defs/componentName", "not": {"const": "harnest"}},
                      "entrypoint": {"$ref": "#/$defs/entrypoint"},
                      "options": {"type": "object"}
                    }}
@@ -330,43 +317,6 @@
                   "items": { "type": "string", "minLength": 1 }
                 }
               }
-            }
-          }
-        }
-      },
-      "if": {
-        "required": ["framework"],
-        "properties": {
-          "framework": {
-            "required": ["name"],
-            "properties": { "name": { "const": "harnest" } }
-          }
-        }
-      },
-      "then": {
-        "required": ["framework"]
-      },
-      "else": {
-        "required": ["entrypoint", "framework", "runtime"],
-        "properties": {
-          "storage": false,
-          "telemetry": false,
-          "auth": false,
-          "runtime": {
-            "required": ["version", "dependencyFile"],
-            "properties": {
-              "packaging": false
-            }
-          },
-          "units": {
-            "additionalProperties": {
-              "properties": {
-                "target": false
-              }
-            },
-            "properties": {
-              "go": { "properties": { "target": false } },
-              "node": { "properties": { "target": false } }
             }
           }
         }

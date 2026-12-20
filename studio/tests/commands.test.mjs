@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {commandText,initCommand,jobCommand} from '../src/harnest_builder/ui_packs/default/assets/commands.js';
+import {commandText,initCommand,jobCommand} from '../../internal/studio/assets/ui_packs/default/assets/commands.js';
 
 test('company init preview retains argv, profile and configured pack options',()=>{
   const cli={command:['acme'],init_args:['--team','customer success']};

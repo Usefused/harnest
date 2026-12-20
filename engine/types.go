@@ -167,15 +167,13 @@ type AgentFramework struct {
 	Package string `yaml:"package,omitempty" json:"package,omitempty"`
 }
 
-// LoopFrameworkName is the only spec.framework.name that selects the Go harnest-loop engine (beta).
-// Every other name, including an omitted one, keeps the Python engine contract unchanged.
+// LoopFrameworkName is the canonical spec.framework.name for the built-in Go Harnest loop engine.
 const LoopFrameworkName = "harnest"
 
-// IsLoopEngine reports whether config.yaml explicitly selects the Go harnest-loop engine.
+// IsLoopEngine reports whether config.yaml selects the built-in Go Harnest loop engine (empty defaults to harnest).
 func (f AgentFramework) IsLoopEngine() bool {
-	// Opt-in only: an omitted framework is never treated as the loop engine, so Python
-	// projects resolve exactly as they did before the loop engine existed.
-	return f.Name == LoopFrameworkName
+	// Empty framework names default to the native loop engine in this Go-only CLI.
+	return f.Name == "" || f.Name == LoopFrameworkName
 }
 
 func (f AgentFramework) EffectiveMode() string {
@@ -281,93 +279,5 @@ type Bundle struct {
 	Card             AgentCard
 	Labels           map[string]string
 	Digest           string
-	Compiled         *CompiledArtifact
 	LoadedAt         time.Time
-}
-
-type CompiledArtifact struct {
-	Directory    string
-	ManifestPath string
-	Manifest     CompiledManifest
-}
-
-type CompiledManifest struct {
-	APIVersion          string              `json:"apiVersion"`
-	Kind                string              `json:"kind"`
-	Name                string              `json:"name"`
-	Entrypoint          string              `json:"entrypoint"`
-	SourceEntrypoint    string              `json:"sourceEntrypoint"`
-	SourceDirectory     string              `json:"sourceDirectory"`
-	HarnestVersion      string              `json:"harnestVersion"`
-	Framework           CompiledFramework   `json:"framework"`
-	Interfaces          CompiledInterfaces  `json:"interfaces"`
-	Checkpoint          CompiledCheckpoint  `json:"checkpoint"`
-	Extensions          []CompiledExtension `json:"extensions"`
-	Tasks               []CompiledTask      `json:"tasks"`
-	Crons               []CompiledCron      `json:"crons"`
-	RuntimeDependencies []string            `json:"runtimeDependencies"`
-	Digest              string              `json:"digest"`
-	Files               []CompiledFile      `json:"files"`
-}
-
-// CompiledInterfaces freezes authoring opt-ins into the standalone artifact.
-type CompiledInterfaces struct {
-	CLI bool `json:"cli"`
-}
-
-// CompiledTask records stable queue policy without executable or customer data.
-type CompiledTask struct {
-	Name       string `json:"name"`
-	Source     string `json:"source"`
-	Queue      string `json:"queue"`
-	MaxRetries int    `json:"maxRetries"`
-}
-
-// CompiledCron records public schedule policy while static task arguments stay
-// inside compiled source and the persisted task runtime.
-type CompiledCron struct {
-	Name     string `json:"name"`
-	Source   string `json:"source"`
-	Schedule string `json:"schedule"`
-	Timezone string `json:"timezone"`
-	Task     string `json:"task"`
-}
-
-// CompiledExtension records one extension in resolved dependency order. Extension code
-// remains inside the agent source and therefore shares its runtime and digest.
-type CompiledExtension struct {
-	Name         string   `json:"name"`
-	Version      string   `json:"version"`
-	Digest       string   `json:"digest"`
-	Requires     []string `json:"requires"`
-	Capabilities []string `json:"capabilities"`
-	Dependencies []string `json:"dependencies"`
-}
-
-// CompiledCheckpoint records the immutable authority selected while Python
-// source is compiled, allowing the Go engine to validate it without loading it.
-type CompiledCheckpoint struct {
-	Owner     string `json:"owner"`
-	Framework string `json:"framework"`
-	Schema    string `json:"schema"`
-}
-
-type CompiledFramework struct {
-	Name         string `json:"name"`
-	Mode         string `json:"mode"`
-	Distribution string `json:"distribution"`
-	Version      string `json:"version"`
-}
-
-func (f CompiledFramework) EffectiveMode() string {
-	if f.Mode == "" {
-		return "managed"
-	}
-	return f.Mode
-}
-
-type CompiledFile struct {
-	Path   string `json:"path"`
-	SHA256 string `json:"sha256"`
-	Size   int64  `json:"size"`
 }

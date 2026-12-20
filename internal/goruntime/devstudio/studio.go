@@ -1,5 +1,5 @@
 // Package devstudio builds non-executing Studio architecture projections and
-// serves local-only Studio source previews for native and Python workspaces.
+// serves local-only Studio source previews for native Harnest workspaces.
 package devstudio
 
 import (
@@ -259,17 +259,9 @@ func (s *Store) computeGenerationSnapshot() (*studioSnapshot, error) {
 	return s.currentWorkspaceProjection(nil, root)
 }
 
-// currentWorkspaceProjection inspects root live (using Python inspector for agent.py when available, else native Go).
+// currentWorkspaceProjection inspects root live using native Go workspace and IR indexing.
 func (s *Store) currentWorkspaceProjection(_ any, root string) (*studioSnapshot, error) {
 	mode := detectWorkspaceMode(root)
-	// Delegate Python-authored projects to harnest.playground_studio when a host Python interpreter is configured.
-	if isPythonProjectDir(root) && strings.TrimSpace(s.cfg.Python) != "" {
-		snap, err := s.pythonInspectWorkspace(root, mode)
-		// Return the Python AST projection when subprocess inspection succeeds; otherwise fall back to native indexing.
-		if err == nil {
-			return snap, nil
-		}
-	}
 	return buildNativeWorkspaceSnapshot(root, mode, s.cfg.Document), nil
 }
 
@@ -325,10 +317,6 @@ func resolveProjectionDocument(root string, configuredDoc *agentir.Document, dia
 	// Prefer the caller-supplied compiled IR Document of the active generation.
 	if configuredDoc != nil {
 		return configuredDoc
-	}
-	// Do not invoke LoadDeclarativeBundle on Python-rooted workspaces.
-	if isPythonProjectDir(root) {
-		return nil
 	}
 	doc, err := agentir.LoadDeclarativeBundle(root, filepath.Base(root))
 	// Record bundle load errors as diagnostics when a native workspace root (config.yaml + instructions.md/agent.go) exists.
@@ -732,7 +720,7 @@ func defaultRootDeclarationPath(root string) string {
 	if strings.TrimSpace(root) == "" {
 		return "config.yaml"
 	}
-	for _, candidate := range []string{"agent.go", "agent.py", "config.yaml", "instructions.md"} {
+	for _, candidate := range []string{"agent.go", "config.yaml", "instructions.md"} {
 		// Return the first existing regular root file.
 		if regularFileExists(filepath.Join(root, candidate)) {
 			return candidate

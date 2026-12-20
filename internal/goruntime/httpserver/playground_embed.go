@@ -3,7 +3,7 @@
 // Package httpserver embeds browser assets only in Playground-enabled launchers.
 package httpserver
 
-import playground "harnest.dev/harnest/src/harnest/_playground"
+import playground "harnest.dev/harnest/internal/playground"
 
 // init supplies the packaged UI when the caller has no filesystem override.
 func init() { embeddedPlayground = playground.Files }

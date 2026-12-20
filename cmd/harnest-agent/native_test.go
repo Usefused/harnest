@@ -1,5 +1,3 @@
-//go:build !harnest_pack
-
 // Unit tests for harnest-agent native body limits, server config merging, and IR defaults.
 package main
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {apiURL,createState,createCommands,createSlots,frameState,appearanceSelection} from '../src/harnest_builder/static/host-api.js';
+import {apiURL,createState,createCommands,createSlots,frameState,appearanceSelection} from '../../internal/studio/assets/static/host-api.js';
 
 test('transport preserves query filenames while rejecting paths outside the local API',()=>{
   const origin='http://127.0.0.1:1940';

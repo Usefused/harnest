@@ -57,7 +57,6 @@ type Config struct {
 	Editable      bool              // true under `harnest serve --reload` (v0.5.1 configured_workspace semantics)
 	EvalWorkspace string            // optional eval-suite-only writable root (v0.5.1 configured_eval_workspace)
 	Document      *agentir.Document // compiled IR of the current generation
-	Python        string            // optional host Python executable for agent.py projects ("" = unavailable)
 	MCPConnect    func(ctx context.Context, name string, spec agentir.MCPServerSpec) (MCPSession, error)
 	Logger        *slog.Logger
 }

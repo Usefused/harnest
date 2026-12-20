@@ -144,7 +144,7 @@ func buildFlagsAndReplacements(root, dir string, p Plan) ([]string, map[string]s
 	args := []string{"build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w"}
 	replaceMap := make(map[string]string)
 	if p == nil {
-		return append(args, "-tags=harnest_pack"), replaceMap, nil
+		return args, replaceMap, nil
 	}
 	source := filepath.Join(dir, "features.go")
 	if err := os.WriteFile(source, p.source(), 0600); err != nil {

@@ -171,7 +171,7 @@ func verifyRejectedYAMLEntrypointAndPluginPackage(t *testing.T) {
 
 	pkgDir := writeZeroCodeNativeAgent(t, project, "bad-pkg", "apiVersion: harnest.dev/v1alpha1\nkind: Agent\nmetadata:\n  name: bad-pkg\nspec:\n  framework:\n    name: harnest\n    package: harnest-extra>=0.1\n", "Hi\n")
 	// Confirm built-in harnest framework rejects spec.framework.package.
-	if _, err := LoadBundle(pkgDir); err == nil || !strings.Contains(err.Error(), "only for framework plugins") {
+	if _, err := LoadBundle(pkgDir); err == nil || !strings.Contains(err.Error(), "not supported for built-in framework") {
 		t.Fatalf("expected plugin-package rejection, got %v", err)
 	}
 }
@@ -194,10 +194,10 @@ func verifyRejectedPackagingAndMissingModules(t *testing.T) {
 	}
 
 	adkDir := writeAgent(t, project, "no-adk-entry", true)
-	mustWrite(t, filepath.Join(adkDir, "config.yaml"), "apiVersion: harnest.dev/v1alpha1\nkind: Agent\nmetadata:\n  name: no-adk-entry\nspec:\n  framework:\n    name: adk\n  runtime:\n    version: \"3.12\"\n    dependencyFile: pyproject.toml\n")
-	// Confirm Python frameworks keep the v0.5.1 contract: an explicit module:symbol entrypoint.
-	if _, err := LoadBundle(adkDir); err == nil || !strings.Contains(err.Error(), "module:symbol") {
-		t.Fatalf("expected missing entrypoint error for adk, got %v", err)
+	mustWrite(t, filepath.Join(adkDir, "config.yaml"), "apiVersion: harnest.dev/v1alpha1\nkind: Agent\nmetadata:\n  name: no-adk-entry\nspec:\n  framework:\n    name: adk\n")
+	// Confirm removed Python frameworks fail with a clear native-loop error.
+	if _, err := LoadBundle(adkDir); err == nil || !strings.Contains(err.Error(), "unsupported framework") {
+		t.Fatalf("expected unsupported framework error for adk, got %v", err)
 	}
 }
 
@@ -258,66 +258,15 @@ func verifyDeclarativeIRRoundTrip(t *testing.T, dir, fallbackName string) {
 	}
 }
 
-// TestPythonBundlesRejectLoopOnlySettings verifies the Python engine never silently accepts keys only the loop engine honors.
-func TestPythonBundlesRejectLoopOnlySettings(t *testing.T) {
-	cases := []struct {
-		name    string
-		extra   string
-		wantKey string
-	}{
-		{name: "packaging", extra: "  runtime:\n    version: \"3.12\"\n    dependencyFile: pyproject.toml\n    packaging: host\n", wantKey: "spec.runtime.packaging"},
-		{name: "storage", extra: "  storage:\n    sessions:\n      kind: sqlite\n", wantKey: "spec.storage"},
-		{name: "telemetry", extra: "  telemetry:\n    enabled: true\n", wantKey: "spec.telemetry"},
-		{name: "auth", extra: "  auth:\n    mode: none\n", wantKey: "spec.auth"},
-		{name: "unit target", extra: "  units:\n    rust:\n      artifact: bin/a.wasm\n      target: wasm\n", wantKey: "spec.units.rust.target"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			directory := writeAgent(t, t.TempDir(), "py-loop-only", true)
-			path := filepath.Join(directory, "config.yaml")
-			original, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			updated := string(original)
-			// Replace the runtime block when the case supplies its own, otherwise append the extra spec key.
-			if strings.HasPrefix(tc.extra, "  runtime:") {
-				updated = strings.Replace(updated, "  runtime:\n    version: \"3.12\"\n    dependencyFile: pyproject.toml\n", tc.extra, 1)
-			} else {
-				updated += tc.extra
-			}
-			mustWrite(t, path, updated)
-			_, err = LoadBundle(directory)
-			// The error must name the key and the explicit opt-in that makes it valid.
-			if err == nil || !strings.Contains(err.Error(), tc.wantKey) || !strings.Contains(err.Error(), `spec.framework.name is "harnest"`) {
-				t.Fatalf("expected loop-only rejection for %s, got %v", tc.wantKey, err)
-			}
-		})
-	}
-}
-
-// TestLoopBundleRejectsPythonAuthoredAgent verifies agent.py is an explicit error on the loop engine, with or without an entrypoint.
-func TestLoopBundleRejectsPythonAuthoredAgent(t *testing.T) {
-	const want = "does not support agent.py"
-	configYAML := "apiVersion: harnest.dev/v1alpha1\nkind: Agent\nmetadata:\n  name: py-loop\nspec:\n  framework:\n    name: harnest\n"
-	cases := map[string]string{"implicit entrypoint": configYAML, "explicit entrypoint": configYAML + "  entrypoint: agent:root_agent\n"}
-	for name, config := range cases {
-		t.Run(name, func(t *testing.T) {
-			dir := writeZeroCodeNativeAgent(t, t.TempDir(), "py-loop", config, "Hi\n")
-			mustWrite(t, filepath.Join(dir, "agent.py"), "root_agent = object()\n")
-			// Python-authored root agents are unsupported on the loop engine; tools/*.py units remain fine.
-			if _, err := LoadBundle(dir); err == nil || !strings.Contains(err.Error(), want) {
-				t.Fatalf("expected agent.py rejection, got %v", err)
-			}
-		})
-	}
-}
-
-// TestOmittedFrameworkNeverSelectsLoopEngine verifies an omitted spec.framework keeps the Python contract and error surface.
-func TestOmittedFrameworkNeverSelectsLoopEngine(t *testing.T) {
+// TestOmittedFrameworkDefaultsToLoopEngine verifies an omitted spec.framework selects the built-in Go Harnest loop engine.
+func TestOmittedFrameworkDefaultsToLoopEngine(t *testing.T) {
 	dir := writeZeroCodeNativeAgent(t, t.TempDir(), "no-framework", "apiVersion: harnest.dev/v1alpha1\nkind: Agent\nmetadata:\n  name: no-framework\nspec:\n  enabled: true\n", "Hi\n")
-	// A zero-code folder without an explicit loop selection must fail like any incomplete Python project.
-	if _, err := LoadBundle(dir); err == nil || !strings.Contains(err.Error(), "module:symbol") {
-		t.Fatalf("expected the Python entrypoint error for an omitted framework, got %v", err)
+	bundle, err := LoadBundle(dir)
+	// Confirm omitted framework names default cleanly to "harnest".
+	if err != nil {
+		t.Fatalf("expected omitted framework to default to harnest, got %v", err)
+	}
+	if bundle.Config.Spec.Framework.Name != LoopFrameworkName {
+		t.Fatalf("expected default framework %q, got %q", LoopFrameworkName, bundle.Config.Spec.Framework.Name)
 	}
 }

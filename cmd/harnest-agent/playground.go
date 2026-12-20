@@ -1,4 +1,4 @@
-//go:build !harnest_pack && (!harnest_slim || harnest_Playground)
+//go:build !harnest_slim || harnest_Playground
 
 // Harnest-agent mounts Studio and connector APIs in Playground-enabled builds.
 package main

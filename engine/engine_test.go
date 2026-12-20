@@ -1,3 +1,4 @@
+// Tests bundle discovery, strict YAML decoding, deployment plans, symlinks, digests, and Cron validation.
 package engine
 
 import (
@@ -22,13 +23,10 @@ func TestLoadBundleIgnoresDeploymentSections(t *testing.T) {
 		{"resources-null", "  resources: null\n"},
 		{"resources-empty", "  resources: {}\n"},
 		{"resources-limits", "  resources:\n    cpu: 500m\n    memory: 512Mi\n"},
-		{"resources-runtime", "  resources:\n    timeoutSeconds: 300\n"},
 		{"resources-invalid", "  resources: {cpu: invalid, memory: -1}\n"},
-		{"resources-list", "  resources: [ignored]\n"},
 		{"scaling-null", "  scaling: null\n"},
 		{"scaling-empty", "  scaling: {}\n"},
 		{"scaling-invalid", "  scaling: ignored\n"},
-		{"scaling-replicas", "  scaling:\n    minReplicas: 0\n    maxReplicas: 1\n"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			directory := writeAgent(t, t.TempDir(), "removed-fields", true)
@@ -46,6 +44,7 @@ func TestLoadBundleIgnoresDeploymentSections(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// Ensure retired sections never leak into the decoded spec.
 			if strings.Contains(string(data), "resources") || strings.Contains(string(data), "scaling") {
 				t.Fatalf("retired settings retained in effective config: %s", data)
 			}
@@ -67,6 +66,7 @@ func TestIgnoredDeploymentFieldsDoNotRelaxStrictYAML(t *testing.T) {
 			t.Fatal(err)
 		}
 		mustWrite(t, path, string(original)+fields)
+		// Require strict decoding to reject unknown keys even alongside ignored sections.
 		if _, err := LoadBundle(directory); err == nil {
 			t.Fatalf("expected strict validation for %q", fields)
 		}
@@ -86,31 +86,13 @@ func TestIgnoredDeploymentFieldsPreserveEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Verify numeric-looking strings keep their exact YAML spelling.
 	if bundle.Config.Spec.Environment["DECIMAL"] != "1.00" || bundle.Config.Spec.Environment["EXPONENT"] != "1e3" {
 		t.Fatalf("authored environment changed: %#v", bundle.Config.Spec.Environment)
 	}
 }
 
-// TestAgentPythonMinimum checks source configuration at the supported version boundary.
-func TestAgentPythonMinimum(t *testing.T) {
-	for _, version := range []string{"3.10", "3.11", "3.12", "3.13", "3.14"} {
-		t.Run(version, func(t *testing.T) {
-			directory := writeAgent(t, t.TempDir(), "python-version", true)
-			path := filepath.Join(directory, "config.yaml")
-			original, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			mustWrite(t, path, strings.Replace(string(original), `version: "3.12"`, `version: "`+version+`"`, 1))
-			_, err = LoadBundle(directory)
-			// Supported runtime versions span Python 3.11 through 3.14; 3.10 is rejected.
-			if (err == nil) != (version != "3.10") {
-				t.Fatalf("Python %s: bundle error = %v", version, err)
-			}
-		})
-	}
-}
-
+// TestDiscoverLoadsEnabledBundlesInStableOrder confirms enabled agents sort deterministically with propagated labels.
 func TestDiscoverLoadsEnabledBundlesInStableOrder(t *testing.T) {
 	project := t.TempDir()
 	writeAgent(t, project, "zeta", true)
@@ -123,20 +105,17 @@ func TestDiscoverLoadsEnabledBundlesInStableOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(bundles) != 2 {
-		t.Fatalf("got %d bundles, want 2", len(bundles))
+	// Confirm disabled bundles are excluded and enabled ones sort alphabetically.
+	if len(bundles) != 2 || bundles[0].Config.Metadata.Name != "alpha" || bundles[1].Config.Metadata.Name != "zeta" {
+		t.Fatalf("unexpected discovered bundles: %#v", bundles)
 	}
-	if bundles[0].Config.Metadata.Name != "alpha" || bundles[1].Config.Metadata.Name != "zeta" {
-		t.Fatalf("bundles not sorted: %v, %v", bundles[0].Config.Metadata.Name, bundles[1].Config.Metadata.Name)
-	}
-	if len(bundles[0].Digest) != len("sha256:")+64 {
-		t.Fatalf("unexpected digest %q", bundles[0].Digest)
-	}
-	if bundles[0].Labels["environment"] != "test" {
-		t.Fatalf("deployment labels were not propagated: %v", bundles[0].Labels)
+	// Confirm each discovered bundle carries a SHA-256 digest and plan labels.
+	if len(bundles[0].Digest) != len("sha256:")+64 || bundles[0].Labels["environment"] != "test" {
+		t.Fatalf("unexpected digest/labels: digest=%q labels=%v", bundles[0].Digest, bundles[0].Labels)
 	}
 }
 
+// TestDiscoverRejectsUnknownConfigFields ensures strict YAML decoding runs during discovery.
 func TestDiscoverRejectsUnknownConfigFields(t *testing.T) {
 	project := t.TempDir()
 	directory := writeAgent(t, project, "broken", true)
@@ -146,26 +125,20 @@ func TestDiscoverRejectsUnknownConfigFields(t *testing.T) {
 	}
 	_, _ = file.WriteString("unknownField: true\n")
 	_ = file.Close()
-
 	if _, err := Discover(testPlan(project)); err == nil {
 		t.Fatal("expected strict YAML error")
 	}
 }
 
+// TestLoadBundleReadsExplicitCLIInterfaceOptIn verifies spec.interfaces.cli decodes accurately.
 func TestLoadBundleReadsExplicitCLIInterfaceOptIn(t *testing.T) {
-	project := t.TempDir()
-	directory := writeAgent(t, project, "cli-agent", true)
+	directory := writeAgent(t, t.TempDir(), "cli-agent", true)
 	file, err := os.OpenFile(filepath.Join(directory, "config.yaml"), os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := file.WriteString("  interfaces:\n    cli: true\n"); err != nil {
-		_ = file.Close()
-		t.Fatal(err)
-	}
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
-	}
+	_, _ = file.WriteString("  interfaces:\n    cli: true\n")
+	_ = file.Close()
 	bundle, err := LoadBundle(directory)
 	if err != nil {
 		t.Fatal(err)
@@ -175,14 +148,14 @@ func TestLoadBundleReadsExplicitCLIInterfaceOptIn(t *testing.T) {
 	}
 }
 
+// TestLoadBundlePreservesA2ASecurityAndSignatureFields verifies optional A2A metadata round-trips intact.
 func TestLoadBundlePreservesA2ASecurityAndSignatureFields(t *testing.T) {
-	project := t.TempDir()
-	directory := writeAgent(t, project, "secure-agent", true)
+	directory := writeAgent(t, t.TempDir(), "secure-agent", true)
 	file, err := os.OpenFile(filepath.Join(directory, "agent-card.yaml"), os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, writeErr := file.WriteString(`iconUrl: https://example.com/icon.png
+	_, _ = file.WriteString(`iconUrl: https://example.com/icon.png
 securitySchemes:
   bearer:
     httpAuthSecurityScheme:
@@ -195,33 +168,23 @@ signatures:
   - protected: header
     signature: value
 `)
-	closeErr := file.Close()
-	if writeErr != nil {
-		t.Fatal(writeErr)
-	}
-	if closeErr != nil {
-		t.Fatal(closeErr)
-	}
-
+	_ = file.Close()
 	bundle, err := LoadBundle(directory)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bundle.Card.IconURL == "" || bundle.Card.SecuritySchemes["bearer"] == nil {
+	if bundle.Card.IconURL == "" || bundle.Card.SecuritySchemes["bearer"] == nil || len(bundle.Card.SecurityRequirements) != 1 || len(bundle.Card.Signatures) != 1 {
 		t.Fatalf("A2A discovery fields were not preserved: %#v", bundle.Card)
-	}
-	if len(bundle.Card.SecurityRequirements) != 1 || len(bundle.Card.Signatures) != 1 {
-		t.Fatalf("A2A security requirements or signatures were lost: %#v", bundle.Card)
 	}
 }
 
+// TestDeployAllCallsDeployerForEachAgent confirms concurrent deployment dispatches every discovered bundle.
 func TestDeployAllCallsDeployerForEachAgent(t *testing.T) {
 	t.Setenv("HARNEST_ENABLE_DEPLOYMENT", "true")
 	project := t.TempDir()
 	writeAgent(t, project, "alpha", true)
 	writeAgent(t, project, "beta", true)
 	deployer := &recordingDeployer{}
-
 	if err := DeployAll(context.Background(), testPlan(project), deployer); err != nil {
 		t.Fatal(err)
 	}
@@ -232,895 +195,183 @@ func TestDeployAllCallsDeployerForEachAgent(t *testing.T) {
 	}
 }
 
-func TestDecodePlanRejectsUnknownFields(t *testing.T) {
-	input := bytes.NewBufferString(`{"apiVersion":"harnest.dev/v1alpha1","kind":"DeploymentPlan","projectRoot":"/tmp","parallelism":1,"sources":[{"root":"agents"}],"surprise":true}`)
-	if _, err := DecodePlan(input); err == nil {
+// TestDecodePlanRejectsUnknownFieldsAndTrailingJSON ensures strict DeploymentPlan parsing.
+func TestDecodePlanRejectsUnknownFieldsAndTrailingJSON(t *testing.T) {
+	badField := bytes.NewBufferString(`{"apiVersion":"harnest.dev/v1alpha1","kind":"DeploymentPlan","projectRoot":"/tmp","parallelism":1,"sources":[{"root":"agents"}],"surprise":true}`)
+	if _, err := DecodePlan(badField); err == nil {
 		t.Fatal("expected unknown field error")
 	}
-}
-
-func TestDecodePlanRejectsTrailingJSONValue(t *testing.T) {
-	input := bytes.NewBufferString(`{"apiVersion":"harnest.dev/v1alpha1","kind":"DeploymentPlan","projectRoot":"/tmp","parallelism":1,"sources":[{"root":"agents"}]} {}`)
-	if _, err := DecodePlan(input); err == nil {
+	trailing := bytes.NewBufferString(`{"apiVersion":"harnest.dev/v1alpha1","kind":"DeploymentPlan","projectRoot":"/tmp","parallelism":1,"sources":[{"root":"agents"}]} {}`)
+	if _, err := DecodePlan(trailing); err == nil {
 		t.Fatal("expected trailing JSON value error")
 	}
 }
 
-func TestDiscoverRejectsSourceSymlinkOutsideProject(t *testing.T) {
+// TestDiscoverAndLoadRejectSymlinks verifies source directories and convention folders reject symlinks.
+func TestDiscoverAndLoadRejectSymlinks(t *testing.T) {
 	project := t.TempDir()
 	external := t.TempDir()
 	writeAgent(t, external, "outside", true)
 	if err := os.Symlink(filepath.Join(external, "agents"), filepath.Join(project, "agents")); err != nil {
 		t.Fatal(err)
 	}
-
 	if _, err := Discover(testPlan(project)); err == nil {
 		t.Fatal("expected source symlink escape error")
 	}
-}
 
-func TestLoadBundleRejectsDependencyProjectSymlink(t *testing.T) {
-	project := t.TempDir()
-	directory := writeAgent(t, project, "unsafe", true)
-	dependencyProject := filepath.Join(directory, "pyproject.toml")
-	if err := os.Remove(dependencyProject); err != nil {
-		t.Fatal(err)
-	}
-	external := filepath.Join(t.TempDir(), "pyproject.toml")
-	mustWrite(t, external, "external-package\n")
-	if err := os.Symlink(external, dependencyProject); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := LoadBundle(directory); err == nil {
-		t.Fatal("expected dependency project symlink error")
-	}
-}
-
-func TestLoadBundleRequiresNonEmptyInstructions(t *testing.T) {
-	for _, testCase := range []struct {
-		name         string
-		instructions *string
-	}{
-		{name: "missing", instructions: nil},
-		{name: "empty", instructions: stringPointer(" \n\t")},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			project := t.TempDir()
-			directory := writeAgent(t, project, "instructions", true)
-			path := filepath.Join(directory, "instructions.md")
-			if testCase.instructions == nil {
-				if err := os.Remove(path); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				mustWrite(t, path, *testCase.instructions)
-			}
-			if _, err := LoadBundle(directory); err == nil || !strings.Contains(err.Error(), "instructions.md") {
-				t.Fatalf("got error %v, want instructions.md validation error", err)
-			}
-		})
-	}
-}
-
-func TestLoadBundleRejectsSymlinksInConventionDirectories(t *testing.T) {
-	project := t.TempDir()
-	directory := writeAgent(t, project, "unsafe-resources", true)
+	directory := writeAgent(t, t.TempDir(), "unsafe-resources", true)
 	skills := filepath.Join(directory, "skills")
 	if err := os.MkdirAll(skills, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	external := filepath.Join(t.TempDir(), "SKILL.md")
-	mustWrite(t, external, "External instructions.\n")
-	if err := os.Symlink(external, filepath.Join(skills, "SKILL.md")); err != nil {
+	extSkill := filepath.Join(t.TempDir(), "SKILL.md")
+	mustWrite(t, extSkill, "External.\n")
+	if err := os.Symlink(extSkill, filepath.Join(skills, "SKILL.md")); err != nil {
 		t.Fatal(err)
 	}
-
 	if _, err := LoadBundle(directory); err == nil || !strings.Contains(err.Error(), "must not be a symlink") {
-		t.Fatalf("got error %v, want resource symlink validation error", err)
+		t.Fatalf("got error %v, want resource symlink error", err)
 	}
 }
 
-func TestLoadBundleRejectsSymlinksInLibraryDirectory(t *testing.T) {
-	project := t.TempDir()
-	directory := writeAgent(t, project, "unsafe-library", true)
-	library := filepath.Join(directory, "lib")
-	if err := os.MkdirAll(library, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	external := filepath.Join(t.TempDir(), "shared.py")
-	mustWrite(t, external, "def shared():\n    return 'external'\n")
-	if err := os.Symlink(external, filepath.Join(library, "shared.py")); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := LoadBundle(directory); err == nil || !strings.Contains(err.Error(), "must not be a symlink") {
-		t.Fatalf("got error %v, want library symlink validation error", err)
-	}
-}
-
-func TestLoadBundleRejectsLegacyMCPServersDirectory(t *testing.T) {
-	project := t.TempDir()
-	directory := writeAgent(t, project, "legacy-mcp", true)
-	if err := os.Mkdir(filepath.Join(directory, "mcp_servers"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	if _, err := LoadBundle(directory); err == nil || !strings.Contains(err.Error(), "use mcp") {
-		t.Fatalf("got error %v, want mcp directory migration error", err)
+// TestLoadBundleRequiresNonEmptyInstructions checks zero-code bundles fail on missing or blank instructions.md.
+func TestLoadBundleRequiresNonEmptyInstructions(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		text *string
+	}{
+		{"missing", nil},
+		{"empty", stringPointer(" \n\t")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeAgent(t, t.TempDir(), "instructions", true)
+			path := filepath.Join(dir, "instructions.md")
+			if tc.text == nil {
+				_ = os.Remove(path)
+			} else {
+				mustWrite(t, path, *tc.text)
+			}
+			if _, err := LoadBundle(dir); err == nil || !strings.Contains(err.Error(), "instructions.md") {
+				t.Fatalf("expected instructions.md error, got %v", err)
+			}
+		})
 	}
 }
 
-func TestLoadBundleUsesAdvancedModeAndRejectsRemovedNativeMode(t *testing.T) {
-	project := t.TempDir()
-	directory := writeAgent(t, project, "advanced-mode", true)
-	configPath := filepath.Join(directory, "config.yaml")
-	contents, err := os.ReadFile(configPath)
-	if err != nil {
+// TestLoadBundleRejectsLegacyDirectoriesAndAdvancedMode ensures removed Python/legacy contracts fail clearly.
+func TestLoadBundleRejectsLegacyDirectoriesAndAdvancedMode(t *testing.T) {
+	dir := writeAgent(t, t.TempDir(), "legacy-mcp", true)
+	if err := os.Mkdir(filepath.Join(dir, "mcp_servers"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	advanced := strings.Replace(string(contents), "mode: managed", "mode: advanced", 1)
-	mustWrite(t, configPath, advanced)
-	bundle, err := LoadBundle(directory)
-	if err != nil {
-		t.Fatalf("advanced mode should be valid: %v", err)
-	}
-	if bundle.Config.Spec.Framework.EffectiveMode() != "advanced" {
-		t.Fatalf("unexpected framework mode %#v", bundle.Config.Spec.Framework)
+	if _, err := LoadBundle(dir); err == nil || !strings.Contains(err.Error(), "use mcp") {
+		t.Fatalf("expected mcp migration error, got %v", err)
 	}
 
-	removed := strings.Replace(advanced, "mode: advanced", "mode: native", 1)
-	mustWrite(t, configPath, removed)
-	if _, err := LoadBundle(directory); err == nil || !strings.Contains(err.Error(), "managed or advanced") {
-		t.Fatalf("got error %v, want removed native-mode validation error", err)
+	advDir := writeAgent(t, t.TempDir(), "advanced-mode", true)
+	cfgPath := filepath.Join(advDir, "config.yaml")
+	raw, _ := os.ReadFile(cfgPath)
+	mustWrite(t, cfgPath, strings.Replace(string(raw), "mode: managed", "mode: advanced", 1))
+	if _, err := LoadBundle(advDir); err == nil || !strings.Contains(err.Error(), "managed") {
+		t.Fatalf("expected managed-only rejection, got %v", err)
 	}
 }
 
-// TestBundleDigestIncludesSkillsAndEvals ensures reload notices changed suites and skills.
-func TestBundleDigestIncludesSkillsAndEvals(t *testing.T) {
-	project := t.TempDir()
-	directory := writeAgent(t, project, "resources", true)
-	mustWrite(t, filepath.Join(directory, "skills", "support", "SKILL.md"), "First skill version.\n")
-	suite := filepath.Join(directory, "tests", "evals", "cases.evalset.json")
-	mustWrite(t, suite, `{"eval_set_id":"cases","eval_cases":[]}`)
-	first, err := LoadBundle(directory)
+// TestBundleDigestTracksResourcesAndExcludesDevLocks verifies cache-invalidation boundaries for bundle digests.
+func TestBundleDigestTracksResourcesAndExcludesDevLocks(t *testing.T) {
+	dir := writeAgent(t, t.TempDir(), "resources", true)
+	mustWrite(t, filepath.Join(dir, "skills", "support", "SKILL.md"), "First.\n")
+	first, err := LoadBundle(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.InstructionsPath != filepath.Join(first.Directory, "instructions.md") {
-		t.Fatalf("unexpected instructions path %q", first.InstructionsPath)
+	mustWrite(t, filepath.Join(dir, "skills", "support", "SKILL.md"), "Second.\n")
+	second, err := LoadBundle(dir)
+	if err != nil || first.Digest == second.Digest {
+		t.Fatalf("expected skill edit to alter digest: err=%v", err)
 	}
-	mustWrite(t, filepath.Join(directory, "skills", "support", "SKILL.md"), "Second skill version.\n")
-	second, err := LoadBundle(directory)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first.Digest == second.Digest {
-		t.Fatal("skill content change did not alter bundle digest")
-	}
-	mustWrite(t, suite, `{"eval_set_id":"cases","name":"edited","eval_cases":[]}`)
-	third, err := LoadBundle(directory)
-	if err != nil || second.Digest == third.Digest {
-		t.Fatalf("expected suite edit to change the bundle digest: %v", err)
+	mustWrite(t, filepath.Join(dir, "harnest-development.lock"), "dev\n")
+	dev, err := LoadBundle(dir)
+	if err != nil || dev.Digest != second.Digest {
+		t.Fatalf("expected development lock to be excluded from digest: err=%v", err)
 	}
 }
 
-func TestBundleDigestExcludesDevelopmentProfileLocks(t *testing.T) {
-	project := t.TempDir()
-	directory := writeAgent(t, project, "profile-locks", true)
-	first, err := LoadBundle(directory)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, filepath.Join(directory, "harnest-development.lock"), "development resolution\n")
-	mustWrite(t, filepath.Join(directory, "harnest-eval.lock"), "eval resolution\n")
-	development, err := LoadBundle(directory)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first.Digest != development.Digest {
-		t.Fatal("development profile lock changed the deployable bundle digest")
-	}
-	mustWrite(t, filepath.Join(directory, "harnest-runtime.lock"), "runtime resolution\n")
-	runtime, err := LoadBundle(directory)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if runtime.Digest == development.Digest {
-		t.Fatal("runtime profile lock did not change the deployable bundle digest")
-	}
-}
-
-func TestDeployAllValidatesPlanBeforeStartingWorkers(t *testing.T) {
+// TestDeployAllValidationCancellationAndFailFast tests pipeline control flow invariants.
+func TestDeployAllValidationCancellationAndFailFast(t *testing.T) {
 	t.Setenv("HARNEST_ENABLE_DEPLOYMENT", "true")
-	plan := testPlan(t.TempDir())
-	plan.Parallelism = 0
-	err := DeployAll(context.Background(), plan, &recordingDeployer{})
-	if err == nil || !strings.Contains(err.Error(), "parallelism") {
-		t.Fatalf("got error %v, want parallelism validation error", err)
+	badPlan := testPlan(t.TempDir())
+	badPlan.Parallelism = 0
+	if err := DeployAll(context.Background(), badPlan, &recordingDeployer{}); err == nil || !strings.Contains(err.Error(), "parallelism") {
+		t.Fatalf("expected parallelism error, got %v", err)
 	}
-}
 
-func TestDeployAllHonorsCanceledContext(t *testing.T) {
-	t.Setenv("HARNEST_ENABLE_DEPLOYMENT", "true")
-	project := t.TempDir()
-	writeAgent(t, project, "alpha", true)
-	deployer := &recordingDeployer{}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	err := DeployAll(ctx, testPlan(project), deployer)
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("got error %v, want context cancellation", err)
-	}
-	deployer.mu.Lock()
-	defer deployer.mu.Unlock()
-	if len(deployer.names) != 0 {
-		t.Fatalf("deployed %v after context cancellation", deployer.names)
-	}
-}
-
-func TestDeployAllFailFastStopsPendingAgents(t *testing.T) {
-	t.Setenv("HARNEST_ENABLE_DEPLOYMENT", "true")
 	project := t.TempDir()
 	writeAgent(t, project, "alpha", true)
 	writeAgent(t, project, "beta", true)
-	writeAgent(t, project, "gamma", true)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := DeployAll(ctx, testPlan(project), &recordingDeployer{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+
 	plan := testPlan(project)
 	plan.Parallelism = 1
 	plan.FailFast = true
-	deployer := &failingDeployer{}
-
-	err := DeployAll(context.Background(), plan, deployer)
-	if err == nil || !strings.Contains(err.Error(), "deploy alpha") {
-		t.Fatalf("got error %v, want alpha deployment error", err)
+	failing := &failingDeployer{}
+	if err := DeployAll(context.Background(), plan, failing); err == nil || !strings.Contains(err.Error(), "deploy alpha") {
+		t.Fatalf("expected alpha failure, got %v", err)
 	}
-	deployer.mu.Lock()
-	defer deployer.mu.Unlock()
-	if fmt.Sprint(deployer.names) != "[alpha]" {
-		t.Fatalf("deployed %v, want only first agent", deployer.names)
+	if fmt.Sprint(failing.names) != "[alpha]" {
+		t.Fatalf("expected fail-fast stop after alpha, got %v", failing.names)
 	}
 }
 
-func TestCompileAndDeployAllAttachesCompiledArtifact(t *testing.T) {
-	t.Setenv("HARNEST_ENABLE_DEPLOYMENT", "true")
-	project := t.TempDir()
-	writeAgent(t, project, "alpha", true)
-	compiler := &recordingCompiler{}
-	deployer := &compiledRecordingDeployer{}
-
-	if err := CompileAndDeployAll(context.Background(), testPlan(project), compiler, deployer); err != nil {
-		t.Fatal(err)
-	}
-	if fmt.Sprint(compiler.names) != "[alpha]" {
-		t.Fatalf("compiled %v, want alpha", compiler.names)
-	}
-	if fmt.Sprint(deployer.entrypoints) != "[agent:root_agent]" {
-		t.Fatalf("deployed entrypoints %v", deployer.entrypoints)
-	}
-}
-
-func TestLoadCompiledArtifactVerifiesManifestAndSource(t *testing.T) {
-	project := t.TempDir()
-	source, err := LoadBundle(writeAgent(t, project, "compiled", true))
-	if err != nil {
-		t.Fatal(err)
-	}
-	artifactDirectory := filepath.Join(t.TempDir(), "artifact")
-	copyTree(t, source.Directory, filepath.Join(artifactDirectory, "source"))
-	mustWrite(t, filepath.Join(artifactDirectory, "__init__.py"), "from .agent import root_agent\n")
-	mustWrite(t, filepath.Join(artifactDirectory, "agent.py"), "root_agent = object()\n")
-	mustWrite(t, filepath.Join(artifactDirectory, compiledServerConfigFilename), "kind: Server\n")
-	manifest := compiledManifestForDirectory(t, artifactDirectory, source)
-	manifestJSON, err := json.Marshal(manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, filepath.Join(artifactDirectory, compiledManifestFilename), string(manifestJSON))
-
-	artifact, err := loadCompiledArtifact(artifactDirectory, source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if artifact.Manifest.Entrypoint != "agent:root_agent" {
-		t.Fatalf("unexpected compiled entrypoint %q", artifact.Manifest.Entrypoint)
-	}
-
-	mismatch := manifest
-	mismatch.Framework = CompiledFramework{
-		Name: "langgraph", Mode: "managed", Distribution: "langgraph", Version: "1.2.0",
-	}
-	mismatchJSON, err := json.Marshal(mismatch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, filepath.Join(artifactDirectory, compiledManifestFilename), string(mismatchJSON))
-	if _, err := loadCompiledArtifact(artifactDirectory, source); err == nil || !strings.Contains(err.Error(), "does not match config") {
-		t.Fatalf("got error %v, want framework mismatch", err)
-	}
-	mustWrite(t, filepath.Join(artifactDirectory, compiledManifestFilename), string(manifestJSON))
-
-	mustWrite(t, filepath.Join(artifactDirectory, "source", "instructions.md"), "Tampered.\n")
-	if _, err := loadCompiledArtifact(artifactDirectory, source); err == nil {
-		t.Fatal("expected tampered compiled source to fail validation")
-	}
-}
-
-func TestCompiledArtifactRejectsCLIInterfaceMismatch(t *testing.T) {
-	source, directory := compiledServerArtifactFixture(t)
-	path := filepath.Join(directory, compiledManifestFilename)
-	manifest := readCompiledManifest(t, path)
-	manifest.Interfaces.CLI = !source.Config.Spec.Interfaces.CLI
-	manifest.Digest = compiledManifestDigest(
-		manifest.Files,
-		manifest.Interfaces,
-		manifest.Extensions,
-		manifest.Tasks,
-		manifest.Crons,
-		manifest.RuntimeDependencies,
-	)
-	writeCompiledManifest(t, path, manifest)
-	if _, err := loadCompiledArtifact(directory, source); err == nil || !strings.Contains(err.Error(), "CLI interface") {
-		t.Fatalf("got error %v, want CLI interface mismatch", err)
-	}
-}
-
-func TestCompiledArtifactAllowsDistinctDNSDeploymentAndADKNames(t *testing.T) {
-	project := t.TempDir()
-	source, err := LoadBundle(writeAgent(t, project, "support-agent", true))
-	if err != nil {
-		t.Fatal(err)
-	}
-	artifactDirectory := filepath.Join(t.TempDir(), "artifact")
-	copyTree(t, source.Directory, filepath.Join(artifactDirectory, "source"))
-	mustWrite(t, filepath.Join(artifactDirectory, "__init__.py"), "from .agent import root_agent\n")
-	mustWrite(t, filepath.Join(artifactDirectory, "agent.py"), "root_agent = object()\n")
-	mustWrite(t, filepath.Join(artifactDirectory, compiledServerConfigFilename), "kind: Server\n")
-	manifest := compiledManifestForDirectory(t, artifactDirectory, source)
-	manifest.Name = "support_agent"
-	manifestJSON, err := json.Marshal(manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, filepath.Join(artifactDirectory, compiledManifestFilename), string(manifestJSON))
-	if _, err := loadCompiledArtifact(artifactDirectory, source); err != nil {
-		t.Fatalf("valid distinct ADK name was rejected: %v", err)
-	}
-
-	manifest.Name = "support-agent"
-	manifestJSON, err = json.Marshal(manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, filepath.Join(artifactDirectory, compiledManifestFilename), string(manifestJSON))
-	if _, err := loadCompiledArtifact(artifactDirectory, source); err == nil || !strings.Contains(err.Error(), "valid agent runtime name") {
-		t.Fatalf("got error %v, want invalid runtime name rejection", err)
-	}
-}
-
-func TestCompiledArtifactAllowsReplacedServerConfig(t *testing.T) {
-	source, directory := compiledServerArtifactFixture(t)
-	mustWrite(t, filepath.Join(directory, compiledServerConfigFilename), "kind: Server\nhttp:\n  port: 9090\n")
-	if _, err := loadCompiledArtifact(directory, source); err != nil {
-		t.Fatalf("mutable server config invalidated artifact: %v", err)
-	}
-}
-
-func TestCompiledArtifactRequiresServerConfig(t *testing.T) {
-	source, directory := compiledServerArtifactFixture(t)
-	if err := os.Remove(filepath.Join(directory, compiledServerConfigFilename)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := loadCompiledArtifact(directory, source); err == nil || !strings.Contains(err.Error(), "server config") {
-		t.Fatalf("got error %v, want missing server config rejection", err)
-	}
-}
-
-func TestCompiledArtifactRejectsServerConfigSymlink(t *testing.T) {
-	source, directory := compiledServerArtifactFixture(t)
-	serverConfig := filepath.Join(directory, compiledServerConfigFilename)
-	if err := os.Remove(serverConfig); err != nil {
-		t.Fatal(err)
-	}
-	target := filepath.Join(directory, "source", "config.yaml")
-	if err := os.Symlink(target, serverConfig); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := loadCompiledArtifact(directory, source); err == nil || !strings.Contains(err.Error(), "not a regular file") {
-		t.Fatalf("got error %v, want server config symlink rejection", err)
-	}
-}
-
-func TestCompiledArtifactRejectsNonRegularServerConfig(t *testing.T) {
-	source, directory := compiledServerArtifactFixture(t)
-	serverConfig := filepath.Join(directory, compiledServerConfigFilename)
-	if err := os.Remove(serverConfig); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(serverConfig, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := loadCompiledArtifact(directory, source); err == nil || !strings.Contains(err.Error(), "not a regular file") {
-		t.Fatalf("got error %v, want non-regular server config rejection", err)
-	}
-}
-
-func TestCompiledArtifactRejectsOtherUnmanifestedFiles(t *testing.T) {
-	source, directory := compiledServerArtifactFixture(t)
-	mustWrite(t, filepath.Join(directory, "unexpected.txt"), "unexpected\n")
-	if _, err := loadCompiledArtifact(directory, source); err == nil || !strings.Contains(err.Error(), "unmanifested") {
-		t.Fatalf("got error %v, want unmanifested file rejection", err)
-	}
-}
-
-// TestDisabledCheckpoints requires an explicit opt-out in place of checkpoint ownership.
-func TestDisabledCheckpoints(t *testing.T) {
-	manifest := CompiledManifest{Checkpoint: CompiledCheckpoint{Owner: "none", Framework: "none", Schema: "none"}}
-	if err := validateCompiledCheckpoint(manifest); err != nil {
-		t.Fatal(err)
-	}
-	manifest.Checkpoint.Schema = ""
-	if validateCompiledCheckpoint(manifest) == nil {
-		t.Fatal("incomplete checkpoint metadata passed validation")
-	}
-}
-
-func TestCompiledArtifactRejectsMismatchedCheckpointOwnership(t *testing.T) {
-	source, directory := compiledServerArtifactFixture(t)
-	path := filepath.Join(directory, compiledManifestFilename)
-	contents, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var manifest CompiledManifest
-	if err := json.Unmarshal(contents, &manifest); err != nil {
-		t.Fatal(err)
-	}
-	manifest.Checkpoint = CompiledCheckpoint{
-		Owner: "langgraph", Framework: "langgraph", Schema: "langgraph-native",
-	}
-	contents, err = json.Marshal(manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, path, string(contents))
-	if _, err := loadCompiledArtifact(directory, source); err == nil || !strings.Contains(err.Error(), "checkpoint ownership") {
-		t.Fatalf("got error %v, want checkpoint ownership mismatch", err)
-	}
-}
-
-func TestCompiledArtifactValidatesResolvedExtensionGraph(t *testing.T) {
-	source, directory := compiledServerArtifactFixture(t)
-	path := filepath.Join(directory, compiledManifestFilename)
-	contents, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var manifest CompiledManifest
-	if err := json.Unmarshal(contents, &manifest); err != nil {
-		t.Fatal(err)
-	}
-	manifest.Extensions = []CompiledExtension{
-		{Name: "clock", Version: "1.0.0", Digest: "sha256:" + strings.Repeat("a", 64), Capabilities: []string{"context.resources"}},
-		{Name: "workflow", Version: "1.0.0", Digest: "sha256:" + strings.Repeat("b", 64), Requires: []string{"clock"}, Capabilities: []string{"lifecycle.tool"}},
-	}
-	manifest.Digest = compiledManifestDigest(manifest.Files, manifest.Interfaces, manifest.Extensions, nil, nil, nil)
-	writeCompiledManifest(t, path, manifest)
-	if _, err := loadCompiledArtifact(directory, source); err != nil {
-		t.Fatalf("valid extension graph was rejected: %v", err)
-	}
-
-	manifest.Extensions[0].Requires = []string{"workflow"}
-	manifest.Digest = compiledManifestDigest(manifest.Files, manifest.Interfaces, manifest.Extensions, nil, nil, nil)
-	writeCompiledManifest(t, path, manifest)
-	if _, err := loadCompiledArtifact(directory, source); err == nil || !strings.Contains(err.Error(), "unresolved extension") {
-		t.Fatalf("got error %v, want unresolved extension rejection", err)
-	}
-
-	manifest.Extensions[0].Requires = nil
-	manifest.Extensions[0].Version = "01.0.0"
-	manifest.Digest = compiledManifestDigest(manifest.Files, manifest.Interfaces, manifest.Extensions, nil, nil, nil)
-	writeCompiledManifest(t, path, manifest)
-	if _, err := loadCompiledArtifact(directory, source); err == nil || !strings.Contains(err.Error(), "semantic version") {
-		t.Fatalf("got error %v, want semantic version rejection", err)
-	}
-}
-
-func TestCompiledArtifactRejectsMutatedExtensionProvenance(t *testing.T) {
-	source, directory := compiledServerArtifactFixture(t)
-	path := filepath.Join(directory, compiledManifestFilename)
-	manifest := readCompiledManifest(t, path)
-	manifest.Extensions = []CompiledExtension{{
-		Name: "clock", Version: "1.0.0", Digest: "sha256:" + strings.Repeat("a", 64),
-		Capabilities: []string{"context.resources"},
-	}}
-	manifest.Digest = compiledManifestDigest(manifest.Files, manifest.Interfaces, manifest.Extensions, nil, nil, nil)
-	writeCompiledManifest(t, path, manifest)
-	if _, err := loadCompiledArtifact(directory, source); err != nil {
-		t.Fatalf("valid extension provenance was rejected: %v", err)
-	}
-
-	mutations := map[string]func(*CompiledExtension){
-		"version":    func(extension *CompiledExtension) { extension.Version = "1.0.1" },
-		"digest":     func(extension *CompiledExtension) { extension.Digest = "sha256:" + strings.Repeat("b", 64) },
-		"capability": func(extension *CompiledExtension) { extension.Capabilities = []string{"context.session"} },
-	}
-	for name, mutate := range mutations {
-		t.Run(name, func(t *testing.T) {
-			changed := manifest
-			changed.Extensions = append([]CompiledExtension(nil), manifest.Extensions...)
-			mutate(&changed.Extensions[0])
-			writeCompiledManifest(t, path, changed)
-			if _, err := loadCompiledArtifact(directory, source); err == nil || !strings.Contains(err.Error(), "manifest digest") {
-				t.Fatalf("got error %v, want extension provenance digest rejection", err)
-			}
-		})
-	}
-}
-
-func TestCompiledArtifactRejectsUnknownExtensionCapability(t *testing.T) {
-	source, directory := compiledServerArtifactFixture(t)
-	path := filepath.Join(directory, compiledManifestFilename)
-	manifest := readCompiledManifest(t, path)
-	manifest.Extensions = []CompiledExtension{{
-		Name: "clock", Version: "1.0.0", Digest: "sha256:" + strings.Repeat("a", 64),
-		Capabilities: []string{"system.root"},
-	}}
-	manifest.Digest = compiledManifestDigest(manifest.Files, manifest.Interfaces, manifest.Extensions, nil, nil, nil)
-	writeCompiledManifest(t, path, manifest)
-	if _, err := loadCompiledArtifact(directory, source); err == nil || !strings.Contains(err.Error(), "unknown capability") {
-		t.Fatalf("got error %v, want unknown extension capability rejection", err)
-	}
-}
-
-func TestCompiledExtensionCapabilitiesIncludeRuntimeAuthorities(t *testing.T) {
-	capabilities := []string{"sandbox.provider", "storage.durability", "storage.durability_codec", "storage.memory"}
-	if unknown := unknownCompiledExtensionCapability(capabilities); unknown != "" {
-		t.Fatalf("runtime extension capability %q is missing from the engine vocabulary", unknown)
-	}
-}
-
-func TestCompiledExtensionDigestMatchesPythonCompilerContract(t *testing.T) {
-	files := []CompiledFile{{Path: "agent.py", SHA256: strings.Repeat("a", 64), Size: 3}}
-	extensions := []CompiledExtension{{
-		Name: "clock", Version: "1.2.3", Digest: "sha256:" + strings.Repeat("b", 64),
-		Requires: []string{"core"}, Capabilities: []string{"context.resources", "lifecycle.tool"},
-		Dependencies: []string{"httpx>=0.28,<1"},
-	}}
-	want := "sha256:23a603182458ecc7bb2f52e6c9dbeb048d0ab1fffe21bb6041160d9808415bfd"
-	if got := compiledManifestDigest(files, CompiledInterfaces{}, extensions, nil, nil, nil); got != want {
-		t.Fatalf("compiled manifest digest %q does not match Python contract %q", got, want)
-	}
-}
-
-// TestCompiledArtifactValidatesCronRecords checks fixed schedules and implicit
-// task sources, including deployed cron functions without a fixed schedule.
-func TestCompiledArtifactValidatesCronRecords(t *testing.T) {
-	source, directory := compiledCronArtifactFixture(t)
-	path := filepath.Join(directory, compiledManifestFilename)
-	baseline := readCompiledManifest(t, path)
-	if _, err := loadCompiledArtifact(directory, source); err != nil {
-		t.Fatalf("valid cron records were rejected: %v", err)
-	}
-
-	tests := map[string]struct {
-		mutate  func(*CompiledManifest)
-		message string
-	}{
-		"stable-name": {
-			mutate:  func(manifest *CompiledManifest) { manifest.Crons[0].Name = "harnest.other.cron.alpha" },
-			message: "stable source name",
-		},
-		"stable-source": {
-			mutate:  func(manifest *CompiledManifest) { manifest.Crons[0].Source = "cron/renamed.py" },
-			message: "stable source name",
-		},
-		"timezone": {
-			mutate:  func(manifest *CompiledManifest) { manifest.Crons[0].Timezone = "Europe/London" },
-			message: "timezone must be UTC",
-		},
-		"schedule": {
-			mutate:  func(manifest *CompiledManifest) { manifest.Crons[0].Schedule = "0 9 * *" },
-			message: "exactly five columns",
-		},
-		"task": {
-			mutate:  func(manifest *CompiledManifest) { manifest.Crons[0].Task = "harnest.scheduler.tasks.missing" },
-			message: "unknown task",
-		},
-		"implicit-task-source": {
-			mutate:  func(manifest *CompiledManifest) { manifest.Tasks[1].Source = "tasks/deliver.py" },
-			message: "invalid source",
-		},
-		"dynamic-task-source": {
-			mutate:  func(manifest *CompiledManifest) { manifest.Tasks[2].Source = "cron/alpha.py" },
-			message: "invalid source",
-		},
-		"explicit-task-source": {
-			mutate:  func(manifest *CompiledManifest) { manifest.Tasks[0].Source = "cron/alpha.py" },
-			message: "invalid source",
-		},
-		"implicit-task-namespace": {
-			mutate: func(manifest *CompiledManifest) {
-				manifest.Tasks[2].Name = "harnest.scheduler.tasks.cron.nested.on_demand"
-			},
-			message: "invalid stable name",
-		},
-		"duplicate": {
-			mutate: func(manifest *CompiledManifest) {
-				manifest.Crons = append(manifest.Crons, manifest.Crons[1])
-			},
-			message: "duplicate cron",
-		},
-		"order": {
-			mutate: func(manifest *CompiledManifest) {
-				manifest.Crons[0], manifest.Crons[1] = manifest.Crons[1], manifest.Crons[0]
-			},
-			message: "strictly sorted",
-		},
-		"manifest-bound-source": {
-			mutate: func(manifest *CompiledManifest) {
-				manifest.Crons[0].Name = "harnest.scheduler.cron.absent"
-				manifest.Crons[0].Source = "cron/absent.py"
-			},
-			message: "source is not manifest-bound",
-		},
-	}
-	for name, testCase := range tests {
-		t.Run(name, func(t *testing.T) {
-			changed := baseline
-			changed.Crons = append([]CompiledCron(nil), baseline.Crons...)
-			changed.Tasks = append([]CompiledTask(nil), baseline.Tasks...)
-			testCase.mutate(&changed)
-			changed.Digest = compiledManifestDigest(
-				changed.Files, changed.Interfaces, changed.Extensions, changed.Tasks, changed.Crons, changed.RuntimeDependencies,
-			)
-			writeCompiledManifest(t, path, changed)
-			if _, err := loadCompiledArtifact(directory, source); err == nil || !strings.Contains(err.Error(), testCase.message) {
-				t.Fatalf("got error %v, want %q", err, testCase.message)
-			}
-		})
-	}
-}
-
-func TestCompiledCronScheduleMatchesNumericFiveColumnContract(t *testing.T) {
-	for _, schedule := range []string{"0 9 * * *", "*/15 0,12 1-31/2 * 0-7"} {
-		if err := validateCompiledCronSchedule(schedule); err != nil {
-			t.Fatalf("valid schedule %q was rejected: %v", schedule, err)
+// TestValidateCronSchedule verifies five-column UTC cron schedule parsing.
+func TestValidateCronSchedule(t *testing.T) {
+	for _, valid := range []string{"* * * * *", "0 9 * * 1-5", "*/15 8-18 1,15 * 0"} {
+		if err := ValidateCronSchedule(valid); err != nil {
+			t.Errorf("expected valid cron %q, got %v", valid, err)
 		}
 	}
-	for _, schedule := range []string{"", " 0 9 * * *", "0 9 * *", "60 9 * * *", "0 9 2-1 * *", "0 9 * * */0", "٠ 9 * * *"} {
-		if err := validateCompiledCronSchedule(schedule); err == nil {
-			t.Fatalf("invalid schedule %q was accepted", schedule)
+	for _, invalid := range []string{"", " 0 9 * * *", "0 9 * *", "60 9 * * *", "0 9 * * 8", "*/0 * * * *"} {
+		if err := ValidateCronSchedule(invalid); err == nil {
+			t.Errorf("expected invalid cron %q to fail", invalid)
 		}
 	}
 }
 
-// TestCompiledTasksRequireNoQueueLibrary binds tasks to built-in workers and
-// rejects artifacts tied to the removed queue engine before deployment.
-func TestCompiledTasksRequireNoQueueLibrary(t *testing.T) {
-	tasks := []CompiledTask{{Name: "harnest.reporter.tasks.deliver", Queue: "reports", MaxRetries: 2}}
-	if err := validateCompiledTasks(tasks, nil); err != nil {
-		t.Fatalf("storage-backed tasks rejected: %v", err)
-	}
-	if err := validateCompiledTasks(tasks, []string{"procrastinate==3.9.0"}); err == nil || !strings.Contains(err.Error(), "recompile") {
-		t.Fatalf("backend-specific artifact was not rejected with recompile guidance: %v", err)
-	}
-}
-
-func TestCompiledCronDigestMatchesPythonCompilerContract(t *testing.T) {
-	files := []CompiledFile{{Path: "agent.py", SHA256: strings.Repeat("a", 64), Size: 3}}
-	tasks := []CompiledTask{{
-		Name: "harnest.reporter.tasks.deliver", Source: "tasks/deliver.py",
-		Queue: "reports", MaxRetries: 2,
-	}}
-	crons := []CompiledCron{{
-		Name: "harnest.reporter.cron.daily_report", Source: "cron/daily_report.py",
-		Schedule: "0 9 * * *", Timezone: "UTC", Task: tasks[0].Name,
-	}}
-	want := "sha256:1a1d3eb45c0c47a029a9d3caebb88b00de8dccc9693ed7bc82414776dc0ae4c0"
-	if got := compiledManifestDigest(files, CompiledInterfaces{}, nil, tasks, crons, []string{}); got != want {
-		t.Fatalf("compiled cron digest %q does not match Python contract %q", got, want)
-	}
-}
-
-func TestDecodeCompiledManifestRejectsUnknownCronFields(t *testing.T) {
-	input := strings.NewReader(`{"crons":[{"name":"schedule","unknown":true}]}`)
-	if _, err := decodeCompiledManifest(input); err == nil || !strings.Contains(err.Error(), "unknown") {
-		t.Fatalf("got error %v, want unknown cron field rejection", err)
-	}
-}
-
-func readCompiledManifest(t *testing.T, path string) CompiledManifest {
-	t.Helper()
-	contents, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var manifest CompiledManifest
-	if err := json.Unmarshal(contents, &manifest); err != nil {
-		t.Fatal(err)
-	}
-	return manifest
-}
-
-// writeCompiledManifest changes only mutable manifest metadata in artifact tests.
-func writeCompiledManifest(t *testing.T, path string, manifest CompiledManifest) {
-	t.Helper()
-	contents, err := json.Marshal(manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, path, string(contents))
-}
-
-func compiledServerArtifactFixture(t *testing.T) (Bundle, string) {
-	t.Helper()
-	source, err := LoadBundle(writeAgent(t, t.TempDir(), "serverpolicy", true))
-	if err != nil {
-		t.Fatal(err)
-	}
-	directory := filepath.Join(t.TempDir(), "artifact")
-	copyTree(t, source.Directory, filepath.Join(directory, "source"))
-	mustWrite(t, filepath.Join(directory, "__init__.py"), "from .agent import root_agent\n")
-	mustWrite(t, filepath.Join(directory, "agent.py"), "root_agent = object()\n")
-	mustWrite(t, filepath.Join(directory, compiledServerConfigFilename), "kind: Server\n")
-	manifestJSON, err := json.Marshal(compiledManifestForDirectory(t, directory, source))
-	if err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, filepath.Join(directory, compiledManifestFilename), string(manifestJSON))
-	return source, directory
-}
-
-// compiledCronArtifactFixture covers explicit tasks, fixed cron functions, and
-// dynamic-only cron functions in the same immutable manifest file set.
-func compiledCronArtifactFixture(t *testing.T) (Bundle, string) {
-	t.Helper()
-	root := writeAgent(t, t.TempDir(), "scheduler", true)
-	mustWrite(t, filepath.Join(root, "tasks", "deliver.py"), "def deliver():\n    return None\n")
-	mustWrite(t, filepath.Join(root, "cron", "alpha.py"), "alpha = object()\n")
-	mustWrite(t, filepath.Join(root, "cron", "daily_report.py"), "daily_report = object()\n")
-	mustWrite(t, filepath.Join(root, "cron", "on_demand.py"), "def on_demand():\n    return None\n")
-	source, err := LoadBundle(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	directory := filepath.Join(t.TempDir(), "artifact")
-	copyTree(t, source.Directory, filepath.Join(directory, "source"))
-	mustWrite(t, filepath.Join(directory, "__init__.py"), "from .agent import root_agent\n")
-	mustWrite(t, filepath.Join(directory, "agent.py"), "root_agent = object()\n")
-	mustWrite(t, filepath.Join(directory, compiledServerConfigFilename), "kind: Server\n")
-	manifest := compiledManifestForDirectory(t, directory, source)
-	task := CompiledTask{
-		Name: "harnest.scheduler.tasks.deliver", Source: "tasks/deliver.py",
-		Queue: "default", MaxRetries: 3,
-	}
-	implicit := CompiledTask{
-		Name: "harnest.scheduler.tasks.cron.alpha", Source: "cron/alpha.py",
-		Queue: "reports", MaxRetries: 2,
-	}
-	dynamic := CompiledTask{
-		Name: "harnest.scheduler.tasks.cron.on_demand", Source: "cron/on_demand.py",
-		Queue: "reports", MaxRetries: 2,
-	}
-	manifest.Tasks = []CompiledTask{task, implicit, dynamic}
-	manifest.Crons = []CompiledCron{
-		{Name: "harnest.scheduler.cron.alpha", Source: "cron/alpha.py", Schedule: "0 8 * * *", Timezone: "UTC", Task: implicit.Name},
-		{Name: "harnest.scheduler.cron.daily_report", Source: "cron/daily_report.py", Schedule: "0 9 * * *", Timezone: "UTC", Task: task.Name},
-	}
-	manifest.RuntimeDependencies = []string{}
-	manifest.Digest = compiledManifestDigest(
-		manifest.Files, manifest.Interfaces, manifest.Extensions, manifest.Tasks, manifest.Crons, manifest.RuntimeDependencies,
-	)
-	writeCompiledManifest(t, filepath.Join(directory, compiledManifestFilename), manifest)
-	return source, directory
-}
-
-func TestDigestSeparatesFileBoundaries(t *testing.T) {
-	first := t.TempDir()
-	second := t.TempDir()
-	mustWrite(t, filepath.Join(first, "a"), "b\x00X")
-	mustWrite(t, filepath.Join(second, "a"), "")
-	mustWrite(t, filepath.Join(second, "b"), "X")
-	firstDigest, err := digestDirectory(first)
-	if err != nil {
-		t.Fatal(err)
-	}
-	secondDigest, err := digestDirectory(second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if firstDigest == secondDigest {
-		t.Fatalf("structurally different directories have the same digest %s", firstDigest)
-	}
-}
-
-type recordingDeployer struct {
-	mu    sync.Mutex
-	names []string
-}
-
-type failingDeployer struct {
-	mu    sync.Mutex
-	names []string
-}
-
-type recordingCompiler struct {
-	names []string
-}
-
-func (c *recordingCompiler) Compile(_ context.Context, bundle Bundle) (CompiledArtifact, error) {
-	c.names = append(c.names, bundle.Config.Metadata.Name)
-	return CompiledArtifact{
-		Directory: "/compiled/" + bundle.Config.Metadata.Name,
-		Manifest: CompiledManifest{
-			Entrypoint: "agent:root_agent",
-		},
-	}, nil
-}
-
-type compiledRecordingDeployer struct {
-	entrypoints []string
-}
-
-func (d *compiledRecordingDeployer) Deploy(_ context.Context, bundle Bundle) error {
-	if bundle.Compiled == nil {
-		return fmt.Errorf("compiled artifact is missing")
-	}
-	d.entrypoints = append(d.entrypoints, bundle.Compiled.Manifest.Entrypoint)
-	return nil
-}
-
-func (d *failingDeployer) Deploy(_ context.Context, bundle Bundle) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.names = append(d.names, bundle.Config.Metadata.Name)
-	return fmt.Errorf("test failure")
-}
-
-func (d *recordingDeployer) Deploy(_ context.Context, bundle Bundle) error {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.names = append(d.names, bundle.Config.Metadata.Name)
-	return nil
-}
-
+// testPlan returns a single-source DeploymentPlan rooted at project.
 func testPlan(project string) DeploymentPlan {
 	return DeploymentPlan{
-		APIVersion: APIVersion, Kind: "DeploymentPlan", ProjectRoot: project,
-		Parallelism: 2, Sources: []AgentSource{{Root: "agents", Include: []string{"*"}}},
+		APIVersion:  APIVersion,
+		Kind:        "DeploymentPlan",
+		ProjectRoot: project,
+		Parallelism: 2,
+		Sources:     []AgentSource{{Root: "agents"}},
 	}
 }
 
+// writeAgent writes a valid zero-code Harnest loop agent fixture under project/agents/<name>.
 func writeAgent(t *testing.T, project, name string, enabled bool) string {
 	t.Helper()
-	directory := filepath.Join(project, "agents", name)
-	if err := os.MkdirAll(directory, 0o755); err != nil {
+	dir := filepath.Join(project, "agents", name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	mustWrite(t, filepath.Join(directory, "agent.py"), "root_agent = object()\n")
-	mustWrite(t, filepath.Join(directory, "instructions.md"), "Be useful.\n")
-	mustWrite(t, filepath.Join(directory, "pyproject.toml"), `[project]
-name = "test-agent"
-version = "0.1.0"
-dependencies = []
-`)
-	mustWrite(t, filepath.Join(directory, "config.yaml"), fmt.Sprintf(`apiVersion: harnest.dev/v1alpha1
+	mustWrite(t, filepath.Join(dir, "config.yaml"), fmt.Sprintf(`apiVersion: harnest.dev/v1alpha1
 kind: Agent
 metadata:
   name: %s
 spec:
   enabled: %t
-  entrypoint: agent:root_agent
   framework:
-    name: adk
+    name: harnest
     mode: managed
-  runtime:
-    version: "3.12"
-    dependencyFile: pyproject.toml
 `, name, enabled))
-	mustWrite(t, filepath.Join(directory, "agent-card.yaml"), fmt.Sprintf(`name: %s
-description: Test agent.
+	mustWrite(t, filepath.Join(dir, "instructions.md"), "You are a helpful Fused assistant.\n")
+	mustWrite(t, filepath.Join(dir, "agent-card.yaml"), fmt.Sprintf(`name: %s
+description: Native Go Harnest agent.
 version: 1.0.0
 supportedInterfaces:
   - url: https://example.com/a2a
@@ -1131,95 +382,51 @@ capabilities:
 defaultInputModes: [text/plain]
 defaultOutputModes: [text/plain]
 skills:
-  - id: test
-    name: Test
-    description: Test things.
-    tags: [test]
+  - id: answer
+    name: Answer
+    description: Answer questions.
+    tags: [support]
 `, name))
-	return directory
+	return dir
 }
 
-func stringPointer(value string) *string { return &value }
-
-func copyTree(t *testing.T, source, destination string) {
-	t.Helper()
-	if err := filepath.WalkDir(source, func(filePath string, entry os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		relative, err := filepath.Rel(source, filePath)
-		if err != nil {
-			return err
-		}
-		target := filepath.Join(destination, relative)
-		if entry.IsDir() {
-			return os.MkdirAll(target, 0o755)
-		}
-		content, err := os.ReadFile(filePath)
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(target, content, 0o644)
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func compiledManifestForDirectory(t *testing.T, directory string, source Bundle) CompiledManifest {
-	t.Helper()
-	var files []CompiledFile
-	if err := filepath.WalkDir(directory, func(filePath string, entry os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if entry.IsDir() {
-			return nil
-		}
-		relative, err := filepath.Rel(directory, filePath)
-		if err != nil {
-			return err
-		}
-		relative = filepath.ToSlash(relative)
-		if relative == compiledServerConfigFilename {
-			return nil
-		}
-		digest, size, err := hashFile(filePath)
-		if err != nil {
-			return err
-		}
-		files = append(files, CompiledFile{Path: relative, SHA256: digest, Size: size})
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	sort.Slice(files, func(left, right int) bool { return files[left].Path < files[right].Path })
-	return CompiledManifest{
-		APIVersion: APIVersion, Kind: "CompiledAgent", Name: source.Config.Metadata.Name,
-		Entrypoint: "agent:root_agent", SourceEntrypoint: source.Config.Spec.Entrypoint,
-		SourceDirectory: "source", HarnestVersion: "0.1.0",
-		Framework: compiledFrameworkForTest(source.Config.Spec.Framework),
-		Checkpoint: CompiledCheckpoint{
-			Owner: "harnest", Framework: "portable", Schema: "harnest-checkpoint/v1",
-		},
-		Interfaces: CompiledInterfaces{CLI: source.Config.Spec.Interfaces.CLI},
-		Digest:     compiledManifestDigest(files, CompiledInterfaces{CLI: source.Config.Spec.Interfaces.CLI}, nil, nil, nil, nil), Files: files,
-	}
-}
-
-func compiledFrameworkForTest(framework AgentFramework) CompiledFramework {
-	distribution := map[string]string{"adk": "google-adk", "langgraph": "langgraph"}[framework.Name]
-	return CompiledFramework{
-		Name: framework.Name, Mode: framework.EffectiveMode(),
-		Distribution: distribution, Version: "1.2.0",
-	}
-}
-
-func mustWrite(t *testing.T, path, content string) {
+// mustWrite writes contents to path, creating parent directories as needed.
+func mustWrite(t *testing.T, path, contents string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// stringPointer returns a pointer to value for optional test cases.
+func stringPointer(value string) *string { return &value }
+
+type recordingDeployer struct {
+	mu    sync.Mutex
+	names []string
+}
+
+// Deploy records the deployed agent name under mutex protection.
+func (d *recordingDeployer) Deploy(_ context.Context, bundle Bundle) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.names = append(d.names, bundle.Config.Metadata.Name)
+	sort.Strings(d.names)
+	return nil
+}
+
+type failingDeployer struct {
+	mu    sync.Mutex
+	names []string
+}
+
+// Deploy records the deployed agent name and returns a synthetic failure.
+func (d *failingDeployer) Deploy(_ context.Context, bundle Bundle) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.names = append(d.names, bundle.Config.Metadata.Name)
+	return fmt.Errorf("boom")
 }

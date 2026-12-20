@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
-const assets = path.resolve(__dirname, "../../src/harnest/_playground");
+const assets = path.resolve(__dirname, "../../internal/playground");
 
 class Element {
   constructor(tag = "div") {

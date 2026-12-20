@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {attachDrawer} from '../src/harnest_builder/ui_packs/default/assets/drawer.js';
+import {attachDrawer} from '../../internal/studio/assets/ui_packs/default/assets/drawer.js';
 
 /** Model node movement and native dialog events without substituting a new panel instance. */
 class Element extends EventTarget {

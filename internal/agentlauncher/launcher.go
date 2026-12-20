@@ -1,4 +1,4 @@
-// Package agentlauncher supplies the Python pack bootstrap and native build inputs.
+// Package agentlauncher supplies the native agent launcher and offline Go build inputs.
 package agentlauncher
 
 import (

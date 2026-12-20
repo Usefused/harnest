@@ -1,5 +1,3 @@
-//go:build !harnest_pack
-
 // Implements in-process Go-native execution for agent-ir executables inside harnest-agent.
 package main
 

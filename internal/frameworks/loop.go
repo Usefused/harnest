@@ -1,31 +1,34 @@
-// Go-side registration of the harnest-loop engine, kept apart from the Python-generated catalogue.
+// Package frameworks owns the single built-in Harnest loop engine identity.
 //
-// The Python catalogue in frameworks.json only describes Python frameworks (adk, langgraph and
-// plugins). The loop engine is selected solely by an explicit spec.framework.name of "harnest",
-// so it is registered here in Go and never appears in Python-owned metadata or in Choices().
+// Legacy Python frameworks (ADK, LangGraph, and plugins) live in the separate
+// harnest-python branch; this CLI compiles and executes native Harnest loop bundles.
 package frameworks
 
 import "fmt"
 
-// LoopName is the spec.framework.name that opts a project into the Go harnest-loop engine (beta).
+// LoopName is the canonical spec.framework.name for the built-in Go Harnest loop engine.
 const LoopName = "harnest"
 
-// IsLoop reports whether name explicitly selects the harnest-loop engine.
-func IsLoop(name string) bool {
-	// Exact match only: an empty name keeps resolving to the Python default.
-	return name == LoopName
+// Default returns the built-in Harnest loop engine name.
+func Default() string {
+	return LoopName
 }
 
-// ValidateEngineSelection validates a config.yaml framework selection for either engine.
-// The loop engine is built in and takes no adapter package; every other name keeps the
-// Python-engine rules implemented by ValidateSelection.
+// IsLoop reports whether name selects the built-in Harnest loop engine (empty defaults to harnest).
+func IsLoop(name string) bool {
+	// Empty framework names default to the native loop engine in this Go-only CLI.
+	return name == "" || name == LoopName
+}
+
+// ValidateEngineSelection ensures config.yaml selects only the built-in Harnest loop engine without adapter packages.
 func ValidateEngineSelection(name, pkg string) error {
-	// The loop engine ships inside the loop binary, so a plugin package cannot apply to it.
-	if IsLoop(name) {
-		if pkg != "" {
-			return fmt.Errorf("spec.framework.package is only for framework plugins; %s is built in", LoopName)
-		}
-		return nil
+	// Reject external framework names so users are clearly directed to harnest-python if they need legacy Python adapters.
+	if !IsLoop(name) {
+		return fmt.Errorf("unsupported framework %q: this CLI runs the native %q loop engine (for ADK/LangGraph, use the harnest-python branch)", name, LoopName)
 	}
-	return ValidateSelection(name, pkg)
+	// Reject plugin adapter packages because the native loop engine is built into the CLI binary.
+	if pkg != "" {
+		return fmt.Errorf("spec.framework.package is not supported for built-in framework %q", LoopName)
+	}
+	return nil
 }

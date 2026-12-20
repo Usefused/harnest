@@ -19,11 +19,11 @@ func TestParseOptionsWatchStdinFlag(t *testing.T) {
 		t.Fatalf("unexpected options: %+v", opts)
 	}
 
-	combined, err := parseOptions([]string{"--runtime", "/rt", "--watch-stdin", "--server-config=/srv.yaml", "run"})
+	combined, err := parseOptions([]string{"--watch-stdin", "--server-config=/srv.yaml", "run"})
 	if err != nil {
 		t.Fatalf("combined flags failed: %v", err)
 	}
-	if combined.runtime != "/rt" || combined.server != "/srv.yaml" || !combined.watchStdin {
+	if combined.server != "/srv.yaml" || !combined.watchStdin {
 		t.Fatalf("unexpected combined options: %+v", combined)
 	}
 	if !reflect.DeepEqual(combined.args, []string{"run"}) {

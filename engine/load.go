@@ -22,13 +22,11 @@ import (
 )
 
 var (
-	agentNamePattern                = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
-	adkAgentNamePattern             = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
-	pythonPattern                   = regexp.MustCompile(`^3\.(?:11|12|13|14)$`)
-	entrypointPattern               = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*):([A-Za-z_][A-Za-z0-9_]*)$`)
-	environmentNamePattern          = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	secretEnvironmentNamePattern    = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
-	compiledExtensionVersionPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
+	agentNamePattern             = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
+	pythonPattern                = regexp.MustCompile(`^3\.(?:11|12|13|14)$`)
+	entrypointPattern            = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*):([A-Za-z_][A-Za-z0-9_]*)$`)
+	environmentNamePattern       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	secretEnvironmentNamePattern = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
 )
 
 func DecodePlan(reader io.Reader) (DeploymentPlan, error) {
@@ -308,48 +306,21 @@ func checkAgentPolicies(spec map[string]yaml.Node) error {
 	return checkEvaluationYAML(spec["evaluation"])
 }
 
-// applyDefaultsAndValidateBundle validates a bundle against the engine its config.yaml selects.
+// applyDefaultsAndValidateBundle validates every bundle against the built-in Go Harnest loop engine.
 func applyDefaultsAndValidateBundle(directory string, config *AgentConfig, card AgentCard) (string, error) {
-	// Only an explicit spec.framework.name of "harnest" opts into the loop engine (beta).
-	if config.Spec.Framework.IsLoopEngine() {
-		// Populate default entrypoints before choosing zero-code or Go validation.
-		if err := resolveLoopEntrypoint(directory, config); err != nil {
-			return "", err
-		}
-		return validateHarnestFrameworkBundle(directory, config, card)
-	}
-	// Every other selection, including an omitted framework, follows the Python contract unchanged.
-	if err := rejectLoopOnlySettings(directory, *config); err != nil {
+	// Reject legacy Python frameworks and adapter packages upfront before resolving entrypoints.
+	if err := validateFrameworkSelection(directory, config.Spec.Framework); err != nil {
 		return "", err
 	}
-	return validatePythonBundle(directory, *config, card)
-}
-
-// rejectLoopOnlySettings keeps loop-only config.yaml keys from being silently ignored by the Python engine.
-func rejectLoopOnlySettings(directory string, config AgentConfig) error {
-	spec := config.Spec
-	loopOnly := []struct {
-		key     string
-		present bool
-	}{
-		{"spec.storage", spec.Storage != nil},
-		{"spec.telemetry", spec.Telemetry != nil},
-		{"spec.auth", spec.Auth != nil},
-		{"spec.runtime.packaging", spec.Runtime.Packaging != ""},
+	// Default omitted framework names to "harnest" so downstream callers observe one canonical value.
+	if config.Spec.Framework.Name == "" {
+		config.Spec.Framework.Name = LoopFrameworkName
 	}
-	for _, setting := range loopOnly {
-		// Fail closed so a Python project cannot carry a key that only the loop engine honors.
-		if setting.present {
-			return fmt.Errorf("%s/config.yaml: %s is only supported when spec.framework.name is %q", directory, setting.key, LoopFrameworkName)
-		}
+	// Populate default entrypoints before choosing zero-code or Go validation.
+	if err := resolveLoopEntrypoint(directory, config); err != nil {
+		return "", err
 	}
-	for language, settings := range spec.Units {
-		// The wasm unit target is executed by the loop engine only.
-		if settings.Target != "" {
-			return fmt.Errorf("%s/config.yaml: spec.units.%s.target is only supported when spec.framework.name is %q", directory, language, LoopFrameworkName)
-		}
-	}
-	return nil
+	return validateHarnestFrameworkBundle(directory, config, card)
 }
 
 // hasRegularBundleFile reports whether directory/name exists as a contained regular file without symlinks.
@@ -405,24 +376,6 @@ func validateHarnestFrameworkBundle(directory string, config *AgentConfig, card 
 		return validateGoNativeBundle(directory, config, card)
 	}
 	return "", fmt.Errorf("%s/config.yaml: entrypoint module %q does not exist", directory, parts[1])
-}
-
-// validatePythonBundle requires instructions.md and validates Python module, runtime version, and pyproject.toml.
-func validatePythonBundle(directory string, config AgentConfig, card AgentCard) (string, error) {
-	instructionsPath, err := requiredBundleFile(directory, "instructions.md")
-	// Require a contained regular instructions.md file for Python bundles.
-	if err != nil {
-		return "", err
-	}
-	// Ensure instructions.md is valid non-empty UTF-8 text.
-	if err := validateInstructions(instructionsPath); err != nil {
-		return "", err
-	}
-	// Validate Python identity, framework runtime, pyproject.toml, and agent-card.yaml.
-	if err := validateBundle(directory, config, card); err != nil {
-		return "", err
-	}
-	return instructionsPath, nil
 }
 
 // validateZeroCodeNativeBundle validates a single-agent native bundle composed of config.yaml and instructions.md.
@@ -515,32 +468,14 @@ func validateDeclarativeConfig(directory string, config AgentConfig) error {
 	if config.Spec.Runtime.Version != "" && !pythonPattern.MatchString(config.Spec.Runtime.Version) {
 		return fmt.Errorf("%s/config.yaml: unsupported Python version %q", directory, config.Spec.Runtime.Version)
 	}
-	// Validate optional dependencyFile only when explicitly specified.
+	// Reject non-pyproject dependencyFile values when a project declares Python unit dependencies.
 	if config.Spec.Runtime.DependencyFile != "" {
-		if err := validateDependencyProject(directory, config); err != nil {
-			return err
+		if config.Spec.Runtime.DependencyFile != "pyproject.toml" {
+			return fmt.Errorf("%s/config.yaml: dependencyFile must be pyproject.toml", directory)
 		}
-	}
-	return validateCommonSpecFields(directory, config)
-}
-
-func validateBundle(directory string, config AgentConfig, card AgentCard) error {
-	if err := validateAgentConfig(directory, config); err != nil {
-		return err
-	}
-	return validateAgentCard(directory, card)
-}
-
-// validateAgentConfig validates supported agent settings without deployment policy.
-func validateAgentConfig(directory string, config AgentConfig) error {
-	if err := validateConfigIdentity(directory, config); err != nil {
-		return err
-	}
-	if err := validateFrameworkRuntime(directory, config); err != nil {
-		return err
-	}
-	if err := validateDependencyProject(directory, config); err != nil {
-		return err
+		if _, err := containedRegularFile(directory, filepath.Join(directory, config.Spec.Runtime.DependencyFile)); err != nil {
+			return fmt.Errorf("%s/config.yaml: dependencyFile does not exist: %w", directory, err)
+		}
 	}
 	return validateCommonSpecFields(directory, config)
 }
@@ -701,54 +636,15 @@ func validateConfigHeader(directory string, config AgentConfig) error {
 	return nil
 }
 
-func validateConfigIdentity(directory string, config AgentConfig) error {
-	if err := validateConfigHeader(directory, config); err != nil {
-		return err
-	}
-	parts := entrypointPattern.FindStringSubmatch(config.Spec.Entrypoint)
-	if parts == nil {
-		return fmt.Errorf("%s/config.yaml: spec.entrypoint must use module:symbol syntax", directory)
-	}
-	modulePath := filepath.Join(directory, filepath.FromSlash(strings.ReplaceAll(parts[1], ".", "/"))+".py")
-	if _, err := containedRegularFile(directory, modulePath); err != nil {
-		return fmt.Errorf("%s/config.yaml: entrypoint module does not exist: %w", directory, err)
-	}
-	return nil
-}
-
-func validateDependencyProject(directory string, config AgentConfig) error {
-	if config.Spec.Runtime.DependencyFile == "" {
-		return fmt.Errorf("%s/config.yaml: dependencyFile is required", directory)
-	}
-	if config.Spec.Runtime.DependencyFile != "pyproject.toml" {
-		return fmt.Errorf("%s/config.yaml: dependencyFile must be pyproject.toml", directory)
-	}
-	dependencyPath := filepath.Join(directory, config.Spec.Runtime.DependencyFile)
-	if _, err := containedRegularFile(directory, dependencyPath); err != nil {
-		return fmt.Errorf("%s/config.yaml: dependencyFile does not exist: %w", directory, err)
-	}
-	return nil
-}
-
-// validateFrameworkSelection validates the framework name (Python catalogue, plugin, or the loop engine), package, and mode.
+// validateFrameworkSelection validates the built-in loop framework name, package absence, and mode.
 func validateFrameworkSelection(directory string, framework AgentFramework) error {
-	// The Go-side registration accepts the loop engine; all other names follow the Python catalogue rules.
+	// Reject legacy Python frameworks and adapter packages in this Go-only engine.
 	if err := frameworks.ValidateEngineSelection(framework.Name, framework.Package); err != nil {
 		return fmt.Errorf("%s/config.yaml: %w", directory, err)
 	}
-	if mode := framework.EffectiveMode(); mode != "managed" && mode != "advanced" {
-		return fmt.Errorf("%s/config.yaml: spec.framework.mode must be managed or advanced", directory)
-	}
-	return nil
-}
-
-// validateFrameworkRuntime validates the Python framework selection and interpreter version.
-func validateFrameworkRuntime(directory string, config AgentConfig) error {
-	if err := validateFrameworkSelection(directory, config.Spec.Framework); err != nil {
-		return err
-	}
-	if !pythonPattern.MatchString(config.Spec.Runtime.Version) {
-		return fmt.Errorf("%s/config.yaml: unsupported Python version %q", directory, config.Spec.Runtime.Version)
+	// Only managed authoring applies to the native Harnest loop engine.
+	if mode := framework.EffectiveMode(); mode != "managed" {
+		return fmt.Errorf("%s/config.yaml: spec.framework.mode must be managed (advanced mode is only in harnest-python)", directory)
 	}
 	return nil
 }
