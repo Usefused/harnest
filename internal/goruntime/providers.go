@@ -487,6 +487,23 @@ func mergeSessionAndEvalFields(dst *contract.HookResponse, curReq *contract.Hook
 		dst.Payload = next.Payload
 		curReq.Payload = next.Payload
 	}
+	mergeRewriteFields(dst, next)
+}
+
+// mergeRewriteFields preserves input, output, message, and finish-result rewrites across chained hooks.
+func mergeRewriteFields(dst *contract.HookResponse, next contract.HookResponse) {
+	if next.RewrittenInput != nil {
+		dst.RewrittenInput = next.RewrittenInput
+	}
+	if next.RewrittenOutput != nil {
+		dst.RewrittenOutput = next.RewrittenOutput
+	}
+	if len(next.RewrittenMessages) > 0 {
+		dst.RewrittenMessages = append([]contract.Message(nil), next.RewrittenMessages...)
+	}
+	if next.FinishResult != nil {
+		dst.FinishResult = next.FinishResult
+	}
 }
 
 // encodeHookRequestInput converts a HookRequest into a normalized map input for unit-backed hook executors.

@@ -1,0 +1,48 @@
+{
+  "protocol": "LoopProtocol",
+  "version": "1.1",
+  "transport": "stdio",
+  "cases": [
+    {
+      "name": "initialize_advertises_governance_hooks",
+      "request": { "v": 1, "id": "init-1", "op": "initialize", "harness": { "version": "0.6.0", "capabilities": ["governance"] } },
+      "expect": { "has": "initialized.capabilities.governance_hooks", "includes": ["before_tool", "after_tool", "before_model", "after_model"] }
+    },
+    {
+      "name": "policy_before_tool_deny_tell_model",
+      "callback": { "op": "policy.before_tool", "tool": "delete_file", "args": { "path": "/tmp/a" } },
+      "reply": { "ok": true, "output": { "decision": "deny", "reason": "denied by pack", "on_deny": "tell_model" } },
+      "expect": { "tool_executed": false, "status": "done" }
+    },
+    {
+      "name": "policy_before_tool_deny_end_run",
+      "callback": { "op": "policy.before_tool", "tool": "delete_file", "args": { "path": "/tmp/a" } },
+      "reply": { "ok": true, "output": { "decision": "deny", "reason": "denied by pack", "on_deny": "end_run" } },
+      "expect": { "tool_executed": false, "status": "failed" }
+    },
+    {
+      "name": "policy_before_tool_require_approval_suspend_resume",
+      "callback": { "op": "policy.before_tool", "tool": "pay_invoice", "args": { "amount": 42 } },
+      "reply": { "ok": true, "output": { "decision": "require_approval", "approval_prompt": "Approve payment?", "on_deny": "end_run" } },
+      "expect": { "first_status": "suspend", "suspend_reason": "approval", "resumed_approved_status": "done", "tool_executed_after_approve": true }
+    },
+    {
+      "name": "policy_after_tool_redaction",
+      "callback": { "op": "policy.after_tool", "tool": "lookup", "result": "secret-token" },
+      "reply": { "ok": true, "output": { "rewritten_result": "[REDACTED]" } },
+      "expect": { "tool_result": "[REDACTED]" }
+    },
+    {
+      "name": "policy_before_model_deny",
+      "callback": { "op": "policy.before_model", "provider": "anthropic", "model": "claude-opus" },
+      "reply": { "ok": true, "output": { "decision": "deny", "reason": "model not allowed" } },
+      "expect": { "status": "failed" }
+    },
+    {
+      "name": "policy_after_model_budget_exceeded",
+      "callback": { "op": "policy.after_model", "provider": "openai", "model": "gpt-4o", "input_tokens": 5000, "output_tokens": 2000 },
+      "reply": { "ok": true, "output": { "decision": "deny", "reason": "token budget exceeded" } },
+      "expect": { "status": "failed" }
+    }
+  ]
+}

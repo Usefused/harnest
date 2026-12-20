@@ -35,6 +35,7 @@ import (
 	"harnest.dev/harnest/internal/goruntime/store"
 	"harnest.dev/harnest/internal/goruntime/telemetry"
 	"harnest.dev/harnest/internal/goruntime/work"
+	"harnest.dev/harnest/internal/governance"
 	features "harnest.dev/harnest/internal/nativefeatures"
 )
 
@@ -114,6 +115,7 @@ type BuildOptions struct {
 	Resources                       []contract.ManagedResource
 	Extensions                      map[string]contract.ExtensionRuntime
 	ExtensionFactory                ExtensionFactory
+	ExternalLoopFactory             ExternalLoopFactory
 	SandboxProviders                map[string]contract.SandboxExecutor
 	ApprovalOnDeny                  string
 }
@@ -141,6 +143,9 @@ type Runtime struct {
 	Sandboxes            contract.SandboxExecutor
 	SandboxRegistry      *sandbox.Registry
 	RemoteAgents         map[string]contract.Runnable
+	ExternalLoops        map[string]contract.Runnable
+	Governance           *governance.Evaluator
+	GovernanceCoverage   string
 	Telemetry            *telemetry.Recorder
 	Secrets              *security.SecretResolver
 	CredentialProvider   contract.CredentialProvider
@@ -195,6 +200,7 @@ func Build(ctx context.Context, doc *agentir.Document, baseDir string, opts Buil
 		Tasks:              make(map[string]contract.ToolExecutor),
 		Crons:              make(map[string]contract.ToolExecutor),
 		RemoteAgents:       make(map[string]contract.Runnable),
+		ExternalLoops:      make(map[string]contract.Runnable),
 		Agents:             make(map[string]contract.Runnable),
 		Graphs:             make(map[string]contract.Runnable),
 		hookUnits:          make(map[string]contract.HookExecutor),
@@ -251,6 +257,7 @@ func (r *Runtime) assemble(ctx context.Context, opts BuildOptions) error {
 // initCoreSubsystems wires telemetry, security policies, skills, and sandboxes after storage and extensions are ready.
 func (r *Runtime) initCoreSubsystems(opts BuildOptions) error {
 	r.Telemetry = initTelemetry(r.Document.Runtime.Telemetry, r.Document.Metadata.Name, opts.SpanExporters)
+	r.initGovernance()
 	r.Secrets = security.NewSecretResolver(r.Document.Runtime.Secrets, opts.SecretBackend)
 	perms, err := security.NewPermissionPolicy(r.Document.Runtime.Permissions)
 	if err != nil {
@@ -289,7 +296,10 @@ func (r *Runtime) initExecutionSubsystems(ctx context.Context, opts BuildOptions
 	if err := r.initHooks(ctx, opts); err != nil {
 		return err
 	}
-	return r.initRemoteAgents(opts.HTTPClient)
+	if err := r.initRemoteAgents(opts.HTTPClient); err != nil {
+		return err
+	}
+	return r.initExternalLoops(ctx, opts)
 }
 
 // initStores constructs session, durability, asset, memory, feedback, eval capture, and custom stores, honoring BuildOptions overrides.
@@ -899,7 +909,8 @@ func (r *Runtime) initHooks(ctx context.Context, opts BuildOptions) error {
 			entryHooks = r.buildAgentHookExecutor(spec.Hooks)
 		}
 	}
-	r.Hooks = chainHookExecutors(opts.GlobalHooks, entryHooks)
+	// Chain declarative governance, pack hook units, global hooks, and agent hooks in non-relaxable order.
+	r.Hooks = chainHookExecutors(r.packPriorityHooks(opts.GlobalHooks), entryHooks)
 	return nil
 }
 
@@ -1083,7 +1094,7 @@ func (r *Runtime) buildAgentRecursive(id string, llmClient llm.Client, opts Buil
 	if err != nil {
 		return nil, fmt.Errorf("agent %q instruction: %w", id, err)
 	}
-	agentHooks := chainHookExecutors(opts.GlobalHooks, r.buildAgentHookExecutor(spec.Hooks))
+	agentHooks := chainHookExecutors(r.packPriorityHooks(opts.GlobalHooks), r.buildAgentHookExecutor(spec.Hooks))
 	baseModelCfg := r.resolveAgentModelConfig(spec.Model, opts.ModelLifecycles)
 	agentOutPolicy := resolveOutputPolicy(opts.OutputPolicy, spec.OutputPolicy)
 	if r.Document.Entrypoint.Kind == "agent" && r.Document.Entrypoint.ID == id {
@@ -1176,6 +1187,8 @@ func (r *Runtime) collectAgentTools(spec agentir.AgentSpec, agentHooks contract.
 	for _, mcpID := range spec.MCP {
 		r.bindMCPTools(mcpID, agentHooks, bindings)
 	}
+	// Enforce declarative pack deny/approval policies on all bound native and MCP tools.
+	r.applyToolGovernanceToBindings(bindings)
 	return bindings
 }
 
@@ -1305,6 +1318,10 @@ func (r *Runtime) lookupNodeRunnable(kind, ref string) (contract.Runnable, error
 		if ra, ok := r.RemoteAgents[ref]; ok {
 			return ra, nil
 		}
+	case "external_loop":
+		if el, ok := r.ExternalLoops[ref]; ok {
+			return el, nil
+		}
 	case "unit":
 		if exec, ok := r.Tools[ref]; ok {
 			return &toolRunnable{name: ref, exec: exec}, nil
@@ -1320,6 +1337,8 @@ func (r *Runtime) selectEntrypoint() error {
 		r.Entrypoint = r.Agents[r.Document.Entrypoint.ID]
 	case "graph":
 		r.Entrypoint = r.Graphs[r.Document.Entrypoint.ID]
+	case "external_loop":
+		r.Entrypoint = r.ExternalLoops[r.Document.Entrypoint.ID]
 	}
 	if r.Entrypoint == nil {
 		return fmt.Errorf("entrypoint %s:%s could not be resolved", r.Document.Entrypoint.Kind, r.Document.Entrypoint.ID)
@@ -1360,6 +1379,8 @@ func (r *Runtime) initServer(opts BuildOptions) error {
 			return r.Entrypoint.Run(ctx, req, emit)
 		},
 		Auth:             authFn,
+		Governance:       governance.Summarize(r.Document, r.GovernanceCoverage),
+		Framework:        r.governanceFrameworkLabel(),
 		CustomRoutes:     opts.CustomRoutes,
 		PlaygroundFS:     opts.PlaygroundFS,
 		ReloadGeneration: opts.ReloadGeneration,

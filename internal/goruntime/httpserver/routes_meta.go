@@ -36,14 +36,26 @@ func (s *Server) handleAgentInfo(w http.ResponseWriter, r *http.Request) {
 		"outputSchema":                     outSchema,
 		"lifecycleCoverage":                s.lifecycleCoverage(),
 		"agentPrincipalProjectionComplete": s.agentPrincipalProjectionComplete(),
-		"framework":                        "harnest",
+		"framework":                        s.discoveryFramework(),
 		"mode":                             "managed",
+	}
+	// Expose read-only pack governance metadata when one or more packs are active.
+	if s.governance != nil {
+		payload["governance"] = s.governance
 	}
 	// Expose Playground feedback UI capability flag when feedback routes are mounted.
 	if s.feedbackEnabled() {
 		payload["feedback"] = map[string]any{"playground": true}
 	}
 	writeJSON(w, http.StatusOK, payload)
+}
+
+// discoveryFramework returns the configured entrypoint framework name, defaulting to "harnest".
+func (s *Server) discoveryFramework() string {
+	if s.framework != "" {
+		return s.framework
+	}
+	return "harnest"
 }
 
 // feedbackEnabled reports whether feedback routes are active on this server.
