@@ -61,6 +61,15 @@ func (s *Scheduler) AddDynamicCron(spec DynamicCronSpec) (DynamicCronState, erro
 	if spec.Paused {
 		status = CronStatusPaused
 	}
+	// Read live started flag before taking s.mu to match Start()'s lifecycleMu -> mu lock ordering.
+	s.lifecycleMu.Lock()
+	live := s.started
+	s.lifecycleMu.Unlock()
+	lastMinute := int64(-1)
+	// Skip the partial minute already in progress when registering onto a live running scheduler.
+	if live {
+		lastMinute = s.cfg.Now().UTC().Unix() / 60
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, exists := s.dynamicCrons[id]; exists {
@@ -69,7 +78,7 @@ func (s *Scheduler) AddDynamicCron(spec DynamicCronSpec) (DynamicCronState, erro
 	entry := &dynamicCronEntry{
 		state:      DynamicCronState{DynamicCronSpec: cloneDynamicCronSpec(spec), Status: status},
 		schedule:   sched,
-		lastMinute: -1,
+		lastMinute: lastMinute,
 	}
 	s.dynamicCrons[id] = entry
 	s.persistLocked()

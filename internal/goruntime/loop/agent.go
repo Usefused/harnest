@@ -450,10 +450,13 @@ func (a *Agent) prepareModelCall(ctx context.Context, st *turnState) (llm.Client
 	st.stepHiddenTools = nil
 	st.stepAllowedTools = nil
 	modelCfg := a.cfg.Model
+	// Compute permission-filtered tools before invoking before_model so hooks inspect the exact candidate list.
+	initialTools := filterToolsByPermission(ctx, st.tools, a.cfg, st)
 	resp, err := runTurnHook(ctx, a.cfg, st, contract.PhaseBeforeModel, "", map[string]any{
 		"step":     st.step,
 		"model":    modelCfg.Model,
 		"provider": modelCfg.Provider,
+		"tools":    toolNamesFromSchemas(initialTools),
 	})
 	if err != nil || resp.Error != "" {
 		return nil, llm.ModelConfig{}, nil, "", nil, fmt.Errorf("%s", hookErrorMessage(resp, err))
@@ -468,8 +471,7 @@ func (a *Agent) prepareModelCall(ctx context.Context, st *turnState) (llm.Client
 	// Record per-step HideTools/AllowedTools so executeBoundOrCallbackTool blocks hallucinated calls.
 	st.stepHiddenTools = buildToolNameSet(resp.HideTools)
 	st.stepAllowedTools = buildOptionalToolNameSet(resp.AllowedTools)
-	tools := filterToolsByPermission(ctx, st.tools, a.cfg, st)
-	tools = filterHiddenTools(tools, resp.HideTools)
+	tools := filterHiddenTools(initialTools, resp.HideTools)
 	tools = filterAllowedTools(tools, resp.AllowedTools)
 	instructions := appendSystemDirectives(st.baseInstr, resp.SystemDirectives)
 	if resp.RewrittenInput != nil {
@@ -489,6 +491,18 @@ func (a *Agent) prepareModelCall(ctx context.Context, st *turnState) (llm.Client
 		st.pendingFinish = &finished
 	}
 	return activeLLM, modelCfg, tools, instructions, resp.ShortCircuitText, nil
+}
+
+// toolNamesFromSchemas extracts tool names in slice order for before_model hook inspection.
+func toolNamesFromSchemas(tools []contract.ToolSchema) []string {
+	names := make([]string, 0, len(tools))
+	for _, tool := range tools {
+		// Skip unnamed schemas defensively so hooks receive callable identifiers only.
+		if tool.Name != "" {
+			names = append(names, tool.Name)
+		}
+	}
+	return names
 }
 
 // recordUsage emits a canonical usage event and checks maxTokens guardrail.

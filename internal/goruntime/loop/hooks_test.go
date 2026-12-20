@@ -458,6 +458,27 @@ func assertEnrichedHookContext(t *testing.T, req contract.HookRequest) {
 	if req.ServerState["verified_surface"] != "slack" || req.State["tier"] != "pro" || req.Metadata["req_tag"] != "v1" {
 		t.Fatalf("unexpected state/metadata on HookRequest: %+v", req)
 	}
+	assertHookToolsList(t, req.Payload, []string{"keep_tool", "secret_tool"})
+}
+
+// assertHookToolsList verifies before_model Payload.tools contains every expected candidate tool name.
+func assertHookToolsList(t *testing.T, payload map[string]any, want []string) {
+	t.Helper()
+	got, ok := payload["tools"].([]string)
+	// Require an explicit []string tool inventory on before_model hook payloads.
+	if !ok {
+		t.Fatalf("expected payload[tools] []string, got %#v", payload["tools"])
+	}
+	seen := make(map[string]bool, len(got))
+	for _, name := range got {
+		seen[name] = true
+	}
+	for _, name := range want {
+		// Fail when any active tool is missing from the hook inventory.
+		if !seen[name] {
+			t.Fatalf("expected tool %q in before_model payload[tools]=%v", name, got)
+		}
+	}
 }
 
 // assertDirectivesToolsAndThinking checks HideTools, transient SystemDirectives, and OutputPolicy reasoning suppression.

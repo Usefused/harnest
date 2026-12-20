@@ -115,3 +115,34 @@ func TestSchedulerCronTriggerOncePerMinute(t *testing.T) {
 		t.Fatalf("expected task digest, got %q", got)
 	}
 }
+
+// TestSchedulerSkipsStartupMinuteForCrons verifies live Start and live AddDynamicCron wait for the next UTC minute boundary.
+func TestSchedulerSkipsStartupMinuteForCrons(t *testing.T) {
+	startTime := time.Date(2026, 6, 1, 10, 30, 35, 0, time.UTC)
+	s := NewScheduler(Config{
+		Workers:  1,
+		CronTick: time.Hour,
+		Now:      func() time.Time { return startTime },
+		Handler:  func(_ context.Context, _ contract.DeferTaskEffect) (any, error) { return "ok", nil },
+	})
+	// Register a static every-minute cron before Start so it should skip 10:30.
+	if err := s.RegisterCron(agentir.CronSpec{Name: "heartbeat", Schedule: "* * * * *"}); err != nil {
+		t.Fatalf("RegisterCron: %v", err)
+	}
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer s.Close()
+	// Register a dynamic every-minute cron while started so it should also skip 10:30.
+	if _, err := s.AddDynamicCron(DynamicCronSpec{ID: "dyn-hb", Schedule: "* * * * *", Task: "heartbeat"}); err != nil {
+		t.Fatalf("AddDynamicCron: %v", err)
+	}
+	if fired := s.TriggerDueCrons(context.Background(), startTime.Add(10*time.Second)); len(fired) != 0 {
+		t.Fatalf("expected no cron fire during startup minute, got %v", fired)
+	}
+	nextMinute := time.Date(2026, 6, 1, 10, 31, 0, 0, time.UTC)
+	// Both static and dynamic crons must fire once the clock advances to 10:31.
+	if fired := s.TriggerDueCrons(context.Background(), nextMinute); len(fired) != 2 {
+		t.Fatalf("expected both crons to fire at next minute boundary, got %v", fired)
+	}
+}

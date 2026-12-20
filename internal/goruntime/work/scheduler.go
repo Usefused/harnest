@@ -146,12 +146,33 @@ func (s *Scheduler) Start(ctx context.Context) error {
 	s.started = true
 	// Restore persisted tasks, results, dynamic crons, and delayed jobs before starting the cron loop.
 	s.restoreFromStore(ctx)
+	// Seed uninitialized crons to the current minute bucket so live startup waits for the next cron boundary.
+	s.markStartupMinute(s.cfg.Now())
 	cronCtx, cancel := context.WithCancel(ctx)
 	s.stopCron = cancel
 	s.ensureQueueLocked("default")
 	s.wg.Add(1)
 	go s.runCronLoop(cronCtx)
 	return nil
+}
+
+// markStartupMinute marks uninitialized static and restored dynamic crons as already handled for the startup minute.
+func (s *Scheduler) markStartupMinute(now time.Time) {
+	minuteBucket := now.UTC().Unix() / 60
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, entry := range s.crons {
+		// Only seed entries that have never fired so explicit prior minute buckets stay intact.
+		if entry.lastMinute < 0 {
+			entry.lastMinute = minuteBucket
+		}
+	}
+	for _, entry := range s.dynamicCrons {
+		// Only seed restored entries that have never fired so live startup skips the partial current minute.
+		if entry.lastMinute < 0 {
+			entry.lastMinute = minuteBucket
+		}
+	}
 }
 
 // Close stops accepting new tasks and waits for delayed enqueues and queued jobs to drain cleanly.
