@@ -171,7 +171,7 @@ var %s = harnest.NewTool(func(ctx *harnest.Ctx, in %sInput) (any, error) {
 	}
 }
 
-// renderGoLifecycleSource emits a lifecycle/<name>.go file registering harnest.AfterAgent.
+// renderGoLifecycleSource emits a lifecycle/<name>.go file registering HTTP and Agent lifecycle hooks.
 func renderGoLifecycleSource(name string) string {
 	return fmt.Sprintf(`// Lifecycle hook %s for this Fused Harnest bundle.
 package lifecycle
@@ -183,6 +183,10 @@ import (
 )
 
 func init() {
+	// Inspect or enrich incoming HTTP requests before route dispatch.
+	harnest.BeforeHTTP(func(ctx context.Context, hc *harnest.HTTPHookContext) error {
+		return nil
+	})
 	// Register an observational post-invocation lifecycle hook on the default Harnest registry.
 	harnest.AfterAgent(func(ctx context.Context, ac *harnest.AgentContext) error {
 		return nil
@@ -283,9 +287,27 @@ func overrideNativeFolderGuides(files map[string]string) {
 	files["tools/_README.md"] = nativeToolsFolderGuide()
 	files["tasks/_README.md"] = nativeTasksFolderGuide()
 	files["cron/_README.md"] = nativeCronFolderGuide()
+	files["lifecycle/_README.md"] = nativeLifecycleFolderGuide()
 	files["mcp/_README.md"] = nativeMCPFolderGuide()
 	files["skills/_README.md"] = nativeSkillsFolderGuide()
 	files["subagents/_README.md"] = nativeSubagentsFolderGuide()
+}
+
+// nativeLifecycleFolderGuide documents native Go lifecycle hooks (HTTP, Auth, Agent, Model, Tool, MCP, Session, Feedback, and OnlineEval).
+func nativeLifecycleFolderGuide() string {
+	return `# Application lifecycle
+
+Optional: Yes. Delete this folder if the agent needs no custom lifecycle hooks, auth, or storage providers.
+
+Create a Go lifecycle file with ` + "`harnest add lifecycle audit --lang go`" + ` (` + "`package lifecycle`" + `).
+Register listeners in ` + "`func init()`" + ` using ` + "`github.com/usefused/harnest/sdk/go/harnest`" + `:
+
+- **HTTP & Auth:** ` + "`harnest.OnAuthenticate`" + `, ` + "`harnest.HTTPAgentRuntimePrincipal`" + `, ` + "`harnest.HTTPScope`" + `, ` + "`harnest.BeforeHTTP`" + ` (` + "`hc.SetHeader`" + `, ` + "`hc.RewriteRequest`" + `, ` + "`hc.Finish`" + `), ` + "`harnest.AfterHTTP`" + `, ` + "`harnest.OnHTTPError`" + `, ` + "`harnest.RegisterHTTPRoute`" + `
+- **Agent:** ` + "`harnest.BeforeAgent`" + `, ` + "`harnest.AfterAgent`" + `, ` + "`harnest.OnEvent`" + `, ` + "`harnest.OnAgentError`" + `
+- **Model:** ` + "`harnest.BeforeModel`" + `, ` + "`harnest.AfterModel`" + `, ` + "`harnest.AfterModelMutator`" + `, ` + "`harnest.OnModelError`" + `
+- **Tool & MCP:** ` + "`harnest.BeforeTool`" + `, ` + "`harnest.AfterTool`" + `, ` + "`harnest.OnToolError`" + `, ` + "`harnest.BeforeMCP`" + `, ` + "`harnest.AfterMCP`" + `, ` + "`harnest.OnMCPError`" + `
+- **Session, Feedback & Evals:** ` + "`harnest.BeforeCreateSession`" + `, ` + "`harnest.BeforeListSessions`" + `, ` + "`harnest.OnSessionCreated`" + `, ` + "`harnest.BeforeFeedback`" + `, ` + "`harnest.AfterFeedback`" + `, ` + "`harnest.OnFeedbackError`" + `, ` + "`harnest.OnlineEval`" + `
+`
 }
 
 // nativeToolsFolderGuide documents multi-language tool authoring (Go, TS/JS, Python, custom spec.units, and declarative HTTP).

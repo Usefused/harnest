@@ -458,13 +458,37 @@ func buildHTTPHookContext(st *hookRunState) *HTTPHookContext {
 	}
 }
 
-// runHTTPHook executes an HTTPScope, BeforeHTTP, or AfterHTTP listener and records header/status overrides.
+// runHTTPHook executes an HTTPScope, BeforeHTTP, or AfterHTTP listener and records routing, header, status, and early-finish mutations.
 func runHTTPHook(ctx context.Context, st *hookRunState, fn func(context.Context, *HTTPHookContext) error) error {
+	origMethod, origPath := st.req.Method, st.req.Path
 	hc := buildHTTPHookContext(st)
 	// Stop immediately when HTTP middleware hook returns an error.
 	if err := fn(ctx, hc); err != nil {
 		return err
 	}
+	applyHTTPRoutingMutations(st, hc, origMethod, origPath)
+	applyHTTPResponseMutations(st, hc)
+	return nil
+}
+
+// applyHTTPRoutingMutations records BeforeHTTP method/path rewrites onto st.req and st.resp.Payload.
+func applyHTTPRoutingMutations(st *hookRunState, hc *HTTPHookContext, origMethod, origPath string) {
+	newMethod := strings.ToUpper(strings.TrimSpace(hc.Method))
+	// Record method rewrites so chained listeners and httpserver observe the updated verb.
+	if newMethod != "" && newMethod != origMethod {
+		st.req.Method = newMethod
+		setHookResponsePayloadKey(st, "rewritten_method", newMethod)
+	}
+	newPath := strings.TrimSpace(hc.Path)
+	// Record absolute path rewrites so chained listeners and httpserver route to the updated path.
+	if strings.HasPrefix(newPath, "/") && newPath != origPath {
+		st.req.Path = newPath
+		setHookResponsePayloadKey(st, "rewritten_path", newPath)
+	}
+}
+
+// applyHTTPResponseMutations records response headers, status overrides, and early Finish responses onto st.resp.
+func applyHTTPResponseMutations(st *hookRunState, hc *HTTPHookContext) {
 	// Persist response headers added by the hook.
 	if len(hc.ResponseHeaders) > 0 {
 		st.resp.Headers = cloneStringMap(hc.ResponseHeaders)
@@ -473,7 +497,20 @@ func runHTTPHook(ctx context.Context, st *hookRunState, fn func(context.Context,
 	if hc.StatusCode > 0 {
 		st.resp.StatusCode = hc.StatusCode
 	}
-	return nil
+	// Mark early-finish responses so httpserver short-circuits even on 2xx/3xx status codes.
+	if hc.hasFinished || hc.FinishResult != nil {
+		st.resp.FinishResult = hc.FinishResult
+		setHookResponsePayloadKey(st, "http_finished", true)
+	}
+}
+
+// setHookResponsePayloadKey stores a key/value entry inside st.resp.Payload, allocating the map lazily.
+func setHookResponsePayloadKey(st *hookRunState, key string, val any) {
+	// Allocate response Payload map on first write.
+	if st.resp.Payload == nil {
+		st.resp.Payload = map[string]any{}
+	}
+	st.resp.Payload[key] = val
 }
 
 // runHTTPAgentPrincipalHook executes a legacy HTTPAgentPrincipal callback returning *AuthPrincipal.

@@ -50,8 +50,44 @@ func TestStripClientStateStripsProtectedPrefixes(t *testing.T) {
 // TestHTTPHooksAfterOnPreShortCircuitWSAuthAndSanitization verifies D4-002, D4-011, D4-052, and D4-055.
 func TestHTTPHooksAfterOnPreShortCircuitWSAuthAndSanitization(t *testing.T) {
 	verifyAfterHTTPHookOnShortCircuit(t)
+	verifyBeforeHTTPPathRewriteAnd200Finish(t)
 	verifyWebSocketUpgradeRunsAuthenticateHook(t)
 	verifyAuthAndFeedbackErrorSanitization(t)
+}
+
+// verifyBeforeHTTPPathRewriteAnd200Finish confirms before_http can rewrite request paths or short-circuit with 200 OK.
+func verifyBeforeHTTPPathRewriteAnd200Finish(t *testing.T) {
+	t.Helper()
+	hooks := &scriptedHookExecutor{handler: func(req contract.HookRequest) (contract.HookResponse, error) {
+		// Rewrite /legacy-agent -> /agent and short-circuit /custom-ping with a 200 JSON payload.
+		if req.Phase == contract.PhaseBeforeHTTP {
+			if req.Path == "/legacy-agent" {
+				return contract.HookResponse{Payload: map[string]any{"rewritten_path": "/agent"}}, nil
+			}
+			if req.Path == "/custom-ping" {
+				return contract.HookResponse{
+					StatusCode:   http.StatusOK,
+					FinishResult: map[string]any{"ok": true},
+					Payload:      map[string]any{"http_finished": true},
+				}, nil
+			}
+		}
+		return contract.HookResponse{}, nil
+	}}
+	srv, _ := New(Config{Document: newTestDoc(false, false, false), Runnable: &fakeRunnable{}, Hooks: hooks})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	rwResp, rwBody := rawDo(t, ts.Client(), http.MethodGet, ts.URL+"/legacy-agent", nil, nil)
+	// Confirm rewritten path reached GET /agent and returned HTTP 200.
+	if rwResp.StatusCode != http.StatusOK || !strings.Contains(string(rwBody), `"name"`) {
+		t.Fatalf("expected /legacy-agent rewrite to serve /agent, got %d %s", rwResp.StatusCode, string(rwBody))
+	}
+	finResp, finBody := rawDo(t, ts.Client(), http.MethodGet, ts.URL+"/custom-ping", nil, nil)
+	// Confirm 200 early Finish returned JSON payload without invoking downstream 404.
+	if finResp.StatusCode != http.StatusOK || !strings.Contains(string(finBody), `"ok":true`) {
+		t.Fatalf("expected /custom-ping early 200 finish, got %d %s", finResp.StatusCode, string(finBody))
+	}
 }
 
 // verifyAfterHTTPHookOnShortCircuit checks after_http runs when before_http rejects a request.

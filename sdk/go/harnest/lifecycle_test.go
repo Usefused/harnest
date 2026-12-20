@@ -365,6 +365,42 @@ func verifyHTTPHookPhases(t *testing.T, reg *harnest.Registry, seen map[string]b
 			t.Fatalf("expected HTTP phase %q to run", p)
 		}
 	}
+	verifyBeforeHTTPRewriteAndFinish(t)
+}
+
+// verifyBeforeHTTPRewriteAndFinish exercises HTTPHookContext.Header, SetHeader, RewriteRequest, and Finish.
+func verifyBeforeHTTPRewriteAndFinish(t *testing.T) {
+	t.Helper()
+	reg := harnest.NewRegistry()
+	reg.BeforeHTTP(func(_ context.Context, hc *harnest.HTTPHookContext) error {
+		// Short-circuit ping probes with an immediate 200 JSON payload.
+		if hc.Header("x-probe") == "1" {
+			hc.SetHeader("X-Short", "true")
+			hc.Finish(200, map[string]any{"pong": true})
+			return nil
+		}
+		hc.RewriteRequest("post", "/v2/agent")
+		return nil
+	})
+	rw := reg.RunHookPhase(context.Background(), harnest.HookRequest{
+		Phase:  harnest.PhaseBeforeHTTP,
+		Method: "GET",
+		Path:   "/v1/agent",
+	})
+	// Confirm RewriteRequest recorded normalized method and path in Payload.
+	if rw.Payload["rewritten_method"] != "POST" || rw.Payload["rewritten_path"] != "/v2/agent" {
+		t.Fatalf("expected rewritten method/path, got %#v", rw.Payload)
+	}
+	fin := reg.RunHookPhase(context.Background(), harnest.HookRequest{
+		Phase:   harnest.PhaseBeforeHTTP,
+		Method:  "GET",
+		Path:    "/ping",
+		Headers: map[string]string{"X-Probe": "1"},
+	})
+	// Confirm Finish populated StatusCode, Headers, FinishResult, and http_finished marker.
+	if fin.StatusCode != 200 || fin.Headers["X-Short"] != "true" || fin.FinishResult == nil || fin.Payload["http_finished"] != true {
+		t.Fatalf("unexpected BeforeHTTP Finish response: %#v", fin)
+	}
 }
 
 // verifySessionHookPhases runs BeforeCreateSession, BeforeListSessions, and OnSessionCreated.

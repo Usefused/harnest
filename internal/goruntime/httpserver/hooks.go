@@ -4,6 +4,7 @@ package httpserver
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -260,10 +261,12 @@ func (s *Server) serveHTTPWithHooks(w http.ResponseWriter, r *http.Request, next
 		principal = authed
 		r = r.WithContext(withAuthenticatedPrincipals(r.Context(), principal, agentPrincipal))
 	}
-	// Run http_scope and before_http; abort early if either phase rejects the request.
-	if !s.runPreHTTPHooks(w, r, principal) {
+	// Run http_scope and before_http; abort early if either phase rejects or finishes the request.
+	nextReq, proceed := s.runPreHTTPHooks(w, r, principal)
+	if !proceed {
 		return
 	}
+	r = nextReq
 	rec := &hookResponseRecorder{
 		ResponseWriter: w,
 		status:         http.StatusOK,
@@ -305,23 +308,113 @@ func (s *Server) recoverHTTPHookPanic(w http.ResponseWriter, r *http.Request, pr
 	}
 }
 
-// runPreHTTPHooks runs PhaseHTTPScope followed by PhaseBeforeHTTP with the authenticated principal.
-func (s *Server) runPreHTTPHooks(w http.ResponseWriter, r *http.Request, principal contract.Principal) bool {
+// runPreHTTPHooks runs PhaseHTTPScope followed by PhaseBeforeHTTP, applying routing rewrites and early finishes.
+func (s *Server) runPreHTTPHooks(w http.ResponseWriter, r *http.Request, principal contract.Principal) (*http.Request, bool) {
 	for _, phase := range []string{contract.PhaseHTTPScope, contract.PhaseBeforeHTTP} {
 		resp, err := s.hooks.RunPhase(r.Context(), s.buildHTTPHookRequest(phase, r, principal, nil))
 		applyResponseHeaders(w.Header(), resp.Headers)
-		// Abort request processing when the hook returned an error or an explicit 4xx/5xx status code.
-		if err != nil || resp.Error != "" || resp.StatusCode >= http.StatusBadRequest {
-			status := resolveHookErrorStatus(resp.StatusCode, err, http.StatusBadRequest)
-			detail := firstNonEmptyStr(hookFailureDetail(resp, err), "Request rejected")
-			// Run after_http before writing the error so hooks can observe and enrich short-circuited responses.
-			status = s.runAfterHTTPHook(r, principal, status, w.Header())
-			writeErrorJSON(w, status, detail)
-			s.notifyHTTPErrorHook(r, principal, status, detail)
-			return false
+		r = applyPreHTTPHookRewrite(r, resp.Payload)
+		// Abort request processing when the hook returned an error or an explicit 4xx/5xx status code without FinishResult.
+		if err != nil || resp.Error != "" || (resp.StatusCode >= http.StatusBadRequest && !isHTTPHookFinished(resp)) {
+			s.writePreHTTPHookError(w, r, principal, resp, err)
+			return r, false
+		}
+		// Short-circuit cleanly when the hook called Finish(...) with an explicit HTTP status and optional body.
+		if isHTTPHookFinished(resp) {
+			s.writePreHTTPHookFinished(w, r, principal, resp)
+			return r, false
 		}
 	}
-	return true
+	return r, true
+}
+
+// applyPreHTTPHookRewrite returns a shallow-cloned *http.Request when a hook rewrote Method or Path.
+func applyPreHTTPHookRewrite(r *http.Request, payload map[string]any) *http.Request {
+	// Skip cloning when the hook returned no routing payload updates.
+	if r == nil || len(payload) == 0 {
+		return r
+	}
+	newMethod, _ := payload["rewritten_method"].(string)
+	newPath, _ := payload["rewritten_path"].(string)
+	// Return original request untouched when neither method nor path changed.
+	if newMethod == "" && !strings.HasPrefix(newPath, "/") {
+		return r
+	}
+	cp := *r
+	// Update HTTP verb when rewritten_method is non-empty.
+	if newMethod != "" {
+		cp.Method = strings.ToUpper(newMethod)
+	}
+	// Clone r.URL before updating Path so caller-owned URL pointers stay immutable.
+	if strings.HasPrefix(newPath, "/") && r.URL != nil {
+		u := *r.URL
+		u.Path = newPath
+		u.RawPath = ""
+		cp.URL = &u
+	}
+	return &cp
+}
+
+// isHTTPHookFinished reports whether a pre-HTTP hook explicitly short-circuited the request via Finish(...).
+func isHTTPHookFinished(resp contract.HookResponse) bool {
+	// Detect explicit Finish flag or non-nil FinishResult payload.
+	if resp.FinishResult != nil {
+		return true
+	}
+	finished, _ := resp.Payload["http_finished"].(bool)
+	return finished
+}
+
+// writePreHTTPHookError runs after_http, writes a JSON error response, and notifies on_http_error.
+func (s *Server) writePreHTTPHookError(w http.ResponseWriter, r *http.Request, principal contract.Principal, resp contract.HookResponse, err error) {
+	status := resolveHookErrorStatus(resp.StatusCode, err, http.StatusBadRequest)
+	detail := firstNonEmptyStr(hookFailureDetail(resp, err), "Request rejected")
+	status = s.runAfterHTTPHook(r, principal, status, w.Header())
+	writeErrorJSON(w, status, detail)
+	s.notifyHTTPErrorHook(r, principal, status, detail)
+}
+
+// writePreHTTPHookFinished runs after_http, writes the hook's FinishResult body, and notifies on_http_error on >= 400.
+func (s *Server) writePreHTTPHookFinished(w http.ResponseWriter, r *http.Request, principal contract.Principal, resp contract.HookResponse) {
+	status := resp.StatusCode
+	// Default omitted or out-of-range status codes to 200 OK.
+	if status < 100 || status > 599 {
+		status = http.StatusOK
+	}
+	status = s.runAfterHTTPHook(r, principal, status, w.Header())
+	writeHTTPHookFinishBody(w, status, resp.FinishResult)
+	// Notify on_http_error observers if the finished response carries a 4xx or 5xx status.
+	if status >= http.StatusBadRequest {
+		s.notifyHTTPErrorHook(r, principal, status, "")
+	}
+}
+
+// writeHTTPHookFinishBody writes nil, string, []byte, or JSON-encoded FinishResult payloads to w.
+func writeHTTPHookFinishBody(w http.ResponseWriter, status int, body any) {
+	// Emit status header alone when body is nil or status forbids a response body.
+	if body == nil || status == http.StatusNoContent || status == http.StatusNotModified {
+		w.WriteHeader(status)
+		return
+	}
+	switch v := body.(type) {
+	case []byte:
+		w.WriteHeader(status)
+		_, _ = w.Write(v)
+	case string:
+		// Default Content-Type to text/plain when writing string bodies without a preset header.
+		if w.Header().Get("Content-Type") == "" {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(v))
+	default:
+		// Default Content-Type to application/json for structured FinishResult payloads.
+		if w.Header().Get("Content-Type") == "" {
+			w.Header().Set("Content-Type", "application/json")
+		}
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(v)
+	}
 }
 
 // runAfterHTTPHook executes PhaseAfterHTTP, applies returned headers, and returns an optional overridden status code.

@@ -413,9 +413,70 @@ type HTTPHookContext struct {
 	Query           map[string]string `json:"query,omitempty"`
 	StatusCode      int               `json:"status_code,omitempty"`
 	ResponseHeaders map[string]string `json:"response_headers,omitempty"`
+	FinishResult    any               `json:"finish_result,omitempty"`
+	hasFinished     bool
 	Principal       AuthPrincipal     `json:"principal,omitempty"`
 	Metadata        map[string]any    `json:"metadata,omitempty"`
 	Payload         map[string]any    `json:"payload,omitempty"`
+}
+
+// Header performs a case-insensitive lookup in HTTPHookContext.Headers.
+func (hc *HTTPHookContext) Header(name string) string {
+	// Guard against nil receivers safely.
+	if hc == nil {
+		return ""
+	}
+	for k, v := range hc.Headers {
+		// HTTP header names are case-insensitive per RFC 9110.
+		if strings.EqualFold(k, name) {
+			return v
+		}
+	}
+	return ""
+}
+
+// SetHeader attaches or overwrites an outbound HTTP response header.
+func (hc *HTTPHookContext) SetHeader(name, value string) {
+	// Ignore nil receivers or blank header names.
+	if hc == nil || strings.TrimSpace(name) == "" {
+		return
+	}
+	// Allocate ResponseHeaders lazily on first write.
+	if hc.ResponseHeaders == nil {
+		hc.ResponseHeaders = map[string]string{}
+	}
+	hc.ResponseHeaders[name] = value
+}
+
+// RewriteRequest updates the inbound HTTP method and/or absolute request path before route dispatch.
+func (hc *HTTPHookContext) RewriteRequest(method, path string) {
+	// Guard against nil receivers.
+	if hc == nil {
+		return
+	}
+	// Normalize non-empty HTTP methods to uppercase matching ASGI/HTTP conventions.
+	if m := strings.TrimSpace(method); m != "" {
+		hc.Method = strings.ToUpper(m)
+	}
+	// Accept only rooted paths beginning with "/" so route matching stays well-formed.
+	if p := strings.TrimSpace(path); strings.HasPrefix(p, "/") {
+		hc.Path = p
+	}
+}
+
+// Finish short-circuits request processing with statusCode (default 200) and an optional JSON, string, or byte body.
+func (hc *HTTPHookContext) Finish(statusCode int, body any) {
+	// Guard against nil receivers.
+	if hc == nil {
+		return
+	}
+	// Default invalid or omitted status codes to 200 OK.
+	if statusCode < 100 || statusCode > 599 {
+		statusCode = http.StatusOK
+	}
+	hc.StatusCode = statusCode
+	hc.FinishResult = body
+	hc.hasFinished = true
 }
 
 // SessionCreateHookRequest carries policy-mutable fields for BeforeCreateSession and OnSessionCreated.
