@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -13,8 +14,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v3"
 
+	"harnest.dev/harnest/internal/governance"
 	"harnest.dev/harnest/internal/packbinary"
 )
 
@@ -118,33 +119,32 @@ func (a *application) newPackBuildCommand() *cobra.Command {
 	return command
 }
 
-// loadPackYAML parses and validates a pack's pack.yaml file.
+// loadPackYAML parses and validates a pack's pack.yaml file including optional governance rules and hook assets.
 func loadPackYAML(dir string) (packManifestYAML, error) {
-	path := filepath.Join(dir, packManifestFile)
-	data, err := os.ReadFile(path)
+	loaded, err := governance.LoadPack(dir)
 	if err != nil {
-		return packManifestYAML{}, fmt.Errorf("read %s: %w", path, err)
+		return packManifestYAML{}, err
 	}
-	var m packManifestYAML
-	if err := yaml.Unmarshal(data, &m); err != nil {
-		return packManifestYAML{}, fmt.Errorf("parse %s: %w", path, err)
-	}
-	// Require canonical apiVersion, name, and version fields.
-	if m.APIVersion != "harnest.dev/pack/v1" || strings.TrimSpace(m.Name) == "" || strings.TrimSpace(m.Version) == "" {
-		return packManifestYAML{}, fmt.Errorf("%s: requires apiVersion harnest.dev/pack/v1, name, and version", path)
-	}
-	// Default the stamped CLI command name to the pack name when omitted.
-	if strings.TrimSpace(m.Command) == "" {
-		m.Command = m.Name
-	}
-	return m, nil
+	return packManifestYAML{
+		APIVersion: loaded.Manifest.APIVersion,
+		Name:       loaded.Manifest.Name,
+		Version:    loaded.Manifest.Version,
+		Title:      loaded.Manifest.Title,
+		Command:    loaded.Manifest.Command,
+	}, nil
 }
 
-// stageNativePackPayload copies pack files and writes packbinary.ManifestFile with a content SHA-256 digest.
+// stageNativePackPayload copies pack files, precompiles Go pack hooks, and writes packbinary.ManifestFile with a content SHA-256 digest.
 func stageNativePackPayload(packDir, stage string, m packManifestYAML) error {
 	dstPack := filepath.Join(stage, "pack")
 	if err := copyTreeFiltered(packDir, dstPack, "", false); err != nil {
 		return err
+	}
+	// Precompile any Go source hooks into _prebuilt_hooks/ so stamped binaries run without a Go toolchain.
+	if loaded, err := governance.LoadPack(packDir); err == nil {
+		if err := governance.PrecompileGoHooks(context.Background(), loaded, dstPack); err != nil {
+			return err
+		}
 	}
 	digest, err := computeDirDigest(dstPack)
 	if err != nil {

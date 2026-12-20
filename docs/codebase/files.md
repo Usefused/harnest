@@ -31,6 +31,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`main.go`](../../cmd/harnest/main.go): Entry point of the `harnest` CLI.
 - [`mcp.go`](../../cmd/harnest/mcp.go): `harnest mcp`: inspects MCP tools, resources, and prompts natively in Go or via the Python runtime.
 - [`native.go`](../../cmd/harnest/native.go): Implements Go-native IR compilation, self-contained executable bundling, serve, and run in the CLI.
+- [`native_adapter.go`](../../cmd/harnest/native_adapter.go): Synthesizes external_loop IR documents for spec.adapter bundles and applies pack governance policies and hooks.
 - [`native_assets.go`](../../cmd/harnest/native_assets.go): Selects the files reachable from the final native IR for standalone executables.
 - [`native_config.go`](../../cmd/harnest/native_config.go): Merges config.yaml sections into compiled agent-ir documents and stages optional embedded Python project dependencies.
 - [`native_go_app.go`](../../cmd/harnest/native_go_app.go): Compiles Go-authored Harnest bundles (agent.go, lifecycle/*.go, extensions/*/extension.go) into .harnest/bin/agent-app and emits IR.
@@ -52,6 +53,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`skills.go`](../../cmd/harnest/skills.go): `harnest skills`: shows or installs the embedded Harnest guidance for coding agents and manages learned skills.
 - [`studio_launcher.go`](../../cmd/harnest/studio_launcher.go): `harnest studio`: starts the native Go Harnest Studio server on loopback.
 - [`units.go`](../../cmd/harnest/units.go): `harnest units`: extracts embedded Go, Node, and Python unit SDKs into .harnest/sdk.
+- [`wrap.go`](../../cmd/harnest/wrap.go): `harnest wrap`: scaffolds a non-invasive config.yaml wrapping an existing ADK or LangGraph agent under Harnest governance.
 
 ### cmd/harnest-agent/
 
@@ -122,9 +124,11 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`bundle_loader.go`](../../internal/agentir/bundle_loader.go): Package agentir provides zero-YAML native bundle synthesis from config.yaml and standard folders.
 - [`discover.go`](../../internal/agentir/discover.go): Package agentir provides standard folder auto-discovery for Harnest by Fused native bundles.
 - [`extensions.go`](../../internal/agentir/extensions.go): Package agentir discovers, validates, topologically orders, and merges extensions/<name>/extension.yaml packages.
+- [`governance_types.go`](../../internal/agentir/governance_types.go): Package agentir defines external loop and pack governance IR types shared across compilation and runtime.
 - [`models_gen.go`](../../internal/agentir/models_gen.go): Package agentir generates Go structs and TypeScript interfaces from IR JSON Schema dataModels.
 - [`types.go`](../../internal/agentir/types.go): Package agentir defines the canonical Harnest agent-ir schema types, loader, and validator.
 - [`validate.go`](../../internal/agentir/validate.go): Package agentir provides deep semantic and cross-reference validation for compiled agent-ir documents.
+- [`validate_governance.go`](../../internal/agentir/validate_governance.go): Package agentir validates external_loop declarations and compiled pack governance policies.
 
 ### internal/agentlauncher/
 
@@ -172,6 +176,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`stores_postgres_stub.go`](../../internal/goruntime/stores_postgres_stub.go): Package goruntime returns explicit errors for PostgreSQL feedback and eval backends in slim builds without Postgres.
 - [`wire.go`](../../internal/goruntime/wire.go): Package goruntime assembles the native Go runtime (store, MCP, skills, tools, loops, graphs, and HTTP server) from agent-ir.
 - [`wire_extended.go`](../../internal/goruntime/wire_extended.go): Package goruntime implements ExtendedUnitCallbacks on wiredCallbacks for Harnest by Fused unit runtimes.
+- [`wire_governance.go`](../../internal/goruntime/wire_governance.go): Package goruntime wires pack governance evaluation, external loop startup, outer invocation middleware, and policy.* reverse RPCs.
 - [`wire_mcp.go`](../../internal/goruntime/wire_mcp.go): Package goruntime links the MCP client, OpenAPI adapter, capability tools, and subscriptions when MCP is enabled.
 - [`wire_procunit.go`](../../internal/goruntime/wire_procunit.go): Package goruntime binds the optional process_unit executor to the native runtime.
 - [`wire_pyunit.go`](../../internal/goruntime/wire_pyunit.go): Package goruntime binds the optional python_unit executor to the native runtime.
@@ -308,6 +313,13 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`tools.go`](../../internal/goruntime/loop/tools.go): Package loop implements the event-sourced native Harnest turn loop and guardrails.
 - [`types.go`](../../internal/goruntime/loop/types.go): Package loop implements the event-sourced native Harnest turn loop and guardrails.
 
+### internal/goruntime/loopclient/
+
+- [`factory.go`](../../internal/goruntime/loopclient/factory.go): Package loopclient constructs initialized stdio LoopProtocol v1.1 external loops from agent-ir specs.
+- [`governance_rpc.go`](../../internal/goruntime/loopclient/governance_rpc.go): Package loopclient defines LoopProtocol v1.1 reverse governance RPC types and dispatch helpers.
+- [`protocol.go`](../../internal/goruntime/loopclient/protocol.go): Package loopclient implements LoopProtocol v1.1 client transport over stdio for external framework loops.
+- [`stdio.go`](../../internal/goruntime/loopclient/stdio.go): Package loopclient implements the stdio NDJSON transport for LoopProtocol v1.1 external loops.
+
 ### internal/goruntime/mcp/
 
 - [`capabilities.go`](../../internal/goruntime/mcp/capabilities.go): Package mcp defines MCP resource, prompt, and subscription methods over JSON-RPC 2.0.
@@ -388,6 +400,14 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`dynamic_cron.go`](../../internal/goruntime/work/dynamic_cron.go): Package work implements live dynamic cron management with max_runs and max_consecutive_failures enforcement.
 - [`scheduler.go`](../../internal/goruntime/work/scheduler.go): Package work implements a bounded worker pool, named task queues, retries, and UTC cron scheduling.
 - [`store.go`](../../internal/goruntime/work/store.go): File store.go defines TaskStore and a JSON-file persistent backend so queued tasks, results, delayed timers, and dynamic crons survive restarts.
+
+### internal/governance/
+
+- [`apply.go`](../../internal/governance/apply.go): Package governance applies composed pack governance rules and stages Go/WASM/Python/process pack hooks into IR.
+- [`compose.go`](../../internal/governance/compose.go): Package governance implements deterministic non-relaxable composition across ordered packs.
+- [`evaluator.go`](../../internal/governance/evaluator.go): Package governance evaluates declarative tool, model, token, and coverage rules at runtime.
+- [`load.go`](../../internal/governance/load.go): Package governance loads, validates, and hashes pack.yaml manifests and referenced hook assets.
+- [`schema.go`](../../internal/governance/schema.go): Package governance parses, composes, applies, and evaluates pure-Go Harnest pack governance policies.
 
 ### internal/nativefeatures/
 

@@ -316,11 +316,37 @@ func applyDefaultsAndValidateBundle(directory string, config *AgentConfig, card 
 	if config.Spec.Framework.Name == "" {
 		config.Spec.Framework.Name = LoopFrameworkName
 	}
+	// Wrapped external framework adapters run via stdio and may legitimately contain agent.py.
+	if config.Spec.Adapter != nil {
+		if err := validateAdapterConfig(directory, config.Spec.Adapter); err != nil {
+			return "", err
+		}
+		return config.Spec.Adapter.Entrypoint, nil
+	}
 	// Populate default entrypoints before choosing zero-code or Go validation.
 	if err := resolveLoopEntrypoint(directory, config); err != nil {
 		return "", err
 	}
 	return validateHarnestFrameworkBundle(directory, config, card)
+}
+
+// validateAdapterConfig validates declarative spec.adapter stdio wrapper configuration.
+func validateAdapterConfig(directory string, adapter *AgentAdapter) error {
+	fw := strings.ToLower(strings.TrimSpace(adapter.Framework))
+	// Restrict adapter frameworks to supported decoupled wrappers or explicit custom loops.
+	switch fw {
+	case "adk", "langgraph", "custom":
+	default:
+		return fmt.Errorf("%s/config.yaml: spec.adapter.framework must be adk, langgraph, or custom", directory)
+	}
+	adapter.Framework = fw
+	if (fw == "adk" || fw == "langgraph") && strings.TrimSpace(adapter.Entrypoint) == "" && len(adapter.Command) == 0 {
+		return fmt.Errorf("%s/config.yaml: spec.adapter requires entrypoint or command for framework %q", directory, fw)
+	}
+	if fw == "custom" && len(adapter.Command) == 0 {
+		return fmt.Errorf("%s/config.yaml: spec.adapter.command is required for framework %q", directory, fw)
+	}
+	return nil
 }
 
 // hasRegularBundleFile reports whether directory/name exists as a contained regular file without symlinks.

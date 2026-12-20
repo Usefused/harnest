@@ -18,6 +18,7 @@ const maxRunMessageBytes = 4 * 1024 * 1024
 func (a *application) newRunCommand() *cobra.Command {
 	var session string
 	var output string
+	var packs []string
 	command := &cobra.Command{
 		Use:   "run AGENT_DIR [MESSAGE]",
 		Short: "Compile an agent and invoke it locally",
@@ -27,7 +28,7 @@ func (a *application) newRunCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			options := runOptions{session: session, output: output}
+			options := runOptions{session: session, output: output, packs: packs}
 			if err := options.validate(command.Flags().Changed("session")); err != nil {
 				return err
 			}
@@ -44,12 +45,14 @@ func (a *application) newRunCommand() *cobra.Command {
 	}
 	command.Flags().StringVar(&session, "session", "", "persistent session identifier")
 	command.Flags().StringVar(&output, "output", "text", "output format: text, json, or ndjson")
+	command.Flags().StringSliceVar(&packs, "pack", nil, "pack directory providing non-relaxable governance rules and hooks (repeatable)")
 	return command
 }
 
 type runOptions struct {
 	session string
 	output  string
+	packs   []string
 }
 
 // validate rejects ambiguous session or format values before compilation begins.

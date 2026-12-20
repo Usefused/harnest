@@ -32,6 +32,7 @@ type nativeTestOptions struct {
 	noOutput       bool
 	evalTrajectory string
 	evalOutput     string
+	packs          []string
 	evaluation     evaluationSelection
 }
 
@@ -43,7 +44,7 @@ func (a *application) runNativeTests(command *cobra.Command, bundle engine.Bundl
 	}
 	defer cleanup()
 
-	doc, err := a.compileNativeBundleDirectory(command, bundle, artifact, "")
+	doc, err := a.compileNativeBundleDirectoryWithPacks(command, bundle, artifact, "", opts.packs)
 	if err != nil {
 		return err
 	}

@@ -22,9 +22,13 @@ func (s *Server) handlePacksList(w http.ResponseWriter, _ *http.Request) {
 	packs := make([]map[string]any, 0, len(s.packs))
 	resources := make([]packResource, 0)
 	for _, p := range s.packs {
-		packs = append(packs, map[string]any{
+		entry := map[string]any{
 			"name": p.Name, "version": p.Version, "title": p.Title, "resource_count": len(p.Resources),
-		})
+		}
+		if p.Governance != nil {
+			entry["governance"] = p.Governance
+		}
+		packs = append(packs, entry)
 		resources = append(resources, p.Resources...)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"packs": packs, "resources": resources})

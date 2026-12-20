@@ -39,12 +39,23 @@ const (
 	maxSymlinkCopyDepth         = 16
 )
 
-// compileNativeBundleDirectory emits agent-ir.json and runtime assets into output without downloading CPython.
+// compileNativeBundleDirectory emits agent-ir.json and runtime assets applying any embedded pack governance.
 func (a *application) compileNativeBundleDirectory(
 	command *cobra.Command,
 	bundle engine.Bundle,
 	output string,
 	entrypoint string,
+) (*agentir.Document, error) {
+	return a.compileNativeBundleDirectoryWithPacks(command, bundle, output, entrypoint, nil)
+}
+
+// compileNativeBundleDirectoryWithPacks emits agent-ir.json, stages units, applies composed pack governance, and copies unit SDKs.
+func (a *application) compileNativeBundleDirectoryWithPacks(
+	command *cobra.Command,
+	bundle engine.Bundle,
+	output string,
+	entrypoint string,
+	packs []string,
 ) (*agentir.Document, error) {
 	if err := os.MkdirAll(output, 0755); err != nil {
 		return nil, err
@@ -61,6 +72,15 @@ func (a *application) compileNativeBundleDirectory(
 	// Compile any polyglot tools/**/build.toml or spec.units binaries and register them into agent-ir.json.
 	if err := a.compileNativeBuildUnits(command.Context(), bundle, output, doc, irPath); err != nil {
 		return nil, err
+	}
+	// Apply embedded + explicit --pack governance rules and custom Go/WASM/Python hook units before SDK extraction.
+	if err := a.applyGovernancePacks(command.Context(), doc, output, packs); err != nil {
+		return nil, err
+	}
+	if len(a.prependEmbeddedPack(packs)) > 0 {
+		if err := writeIRFile(doc, irPath); err != nil {
+			return nil, err
+		}
 	}
 	if err := applyPackagingAndCopySDK(doc, output); err != nil {
 		return nil, err
@@ -96,6 +116,10 @@ func (a *application) loadOrEmitRawBundleIR(
 	output, irPath, entry string,
 	hasExplicit bool,
 ) (*agentir.Document, error) {
+	// Synthesize an external_loop IR document directly for decoupled stdio ADK/LangGraph/custom wrappers.
+	if bundle.Config.Spec.Adapter != nil {
+		return synthesizeAdapterIR(bundle)
+	}
 	// Loop engine projects cannot author root agents in Python; units (tools/*.py) remain supported.
 	if isPythonRootEntrypoint(bundle.Directory, entry, hasExplicit) {
 		return nil, fmt.Errorf("The harnest loop engine does not support agent.py. Use zero-code folders, agent.go, or units (tools/*.py are still supported). See docs.")
@@ -637,7 +661,7 @@ func (a *application) serveNativeBundle(command *cobra.Command, bundle engine.Bu
 	}
 	defer cleanup()
 
-	doc, err := a.compileNativeBundleDirectory(command, bundle, artifact, "")
+	doc, err := a.compileNativeBundleDirectoryWithPacks(command, bundle, artifact, "", options.packs)
 	// Surface IR or compiled-unit build errors before binding a network socket.
 	if err != nil {
 		return err
@@ -774,7 +798,7 @@ func (a *application) runNativeBundle(command *cobra.Command, bundle engine.Bund
 	}
 	defer cleanup()
 
-	doc, err := a.compileNativeBundleDirectory(command, bundle, artifact, "")
+	doc, err := a.compileNativeBundleDirectoryWithPacks(command, bundle, artifact, "", options.packs)
 	if err != nil {
 		return err
 	}
