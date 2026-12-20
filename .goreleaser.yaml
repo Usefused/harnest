@@ -3,20 +3,11 @@ version: 2
 project_name: harnest
 
 release:
-  # Release Please owns the reviewed notes; GoReleaser only adds artifacts.
-  # Infer the repository from origin so transfers do not strand tagged builds.
   mode: keep-existing
-  extra_files:
-    - glob: internal/runtimewheel/assets/harnest*.whl
 
 before:
   hooks:
-    - python3 -c "import pathlib; [item.unlink() for item in pathlib.Path('internal/runtimewheel/assets').glob('*.whl')]"
     - python3 scripts/prepare_agent_launchers.py
-    - >-
-      python3 scripts/build_runtime_wheel.py --version {{ .Version }}
-      {{ if .IsSnapshot }}--allow-version-override{{ end }}
-      --outdir internal/runtimewheel/assets
 
 builds:
   - id: harnest
@@ -58,8 +49,6 @@ archives:
 checksum:
   name_template: checksums.txt
   algorithm: sha256
-  extra_files:
-    - glob: internal/runtimewheel/assets/harnest*.whl
 
 snapshot:
   version_template: "{{ incpatch .Version }}.dev0"

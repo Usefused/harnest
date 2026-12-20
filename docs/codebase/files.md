@@ -8,593 +8,7 @@ comment, then run `python scripts/codebase_map.py`. To see how a file
 connects to others, run `python scripts/codebase_map.py deps <module>`.
 Start with [README.md](README.md) for how the pieces fit together.
 
-## Python package `harnest` (src/harnest)
-
-### Framework adapters
-
-Everything framework-specific. One package per framework; see docs/frameworks.md.
-
-- [`frameworks/__init__.py`](../../src/harnest/frameworks/__init__.py): Framework adapters: one package per supported agent framework.
-- [`frameworks/__main__.py`](../../src/harnest/frameworks/__main__.py): Command-line entry the Go CLI runs inside an agent environment for framework facts.
-- [`frameworks/adk/__init__.py`](../../src/harnest/frameworks/adk/__init__.py): Google ADK adapter and the ADK-native types authors use directly.
-- [`frameworks/adk/_warnings.py`](../../src/harnest/frameworks/adk/_warnings.py): Narrow warning filters for ADK features owned by Harnest integrations.
-- [`frameworks/adk/adapter.py`](../../src/harnest/frameworks/adk/adapter.py): Google ADK adapter: how Harnest compiles, serves, and evaluates ADK agents.
-- [`frameworks/adk/agent_scope.py`](../../src/harnest/frameworks/adk/agent_scope.py): Scope actual native ADK work to the managed agent that owns its capabilities.
-- [`frameworks/adk/context.py`](../../src/harnest/frameworks/adk/context.py): Bind managed subagent identity across native Google ADK execution.
-- [`frameworks/adk/credentials.py`](../../src/harnest/frameworks/adk/credentials.py): Bind private Harnest credentials to one native ADK invocation.
-- [`frameworks/adk/durable.py`](../../src/harnest/frameworks/adk/durable.py): Lower durable callables to ADK's native long-running tool boundary.
-- [`frameworks/adk/evaluation.py`](../../src/harnest/frameworks/adk/evaluation.py): Managed capability ownership around ADK's evaluator-owned native runner.
-- [`frameworks/adk/evaluation_cleanup.py`](../../src/harnest/frameworks/adk/evaluation_cleanup.py): Close evaluator invocation scopes independently of ADK cancellation callbacks.
-- [`frameworks/adk/lowering.py`](../../src/harnest/frameworks/adk/lowering.py): Lower provider-neutral Harnest graphs to Google ADK workflows.
-- [`frameworks/adk/mcp_tools.py`](../../src/harnest/frameworks/adk/mcp_tools.py): Bind discovered ADK MCP tools to the managed invocation facade.
-- [`frameworks/adk/model_hooks.py`](../../src/harnest/frameworks/adk/model_hooks.py): Adapt portable model lifecycle hooks to one ADK plugin.
-- [`frameworks/adk/models.py`](../../src/harnest/frameworks/adk/models.py): Build ADK's LiteLLM adapter and its lifecycle client for Harnest's LiteLLMModel.
-- [`frameworks/adk/runtime.py`](../../src/harnest/frameworks/adk/runtime.py): Google ADK driver for the framework-neutral Harnest runtime.
-- [`frameworks/adk/sandbox.py`](../../src/harnest/frameworks/adk/sandbox.py): Scoped compatibility for native ADK code-execution continuation and graph-node sandbox scope.
-- [`frameworks/adk/server.py`](../../src/harnest/frameworks/adk/server.py): Serve advanced ADK applications through ADK's own FastAPI server.
-- [`frameworks/adk/sessions.py`](../../src/harnest/frameworks/adk/sessions.py): Adapt Harnest's lifecycle-owned session store to Google ADK.
-- [`frameworks/adk/skill_selection.py`](../../src/harnest/frameworks/adk/skill_selection.py): Apply decision-based skill selection through an ADK before-model callback.
-- [`frameworks/adk/storage.py`](../../src/harnest/frameworks/adk/storage.py): ADK-native storage types: explicit native persistence and deployment sessions.
-- [`frameworks/adk/tokens.py`](../../src/harnest/frameworks/adk/tokens.py): ADK provider boundary for optional token policies.
-- [`frameworks/adk/tools.py`](../../src/harnest/frameworks/adk/tools.py): Apply portable tool lifecycle policy to native Google ADK tools.
-- [`frameworks/base.py`](../../src/harnest/frameworks/base.py): The contract every Harnest framework adapter implements.
-- [`frameworks/context.py`](../../src/harnest/frameworks/context.py): Compiler-owned framework selection for argument-free authoring helpers.
-- [`frameworks/langgraph/__init__.py`](../../src/harnest/frameworks/langgraph/__init__.py): LangGraph adapter and framework-specific types for advanced applications.
-- [`frameworks/langgraph/adapter.py`](../../src/harnest/frameworks/langgraph/adapter.py): LangGraph adapter: how Harnest compiles, serves, and evaluates LangGraph agents.
-- [`frameworks/langgraph/agent_plugins.py`](../../src/harnest/frameworks/langgraph/agent_plugins.py): Own native stdio sessions without LangChain's extra environment expansion.
-- [`frameworks/langgraph/checkpoint.py`](../../src/harnest/frameworks/langgraph/checkpoint.py): LangGraph's native saver interface backed by a Harnest CheckpointStore.
-- [`frameworks/langgraph/durable.py`](../../src/harnest/frameworks/langgraph/durable.py): Inject LangGraph's native tool and thread identities into durable callables.
-- [`frameworks/langgraph/evaluation.py`](../../src/harnest/frameworks/langgraph/evaluation.py): Adapt Harnest's neutral LangGraph runtime to the ADK eval protocol.
-- [`frameworks/langgraph/lowering.py`](../../src/harnest/frameworks/langgraph/lowering.py): Lower provider-neutral Harnest graphs to executable LangGraph applications.
-- [`frameworks/langgraph/mcp_capability_tools.py`](../../src/harnest/frameworks/langgraph/mcp_capability_tools.py): Project MCP capability operations as LangChain structured tools.
-- [`frameworks/langgraph/model_hooks.py`](../../src/harnest/frameworks/langgraph/model_hooks.py): Adapt portable model lifecycle hooks to one LangChain agent middleware.
-- [`frameworks/langgraph/models.py`](../../src/harnest/frameworks/langgraph/models.py): Build LangChain's ChatLiteLLM adapter for Harnest's LiteLLMModel.
-- [`frameworks/langgraph/runtime.py`](../../src/harnest/frameworks/langgraph/runtime.py): LangGraph implementation of Harnest's framework-neutral runtime driver.
-- [`frameworks/langgraph/runtime_content.py`](../../src/harnest/frameworks/langgraph/runtime_content.py): Project authored input into LangGraph message content without running a graph.
-- [`frameworks/langgraph/sandbox.py`](../../src/harnest/frameworks/langgraph/sandbox.py): Expose a Harnest sandbox to LangGraph as a lazy, typed execution tool, and scope native graph nodes.
-- [`frameworks/langgraph/skill_selection.py`](../../src/harnest/frameworks/langgraph/skill_selection.py): Apply decision-based skill selection through LangChain agent middleware.
-- [`frameworks/langgraph/storage.py`](../../src/harnest/frameworks/langgraph/storage.py): LangGraph-native storage types authors use in advanced mode.
-- [`frameworks/langgraph/tokens.py`](../../src/harnest/frameworks/langgraph/tokens.py): LangChain middleware for optional managed-agent token policies.
-- [`frameworks/lazy.py`](../../src/harnest/frameworks/lazy.py): Lazy public exports for framework packages, so importing one never imports its SDK.
-- [`frameworks/registry.py`](../../src/harnest/frameworks/registry.py): The registry of framework adapters: Harnest's defaults plus installed plugins.
-- [`frameworks/scaffold.py`](../../src/harnest/frameworks/scaffold.py): Read the ``harnest init`` starter files a framework adapter ships.
-
-### Compiler
-
-Turns an agent folder into a compiled artifact: discovery, composition, lowering, artifact loader.
-
-- [`_library.py`](../../src/harnest/_library.py): Process-scoped namespaces for authored reusable Python modules.
-- [`agent_tree.py`](../../src/harnest/agent_tree.py): Walk a managed agent tree: definitions, graphs, subagents, and native agents.
-- [`application.py`](../../src/harnest/application.py): Framework boundary objects used by compiled Harnest artifacts.
-- [`application_layout.py`](../../src/harnest/application_layout.py): Resolve canonical and legacy lifecycle roots without importing user code.
-- [`authoring_errors.py`](../../src/harnest/authoring_errors.py): Plain-language explanations for filesystem authoring mistakes.
-- [`bundle.py`](../../src/harnest/bundle.py): The compiler: turns an agent folder into a framework-native application.
-- [`compatibility.py`](../../src/harnest/compatibility.py): Framework compatibility contract for this Harnest release.
-- [`compile_selection.py`](../../src/harnest/compile_selection.py): Inert compile-only selections maintained by agents or team project packs.
-- [`compile_source.py`](../../src/harnest/compile_source.py): Select compiled source content without inferring arbitrary Python file reads.
-- [`compiler_daemon.py`](../../src/harnest/compiler_daemon.py): Reload-only compiler process with a line-delimited JSON protocol.
-- [`project_lock.py`](../../src/harnest/project_lock.py): Record and enforce the framework selected by a project's isolated environment.
-- [`source_tree.py`](../../src/harnest/source_tree.py): Shared policy for authored files excluded from compiled source artifacts.
-
-### Python command line
-
-The Python half of the CLI. The Go binary in cmd/harnest runs these with `python -m`.
-
-- [`cli.py`](../../src/harnest/cli.py): Python side of the ``harnest`` CLI.
-- [`mcp_cli.py`](../../src/harnest/mcp_cli.py): Developer inspection of authored MCP connections, without starting an agent.
-- [`orchestrator.py`](../../src/harnest/orchestrator.py): Python-authored deployment plans consumed by the Go runtime.
-- [`runtime_cli.py`](../../src/harnest/runtime_cli.py): Terminal rendering for in-process Harnest agent invocation.
-
-### Authoring API
-
-What agent code imports: agents, runtime SubAgents, graphs, models, tools, skills, structured output, UI events.
-
-- [`__init__.py`](../../src/harnest/__init__.py): Public domain namespaces for Harnest agents.
-- [`_agent_tool.py`](../../src/harnest/_agent_tool.py): Primary agent tool decorator implementation.
-- [`_subagent.py`](../../src/harnest/_subagent.py): Runtime SubAgents: short-lived agents that code creates and owns during a run.
-- [`_subagent_owner.py`](../../src/harnest/_subagent_owner.py): Private ownership scopes that close runtime SubAgents when their creator ends.
-- [`a2a.py`](../../src/harnest/a2a.py): Lazy outbound A2A 1.x client and portable remote-agent graph node.
-- [`agent/__init__.py`](../../src/harnest/agent/__init__.py): Framework-neutral managed agent definitions and tool contracts.
-- [`agent/approval.py`](../../src/harnest/agent/approval.py): Framework-neutral human approval declarations and execution state.
-- [`client_input.py`](../../src/harnest/client_input.py): Ephemeral client input consumed by application code, never by a model.
-- [`client_tool.py`](../../src/harnest/client_tool.py): Typed tools whose implementation runs in the connected client.
-- [`graph.py`](../../src/harnest/graph.py): Provider-neutral graph definitions for deterministic agent workflows.
-- [`model.py`](../../src/harnest/model.py): Lazy, framework-aware model connectors for Harnest agents.
-- [`output.py`](../../src/harnest/output.py): Portable policies and models for agent output exposed to callers.
-- [`skill_selection.py`](../../src/harnest/skill_selection.py): Optional decision-backed selection over Harnest's existing skill access boundary.
-- [`skills.py`](../../src/harnest/skills.py): Provider-neutral progressive skill discovery and loading.
-- [`structured.py`](../../src/harnest/structured.py): Portable Pydantic contracts for model and tool output.
-- [`tool_arguments.py`](../../src/harnest/tool_arguments.py): Shared strict tool-argument policy for managed framework adapters.
-- [`tracing.py`](../../src/harnest/tracing.py): Framework-neutral manual tracing helpers for authored agent code.
-- [`ui.py`](../../src/harnest/ui.py): Explicit, invocation-scoped events for application-owned user interfaces.
-- [`ui_output.py`](../../src/harnest/ui_output.py): Bounded UI event delivery shared by tools, graph nodes, and child scopes.
-
-### Lifecycle, extensions and plugins
-
-Decorator hooks, Harnest Extensions, standard Agent Plugins, and authored HTTP routes.
-
-- [`_extension_project.py`](../../src/harnest/_extension_project.py): Static PEP 621 metadata for same-interpreter Harnest Extensions.
-- [`agent_plugin_loader.py`](../../src/harnest/agent_plugin_loader.py): Discover standard packages without importing Harnest-specific Python files.
-- [`agent_plugin_manifest.py`](../../src/harnest/agent_plugin_manifest.py): Local Agent Plugins 1.0 validation; never fetch schemas or execute packages.
-- [`agent_plugin_runtime.py`](../../src/harnest/agent_plugin_runtime.py): Adapt portable MCP packages to Harnest without changing their source files.
-- [`dynamic_agent_plugins.py`](../../src/harnest/dynamic_agent_plugins.py): Session-scoped loading for immutable portable Agent Plugin snapshots.
-- [`extension_descriptors.py`](../../src/harnest/extension_descriptors.py): Strict filesystem descriptors for application-owned Harnest Extensions.
-- [`extension_loader.py`](../../src/harnest/extension_loader.py): Strict discovery for decorator-driven application lifecycle modules.
-- [`extension_runtime_context.py`](../../src/harnest/extension_runtime_context.py): Restricted application and invocation capabilities for runtime extensions.
-- [`extension_runtime_driver.py`](../../src/harnest/extension_runtime_driver.py): Runtime-driver ownership for same-process Harnest Extensions.
-- [`extension_runtime_manager.py`](../../src/harnest/extension_runtime_manager.py): Application ownership and invocation binding for same-process extensions.
-- [`extensions/__init__.py`](../../src/harnest/extensions/__init__.py): Public APIs and controlled namespaces for Harnest Extensions.
-- [`http.py`](../../src/harnest/http.py): Public HTTP routing and lifecycle contracts.
-- [`http_agent_principal.py`](../../src/harnest/http_agent_principal.py): Agent Runtime Principal policy for Harnest's built-in invocation routes.
-- [`http_lifecycle.py`](../../src/harnest/http_lifecycle.py): Portable explicit control flow around Harnest-owned HTTP applications.
-- [`http_routes.py`](../../src/harnest/http_routes.py): Root-owned HTTP routes that invoke the compiled agent safely.
-- [`lifecycle.py`](../../src/harnest/lifecycle.py): Decorator-driven application lifecycle hooks.
-- [`lifecycle_coverage.py`](../../src/harnest/lifecycle_coverage.py): Structured lifecycle guarantees for managed and advanced applications.
-- [`lifecycle_runtime.py`](../../src/harnest/lifecycle_runtime.py): Portable lifecycle extension wrapper for runtime drivers.
-- [`lifecycle_transition.py`](../../src/harnest/lifecycle_transition.py): Explicit control-flow values shared by portable lifecycle stages.
-- [`plugin.py`](../../src/harnest/plugin.py): Filesystem contract for standard Agent Plugins.
-- [`tool_lifecycle.py`](../../src/harnest/tool_lifecycle.py): Portable lifecycle execution around Harnest-managed tools.
-
-### Auth and credentials
-
-Caller authentication, the Agent Runtime Principal, and credential resolution.
-
-- [`agent_principal.py`](../../src/harnest/agent_principal.py): Invocation-owned Agent Runtime Principal permission projection.
-- [`auth.py`](../../src/harnest/auth.py): Public authentication contracts for application hooks and HTTP routes.
-- [`credentials.py`](../../src/harnest/credentials.py): Invocation-scoped credential resolution without agent-visible storage.
-
-### Invocation context
-
-What code can reach during one invocation through harnest.context.
-
-- [`_context_agent.py`](../../src/harnest/_context_agent.py): Private root-agent invocation implementation; public contracts live in harnest.context.
-- [`context.py`](../../src/harnest/context.py): Invocation-scoped access to explicitly exported Harnest resources.
-- [`context_assets.py`](../../src/harnest/context_assets.py): Invocation-scoped access to named asset storage capabilities.
-- [`context_memory.py`](../../src/harnest/context_memory.py): Revocable memory handles bound to trusted invocation ownership.
-- [`context_sandboxes.py`](../../src/harnest/context_sandboxes.py): Application-owned sandbox runtimes exposed only to explicitly authored tools.
-- [`context_session.py`](../../src/harnest/context_session.py): Invocation-scoped application data kept outside framework session state.
-- [`context_storage.py`](../../src/harnest/context_storage.py): Invocation-scoped access to explicitly named custom storage resources.
-
-### Tasks, cron and continuations
-
-Queued tasks, schedules, durable tools, and waits on external work.
-
-- [`_cron_storage.py`](../../src/harnest/_cron_storage.py): Cron record layout and stable schedule fingerprints.
-- [`_task_storage.py`](../../src/harnest/_task_storage.py): Task record layout and stable submission fingerprints.
-- [`continuation.py`](../../src/harnest/continuation.py): Provider-neutral durable waits for work owned by external runtimes.
-- [`cron.py`](../../src/harnest/cron.py): Declarative UTC schedules for compiler-discovered Harnest tasks.
-- [`cron_storage.py`](../../src/harnest/cron_storage.py): Compatibility imports for cron storage; prefer the public harnest.cron API.
-- [`durable.py`](../../src/harnest/durable.py): Opt agents, graphs, tools, tasks and schedules into durable execution.
-- [`external_continuation.py`](../../src/harnest/external_continuation.py): Exact-coroutine waits backed by provider-neutral durable continuations.
-- [`external_continuation_driver.py`](../../src/harnest/external_continuation_driver.py): Runtime-driver attachment for application-owned external continuations.
-- [`runtime_continuation.py`](../../src/harnest/runtime_continuation.py): Shared approval, client-tool, and response continuation primitives.
-- [`runtime_cron_store.py`](../../src/harnest/runtime_cron_store.py): Provider-neutral cron policy and atomic occurrence dispatch.
-- [`runtime_task.py`](../../src/harnest/runtime_task.py): Shared invocation and continuation ownership for storage-backed task workers.
-- [`runtime_task_store.py`](../../src/harnest/runtime_task_store.py): Harnest-owned workers over public database-neutral persistence contracts.
-- [`task.py`](../../src/harnest/task.py): Framework-neutral queued task authoring without eager queue imports.
-- [`task_inspection.py`](../../src/harnest/task_inspection.py): Private, payload-free projection for optional task administration queries.
-- [`task_store_memory.py`](../../src/harnest/task_store_memory.py): Memory task and cron compatibility factory backed by shared durability records.
-- [`task_store_postgres.py`](../../src/harnest/task_store_postgres.py): Postgres task and cron compatibility factory backed by shared durability records.
-- [`task_store_redis.py`](../../src/harnest/task_store_redis.py): Redis task and cron compatibility factory backed by shared durability records.
-
-### Runtime and serving
-
-The framework-neutral runtime: driver contract, modular HTTP/SSE/WebSocket kernel, A2A, AG-UI, server limits.
-
-- [`_http/__init__.py`](../../src/harnest/_http/__init__.py): Modular framework-neutral HTTP runtime kernel and pluggable route modules.
-- [`_http/app.py`](../../src/harnest/_http/app.py): Modular HTTP router and FastAPI application assembly for the neutral runtime.
-- [`_http/context.py`](../../src/harnest/_http/context.py): Shared typed request context and wire helpers for modular HTTP routes.
-- [`_http/middleware.py`](../../src/harnest/_http/middleware.py): Shared ASGI middleware installation for neutral and framework-native servers.
-- [`_http/registry.py`](../../src/harnest/_http/registry.py): Route module protocol and discovery aggregation for the HTTP kernel.
-- [`_http/routes_a2a.py`](../../src/harnest/_http/routes_a2a.py): Optional A2A protocol and well-known Agent Card route module.
-- [`_http/routes_agui.py`](../../src/harnest/_http/routes_agui.py): Optional AG-UI SSE transport route module (lazy-imports runtime_agui).
-- [`_http/routes_assets.py`](../../src/harnest/_http/routes_assets.py): Optional session-scoped binary asset upload, stat, range streaming, and delete routes.
-- [`_http/routes_continuations.py`](../../src/harnest/_http/routes_continuations.py): Optional interactive continuation HTTP routes (/approvals and /client-tools).
-- [`_http/routes_custom.py`](../../src/harnest/_http/routes_custom.py): Optional authored @lifecycle.http_routes extension route module.
-- [`_http/routes_durability.py`](../../src/harnest/_http/routes_durability.py): Optional durability signal and step-journal inspection HTTP routes.
-- [`_http/routes_feedback.py`](../../src/harnest/_http/routes_feedback.py): Optional user feedback and reviewer inbox HTTP route module.
-- [`_http/routes_live.py`](../../src/harnest/_http/routes_live.py): Optional /live WebSocket transport route module (lazy-imports runtime_live).
-- [`_http/routes_meta.py`](../../src/harnest/_http/routes_meta.py): Core discovery and liveness HTTP routes (/healthz and /agent).
-- [`_http/routes_online_eval.py`](../../src/harnest/_http/routes_online_eval.py): Optional online evaluation review HTTP route module.
-- [`_http/routes_playground.py`](../../src/harnest/_http/routes_playground.py): Optional development Playground UI and trace-driver route module.
-- [`_http/routes_responses.py`](../../src/harnest/_http/routes_responses.py): Core response execution, SSE streaming, polling, and replay HTTP routes.
-- [`_http/routes_sessions.py`](../../src/harnest/_http/routes_sessions.py): Core session CRUD, pagination, and transcript HTTP routes.
-- [`neutral_runtime.py`](../../src/harnest/neutral_runtime.py): Compatibility facade delegating framework-neutral HTTP serving to ``harnest._http``.
-- [`response_status.py`](../../src/harnest/response_status.py): Bounded, owner-scoped response receipts shared by neutral transports.
-- [`runtime.py`](../../src/harnest/runtime.py): Process bootstrap for standalone compiled Harnest artifacts.
-- [`runtime_a2a.py`](../../src/harnest/runtime_a2a.py): A2A 1.x server adapter for the framework-neutral Harnest runtime.
-- [`runtime_a2a_store.py`](../../src/harnest/runtime_a2a_store.py): Official A2A task-store adapter for Harnest-owned persistence.
-- [`runtime_agui.py`](../../src/harnest/runtime_agui.py): AG-UI protocol bridge for the framework-neutral Harnest runtime.
-- [`runtime_agui_input.py`](../../src/harnest/runtime_agui_input.py): Validate AG-UI input without granting authority from client envelope fields.
-- [`runtime_agui_resume.py`](../../src/harnest/runtime_agui_resume.py): Adapt AG-UI decisions to Harnest's existing one-time continuation stores.
-- [`runtime_auth.py`](../../src/harnest/runtime_auth.py): Authentication injection for standalone Harnest HTTP runtimes.
-- [`runtime_content.py`](../../src/harnest/runtime_content.py): Runtime wrapper for authoritative multimodal output validation.
-- [`runtime_contract.py`](../../src/harnest/runtime_contract.py): Framework-neutral contracts shared by transports and runtime drivers.
-- [`runtime_durable_actions.py`](../../src/harnest/runtime_durable_actions.py): Owner-authorized HTTP actions and payload-free journal inspection for durable runs.
-- [`runtime_event_log.py`](../../src/harnest/runtime_event_log.py): Durable log of a response's streamed frames, so clients can reconnect and catch up.
-- [`runtime_invocation.py`](../../src/harnest/runtime_invocation.py): Shared invocation coordination for every framework-neutral transport.
-- [`runtime_live.py`](../../src/harnest/runtime_live.py): WebSocket framing and continuation handling for the neutral live API.
-- [`runtime_openapi.py`](../../src/harnest/runtime_openapi.py): Discoverable request examples without changing runtime validation or limits.
-- [`runtime_pipeline.py`](../../src/harnest/runtime_pipeline.py): Explicit construction order for framework-neutral runtime capabilities.
-- [`runtime_run_ownership.py`](../../src/harnest/runtime_run_ownership.py): Run owner leases, abandoned invocation recovery and notification-driven record cleanup.
-- [`runtime_session.py`](../../src/harnest/runtime_session.py): Runtime ownership for lifecycle-created storage resources.
-- [`runtime_session_wire.py`](../../src/harnest/runtime_session_wire.py): Privacy-safe session payloads and opaque pagination cursors.
-- [`runtime_sse.py`](../../src/harnest/runtime_sse.py): Shared response streaming with pluggable wire encoding and SSE adapters.
-- [`server.py`](../../src/harnest/server.py): Public standalone-server configuration contracts.
-- [`server_concurrency.py`](../../src/harnest/server_concurrency.py): ASGI in-flight request cap for the standalone Harnest HTTP server.
-- [`server_config.py`](../../src/harnest/server_config.py): Validated configuration for the server embedded in a compiled agent.
-- [`server_limits.py`](../../src/harnest/server_limits.py): ASGI request-size enforcement shared by neutral and native routes.
-- [`server_transports.py`](../../src/harnest/server_transports.py): Enforce server-wide WebSocket policy across neutral and native routes.
-
-### Models and tokens
-
-Model-call lifecycle, transports, and optional token policies.
-
-- [`model_hooks.py`](../../src/harnest/model_hooks.py): Portable model-call lifecycle and framework-specific adapters.
-- [`model_lifecycle.py`](../../src/harnest/model_lifecycle.py): Per-model LiteLLM request lifecycle without process-global mutation.
-- [`model_transport.py`](../../src/harnest/model_transport.py): Borrow explicitly configured model transports without transferring ownership.
-- [`token_reduction.py`](../../src/harnest/token_reduction.py): Deterministic reductions on detached model input, never durable history.
-- [`token_runtime.py`](../../src/harnest/token_runtime.py): Shared synchronous/asynchronous execution of optional token policy.
-- [`tokens.py`](../../src/harnest/tokens.py): Opt-in model context policies, budgets, and trusted invocation overrides.
-
-### MCP and OpenAPI tools
-
-MCP client connections, MCP HTTP transport, OpenAPI bridges, and Fused connectors.
-
-- [`_fused_admin_client.py`](../../src/harnest/_fused_admin_client.py): Vendored Fused Admin management client (standard library only).
-- [`_fused_auth_client.py`](../../src/harnest/_fused_auth_client.py): Vendored Fused Auth OAuth 2.0 client (standard library only).
-- [`fused_connectors.py`](../../src/harnest/fused_connectors.py): Shared Fused OAuth and MCP management backend for trusted local Harnest hosts.
-- [`mcp.py`](../../src/harnest/mcp.py): Declarative MCP client connections for the ADK and LangGraph backends.
-- [`mcp_capability_tools.py`](../../src/harnest/mcp_capability_tools.py): Framework projections of explicit MCP resource and prompt operations.
-- [`mcp_context.py`](../../src/harnest/mcp_context.py): Invocation-scoped MCP access that can dispatch only governed tools.
-- [`mcp_http_session.py`](../../src/harnest/mcp_http_session.py): A protocol-aware HTTP session projected into framework-compatible result models.
-- [`mcp_http_tool_headers.py`](../../src/harnest/mcp_http_tool_headers.py): Validate and encode schema-declared MCP routing headers without credential access.
-- [`mcp_http_tools.py`](../../src/harnest/mcp_http_tools.py): Project modern HTTP MCP tools through existing framework governance boundaries.
-- [`mcp_http_transport.py`](../../src/harnest/mcp_http_transport.py): Shared bounded 2026 HTTP transport for discovery, tools, and subscriptions.
-- [`mcp_lifecycle.py`](../../src/harnest/mcp_lifecycle.py): Portable per-connection lifecycle for remote MCP HTTP clients.
-- [`mcp_resources.py`](../../src/harnest/mcp_resources.py): Bounded MCP discovery, resources, and prompts shared by CLI and agent tools.
-- [`mcp_subscription_http.py`](../../src/harnest/mcp_subscription_http.py): Resource invalidations over the shared stateless MCP HTTP transport.
-- [`mcp_subscriptions.py`](../../src/harnest/mcp_subscriptions.py): Explicit, application-owned MCP resource listeners with latest-value recovery.
-- [`openapi_bridge.py`](../../src/harnest/openapi_bridge.py): Convert an OpenAPI document when a standard MCP stdio connection starts.
-- [`openapi_spec.py`](../../src/harnest/openapi_spec.py): Bounded, self-contained OpenAPI documents for runtime MCP bridges.
-
-### Storage
-
-Sessions, checkpoints, memory, and the built-in Postgres and Redis backends.
-
-- [`checkpoint.py`](../../src/harnest/checkpoint.py): Portable checkpoint ownership and in-progress execution storage.
-- [`memory.py`](../../src/harnest/memory.py): Explicit, user-scoped long-term memory without automatic model calls.
-- [`memory_local.py`](../../src/harnest/memory_local.py): Reference explicit-memory storage for tests, not durable deployments.
-- [`memory_postgres.py`](../../src/harnest/memory_postgres.py): Explicit memory on existing PostgreSQL databases without vector extensions.
-- [`memory_provider.py`](../../src/harnest/memory_provider.py): Shared validation and privacy boundaries for bundled memory providers.
-- [`memory_redis.py`](../../src/harnest/memory_redis.py): Redis memory using atomic scripts and bounded, scope-local text scans.
-- [`session.py`](../../src/harnest/session.py): Framework-neutral session storage, execution leases and owner cancellation.
-- [`storage_registry.py`](../../src/harnest/storage_registry.py): Typed storage capabilities assembled from distributed lifecycle factories.
-- [`store.py`](../../src/harnest/store.py): Built-in backends for sessions, checkpoints, and external continuations.
-- [`store_postgres.py`](../../src/harnest/store_postgres.py): PostgreSQL-backed Harnest session, checkpoint, and continuation storage.
-- [`store_postgres_schema.py`](../../src/harnest/store_postgres_schema.py): PostgreSQL schema owned by the built-in Harnest store.
-- [`store_redis.py`](../../src/harnest/store_redis.py): Redis-backed Harnest session, checkpoint, and continuation storage.
-- [`store_redis_scripts.py`](../../src/harnest/store_redis_scripts.py): Atomic Lua operations used by the built-in Redis store.
-- [`store_sqlite.py`](../../src/harnest/store_sqlite.py): One SQLite file for a single server's conversations and unfinished work.
-- [`stored_media.py`](../../src/harnest/stored_media.py): Explicit durable-media staging and model-call-time URL access.
-- [`stored_media_delivery.py`](../../src/harnest/stored_media_delivery.py): Choose how one stored file reaches the model: a link, its bytes, or a note.
-- [`stored_media_view.py`](../../src/harnest/stored_media_view.py): Let a model look again at a stored file that it has already seen once.
-
-### Content and media
-
-Multimodal content, asset storage, and media staging.
-
-- [`_media_annotations.py`](../../src/harnest/_media_annotations.py): Shared annotation traversal for transient and stored media staging.
-- [`asset_inspection.py`](../../src/harnest/asset_inspection.py): Bounded, dependency-free inspection of uploaded asset content.
-- [`asset_policy.py`](../../src/harnest/asset_policy.py): Declarative Pydantic metadata for durable media storage.
-- [`assets.py`](../../src/harnest/assets.py): Framework-neutral asset storage contracts and a bounded development store.
-- [`content.py`](../../src/harnest/content.py): Portable transient-inline and durable-reference multimodal contracts.
-- [`content_validation.py`](../../src/harnest/content_validation.py): Resolve authored content references against trusted asset metadata.
-- [`transient_media.py`](../../src/harnest/transient_media.py): Invocation-scoped media leases that keep inline bytes out of history.
-
-### Sandboxes
-
-Portable isolated code execution.
-
-- [`sandbox.py`](../../src/harnest/sandbox.py): Portable isolated Python execution, lowered through native framework adapters.
-- [`sandbox_adapters.py`](../../src/harnest/sandbox_adapters.py): Lower portable sandboxes into each framework's native execution mechanism.
-- [`sandbox_assignments.py`](../../src/harnest/sandbox_assignments.py): Validate explicit sandbox grants and protect their framework tool names.
-- [`sandbox_catalog.py`](../../src/harnest/sandbox_catalog.py): Compiler-scoped sandbox definitions, separate from agent execution authority.
-- [`sandbox_control.py`](../../src/harnest/sandbox_control.py): Share admission, cancellation, and deadlines across framework worker threads.
-- [`sandbox_graph_scope.py`](../../src/harnest/sandbox_graph_scope.py): Keep unassigned graph components outside managed agent sandbox authority.
-- [`sandbox_policy.py`](../../src/harnest/sandbox_policy.py): Provider-neutral sandbox policy and portable resource budgets.
-- [`sandbox_runtime.py`](../../src/harnest/sandbox_runtime.py): Lazy sandbox ownership and privacy-safe execution accounting.
-- [`sandbox_types.py`](../../src/harnest/sandbox_types.py): Framework-independent contracts for isolated Python execution providers.
-
-### Decisions
-
-Typed, bounded judgments and their providers.
-
-- [`decision_output.py`](../../src/harnest/decision_output.py): Invocation-owned projection of explicitly disclosed decision results.
-- [`decision_policy.py`](../../src/harnest/decision_policy.py): Pure decision policies produce outcomes without performing agent actions.
-- [`decision_runtime.py`](../../src/harnest/decision_runtime.py): Bounded asynchronous evaluation of application-owned decision providers.
-- [`decision_testing.py`](../../src/harnest/decision_testing.py): Explicit offline decision fixtures using the same production validation path.
-- [`decision_types.py`](../../src/harnest/decision_types.py): Immutable provider-neutral questions and answers for bounded judgments.
-- [`decision_validation.py`](../../src/harnest/decision_validation.py): Validate provider capabilities and responses independently from transport.
-- [`decisions.py`](../../src/harnest/decisions.py): Portable typed decisions, custom providers, execution policies and offline fixtures.
-
-### User feedback
-
-Code-first forms, response ownership, HTTP and feedback persistence.
-
-- [`feedback.py`](../../src/harnest/feedback.py): Public code-first feedback policy, persistence contracts and built-in backends.
-- [`feedback_database.py`](../../src/harnest/feedback_database.py): Shared transactional vote, reviewer inbox and delivery semantics for SQL stores.
-- [`feedback_hooks.py`](../../src/harnest/feedback_hooks.py): Dispatch validation hooks and deliver committed feedback changes across restarts.
-- [`feedback_http.py`](../../src/harnest/feedback_http.py): Expose owner-scoped feedback and language-independent form metadata over HTTP.
-- [`feedback_postgres.py`](../../src/harnest/feedback_postgres.py): PostgreSQL pool, schema and row locks for multi-replica feedback.
-- [`feedback_runtime.py`](../../src/harnest/feedback_runtime.py): Resolve authored feedback policy and bind each answer to its original owner.
-- [`feedback_sqlite.py`](../../src/harnest/feedback_sqlite.py): SQLite persistence and upgrade path for single-host feedback.
-- [`feedback_types.py`](../../src/harnest/feedback_types.py): Typed feedback forms, votes and the storage contract for completed answers.
-
-### Testing and evaluation
-
-harnest test, the unified evaluation API and its engines (evaluators/), eval capture, and provider conformance suites.
-
-- [`_eval_capture.py`](../../src/harnest/_eval_capture.py): Represent retained evaluation turns and the local capture store.
-- [`_eval_capture_runtime.py`](../../src/harnest/_eval_capture_runtime.py): Observe managed invocations and neutral tool events for registered evaluations.
-- [`_eval_components.py`](../../src/harnest/_eval_components.py): Resolve evaluation components and select online policies for compilation and serving.
-- [`_eval_database.py`](../../src/harnest/_eval_database.py): Shared SQLite and PostgreSQL storage for captures, online scores and judge budgets.
-- [`_eval_delivery.py`](../../src/harnest/_eval_delivery.py): Bound each evaluation destination's queue, client, retries and shutdown independently.
-- [`_eval_export_api.py`](../../src/harnest/_eval_export_api.py): Public, evidence-free result contracts for evaluation packages and exporters.
-- [`_eval_exports.py`](../../src/harnest/_eval_exports.py): Project committed online scores and finalized offline runs into independent deliveries.
-- [`_eval_handoff.py`](../../src/harnest/_eval_handoff.py): Define the bounded facts sent from a serving request to the evaluation process.
-- [`_eval_jobs.py`](../../src/harnest/_eval_jobs.py): Lease deferred evaluations and commit their metric outcomes in the owning SQL store.
-- [`_eval_observations.py`](../../src/harnest/_eval_observations.py): Collect bounded, payload-free execution facts and resolve MCP origins in the worker.
-- [`_eval_online_http.py`](../../src/harnest/_eval_online_http.py): Serve payload-free online evaluation summaries to authorized reviewers.
-- [`_eval_online_runtime.py`](../../src/harnest/_eval_online_runtime.py): Collect bounded response facts once and hand them to isolated online policies.
-- [`_eval_online_types.py`](../../src/harnest/_eval_online_types.py): Typed selection, scoring and persistence contracts for production responses.
-- [`_eval_policy.py`](../../src/harnest/_eval_policy.py): Function decorators and immutable lifecycle registrations for online evaluations.
-- [`_eval_process.py`](../../src/harnest/_eval_process.py): Supervise a private evaluation subprocess and a bounded, nonblocking serving handoff.
-- [`_eval_projection.py`](../../src/harnest/_eval_projection.py): Validate policy-selected JSON fields against a single authorized online event.
-- [`_eval_runner.py`](../../src/harnest/_eval_runner.py): Execute a team's evaluation packages and retain their independent reports.
-- [`_eval_runner_api.py`](../../src/harnest/_eval_runner_api.py): Public contracts for evaluation packages, re-exported from harnest.evals.
-- [`_eval_runner_config.py`](../../src/harnest/_eval_runner_config.py): Validate independent judge, runner and exporter declarations without importing user code.
-- [`_eval_scoring.py`](../../src/harnest/_eval_scoring.py): Evaluate projected online and retained turns without executing the agent.
-- [`_eval_worker.py`](../../src/harnest/_eval_worker.py): Run admitted policies against isolated views and deliver only authorized records.
-- [`_evaluation.py`](../../src/harnest/_evaluation.py): Harnest's unified evaluation API: trajectories, errors, metrics, and runner contracts.
-- [`_judge_core.py`](../../src/harnest/_judge_core.py): Execute reusable Python checks and normalize their public judgments.
-- [`eval_errors.py`](../../src/harnest/eval_errors.py): Privacy-safe distinction between native execution errors and scored failures.
-- [`eval_metrics.py`](../../src/harnest/eval_metrics.py): Small authored metric contracts adapted to the ADK evaluation engine's custom-metric hook.
-- [`evals.py`](../../src/harnest/evals.py): Public production selection, database stores and retrospective evaluation API.
-- [`evaluators/__init__.py`](../../src/harnest/evaluators/__init__.py): Evaluation engines behind Harnest's unified evaluation API.
-- [`evaluators/adk/__init__.py`](../../src/harnest/evaluators/adk/__init__.py): The ADK evaluation engine: Harnest's eval files scored by Google ADK's evaluation library.
-- [`evaluators/adk/config.py`](../../src/harnest/evaluators/adk/config.py): ADK evaluation engine: criteria, judge and simulator model defaults, and eval file schemas.
-- [`evaluators/adk/errors.py`](../../src/harnest/evaluators/adk/errors.py): ADK evaluation engine: tell native execution failures apart from scored failures.
-- [`evaluators/adk/model_transport.py`](../../src/harnest/evaluators/adk/model_transport.py): ADK evaluation engine: run-scoped judge and simulator models that borrow an agent's transport.
-- [`evaluators/adk/playground.py`](../../src/harnest/evaluators/adk/playground.py): ADK evaluation engine: run one eval set for the Playground and read its result rows.
-- [`evaluators/adk/suite.py`](../../src/harnest/evaluators/adk/suite.py): ADK evaluation engine: run `harnest test --evals` and publish Harnest's result file.
-- [`judges.py`](../../src/harnest/judges.py): Reusable callable, model and typed decision judges for routing and evaluation.
-- [`testing.py`](../../src/harnest/testing.py): Pytest integration for import-free authored agent tests.
-- [`testing_durability.py`](../../src/harnest/testing_durability.py): Reusable conformance checks shipped for custom durability store providers.
-- [`testing_frameworks.py`](../../src/harnest/testing_frameworks.py): Contract check that framework adapter authors run in their own test suites.
-- [`testing_memory.py`](../../src/harnest/testing_memory.py): Reusable database conformance tests for custom explicit-memory providers.
-- [`testing_storage.py`](../../src/harnest/testing_storage.py): Reusable conformance checks shipped for custom durable storage providers.
-
-### Playground and Studio backend
-
-Development routes behind `harnest serve` and Studio.
-
-- [`playground.py`](../../src/harnest/playground.py): Framework-neutral development routes backed by CLI-owned browser assets.
-- [`playground_authoring.py`](../../src/harnest/playground_authoring.py): Revision-checked local edits to the CLI-owned authoring workspace.
-- [`playground_builder.py`](../../src/harnest/playground_builder.py): Local builder routes shared by Studio and evaluation authoring.
-- [`playground_connectors.py`](../../src/harnest/playground_connectors.py): Fused OAuth-backed MCP management for the Studio's MCP connections tab.
-- [`playground_eval.py`](../../src/harnest/playground_eval.py): Local evaluation catalog and execution service for the playground.
-- [`playground_forms.py`](../../src/harnest/playground_forms.py): Small source-preserving form edits for statically authored constructors.
-- [`playground_inspector.py`](../../src/harnest/playground_inspector.py): Build a non-executing Studio projection from a Harnest workspace.
-- [`playground_mcp.py`](../../src/harnest/playground_mcp.py): Local-only developer MCP inspection; never an end-user credential proxy.
-- [`playground_studio.py`](../../src/harnest/playground_studio.py): Read-only architecture for the single compiled agent owned by a playground.
-- [`playground_trace.py`](../../src/harnest/playground_trace.py): Bounded, principal-scoped runtime traces for the development playground.
-- [`playground_work.py`](../../src/harnest/playground_work.py): Owner-scoped development administration over the serving task runtime.
-
-### Upgrades
-
-`harnest upgrade` migrations.
-
-- [`upgrade.py`](../../src/harnest/upgrade.py): Plan and apply explicit filesystem-contract upgrades for Harnest agents.
-- [`upgrade_cron.py`](../../src/harnest/upgrade_cron.py): Explain optional cron migrations without changing durable schedule identities.
-- [`upgrade_durability.py`](../../src/harnest/upgrade_durability.py): Migrate legacy storage factories without importing authored modules.
-- [`upgrade_evals.py`](../../src/harnest/upgrade_evals.py): Convert retired evaluation imports and lifecycle hooks into online evaluation functions.
-- [`upgrade_framework_names.py`](../../src/harnest/upgrade_framework_names.py): Reviewed compatibility inventory for the framework-adapter project migration.
-- [`upgrade_framework_review.py`](../../src/harnest/upgrade_framework_review.py): Point out retired framework API names that harnest upgrade could not trace and left in place.
-- [`upgrade_framework_source.py`](../../src/harnest/upgrade_framework_source.py): Rewrite reviewed framework APIs without importing or reformatting authored code.
-- [`upgrade_frameworks.py`](../../src/harnest/upgrade_frameworks.py): Plan framework API and manifest migrations in the existing backup transaction.
-- [`upgrade_layout.py`](../../src/harnest/upgrade_layout.py): Plan backed-up moves for lifecycle, extension packages and offline evaluations.
-- [`upgrade_python.py`](../../src/harnest/upgrade_python.py): Migrate retired Python declarations through the normal backed-up upgrade plan.
-
-### Packs
-
-Harnest packs and branded CLIs (`harnest pack ...`).
-
-- [`authoring/__init__.py`](../../src/harnest/authoring/__init__.py): Harnest packs: company scaffolds, typed settings, reviewable migrations and commands.
-- [`authoring/binary_payload.py`](../../src/harnest/authoring/binary_payload.py): Validate and stage pack payloads for standalone branded Harnest CLI binaries.
-- [`authoring/context.py`](../../src/harnest/authoring/context.py): Read-only views and operation builders passed to trusted project pack hooks.
-- [`authoring/contracts.py`](../../src/harnest/authoring/contracts.py): Typed declarations for trusted, explicitly installed project customisation packs.
-- [`authoring/distribution.py`](../../src/harnest/authoring/distribution.py): Build a pack into a wheel whose console script is the pack's branded command.
-- [`authoring/filesystem.py`](../../src/harnest/authoring/filesystem.py): Snapshot, stage and transactionally publish project plans.
-- [`authoring/operations.py`](../../src/harnest/authoring/operations.py): Interpret pack operations and retain ownership of generated files and YAML keys.
-- [`authoring/pack_cli.py`](../../src/harnest/authoring/pack_cli.py): Python side of `harnest pack ...` and of `harnest init|upgrade --pack`.
-- [`authoring/packs.py`](../../src/harnest/authoring/packs.py): Load one Harnest pack: an inert pack.yaml plus optional trusted pack.py hooks.
-- [`authoring/planner.py`](../../src/harnest/authoring/planner.py): Compose Harnest migrations and company pack edits into one reviewable snapshot.
-
-### Observability
-
-Logging and OpenTelemetry.
-
-- [`logging.py`](../../src/harnest/logging.py): Structured agent logging backed by Python logging and OpenTelemetry.
-- [`telemetry.py`](../../src/harnest/telemetry.py): Runtime-owned OpenTelemetry configuration for compiled agents.
-
-### Shared utilities
-
-Small helpers used across areas.
-
-- [`_annotations.py`](../../src/harnest/_annotations.py): PEP 649-safe annotation helpers for Harnest tool and runtime wrappers.
-- [`_child_config.py`](../../src/harnest/_child_config.py): Save runtime agent settings and resolve capabilities from the current compilation.
-- [`_child_definitions.py`](../../src/harnest/_child_definitions.py): Bind nested durable declarations to stable paths in the deployed definition tree.
-- [`_child_runs.py`](../../src/harnest/_child_runs.py): Own private framework runs for nested durable agents and graphs at any depth.
-- [`_child_sessions.py`](../../src/harnest/_child_sessions.py): Keep private child transcripts beside their checkpoints in the borrowed record store.
-- [`_claim_controls.py`](../../src/harnest/_claim_controls.py): Distributed admission for prioritized task lanes using versioned, expiring permits.
-- [`_compile_state.py`](../../src/harnest/_compile_state.py): Offline compile-mode state shared between compiler and runtime modules.
-- [`_durability_config.py`](../../src/harnest/_durability_config.py): Define the run recovery options shared by durable agents and graphs.
-- [`_durability_delegate.py`](../../src/harnest/_durability_delegate.py): Lets the built-in session/checkpoint stores also serve as durability stores.
-- [`_durability_records.py`](../../src/harnest/_durability_records.py): Harnest's single gateway to a durability store: codec, tier checks and audit signals.
-- [`_durability_types.py`](../../src/harnest/_durability_types.py): Record, page and error types shared by the durability contract and its stores.
-- [`_durability_validation.py`](../../src/harnest/_durability_validation.py): Shared argument and JSON checks for every durability store and the record facade.
-- [`_exception_notes.py`](../../src/harnest/_exception_notes.py): Shared support for sanitized exception diagnostics.
-- [`_journal.py`](../../src/harnest/_journal.py): Execution-local replay positions and codec-backed results for tools, models and steps.
-- [`_json.py`](../../src/harnest/_json.py): One JSON normalization boundary for public results and durable state.
-- [`_learning_config.py`](../../src/harnest/_learning_config.py): Validate opt-in skill learning policy for agents and authoring packs.
-- [`_learning_runtime.py`](../../src/harnest/_learning_runtime.py): Collect completed managed tool traces and serve authorized learned skills.
-- [`_local_work.py`](../../src/harnest/_local_work.py): Local task and cron scheduling without durable records, leases or replay.
-- [`_mixed_work.py`](../../src/harnest/_mixed_work.py): Route mixed task and schedule collections without probing storage for local IDs.
-- [`_pdf_pages.py`](../../src/harnest/_pdf_pages.py): Count the pages of a PDF from its page tree, without a PDF library.
-- [`_record_checkpoints.py`](../../src/harnest/_record_checkpoints.py): Run ownership, checkpoint history and pending writes over tier-two records.
-- [`_record_waits.py`](../../src/harnest/_record_waits.py): Provider continuation indexes and atomic run/wait transitions on durability records.
-- [`_record_work.py`](../../src/harnest/_record_work.py): Harnest worker persistence using leased records and versioned schedule dispatch.
-- [`_run_recovery.py`](../../src/harnest/_run_recovery.py): Private request snapshots and invocation-local checkpoint recovery context.
-- [`_runtime_events.py`](../../src/harnest/_runtime_events.py): Broadcast process-local wake-ups for committed work without transporting its contents.
-- [`_scoped_durability.py`](../../src/harnest/_scoped_durability.py): Run standalone durable tools against the selected record store and follow live waits.
-- [`_session_cleanup.py`](../../src/harnest/_session_cleanup.py): Reclaim the execution records owned by a deleted session across session and durability providers.
-- [`_sql_transactions.py`](../../src/harnest/_sql_transactions.py): Async transaction adapters shared by SQL feedback and evaluation stores.
-- [`_tool_call.py`](../../src/harnest/_tool_call.py): Bind the framework tool call ID and optional observation context.
-- [`_wake.py`](../../src/harnest/_wake.py): Persisted timers, owner-scoped signal delivery and interactive action replay.
-- [`_work_validation.py`](../../src/harnest/_work_validation.py): Shared task lease, retry and cron handoff invariants.
-- [`compiled_units.py`](../../src/harnest/compiled_units.py): Discover non-Python units in an agent and register them like Python ones.
-- [`compiled_units_bindings.py`](../../src/harnest/compiled_units_bindings.py): Expose compiled units as ordinary Harnest tools, tasks, and cron jobs.
-- [`compiled_units_build.py`](../../src/harnest/compiled_units_build.py): Shared pieces for building compiled units in any language.
-- [`compiled_units_config.py`](../../src/harnest/compiled_units_config.py): Validate optional compiled-unit process overrides shared by agents and packs.
-- [`compiled_units_custom.py`](../../src/harnest/compiled_units_custom.py): Build, describe and package user-supplied programs for the compiled-unit protocol.
-- [`compiled_units_errors.py`](../../src/harnest/compiled_units_errors.py): Errors raised when a compiled unit fails, times out, or breaks the protocol.
-- [`compiled_units_exchange.py`](../../src/harnest/compiled_units_exchange.py): One protocol call: send a request, answer calls back into Harnest, return the outcome.
-- [`compiled_units_go.py`](../../src/harnest/compiled_units_go.py): Build an agent's Go tools, tasks, cron jobs, and private hooks into one unit binary.
-- [`compiled_units_host.py`](../../src/harnest/compiled_units_host.py): Answer compiled units' calls back into Harnest: tools, sandboxes, and stores.
-- [`compiled_units_models.py`](../../src/harnest/compiled_units_models.py): Generate TypeScript and Go types from the agent's Pydantic ``models/``.
-- [`compiled_units_node.py`](../../src/harnest/compiled_units_node.py): Bundle an agent's JavaScript and TypeScript units into one Node program.
-- [`compiled_units_process.py`](../../src/harnest/compiled_units_process.py): Run compiled unit binaries over the JSON protocol in exec or serve mode.
-- [`durability.py`](../../src/harnest/durability.py): Portable durability storage: JSON records that Harnest builds durable execution on.
-- [`durability_store_memory.py`](../../src/harnest/durability_store_memory.py): In-process durability store for tests and local development; nothing survives restart.
-- [`durability_store_postgres.py`](../../src/harnest/durability_store_postgres.py): PostgreSQL durability store: one generic records table shared by every durable feature.
-- [`durability_store_redis.py`](../../src/harnest/durability_store_redis.py): Redis durability store for deployments that already run Redis with persistence.
-- [`durability_store_redis_scripts.py`](../../src/harnest/durability_store_redis_scripts.py): Atomic Lua operations for the Redis durability store.
-- [`durability_store_sqlite.py`](../../src/harnest/durability_store_sqlite.py): SQLite durability store for local and single-node deployments that must survive restarts.
-- [`learning.py`](../../src/harnest/learning.py): Own trace-derived skill drafts, isolated evaluation and operator publication.
-- [`units.py`](../../src/harnest/units.py): Public sidecar client and discovery helpers for compiled Harnest units.
-- [`units_cli.py`](../../src/harnest/units_cli.py): ``harnest units``: prepare the language libraries compiled units import.
-
-## Other Python: bundled storage packages, Studio, companion packages, extensions, scripts
-
-### official-extensions/threadify/
-
-- [`extension.py`](../../official-extensions/threadify/extension.py): Managed Threadify SDK access and event delivery for Harnest agents.
-
-### official-extensions/threadify/_examples/
-
-- [`telemetry.py`](../../official-extensions/threadify/_examples/telemetry.py): Copy into an agent's lifecycle/ directory to opt into Threadify.
-
-### official-extensions/threadify/lib/
-
-- [`__init__.py`](../../official-extensions/threadify/lib/__init__.py): Internal helpers for the threadify Harnest Extension.
-- [`exporter.py`](../../official-extensions/threadify/lib/exporter.py): Bridge synchronous OpenTelemetry batches to a lifecycle-owned async SDK.
-- [`filtering.py`](../../official-extensions/threadify/lib/filtering.py): Allowlist business telemetry before it reaches any Threadify transport.
-- [`telemetry.py`](../../official-extensions/threadify/lib/telemetry.py): Session-oriented business telemetry using the managed Threadify connection.
-
-### scripts/
-
-- [`adapter_wheel.py`](../../scripts/adapter_wheel.py): Build official adapter distributions from the canonical framework packages and release metadata.
-- [`benchmark_online_evals.py`](../../scripts/benchmark_online_evals.py): Measure serving CPU and latency with online evaluations disabled and at full coverage.
-- [`build_runtime_wheel.py`](../../scripts/build_runtime_wheel.py): Build matching Python SDK and adapter wheels, optionally bundling Studio in the SDK.
-- [`build_windows_installer.py`](../../scripts/build_windows_installer.py): Package a release CLI as a per-user MSI using the pinned WiX build tool.
-- [`bundle_studio.py`](../../scripts/bundle_studio.py): Stage Studio's server, browser assets, and compiled assistant into the release wheel.
-- [`check_python_complexity.py`](../../scripts/check_python_complexity.py): Fail when a Python function or method exceeds the complexity budget.
-- [`check_python_typing.py`](../../scripts/check_python_typing.py): Require discoverable signatures for every shipped Harnest function and method.
-- [`check_skill_quality.py`](../../scripts/check_skill_quality.py): Enforce concise SKILL.md entrypoints across the repository.
-- [`ci_changes.py`](../../scripts/ci_changes.py): Select core and extension checks within the single branch-validation workflow.
-- [`codebase_map.py`](../../scripts/codebase_map.py): Generate docs/codebase/files.md, the one-line map of every Harnest source file.
-- [`finalize_release_changelog.py`](../../scripts/finalize_release_changelog.py): Fold authored Unreleased notes into a Release Please version section.
-- [`framework_catalogue.py`](../../scripts/framework_catalogue.py): Generate the Go CLI's catalogue of default framework adapters.
-- [`live_test_dynamic_approval.py`](../../scripts/live_test_dynamic_approval.py): Live HTTP probe for dynamic approval in a compiled Harnest server.
-- [`live_test_telemetry_exporters.py`](../../scripts/live_test_telemetry_exporters.py): Live OTLP fan-out probe for one compiled Harnest agent.
-- [`package_windows_release.py`](../../scripts/package_windows_release.py): Build MSI assets from checksum-verified Windows binaries in an existing release.
-- [`prepare_agent_launchers.py`](../../scripts/prepare_agent_launchers.py): Prepare the Python launcher and offline native build inputs for each release target.
-- [`run_python_tests.py`](../../scripts/run_python_tests.py): Run explicitly classified Harnest Python test tiers.
-- [`smoke_agent_executable.py`](../../scripts/smoke_agent_executable.py): Build and launch portable agents on each native CI host, without a model provider.
-- [`smoke_studio_release.py`](../../scripts/smoke_studio_release.py): Exercise the shipped CLI and Studio bundle without source paths or a model provider.
-- [`smoke_windows_installer.py`](../../scripts/smoke_windows_installer.py): Exercise MSI install, repair, upgrade, rollback, and uninstall on a disposable Windows runner.
-
-### src/harnest_postgres/
-
-- [`__init__.py`](../../src/harnest_postgres/__init__.py): Bundled PostgreSQL storage for Harnest, sharing one managed connection pool.
-
-### src/harnest_redis/
-
-- [`__init__.py`](../../src/harnest_redis/__init__.py): Bundled Redis provider for Harnest's public storage contracts.
-- [`cache.py`](../../src/harnest_redis/cache.py): Redis-backed, user-scoped byte cache for a named custom storage role.
-
-### studio/src/harnest_builder/
-
-- [`__init__.py`](../../studio/src/harnest_builder/__init__.py): Independent local agent builder; Harnest CLI owns project lifecycle operations.
-- [`__main__.py`](../../studio/src/harnest_builder/__main__.py): Launch the standalone builder against an explicitly selected local workspace.
-- [`agui.py`](../../studio/src/harnest_builder/agui.py): Stream Studio authoring runs using AG-UI, with bounded private runtime events.
-- [`app.py`](../../studio/src/harnest_builder/app.py): Independent local HTTP application for the Harnest Agent Builder.
-- [`assistant_build.py`](../../studio/src/harnest_builder/assistant_build.py): Build the private authoring agent with the release's canonical skill sources.
-- [`assistant_errors.py`](../../studio/src/harnest_builder/assistant_errors.py): Safe request diagnostics and bounded retry policy for the private builder agent.
-- [`assistant_server.py`](../../studio/src/harnest_builder/assistant_server.py): Supervise Studio's private compiled Harnest server and its transient requests.
-- [`assistant_settings.py`](../../studio/src/harnest_builder/assistant_settings.py): Validated model budgets shared by Studio and its compiled assistant.
-- [`builder_config.py`](../../studio/src/harnest_builder/builder_config.py): Resolve company builder defaults without mutating process-wide provider state.
-- [`catalog.py`](../../studio/src/harnest_builder/catalog.py): Capability palette mapped to Harnest commands and native authoring files.
-- [`commands.py`](../../studio/src/harnest_builder/commands.py): Translate explicit UI actions into the public Harnest CLI contract.
-- [`deleted_store.py`](../../studio/src/harnest_builder/deleted_store.py): Private, non-destructive capability archives with collision-safe recovery.
-- [`deletion.py`](../../studio/src/harnest_builder/deletion.py): Reviewable capability deletion with project-local recovery and source conflict checks.
-- [`diagnostics.py`](../../studio/src/harnest_builder/diagnostics.py): Read-only Python diagnostics for unsaved Studio editor buffers.
-- [`evaluations.py`](../../studio/src/harnest_builder/evaluations.py): Read evaluation authoring presets from the installed CLI's canonical catalog.
-- [`extensions.py`](../../studio/src/harnest_builder/extensions.py): Inspect installed extension manifests without importing or executing extension code.
-- [`files.py`](../../studio/src/harnest_builder/files.py): Bounded workspace access and revision-checked, source-preserving edits.
-- [`folders.py`](../../studio/src/harnest_builder/folders.py): Authenticated local folder browsing without reading arbitrary file contents.
-- [`jobs.py`](../../studio/src/harnest_builder/jobs.py): Supervised, bounded subprocess jobs using argv rather than a browser-controlled shell.
-- [`mcp_credentials.py`](../../studio/src/harnest_builder/mcp_credentials.py): Project-scoped execution credentials, outside source trees and model context.
-- [`mcp_plans.py`](../../studio/src/harnest_builder/mcp_plans.py): Validated MCP review inputs and deterministic, revision-bound source proposals.
-- [`mcp_routes.py`](../../studio/src/harnest_builder/mcp_routes.py): Local authenticated connector routes; OAuth callbacks use their own one-time browser proof.
-- [`mcp_service.py`](../../studio/src/harnest_builder/mcp_service.py): Review-bound MCP provisioning shared by Studio controls and its model request boundary.
-- [`ownership.py`](../../studio/src/harnest_builder/ownership.py): Source-backed capability ownership for managed, folder-composed agents.
-- [`ownership_paths.py`](../../studio/src/harnest_builder/ownership_paths.py): Bounded filesystem snapshots and complete-package moves for ownership editing.
-- [`pack_cli.py`](../../studio/src/harnest_builder/pack_cli.py): Studio-side pack tools: check studio sub-packs and export UI types, without starting Studio.
-- [`pack_manifest.py`](../../studio/src/harnest_builder/pack_manifest.py): The studio sub-pack of a Harnest pack: contracts and bounded source snapshots.
-- [`pack_routes.py`](../../studio/src/harnest_builder/pack_routes.py): Authenticated pack discovery and capability-bound review/apply endpoints.
-- [`packs.py`](../../studio/src/harnest_builder/packs.py): Shared Studio Pack catalog and reviewed, source-preserving installations.
-- [`preview.py`](../../studio/src/harnest_builder/preview.py): Run Studio previews through the public CLI and bounded native HTTP contracts.
-- [`processes.py`](../../studio/src/harnest_builder/processes.py): Terminate Studio-owned subprocess trees on supported release platforms.
-- [`prompting.py`](../../studio/src/harnest_builder/prompting.py): Provider-backed, reviewable code proposals with no automatic tool execution.
-- [`runtime_templates.py`](../../studio/src/harnest_builder/runtime_templates.py): Current runtime authoring starters, validated without importing project code.
-- [`transports.py`](../../studio/src/harnest_builder/transports.py): Reviewable transport configuration using the runtime's canonical validation.
-- [`types.py`](../../studio/src/harnest_builder/types.py): Shared contracts for embedding Studio without depending on its route internals.
-- [`ui_manifest.py`](../../studio/src/harnest_builder/ui_manifest.py): Inert UI contribution contracts shared by bundled and company Studio Packs.
-- [`ui_packs.py`](../../studio/src/harnest_builder/ui_packs.py): Resolve immutable UI packs without granting publisher code implicit host authority.
-- [`ui_types.py`](../../studio/src/harnest_builder/ui_types.py): Distribute the browser contract with the Python host that implements it.
-- [`workflow.py`](../../studio/src/harnest_builder/workflow.py): Static Graph topology editing without importing authored modules.
-
-### studio/src/harnest_builder/assistant_source/
-
-- [`agent.py`](../../studio/src/harnest_builder/assistant_source/agent.py): Studio's managed Harnest authoring agent, compiled with the shipped skills.
-
-### studio/src/harnest_builder/assistant_source/lifecycle/
-
-- [`authentication.py`](../../studio/src/harnest_builder/assistant_source/lifecycle/authentication.py): Keep the private compiled service accessible only to its supervising Studio.
-- [`diagnostics.py`](../../studio/src/harnest_builder/assistant_source/lifecycle/diagnostics.py): Report provider failure categories without retaining prompts or exception messages.
-- [`storage.py`](../../studio/src/harnest_builder/assistant_source/lifecycle/storage.py): Keep each isolated proposal session in process-local memory.
-- [`tool_recovery.py`](../../studio/src/harnest_builder/assistant_source/lifecycle/tool_recovery.py): Let the builder correct hallucinated tool names without aborting its proposal.
-
-### studio/src/harnest_builder/assistant_source/tools/
-
-- [`fused_discover.py`](../../studio/src/harnest_builder/assistant_source/tools/fused_discover.py): Read-only Fused discovery requests, authorized and fulfilled by the trusted Studio host.
-- [`plan_fused_mcp.py`](../../studio/src/harnest_builder/assistant_source/tools/plan_fused_mcp.py): Propose an MCP plan without exposing management mutations or credentials to the model.
-- [`read_files.py`](../../studio/src/harnest_builder/assistant_source/tools/read_files.py): Request source through Studio's revision-checked, permission-aware boundary.
-- [`report_progress.py`](../../studio/src/harnest_builder/assistant_source/tools/report_progress.py): Let the builder describe observable authoring work while its run is in flight.
-
-## Go: the `harnest` CLI, engine, and internal packages
+## Go: the `harnest` CLI, engine, Studio, and internal packages
 
 ### cmd/harnest/
 
@@ -605,39 +19,17 @@ Small helpers used across areas.
 - [`add_language.go`](../../cmd/harnest/add_language.go): `harnest add tool|task|cron --lang go|ts|js`: scaffolds compiled units and the agent's go.mod or package.json on first use.
 - [`add_native.go`](../../cmd/harnest/add_native.go): Scaffolds native Go bundle resources (mcp/*.yaml, subagents/*/instructions.md, lifecycle/*.go, hooks/*.yaml, and yaml/wasm units).
 - [`agent_plugins.go`](../../cmd/harnest/agent_plugins.go): `harnest agent-plugins`: installs standard Agent Plugins into an agent and validates their manifests.
-- [`artifact_cache.go`](../../cmd/harnest/artifact_cache.go): Compiled-artifact cache for `harnest serve`; a cached generation is reused only when complete and validated.
-- [`commands.go`](../../cmd/harnest/commands.go): `harnest compile`, `harnest test`, and `harnest serve`: the commands that hand an agent to the Python compiler and runtime.
-- [`compile_executable.go`](../../cmd/harnest/compile_executable.go): `harnest compile --format executable`: packs a compiled agent and its runtime into one native executable.
-- [`compile_selection.go`](../../cmd/harnest/compile_selection.go): Reads an agent's compile selection (extras and requirements to bundle) without running pack code.
-- [`dependency_policy.go`](../../cmd/harnest/dependency_policy.go): Rejects agent requirements that pin packages the Harnest compiler owns, such as Harnest itself and framework SDKs.
-- [`doctor.go`](../../cmd/harnest/doctor.go): `harnest doctor`: checks Python, the agent's managed environment, and the framework packages it needs.
-- [`environment.go`](../../cmd/harnest/environment.go): `harnest env` and the managed per-agent Python environments that every command runs in.
-- [`environment_authoring.go`](../../cmd/harnest/environment_authoring.go): Managed IDE/authoring Python environments for pack (pack.yaml) and standalone extension (extension.yaml) folders.
-- [`environment_framework.go`](../../cmd/harnest/environment_framework.go): Records the agent's framework version in harnest.lock and checks that the installed version matches.
-- [`environment_profile.go`](../../cmd/harnest/environment_profile.go): Environment profiles (compile, test, serve, ...): the wheel extras and lock file each one uses.
-- [`environment_prune.go`](../../cmd/harnest/environment_prune.go): Leases that keep a managed environment alive while a command uses it, and pruning of stale environments.
-- [`environment_runtime_lock.go`](../../cmd/harnest/environment_runtime_lock.go): Resolves and validates the hashed requirements lock for an agent's runtime environment.
-- [`environment_slots.go`](../../cmd/harnest/environment_slots.go): Reusable environment slots: replacing an environment safely and migrating legacy layouts.
-- [`environment_switch.go`](../../cmd/harnest/environment_switch.go): Reconciles managed environments and dependency locks after a project changes framework.
-- [`environment_vscode.go`](../../cmd/harnest/environment_vscode.go): Points VS Code's Python interpreter setting at the agent's managed environment.
-- [`eval_progress.go`](../../cmd/harnest/eval_progress.go): Terminal progress display for `harnest test --evals`.
+- [`commands.go`](../../cmd/harnest/commands.go): Implements `harnest compile`, `harnest test`, and `harnest serve` on the native Go Harnest loop engine.
+- [`compile_executable.go`](../../cmd/harnest/compile_executable.go): `harnest compile --format executable`: packages a native Harnest agent into one self-contained executable.
+- [`doctor.go`](../../cmd/harnest/doctor.go): `harnest doctor`: checks the native Go toolchain, embedded unit SDKs, optional host unit runtimes, and project IR.
 - [`eval_selection.go`](../../cmd/harnest/eval_selection.go): Validates invocation-only evaluation choices and forwards them to compiler and runtime children.
-- [`executable_runtime.go`](../../cmd/harnest/executable_runtime.go): Selects optional serving modules for a self-contained agent executable.
-- [`extension_format.go`](../../cmd/harnest/extension_format.go): Naming rules for Harnest Extension distributions: the canonical package prefix and wheel format.
-- [`extension_pypi.go`](../../cmd/harnest/extension_pypi.go): Downloads and stages Harnest Extensions published on PyPI.
-- [`extension_verify.go`](../../cmd/harnest/extension_verify.go): Verifies a PyPI extension before installing it: release files, wheel names, hashes, and entry points.
-- [`extensions.go`](../../cmd/harnest/extensions.go): `harnest extensions`: searches the PyPI extension catalog and lists installed extensions.
+- [`extensions.go`](../../cmd/harnest/extensions.go): `harnest extensions`: scaffolds and installs local Harnest Extension packages.
 - [`extensions_local.go`](../../cmd/harnest/extensions_local.go): `harnest extensions init|install`: creates a local extension project and installs extensions into an agent.
-- [`framework_compatibility.go`](../../cmd/harnest/framework_compatibility.go): Framework package requirements, derived from the shared metadata in internal/frameworks.
-- [`framework_scaffolds.go`](../../cmd/harnest/framework_scaffolds.go): Starter files that differ by agent framework, read from one folder per framework under internal/pysource/files/init/frameworks/.
-- [`init.go`](../../cmd/harnest/init.go): `harnest init`: creates a new agent from a scaffold profile, a template, or a pack.
-- [`init_examples.go`](../../cmd/harnest/init_examples.go): Example files `harnest init` writes into a managed agent's optional folders.
-- [`init_guides.go`](../../cmd/harnest/init_guides.go): README guides `harnest init` writes into each optional agent folder.
-- [`init_plugin.go`](../../cmd/harnest/init_plugin.go): harnest init for plugin frameworks: shared scaffold, package install, then the plugin's own starter files.
+- [`fs_helpers.go`](../../cmd/harnest/fs_helpers.go): Shared pure-Go filesystem, naming, and temporary artifact helpers for the Harnest CLI.
+- [`init.go`](../../cmd/harnest/init.go): `harnest init`: creates a native Harnest loop agent (zero-code YAML/Markdown or --lang go).
 - [`local_package.go`](../../cmd/harnest/local_package.go): Copies a local package tree (plugin or extension) into an agent safely: no links, no paths outside the tree.
 - [`main.go`](../../cmd/harnest/main.go): Entry point of the `harnest` CLI.
 - [`mcp.go`](../../cmd/harnest/mcp.go): `harnest mcp`: inspects MCP tools, resources, and prompts natively in Go or via the Python runtime.
-- [`mode.go`](../../cmd/harnest/mode.go): `harnest mode advanced --check`: reports what moving an agent from managed to advanced mode would change.
 - [`native.go`](../../cmd/harnest/native.go): Implements Go-native IR compilation, self-contained executable bundling, serve, and run in the CLI.
 - [`native_assets.go`](../../cmd/harnest/native_assets.go): Selects the files reachable from the final native IR for standalone executables.
 - [`native_config.go`](../../cmd/harnest/native_config.go): Merges config.yaml sections into compiled agent-ir documents and stages optional embedded Python project dependencies.
@@ -651,43 +43,20 @@ Small helpers used across areas.
 - [`native_units.go`](../../cmd/harnest/native_units.go): Compiles built-in Node units and config.yaml spec.units.<lang> programs, runs protocol describe, and registers them into agent-ir.json.
 - [`native_units_node.go`](../../cmd/harnest/native_units_node.go): Bundles single-file TypeScript and JavaScript units (tools|tasks|cron|hooks/*.{ts,js}) into one ESM module matching v0.5.1.
 - [`native_wasm_units.go`](../../cmd/harnest/native_wasm_units.go): Discovers prebuilt .wasm unit modules, stages spec.units.<lang> WASM targets, and registers non-tool descriptors in agent-ir.
+- [`pack.go`](../../cmd/harnest/pack.go): `harnest pack`: pure-Go pack init, validate, and binary stamping commands.
 - [`pack_binary.go`](../../cmd/harnest/pack_binary.go): Builds and loads standalone branded pack binaries that embed Harnest plus company pack payloads.
-- [`pack_commands.go`](../../cmd/harnest/pack_commands.go): `harnest pack validate|build|run|types`: pack commands that run pack code in Python.
-- [`playground.go`](../../cmd/harnest/playground.go): Stages the embedded development playground UI used by `harnest serve`.
 - [`process_alive_unix.go`](../../cmd/harnest/process_alive_unix.go): Unix process liveness probe used to reap stale environment locks and leases after crashes.
 - [`process_alive_windows.go`](../../cmd/harnest/process_alive_windows.go): Windows process liveness probe used to reap stale environment locks and leases after crashes.
-- [`project_pack_init.go`](../../cmd/harnest/project_pack_init.go): `harnest pack` and `harnest pack init NAME`: scaffolds a new Harnest pack (pack.yaml and pack.py).
-- [`python.go`](../../cmd/harnest/python.go): Chooses the Python interpreter for a command and loads the agent bundle it runs against.
-- [`python_discovery.go`](../../cmd/harnest/python_discovery.go): Discovers host Python interpreters across PATH, Windows launcher output, and standard install roots.
-- [`python_discovery_other.go`](../../cmd/harnest/python_discovery_other.go): Provides the non-Windows platform hook for extra Python interpreter discovery.
-- [`python_discovery_windows.go`](../../cmd/harnest/python_discovery_windows.go): Discovers installed Windows Python interpreters from PATH, persisted Registry PATH, py.exe, PEP 514 registry keys, and standard install roots.
-- [`reload.go`](../../cmd/harnest/reload.go): Hot reload for `harnest serve`: rebuilds an artifact generation when files change and swaps the server.
-- [`reload_compiler.go`](../../cmd/harnest/reload_compiler.go): Long-lived Python compiler process (harnest.compiler_daemon) that hot reload uses for fast recompiles.
 - [`root.go`](../../cmd/harnest/root.go): Builds the root `harnest` command, registers every subcommand, and holds shared process settings.
-- [`run.go`](../../cmd/harnest/run.go): `harnest run`: sends one message to an agent and prints the reply.
-- [`runtime.go`](../../cmd/harnest/runtime.go): `harnest runtime`: installs the CLI's Python runtime; parent of `harnest runtime build`.
-- [`runtime_dependency_features.go`](../../cmd/harnest/runtime_dependency_features.go): Detects optional Harnest runtime extras (cron, postgres, redis, a2a, telemetry) from project files without running Python.
-- [`runtime_dependency_plan.go`](../../cmd/harnest/runtime_dependency_plan.go): Works out the runtime packages an agent needs from its agents, MCP clients, extensions, and packages.
-- [`runtime_pack.go`](../../cmd/harnest/runtime_pack.go): `harnest runtime build`: builds a shared, relocatable Python runtime pack for agent executables.
-- [`runtime_pack_lock.go`](../../cmd/harnest/runtime_pack_lock.go): Lock constraints that decide which agents may share a runtime pack.
-- [`runtime_pack_plan.go`](../../cmd/harnest/runtime_pack_plan.go): Merges several agents' requirements into one shared runtime pack plan.
-- [`runtime_pack_python.go`](../../cmd/harnest/runtime_pack_python.go): Resolves relocatable CPython interpreters for runtime packs offline-first, from local archives/roots, or via mirrors.
-- [`runtime_pack_report.go`](../../cmd/harnest/runtime_pack_report.go): Build report for a runtime pack: which distributions were installed, and why.
-- [`runtime_pack_tools.go`](../../cmd/harnest/runtime_pack_tools.go): Makes console scripts in a runtime pack relocatable, including Windows launchers.
+- [`run.go`](../../cmd/harnest/run.go): `harnest run`: sends one message to a native Harnest agent and prints the reply.
 - [`skills.go`](../../cmd/harnest/skills.go): `harnest skills`: shows or installs the embedded Harnest guidance for coding agents and manages learned skills.
-- [`studio_environment.go`](../../cmd/harnest/studio_environment.go): Installs and reuses Studio's own Python environment, kept separate from every agent's.
-- [`studio_launcher.go`](../../cmd/harnest/studio_launcher.go): `harnest studio`: starts Harnest Studio against a workspace, optionally with a pack.
-- [`template.go`](../../cmd/harnest/template.go): Agent templates published as wheels: resolves, downloads, and scaffolds an agent from one.
-- [`template_package.go`](../../cmd/harnest/template_package.go): `harnest template package`: packages an agent directory as a reusable template wheel.
-- [`template_services.go`](../../cmd/harnest/template_services.go): Validates the services (compose-style containers) that a template declares.
-- [`units.go`](../../cmd/harnest/units.go): The units command prepares the libraries compiled tools, tasks and cron jobs import.
-- [`upgrade.go`](../../cmd/harnest/upgrade.go): `harnest upgrade`: migrates an agent to the current Harnest layout and runs pack upgrades.
+- [`studio_launcher.go`](../../cmd/harnest/studio_launcher.go): `harnest studio`: starts the native Go Harnest Studio server on loopback.
+- [`units.go`](../../cmd/harnest/units.go): `harnest units`: extracts embedded Go, Node, and Python unit SDKs into .harnest/sdk.
 
 ### cmd/harnest-agent/
 
 - [`main.go`](../../cmd/harnest-agent/main.go): harnest-agent is the dependency-free native launcher embedded in agent executables.
 - [`native.go`](../../cmd/harnest-agent/native.go): Implements in-process Go-native execution for agent-ir executables inside harnest-agent.
-- [`pack_only.go`](../../cmd/harnest-agent/pack_only.go): The Python pack launcher excludes the native runtime and its dependencies.
 - [`playground.go`](../../cmd/harnest-agent/playground.go): Harnest-agent mounts Studio and connector APIs in Playground-enabled builds.
 - [`process_unix.go`](../../cmd/harnest-agent/process_unix.go): Waits for the agent process on macOS and Linux.
 - [`process_windows.go`](../../cmd/harnest-agent/process_windows.go): Runs the agent inside a Windows job object so it stops when the launcher stops.
@@ -708,7 +77,7 @@ Small helpers used across areas.
 
 ### contracts/cmd/report/
 
-- [`main.go`](../../contracts/cmd/report/main.go): Command report runs the shared wire contract suite against python and loop and writes contracts/RESULTS.md.
+- [`main.go`](../../contracts/cmd/report/main.go): Command report runs the shared wire contract suite against loop and writes contracts/RESULTS.md.
 
 ### contracts/engine/
 
@@ -738,32 +107,15 @@ Small helpers used across areas.
 
 ### engine/
 
-- [`compile.go`](../../engine/compile.go): Runs the Python compiler for a bundle, then loads the compiled artifact and checks its manifest.
 - [`compiled_units.go`](../../engine/compiled_units.go): Validates user-owned build and launch settings for protocol programs.
+- [`cron.go`](../../engine/cron.go): Validates the shared five-column UTC cron schedule grammar used by CLI scaffolding and bundles.
 - [`deploy.go`](../../engine/deploy.go): Compiles and deploys many bundles concurrently and records each result.
 - [`digest.go`](../../engine/digest.go): Content digest of an agent bundle, used to detect source changes.
 - [`discover.go`](../../engine/discover.go): Finds agent directories in a project and loads their bundles.
-- [`evaluation.go`](../../engine/evaluation.go): Agent evaluation settings and package validation before any Python code runs.
+- [`evaluation.go`](../../engine/evaluation.go): Agent evaluation settings and package validation for native Harnest bundles.
 - [`learning.go`](../../engine/learning.go): Validates opt-in skill learning policy before compiling an agent.
 - [`load.go`](../../engine/load.go): Loads and validates an agent bundle's config.yaml and deployment plans.
 - [`types.go`](../../engine/types.go): Package engine implements the Go-side runtime contract for Harnest agents.
-
-### examples/polyglot-units/cron/
-
-- [`nightly_reconcile.go`](../../examples/polyglot-units/cron/nightly_reconcile.go): nightly_reconcile: a Go cron job that owns its own queued task.
-
-### examples/polyglot-units/lib/
-
-- [`payments.go`](../../examples/polyglot-units/lib/payments.go): Package lib holds Go code shared by this agent's units.
-
-### examples/polyglot-units/tasks/
-
-- [`send_receipt.go`](../../examples/polyglot-units/tasks/send_receipt.go): send_receipt: a Go task that also queues a Python task.
-
-### examples/polyglot-units/tools/
-
-- [`refund_order.go`](../../examples/polyglot-units/tools/refund_order.go): refund_order: a Go tool that refunds orders, pausing for approval above £100.
-- [`void_order.go`](../../examples/polyglot-units/tools/void_order.go): void_order: a Go tool that Harnest guards with a declared approval.
 
 ### internal/agentir/
 
@@ -784,29 +136,23 @@ Small helpers used across areas.
 - [`asset_windows_arm64.go`](../../internal/agentlauncher/asset_windows_arm64.go): Embeds the prebuilt agent launcher for Windows arm64 release builds.
 - [`development.go`](../../internal/agentlauncher/development.go): Builds the launcher from source for contributor (non-release) builds.
 - [`inproc_types.go`](../../internal/agentlauncher/inproc_types.go): Types for linking authored Go packages directly into a single in-process Harnest launcher executable.
-- [`launcher.go`](../../internal/agentlauncher/launcher.go): Package agentlauncher supplies the Python pack bootstrap and native build inputs.
+- [`launcher.go`](../../internal/agentlauncher/launcher.go): Package agentlauncher supplies the native agent launcher and offline Go build inputs.
 - [`offline.go`](../../internal/agentlauncher/offline.go): Package agentlauncher builds specialized launchers offline with the release's Go compiler, linker and target archives.
 - [`plan.go`](../../internal/agentlauncher/plan.go): Package agentlauncher selects the optional Go code linked into one executable from its final IR.
 - [`release.go`](../../internal/agentlauncher/release.go): Returns the prebuilt, embedded launcher in release builds.
 
 ### internal/agentpack/
 
-- [`console.go`](../../internal/agentpack/console.go): Command line that starts an agent from an unpacked executable.
 - [`executable.go`](../../internal/agentpack/executable.go): Writes an agent executable: the native launcher with the runtime and agent appended as a zip payload.
 - [`macho.go`](../../internal/agentpack/macho.go): Keeps macOS (Mach-O) executables valid after the payload is appended.
 - [`manifest.go`](../../internal/agentpack/manifest.go): Package agentpack stores immutable portable runtimes and agent payloads.
 - [`materialize.go`](../../internal/agentpack/materialize.go): Unpacks an executable's runtime and agent into the content-addressed cache and verifies them.
 - [`objects.go`](../../internal/agentpack/objects.go): Content-addressed object store for runtime and agent files.
 - [`platform.go`](../../internal/agentpack/platform.go): File permission and Windows path safety rules for packed files.
-- [`python.go`](../../internal/agentpack/python.go): Python command and environment for running an unpacked agent.
 
 ### internal/agentscaffold/
 
-- [`managed.go`](../../internal/agentscaffold/managed.go): Package agentscaffold provides the shared minimal managed agent used by Harnest initializers.
-
-### internal/devtools/orchestrator/
-
-- [`main.go`](../../internal/devtools/orchestrator/main.go): Command orchestrator exercises the compile/deploy engine for repository development. It is invoked by make dry-run and is not part of the released CLI surface.
+- [`managed.go`](../../internal/agentscaffold/managed.go): Package agentscaffold provides shared naming and placeholder model constants for Harnest agent scaffolds.
 
 ### internal/features/
 
@@ -814,8 +160,7 @@ Small helpers used across areas.
 
 ### internal/frameworks/
 
-- [`frameworks.go`](../../internal/frameworks/frameworks.go): Package frameworks exposes the catalogue of default agent framework adapters and validates framework selections, including plugin frameworks.
-- [`loop.go`](../../internal/frameworks/loop.go): Go-side registration of the harnest-loop engine, kept apart from the Python-generated catalogue.
+- [`loop.go`](../../internal/frameworks/loop.go): Package frameworks owns the single built-in Harnest loop engine identity.
 
 ### internal/goruntime/
 
@@ -869,8 +214,7 @@ Small helpers used across areas.
 - [`forms_yaml.go`](../../internal/goruntime/devstudio/forms_yaml.go): Package devstudio implements comment- and order-preserving YAML form description and patching for config.yaml and mcp/*.yaml, delegating agent.py and mcp/*.py form operations to the host Python AST bridge.
 - [`mcp.go`](../../internal/goruntime/devstudio/mcp.go): Package devstudio implements read-only local developer MCP inspection endpoints (GET /_harnest/mcp, POST /_harnest/mcp/{name}, and POST /_harnest/studio/mcp/query) backed by Config.MCPConnect (defaulting to internal/goruntime/mcp.Connect).
 - [`paths.go`](../../internal/goruntime/devstudio/paths.go): Package devstudio enforces workspace path containment, symlink rejection, allowed authoring path policies, and atomic file replacement.
-- [`python_bridge.go`](../../internal/goruntime/devstudio/python_bridge.go): Package devstudio bridges Python-authored (agent.py) workspaces to v0.5.1 harnest.playground_forms, harnest.playground_inspector, and harnest.playground_authoring.mcp_source via a bounded host Python subprocess.
-- [`studio.go`](../../internal/goruntime/devstudio/studio.go): Package devstudio builds non-executing Studio architecture projections and serves local-only Studio source previews for native and Python workspaces.
+- [`studio.go`](../../internal/goruntime/devstudio/studio.go): Package devstudio builds non-executing Studio architecture projections and serves local-only Studio source previews for native Harnest workspaces.
 - [`validation.go`](../../internal/goruntime/devstudio/validation.go): Package devstudio validates authored YAML, JSON, TOML, Python, and MCP specifications before atomic workspace writes so invalid syntax or literal secrets are never persisted.
 
 ### internal/goruntime/durability/
@@ -1054,14 +398,27 @@ Small helpers used across areas.
 - [`binary.go`](../../internal/packbinary/binary.go): Stamps, detects, and materializes standalone branded Harnest CLI binaries with appended pack payloads.
 - [`manifest.go`](../../internal/packbinary/manifest.go): Defines and validates the manifest embedded inside a standalone branded Harnest pack binary.
 
-### internal/pysource/
+### internal/playground/
 
-- [`pysource.go`](../../internal/pysource/pysource.go): Package pysource holds the Python files the Harnest CLI writes into agents or runs, kept as real files under files/, plus the Go, TypeScript, and JavaScript unit templates `harnest add --lang` writes.
+- [`assets.go`](../../internal/playground/assets.go): Package playground embeds development UI assets in the native CLI, not the Python wheel.
 
-### internal/runtimewheel/
+### internal/studio/
 
-- [`adapters.go`](../../internal/runtimewheel/adapters.go): Companion wheels tie the official Python adapters to the exact SDK build shipped by the CLI.
-- [`wheel.go`](../../internal/runtimewheel/wheel.go): Package runtimewheel owns the Python wheel embedded in release CLI binaries.
+- [`assets.go`](../../internal/studio/assets.go): Embeds Studio host static assets and default UI pack files with safe serving helpers.
+- [`assistant.go`](../../internal/studio/assistant.go): Serves native Go AI builder proposals and AG-UI SSE streams backed by internal/goruntime/llm.
+- [`catalog.go`](../../internal/studio/catalog.go): Handles Loop-native component scaffolding, trash/restore delete lifecycle, ownership moves, and graph endpoints.
+- [`jobs.go`](../../internal/studio/jobs.go): Manages supervised allowlisted Harnest CLI jobs for Studio's command terminal.
+- [`mcp.go`](../../internal/studio/mcp.go): Implements native Go MCP connection planning and declarative mcp/<name>.yaml writing for Studio.
+- [`packs.go`](../../internal/studio/packs.go): Implements Studio pack listing, preview, and revision-checked resource apply endpoints.
+- [`preview.go`](../../internal/studio/preview.go): Supervises live Loop agent preview servers using HTTP /healthz + /agent readiness checks.
+- [`project.go`](../../internal/studio/project.go): Serves Harnest Loop project metadata, evaluation metrics, extensions, and transport previews.
+- [`server.go`](../../internal/studio/server.go): Implements the loopback-only Harnest Studio HTTP server, security middleware, and lifecycle.
+- [`uipacks.go`](../../internal/studio/uipacks.go): Loads and serves the embedded default UI pack and optional trusted/framed external UI packs.
+- [`workspace.go`](../../internal/studio/workspace.go): Implements Studio workspace discovery, folder browsing, revision-checked file I/O, and diagnostics.
+
+### internal/unitscaffold/
+
+- [`unitscaffold.go`](../../internal/unitscaffold/unitscaffold.go): Package unitscaffold embeds multi-language unit and project-manifest templates used by `harnest init` and `harnest add`.
 
 ### schemas/
 
@@ -1123,6 +480,23 @@ Small helpers used across areas.
 
 - [`embed.go`](../../sdk/python/unit/embed.go): Package unitpy embeds the stdlib-only Fused Python unit SDK sources for release binaries.
 
-### src/harnest/_playground/
+## Python: stdlib unit SDK and repository scripts
 
-- [`_playground/assets.go`](../../src/harnest/_playground/assets.go): Package playground embeds development UI assets in the native CLI, not the Python wheel.
+### scripts/
+
+- [`build_windows_installer.py`](../../scripts/build_windows_installer.py): Package a release CLI as a per-user MSI using the pinned WiX build tool.
+- [`check_skill_quality.py`](../../scripts/check_skill_quality.py): Enforce concise SKILL.md entrypoints across the repository.
+- [`ci_changes.py`](../../scripts/ci_changes.py): Emit CI selection outputs for the pure-Go Harnest repository.
+- [`codebase_map.py`](../../scripts/codebase_map.py): Generate docs/codebase/files.md, the one-line map of every Harnest source file.
+- [`finalize_release_changelog.py`](../../scripts/finalize_release_changelog.py): Fold authored Unreleased notes into a Release Please version section.
+- [`package_windows_release.py`](../../scripts/package_windows_release.py): Build MSI assets from checksum-verified Windows binaries in an existing release.
+- [`prepare_agent_launchers.py`](../../scripts/prepare_agent_launchers.py): Prepare the Python launcher and offline native build inputs for each release target.
+- [`smoke_windows_installer.py`](../../scripts/smoke_windows_installer.py): Exercise MSI install, repair, upgrade, rollback, and uninstall on a disposable Windows runner.
+
+### sdk/python/unit/
+
+- [`__init__.py`](../../sdk/python/unit/__init__.py): Fused stdlib-only Python unit SDK public authoring API.
+- [`__main__.py`](../../sdk/python/unit/__main__.py): CLI entrypoint for running Fused Python unit workers in exec or serve mode.
+- [`describe.py`](../../sdk/python/unit/describe.py): Static AST inspector describing Fused Python units under tools/, tasks/, cron/, and hooks/.
+- [`loader.py`](../../sdk/python/unit/loader.py): Load Fused Python units from module:symbol targets, unit modules, or tools/*.py directories.
+- [`protocol.py`](../../sdk/python/unit/protocol.py): Fused compiled-unit protocol v1 NDJSON loop, schema validation, deadlines, and reverse calls.

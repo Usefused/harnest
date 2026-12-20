@@ -23,7 +23,6 @@ on:
 permissions:
   contents: read
 
-# Scheduled/manual checks must not cancel a reusable workflow's CI caller.
 concurrency:
   group: native-release-${{ github.event_name }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}-${{ inputs.arm64 || false }}
   cancel-in-progress: true
@@ -35,7 +34,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # CI passes Linux-only for fast push/PR feedback; scheduled and manual runs test all platforms.
         os: ${{ fromJSON(inputs.platforms || (inputs.arm64 && '["macos-15"]' || '["ubuntu-latest", "macos-15-intel", "macos-15", "windows-latest"]')) }}
     steps:
       - uses: actions/checkout@v6
@@ -46,32 +44,18 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
-          cache: pip
-      - name: Install compiler and build dependencies
-        run: python -m pip install "uv==0.12.6" ".[adk,quality]" ./packages/harnest-adk -c requirements/frameworks.txt
-      - name: Test executable storage and native process behavior
-        run: go test ./internal/agentpack ./cmd/harnest-agent
-      - name: Test compiler executable packaging
-        run: go test ./cmd/harnest -run "Test(ProjectPackInit|CompileSelection|CompileManifest|RuntimeReport|NativeExecutable|WindowsConsole|WindowsNative|ExecutableOptions|SharedRuntime|RuntimePack|RuntimeBuild|PortableConsole)"
-      - name: Build release-equivalent CLI with bundled Studio
+
+      - name: Test packaging, launcher, Studio, and CLI
+        run: go test ./internal/agentpack ./internal/agentlauncher ./internal/studio ./cmd/harnest-agent ./cmd/harnest
+
+      - name: Build release-equivalent pure-Go CLI
         shell: bash
         run: |
-          version=$(python -c 'import pathlib,tomllib; print(tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"])')
-          python scripts/prepare_agent_launchers.py --target "$(go env GOOS)-$(go env GOARCH)"
+          python3 scripts/prepare_agent_launchers.py --target "$(go env GOOS)-$(go env GOARCH)"
           go test -tags harnest_release ./internal/agentlauncher
-          python scripts/build_runtime_wheel.py --version "$version" --outdir internal/runtimewheel/assets --no-isolation
-          go build -tags harnest_release -ldflags "-X main.version=$version" -o .cache/studio-release/harnest.exe ./cmd/harnest
-      - name: Test Windows installer, Python discovery, and upgrade moves
-        if: runner.os == 'Windows'
-        shell: powershell
-        run: |
-          go test ./cmd/harnest -run 'TestPython(ResolutionPrecedence|LocationsFollowHostLayout)$'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m unittest discover -s tests/python -p test_harnest_extensions.py -k upgrade_moves_lifecycle
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          .\scripts\test_windows_installer.ps1 -Cli .cache/studio-release/harnest.exe
-      - name: Launch bundled Studio outside the checkout
-        run: python scripts/smoke_studio_release.py --cli .cache/studio-release/harnest.exe
-      - name: Build and run attached and embedded agents outside the checkout
-        run: python scripts/smoke_agent_executable.py --cli .cache/studio-release/harnest.exe
+          go build -tags harnest_release -o .cache/studio-release/harnest ./cmd/harnest
 
+      - name: Run wire contract tests against built CLI
+        if: runner.os != 'Windows'
+        shell: bash
+        run: HARNEST_CONTRACT_CLI="$PWD/.cache/studio-release/harnest" go test -count=1 ./contracts/wire

@@ -9,144 +9,60 @@ on:
 permissions:
   contents: read
 
-# PR updates own branch validation; a second push run would repeat every job.
-# Include the source repository so identically named fork branches stay isolated.
 concurrency:
   group: ci-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
-  changes:
-    name: Select validation checks
+  quality:
+    name: Go, SDK, Studio & quality gates
     runs-on: ubuntu-latest
-    outputs:
-      core: ${{ steps.changes.outputs.core }}
-      extensions: ${{ steps.changes.outputs.extensions }}
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-      - name: Select checks from changed files
-        id: changes
-        run: python3 scripts/ci_changes.py
-
-  python-tests:
-    name: Python tests (${{ matrix.shard }}/4)
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
-    needs: changes
-    if: needs.changes.outputs.core == 'true'
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: harnest
-          POSTGRES_PASSWORD: harnest
-          POSTGRES_DB: harnest
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U harnest -d harnest"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      redis:
-        image: redis:7
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      HARNEST_TEST_POSTGRES_DSN: postgresql://harnest:harnest@127.0.0.1:5432/harnest
-      HARNEST_TEST_POSTGRES_URL: postgresql://harnest:harnest@127.0.0.1:5432/harnest
-      HARNEST_TEST_REDIS_URL: redis://127.0.0.1:6379/0
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
 
-      - &setup-go
-        name: Set up Go
+      - name: Set up Go
         uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache: true
 
-      - &setup-python
-        name: Set up Python
+      - name: Set up Python
         uses: actions/setup-python@v6
         with:
           python-version: "3.14"
-          cache: pip
 
-      - &cache-uv
-        name: Cache Python dependency downloads
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/uv
-          key: uv-0.12.6-${{ runner.os }}-py314-${{ hashFiles('pyproject.toml', 'requirements/frameworks.txt') }}
-
-      - &install-python
-        name: Install Python dependencies
-        run: |
-          python -m pip install "uv==0.12.6"
-          uv pip install --python "$(command -v python)" build ".[all,quality]" ./packages/harnest-adk ./packages/harnest-langgraph -c requirements/frameworks.txt
-
-      - &setup-node
-        name: Set up Node.js
+      - name: Set up Node.js
         uses: actions/setup-node@v6
         with:
           node-version: "24"
 
-      - name: Run all tiers for this shard
-        run: python scripts/run_python_tests.py all --shard ${{ matrix.shard }} 4
-
-  quality:
-    needs: changes
-    if: needs.changes.outputs.core == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v6
-      - *setup-go
-      - *setup-python
-      - *cache-uv
-      - *install-python
-      - *setup-node
-
       - name: Run quality gates
-        run: make quality-checks PYTHON=python
+        run: make quality PYTHON=python3
+
+      - name: Validate Playground JS checks
+        run: |
+          node tests/javascript/playground_markdown.cjs
+          node tests/javascript/playground_workspaces.cjs
+
+      - name: Validate Studio TypeScript contract
+        run: |
+          npm --prefix studio/typing ci --ignore-scripts --no-audit --no-fund
+          npm --prefix studio/typing test
 
       - name: Validate installer shell
         run: sh -n install.sh
 
-  studio-release:
-    needs: changes
-    if: needs.changes.outputs.core == 'true'
+  native-smoke:
     uses: ./.github/workflows/native-release.yml
     with:
-      # Run fast Linux smoke coverage on every push/PR; macOS and Windows run on nightly schedule.
       platforms: '["ubuntu-latest"]'
 
-  extensions:
-    needs: changes
-    if: needs.changes.outputs.extensions == 'true'
-    uses: ./.github/workflows/validate-extensions.yml
-
   prepare-release:
-    # Skipped extension checks are normal for core-only changes. Explicit success
-    # requirements prevent failed, skipped, or superseded core checks releasing.
-    needs: [python-tests, quality, studio-release, extensions]
+    needs: [quality, native-smoke]
     if: >-
       !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      needs.python-tests.result == 'success' &&
-      needs.quality.result == 'success' && needs.studio-release.result == 'success' &&
-      (needs.extensions.result == 'success' || needs.extensions.result == 'skipped')
+      needs.quality.result == 'success' && needs.native-smoke.result == 'success'
     permissions:
       contents: write
       issues: write

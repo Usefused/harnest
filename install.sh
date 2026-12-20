@@ -11,13 +11,6 @@ need_command() {
   command -v "$1" >/dev/null 2>&1 || fail "required command not found: $1"
 }
 
-is_legacy_python_launcher() {
-  launcher_path=$1
-  [ -f "$launcher_path" ] && grep -Eq \
-    '^[[:space:]]*from[[:space:]]+harnest\.cli[[:space:]]+import[[:space:]]+main[[:space:]]*$' \
-    "$launcher_path"
-}
-
 download() {
   source_url=$1
   destination=$2
@@ -91,28 +84,8 @@ case $(uname -m) in
   *) fail "unsupported architecture: $(uname -m)" ;;
 esac
 
-runtime_directory=${HARNEST_RUNTIME_DIR:-"${HOME}/.harnest/runtime"}
-existing_cli=$(command -v harnest 2>/dev/null || true)
-if [ "${HARNEST_INSTALL_DIR+x}" = x ]; then
-  install_directory=$HARNEST_INSTALL_DIR
-else
-  install_directory="${HOME}/.local/bin"
-  if [ -n "$existing_cli" ] && is_legacy_python_launcher "$existing_cli"; then
-    existing_directory=$(dirname "$existing_cli")
-    if [ -w "$existing_directory" ]; then
-      # Reusing the retired launcher's location makes the native CLI effective
-      # immediately without silently rewriting the user's shell configuration.
-      install_directory=$existing_directory
-    fi
-  fi
-fi
-[ -n "$runtime_directory" ] || fail 'HARNEST_RUNTIME_DIR must not be empty'
+install_directory=${HARNEST_INSTALL_DIR:-"${HOME}/.local/bin"}
 [ -n "$install_directory" ] || fail 'HARNEST_INSTALL_DIR must not be empty'
-legacy_launcher_target=
-if [ "$existing_cli" = "${install_directory}/harnest" ] && \
-    is_legacy_python_launcher "$existing_cli"; then
-  legacy_launcher_target=$existing_cli
-fi
 
 case ${HARNEST_YES:-} in
   1) ;;
@@ -120,8 +93,8 @@ case ${HARNEST_YES:-} in
     if ! (: 2>/dev/null < /dev/tty); then
       fail 'confirmation requires a terminal; set HARNEST_YES=1 for non-interactive installation'
     fi
-    printf 'Install Harnest %s?\n  CLI:     %s/harnest\n  Runtime: %s\nContinue? [y/N] ' \
-      "$version" "$install_directory" "$runtime_directory" > /dev/tty
+    printf 'Install Harnest %s to %s/harnest? [y/N] ' \
+      "$version" "$install_directory" > /dev/tty
     IFS= read -r confirmation < /dev/tty || fail 'installation cancelled'
     case $confirmation in
       y | Y | yes | YES | Yes) ;;
@@ -139,8 +112,6 @@ trap 'rm -rf "$temporary_directory"' EXIT HUP INT TERM
 download "${release_base}/${archive}" "${temporary_directory}/${archive}"
 download "${release_base}/checksums.txt" "${temporary_directory}/checksums.txt"
 
-# Strip carriage returns: a manifest rewritten on a Windows runner can carry
-# CRLF endings, which would otherwise leave "\r" on every archive name.
 expected_checksum=$(tr -d '\r' < "${temporary_directory}/checksums.txt" | \
   awk -v archive="$archive" \
     '$2 == archive || $2 == ("*" archive) { print $1; exit }')
@@ -161,50 +132,29 @@ mkdir -p "$extract_directory"
 tar -xzf "${temporary_directory}/${archive}" -C "$extract_directory"
 [ -f "${extract_directory}/harnest" ] || fail 'release archive has no harnest binary'
 
-chmod 0755 "${extract_directory}/harnest"
-if [ -n "${HARNEST_BOOTSTRAP_PYTHON:-}" ]; then
-  "${extract_directory}/harnest" runtime install \
-    --bootstrap-python "$HARNEST_BOOTSTRAP_PYTHON" \
-    --directory "$runtime_directory"
-else
-  "${extract_directory}/harnest" runtime install \
-    --directory "$runtime_directory"
-fi
-
 mkdir -p "$install_directory"
 binary_target="${install_directory}/harnest"
 binary_temporary="${install_directory}/.harnest.install.$$"
 trap 'rm -rf "$temporary_directory"; rm -f "$binary_temporary"' EXIT HUP INT TERM
+chmod 0755 "${extract_directory}/harnest"
 cp "${extract_directory}/harnest" "$binary_temporary"
 mv -f "$binary_temporary" "$binary_target"
 
-printf 'Installed Harnest %s\n' "$version"
-printf '  CLI:     %s\n' "$binary_target"
-printf '  Runtime: %s\n' "$runtime_directory"
-if [ -n "$legacy_launcher_target" ]; then
-  printf '  Migrated: replaced the legacy Python launcher with the native CLI\n'
-fi
+printf 'Installed Harnest %s at %s\n' "$version" "$binary_target"
 
 resolved_cli=$(command -v harnest 2>/dev/null || true)
 if [ "$resolved_cli" != "$binary_target" ]; then
   if [ -n "$resolved_cli" ]; then
-    printf '\nWarning: harnest currently resolves to %s, not the native CLI above.\n' \
-      "$resolved_cli"
-    printf 'Place %s before %s on PATH before continuing.\n' \
-      "$install_directory" "$(dirname "$resolved_cli")"
+    printf '\nWarning: harnest currently resolves to %s, not %s.\n' "$resolved_cli" "$binary_target"
   else
-    printf '\nAdd %s to PATH before continuing.\n' \
-      "$install_directory"
+    printf '\nAdd %s to PATH before continuing:\n' "$install_directory"
   fi
   printf '  export PATH="%s:$PATH"\n' "$install_directory"
 fi
 
 printf '\nNext steps:\n'
 printf '  harnest doctor\n'
-printf '  harnest skills install\n'
-printf '  harnest init my-agent --framework adk\n'
+printf '  harnest init my-agent\n'
 printf '  cd my-agent\n'
-printf '  harnest test .\n'
 printf '  harnest serve .\n'
-printf '\nThe runtime at %s is managed internally by Harnest; do not activate or invoke it directly.\n' \
-  "$runtime_directory"
+printf '  harnest studio\n'

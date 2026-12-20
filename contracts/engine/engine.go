@@ -17,18 +17,14 @@ import (
 )
 
 const (
-	// EnvEngine selects the target engine ("python", "loop", or "url").
+	// EnvEngine selects the target engine ("loop" or "url").
 	EnvEngine = "HARNEST_CONTRACT_ENGINE"
 	// EnvCLI overrides the path to the harnest CLI binary.
 	EnvCLI = "HARNEST_CONTRACT_CLI"
-	// EnvPython overrides the Python executable used by the python engine.
-	EnvPython = "HARNEST_CONTRACT_PYTHON"
 	// EnvURL supplies a pre-started server base URL when EnvEngine is "url".
 	EnvURL = "HARNEST_CONTRACT_URL"
 
-	// NamePython identifies the v0.5.1 Python engine (ADK/LangGraph).
-	NamePython = "python"
-	// NameLoop identifies the Go native loop engine (beta).
+	// NameLoop identifies the Go native Harnest Loop engine.
 	NameLoop = "loop"
 	// NameURL attaches to an already-running engine URL without spawning a process.
 	NameURL = "url"
@@ -64,7 +60,7 @@ type Capabilities struct {
 
 // Spec configures how Start launches or attaches to an engine instance.
 type Spec struct {
-	// Engine overrides EnvEngine when non-empty ("python", "loop", or "url").
+	// Engine overrides EnvEngine when non-empty ("loop" or "url").
 	Engine string
 	// Fixture names a subdirectory under contracts/fixtures/<engine>/.
 	Fixture string
@@ -82,7 +78,7 @@ type Spec struct {
 
 // Engine represents one running engine server under test.
 type Engine struct {
-	// Name is the active engine identifier ("python", "loop", or "url").
+	// Name is the active engine identifier ("loop" or "url").
 	Name string
 	// BaseURL is the HTTP base URL without a trailing slash.
 	BaseURL string
@@ -100,12 +96,12 @@ type Engine struct {
 	done chan error
 }
 
-// Selected returns the configured engine name, defaulting to NamePython.
+// Selected returns the configured engine name, defaulting to NameLoop.
 func Selected() string {
 	val := strings.TrimSpace(strings.ToLower(os.Getenv(EnvEngine)))
-	// Default to the stable v0.5.1 Python engine when no override is configured.
+	// Default to the native Go Harnest Loop engine when no override is configured.
 	if val == "" {
-		return NamePython
+		return NameLoop
 	}
 	return val
 }
@@ -123,8 +119,8 @@ func Start(t testing.TB, spec Spec) *Engine {
 		return attachURL(t, spec)
 	}
 	// Validate supported local engine names early with a clear diagnostic.
-	if name != NamePython && name != NameLoop {
-		t.Fatalf("engine: unsupported engine %q (expected %q, %q, or %q)", name, NamePython, NameLoop, NameURL)
+	if name != NameLoop {
+		t.Fatalf("engine: unsupported engine %q (expected %q or %q)", name, NameLoop, NameURL)
 	}
 	return spawnLocal(t, name, spec)
 }
@@ -241,12 +237,6 @@ func newHTTPClient() *http.Client {
 // buildServeArgs constructs the CLI argument list for `harnest serve`.
 func buildServeArgs(name, workDir string, port int, spec Spec) []string {
 	args := []string{"serve", workDir, "--host", "127.0.0.1", "--port", fmt.Sprintf("%d", port)}
-	// Pass the configured Python interpreter explicitly for python-engine runs.
-	if name == NamePython {
-		if py := resolvePython(); py != "" {
-			args = append(args, "--python", py)
-		}
-	}
 	// Honor an explicit playground toggle so tests can verify both enabled and disabled modes.
 	if spec.Playground != nil {
 		args = append(args, fmt.Sprintf("--playground=%t", *spec.Playground))
@@ -266,12 +256,6 @@ func buildEnv(name string, spec Spec) []string {
 		overrides["OPENAI_API_BASE"] = spec.FakeLLM.URL()
 		overrides["OPENAI_API_KEY"] = defaultFakeAPIKey
 		overrides["OPENAI_MODEL"] = defaultFakeModel
-	}
-	// Ensure python-engine subprocesses inherit the resolved interpreter path.
-	if name == NamePython {
-		if py := resolvePython(); py != "" {
-			overrides["HARNEST_PYTHON"] = py
-		}
 	}
 	// Let per-test environment variables win over harness defaults.
 	for k, v := range spec.Env {
@@ -307,25 +291,6 @@ func resolveCLI(t testing.TB) string {
 		t.Fatalf("engine: %s not set and 'harnest' not found on PATH: %v", EnvCLI, err)
 	}
 	return path
-}
-
-// resolvePython locates the Python interpreter from EnvPython or the repository .venv.
-func resolvePython() string {
-	// Respect an explicit interpreter override first.
-	if explicit := strings.TrimSpace(os.Getenv(EnvPython)); explicit != "" {
-		return explicit
-	}
-	root, err := repoRoot()
-	// Skip fallback lookup when running outside the source repository.
-	if err != nil {
-		return ""
-	}
-	candidate := filepath.Join(root, ".venv", "bin", "python")
-	// Use the repository virtualenv when present so editable harnest packages load directly.
-	if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-		return candidate
-	}
-	return ""
 }
 
 // effectiveTimeout returns d when positive, otherwise defaultStartupTimeout.

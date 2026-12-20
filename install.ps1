@@ -1,4 +1,4 @@
-# Optional compatibility entry point for the native Windows MSI installer.
+# Optional compatibility entry point for the native Go Harnest Windows installer.
 [CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
@@ -14,11 +14,8 @@ if (!$tag) { $tag = (Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/
 if (!$tag -or $tag -notmatch '^v?\d[\w.+-]*$') { throw 'Invalid Harnest release version.' }
 $version = $tag -creplace '^v', ''
 $tag = "v$version"
-# Under emulation choose an archive for the native OS.
 $machine = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
 $arch = switch ($machine) { 'AMD64' { 'amd64' } 'ARM64' { 'arm64' } default { throw "Unsupported architecture: $machine" } }
-# This optional compatibility entry point downloads the same native MSI offered
-# in Releases. Windows Installer owns extraction, PATH, upgrades, and uninstall.
 if ($env:HARNEST_YES -and $env:HARNEST_YES -ne '1') { throw 'HARNEST_YES must be 1 or unset.' }
 $asset = "harnest_${version}_windows_${arch}.msi"
 $base = "https://github.com/$repo/releases/download/$tag"
@@ -28,7 +25,6 @@ try {
     [void][IO.Directory]::CreateDirectory($tempDir)
     $manifest = Join-Path $tempDir 'checksums.txt'
     Invoke-WebRequest "$base/checksums.txt" -UseBasicParsing -Headers $headers -OutFile $manifest
-    # Older pins and ARM64 releases may offer only the verified ZIP.
     $msiEntry = '^([0-9a-fA-F]{64})\s+\*?' + [regex]::Escape($asset) + '$'
     $useMsi = [bool](Select-String -LiteralPath $manifest -Pattern $msiEntry -CaseSensitive)
     if (!$useMsi) { $asset = "harnest_${version}_windows_${arch}.zip" }
@@ -41,12 +37,9 @@ try {
     }
     if (!$useMsi) {
         $installDir = if ($env:HARNEST_INSTALL_DIR) { $env:HARNEST_INSTALL_DIR } else { Join-Path $HOME '.local\bin' }
-        $runtimeDir = if ($env:HARNEST_RUNTIME_DIR) { $env:HARNEST_RUNTIME_DIR } else { Join-Path $HOME '.harnest\runtime' }
         if ($env:HARNEST_YES -ne '1') {
-            if ($env:HARNEST_YES) { throw 'HARNEST_YES must be 1 or unset.' }
-            if ((Read-Host "Install Harnest $version to $installDir with runtime $runtimeDir? [y/N]") -notin 'y','yes') { throw 'Installation cancelled.' }
+            if ((Read-Host "Install Harnest $version to $installDir? [y/N]") -notin 'y','yes') { throw 'Installation cancelled.' }
         }
-        # Only extract the expected executable, regardless of other archive entries.
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $package = [IO.Compression.ZipFile]::OpenRead($download)
         $exe = Join-Path $tempDir 'harnest.exe'
@@ -55,8 +48,6 @@ try {
             if (!$entry) { throw 'Release archive has no harnest.exe.' }
             [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $exe)
         } finally { $package.Dispose() }
-        & $exe runtime install --directory $runtimeDir
-        if ($LASTEXITCODE -ne 0) { throw "Runtime installation failed (exit $LASTEXITCODE)." }
         [void][IO.Directory]::CreateDirectory($installDir)
         $target = Join-Path $installDir 'harnest.exe'
         $staged = Join-Path $installDir ([guid]::NewGuid().ToString() + '.exe')
@@ -65,8 +56,7 @@ try {
             $backup = Join-Path $installDir ([guid]::NewGuid().ToString() + '.bak')
             [IO.File]::Replace($staged, $target, $backup)
             [IO.File]::Delete($backup)
-        }
-        else { [IO.File]::Move($staged, $target) }
+        } else { [IO.File]::Move($staged, $target) }
         Write-Host "Installed Harnest $version at $target. Add $installDir to PATH and run harnest doctor."
         return
     }

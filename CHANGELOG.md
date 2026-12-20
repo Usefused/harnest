@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Merged Harnest Loop and Go-owned Harnest Studio directly into `harnest` as a single lightweight Go binary with no `harnest-python` runtime or download fallback. Preserved the legacy Python/ADK/LangGraph stack on the `harnest-python` branch. Polyglot unit SDKs (`sdk/go`, `sdk/node`, and stdlib-only `sdk/python/unit`) remain supported.
 - Changing a managed Python agent’s framework now refreshes its runtime and locks on the next test, run, serve or build. Harnest removes unused dependencies and retires old environments once active commands finish. Frozen sync still rejects a changed selection.
 - `harnest init` and `harnest upgrade --apply` now sync the project’s Python runtime, refresh `harnest-runtime.lock` and configure the editor automatically. Upgrade previews and pack dry runs leave the project untouched.
 - The Python authoring SDK no longer installs LiteLLM, FastAPI or Uvicorn by default. ADK and LangGraph ship as separate `harnest-adk` and `harnest-langgraph` wheels. Existing imports, framework selections and `harnest[adk]` and `harnest[langgraph]` installs keep working.

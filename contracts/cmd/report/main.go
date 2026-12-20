@@ -1,4 +1,4 @@
-// Command report runs the shared wire contract suite against python and loop and writes contracts/RESULTS.md.
+// Command report runs the shared wire contract suite against loop and writes contracts/RESULTS.md.
 package main
 
 import (
@@ -43,15 +43,14 @@ var classifications = map[string]string{
 func main() {
 	outPath := flag.String("out", "contracts/RESULTS.md", "Output markdown path")
 	cli := flag.String("cli", os.Getenv("HARNEST_CONTRACT_CLI"), "Path to harnest CLI binary")
-	py := flag.String("python", os.Getenv("HARNEST_CONTRACT_PYTHON"), "Path to Python executable")
-	enginesCSV := flag.String("engines", "python,loop", "Comma-separated engines to execute")
+	enginesCSV := flag.String("engines", "loop", "Comma-separated engines to execute")
 	flag.Parse()
 
 	engines := parseEngines(*enginesCSV)
 	results := map[string]map[string]testResult{}
 	testSet := map[string]bool{}
 	for _, eng := range engines {
-		res := runEngine(eng, *cli, *py)
+		res := runEngine(eng, *cli)
 		results[eng] = res
 		for name := range res {
 			testSet[name] = true
@@ -83,10 +82,10 @@ func parseEngines(raw string) []string {
 }
 
 // runEngine invokes `go test -json -count=1 ./contracts/wire` for one engine.
-func runEngine(eng, cli, py string) map[string]testResult {
+func runEngine(eng, cli string) map[string]testResult {
 	fmt.Printf("Running wire contract suite against %s...\n", eng)
 	cmd := exec.Command("go", "test", "-json", "-count=1", "./contracts/wire")
-	cmd.Env = buildEnv(eng, cli, py)
+	cmd.Env = buildEnv(eng, cli)
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stdout
@@ -95,16 +94,12 @@ func runEngine(eng, cli, py string) map[string]testResult {
 }
 
 // buildEnv constructs the subprocess environment for one engine run.
-func buildEnv(eng, cli, py string) []string {
+func buildEnv(eng, cli string) []string {
 	env := append([]string(nil), os.Environ()...)
 	env = append(env, "HARNEST_CONTRACT_ENGINE="+eng)
 	// Pass CLI path only when explicitly supplied so PATH resolution still works.
 	if cli != "" {
 		env = append(env, "HARNEST_CONTRACT_CLI="+cli)
-	}
-	// Pass Python interpreter only when explicitly supplied.
-	if py != "" {
-		env = append(env, "HARNEST_CONTRACT_PYTHON="+py)
 	}
 	return env
 }
