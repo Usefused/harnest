@@ -115,7 +115,8 @@ func newRootCommandWithPack(sys system, cliVersion string, embedded *packbinary.
 	}
 	command.AddCommand(
 		app.newInitCommand(),
-		app.newWrapCommand(),
+		app.newSidecarCommand(),
+		app.newSDKCommand(),
 		app.newAddCommand(),
 		app.newMCPCommand(),
 		app.newUnitsCommand(),

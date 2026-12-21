@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "harnest"
+version = "0.6.0"
+description = "Fused Harnest pure-source Python SDK, embedded Loop Runtime, and lazy ADK/LangGraph governance."
+requires-python = ">=3.9"
+dependencies = []
+
+[project.optional-dependencies]
+adk = ["google-adk>=1.0"]
+langgraph = ["langgraph>=0.2"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["harnest*", "unit*"]

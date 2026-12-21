@@ -541,7 +541,7 @@ func (e *Engine) routedTargets(source string, routeVal any) []string {
 	return targets
 }
 
-// resolveNodeRunnable finds the bound Runnable for agent, unit, external_loop, or remote_a2a nodes via ID or Ref.
+// resolveNodeRunnable finds the bound Runnable for agent, unit, or remote_a2a nodes via ID or Ref.
 func (e *Engine) resolveNodeRunnable(nodeID string) (contract.Runnable, error) {
 	spec, ok := e.spec.Nodes[nodeID]
 	if !ok {

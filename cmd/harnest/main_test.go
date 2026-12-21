@@ -38,14 +38,14 @@ func TestRootCommandRegistersNativeSubcommands(t *testing.T) {
 	for _, sub := range root.Commands() {
 		present[sub.Name()] = true
 	}
-	for _, want := range []string{"init", "add", "mcp", "units", "compile", "test", "run", "serve", "studio", "doctor", "skills", "agent-plugins", "extensions", "pack"} {
+	for _, want := range []string{"init", "sidecar", "sdk", "add", "mcp", "units", "compile", "test", "run", "serve", "studio", "doctor", "skills", "agent-plugins", "extensions", "pack"} {
 		if !present[want] {
 			t.Fatalf("missing expected subcommand %q", want)
 		}
 	}
-	for _, removed := range []string{"runtime", "env", "mode", "upgrade", "template"} {
+	for _, removed := range []string{"wrap", "runtime", "env", "mode", "upgrade", "template"} {
 		if present[removed] {
-			t.Fatalf("removed Python-only subcommand %q is still registered", removed)
+			t.Fatalf("removed subcommand %q is still registered", removed)
 		}
 	}
 }

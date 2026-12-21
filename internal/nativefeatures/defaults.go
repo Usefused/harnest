@@ -10,7 +10,6 @@ const (
 	Skills          = true
 	Sandboxes       = true
 	RemoteAgents    = true
-	ExternalLoops   = true
 	Work            = true
 	MCP             = true
 	SQLite          = true

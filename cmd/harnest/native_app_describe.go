@@ -15,21 +15,16 @@ import (
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/procunit"
 	"harnest.dev/harnest/internal/goruntime/pyunit"
+	harnestpy "harnest.dev/harnest/sdk/python/harnest"
 	unitpy "harnest.dev/harnest/sdk/python/unit"
 )
 
-const pythonHarnestAliasInit = "\"\"\"Re-export Fused Python authoring and unit primitives under the `harnest` namespace.\"\"\"\nfrom unit import *  # noqa: F401,F403\nfrom unit import __all__  # noqa: F401\n"
-
-// extractPythonUnitAndHarnestSDK writes sdk/python/unit plus the 3-line sdk/python/harnest alias package into sdkPythonRoot.
+// extractPythonUnitAndHarnestSDK writes sdk/python/unit plus the native-only sdk/python/harnest package (omitting adk/langgraph shims).
 func extractPythonUnitAndHarnestSDK(sdkPythonRoot string) error {
 	if err := unitpy.ExtractTo(filepath.Join(sdkPythonRoot, "unit")); err != nil {
 		return err
 	}
-	aliasDir := filepath.Join(sdkPythonRoot, "harnest")
-	if err := os.MkdirAll(aliasDir, 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(aliasDir, "__init__.py"), []byte(pythonHarnestAliasInit), 0o644)
+	return harnestpy.ExtractNativeOnlyTo(filepath.Join(sdkPythonRoot, "harnest"))
 }
 
 // hasPythonAppOrLifecycle reports whether the bundle defines a Python root entrypoint or lifecycle/*.py hooks.

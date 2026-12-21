@@ -49,8 +49,8 @@ func (m mapSecretBackend) Resolve(ref string) (string, bool) {
 	return val, ok
 }
 
-// TestRuntimeBuildAgentAndExternalLoop verifies Runtime.Build wiring for agents, tools, skills, and external loops.
-func TestRuntimeBuildAgentAndExternalLoop(t *testing.T) {
+// TestRuntimeBuildAgentAndHandlers verifies Runtime.Build wiring for agents, tools, and skills.
+func TestRuntimeBuildAgentAndHandlers(t *testing.T) {
 	tmp := t.TempDir()
 	skillDir := filepath.Join(tmp, "skills", "ops")
 	_ = os.MkdirAll(skillDir, 0o755)

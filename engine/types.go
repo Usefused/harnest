@@ -85,7 +85,6 @@ type AgentConfigSpec struct {
 	Enabled     *bool             `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 	Entrypoint  string            `yaml:"entrypoint,omitempty" json:"entrypoint,omitempty"`
 	Framework   AgentFramework    `yaml:"framework,omitempty" json:"framework,omitempty"`
-	Adapter     *AgentAdapter     `yaml:"adapter,omitempty" json:"adapter,omitempty"`
 	Interfaces  AgentInterfaces   `yaml:"interfaces,omitempty" json:"interfaces,omitempty"`
 	Runtime     PythonRuntime     `yaml:"runtime,omitempty" json:"runtime,omitempty"`
 	Environment map[string]string `yaml:"environment,omitempty" json:"environment,omitempty"`
@@ -152,16 +151,6 @@ type CompiledUnitProcess struct {
 	Target         string `yaml:"target,omitempty" json:"target,omitempty"`
 	TimeoutSeconds int    `yaml:"timeoutSeconds,omitempty" json:"timeoutSeconds,omitempty"`
 	MaxConcurrency int    `yaml:"maxConcurrency,omitempty" json:"maxConcurrency,omitempty"`
-}
-
-// AgentAdapter configures a decoupled external framework wrapper (ADK, LangGraph, or custom) run over stdio.
-type AgentAdapter struct {
-	Framework          string            `yaml:"framework" json:"framework"`
-	Entrypoint         string            `yaml:"entrypoint,omitempty" json:"entrypoint,omitempty"`
-	Command            []string          `yaml:"command,omitempty" json:"command,omitempty"`
-	Env                map[string]string `yaml:"env,omitempty" json:"env,omitempty"`
-	Cwd                string            `yaml:"cwd,omitempty" json:"cwd,omitempty"`
-	ExposeHarnessTools bool              `yaml:"exposeHarnessTools,omitempty" json:"exposeHarnessTools,omitempty"`
 }
 
 // AgentInterfaces contains explicit opt-ins for non-server invocation surfaces.

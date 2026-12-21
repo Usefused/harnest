@@ -1,4 +1,4 @@
-// Package agentir validates external_loop declarations and compiled pack governance policies.
+// Package agentir validates compiled pack governance policies and runtime hook references.
 package agentir
 
 import (
@@ -6,39 +6,6 @@ import (
 	"path"
 	"strings"
 )
-
-// validateExternalLoopsDeep validates every declared external loop transport, framework, and identity field.
-func validateExternalLoopsDeep(loops map[string]ExternalLoopSpec) error {
-	for id, spec := range loops {
-		if err := validateExternalLoopSpec(id, spec); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// validateExternalLoopSpec enforces stdio-only transport and valid framework identifiers on one external loop.
-func validateExternalLoopSpec(id string, spec ExternalLoopSpec) error {
-	// Require non-empty name for discovery, logging, and telemetry attribution.
-	if strings.TrimSpace(spec.Name) == "" {
-		return fmt.Errorf("externalLoop %q: name must be non-empty", id)
-	}
-	// Restrict framework identifiers to supported wrappers or explicit custom loops.
-	switch strings.ToLower(strings.TrimSpace(spec.Framework)) {
-	case "adk", "langgraph", "custom":
-	default:
-		return fmt.Errorf("externalLoop %q: unsupported framework %q", id, spec.Framework)
-	}
-	// Enforce stdio-only external loop transport in this runtime version.
-	if strings.TrimSpace(spec.Transport.Kind) != "stdio" {
-		return fmt.Errorf("externalLoop %q: unsupported transport.kind %q (expected %q)", id, spec.Transport.Kind, "stdio")
-	}
-	// Require a non-empty executable command for stdio spawning.
-	if len(spec.Transport.Command) == 0 || strings.TrimSpace(spec.Transport.Command[0]) == "" {
-		return fmt.Errorf("externalLoop %q: transport.command must be non-empty", id)
-	}
-	return nil
-}
 
 // validateGovernanceRuntime validates compiled pack governance rules and hook unit cross-references.
 func validateGovernanceRuntime(d *Document) error {

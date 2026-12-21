@@ -29,6 +29,7 @@ import (
 	"harnest.dev/harnest/internal/goruntime"
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/httpserver"
+	"harnest.dev/harnest/internal/governance"
 	playground "harnest.dev/harnest/internal/playground"
 )
 
@@ -118,11 +119,42 @@ func (a *application) emitBundleIR(
 		return nil, err
 	}
 	mergeBundleConfigIntoIR(doc, bundle)
-	// Verify graph, tool, and external-loop invariants after merging config.yaml overrides.
+	// Verify graph and tool invariants after merging config.yaml overrides.
 	if err := doc.ValidateDeep(); err != nil {
 		return nil, err
 	}
 	return doc, writeIRFile(doc, irPath)
+}
+
+// nonEmptyPtr returns a pointer to the trimmed string, or nil when empty.
+func nonEmptyPtr(raw string) *string {
+	trimmed := strings.TrimSpace(raw)
+	// Represent empty strings as nil so optional IR fields omit cleanly during serialization.
+	if trimmed == "" {
+		return nil
+	}
+	return &trimmed
+}
+
+// applyGovernancePacks loads embedded + explicit --pack directories, composes them non-relaxably, and applies them to doc.
+func (a *application) applyGovernancePacks(ctx context.Context, doc *agentir.Document, stageDir string, explicitPacks []string) error {
+	packDirs := a.prependEmbeddedPack(explicitPacks)
+	// Skip pack loading when neither an embedded pack nor --pack flags are active.
+	if len(packDirs) == 0 {
+		return nil
+	}
+	loaded, err := governance.LoadPacks(packDirs)
+	if err != nil {
+		return err
+	}
+	composed, err := governance.Compose(loaded)
+	if err != nil || composed == nil {
+		return err
+	}
+	if err := governance.ApplyToDocument(ctx, doc, composed, stageDir); err != nil {
+		return err
+	}
+	return doc.ValidateDeep()
 }
 
 // loadOrEmitRawBundleIR selects Go, Python, Node/TS, custom describe.app, or zero-code folder synthesis for loop bundles.
@@ -132,10 +164,6 @@ func (a *application) loadOrEmitRawBundleIR(
 	output, irPath, entry string,
 	hasExplicit bool,
 ) (*agentir.Document, error) {
-	// Synthesize an external_loop IR document directly for decoupled stdio ADK/LangGraph/custom wrappers.
-	if bundle.Config.Spec.Adapter != nil {
-		return synthesizeAdapterIR(bundle)
-	}
 	// Compile and emit IR from agent-app when Go root, folder units, lifecycle, or extension code is present.
 	if hasNativeGoBundle(bundle) {
 		return a.compileAndEmitNativeGoApp(command.Context(), bundle, output, entry, hasExplicit)

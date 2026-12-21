@@ -467,3 +467,66 @@ export const lifecycle: LifecycleNamespace;
 export function isAppRoot(value: unknown): value is AgentDefinition | GraphDefinition;
 export function buildAppDescription(explicitRoot?: unknown): Record<string, unknown> | null;
 export function resetAppRegistry(): void;
+
+export interface SidecarOptions {
+  pack?: string | readonly string[];
+  binary?: string;
+  cwd?: string;
+  env?: Record<string, string>;
+}
+
+export interface StreamEventFrame {
+  type: string;
+  data?: Record<string, unknown>;
+}
+
+export interface EmbeddedRunOptions {
+  sessionId?: string;
+  runId?: string;
+  onEvent?: (event: StreamEventFrame) => void;
+}
+
+export interface EmbeddedResumeOptions extends EmbeddedRunOptions {
+  reason?: string;
+  approved?: boolean;
+  state?: Record<string, unknown>;
+  payload?: Record<string, unknown>;
+}
+
+export interface EmbeddedRunResult {
+  status: "done" | "suspend" | "failed";
+  text?: string;
+  output?: unknown;
+  state_delta?: Record<string, unknown>;
+  suspend?: Record<string, unknown>;
+  error_code?: string;
+  error_message?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export const PROTOCOL_VERSION: 1;
+export function resolveSidecarBinary(explicit?: string): string;
+export declare class SidecarError extends Error {
+  readonly code: string;
+  readonly detail: string;
+  constructor(code: string, message: string);
+}
+export declare class SidecarClient {
+  constructor(options?: SidecarOptions & { onCall?: (call: Record<string, unknown>) => Promise<Record<string, unknown>> });
+  setCallHandler(handler: (call: Record<string, unknown>) => Promise<Record<string, unknown>>): void;
+  start(): Promise<void>;
+  request(op: string, params?: Record<string, unknown>, options?: { onEvent?: (event: StreamEventFrame) => void }): Promise<unknown>;
+  hello(): Promise<Record<string, unknown>>;
+  close(): Promise<void>;
+}
+export declare class Runtime {
+  readonly client: SidecarClient;
+  constructor(appRoot: unknown, options?: SidecarOptions);
+  static start(appRoot: unknown, options?: SidecarOptions): Promise<Runtime>;
+  start(): Promise<Record<string, unknown>>;
+  run(input: unknown, options?: EmbeddedRunOptions): Promise<EmbeddedRunResult>;
+  stream(input: unknown, options?: EmbeddedRunOptions): AsyncGenerator<StreamEventFrame, void, unknown>;
+  resume(continuationId: string, options?: EmbeddedResumeOptions): Promise<EmbeddedRunResult>;
+  close(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
+}

@@ -483,11 +483,31 @@ func mergeSessionAndEvalFields(dst *contract.HookResponse, curReq *contract.Hook
 	if len(next.Scores) > 0 {
 		dst.Scores = mergeAnyMaps(dst.Scores, next.Scores)
 	}
-	if next.Payload != nil {
-		dst.Payload = next.Payload
-		curReq.Payload = next.Payload
-	}
+	mergeChainedHookPayload(dst, curReq, next.Payload)
 	mergeRewriteFields(dst, next)
+}
+
+// mergeChainedHookPayload merges hook payload maps without letting downstream hooks relax an earlier governance decision.
+func mergeChainedHookPayload(dst *contract.HookResponse, curReq *contract.HookRequest, next map[string]any) {
+	// Leave existing payload untouched when the current hook emitted no payload map.
+	if next == nil {
+		return
+	}
+	priorDecision, _ := dst.Payload["governance_decision"].(string)
+	priorPrompt, _ := dst.Payload["approval_prompt"].(string)
+	priorOnDeny, _ := dst.Payload["on_deny"].(string)
+	dst.Payload = mergeAnyMaps(dst.Payload, next)
+	// Preserve non-allow governance decisions (deny or require_approval) set by earlier Pack evaluators.
+	if priorDecision != "" && priorDecision != "allow" {
+		dst.Payload["governance_decision"] = priorDecision
+		if priorPrompt != "" {
+			dst.Payload["approval_prompt"] = priorPrompt
+		}
+		if priorOnDeny != "" {
+			dst.Payload["on_deny"] = priorOnDeny
+		}
+	}
+	curReq.Payload = mergeAnyMaps(curReq.Payload, next)
 }
 
 // mergeRewriteFields preserves input, output, message, and finish-result rewrites across chained hooks.

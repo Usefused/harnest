@@ -16,11 +16,11 @@
       "default": "./models.js"
     }
   },
-  "files": ["index.js", "index.d.ts", "fields.js", "models.js", "models.d.ts", "protocol.js", "schema.js"],
+  "files": ["index.js", "index.d.ts", "app.js", "fields.js", "models.js", "models.d.ts", "protocol.js", "runtime.js", "schema.js", "sidecar.js"],
   "engines": {
     "node": ">=18"
   },
   "scripts": {
-    "test": "node --test test/conformance.test.js test/fields.test.js test/app_describe.test.js"
+    "test": "node --test test/*.test.js"
   }
 }

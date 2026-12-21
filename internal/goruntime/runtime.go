@@ -115,7 +115,6 @@ type BuildOptions struct {
 	Resources                       []contract.ManagedResource
 	Extensions                      map[string]contract.ExtensionRuntime
 	ExtensionFactory                ExtensionFactory
-	ExternalLoopFactory             ExternalLoopFactory
 	SandboxProviders                map[string]contract.SandboxExecutor
 	ApprovalOnDeny                  string
 }
@@ -143,7 +142,6 @@ type Runtime struct {
 	Sandboxes            contract.SandboxExecutor
 	SandboxRegistry      *sandbox.Registry
 	RemoteAgents         map[string]contract.Runnable
-	ExternalLoops        map[string]contract.Runnable
 	Governance           *governance.Evaluator
 	GovernanceCoverage   string
 	Telemetry            *telemetry.Recorder
@@ -200,7 +198,6 @@ func Build(ctx context.Context, doc *agentir.Document, baseDir string, opts Buil
 		Tasks:              make(map[string]contract.ToolExecutor),
 		Crons:              make(map[string]contract.ToolExecutor),
 		RemoteAgents:       make(map[string]contract.Runnable),
-		ExternalLoops:      make(map[string]contract.Runnable),
 		Agents:             make(map[string]contract.Runnable),
 		Graphs:             make(map[string]contract.Runnable),
 		hookUnits:          make(map[string]contract.HookExecutor),
@@ -296,10 +293,7 @@ func (r *Runtime) initExecutionSubsystems(ctx context.Context, opts BuildOptions
 	if err := r.initHooks(ctx, opts); err != nil {
 		return err
 	}
-	if err := r.initRemoteAgents(opts.HTTPClient); err != nil {
-		return err
-	}
-	return r.initExternalLoops(ctx, opts)
+	return r.initRemoteAgents(opts.HTTPClient)
 }
 
 // initStores constructs session, durability, asset, memory, feedback, eval capture, and custom stores, honoring BuildOptions overrides.
@@ -1287,7 +1281,7 @@ func (r *Runtime) initGraphs() error {
 	return nil
 }
 
-// resolveGraphNodes maps each non-join GraphNodeSpec to its Agent, Remote A2A, ExternalLoop, or Unit Runnable.
+// resolveGraphNodes maps each non-join GraphNodeSpec to its Agent, Remote A2A, or Unit Runnable.
 func (r *Runtime) resolveGraphNodes(spec agentir.GraphSpec) (map[string]contract.Runnable, error) {
 	out := make(map[string]contract.Runnable)
 	for nodeID, node := range spec.Nodes {
@@ -1318,10 +1312,6 @@ func (r *Runtime) lookupNodeRunnable(kind, ref string) (contract.Runnable, error
 		if ra, ok := r.RemoteAgents[ref]; ok {
 			return ra, nil
 		}
-	case "external_loop":
-		if el, ok := r.ExternalLoops[ref]; ok {
-			return el, nil
-		}
 	case "unit":
 		if exec, ok := r.Tools[ref]; ok {
 			return &toolRunnable{name: ref, exec: exec}, nil
@@ -1337,8 +1327,6 @@ func (r *Runtime) selectEntrypoint() error {
 		r.Entrypoint = r.Agents[r.Document.Entrypoint.ID]
 	case "graph":
 		r.Entrypoint = r.Graphs[r.Document.Entrypoint.ID]
-	case "external_loop":
-		r.Entrypoint = r.ExternalLoops[r.Document.Entrypoint.ID]
 	}
 	if r.Entrypoint == nil {
 		return fmt.Errorf("entrypoint %s:%s could not be resolved", r.Document.Entrypoint.Kind, r.Document.Entrypoint.ID)

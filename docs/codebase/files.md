@@ -31,7 +31,6 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`main.go`](../../cmd/harnest/main.go): Entry point of the `harnest` CLI.
 - [`mcp.go`](../../cmd/harnest/mcp.go): `harnest mcp`: inspects MCP tools, resources, and prompts natively in Go or via the Python runtime.
 - [`native.go`](../../cmd/harnest/native.go): Implements Go-native IR compilation, self-contained executable bundling, serve, and run in the CLI.
-- [`native_adapter.go`](../../cmd/harnest/native_adapter.go): Synthesizes external_loop IR documents for spec.adapter bundles and applies pack governance policies and hooks.
 - [`native_app_describe.go`](../../cmd/harnest/native_app_describe.go): Lowers code-first Python (agent.py, lifecycle/*.py), TypeScript/JS (agent.ts, lifecycle/*.ts), and custom describe.app programs into agent-ir.json.
 - [`native_assets.go`](../../cmd/harnest/native_assets.go): Selects the files reachable from the final native IR for standalone executables.
 - [`native_config.go`](../../cmd/harnest/native_config.go): Merges config.yaml sections into compiled agent-ir documents and stages optional embedded Python project dependencies.
@@ -51,10 +50,11 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`process_alive_windows.go`](../../cmd/harnest/process_alive_windows.go): Windows process liveness probe used to reap stale environment locks and leases after crashes.
 - [`root.go`](../../cmd/harnest/root.go): Builds the root `harnest` command, registers every subcommand, and holds shared process settings.
 - [`run.go`](../../cmd/harnest/run.go): `harnest run`: sends one message to a native Harnest agent and prints the reply.
+- [`sdk.go`](../../cmd/harnest/sdk.go): Implements `harnest sdk install|export` for 100% offline installation of pure-source Python and Node SDKs.
+- [`sidecar.go`](../../cmd/harnest/sidecar.go): Implements `harnest sidecar`: headless bidirectional SidecarProtocol v1 NDJSON server for governance and embedded loops.
 - [`skills.go`](../../cmd/harnest/skills.go): `harnest skills`: shows or installs the embedded Harnest guidance for coding agents and manages learned skills.
 - [`studio_launcher.go`](../../cmd/harnest/studio_launcher.go): `harnest studio`: starts the native Go Harnest Studio server on loopback.
 - [`units.go`](../../cmd/harnest/units.go): `harnest units`: extracts embedded Go, Node, and Python unit SDKs into .harnest/sdk.
-- [`wrap.go`](../../cmd/harnest/wrap.go): `harnest wrap`: scaffolds a non-invasive config.yaml wrapping an existing ADK or LangGraph agent under Harnest governance.
 
 ### cmd/harnest-agent/
 
@@ -125,11 +125,11 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`bundle_loader.go`](../../internal/agentir/bundle_loader.go): Package agentir provides zero-YAML native bundle synthesis from config.yaml and standard folders.
 - [`discover.go`](../../internal/agentir/discover.go): Package agentir provides standard folder auto-discovery for Harnest by Fused native bundles.
 - [`extensions.go`](../../internal/agentir/extensions.go): Package agentir discovers, validates, topologically orders, and merges extensions/<name>/extension.yaml packages.
-- [`governance_types.go`](../../internal/agentir/governance_types.go): Package agentir defines external loop and pack governance IR types shared across compilation and runtime.
+- [`governance_types.go`](../../internal/agentir/governance_types.go): Package agentir defines compiled pack governance IR types shared across compilation and runtime.
 - [`models_gen.go`](../../internal/agentir/models_gen.go): Package agentir generates Go structs and TypeScript interfaces from IR JSON Schema dataModels.
 - [`types.go`](../../internal/agentir/types.go): Package agentir defines the canonical Harnest agent-ir schema types, loader, and validator.
 - [`validate.go`](../../internal/agentir/validate.go): Package agentir provides deep semantic and cross-reference validation for compiled agent-ir documents.
-- [`validate_governance.go`](../../internal/agentir/validate_governance.go): Package agentir validates external_loop declarations and compiled pack governance policies.
+- [`validate_governance.go`](../../internal/agentir/validate_governance.go): Package agentir validates compiled pack governance policies and runtime hook references.
 
 ### internal/agentlauncher/
 
@@ -168,8 +168,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`stores_postgres_stub.go`](../../internal/goruntime/stores_postgres_stub.go): Package goruntime returns explicit opt-in errors for PostgreSQL feedback and eval backends when Postgres is not linked.
 - [`wire.go`](../../internal/goruntime/wire.go): Package goruntime assembles the native Go runtime (store, MCP, skills, tools, loops, graphs, and HTTP server) from agent-ir.
 - [`wire_extended.go`](../../internal/goruntime/wire_extended.go): Package goruntime implements ExtendedUnitCallbacks on wiredCallbacks for Harnest by Fused unit runtimes.
-- [`wire_external_loops.go`](../../internal/goruntime/wire_external_loops.go): Package goruntime binds the optional stdio LoopProtocol v1.1 external loop transport and reverse policy.* RPCs.
-- [`wire_governance.go`](../../internal/goruntime/wire_governance.go): Package goruntime wires pack governance evaluation, external loop outer middleware, and native tool governance.
+- [`wire_governance.go`](../../internal/goruntime/wire_governance.go): Package goruntime wires pack governance evaluation and native tool governance rules.
 - [`wire_mcp.go`](../../internal/goruntime/wire_mcp.go): Package goruntime links the MCP client, OpenAPI adapter, capability tools, and subscriptions when MCP is enabled.
 - [`wire_procunit.go`](../../internal/goruntime/wire_procunit.go): Package goruntime binds the optional process_unit executor to the native runtime.
 - [`wire_pyunit.go`](../../internal/goruntime/wire_pyunit.go): Package goruntime binds the optional python_unit executor to the native runtime.
@@ -306,13 +305,6 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`tools.go`](../../internal/goruntime/loop/tools.go): Package loop implements the event-sourced native Harnest turn loop and guardrails.
 - [`types.go`](../../internal/goruntime/loop/types.go): Package loop implements the event-sourced native Harnest turn loop and guardrails.
 
-### internal/goruntime/loopclient/
-
-- [`factory.go`](../../internal/goruntime/loopclient/factory.go): Package loopclient constructs initialized stdio LoopProtocol v1.1 external loops from agent-ir specs.
-- [`governance_rpc.go`](../../internal/goruntime/loopclient/governance_rpc.go): Package loopclient defines LoopProtocol v1.1 reverse governance RPC types and dispatch helpers.
-- [`protocol.go`](../../internal/goruntime/loopclient/protocol.go): Package loopclient implements LoopProtocol v1.1 client transport over stdio for external framework loops.
-- [`stdio.go`](../../internal/goruntime/loopclient/stdio.go): Package loopclient implements the stdio NDJSON transport for LoopProtocol v1.1 external loops.
-
 ### internal/goruntime/mcp/
 
 - [`capabilities.go`](../../internal/goruntime/mcp/capabilities.go): Package mcp defines MCP resource, prompt, and subscription methods over JSON-RPC 2.0.
@@ -415,6 +407,13 @@ Start with [README.md](README.md) for how the pieces fit together.
 
 - [`assets.go`](../../internal/playground/assets.go): Package playground embeds development UI assets in the native CLI, not the Python wheel.
 
+### internal/sidecar/
+
+- [`embedded_loop.go`](../../internal/sidecar/embedded_loop.go): Package sidecar hosts embedded native Harnest Loop runtimes over SidecarProtocol v1 reverse unit.invoke RPCs.
+- [`mux.go`](../../internal/sidecar/mux.go): Package sidecar implements the bidirectional SidecarProtocol v1 NDJSON multiplexer.
+- [`policy.go`](../../internal/sidecar/policy.go): Package sidecar hosts the Fused governance Pack runtime and policy.* / pack.tool_call RPC dispatch.
+- [`protocol.go`](../../internal/sidecar/protocol.go): Package sidecar implements the bidirectional SidecarProtocol v1 NDJSON server for governance and embedded loops.
+
 ### internal/studio/
 
 - [`assets.go`](../../internal/studio/assets.go): Embeds Studio host static assets and default UI pack files with safe serving helpers.
@@ -496,6 +495,10 @@ Start with [README.md](README.md) for how the pieces fit together.
 ### sdk/node/
 
 - [`embed.go`](../../sdk/node/embed.go): Package sdknode embeds the Fused Node/TypeScript @harnest/unit library files for zero-Python bundling and editor sync.
+
+### sdk/python/harnest/
+
+- [`embed.go`](../../sdk/python/harnest/embed.go): Package harnestpy embeds the unified pure-source Fused Python SDK (Runtime, SidecarClient, lazy ADK/LangGraph governance).
 
 ### sdk/python/unit/
 

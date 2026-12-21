@@ -886,8 +886,7 @@ def serve_protocol(
 
 from .app import END, LIFECYCLE_PHASES, START, Agent, Graph, Model, build_app_description, lifecycle, reset_app_registry
 
-# Alias package names so `from harnest import ...`, `from unit import ...`, and `from sdk.python.unit import ...` share one identity.
-sys.modules.setdefault("harnest", sys.modules[__name__])
+# Alias legacy package names so `from unit import ...` and `from sdk.python.unit import ...` share one identity.
 sys.modules.setdefault("unit", sys.modules[__name__])
 sys.modules.setdefault("sdk.python.unit", sys.modules[__name__])
 

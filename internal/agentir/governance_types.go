@@ -1,24 +1,5 @@
-// Package agentir defines external loop and pack governance IR types shared across compilation and runtime.
+// Package agentir defines compiled pack governance IR types shared across compilation and runtime.
 package agentir
-
-// ExternalLoopTransportSpec configures how Harnest communicates with an external loop over stdio.
-type ExternalLoopTransportSpec struct {
-	Kind    string            `json:"kind" yaml:"kind"`
-	Command []string          `json:"command,omitempty" yaml:"command,omitempty"`
-	Env     map[string]string `json:"env,omitempty" yaml:"env,omitempty"`
-	Cwd     *string           `json:"cwd,omitempty" yaml:"cwd,omitempty"`
-}
-
-// ExternalLoopSpec declares an external framework agent (ADK, LangGraph, or custom) wrapped via LoopProtocol stdio.
-type ExternalLoopSpec struct {
-	Name               string                    `json:"name" yaml:"name"`
-	Framework          string                    `json:"framework" yaml:"framework"`
-	Description        *string                   `json:"description,omitempty" yaml:"description,omitempty"`
-	Transport          ExternalLoopTransportSpec `json:"transport" yaml:"transport"`
-	ExposeHarnessTools bool                      `json:"exposeHarnessTools,omitempty" yaml:"exposeHarnessTools,omitempty"`
-	InputSchema        map[string]any            `json:"inputSchema,omitempty" yaml:"inputSchema,omitempty"`
-	OutputSchema       map[string]any            `json:"outputSchema,omitempty" yaml:"outputSchema,omitempty"`
-}
 
 // GovernancePackRef identifies one pack contributing composed governance rules to an IR document.
 type GovernancePackRef struct {

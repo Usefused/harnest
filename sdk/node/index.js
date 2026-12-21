@@ -36,6 +36,8 @@ export {
   buildNodeAppWorker,
   resetAppRegistry,
 } from "./app.js";
+export { Runtime } from "./runtime.js";
+export { PROTOCOL_VERSION, SidecarClient, SidecarError, resolveSidecarBinary } from "./sidecar.js";
 
 const KINDS = new Set(["tool", "task", "cron", "hook"]);
 const DEFINITION = Symbol.for("harnest.unit.definition");
