@@ -464,6 +464,25 @@ func scanA2ATaskRows(codec Codec, rows *sql.Rows) ([]contract.A2ATaskRecord, err
 	return out, rows.Err()
 }
 
+// DeleteSessionStatuses purges persisted run_statuses and run_leases rows belonging to sessionID upon session deletion.
+func (s *SQLiteStore) DeleteSessionStatuses(ctx context.Context, sessionID, userID string) error {
+	// Ignore blank session IDs so accidental empty calls never delete unrelated rows.
+	if sessionID == "" {
+		return nil
+	}
+	// Scope deletion to userID when provided while still cleaning up anonymous-owner rows for that session.
+	if userID != "" {
+		_, err := s.db.ExecContext(
+			ctx,
+			`DELETE FROM run_statuses WHERE session_id = ? AND (user_id = ? OR user_id = '')`,
+			sessionID, userID,
+		)
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM run_statuses WHERE session_id = ?`, sessionID)
+	return err
+}
+
 // buildPagedQuery appends optional user_id filtering, ORDER BY, LIMIT, and OFFSET clauses.
 func buildPagedQuery(selectSQL, userID, orderBy string, limit, offset int) (string, []any) {
 	var b strings.Builder

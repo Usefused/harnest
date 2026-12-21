@@ -317,7 +317,7 @@ func stageGoAppWorkspace(
 	return writeGeneratedGoAppMain(stageDir, modulePath, rootSpec, hasLifecycle, extNames, folderUnits)
 }
 
-// copyGoAppSources copies non-test Go source files from realBundle into stageDir while excluding ignored folders, nested outputs, and extension go.mod files.
+// copyGoAppSources copies non-test Go source files and //go:embed assets from realBundle into stageDir while excluding ignored folders, nested outputs, and extension go.mod files.
 func copyGoAppSources(realBundle, stageDir, skipAbsDir string) error {
 	return filepath.WalkDir(realBundle, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil || path == realBundle {
@@ -341,7 +341,110 @@ func copyGoAppSources(realBundle, stageDir, skipAbsDir string) error {
 		if !shouldCopyGoAppFile(entry, relSlash) {
 			return nil
 		}
-		return copyPlainUnitFileSafe(path, filepath.Join(stageDir, rel))
+		if err := copyPlainUnitFileSafe(path, filepath.Join(stageDir, rel)); err != nil {
+			return err
+		}
+		return copyGoEmbedAssets(realBundle, stageDir, rel)
+	})
+}
+
+// copyGoEmbedAssets stages non-Go files referenced via //go:embed directives in goRelPath.
+func copyGoEmbedAssets(realBundle, stageDir, goRelPath string) error {
+	raw, err := os.ReadFile(filepath.Join(realBundle, goRelPath))
+	// Propagate unexpected read errors on a Go source file that was just staged.
+	if err != nil {
+		return err
+	}
+	patterns := extractGoEmbedPatterns(string(raw))
+	pkgRelDir := filepath.Dir(goRelPath)
+	for _, pattern := range patterns {
+		// Stage every regular file or subtree matched by each //go:embed glob pattern.
+		if err := copyOneEmbedPattern(realBundle, stageDir, pkgRelDir, pattern); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// extractGoEmbedPatterns parses space-separated glob patterns from //go:embed directives in Go source text.
+func extractGoEmbedPatterns(src string) []string {
+	var patterns []string
+	for _, line := range strings.Split(src, "\n") {
+		trimmed := strings.TrimSpace(line)
+		// Only inspect Go compiler embed directive comments.
+		if !strings.HasPrefix(trimmed, "//go:embed ") && !strings.HasPrefix(trimmed, "//go:embed\t") {
+			continue
+		}
+		rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "//go:embed"))
+		for _, field := range strings.Fields(rest) {
+			cleaned := strings.TrimPrefix(strings.Trim(field, `"`+"`"), "all:")
+			// Skip empty tokens after stripping quotes or the optional all: prefix.
+			if cleaned != "" {
+				patterns = append(patterns, cleaned)
+			}
+		}
+	}
+	return patterns
+}
+
+// copyOneEmbedPattern expands one package-relative //go:embed glob inside realBundle and copies matching regular files into stageDir.
+func copyOneEmbedPattern(realBundle, stageDir, pkgRelDir, pattern string) error {
+	globExpr := filepath.Join(realBundle, pkgRelDir, filepath.FromSlash(pattern))
+	matches, err := filepath.Glob(globExpr)
+	// Reject syntactically invalid //go:embed glob patterns early.
+	if err != nil {
+		return fmt.Errorf("invalid //go:embed pattern %q: %w", pattern, err)
+	}
+	for _, match := range matches {
+		// Refuse paths that escape the bundle directory boundary.
+		if !pathWithinDirectory(realBundle, match) {
+			return fmt.Errorf("//go:embed pattern %q escapes bundle root", pattern)
+		}
+		if err := copyMatchedEmbedEntry(realBundle, stageDir, match); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// copyMatchedEmbedEntry copies a single embedded regular file or recursively copies an embedded directory subtree.
+func copyMatchedEmbedEntry(realBundle, stageDir, match string) error {
+	info, err := os.Lstat(match)
+	// Propagate stat errors on matched embed targets.
+	if err != nil {
+		return err
+	}
+	// Reject symlinks inside //go:embed targets to preserve bundle containment.
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("//go:embed symlink %q is not permitted", match)
+	}
+	// Recurse into embedded directories so directory-level //go:embed trees stage intact.
+	if info.IsDir() {
+		return copyEmbeddedDirTree(realBundle, stageDir, match)
+	}
+	rel, err := filepath.Rel(realBundle, match)
+	if err != nil {
+		return err
+	}
+	return copyPlainUnitFileSafe(match, filepath.Join(stageDir, rel))
+}
+
+// copyEmbeddedDirTree copies regular files under dirMatch from realBundle into stageDir.
+func copyEmbeddedDirTree(realBundle, stageDir, dirMatch string) error {
+	return filepath.WalkDir(dirMatch, func(p string, d os.DirEntry, walkErr error) error {
+		// Abort walk immediately on filesystem errors or directory entries.
+		if walkErr != nil || d.IsDir() {
+			return walkErr
+		}
+		// Reject symlinks nested within an embedded directory tree.
+		if d.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("//go:embed symlink %q is not permitted", p)
+		}
+		rel, err := filepath.Rel(realBundle, p)
+		if err != nil {
+			return err
+		}
+		return copyPlainUnitFileSafe(p, filepath.Join(stageDir, rel))
 	})
 }
 

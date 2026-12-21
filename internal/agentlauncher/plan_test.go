@@ -37,3 +37,16 @@ func TestNativePlanUsesFinalIR(t *testing.T) {
 		}
 	}
 }
+
+// TestNativePlanAgentSkillSelection verifies agent-level SkillSelection enables the Skills capability without static doc.Skills entries.
+func TestNativePlanAgentSkillSelection(t *testing.T) {
+	doc := &agentir.Document{
+		Agents: map[string]agentir.AgentSpec{"main": {Model: "one", SkillSelection: &agentir.SkillSelectionSpec{Mode: "decision"}}},
+		Models: map[string]agentir.ModelSpec{"one": {APIStyle: "chat_completions"}},
+	}
+	p := ForDocument(doc)
+	// Confirm agent-level SkillSelection enables the Skills capability even without static doc.Skills entries.
+	if !p["Skills"] {
+		t.Fatalf("expected Skills capability when an agent configures SkillSelection, got %v", p)
+	}
+}

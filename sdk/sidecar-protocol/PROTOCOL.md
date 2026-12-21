@@ -10,8 +10,9 @@ It powers two workflows over one multiplexed stdin/stdout stream pair:
 1. **In-app framework governance** (`policy.*` and `pack.tool_call`) for
    existing Google ADK and LangGraph applications.
 2. **Embedded native Harnest Loop runtimes** (`loop.init`, `loop.run`,
-   `loop.resume`, `loop.cancel`) with live streaming events and outbound
-   reverse `unit.invoke` calls back into host-owned closures.
+   `loop.resume`, `loop.cancel`, `loop.host_call`) with live streaming events
+   and outbound reverse `unit.invoke`/`unit.resume` calls back into host-owned
+   closures.
 
 > **Source of truth:** `internal/sidecar/protocol.go`, `internal/sidecar/mux.go`,
 > `internal/sidecar/policy.go`, and `internal/sidecar/embedded_loop.go`.
@@ -79,6 +80,18 @@ tools.
   "cli_version": "0.6.0",
   "has_governance": true,
   "packs": [{ "name": "acme-guard", "version": "1.0.0", "digest": "sha256:..." }],
+  "pack_details": [
+    {
+      "name": "acme-guard",
+      "version": "1.0.0",
+      "dir": "/cache/harnest/pack-binaries/acme-guard-.../pack",
+      "digest": "...",
+      "enforcement": "strict",
+      "packages": ["pydantic>=2.0"],
+      "has_pack_py": true,
+      "wheels_dir": "/cache/harnest/pack-binaries/acme-guard-.../wheels"
+    }
+  ],
   "pack_tools": [
     { "name": "policy_lookup", "description": "Look up company policy.", "input_schema": { "type": "object" } }
   ]
@@ -86,7 +99,9 @@ tools.
 ```
 
 Internal Pack hook units (`_pack_*`) and host-owned `native_go` reverse-call
-units are excluded from `pack_tools`.
+units are excluded from `pack_tools`. `pack_details` advertises every loaded
+pack (even those without a `governance:` block) so Python SDKs can verify
+required `packages` and auto-load `pack.py` from stamped binaries.
 
 ### `sidecar.ping`
 
@@ -209,11 +224,26 @@ Cancels the active embedded turn matching `run_id`.
 - **Result:** `{"ok": true}` if an active run was canceled, `{"ok": false}`
   otherwise.
 
-## Reverse call: `unit.invoke`
+### `loop.host_call`
+
+Dispatches a unit protocol v1 host helper operation (`state.*`, `memory.*`,
+`journal.*`, `credentials.*`, etc.) issued by a live host closure during an
+embedded `unit.invoke` or `unit.resume` call.
+
+- **Params (`LoopHostCallRequest`):** `run_id`, `call_id`, `session_id`, `op`,
+  `args`.
+- **Result (`LoopHostCallReply`):** `ok`, optional `value`, `error_kind`,
+  `error_message`.
+
+## Reverse calls: `unit.invoke` and `unit.resume`
 
 While executing `loop.run` or `loop.resume`, the Go runtime invokes host-owned
 in-memory closures (tools, tasks, crons, and lifecycle hooks) by emitting a
 `ReverseCall` frame with a generated ID (`cb_<seq>`):
+
+- `unit.invoke` executes a tool, task, cron, or lifecycle hook handler.
+- `unit.resume` resumes a suspended tool whose executor implements
+  `ResumableToolExecutor`, passing `{approved, reason, state}` in `input`.
 
 ```json
 {

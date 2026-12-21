@@ -1,11 +1,6 @@
 # Packs and branded CLIs: how they work inside
 
-A Harnest pack is a declarative governance and distribution folder (`pack.yaml`
-plus optional polyglot hooks, tools, and skills) that lets a company enforce
-non-relaxable policies across standalone Harnest Loop agents, embedded
-`Runtime` apps, and in-app Google ADK / LangGraph applications. A pack can also
-be stamped onto a standalone branded CLI binary (for example `acme`) using pure
-Go with zero Python build tooling.
+A Harnest pack is a declarative governance, project-lifecycle, and distribution folder (`pack.yaml` plus optional `pack.go`, `pack.py`, polyglot hooks, tools, wheels, and coding-IDE skills) that lets a company enforce non-relaxable policies across standalone Harnest Loop agents, embedded `Runtime` apps, and existing Google ADK / LangGraph applications. A pack can also be stamped onto a standalone branded CLI binary (for example `acme`) using pure Go with zero Python build tooling.
 
 ## What a pack is
 
@@ -16,7 +11,13 @@ apiVersion: harnest.dev/pack/v1
 name: acme-guard
 version: 1.0.0
 title: Acme Agent Guard
+description: Company governance, lifecycle templates, and coding-IDE skills.
 command: acme
+skills:
+  - skills/acme-standards
+packages:
+  - pydantic>=2.0
+  - wheels/acme_guard-1.0.0-py3-none-any.whl
 governance:
   enforcement: strict        # strict | warn (defaults to strict when governance is set)
   auth:
@@ -25,6 +26,9 @@ governance:
     allow: []                # optional allowlist
     deny:
       - delete_production_db
+      - tools: ["wipe_ledger"]
+        message: "Ledger wipe is permanently blocked."
+        onDeny: end_run      # tell_model | end_run
     requireApproval:
       - tools: ["refund_*"]
         message: "Approve customer refund before execution"
@@ -51,10 +55,43 @@ governance:
 Fields correspond directly to `governance.PackManifest` and
 `governance.GovernanceSpec` in [schema.go](../../internal/governance/schema.go)
 and `agentir.ToolGovernanceSpec` / `agentir.ModelGovernanceSpec` in
-[governance_types.go](../../internal/agentir/governance_types.go).
+[governance_types.go](../../internal/agentir/governance_types.go). `tools.deny`
+accepts mixed plain glob strings (defaulting to `tell_model`) and rule objects
+(`tools`/`tool`, `message`, `onDeny`), plus `denyRules:`.
 
 A pack folder can also contain:
 
+- `pack.go` — optional pure-Go project lifecycle and command definitions built
+  on `github.com/usefused/harnest/sdk/go/pack` ([sdk/go/pack/](../../sdk/go/pack/pack.go))
+  and executed offline by [internal/packengine/](../../internal/packengine/compiler.go):
+  - `Initialize(func(*Context) (*ChangePlan, error))` — scaffolds defaults/CI/config
+    during `harnest init --pack ...` (or `<command> init --option key=value`).
+  - `Migration(from, to, func(*Context) (*ChangePlan, error))` — upgrades
+    existing agent repos safely via `harnest upgrade` (BFS shortest migration
+    chain across registered versions).
+  - `Command(name, help, func(*CommandContext) error)` — registers company CLI
+    subcommands invoked via `harnest pack run --pack ... <cmd>` or directly as
+    `<command> <cmd>` on a stamped binary (reserved built-in CLI names are
+    rejected).
+  - `AddSkills(...)` / `AddPackages(...)` — code-first declarations merged with
+    `pack.yaml`.
+  - Declarative `ChangePlan` operations (`Files().WriteText|FromTemplate|FromFile|Delete`,
+    `YAML().Set|RenameKey`) with `IfMissing` / `Managed` ownership tracked in
+    `harnest-packs.lock` via SHA-256 digests (`CREATE` / `UPDATE` / `DELETE` /
+    `REVIEW`). User-modified files or YAML keys are never overwritten; upgrades
+    emit `REVIEW` warnings instead.
+- `pack.py` — optional trusted Python module exporting a `GovernancePack`
+  (alias `Pack`) from [sdk/python/harnest/pack.py](../../sdk/python/harnest/pack.py)
+  for legacy Python ADK/LangGraph in-process governance:
+  - `@pack.adk_plugin` / `add_adk_plugin` — attaches ADK `BasePlugin`s pinned
+    immediately behind `HarnestPlugin`.
+  - `@pack.langgraph_callbacks` / `add_langgraph_callback` — injects LangChain
+    callback handlers ahead of user callbacks.
+  - `@pack.langgraph_middleware` / `add_langgraph_middleware` — wraps or mutates
+    compiled LangGraph graphs.
+  - `require_package(...)` — merges required PEP 508 specs or local `.whl` /
+    directory paths verified at runtime (`strict` raises `PolicyDeniedError`,
+    `warn` logs).
 - `hooks/` — polyglot pack-owned lifecycle hooks (`go`, `wasm`, `python`, or
   generic `process` executable) executed ahead of agent hooks
   (`DefaultPackHookOrder = -1000`). Valid phases cover every canonical runtime
@@ -64,7 +101,11 @@ A pack folder can also contain:
 - `tools/` — Pack-contributed tools exposed to standalone agents and over
   `SidecarProtocol v1` (`pack_tools` in `sidecar.hello`, callable via
   `pack.tool_call`).
-- `skills/` — Pack-contributed progressive-disclosure skills.
+- `skills/` — kebab-case coding-IDE skill folders containing `SKILL.md`,
+  merged into `harnest skills show|install --pack ...` and stamped binaries.
+- `wheels/` — optional bundled Python `.whl` assets referenced by `packages:`;
+  staged into `<cache>/wheels/` on stamped binary extraction and advertised via
+  `pack_details[].wheels_dir`.
 
 ## Non-relaxable composition (`internal/governance`)
 
@@ -102,25 +143,35 @@ Multiple packs compose deterministically in order via `governance.Compose`
    - `policy.before_tool`, `policy.after_tool` (including `modified_args` and
      `rewritten_result`)
    - `pack.tool_call` (for Pack-contributed tools)
-   - `loop.init` / `loop.run` / `loop.resume` for embedded `Runtime` apps
-3. **In-app ADK & LangGraph governance:** `harnest.adk.govern` and
-   `harnest.langgraph.govern` invoke the same `policy.*` RPCs over
-   `SidecarProtocol v1`.
+   - `sidecar.hello` returns `pack_details` (`dir`, `packages`, `has_pack_py`,
+     `enforcement`, `wheels_dir`) so Python SDKs auto-load stamped-binary
+     `pack.py` plugins and verify required packages even when `pack=` is omitted.
+   - `loop.init` / `loop.run` / `loop.resume` / `loop.host_call` for embedded
+     `Runtime` apps (including reverse `unit.resume` calls).
+3. **In-app ADK & LangGraph governance:** unified `harnest.Runtime(target, pack=...)`,
+   `harnest.govern`, `harnest.adk.govern`, and `harnest.langgraph.govern` share
+   one governance path invoking the same `policy.*` RPCs over `SidecarProtocol v1`.
 
 ## Stamped branded CLI binaries
 
-`harnest pack init|validate|build` lives entirely in pure Go
-([cmd/harnest/pack.go](../../cmd/harnest/pack.go) and
-[cmd/harnest/pack_binary.go](../../cmd/harnest/pack_binary.go)):
+`harnest pack init|validate|run|build`, `harnest init --pack`, `harnest upgrade`,
+and `harnest skills --pack` live entirely in pure Go
+([cmd/harnest/pack.go](../../cmd/harnest/pack.go),
+[cmd/harnest/pack_binary.go](../../cmd/harnest/pack_binary.go), and
+[cmd/harnest/upgrade.go](../../cmd/harnest/upgrade.go)):
 
 ```bash
-harnest pack init acme --output ./acme-pack
+harnest pack init acme --go --output ./acme-pack
 harnest pack validate ./acme-pack
+harnest pack run --pack ./acme-pack whoami ./sales
 harnest pack build ./acme-pack --output ./dist
 ```
 
-`harnest pack build` stages the validated pack payload and stamps it onto a
-base `harnest` executable (or `--base-binary`) as an appended payload via
+`harnest pack build` stages the validated pack payload (precompiling Go hooks
+into `_prebuilt_hooks/` and `pack.go` into `_prebuilt_pack_runner`, staging
+`wheels/*.whl`, and recording `skills`, `commands`, `requirements`, and
+`protectedPackages`) and stamps it onto a base `harnest` executable (or
+`--base-binary`) as an appended payload via
 [internal/packbinary](../../internal/packbinary/binary.go). On macOS,
 `stripMachOSignatureBytes` and `signStampedPackBinary` handle Mach-O signature
 updates automatically.
@@ -129,20 +180,25 @@ On startup, a stamped binary:
 
 1. Materializes its embedded payload into a content-addressed cache
    (`HARNEST_PACK_CACHE` or the user cache directory).
-2. Rebrands the root command name (`manifest.Command`), title, and version, and
-   propagates `HARNEST_CLI_NAME` to child processes.
+2. Rebrands the root command name (`manifest.Command`), title, and version,
+   registers custom `pack.go` subcommands, and propagates `HARNEST_CLI_NAME` to
+   child processes.
 3. Prepends its embedded pack directory ahead of any explicit `--pack` flags
    (`prependEmbeddedPack`), so governance rules cannot be omitted.
-4. Attaches embedded pack extensions via `HARNEST_PACK_EXTENSIONS`.
+4. Merges embedded pack `skills` into `<command> skills show|install`.
+5. Attaches embedded pack extensions via `HARNEST_PACK_EXTENSIONS`.
 
 ## Where to change the pack system
 
 | To change | Edit | Test in |
 | --- | --- | --- |
 | `pack.yaml` schema fields | [internal/governance/schema.go](../../internal/governance/schema.go), [internal/agentir/governance_types.go](../../internal/agentir/governance_types.go) | `internal/governance/governance_test.go` |
-| Loading & content digests | [internal/governance/load.go](../../internal/governance/load.go) | `internal/governance/governance_test.go` |
+| Loading, `skills`/`packages` checks & digests | [internal/governance/load.go](../../internal/governance/load.go) | `internal/governance/governance_test.go` |
 | Composition precedence rules | [internal/governance/compose.go](../../internal/governance/compose.go) | `internal/governance/governance_test.go` |
 | IR application & hook staging | [internal/governance/apply.go](../../internal/governance/apply.go) | `internal/governance/governance_test.go` |
 | Runtime policy evaluation | [internal/governance/evaluator.go](../../internal/governance/evaluator.go), [internal/goruntime/wire_governance.go](../../internal/goruntime/wire_governance.go) | `cmd/harnest/governance_e2e_test.go` |
-| CLI subcommands & binary stamping | [cmd/harnest/pack.go](../../cmd/harnest/pack.go), [cmd/harnest/pack_binary.go](../../cmd/harnest/pack_binary.go), [internal/packbinary/](../../internal/packbinary/) | `cmd/harnest/pack_binary_test.go` |
+| Pure-Go `pack.go` SDK & runner protocol | [sdk/go/pack/](../../sdk/go/pack/pack.go) | `sdk/go/pack/pack_test.go` |
+| `pack.go` compiler, lock & apply engine | [internal/packengine/](../../internal/packengine/compiler.go) | `internal/packengine/packengine_test.go` |
+| Python `pack.py` plugins & package checks | [sdk/python/harnest/pack.py](../../sdk/python/harnest/pack.py) | `sdk/python/tests/test_sidecar_and_govern.py` |
+| CLI subcommands, `upgrade` & binary stamping | [cmd/harnest/pack.go](../../cmd/harnest/pack.go), [cmd/harnest/pack_binary.go](../../cmd/harnest/pack_binary.go), [cmd/harnest/upgrade.go](../../cmd/harnest/upgrade.go), [internal/packbinary/](../../internal/packbinary/) | `cmd/harnest/pack_binary_test.go` |
 | Sidecar enforcement | [internal/sidecar/policy.go](../../internal/sidecar/policy.go), [internal/sidecar/embedded_loop.go](../../internal/sidecar/embedded_loop.go) | `internal/sidecar/server_test.go` |

@@ -397,14 +397,20 @@ func applyNativeHTTPDefaults(cfg *nativeServeFlags, httpCfg *nativeHTTPSettings)
 
 // applyNativeBindDefaults applies host, port, and allowRemote from --server-config unless overridden by CLI.
 func applyNativeBindDefaults(cfg *nativeServeFlags, httpCfg *nativeHTTPSettings) {
+	// Honor --server-config host override over packaged IR defaults when no explicit --host CLI flag was passed.
 	if !cfg.overrides.host && strings.TrimSpace(httpCfg.Host) != "" {
 		cfg.host = strings.TrimSpace(httpCfg.Host)
+		cfg.overrides.host = true
 	}
+	// Honor --server-config port override over packaged IR defaults when no explicit --port CLI flag was passed.
 	if !cfg.overrides.port && httpCfg.Port > 0 {
 		cfg.port = httpCfg.Port
+		cfg.overrides.port = true
 	}
+	// Honor --server-config allowRemote override over packaged IR defaults when no explicit --allow-remote CLI flag was passed.
 	if !cfg.overrides.allowRemote && httpCfg.AllowRemote != nil {
 		cfg.allowRemote = *httpCfg.AllowRemote
+		cfg.overrides.allowRemote = true
 	}
 }
 
@@ -474,10 +480,11 @@ func prepareNativeServeConfig(doc *agentir.Document, serverConfig string, args [
 		fmt.Println(nativeServeUsage)
 		return cfg, true, nil
 	}
+	applyIRServerDefaults(&cfg, doc.Runtime.Server)
+	// Layer --server-config overrides above packaged IR server defaults while keeping explicit CLI flags highest priority.
 	if err := mergeNativeServerConfig(&cfg, serverConfig); err != nil {
 		return cfg, false, err
 	}
-	applyIRServerDefaults(&cfg, doc.Runtime.Server)
 	// Propagate server.yaml protectedStatePrefixes back into IR so runtime enforcement sees them.
 	if len(cfg.protectedStatePrefixes) > 0 {
 		doc.Runtime.Server.ProtectedStatePrefixes = append([]string(nil), cfg.protectedStatePrefixes...)

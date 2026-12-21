@@ -29,6 +29,107 @@ func RegisterInProcessApp(fn InProcessStarter) {
 	inprocStarterMu.Unlock()
 }
 
+// InProcessManifestStarter boots a linked Go App in memory, returning its bridge handler, IR JSON, capabilities JSON, and teardown hook.
+type InProcessManifestStarter func(ctx context.Context, cbTransport http.RoundTripper) (http.Handler, json.RawMessage, json.RawMessage, func(context.Context) error, error)
+
+// NewHandlerRoundTripper exports an in-memory http.RoundTripper that dispatches requests directly to h with zero TCP sockets.
+func NewHandlerRoundTripper(h http.Handler) http.RoundTripper {
+	return newHandlerRoundTripper(h)
+}
+
+// BuildInProcessApp starts a Go App via starter using a per-instance Bridge (never mutating global registration), builds goruntime, and cleans up on error.
+func BuildInProcessApp(
+	ctx context.Context,
+	artifactDir string,
+	starter InProcessManifestStarter,
+	customizeDoc func(*agentir.Document, Capabilities) error,
+	opts goruntime.BuildOptions,
+) (*goruntime.WiredRuntime, error) {
+	// Reject nil starter callbacks before allocating bridge state.
+	if starter == nil {
+		return nil, http.ErrNotSupported
+	}
+	var rtHolder *goruntime.WiredRuntime
+	b := &Bridge{
+		baseURL: "http://inproc",
+		inproc:  true,
+		callbacks: func() contract.HarnessCallbacks {
+			// Return assembled runtime callbacks once BuildFull finishes wiring.
+			if rtHolder != nil && rtHolder.Runtime != nil {
+				return rtHolder.Callbacks
+			}
+			return nil
+		},
+	}
+	cbTransport := newHandlerRoundTripper(http.HandlerFunc(b.handleReverseCallbackRequest))
+	handler, rawIR, rawCaps, cleanup, err := starter(ctx, cbTransport)
+	// Abort immediately when the Go app starter failed to initialize resources.
+	if err != nil {
+		return nil, err
+	}
+	doc, caps, err := decodeInProcessManifest(rawIR, rawCaps, customizeDoc)
+	// Run starter cleanup if decoding or IR validation fails before runtime ownership transfers.
+	if err != nil {
+		closeInProcessCleanup(cleanup)
+		return nil, err
+	}
+	rtTransport := newHandlerRoundTripper(handler)
+	b.httpClient = &http.Client{Transport: rtTransport, Timeout: defaultRPCRequestTimout}
+	b.streamClient = &http.Client{Transport: rtTransport}
+	b.inprocClose = cleanup
+	b.cbServerURL = "http://inproc-cb/callback"
+	b.populateBuildOptions(doc, caps, &opts)
+	rt, err := goruntime.BuildFull(ctx, doc, artifactDir, opts)
+	// Close the bridge and started resources if goruntime assembly fails.
+	if err != nil {
+		_ = b.Close(context.Background())
+		return nil, err
+	}
+	rtHolder = rt
+	return rt, nil
+}
+
+// decodeInProcessManifest parses rawIR and rawCaps, applies optional host customization, and runs deep IR validation.
+func decodeInProcessManifest(
+	rawIR, rawCaps json.RawMessage,
+	customizeDoc func(*agentir.Document, Capabilities) error,
+) (*agentir.Document, Capabilities, error) {
+	var doc agentir.Document
+	// Reject malformed emitted IR JSON before assembling the runtime.
+	if err := json.Unmarshal(rawIR, &doc); err != nil {
+		return nil, Capabilities{}, err
+	}
+	var caps Capabilities
+	// Parse emitted capabilities JSON when non-empty.
+	if len(rawCaps) > 0 {
+		if err := json.Unmarshal(rawCaps, &caps); err != nil {
+			return nil, Capabilities{}, err
+		}
+	}
+	// Allow embedders to normalize metadata, apply non-relaxable packs, or fail closed before validation.
+	if customizeDoc != nil {
+		if err := customizeDoc(&doc, caps); err != nil {
+			return nil, Capabilities{}, err
+		}
+	}
+	// Validate IR graph and tool references before constructing runtime executors.
+	if err := doc.ValidateDeep(); err != nil {
+		return nil, Capabilities{}, err
+	}
+	return &doc, caps, nil
+}
+
+// closeInProcessCleanup invokes cleanup with a bounded background context when non-nil.
+func closeInProcessCleanup(cleanup func(context.Context) error) {
+	// Guard against nil teardown hooks during failed initialization.
+	if cleanup == nil {
+		return
+	}
+	shutCtx, cancel := context.WithTimeout(context.Background(), shutdownGraceTimeout)
+	defer cancel()
+	_ = cleanup(shutCtx)
+}
+
 // attachInProcess initializes the linked Go App in memory without spawning agent-app or opening TCP sockets.
 func attachInProcess(
 	ctx context.Context,
@@ -79,6 +180,11 @@ func newHandlerRoundTripper(h http.Handler) http.RoundTripper {
 
 // RoundTrip executes req against r.handler on a background goroutine connected via an in-memory io.Pipe.
 func (r *handlerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	// Populate a loopback RemoteAddr on cloned requests so HTTP/Gin middlewares never see an empty address.
+	if req.RemoteAddr == "" {
+		req = req.Clone(req.Context())
+		req.RemoteAddr = "127.0.0.1:0"
+	}
 	pr, pw := io.Pipe()
 	rw := newPipeResponseWriter(pw)
 	go func() {

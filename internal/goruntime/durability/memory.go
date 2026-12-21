@@ -334,6 +334,24 @@ func cloneA2ATask(codec Codec, rec contract.A2ATaskRecord) (contract.A2ATaskReco
 	return rec, nil
 }
 
+// DeleteSessionStatuses purges persisted run status records belonging to sessionID (and optional userID) upon session deletion.
+func (m *MemoryStore) DeleteSessionStatuses(_ context.Context, sessionID, userID string) error {
+	// Ignore blank session IDs so accidental empty calls never wipe unrelated runs.
+	if sessionID == "" {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for runID, rec := range m.runs {
+		// Delete run records matching sessionID and (when provided) userID.
+		if rec.SessionID == sessionID && (userID == "" || rec.UserID == "" || rec.UserID == userID) {
+			delete(m.runs, runID)
+			delete(m.leases, runID)
+		}
+	}
+	return nil
+}
+
 // slicePage applies non-negative offset and optional positive limit to an ordered slice.
 func slicePage[T any](items []T, limit, offset int) []T {
 	// Normalize negative offsets so callers cannot trigger slice panics.

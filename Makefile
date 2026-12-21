@@ -25,10 +25,10 @@ test-contracts: build
 quality: schemas test-go test-sdk test-studio complexity format-check vet skill-quality codebase-map
 
 complexity:
-	GOCACHE=$(GOCACHE) go tool gocyclo -over 10 cmd engine internal schemas
+	GOCACHE=$(GOCACHE) go tool gocyclo -over 10 cmd embedded engine internal schemas
 
 format-check:
-	@test -z "$$(gofmt -l cmd engine internal schemas contracts)" || (gofmt -l cmd engine internal schemas contracts; exit 1)
+	@test -z "$$(gofmt -l cmd embedded engine internal schemas contracts)" || (gofmt -l cmd embedded engine internal schemas contracts; exit 1)
 
 vet:
 	GOCACHE=$(GOCACHE) go vet ./...

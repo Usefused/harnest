@@ -58,10 +58,12 @@ func TestMergeNativeServerConfigAndIRDefaults(t *testing.T) {
 		t.Fatalf("mergeNativeServerConfig failed: %v", err)
 	}
 	assertMergedNativeServeConfig(t, cfg)
-	doc := &agentir.Document{Runtime: agentir.RuntimeSpec{Server: agentir.ServerRuntimeSpec{}}}
+	irPort := 8090
+	doc := &agentir.Document{Runtime: agentir.RuntimeSpec{Server: agentir.ServerRuntimeSpec{Port: &irPort}}}
 	prepared, done, err := prepareNativeServeConfig(doc, path, []string{"--host", "127.0.0.1"})
-	if err != nil || done {
-		t.Fatalf("prepareNativeServeConfig failed: done=%v err=%v", done, err)
+	// Verify --server-config port (8443) overrides packaged IR port (8090) while explicit CLI --host (127.0.0.1) overrides server.yaml.
+	if err != nil || done || prepared.port != 8443 || prepared.host != "127.0.0.1" {
+		t.Fatalf("prepareNativeServeConfig failed: done=%v port=%d host=%q err=%v", done, prepared.port, prepared.host, err)
 	}
 	if len(prepared.protectedStatePrefixes) != 2 || len(doc.Runtime.Server.ProtectedStatePrefixes) != 2 {
 		t.Fatalf("expected protectedStatePrefixes propagated to IR, got flags=%+v ir=%+v", prepared.protectedStatePrefixes, doc.Runtime.Server.ProtectedStatePrefixes)

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"harnest.dev/harnest/cmd/harnest-agent/goappbridge"
 	"harnest.dev/harnest/engine"
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/agentlauncher"
@@ -268,8 +269,15 @@ func writeIRFile(doc *agentir.Document, irPath string) error {
 	return os.WriteFile(irPath, append(withDigest, '\n'), 0644)
 }
 
-// sourceCheckoutRoot locates the repository root when running from a source build or tests.
+// sourceCheckoutRoot locates the Harnest Go module root via HARNEST_SOURCE_ROOT or runtime.Caller(0).
 func sourceCheckoutRoot() string {
+	// Honor HARNEST_SOURCE_ROOT first so -trimpath release CLI binaries can link Go apps in-process.
+	if envRoot := strings.TrimSpace(os.Getenv("HARNEST_SOURCE_ROOT")); envRoot != "" {
+		if info, err := os.Stat(filepath.Join(envRoot, "go.mod")); err == nil && !info.IsDir() {
+			return envRoot
+		}
+		return ""
+	}
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
 		return ""
@@ -478,6 +486,7 @@ func (a *application) writeAndSignNativeBinary(
 	goApp *agentlauncher.InProcessGoApp,
 ) error {
 	plan := agentlauncher.ForDocument(doc)
+	applyGoAppLauncherCapabilities(plan, artifact)
 	raw, inprocLinked, err := agentlauncher.NativeWithGoApp(command.Context(), plan, goApp)
 	if err != nil {
 		return err
@@ -925,4 +934,25 @@ func writeNativeCLIRunResult(format string, res contract.RunResult, out io.Write
 		return fmt.Errorf("%s", res.ErrorMessage)
 	}
 	return nil
+}
+
+// applyGoAppLauncherCapabilities enables optional runtime subsystems required by programmatic Go App registrations.
+func applyGoAppLauncherCapabilities(plan agentlauncher.Plan, artifact string) {
+	// Guard against nil capability plans.
+	if plan == nil {
+		return
+	}
+	meta, ok, err := goappbridge.LoadMetadata(artifact)
+	// Leave the static IR plan unchanged when no Go App metadata sidecar exists.
+	if err != nil || !ok || meta == nil {
+		return
+	}
+	// Link the progressive-disclosure skills subsystem when Go code registered dynamic SkillSources.
+	if len(meta.Capabilities.SkillSources) > 0 {
+		plan["Skills"] = true
+	}
+	// Link the sandbox subsystem when Go code registered custom SandboxProviders.
+	if len(meta.Capabilities.SandboxProviders) > 0 {
+		plan["Sandboxes"] = true
+	}
 }

@@ -24,7 +24,7 @@ func ForDocument(doc *agentir.Document) Plan {
 	}
 	return Plan{
 		"Graphs":          len(doc.Graphs) > 0,
-		"Skills":          len(doc.Skills) > 0 || doc.Runtime.Learning != nil,
+		"Skills":          len(doc.Skills) > 0 || doc.Runtime.Learning != nil || anyAgentUsesSkills(doc),
 		"Sandboxes":       len(doc.Sandboxes) > 0,
 		"RemoteAgents":    len(doc.RemoteAgents) > 0,
 		"Work":            len(doc.Tasks)+len(doc.Crons) > 0,
@@ -83,4 +83,19 @@ func (p Plan) source() []byte {
 		fmt.Fprintf(&b, "const %s = %t\n", name, p[name])
 	}
 	return []byte(b.String())
+}
+
+// anyAgentUsesSkills reports whether any declared agent attaches static skills or configures dynamic SkillSelection.
+func anyAgentUsesSkills(doc *agentir.Document) bool {
+	// Guard against nil IR documents defensively.
+	if doc == nil {
+		return false
+	}
+	for _, agent := range doc.Agents {
+		// Enable the skills subsystem whenever an agent references skills or a selector.
+		if len(agent.Skills) > 0 || agent.SkillSelection != nil {
+			return true
+		}
+	}
+	return false
 }

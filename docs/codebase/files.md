@@ -109,6 +109,10 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`needs_approval.go`](../../contracts/fixtures/loop/core/tools/needs_approval.go): Tool needs_approval requires human confirmation and tells the model on denial.
 - [`pick_color.go`](../../contracts/fixtures/loop/core/tools/pick_color.go): Tool pick_color asks the connected client to choose a color from the given palette.
 
+### embedded/
+
+- [`embedded.go`](../../embedded/embedded.go): Package embedded boots Go-authored Harnest Loop applications directly in-process with zero subprocesses or TCP ports.
+
 ### engine/
 
 - [`compiled_units.go`](../../engine/compiled_units.go): Validates user-owned build and launch settings for protocol programs.

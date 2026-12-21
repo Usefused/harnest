@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added public `harnest.dev/harnest/embedded` Go package (with `Options.Packs` non-relaxable governance support) and stateless `goappbridge.BuildInProcessApp` helper so Go hosts can embed Harnest Loop applications directly in-process with isolated per-instance registries, zero subprocesses, and zero TCP ports.
+- Added pure-Go `pack.go` authoring (`github.com/usefused/harnest/sdk/go/pack`, `harnest upgrade`, `harnest pack init --go`, `harnest pack run`, `harnest skills --pack`, `harnest-packs.lock` ownership tracking), Python `pack.py` (`GovernancePack`, required `packages:` verification, stamped-binary `pack_details` auto-loading), unified Python `harnest.Runtime(...)` / `harnest.govern(...)` sharing, and full 3-layer loop/ADK/LangGraph parity.
+- Fixed standalone Go executable compilation (`harnest compile --format executable`) to stage `//go:embed` companion files inside Go agent packages, link dynamic `SkillSource` and `SandboxProvider` features into slim native binaries, and sanitize continuation identifiers to URL-safe `[A-Za-z0-9_-]` tokens.
 - Merged Harnest Loop and Go-owned Harnest Studio directly into `harnest` as a single lightweight Go binary with no `harnest-python` runtime or download fallback. Preserved the legacy Python/ADK/LangGraph stack on the `harnest-python` branch. Polyglot unit SDKs (`sdk/go`, `sdk/node`, and stdlib-only `sdk/python/unit`) remain supported.
 - Changing a managed Python agent’s framework now refreshes its runtime and locks on the next test, run, serve or build. Harnest removes unused dependencies and retires old environments once active commands finish. Frozen sync still rejects a changed selection.
 - `harnest init` and `harnest upgrade --apply` now sync the project’s Python runtime, refresh `harnest-runtime.lock` and configure the editor automatically. Upgrade previews and pack dry runs leave the project untouched.

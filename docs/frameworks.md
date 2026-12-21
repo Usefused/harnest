@@ -31,6 +31,65 @@ harnest sdk export node --output ./vendor/harnest-unit
 
 ---
 
+## Unified `govern()` and `Runtime()` in Python
+
+Top-level `harnest.govern(target, pack=...)` and `harnest.Runtime(target, pack=...)`
+share the exact same governance code path (without eagerly importing optional
+framework packages until a matching target object is passed). Passing an
+existing Google ADK `App`/`Runner`/`BaseAgent` or LangGraph
+`StateGraph`/`CompiledStateGraph` delegates directly to `harnest.adk.govern` or
+`harnest.langgraph.govern` — strictly to govern existing apps, never to author
+new agents using ADK or LangGraph as the loop.
+
+```python
+from harnest import Runtime, govern
+
+# Option 1: attach governance in place and keep calling your own Runner/graph
+govern(app_or_graph, pack="./company-pack")
+
+# Option 2: unified Runtime wrapper exposing .framework, .governed, .core, .run()
+async with Runtime(app_or_graph, pack="./company-pack") as rt:
+    result = await rt.run("Check order 42")
+    print(result.text)
+```
+
+## Company `pack.py` plugins and required `packages`
+
+Python platform teams can place an optional `pack.py` beside `pack.yaml`
+([sdk/python/harnest/pack.py](../sdk/python/harnest/pack.py)) exporting a
+`GovernancePack` (alias `Pack`) to attach in-process ADK/LangGraph governance
+and verify required Python packages:
+
+```python
+from harnest import GovernancePack
+
+pack = GovernancePack(packages=["pydantic>=2.0"])
+
+@pack.adk_plugin
+def corp_adk_plugin(ctx):
+    return CorpAuditPlugin(pack_name=ctx.pack_name)
+
+@pack.langgraph_callbacks
+def corp_lg_callback(ctx):
+    return CorpCallbackHandler()
+
+@pack.langgraph_middleware
+def corp_lg_middleware(ctx, graph):
+    return graph
+```
+
+- **Plugin ordering:** ADK packs pin `[HarnestPlugin, *pack_adk_plugins, *user_plugins]`
+  ahead of user plugins (including future `register_plugin()` calls).
+- **Package verification:** `packages:` entries from `pack.yaml` and `pack.py`
+  (PEP 508 requirements, local `.whl` files, or package directories) are checked
+  via `importlib.metadata` — missing or incompatible packages raise
+  `PolicyDeniedError` under `strict` mode (default) or log under `warn`.
+- **Stamped binaries:** When `pack=` is omitted, `sidecar.hello` returns
+  `pack_details` so stamped-binary packs automatically load `pack.py` and verify
+  their bundled `wheels/` without double-loading explicit `pack=` paths.
+
+---
+
 ## In-app Google ADK governance (`harnest.adk`)
 
 Implemented in [sdk/python/harnest/adk.py](../sdk/python/harnest/adk.py). Core
@@ -58,7 +117,10 @@ runner = Runner(app=governed_app, session_service=session_service)
   calls still hit `before_tool` for structured denial), and `system_directives`
   returned by `policy.before_model`.
 - Recovers `ApprovalRequiredError` and `PolicyDeniedError` through ADK
-  `PluginManager` `RuntimeError` cause chains.
+  `PluginManager` `RuntimeError` cause chains (via both instance and idempotent
+  class-level `Runner.run_async` unwrapping).
+- Delegates `require_approval` to ADK's native `ToolContext.request_confirmation`
+  pause/resume flow when no in-process `approval_handler` is configured.
 - Supports optional `approval_handler` callbacks and Pack-contributed tools via
   `pack.tool_call`.
 
@@ -80,9 +142,13 @@ graph = govern(builder, pack="./company-pack").compile(checkpointer=checkpointer
 graph = govern(compiled_graph, pack="./company-pack")
 ```
 
-- Walks `ToolNode` nodes and wraps each tool's `ainvoke` idempotently so Pack
-  rules enforce allow/deny/approval, rewrite `modified_args`, and redact or
-  replace outputs via `rewritten_result`.
+- Walks `ToolNode` nodes and wraps each tool's `ainvoke` idempotently (unwrapping
+  `ToolCall` envelopes and returning `ToolMessage` denials) so Pack rules
+  enforce allow/deny/approval, rewrite `modified_args`, and redact or replace
+  outputs via `rewritten_result`.
+- Instruments reachable `BaseChatModel._agenerate` instances so `model_override`,
+  `hide_tools`, `system_directives`, and `after_model` text rewrites apply on
+  the wire without double-firing callbacks.
 - Injects a LangChain `AsyncCallbackHandler` enforcing `policy.before_model` /
   `policy.after_model` (including token usage accounting) and non-`ToolNode`
   tool calls.
@@ -169,6 +235,29 @@ async with Runtime(root, pack="./company-pack") as rt:
 (`status`, `text`, `output`, `state_delta`, `suspend`, `error_code`,
 `error_message`, `metadata`).
 
+### Go in-process (`harnest.dev/harnest/embedded`)
+
+Go hosts can embed the Harnest Loop runtime directly in-process with isolated
+`harnest.Registry` instances, zero subprocesses, and zero TCP ports
+([embedded/embedded.go](../embedded/embedded.go)):
+
+```go
+reg := harnest.NewRegistry()
+rt, err := embedded.Start(ctx, agent, embedded.Options{
+	Registry: reg,
+	Name:     "support",
+	Packs:    []string{"./company-pack"},
+})
+defer rt.Close()
+
+res, err := rt.Run(ctx, embedded.RunRequest{SessionID: "s1", Input: "Check order 42"}, nil)
+// Or mount rt.Handler() / rt.RoundTripper() directly with zero TCP sockets.
+```
+
+Supports `Options.Packs` (non-relaxable governance applied before startup),
+`rt.Run`, `rt.Resume`, `rt.Handler()`, `rt.RoundTripper()`, `rt.ToolNames()`,
+and idempotent `rt.Close()`.
+
 ---
 
 ## Sidecar wire contract
@@ -176,12 +265,14 @@ async with Runtime(root, pack="./company-pack") as rt:
 Both in-app governance and embedded `Runtime` share
 `SidecarProtocol v1` ([../sdk/sidecar-protocol/PROTOCOL.md](../sdk/sidecar-protocol/PROTOCOL.md)):
 
-- `sidecar.hello` initializes composed Packs and returns `pack_tools`.
+- `sidecar.hello` initializes composed Packs and returns `pack_tools` plus
+  `pack_details` (`dir`, `packages`, `has_pack_py`, `enforcement`, `wheels_dir`).
 - `policy.{before_invoke,after_invoke,before_model,after_model,before_tool,after_tool}`
   evaluate declarative `pack.yaml` rules plus polyglot Pack hooks.
 - `pack.tool_call` executes Pack-contributed tools.
-- `loop.{init,run,resume,cancel}` drive the embedded Go turn loop with live
-  stream events and bidirectional `unit.invoke` reverse calls.
+- `loop.{init,run,resume,cancel,host_call}` drive the embedded Go turn loop with
+  live stream events, host-helper calls, and bidirectional
+  `unit.invoke`/`unit.resume` reverse calls.
 
 See [codebase/packs.md](codebase/packs.md) for Pack governance schema and
 non-relaxable composition rules.
