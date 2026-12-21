@@ -2,220 +2,179 @@
 
 from __future__ import annotations
 
-from typing import Any, NamedTuple
+import functools
+from types import SimpleNamespace
+from typing import Any
 
 from .governance import BaseGovernanceWrapper, EmitFn, GovernanceCore
 from .protocol import PolicyDeniedError, SuspendLoop
 
-
-class _ADKRuntime(NamedTuple):
-    """Lazily imported google-adk and google-genai symbols used when running real ADK targets."""
-
-    base_agent: Any
-    app_cls: Any
-    runner_cls: Any
-    session_service_cls: Any
-    base_plugin: Any
-    llm_response_cls: Any
-    base_tool: Any
-    genai_types: Any
+try:
+    from google.adk.plugins import BasePlugin as _ADKBasePlugin
+except Exception:
+    # Fall back to plain object so HarnestGovernancePlugin remains usable without google-adk installed.
+    _ADKBasePlugin = object  # type: ignore[assignment, misc]
 
 
-def _try_import_adk() -> _ADKRuntime | None:
-    """Lazily import google.adk classes so offline tests run without google-adk installed."""
+@functools.lru_cache(maxsize=1)
+def _load_adk() -> SimpleNamespace | None:
+    """Import and cache google-adk and google-genai symbols once when installed."""
     try:
         from google.adk.agents import BaseAgent
         from google.adk.apps import App
         from google.adk.models import LlmResponse
-        from google.adk.plugins import BasePlugin
         from google.adk.runners import Runner
         from google.adk.sessions import InMemorySessionService
         from google.adk.tools import BaseTool
         from google.genai import types as genai_types
 
-        return _ADKRuntime(
-            base_agent=BaseAgent,
-            app_cls=App,
-            runner_cls=Runner,
-            session_service_cls=InMemorySessionService,
-            base_plugin=BasePlugin,
-            llm_response_cls=LlmResponse,
-            base_tool=BaseTool,
+        return SimpleNamespace(
+            BaseAgent=BaseAgent,
+            App=App,
+            Runner=Runner,
+            InMemorySessionService=InMemorySessionService,
+            LlmResponse=LlmResponse,
+            BaseTool=BaseTool,
             genai_types=genai_types,
         )
     except Exception:
-        # Allow unit tests and non-ADK environments to import this module without google-adk.
+        # Return None in non-ADK environments so duck-typed unit tests still execute.
         return None
 
 
 def _unwrap_control_exception(exc: BaseException) -> SuspendLoop | PolicyDeniedError | None:
-    """Walk an exception cause chain to recover SuspendLoop or PolicyDeniedError wrapped by ADK PluginManager."""
+    """Recover SuspendLoop or PolicyDeniedError from ADK PluginManager's RuntimeError cause chain."""
     seen: set[int] = set()
     cur: BaseException | None = exc
     while cur is not None and id(cur) not in seen:
         seen.add(id(cur))
-        # Preserve LoopProtocol suspend and end_run policy denials through ADK's RuntimeError wrapper.
+        # Preserve LoopProtocol control-flow exceptions wrapped by ADK callback execution.
         if isinstance(cur, (SuspendLoop, PolicyDeniedError)):
             return cur
-        cur = cur.__cause__ if cur.__cause__ is not None else cur.__context__
+        cur = cur.__cause__ or cur.__context__
     return None
 
 
 def _extract_adk_tools(llm_request: Any) -> list[str]:
     """Extract declared tool names from an ADK LlmRequest or duck request object."""
     tools = getattr(llm_request, "tools_dict", None)
-    # Real ADK LlmRequest tracks active tools in tools_dict keyed by tool name.
+    # Real ADK LlmRequest indexes tools by name in tools_dict.
     if isinstance(tools, dict):
         return list(tools.keys())
     raw = getattr(llm_request, "tools", None)
     return [getattr(t, "name", str(t)) for t in raw] if isinstance(raw, list) else []
 
 
-def _extract_adk_text(llm_response: Any, *, include_thoughts: bool = False) -> str:
-    """Concatenate assistant text parts from an ADK Event or LlmResponse, excluding thought parts by default."""
+def _extract_adk_text(llm_response: Any) -> str:
+    """Concatenate non-thought assistant text parts from an ADK Event or LlmResponse."""
     parts = getattr(getattr(llm_response, "content", None), "parts", None)
-    # Fall back to direct .text for duck-typed response stubs that omit content.parts.
+    # Fall back to .text for duck-typed response stubs without content.parts.
     if not parts:
         return str(getattr(llm_response, "text", "") or "")
-    chunks: list[str] = []
-    for part in parts:
-        # Keep model reasoning parts out of final assistant output unless explicitly requested.
-        if not include_thoughts and bool(getattr(part, "thought", False)):
-            continue
-        text = getattr(part, "text", None)
-        if text:
-            chunks.append(str(text))
-    return "".join(chunks)
+    return "".join(
+        str(p.text)
+        for p in parts
+        # Exclude thought parts so model reasoning never leaks into final assistant text.
+        if getattr(p, "text", None) and not bool(getattr(p, "thought", False))
+    )
 
 
-def _filter_request_tools(llm_request: Any, hidden: set[str]) -> None:
-    """Remove policy-hidden tools from GenerateContentConfig.tools declarations while preserving tools_dict for policy denial."""
-    config = getattr(llm_request, "config", None)
-    cfg_tools = getattr(config, "tools", None)
-    # Filter matching FunctionDeclarations out of the model wire payload so the LLM cannot see denied tools.
-    # Leave llm_request.tools_dict intact so hallucinated calls to hidden tools still reach before_tool_callback
-    # and receive structured pack governance denial/audit instead of an ADK ValueError crash.
-    if not isinstance(cfg_tools, list):
+def _apply_before_model_policy(llm_request: Any, reply: dict[str, Any], adk: SimpleNamespace | None) -> None:
+    """Apply model_override, hide_tools, and system_directives returned by policy.before_model."""
+    override = str(reply.get("model_override") or "").strip()
+    # Route to the policy-selected model when an override is present.
+    if override:
+        llm_request.model = override
+
+    hidden = {str(name) for name in (reply.get("hide_tools") or []) if name}
+    cfg = getattr(llm_request, "config", None)
+    # Strip hidden FunctionDeclarations from config.tools while keeping tools_dict intact so hallucinated
+    # calls still reach before_tool_callback for structured policy denial instead of crashing ADK.
+    if hidden and isinstance(getattr(cfg, "tools", None), list):
+        kept: list[Any] = []
+        for entry in cfg.tools:
+            decls = getattr(entry, "function_declarations", None)
+            if decls is None:
+                kept.append(entry)
+                continue
+            entry.function_declarations = [fd for fd in decls if getattr(fd, "name", "") not in hidden]
+            # Drop function-only tool containers once all of their declarations are hidden.
+            if entry.function_declarations:
+                kept.append(entry)
+        cfg.tools = kept
+
+    directives = [str(d).strip() for d in (reply.get("system_directives") or []) if str(d).strip()]
+    if not directives:
         return
-    kept_tools: list[Any] = []
-    for tool_entry in cfg_tools:
-        decls = getattr(tool_entry, "function_declarations", None)
-        if decls is None:
-            kept_tools.append(tool_entry)
-            continue
-        remaining = [fd for fd in decls if getattr(fd, "name", "") not in hidden]
-        # Drop function-only tool containers once all of their declarations are hidden.
-        if remaining:
-            tool_entry.function_declarations = remaining
-            kept_tools.append(tool_entry)
-    config.tools = kept_tools
-
-
-def _append_system_directives(llm_request: Any, directives: list[str], genai_types: Any = None) -> None:
-    """Inject policy.before_model system directives into an ADK LlmRequest system_instruction."""
-    joined = "\n\n".join(directives)
-    config = getattr(llm_request, "config", None)
-    sys_inst = getattr(config, "system_instruction", None) if config is not None else None
-    # Use ADK's native append_instructions when system_instruction is empty or plain string.
+    sys_inst = getattr(cfg, "system_instruction", None) if cfg is not None else None
+    # Prefer ADK's built-in append_instructions when system_instruction is empty or plain string.
     if hasattr(llm_request, "append_instructions") and (sys_inst is None or isinstance(sys_inst, str)):
         llm_request.append_instructions(directives)
-        return
-    # Append a text Part directly when system_instruction is already a google.genai Content object.
-    if sys_inst is not None and hasattr(sys_inst, "parts") and isinstance(sys_inst.parts, list):
-        part = genai_types.Part(text=joined) if genai_types is not None else joined
-        sys_inst.parts.append(part)
-        return
-    # Fall back to direct string mutation on duck request objects used in offline unit tests.
-    if config is not None and hasattr(config, "system_instruction"):
-        config.system_instruction = f"{sys_inst}\n\n{joined}" if sys_inst else joined
+    elif hasattr(sys_inst, "parts") and isinstance(sys_inst.parts, list):
+        joined = "\n\n".join(directives)
+        sys_inst.parts.append(adk.genai_types.Part(text=joined) if adk else joined)
+    elif cfg is not None and hasattr(cfg, "system_instruction"):
+        joined = "\n\n".join(directives)
+        cfg.system_instruction = f"{sys_inst}\n\n{joined}" if sys_inst else joined
 
 
-def _apply_before_model_policy(llm_request: Any, reply: dict[str, Any], genai_types: Any = None) -> None:
-    """Apply model_override, hide_tools, and system_directives returned by policy.before_model."""
-    model_override = reply.get("model_override")
-    # Reroute the request to the policy-selected model when an override is provided.
-    if isinstance(model_override, str) and model_override.strip():
-        llm_request.model = model_override.strip()
-    hide_tools = reply.get("hide_tools")
-    if isinstance(hide_tools, list) and hide_tools:
-        hidden = {str(name) for name in hide_tools if name}
-        if hidden:
-            _filter_request_tools(llm_request, hidden)
-    raw_directives = reply.get("system_directives")
-    if isinstance(raw_directives, list) and raw_directives:
-        directives = [str(d).strip() for d in raw_directives if str(d).strip()]
-        if directives:
-            _append_system_directives(llm_request, directives, genai_types=genai_types)
+def _build_proxy_tools(tool_specs: list[Any], client: Any, adk: SimpleNamespace) -> list[Any]:
+    """Create ADK BaseTool proxies that route Fused-owned tool calls back over reverse tool.call."""
 
+    class _ADKProxyTool(adk.BaseTool):  # type: ignore[valid-type, misc]
+        """ADK BaseTool forwarding invocations to a Fused-owned tool over LoopProtocol reverse RPC."""
 
-def _build_proxy_tools(tool_specs: list[Any], client: Any, adk: _ADKRuntime) -> list[Any]:
-    """Create real ADK BaseTool proxies that route Fused-owned tool calls back over reverse tool.call."""
-    if not tool_specs:
-        return []
-
-    class _ADKProxyTool(adk.base_tool):  # type: ignore[valid-type, misc]
-        """ADK BaseTool forwarding calls to a Fused-owned tool over LoopProtocol reverse RPC."""
-
-        def __init__(self, *, name: str, description: str, input_schema: dict[str, Any] | None) -> None:
-            super().__init__(name=name, description=description)
-            self._input_schema = input_schema
+        def __init__(self, spec: dict[str, Any]) -> None:
+            super().__init__(name=str(spec["name"]).strip(), description=str(spec.get("description") or ""))
+            self._schema = spec.get("input_schema") if isinstance(spec.get("input_schema"), dict) else None
 
         def _get_declaration(self) -> Any:
-            """Expose the Fused tool's JSON Schema as a google.genai FunctionDeclaration."""
-            kwargs: dict[str, Any] = {"name": self.name, "description": self.description}
-            # Pass raw JSON Schema directly via parameters_json_schema supported by google-genai.
-            if self._input_schema:
-                kwargs["parameters_json_schema"] = self._input_schema
-            return adk.genai_types.FunctionDeclaration(**kwargs)
+            """Expose the Fused tool JSON Schema as a google.genai FunctionDeclaration."""
+            kw: dict[str, Any] = {"name": self.name, "description": self.description}
+            # Attach parameters_json_schema only when the Fused tool declared an input object schema.
+            if self._schema:
+                kw["parameters_json_schema"] = self._schema
+            return adk.genai_types.FunctionDeclaration(**kw)
 
         async def run_async(self, *, args: dict[str, Any], tool_context: Any) -> dict[str, Any]:
-            """Invoke the Fused runtime tool over reverse tool.call and normalize to an ADK response dict."""
+            """Execute the Fused tool via reverse tool.call and normalize scalars into an ADK response dict."""
             call_id = str(getattr(tool_context, "function_call_id", "") or "")
             out = await client.call_tool(name=self.name, input=dict(args or {}), call_id=call_id)
-            # ADK FunctionResponse expects a JSON object mapping rather than a bare scalar.
             return out if isinstance(out, dict) else {"result": out}
 
-    proxies: list[Any] = []
-    for spec in tool_specs:
-        if not isinstance(spec, dict):
-            continue
-        name = str(spec.get("name") or "").strip()
-        if not name:
-            continue
-        desc = str(spec.get("description") or "")
-        schema = spec.get("input_schema") if isinstance(spec.get("input_schema"), dict) else None
-        proxies.append(_ADKProxyTool(name=name, description=desc, input_schema=schema))
-    return proxies
+    # Build proxies only for well-formed tool specs with a non-empty name.
+    return [_ADKProxyTool(s) for s in tool_specs if isinstance(s, dict) and str(s.get("name") or "").strip()]
 
 
 def _clone_agent_with_tools(agent: Any, proxy_tools: list[Any]) -> Any:
     """Return a shallow copy of an ADK agent with non-duplicate Fused proxy tools appended."""
-    # Avoid copying or touching agent models that do not declare a tools collection.
-    if not proxy_tools or agent is None or not hasattr(agent, "tools") or not hasattr(agent, "model_copy"):
+    # Leave non-tool agents or empty proxy lists untouched so user globals are never mutated.
+    if not proxy_tools or not hasattr(agent, "tools") or not hasattr(agent, "model_copy"):
         return agent
     existing = list(getattr(agent, "tools", None) or [])
-    existing_names = {getattr(t, "name", getattr(t, "__name__", "")) for t in existing}
-    additions = [tool for tool in proxy_tools if tool.name not in existing_names]
-    if not additions:
-        return agent
-    return agent.model_copy(update={"tools": [*existing, *additions]})
+    seen = {getattr(t, "name", getattr(t, "__name__", "")) for t in existing}
+    extra = [t for t in proxy_tools if t.name not in seen]
+    return agent.model_copy(update={"tools": [*existing, *extra]}) if extra else agent
 
 
-class HarnestGovernancePlugin:
-    """ADK callback adapter forwarding before/after tool and model hooks to GovernanceCore."""
+class HarnestGovernancePlugin(_ADKBasePlugin):  # type: ignore[valid-type, misc]
+    """ADK BasePlugin forwarding before/after tool and model callbacks directly to GovernanceCore."""
 
-    def __init__(self, core: GovernanceCore, *, adk: _ADKRuntime | None = None) -> None:
-        self.name = "harnest_governance"
+    def __init__(self, core: GovernanceCore, *, real_adk: bool = False) -> None:
+        # Initialize ADK's BasePlugin when google-adk is present; otherwise set self.name directly.
+        if _ADKBasePlugin is not object:
+            super().__init__(name="harnest_governance")
+        else:
+            self.name = "harnest_governance"
         self._core = core
-        self._adk = adk
+        self._real_adk = real_adk
 
     async def before_tool_callback(
         self, *, tool: Any, tool_args: dict[str, Any], tool_context: Any = None
     ) -> dict[str, Any] | None:
         """Delegate native ADK tool pre-checks to GovernanceCore."""
-        name = getattr(tool, "name", str(tool))
         call_id = str(getattr(tool_context, "function_call_id", "") or "")
-        return await self._core.before_tool(name, tool_args, call_id=call_id)
+        return await self._core.before_tool(getattr(tool, "name", str(tool)), tool_args, call_id=call_id)
 
     async def after_tool_callback(
         self,
@@ -226,13 +185,17 @@ class HarnestGovernancePlugin:
         result: Any = None,
         tool_response: Any = None,
     ) -> Any:
-        """Delegate native ADK tool post-checks, accepting both ADK 2.x 'result' and legacy 'tool_response'."""
-        name = getattr(tool, "name", str(tool))
+        """Delegate tool post-checks, accepting both ADK 2.x 'result' and legacy 'tool_response'."""
         call_id = str(getattr(tool_context, "function_call_id", "") or "")
-        # Real google-adk 2.x passes 'result'; older stubs and duck tests pass 'tool_response'.
-        raw_result = result if result is not None else tool_response
-        rewritten, value = await self._core.after_tool(name, tool_args, raw_result, call_id=call_id)
-        return value if rewritten else None
+        # Prefer ADK 2.x's 'result' keyword argument while preserving 'tool_response' for duck callers.
+        raw = result if result is not None else tool_response
+        rewritten, value = await self._core.after_tool(getattr(tool, "name", str(tool)), tool_args, raw, call_id=call_id)
+        if not rewritten:
+            return None
+        # Real ADK FunctionResponse requires dict payloads, whereas duck callers expect raw values.
+        if self._real_adk and not isinstance(value, dict):
+            return {"result": value}
+        return value
 
     async def before_model_callback(self, *, callback_context: Any = None, llm_request: Any = None) -> Any:
         """Check model allowlists/budgets and apply model_override, hide_tools, and system_directives."""
@@ -243,12 +206,11 @@ class HarnestGovernancePlugin:
         )
         # Mutate the outbound LlmRequest in place when policy returned overrides or directives.
         if llm_request is not None and isinstance(reply, dict):
-            genai_types = self._adk.genai_types if self._adk is not None else None
-            _apply_before_model_policy(llm_request, reply, genai_types=genai_types)
+            _apply_before_model_policy(llm_request, reply, _load_adk() if self._real_adk else None)
         return None
 
     async def after_model_callback(self, *, callback_context: Any = None, llm_response: Any = None) -> Any:
-        """Extract ADK token usage metadata, run post-model checks, and wrap rewrites as LlmResponse for real ADK."""
+        """Report token usage, run post-model checks, and wrap rewrites as LlmResponse for real ADK."""
         usage = getattr(llm_response, "usage_metadata", None)
         rewritten = await self._core.after_model(
             model=str(getattr(llm_response, "model_version", "") or ""),
@@ -258,54 +220,15 @@ class HarnestGovernancePlugin:
         )
         if not rewritten:
             return None
-        # Real ADK BasePlugin.after_model_callback must return an LlmResponse object rather than a bare str.
-        if self._adk is not None and isinstance(llm_response, self._adk.llm_response_cls):
-            return self._adk.llm_response_cls(
-                content=self._adk.genai_types.Content(
-                    role="model", parts=[self._adk.genai_types.Part(text=rewritten)]
-                ),
+        adk = _load_adk() if self._real_adk else None
+        # Return a typed LlmResponse when running inside real ADK's BasePlugin pipeline.
+        if adk is not None and isinstance(llm_response, adk.LlmResponse):
+            return adk.LlmResponse(
+                content=adk.genai_types.Content(role="model", parts=[adk.genai_types.Part(text=rewritten)]),
                 model_version=getattr(llm_response, "model_version", None),
                 usage_metadata=usage,
             )
         return rewritten
-
-
-def _as_real_adk_plugin(plugin: HarnestGovernancePlugin, adk: _ADKRuntime) -> Any:
-    """Subclass google.adk.plugins.BasePlugin with ADK 2.x signatures and dict-safe tool rewrites."""
-
-    class _ADKPluginAdapter(adk.base_plugin):  # type: ignore[valid-type, misc]
-        """Concrete google.adk.plugins.BasePlugin forwarding callbacks to HarnestGovernancePlugin."""
-
-        def __init__(self) -> None:
-            super().__init__(name="harnest_governance")
-
-        async def before_tool_callback(
-            self, *, tool: Any, tool_args: dict[str, Any], tool_context: Any
-        ) -> dict[str, Any] | None:
-            """Forward real ADK before_tool_callback to HarnestGovernancePlugin."""
-            return await plugin.before_tool_callback(tool=tool, tool_args=tool_args, tool_context=tool_context)
-
-        async def after_tool_callback(
-            self, *, tool: Any, tool_args: dict[str, Any], tool_context: Any, result: dict[str, Any]
-        ) -> dict[str, Any] | None:
-            """Forward real ADK after_tool_callback and ensure rewritten values conform to dict[str, Any]."""
-            value = await plugin.after_tool_callback(
-                tool=tool, tool_args=tool_args, tool_context=tool_context, result=result
-            )
-            if value is None:
-                return None
-            # Wrap scalar or list redactions into a dict so google-genai FunctionResponse accepts them.
-            return value if isinstance(value, dict) else {"result": value}
-
-        async def before_model_callback(self, *, callback_context: Any, llm_request: Any) -> Any:
-            """Forward real ADK before_model_callback to HarnestGovernancePlugin."""
-            return await plugin.before_model_callback(callback_context=callback_context, llm_request=llm_request)
-
-        async def after_model_callback(self, *, callback_context: Any, llm_response: Any) -> Any:
-            """Forward real ADK after_model_callback to HarnestGovernancePlugin."""
-            return await plugin.after_model_callback(callback_context=callback_context, llm_response=llm_response)
-
-    return _ADKPluginAdapter()
 
 
 class ADKGovernanceWrapper(BaseGovernanceWrapper):
@@ -318,181 +241,130 @@ class ADKGovernanceWrapper(BaseGovernanceWrapper):
         super().__init__(target, name=name)
         self._session_service: Any = None
 
-    def _get_session_service(self, adk: _ADKRuntime) -> Any:
-        """Reuse the target Runner's session_service or lazily allocate one persistent InMemorySessionService."""
-        if isinstance(self._target, adk.runner_cls):
-            return self._target.session_service
-        # Persist one session service across turns so multi-turn memory survives consecutive run_turn calls.
-        if self._session_service is None:
-            self._session_service = adk.session_service_cls()
-        return self._session_service
-
-    def _build_runner(
-        self, adk: _ADKRuntime, adk_plugin: Any, proxy_tools: list[Any], session_service: Any
-    ) -> tuple[Any, str]:
-        """Construct an isolated per-turn ADK Runner without mutating user App/Agent/Runner globals."""
-        if isinstance(self._target, adk.runner_cls):
+    def _build_runner(self, adk: SimpleNamespace, plugin: HarnestGovernancePlugin, proxy_tools: list[Any]) -> tuple[Any, Any, str]:
+        """Construct an isolated per-turn Runner, reusing persistent sessions without mutating user globals."""
+        extra: dict[str, Any] = {}
+        if isinstance(self._target, adk.Runner):
             base_app = getattr(self._target, "app", None)
             app_name = str(getattr(self._target, "app_name", "") or (base_app.name if base_app else self._name))
-            root = _clone_agent_with_tools(
-                base_app.root_agent if base_app is not None else self._target.agent, proxy_tools
-            )
-            existing_plugins = list(base_app.plugins or []) if base_app is not None else []
-            plugins = [p for p in existing_plugins if getattr(p, "name", "") != adk_plugin.name] + [adk_plugin]
-            # Clone the underlying App so concurrent turns never mutate the caller's Runner.plugin_manager.
-            app = (
-                base_app.model_copy(update={"root_agent": root, "plugins": plugins})
-                if base_app is not None and hasattr(base_app, "model_copy")
-                else adk.app_cls.model_construct(name=app_name, root_agent=root, plugins=plugins)
-            )
-            runner = adk.runner_cls(
-                app=app,
-                app_name=app_name,
-                session_service=session_service,
-                artifact_service=getattr(self._target, "artifact_service", None),
-                memory_service=getattr(self._target, "memory_service", None),
-                credential_service=getattr(self._target, "credential_service", None),
-            )
-            return runner, app_name
+            raw_root = base_app.root_agent if base_app is not None else self._target.agent
+            sessions = self._target.session_service
+            extra = {
+                k: getattr(self._target, k, None)
+                for k in ("artifact_service", "memory_service", "credential_service")
+            }
+        elif isinstance(self._target, adk.App):
+            base_app = self._target
+            app_name = str(base_app.name or self._name)
+            raw_root = base_app.root_agent
+            sessions = self._ensure_session_service(adk)
+        else:
+            base_app = None
+            app_name = self._name
+            raw_root = self._target
+            sessions = self._ensure_session_service(adk)
 
-        if isinstance(self._target, adk.app_cls):
-            app_name = str(self._target.name or self._name)
-            root = _clone_agent_with_tools(self._target.root_agent, proxy_tools)
-            plugins = [p for p in (self._target.plugins or []) if getattr(p, "name", "") != adk_plugin.name] + [
-                adk_plugin
-            ]
-            # Pass plugins on the cloned App rather than Runner(app=..., plugins=...), which ADK 2.x forbids.
-            app = self._target.model_copy(update={"root_agent": root, "plugins": plugins})
-            return adk.runner_cls(app=app, session_service=session_service), app_name
+        root = _clone_agent_with_tools(raw_root, proxy_tools)
+        existing = list(getattr(base_app, "plugins", None) or [])
+        plugins = [p for p in existing if getattr(p, "name", "") != plugin.name] + [plugin]
+        # Attach plugins on a cloned App because ADK 2.x forbids passing both app= and plugins= to Runner.
+        app = (
+            base_app.model_copy(update={"root_agent": root, "plugins": plugins})
+            if base_app is not None and hasattr(base_app, "model_copy")
+            else adk.App.model_construct(name=app_name, root_agent=root, plugins=plugins)
+        )
+        return adk.Runner(app=app, app_name=app_name, session_service=sessions, **extra), sessions, app_name
 
-        root = _clone_agent_with_tools(self._target, proxy_tools)
-        # Use App.model_construct like Runner._resolve_app to allow hyphenated agent names without DeprecationWarning.
-        app = adk.app_cls.model_construct(name=self._name, root_agent=root, plugins=[adk_plugin])
-        return adk.runner_cls(app=app, session_service=session_service), self._name
-
-    async def _ensure_session(
-        self,
-        session_service: Any,
-        *,
-        app_name: str,
-        user_id: str,
-        session_id: str,
-        initial_state: Any,
-    ) -> None:
-        """Create the ADK session on first turn with initial state while preserving history on subsequent turns."""
-        existing = await session_service.get_session(app_name=app_name, user_id=user_id, session_id=session_id)
-        if existing is None:
-            state = dict(initial_state) if isinstance(initial_state, dict) else {}
-            await session_service.create_session(
-                app_name=app_name, user_id=user_id, session_id=session_id, state=state
-            )
-
-    async def _rewind_suspended_invocation(
-        self, runner: Any, *, user_id: str, session_id: str, invocation_id: str
-    ) -> None:
-        """Roll back an uncommitted invocation on SuspendLoop so resume_turn replays without dangling tool calls."""
-        if not invocation_id or not hasattr(runner, "rewind_async"):
-            return
-        try:
-            await runner.rewind_async(
-                user_id=user_id, session_id=session_id, rewind_before_invocation_id=invocation_id
-            )
-        except Exception:
-            # Never mask the SuspendLoop if a custom session backend does not support rewind.
-            return
+    def _ensure_session_service(self, adk: SimpleNamespace) -> Any:
+        """Lazily allocate one persistent InMemorySessionService so multi-turn memory survives across turns."""
+        if self._session_service is None:
+            self._session_service = adk.InMemorySessionService()
+        return self._session_service
 
     async def _emit_adk_event(self, ev: Any, emit: EmitFn, state_delta: dict[str, Any]) -> tuple[str | None, bool]:
         """Translate one ADK Event into LoopProtocol tool, reasoning, message, and state.delta stream events."""
-        parts = getattr(getattr(ev, "content", None), "parts", None) or []
-        text_chunks: list[str] = []
-        for part in parts:
-            fn_call = getattr(part, "function_call", None)
-            if fn_call is not None:
+        chunks: list[str] = []
+        for part in getattr(getattr(ev, "content", None), "parts", None) or []:
+            fc = getattr(part, "function_call", None)
+            if fc is not None:
                 await emit({
                     "type": "tool.call",
-                    "name": str(getattr(fn_call, "name", "") or ""),
-                    "args": dict(getattr(fn_call, "args", None) or {}),
-                    "call_id": str(getattr(fn_call, "id", "") or ""),
+                    "name": str(getattr(fc, "name", "") or ""),
+                    "args": dict(getattr(fc, "args", None) or {}),
+                    "call_id": str(getattr(fc, "id", "") or ""),
                 })
-            fn_resp = getattr(part, "function_response", None)
-            if fn_resp is not None:
+            fr = getattr(part, "function_response", None)
+            if fr is not None:
                 await emit({
                     "type": "tool.result",
-                    "name": str(getattr(fn_resp, "name", "") or ""),
-                    "result": getattr(fn_resp, "response", None),
-                    "call_id": str(getattr(fn_resp, "id", "") or ""),
+                    "name": str(getattr(fr, "name", "") or ""),
+                    "result": getattr(fr, "response", None),
+                    "call_id": str(getattr(fr, "id", "") or ""),
                 })
             text = getattr(part, "text", None)
             if text:
-                # Route thought parts to reasoning.delta so OutputPolicy can govern thinking separately from prose.
+                # Separate thought parts from assistant prose so OutputPolicy can govern thinking visibility.
                 if bool(getattr(part, "thought", False)):
                     await emit({"type": "reasoning.delta", "text": str(text)})
                 else:
-                    chunk = str(text)
-                    text_chunks.append(chunk)
-                    await emit({"type": "message.delta", "text": chunk})
-        actions = getattr(ev, "actions", None)
-        delta = getattr(actions, "state_delta", None)
-        # Forward ADK state deltas incrementally and accumulate them for the terminal done envelope.
+                    chunks.append(str(text))
+                    await emit({"type": "message.delta", "text": str(text)})
+        delta = getattr(getattr(ev, "actions", None), "state_delta", None)
         if isinstance(delta, dict) and delta:
             state_delta.update(delta)
             await emit({"type": "state.delta", "delta": dict(delta)})
-        combined = "".join(text_chunks) if text_chunks else None
-        return combined, bool(getattr(ev, "partial", False))
+        return ("".join(chunks) if chunks else None), bool(getattr(ev, "partial", False))
 
     async def _run_target(self, payload: dict[str, Any], core: GovernanceCore, emit: EmitFn) -> dict[str, Any]:
         """Run a real ADK Runner/App/BaseAgent with HarnestGovernancePlugin or fall back to duck targets."""
-        adk = _try_import_adk()
-        plugin = HarnestGovernancePlugin(core, adk=adk)
-        is_real = adk is not None and isinstance(self._target, (adk.runner_cls, adk.app_cls, adk.base_agent))
-        # Fall back to lightweight duck execution for offline tests and non-ADK callables.
+        adk = _load_adk()
+        is_real = adk is not None and isinstance(self._target, (adk.Runner, adk.App, adk.BaseAgent))
+        plugin = HarnestGovernancePlugin(core, real_adk=is_real)
+        # Use lightweight duck execution for callables and offline stubs when target is not a real ADK object.
         if not is_real or adk is None:
             return await self._run_duck_target(payload, plugin, emit)
 
-        adk_plugin = _as_real_adk_plugin(plugin, adk)
-        proxy_tools = _build_proxy_tools(list(payload.get("tools") or []), core.client, adk)
-        session_service = self._get_session_service(adk)
-        runner, app_name = self._build_runner(adk, adk_plugin, proxy_tools, session_service)
-
+        proxies = _build_proxy_tools(list(payload.get("tools") or []), core.client, adk)
+        runner, sessions, app_name = self._build_runner(adk, plugin, proxies)
         user_id = str(((payload.get("ctx") or {}).get("principal") or {}).get("user_id") or "user")
         session_id = str(payload.get("session_id") or "default")
-        await self._ensure_session(
-            session_service,
-            app_name=app_name,
-            user_id=user_id,
-            session_id=session_id,
-            initial_state=payload.get("state"),
-        )
-        msg = adk.genai_types.Content(role="user", parts=[adk.genai_types.Part(text=str(payload.get("input", "")))])
+        # Seed the session once on first turn so subsequent turns retain conversation history and state.
+        if await sessions.get_session(app_name=app_name, user_id=user_id, session_id=session_id) is None:
+            init_state = dict(payload["state"]) if isinstance(payload.get("state"), dict) else {}
+            await sessions.create_session(app_name=app_name, user_id=user_id, session_id=session_id, state=init_state)
 
+        msg = adk.genai_types.Content(role="user", parts=[adk.genai_types.Part(text=str(payload.get("input", "")))])
         final_text = ""
-        partial_chunks: list[str] = []
+        partials: list[str] = []
         state_delta: dict[str, Any] = {}
-        last_invocation_id = ""
+        inv_id = ""
         try:
             async for ev in runner.run_async(user_id=user_id, session_id=session_id, new_message=msg):
-                inv_id = str(getattr(ev, "invocation_id", "") or "")
-                if inv_id:
-                    last_invocation_id = inv_id
+                inv_id = str(getattr(ev, "invocation_id", "") or inv_id)
                 chunk, is_partial = await self._emit_adk_event(ev, emit, state_delta)
                 if chunk is not None:
-                    # Prefer authoritative non-partial turn text, falling back to concatenated streaming deltas.
+                    # Prefer final non-partial event text, keeping streaming chunks only as fallback.
                     if is_partial:
-                        partial_chunks.append(chunk)
+                        partials.append(chunk)
                     else:
                         final_text = chunk
         except Exception as exc:
-            unwrapped = _unwrap_control_exception(exc)
-            if isinstance(unwrapped, SuspendLoop):
-                await self._rewind_suspended_invocation(
-                    runner, user_id=user_id, session_id=session_id, invocation_id=last_invocation_id
-                )
-                raise unwrapped from None
-            if isinstance(unwrapped, PolicyDeniedError):
-                raise unwrapped from None
+            ctrl = _unwrap_control_exception(exc)
+            if isinstance(ctrl, SuspendLoop):
+                # Rewind the uncommitted invocation so resume_turn replays without dangling tool calls.
+                if inv_id and hasattr(runner, "rewind_async"):
+                    try:
+                        await runner.rewind_async(
+                            user_id=user_id, session_id=session_id, rewind_before_invocation_id=inv_id
+                        )
+                    except Exception:
+                        pass
+                raise ctrl from None
+            if isinstance(ctrl, PolicyDeniedError):
+                raise ctrl from None
             raise
 
-        result: dict[str, Any] = {"text": final_text or "".join(partial_chunks)}
+        out: dict[str, Any] = {"text": final_text or "".join(partials)}
         if state_delta:
-            result["state_delta"] = state_delta
-        return result
+            out["state_delta"] = state_delta
+        return out

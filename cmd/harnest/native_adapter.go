@@ -13,6 +13,15 @@ import (
 	"harnest.dev/harnest/internal/governance"
 )
 
+// nonEmptyPtr returns a pointer to the trimmed string, or nil when empty.
+func nonEmptyPtr(raw string) *string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	return &trimmed
+}
+
 // synthesizeAdapterIR builds a canonical agent-ir Document for a wrapped ADK, LangGraph, or custom stdio adapter.
 func synthesizeAdapterIR(bundle engine.Bundle) (*agentir.Document, error) {
 	adapter := bundle.Config.Spec.Adapter
@@ -24,21 +33,12 @@ func synthesizeAdapterIR(bundle engine.Bundle) (*agentir.Document, error) {
 	if err != nil {
 		return nil, err
 	}
-	var cwdPtr *string
-	if cwd != "" {
-		cwdPtr = &cwd
-	}
 	agentID := bundle.Config.Metadata.Name
-	var displayPtr *string
-	if strings.TrimSpace(bundle.Config.Metadata.DisplayName) != "" {
-		d := strings.TrimSpace(bundle.Config.Metadata.DisplayName)
-		displayPtr = &d
-	}
 	return &agentir.Document{
 		APIVersion: agentir.APIVersion,
 		Metadata: agentir.Metadata{
 			Name:        agentID,
-			DisplayName: displayPtr,
+			DisplayName: nonEmptyPtr(bundle.Config.Metadata.DisplayName),
 		},
 		Entrypoint: agentir.Entrypoint{Kind: "external_loop", ID: agentID},
 		ExternalLoops: map[string]agentir.ExternalLoopSpec{
@@ -50,7 +50,7 @@ func synthesizeAdapterIR(bundle engine.Bundle) (*agentir.Document, error) {
 					Kind:    "stdio",
 					Command: cmd,
 					Env:     adapter.Env,
-					Cwd:     cwdPtr,
+					Cwd:     nonEmptyPtr(cwd),
 				},
 			},
 		},
@@ -66,12 +66,11 @@ func resolveAdapterCommand(bundleDir, cwd string, adapter *engine.AgentAdapter) 
 	if len(adapter.Command) > 0 {
 		return append([]string(nil), adapter.Command...), nil
 	}
-	entry := strings.TrimSpace(adapter.Entrypoint)
 	fw := strings.ToLower(strings.TrimSpace(adapter.Framework))
 	switch fw {
 	case "adk", "langgraph":
 		py := resolveAdapterPython(bundleDir, cwd)
-		return []string{py, "-m", "harnest_wrapper", "--framework", fw, "--entrypoint", entry}, nil
+		return []string{py, "-m", "harnest_wrapper", "--framework", fw, "--entrypoint", strings.TrimSpace(adapter.Entrypoint)}, nil
 	default:
 		return nil, fmt.Errorf("spec.adapter.command is required for framework %q", adapter.Framework)
 	}
@@ -79,15 +78,7 @@ func resolveAdapterCommand(bundleDir, cwd string, adapter *engine.AgentAdapter) 
 
 // resolveAdapterPython prefers a project-local virtualenv Python before falling back to system python3.
 func resolveAdapterPython(bundleDir, cwd string) string {
-	roots := make([]string, 0, 2)
-	// Check the adapter working directory first, then the bundle directory if distinct.
-	if cwd != "" {
-		roots = append(roots, cwd)
-	}
-	if bundleDir != "" && bundleDir != cwd {
-		roots = append(roots, bundleDir)
-	}
-	relCandidates := []string{
+	relPaths := []string{
 		filepath.Join(".venv", "bin", "python"),
 		filepath.Join(".venv", "bin", "python3"),
 		filepath.Join("venv", "bin", "python"),
@@ -95,10 +86,13 @@ func resolveAdapterPython(bundleDir, cwd string) string {
 		filepath.Join(".venv", "Scripts", "python.exe"),
 		filepath.Join("venv", "Scripts", "python.exe"),
 	}
-	for _, root := range roots {
-		for _, rel := range relCandidates {
+	for _, root := range []string{cwd, bundleDir} {
+		if root == "" {
+			continue
+		}
+		for _, rel := range relPaths {
 			candidate := filepath.Join(root, rel)
-			// Use the first existing virtualenv interpreter file so installed framework extras resolve automatically.
+			// Select the first existing virtualenv interpreter so installed framework extras resolve automatically.
 			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
 				return candidate
 			}
@@ -109,22 +103,17 @@ func resolveAdapterPython(bundleDir, cwd string) string {
 
 // resolveAdapterCwd defaults wrapped adapter working directory to the absolute agent directory.
 func resolveAdapterCwd(bundleDir, configured string) string {
-	trimmed := strings.TrimSpace(configured)
-	if trimmed == "" {
-		abs, err := filepath.Abs(bundleDir)
-		if err != nil {
-			return bundleDir
+	target := bundleDir
+	if trimmed := strings.TrimSpace(configured); trimmed != "" {
+		if filepath.IsAbs(trimmed) {
+			return trimmed
 		}
+		target = filepath.Join(bundleDir, trimmed)
+	}
+	if abs, err := filepath.Abs(target); err == nil {
 		return abs
 	}
-	if filepath.IsAbs(trimmed) {
-		return trimmed
-	}
-	abs, err := filepath.Abs(filepath.Join(bundleDir, trimmed))
-	if err != nil {
-		return filepath.Join(bundleDir, trimmed)
-	}
-	return abs
+	return target
 }
 
 // applyGovernancePacks loads embedded + explicit --pack directories, composes them non-relaxably, and applies them to doc.
@@ -138,11 +127,8 @@ func (a *application) applyGovernancePacks(ctx context.Context, doc *agentir.Doc
 		return err
 	}
 	composed, err := governance.Compose(loaded)
-	if err != nil {
+	if err != nil || composed == nil {
 		return err
-	}
-	if composed == nil {
-		return nil
 	}
 	if err := governance.ApplyToDocument(ctx, doc, composed, stageDir); err != nil {
 		return err

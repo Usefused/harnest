@@ -291,6 +291,23 @@ func runWrappedStdioE2E(t *testing.T, app *application, py, repoRoot, packDir, f
     return {"text": "OK"}
 `
 	writeE2EFile(t, filepath.Join(agentDir, "mock_target.py"), agentPy, 0o644)
+	rt := buildGovernedStdioRuntime(t, app, agentDir, packDir, py, repoRoot, fw, "mock_target:run_target")
+	defer rt.Close()
+
+	if rt.GovernanceCoverage != governance.CoverageBridgeIntercepted {
+		t.Fatalf("expected bridge_intercepted coverage, got %q", rt.GovernanceCoverage)
+	}
+	assertWrappedToolGovernance(t, rt.Entrypoint)
+	assertWrappedModelAndHooks(t, rt.Entrypoint)
+}
+
+// buildGovernedStdioRuntime scaffolds an adapter bundle in agentDir, compiles it with packDir, and starts goruntime.
+func buildGovernedStdioRuntime(
+	t *testing.T,
+	app *application,
+	agentDir, packDir, py, repoRoot, fw, entrypoint string,
+) *goruntime.WiredRuntime {
+	t.Helper()
 	adapterSrc := filepath.Join(repoRoot, "adapters", "wrapper", "src")
 	writeE2EFile(t, filepath.Join(agentDir, "agent-card.yaml"), "name: demo\ndescription: demo\nversion: 0.1.0\ndefaultInputModes: [text]\ndefaultOutputModes: [text]\ncapabilities:\n  streaming: true\n", 0o644)
 	writeE2EFile(t, filepath.Join(agentDir, "config.yaml"), `apiVersion: harnest.dev/v1alpha1
@@ -302,8 +319,8 @@ spec:
     cli: true
   adapter:
     framework: `+fw+`
-    entrypoint: mock_target:run_target
-    command: ["`+py+`", "-m", "harnest_wrapper", "--framework", "`+fw+`", "--entrypoint", "mock_target:run_target"]
+    entrypoint: `+entrypoint+`
+    command: ["`+py+`", "-m", "harnest_wrapper", "--framework", "`+fw+`", "--entrypoint", "`+entrypoint+`"]
     env:
       PYTHONPATH: "`+adapterSrc+":"+agentDir+`"
 `, 0o644)
@@ -326,13 +343,7 @@ spec:
 	if err != nil {
 		t.Fatalf("BuildFull failed: %v", err)
 	}
-	defer rt.Close()
-
-	if rt.GovernanceCoverage != governance.CoverageBridgeIntercepted {
-		t.Fatalf("expected bridge_intercepted coverage, got %q", rt.GovernanceCoverage)
-	}
-	assertWrappedToolGovernance(t, rt.Entrypoint)
-	assertWrappedModelAndHooks(t, rt.Entrypoint)
+	return rt
 }
 
 // assertWrappedToolGovernance verifies denied tools fail closed and approval tools suspend then execute on resume.
@@ -480,42 +491,8 @@ func TestRealGoogleADKGovernanceE2EOverStdio(t *testing.T) {
 	packDir := createE2EGovernancePack(t)
 	agentDir := t.TempDir()
 	writeRealADKE2EAgent(t, agentDir)
-	adapterSrc := filepath.Join(repoRoot, "adapters", "wrapper", "src")
-	writeE2EFile(t, filepath.Join(agentDir, "agent-card.yaml"), "name: real-adk\ndescription: real adk\nversion: 0.1.0\ndefaultInputModes: [text]\ndefaultOutputModes: [text]\ncapabilities:\n  streaming: true\n", 0o644)
-	writeE2EFile(t, filepath.Join(agentDir, "config.yaml"), `apiVersion: harnest.dev/v1alpha1
-kind: Agent
-metadata:
-  name: real-adk-e2e
-spec:
-  interfaces:
-    cli: true
-  adapter:
-    framework: adk
-    entrypoint: real_adk_agent:root_agent
-    command: ["`+py+`", "-m", "harnest_wrapper", "--framework", "adk", "--entrypoint", "real_adk_agent:root_agent"]
-    env:
-      PYTHONPATH: "`+adapterSrc+":"+agentDir+`"
-`, 0o644)
-
-	bundle, err := engine.LoadBundle(agentDir)
-	if err != nil {
-		t.Fatalf("LoadBundle failed: %v", err)
-	}
-	stageDir := t.TempDir()
 	app := &application{system: defaultSystem(), version: "test"}
-	var buf bytes.Buffer
-	cmd := newRootCommand(defaultSystem(), "test")
-	cmd.SetContext(context.Background())
-	cmd.SetOut(&buf)
-	cmd.SetErr(&buf)
-	doc, err := app.compileNativeBundleDirectoryWithPacks(cmd, bundle, stageDir, "", []string{packDir})
-	if err != nil {
-		t.Fatalf("compileNativeBundleDirectoryWithPacks failed: %v", err)
-	}
-	rt, err := goruntime.BuildFull(context.Background(), doc, stageDir, goruntime.BuildOptions{})
-	if err != nil {
-		t.Fatalf("BuildFull failed: %v", err)
-	}
+	rt := buildGovernedStdioRuntime(t, app, agentDir, packDir, py, repoRoot, "adk", "real_adk_agent:root_agent")
 	defer rt.Close()
 
 	assertRealADKE2EScenarios(t, rt.Entrypoint)

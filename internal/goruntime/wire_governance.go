@@ -134,20 +134,31 @@ func (g *governedExternalRunnable) Resume(ctx context.Context, req contract.Resu
 	return g.finishTurn(ctx, runReq, res, err)
 }
 
-// runBeforeInvoke dispatches PhaseBeforeInvoke pack and global hooks before calling the external loop.
-func (g *governedExternalRunnable) runBeforeInvoke(ctx context.Context, req contract.RunRequest) (contract.RunRequest, *contract.RunResult, error) {
-	if g.rt.Hooks == nil {
-		return req, nil, nil
-	}
-	resp, err := g.rt.Hooks.RunPhase(ctx, contract.HookRequest{
-		Phase:        contract.PhaseBeforeInvoke,
+// runHook dispatches a lifecycle or stream HookPhase with common external loop metadata.
+func (g *governedExternalRunnable) runHook(
+	ctx context.Context,
+	phase string,
+	req contract.RunRequest,
+	payload map[string]any,
+) (contract.HookResponse, error) {
+	return g.rt.Hooks.RunPhase(ctx, contract.HookRequest{
+		Phase:        phase,
 		Framework:    g.framework,
 		AgentName:    g.id,
 		InvocationID: req.RunID,
 		SessionID:    req.SessionID,
 		Principal:    req.Principal,
-		Payload:      map[string]any{"input": req.Input},
+		Payload:      payload,
 	})
+}
+
+// runBeforeInvoke dispatches PhaseBeforeInvoke pack and global hooks before calling the external loop.
+func (g *governedExternalRunnable) runBeforeInvoke(ctx context.Context, req contract.RunRequest) (contract.RunRequest, *contract.RunResult, error) {
+	// Skip hook dispatch when neither pack nor agent hooks are configured.
+	if g.rt.Hooks == nil {
+		return req, nil, nil
+	}
+	resp, err := g.runHook(ctx, contract.PhaseBeforeInvoke, req, map[string]any{"input": req.Input})
 	if err != nil {
 		return req, nil, err
 	}
@@ -169,31 +180,16 @@ func (g *governedExternalRunnable) finishTurn(ctx context.Context, req contract.
 	if g.rt.Hooks == nil {
 		return res, err
 	}
+	// Route failed turns through PhaseOnError instead of PhaseAfterInvoke.
 	if err != nil || res.Status == contract.StatusFailed {
 		msg := res.ErrorMessage
 		if err != nil {
 			msg = err.Error()
 		}
-		_, _ = g.rt.Hooks.RunPhase(ctx, contract.HookRequest{
-			Phase:        contract.PhaseOnError,
-			Framework:    g.framework,
-			AgentName:    g.id,
-			InvocationID: req.RunID,
-			SessionID:    req.SessionID,
-			Principal:    req.Principal,
-			Payload:      map[string]any{"error": msg},
-		})
+		_, _ = g.runHook(ctx, contract.PhaseOnError, req, map[string]any{"error": msg})
 		return res, err
 	}
-	resp, hookErr := g.rt.Hooks.RunPhase(ctx, contract.HookRequest{
-		Phase:        contract.PhaseAfterInvoke,
-		Framework:    g.framework,
-		AgentName:    g.id,
-		InvocationID: req.RunID,
-		SessionID:    req.SessionID,
-		Principal:    req.Principal,
-		Payload:      map[string]any{"text": res.Text, "output": res.Output},
-	})
+	resp, hookErr := g.runHook(ctx, contract.PhaseAfterInvoke, req, map[string]any{"text": res.Text, "output": res.Output})
 	if hookErr != nil {
 		return res, hookErr
 	}
@@ -237,15 +233,7 @@ func (g *governedExternalRunnable) wrapEmitter(ctx context.Context, req contract
 			return
 		}
 		if g.rt.Hooks != nil {
-			resp, err := g.rt.Hooks.RunPhase(ctx, contract.HookRequest{
-				Phase:        contract.PhaseOnEvent,
-				Framework:    g.framework,
-				AgentName:    g.id,
-				InvocationID: req.RunID,
-				SessionID:    req.SessionID,
-				Principal:    req.Principal,
-				Payload:      map[string]any{"type": ev.Type, "data": ev.Data},
-			})
+			resp, err := g.runHook(ctx, contract.PhaseOnEvent, req, map[string]any{"type": ev.Type, "data": ev.Data})
 			// Honor explicit event drops from custom on_event hooks.
 			if errors.Is(err, contract.ErrDropEvent) || resp.DropEvent {
 				return

@@ -69,67 +69,42 @@ class HarnessClient:
             raise RuntimeError(f"{err.get('code', 'rpc_error')}: {err.get('message', 'callback failed')}")
         return reply.get("output")
 
+    async def _policy(self, op: str, default: dict[str, Any], **fields: Any) -> dict[str, Any]:
+        """Send a policy.* reverse RPC and fall back to default when the reply payload is empty."""
+        out = await self.call(op, **fields)
+        return out if isinstance(out, dict) else default
+
     async def policy_before_tool(
         self, *, tool: str, args: dict[str, Any] | None = None, call_id: str = "", framework: str = "", agent_name: str = ""
     ) -> dict[str, Any]:
         """Request pack governance and custom hook evaluation before running a native tool."""
-        out = await self.call(
-            "policy.before_tool", tool=tool, args=args or {}, call_id=call_id, framework=framework, agent_name=agent_name
+        return await self._policy(
+            "policy.before_tool", {"decision": "allow"}, tool=tool, args=args or {}, call_id=call_id, framework=framework, agent_name=agent_name
         )
-        return out if isinstance(out, dict) else {"decision": "allow"}
 
     async def policy_after_tool(
-        self,
-        *,
-        tool: str,
-        args: dict[str, Any] | None = None,
-        result: Any = None,
-        error: str = "",
-        call_id: str = "",
-        framework: str = "",
-        agent_name: str = "",
+        self, *, tool: str, args: dict[str, Any] | None = None, result: Any = None, error: str = "", call_id: str = "", framework: str = "", agent_name: str = ""
     ) -> dict[str, Any]:
         """Report native tool output to pack audit and redaction hooks."""
-        out = await self.call(
-            "policy.after_tool",
-            tool=tool,
-            args=args or {},
-            result=result,
-            error=error,
-            call_id=call_id,
-            framework=framework,
-            agent_name=agent_name,
+        return await self._policy(
+            "policy.after_tool", {}, tool=tool, args=args or {}, result=result, error=error, call_id=call_id, framework=framework, agent_name=agent_name
         )
-        return out if isinstance(out, dict) else {}
 
     async def policy_before_model(
         self, *, provider: str = "", model: str = "", tools: list[str] | None = None, framework: str = "", agent_name: str = ""
     ) -> dict[str, Any]:
         """Validate provider/model allowlists, budgets, and hidden tools before a model call."""
-        out = await self.call(
-            "policy.before_model",
-            provider=provider,
-            model=model,
-            tools=tools or [],
-            framework=framework,
-            agent_name=agent_name,
+        return await self._policy(
+            "policy.before_model", {"decision": "allow"}, provider=provider, model=model, tools=tools or [], framework=framework, agent_name=agent_name
         )
-        return out if isinstance(out, dict) else {"decision": "allow"}
 
     async def policy_after_model(
-        self,
-        *,
-        provider: str = "",
-        model: str = "",
-        input_tokens: int = 0,
-        output_tokens: int = 0,
-        text: str = "",
-        framework: str = "",
-        agent_name: str = "",
+        self, *, provider: str = "", model: str = "", input_tokens: int = 0, output_tokens: int = 0, text: str = "", framework: str = "", agent_name: str = ""
     ) -> dict[str, Any]:
         """Report model token usage and output text to pack budget and rewrite hooks."""
-        out = await self.call(
+        return await self._policy(
             "policy.after_model",
+            {"decision": "allow"},
             provider=provider,
             model=model,
             input_tokens=input_tokens,
@@ -138,7 +113,6 @@ class HarnessClient:
             framework=framework,
             agent_name=agent_name,
         )
-        return out if isinstance(out, dict) else {"decision": "allow"}
 
     async def call_tool(self, *, name: str, input: dict[str, Any] | None = None, call_id: str = "") -> Any:
         """Invoke a Fused-owned tool over reverse tool.call."""

@@ -24,16 +24,26 @@ func init() {
 	}
 }
 
-// PolicyBeforeTool evaluates declarative governance and pack Go/WASM/Python before_tool hooks for external loops.
-func (w *wiredCallbacks) PolicyBeforeTool(ctx context.Context, req loopclient.PolicyBeforeToolRequest) (loopclient.PolicyBeforeToolReply, error) {
+// runPolicyPhase executes a runtime HookPhase when hooks are configured, returning active=false when none exist.
+func (w *wiredCallbacks) runPolicyPhase(
+	ctx context.Context,
+	req contract.HookRequest,
+) (resp contract.HookResponse, active bool, rtErr error, hookErr error) {
 	rt, err := w.runtime()
 	if err != nil {
-		return loopclient.PolicyBeforeToolReply{}, err
+		return contract.HookResponse{}, false, err, nil
 	}
+	// Short-circuit cleanly when neither pack nor global hooks are installed.
 	if rt.Hooks == nil {
-		return loopclient.PolicyBeforeToolReply{Decision: governance.DecisionAllow}, nil
+		return contract.HookResponse{}, false, nil, nil
 	}
-	resp, err := rt.Hooks.RunPhase(ctx, contract.HookRequest{
+	out, err := rt.Hooks.RunPhase(ctx, req)
+	return out, true, nil, err
+}
+
+// PolicyBeforeTool evaluates declarative governance and pack Go/WASM/Python before_tool hooks for external loops.
+func (w *wiredCallbacks) PolicyBeforeTool(ctx context.Context, req loopclient.PolicyBeforeToolRequest) (loopclient.PolicyBeforeToolReply, error) {
+	resp, active, rtErr, hookErr := w.runPolicyPhase(ctx, contract.HookRequest{
 		Phase:        contract.PhaseBeforeTool,
 		Framework:    req.Framework,
 		AgentName:    req.AgentName,
@@ -43,8 +53,15 @@ func (w *wiredCallbacks) PolicyBeforeTool(ctx context.Context, req loopclient.Po
 		Principal:    req.Principal,
 		Payload:      map[string]any{"tool": req.Tool, "name": req.Tool, "args": req.Args},
 	})
-	if err != nil {
-		return loopclient.PolicyBeforeToolReply{Decision: governance.DecisionDeny, Reason: err.Error(), OnDeny: "tell_model"}, nil
+	if rtErr != nil {
+		return loopclient.PolicyBeforeToolReply{}, rtErr
+	}
+	if !active {
+		return loopclient.PolicyBeforeToolReply{Decision: governance.DecisionAllow}, nil
+	}
+	// Convert hook execution failures into structured tell_model denials instead of transport errors.
+	if hookErr != nil {
+		return loopclient.PolicyBeforeToolReply{Decision: governance.DecisionDeny, Reason: hookErr.Error(), OnDeny: "tell_model"}, nil
 	}
 	return hookResponseToBeforeToolReply(resp), nil
 }
@@ -63,23 +80,13 @@ func hookResponseToBeforeToolReply(resp contract.HookResponse) loopclient.Policy
 		prompt, _ := resp.Payload["approval_prompt"].(string)
 		return loopclient.PolicyBeforeToolReply{Decision: dec, ApprovalPrompt: prompt, OnDeny: onDeny}
 	}
-	var modified map[string]any
-	if m, ok := resp.Payload["modified_args"].(map[string]any); ok {
-		modified = m
-	}
+	modified, _ := resp.Payload["modified_args"].(map[string]any)
 	return loopclient.PolicyBeforeToolReply{Decision: governance.DecisionAllow, ModifiedArgs: modified}
 }
 
 // PolicyAfterTool runs pack Go/WASM/Python after_tool hooks for external tool audit and redaction.
 func (w *wiredCallbacks) PolicyAfterTool(ctx context.Context, req loopclient.PolicyAfterToolRequest) (loopclient.PolicyAfterToolReply, error) {
-	rt, err := w.runtime()
-	if err != nil {
-		return loopclient.PolicyAfterToolReply{}, err
-	}
-	if rt.Hooks == nil {
-		return loopclient.PolicyAfterToolReply{}, nil
-	}
-	resp, err := rt.Hooks.RunPhase(ctx, contract.HookRequest{
+	resp, active, rtErr, hookErr := w.runPolicyPhase(ctx, contract.HookRequest{
 		Phase:        contract.PhaseAfterTool,
 		Framework:    req.Framework,
 		AgentName:    req.AgentName,
@@ -89,28 +96,20 @@ func (w *wiredCallbacks) PolicyAfterTool(ctx context.Context, req loopclient.Pol
 		Principal:    req.Principal,
 		Payload:      map[string]any{"tool": req.Tool, "name": req.Tool, "args": req.Args, "result": req.Result, "error": req.Error},
 	})
-	if err != nil {
-		return loopclient.PolicyAfterToolReply{}, err
+	if rtErr != nil || !active || hookErr != nil {
+		return loopclient.PolicyAfterToolReply{}, firstErr(rtErr, hookErr)
 	}
-	out := loopclient.PolicyAfterToolReply{Drop: resp.DropEvent}
-	if resp.RewrittenOutput != nil {
-		out.RewrittenResult = resp.RewrittenOutput
-	} else if v, ok := resp.Payload["rewritten_result"]; ok {
-		out.RewrittenResult = v
+	out := loopclient.PolicyAfterToolReply{Drop: resp.DropEvent, RewrittenResult: resp.RewrittenOutput}
+	// Support legacy payload-level rewritten_result when RewrittenOutput was not set directly.
+	if out.RewrittenResult == nil {
+		out.RewrittenResult = resp.Payload["rewritten_result"]
 	}
 	return out, nil
 }
 
 // PolicyBeforeModel evaluates model allowlists, token budgets, hidden tools, and pack before_model hooks.
 func (w *wiredCallbacks) PolicyBeforeModel(ctx context.Context, req loopclient.PolicyBeforeModelRequest) (loopclient.PolicyBeforeModelReply, error) {
-	rt, err := w.runtime()
-	if err != nil {
-		return loopclient.PolicyBeforeModelReply{}, err
-	}
-	if rt.Hooks == nil {
-		return loopclient.PolicyBeforeModelReply{Decision: governance.DecisionAllow}, nil
-	}
-	resp, err := rt.Hooks.RunPhase(ctx, contract.HookRequest{
+	resp, active, rtErr, hookErr := w.runPolicyPhase(ctx, contract.HookRequest{
 		Phase:        contract.PhaseBeforeModel,
 		Framework:    req.Framework,
 		AgentName:    req.AgentName,
@@ -119,11 +118,11 @@ func (w *wiredCallbacks) PolicyBeforeModel(ctx context.Context, req loopclient.P
 		Principal:    req.Principal,
 		Payload:      map[string]any{"provider": req.Provider, "model": req.Model, "tools": req.Tools},
 	})
-	if err != nil {
-		return loopclient.PolicyBeforeModelReply{Decision: governance.DecisionDeny, Reason: err.Error()}, nil
+	if rtErr != nil || !active {
+		return loopclient.PolicyBeforeModelReply{Decision: governance.DecisionAllow}, rtErr
 	}
-	if resp.Error != "" {
-		return loopclient.PolicyBeforeModelReply{Decision: governance.DecisionDeny, Reason: resp.Error}, nil
+	if reason := policyDenyReason(resp, hookErr); reason != "" {
+		return loopclient.PolicyBeforeModelReply{Decision: governance.DecisionDeny, Reason: reason}, nil
 	}
 	return loopclient.PolicyBeforeModelReply{
 		Decision:         governance.DecisionAllow,
@@ -135,14 +134,7 @@ func (w *wiredCallbacks) PolicyBeforeModel(ctx context.Context, req loopclient.P
 
 // PolicyAfterModel records token usage, checks hard token ceilings, and runs pack after_model hooks.
 func (w *wiredCallbacks) PolicyAfterModel(ctx context.Context, req loopclient.PolicyAfterModelRequest) (loopclient.PolicyAfterModelReply, error) {
-	rt, err := w.runtime()
-	if err != nil {
-		return loopclient.PolicyAfterModelReply{}, err
-	}
-	if rt.Hooks == nil {
-		return loopclient.PolicyAfterModelReply{Decision: governance.DecisionAllow}, nil
-	}
-	resp, err := rt.Hooks.RunPhase(ctx, contract.HookRequest{
+	resp, active, rtErr, hookErr := w.runPolicyPhase(ctx, contract.HookRequest{
 		Phase:        contract.PhaseAfterModel,
 		Framework:    req.Framework,
 		AgentName:    req.AgentName,
@@ -157,15 +149,30 @@ func (w *wiredCallbacks) PolicyAfterModel(ctx context.Context, req loopclient.Po
 			"text":          req.Text,
 		},
 	})
+	if rtErr != nil || !active {
+		return loopclient.PolicyAfterModelReply{Decision: governance.DecisionAllow}, rtErr
+	}
+	if reason := policyDenyReason(resp, hookErr); reason != "" {
+		return loopclient.PolicyAfterModelReply{Decision: governance.DecisionDeny, Reason: reason}, nil
+	}
+	rewritten, _ := resp.RewrittenOutput.(string)
+	return loopclient.PolicyAfterModelReply{Decision: governance.DecisionAllow, RewrittenOutput: rewritten}, nil
+}
+
+// policyDenyReason extracts a denial reason from either a hook execution error or HookResponse.Error.
+func policyDenyReason(resp contract.HookResponse, err error) string {
 	if err != nil {
-		return loopclient.PolicyAfterModelReply{Decision: governance.DecisionDeny, Reason: err.Error()}, nil
+		return err.Error()
 	}
-	if resp.Error != "" {
-		return loopclient.PolicyAfterModelReply{Decision: governance.DecisionDeny, Reason: resp.Error}, nil
+	return resp.Error
+}
+
+// firstErr returns the first non-nil error in errs.
+func firstErr(errs ...error) error {
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
 	}
-	out := loopclient.PolicyAfterModelReply{Decision: governance.DecisionAllow}
-	if s, ok := resp.RewrittenOutput.(string); ok {
-		out.RewrittenOutput = s
-	}
-	return out, nil
+	return nil
 }

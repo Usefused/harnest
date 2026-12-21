@@ -98,15 +98,16 @@ type PolicyAfterModelReply struct {
 	RewrittenOutput string `json:"rewritten_output,omitempty"`
 }
 
-// dispatchGovernanceCallback routes policy.* ops when cb implements GovernanceCallbacks.
+// dispatchGovernanceCallback routes LoopProtocol v1.1 policy.* ops when cb implements GovernanceCallbacks.
 func dispatchGovernanceCallback(ctx context.Context, cb contract.HarnessCallbacks, meta runMeta, op string, call map[string]any) (ReplyPayload, bool) {
-	if !isGovernanceOp(op) {
+	defOut, ok := defaultGovernanceOutput(op)
+	if !ok {
 		return ReplyPayload{}, false
 	}
 	gov, ok := cb.(GovernanceCallbacks)
-	// Return allow defaults cleanly when a standalone caller omits GovernanceCallbacks.
+	// Return permissive allow defaults cleanly when a standalone caller omits GovernanceCallbacks.
 	if !ok || gov == nil {
-		return defaultGovernanceReply(op), true
+		return ReplyPayload{OK: true, Output: defOut}, true
 	}
 	sessionID, err := effectiveSessionID(call, meta)
 	if err != nil {
@@ -115,129 +116,69 @@ func dispatchGovernanceCallback(ctx context.Context, cb contract.HarnessCallback
 	return invokeGovernanceOp(ctx, gov, meta, sessionID, op, call), true
 }
 
-// isGovernanceOp reports whether op belongs to the LoopProtocol v1.1 policy.* namespace.
-func isGovernanceOp(op string) bool {
+// defaultGovernanceOutput returns the permissive reply payload for a policy.* op, or false for non-policy ops.
+func defaultGovernanceOutput(op string) (any, bool) {
 	switch op {
-	case OpPolicyBeforeTool, OpPolicyAfterTool, OpPolicyBeforeModel, OpPolicyAfterModel:
-		return true
-	default:
-		return false
-	}
-}
-
-// defaultGovernanceReply returns a permissive reply when no GovernanceCallbacks implementation is attached.
-func defaultGovernanceReply(op string) ReplyPayload {
-	switch op {
+	case OpPolicyBeforeTool:
+		return PolicyBeforeToolReply{Decision: "allow"}, true
 	case OpPolicyAfterTool:
-		return ReplyPayload{OK: true, Output: PolicyAfterToolReply{}}
+		return PolicyAfterToolReply{}, true
 	case OpPolicyBeforeModel:
-		return ReplyPayload{OK: true, Output: PolicyBeforeModelReply{Decision: "allow"}}
+		return PolicyBeforeModelReply{Decision: "allow"}, true
 	case OpPolicyAfterModel:
-		return ReplyPayload{OK: true, Output: PolicyAfterModelReply{Decision: "allow"}}
+		return PolicyAfterModelReply{Decision: "allow"}, true
 	default:
-		return ReplyPayload{OK: true, Output: PolicyBeforeToolReply{Decision: "allow"}}
+		return nil, false
 	}
 }
 
 // invokeGovernanceOp decodes the dynamic call map and calls the corresponding GovernanceCallbacks method.
 func invokeGovernanceOp(ctx context.Context, gov GovernanceCallbacks, meta runMeta, sessionID, op string, call map[string]any) ReplyPayload {
+	var (
+		out any
+		err error
+	)
 	switch op {
 	case OpPolicyBeforeTool:
-		return callPolicyBeforeTool(ctx, gov, meta, sessionID, call)
+		out, err = gov.PolicyBeforeTool(ctx, PolicyBeforeToolRequest{
+			RunID: meta.RunID, SessionID: sessionID, CallID: stringField(call, "call_id"),
+			Framework: stringField(call, "framework"), AgentName: stringField(call, "agent_name"),
+			Tool: stringField(call, "tool"), Args: mapField(call, "args"), Principal: meta.Principal,
+		})
 	case OpPolicyAfterTool:
-		return callPolicyAfterTool(ctx, gov, meta, sessionID, call)
+		out, err = gov.PolicyAfterTool(ctx, PolicyAfterToolRequest{
+			RunID: meta.RunID, SessionID: sessionID, CallID: stringField(call, "call_id"),
+			Framework: stringField(call, "framework"), AgentName: stringField(call, "agent_name"),
+			Tool: stringField(call, "tool"), Args: mapField(call, "args"), Result: call["result"],
+			Error: stringField(call, "error"), Principal: meta.Principal,
+		})
 	case OpPolicyBeforeModel:
-		return callPolicyBeforeModel(ctx, gov, meta, sessionID, call)
+		out, err = gov.PolicyBeforeModel(ctx, PolicyBeforeModelRequest{
+			RunID: meta.RunID, SessionID: sessionID, Framework: stringField(call, "framework"),
+			AgentName: stringField(call, "agent_name"), Provider: stringField(call, "provider"),
+			Model: stringField(call, "model"), Tools: stringSliceField(call, "tools"), Principal: meta.Principal,
+		})
 	case OpPolicyAfterModel:
-		return callPolicyAfterModel(ctx, gov, meta, sessionID, call)
-	default:
-		return errorReply("unsupported", "unsupported governance op "+op)
+		out, err = gov.PolicyAfterModel(ctx, PolicyAfterModelRequest{
+			RunID: meta.RunID, SessionID: sessionID, Framework: stringField(call, "framework"),
+			AgentName: stringField(call, "agent_name"), Provider: stringField(call, "provider"),
+			Model: stringField(call, "model"), InputTokens: intField(call, "input_tokens"),
+			OutputTokens: intField(call, "output_tokens"), Text: stringField(call, "text"), Principal: meta.Principal,
+		})
 	}
-}
-
-// callPolicyBeforeTool invokes PolicyBeforeTool and encodes its reply envelope.
-func callPolicyBeforeTool(ctx context.Context, gov GovernanceCallbacks, meta runMeta, sessionID string, call map[string]any) ReplyPayload {
-	reply, err := gov.PolicyBeforeTool(ctx, PolicyBeforeToolRequest{
-		RunID:     meta.RunID,
-		SessionID: sessionID,
-		CallID:    stringField(call, "call_id"),
-		Framework: stringField(call, "framework"),
-		AgentName: stringField(call, "agent_name"),
-		Tool:      stringField(call, "tool"),
-		Args:      mapField(call, "args"),
-		Principal: meta.Principal,
-	})
 	if err != nil {
 		return errorReply("policy_error", err.Error())
 	}
-	return ReplyPayload{OK: true, Output: reply}
-}
-
-// callPolicyAfterTool invokes PolicyAfterTool and encodes its reply envelope.
-func callPolicyAfterTool(ctx context.Context, gov GovernanceCallbacks, meta runMeta, sessionID string, call map[string]any) ReplyPayload {
-	reply, err := gov.PolicyAfterTool(ctx, PolicyAfterToolRequest{
-		RunID:     meta.RunID,
-		SessionID: sessionID,
-		CallID:    stringField(call, "call_id"),
-		Framework: stringField(call, "framework"),
-		AgentName: stringField(call, "agent_name"),
-		Tool:      stringField(call, "tool"),
-		Args:      mapField(call, "args"),
-		Result:    call["result"],
-		Error:     stringField(call, "error"),
-		Principal: meta.Principal,
-	})
-	if err != nil {
-		return errorReply("policy_error", err.Error())
-	}
-	return ReplyPayload{OK: true, Output: reply}
-}
-
-// callPolicyBeforeModel invokes PolicyBeforeModel and encodes its reply envelope.
-func callPolicyBeforeModel(ctx context.Context, gov GovernanceCallbacks, meta runMeta, sessionID string, call map[string]any) ReplyPayload {
-	reply, err := gov.PolicyBeforeModel(ctx, PolicyBeforeModelRequest{
-		RunID:     meta.RunID,
-		SessionID: sessionID,
-		Framework: stringField(call, "framework"),
-		AgentName: stringField(call, "agent_name"),
-		Provider:  stringField(call, "provider"),
-		Model:     stringField(call, "model"),
-		Tools:     stringSliceField(call, "tools"),
-		Principal: meta.Principal,
-	})
-	if err != nil {
-		return errorReply("policy_error", err.Error())
-	}
-	return ReplyPayload{OK: true, Output: reply}
-}
-
-// callPolicyAfterModel invokes PolicyAfterModel and encodes its reply envelope.
-func callPolicyAfterModel(ctx context.Context, gov GovernanceCallbacks, meta runMeta, sessionID string, call map[string]any) ReplyPayload {
-	reply, err := gov.PolicyAfterModel(ctx, PolicyAfterModelRequest{
-		RunID:        meta.RunID,
-		SessionID:    sessionID,
-		Framework:    stringField(call, "framework"),
-		AgentName:    stringField(call, "agent_name"),
-		Provider:     stringField(call, "provider"),
-		Model:        stringField(call, "model"),
-		InputTokens:  intField(call, "input_tokens"),
-		OutputTokens: intField(call, "output_tokens"),
-		Text:         stringField(call, "text"),
-		Principal:    meta.Principal,
-	})
-	if err != nil {
-		return errorReply("policy_error", err.Error())
-	}
-	return ReplyPayload{OK: true, Output: reply}
+	return ReplyPayload{OK: true, Output: out}
 }
 
 // stringSliceField extracts string entries from a JSON array field.
 func stringSliceField(m map[string]any, key string) []string {
+	if typed, ok := m[key].([]string); ok {
+		return typed
+	}
 	raw, ok := m[key].([]any)
 	if !ok {
-		if typed, ok := m[key].([]string); ok {
-			return typed
-		}
 		return nil
 	}
 	out := make([]string, 0, len(raw))
