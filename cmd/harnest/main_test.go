@@ -79,3 +79,25 @@ func TestServeValidateReloadConstraints(t *testing.T) {
 		t.Fatalf("expected valid loopback --reload config, got %v", err)
 	}
 }
+
+// TestSidecarHiddenFromHelpWhileExecutable verifies `sidecar` is omitted from user-facing --help yet remains registered and callable.
+func TestSidecarHiddenFromHelpWhileExecutable(t *testing.T) {
+	stdout, _, err := executeForTest(t, defaultSystem(), "--help")
+	// Fail if root help fails to render cleanly.
+	if err != nil {
+		t.Fatalf("--help failed: %v", err)
+	}
+	// Omit internal `sidecar` and removed `wrap` from user-facing help output while keeping `sdk` visible.
+	if strings.Contains(stdout, "  sidecar ") || strings.Contains(stdout, "  wrap ") {
+		t.Fatalf("expected sidecar and wrap to be absent from --help:\n%s", stdout)
+	}
+	if !strings.Contains(stdout, "  sdk ") {
+		t.Fatalf("expected sdk to remain visible in --help:\n%s", stdout)
+	}
+	// Confirm `sidecar` stays registered with Hidden=true so Python and Node SDKs can still spawn it directly.
+	root := newRootCommand(defaultSystem(), "0.6.0")
+	sidecarCmd, _, findErr := root.Find([]string{"sidecar"})
+	if findErr != nil || sidecarCmd == nil || sidecarCmd.Name() != "sidecar" || !sidecarCmd.Hidden {
+		t.Fatalf("expected hidden sidecar subcommand to remain registered, got cmd=%v err=%v", sidecarCmd, findErr)
+	}
+}

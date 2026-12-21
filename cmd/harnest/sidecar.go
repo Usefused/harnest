@@ -16,9 +16,10 @@ func (a *application) newSidecarCommand() *cobra.Command {
 	var packs []string
 	var cwd string
 	command := &cobra.Command{
-		Use:   "sidecar",
-		Short: "Run the stdio SidecarProtocol server for embedded agents and framework governance",
-		Args:  cobra.NoArgs,
+		Use:    "sidecar",
+		Short:  "Run the stdio SidecarProtocol server for embedded agents and framework governance",
+		Hidden: true,
+		Args:   cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			resolvedPacks, err := resolvePackFolders(packs)
 			// Fail closed if any explicit --pack folder is missing pack.yaml.
