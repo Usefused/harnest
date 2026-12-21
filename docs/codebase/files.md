@@ -132,18 +132,9 @@ Start with [README.md](README.md) for how the pieces fit together.
 
 ### internal/agentlauncher/
 
-- [`asset_darwin_amd64.go`](../../internal/agentlauncher/asset_darwin_amd64.go): Embeds the prebuilt agent launcher for macOS amd64 release builds.
-- [`asset_darwin_arm64.go`](../../internal/agentlauncher/asset_darwin_arm64.go): Embeds the prebuilt agent launcher for macOS arm64 release builds.
-- [`asset_linux_amd64.go`](../../internal/agentlauncher/asset_linux_amd64.go): Embeds the prebuilt agent launcher for Linux amd64 release builds.
-- [`asset_linux_arm64.go`](../../internal/agentlauncher/asset_linux_arm64.go): Embeds the prebuilt agent launcher for Linux arm64 release builds.
-- [`asset_windows_amd64.go`](../../internal/agentlauncher/asset_windows_amd64.go): Embeds the prebuilt agent launcher for Windows amd64 release builds.
-- [`asset_windows_arm64.go`](../../internal/agentlauncher/asset_windows_arm64.go): Embeds the prebuilt agent launcher for Windows arm64 release builds.
-- [`development.go`](../../internal/agentlauncher/development.go): Builds the launcher from source for contributor (non-release) builds.
+- [`development.go`](../../internal/agentlauncher/development.go): Package agentlauncher builds specialized native harnest-agent executables on demand using the local Go toolchain.
 - [`inproc_types.go`](../../internal/agentlauncher/inproc_types.go): Types for linking authored Go packages directly into a single in-process Harnest launcher executable.
-- [`launcher.go`](../../internal/agentlauncher/launcher.go): Package agentlauncher supplies the native agent launcher and offline Go build inputs.
-- [`offline.go`](../../internal/agentlauncher/offline.go): Package agentlauncher builds specialized launchers offline with the release's Go compiler, linker and target archives.
 - [`plan.go`](../../internal/agentlauncher/plan.go): Package agentlauncher selects the optional Go code linked into one executable from its final IR.
-- [`release.go`](../../internal/agentlauncher/release.go): Returns the prebuilt, embedded launcher in release builds.
 
 ### internal/agentpack/
 
@@ -173,7 +164,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`runtime.go`](../../internal/goruntime/runtime.go): Package goruntime assembles the native Go runtime (store, MCP, skills, tools, loops, graphs, and HTTP server) from agent-ir.
 - [`runtime_wiring.go`](../../internal/goruntime/runtime_wiring.go): Package goruntime wires policy converters, skill learning observers, sandbox registries, asset leases, and context sinks for Harnest by Fused.
 - [`stores_postgres.go`](../../internal/goruntime/stores_postgres.go): Package goruntime wires PostgreSQL-backed feedback and online evaluation stores when Postgres is linked.
-- [`stores_postgres_stub.go`](../../internal/goruntime/stores_postgres_stub.go): Package goruntime returns explicit errors for PostgreSQL feedback and eval backends in slim builds without Postgres.
+- [`stores_postgres_stub.go`](../../internal/goruntime/stores_postgres_stub.go): Package goruntime returns explicit opt-in errors for PostgreSQL feedback and eval backends when Postgres is not linked.
 - [`wire.go`](../../internal/goruntime/wire.go): Package goruntime assembles the native Go runtime (store, MCP, skills, tools, loops, graphs, and HTTP server) from agent-ir.
 - [`wire_extended.go`](../../internal/goruntime/wire_extended.go): Package goruntime implements ExtendedUnitCallbacks on wiredCallbacks for Harnest by Fused unit runtimes.
 - [`wire_governance.go`](../../internal/goruntime/wire_governance.go): Package goruntime wires pack governance evaluation, external loop startup, outer invocation middleware, and policy.* reverse RPCs.
@@ -479,6 +470,14 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`unit_runner.go`](../../sdk/go/harnest/unit_runner.go): In-process unit.Run NDJSON pipe runner for executing Go tools, tasks, and crons inside --serve-app.
 - [`unit_runner_callbacks.go`](../../sdk/go/harnest/unit_runner_callbacks.go): Extended reverse host callback dispatchers (assets, credentials, session state, journals, UI events, client tools, memory, skills, MCP, and resources) for unitRunner.
 
+### sdk/go/stores/postgres/
+
+- [`postgres.go`](../../sdk/go/stores/postgres/postgres.go): Package postgres provides an opt-in PostgreSQL harnest.SessionStore backed by pgx/v5.
+
+### sdk/go/stores/redis/
+
+- [`redis.go`](../../sdk/go/stores/redis/redis.go): Package redis provides an opt-in Redis harnest.SessionStore backed by go-redis/v9.
+
 ### sdk/go/unit/
 
 - [`ctx.go`](../../sdk/go/unit/ctx.go): Ctx carries one call's identity, deadline, and requested effects.
@@ -510,7 +509,6 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`codebase_map.py`](../../scripts/codebase_map.py): Generate docs/codebase/files.md, the one-line map of every Harnest source file.
 - [`finalize_release_changelog.py`](../../scripts/finalize_release_changelog.py): Fold authored Unreleased notes into a Release Please version section.
 - [`package_windows_release.py`](../../scripts/package_windows_release.py): Build MSI assets from checksum-verified Windows binaries in an existing release.
-- [`prepare_agent_launchers.py`](../../scripts/prepare_agent_launchers.py): Prepare the Python launcher and offline native build inputs for each release target.
 - [`smoke_windows_installer.py`](../../scripts/smoke_windows_installer.py): Exercise MSI install, repair, upgrade, rollback, and uninstall on a disposable Windows runner.
 
 ### sdk/python/unit/

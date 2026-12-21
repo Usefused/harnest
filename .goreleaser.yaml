@@ -5,10 +5,6 @@ project_name: harnest
 release:
   mode: keep-existing
 
-before:
-  hooks:
-    - python3 scripts/prepare_agent_launchers.py
-
 builds:
   - id: harnest
     main: ./cmd/harnest
@@ -24,8 +20,6 @@ builds:
       - arm64
     flags:
       - -trimpath
-    tags:
-      - harnest_release
     ldflags:
       - -s -w -X main.version={{ .Version }}
 

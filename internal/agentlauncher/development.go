@@ -1,7 +1,4 @@
-//go:build !harnest_release
-
-// Builds the launcher from source for contributor (non-release) builds.
-
+// Package agentlauncher builds specialized native harnest-agent executables on demand using the local Go toolchain.
 package agentlauncher
 
 import (
@@ -15,9 +12,7 @@ import (
 	"strings"
 )
 
-var embeddedLauncher []byte
-
-// Load compiles the tiny launcher only for contributor builds without release assets.
+// Load compiles the base native harnest-agent launcher from the local Go source checkout.
 func Load(ctx context.Context) ([]byte, error) {
 	return buildLauncher(ctx, nil, nil)
 }
@@ -38,17 +33,11 @@ func NativeWithGoApp(ctx context.Context, plan Plan, goApp *InProcessGoApp) ([]b
 	return raw, err == nil, err
 }
 
-// buildLauncher shares the release platform flags and isolates overlays from the checkout.
+// buildLauncher builds a feature-selected harnest-agent launcher using the local Go toolchain and source checkout.
 func buildLauncher(ctx context.Context, plan Plan, goApp *InProcessGoApp) ([]byte, error) {
-	_, source, _, ok := runtime.Caller(0)
-	// Fail with actionable guidance when built outside a repository checkout without embedded assets.
-	if !ok {
-		return nil, fmt.Errorf("cannot locate source checkout to build harnest-agent launcher; rebuild with -tags harnest_release")
-	}
-	root := filepath.Dir(filepath.Dir(filepath.Dir(source)))
-	// Verify go.mod exists at the inferred checkout root before invoking go build.
-	if info, err := os.Stat(filepath.Join(root, "go.mod")); err != nil || info.IsDir() {
-		return nil, fmt.Errorf("source checkout %q is missing go.mod; run from a Fused source checkout or rebuild with -tags harnest_release", root)
+	root, err := resolveSourceCheckoutRoot()
+	if err != nil {
+		return nil, err
 	}
 	temporary, err := os.MkdirTemp("", "harnest-launcher-*")
 	if err != nil {
@@ -68,6 +57,26 @@ func buildLauncher(ctx context.Context, plan Plan, goApp *InProcessGoApp) ([]byt
 		return nil, fmt.Errorf("build source launcher: %w: %s", err, data)
 	}
 	return os.ReadFile(output)
+}
+
+// resolveSourceCheckoutRoot finds the Harnest Go module root via HARNEST_SOURCE_ROOT or compiled source path.
+func resolveSourceCheckoutRoot() (string, error) {
+	// Honor an explicit checkout override first so -trimpath binaries can still compile standalone executables.
+	if envRoot := strings.TrimSpace(os.Getenv("HARNEST_SOURCE_ROOT")); envRoot != "" {
+		if info, err := os.Stat(filepath.Join(envRoot, "go.mod")); err == nil && !info.IsDir() {
+			return envRoot, nil
+		}
+		return "", fmt.Errorf("HARNEST_SOURCE_ROOT %q does not contain go.mod", envRoot)
+	}
+	_, source, _, ok := runtime.Caller(0)
+	if !ok {
+		return "", fmt.Errorf("cannot locate Fused source checkout to build harnest-agent (set HARNEST_SOURCE_ROOT)")
+	}
+	root := filepath.Dir(filepath.Dir(filepath.Dir(source)))
+	if info, err := os.Stat(filepath.Join(root, "go.mod")); err != nil || info.IsDir() {
+		return "", fmt.Errorf("source checkout %q is missing go.mod (set HARNEST_SOURCE_ROOT to build standalone executables)", root)
+	}
+	return root, nil
 }
 
 // prepareLauncherBuild constructs go build flags, feature/in-process overlays, and optional go.work environment.
