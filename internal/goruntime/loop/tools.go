@@ -39,6 +39,10 @@ func executeToolBatch(ctx context.Context, cfg Config, st *turnState, calls []ll
 	outs := make([]toolOutcome, len(calls))
 	copy(outs, prior)
 	runParallelSlice(ctx, cfg, st, calls, startIdx, len(calls), outs)
+	// Hard-stop the turn immediately when any before_tool deny rule requested on_deny=end_run.
+	if endIdx := findFirstEndRun(outs, startIdx, len(calls)); endIdx >= 0 {
+		return batchAction{FailedCode: "policy_denied", FailedMsg: outs[endIdx].Err}
+	}
 	// Surface the earliest mid-call suspension emitted during parallel execution.
 	if midIdx := findFirstMidCallSuspend(outs, startIdx, len(calls)); midIdx >= 0 {
 		return buildMidCallSuspendAction(outs, midIdx)
@@ -53,6 +57,9 @@ func handleInteractivePrefix(ctx context.Context, cfg Config, st *turnState, cal
 	// Execute any preceding non-interactive tools deterministically before pausing at boundaryIdx.
 	if boundaryIdx > startIdx {
 		runParallelSlice(ctx, cfg, st, calls, startIdx, boundaryIdx, outs)
+		if endIdx := findFirstEndRun(outs, startIdx, boundaryIdx); endIdx >= 0 {
+			return batchAction{FailedCode: "policy_denied", FailedMsg: outs[endIdx].Err}
+		}
 		if midIdx := findFirstMidCallSuspend(outs, startIdx, boundaryIdx); midIdx >= 0 {
 			return buildMidCallSuspendAction(outs, midIdx)
 		}
@@ -78,6 +85,16 @@ func handleInteractivePrefix(ctx context.Context, cfg Config, st *turnState, cal
 		return executeToolBatch(ctx, cfg, st, calls, boundaryIdx+1, outs)
 	}
 	return batchAction{Outcomes: outs}
+}
+
+// findFirstEndRun returns the lowest index in [start, end) whose outcome demands immediate turn termination.
+func findFirstEndRun(outs []toolOutcome, start, end int) int {
+	for i := start; i < end; i++ {
+		if outs[i].EndRun {
+			return i
+		}
+	}
+	return -1
 }
 
 // findFirstMidCallSuspend returns the lowest index in [start, end) whose tool result requested suspension.
@@ -285,7 +302,7 @@ func trySyncClientTool(ctx context.Context, cfg Config, st *turnState, tc llm.To
 			return true, toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: err.Error()}, Err: err.Error()}, nil, "", ""
 		}
 	}
-	contID := fmt.Sprintf("ct_%s_%s", st.runID, tc.ID)
+	contID := formatContinuationID("ct", st.runID, tc.ID)
 	payload := map[string]any{
 		"tool_name": tc.Name,
 		"call_id":   tc.ID,
@@ -332,7 +349,7 @@ func trySyncApproval(ctx context.Context, cfg Config, st *turnState, tc llm.Tool
 			return true, toolOutcome{}, nil, "approval_error", err.Error()
 		}
 	}
-	contID := fmt.Sprintf("apr_%s_%s", st.runID, tc.ID)
+	contID := formatContinuationID("apr", st.runID, tc.ID)
 	payload := map[string]any{
 		"tool_name":     tc.Name,
 		"call_id":       tc.ID,
@@ -445,9 +462,9 @@ func executeBoundOrCallbackTool(ctx context.Context, cfg Config, st *turnState, 
 	})
 	defer span.End()
 
-	// Block calls to tools hidden or disallowed by before_model even if the model hallucinates them.
+	// Block calls to tools hidden or disallowed by before_model, still honoring before_tool end_run hard-stops.
 	if visErr := checkStepToolVisibility(st, tc.Name); visErr != "" {
-		return blockedToolOutcome(span, tc, visErr)
+		return blockHiddenOrEndRun(spanCtx, span, cfg, st, tc, visErr)
 	}
 	binding, bound := cfg.Tools[tc.Name]
 	// Reject unauthorized tool calls at execution time even if hallucinated despite schema filtering.
@@ -467,7 +484,7 @@ func executeBoundOrCallbackTool(ctx context.Context, cfg Config, st *turnState, 
 	before := runBeforeToolHook(spanCtx, cfg, st, tc)
 	// Do not fire on_tool_error when before_tool intentionally blocks a tool call.
 	if before.errMsg != "" {
-		return blockedToolOutcome(span, before.call, before.errMsg)
+		return blockedOutcomeForAction(span, before.call, before.errMsg, before.endRun)
 	}
 	if before.shortCircuit != nil {
 		return shortCircuitOutcome(before)
@@ -520,6 +537,34 @@ func blockedToolOutcome(span contract.TelemetrySpan, tc llm.ToolCall, errMsg str
 	return toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: errMsg}, Err: errMsg}
 }
 
+// blockHiddenOrEndRun checks before_tool for end_run hard-stops on hidden tools before falling back to visErr.
+func blockHiddenOrEndRun(ctx context.Context, span contract.TelemetrySpan, cfg Config, st *turnState, tc llm.ToolCall, visErr string) toolOutcome {
+	// Still evaluate before_tool so declarative on_deny=end_run rules terminate immediately even when hidden.
+	if before := runBeforeToolHook(ctx, cfg, st, tc); before.endRun {
+		return blockedOutcomeForAction(span, tc, before.errMsg, true)
+	}
+	return blockedToolOutcome(span, tc, visErr)
+}
+
+// blockedOutcomeForAction returns a hard-stop or soft-denial blocked outcome without firing on_tool_error.
+func blockedOutcomeForAction(span contract.TelemetrySpan, tc llm.ToolCall, errMsg string, endRun bool) toolOutcome {
+	out := blockedToolOutcome(span, tc, errMsg)
+	// Promote to EndRun only when the blocking rule explicitly requested end_run termination.
+	if endRun {
+		out.EndRun = true
+	}
+	return out
+}
+
+// isEndRunPayload reports whether a hook denial payload explicitly requests hard turn termination.
+func isEndRunPayload(payload map[string]any) bool {
+	if len(payload) == 0 {
+		return false
+	}
+	raw, ok := payload["on_deny"]
+	return ok && strings.EqualFold(strings.TrimSpace(fmt.Sprint(raw)), "end_run")
+}
+
 // maybeDurableReplay returns a cached durable journal result when a matching replay entry exists.
 func maybeDurableReplay(ctx context.Context, span contract.TelemetrySpan, cfg Config, sessionID, jKey string, isDurable bool) (contract.ToolCallResult, bool) {
 	if !isDurable {
@@ -555,6 +600,7 @@ func failToolOutcome(ctx context.Context, span contract.TelemetrySpan, cfg Confi
 type beforeToolAction struct {
 	call             llm.ToolCall
 	errMsg           string
+	endRun           bool
 	shortCircuit     *contract.ToolCallResult
 	stateDelta       map[string]any
 	serverState      map[string]any
@@ -573,6 +619,7 @@ func runBeforeToolHook(ctx context.Context, cfg Config, st *turnState, tc llm.To
 	})
 	if err != nil || resp.Error != "" {
 		action.errMsg = hookErrorMessage(resp, err)
+		action.endRun = isEndRunPayload(resp.Payload)
 		return action
 	}
 	action.stateDelta = cloneMap(resp.StateDelta)
@@ -967,4 +1014,46 @@ func formatToolOutput(res contract.ToolCallResult) string {
 		return fmt.Sprint(res.Output)
 	}
 	return string(raw)
+}
+
+// formatContinuationID constructs a bounded URL-safe [A-Za-z0-9_-] continuation identifier from prefix, runID, and callID.
+func formatContinuationID(prefix, runID, callID string) string {
+	safeRun := sanitizeURLToken(runID)
+	safeCall := sanitizeURLToken(callID)
+	// Fall back to a deterministic digest token when the provider omitted or produced an empty call ID.
+	if safeCall == "" {
+		sum := sha256.Sum256([]byte(callID))
+		safeCall = hex.EncodeToString(sum[:6])
+	}
+	combined := fmt.Sprintf("%s_%s_%s", prefix, safeRun, safeCall)
+	// Bound continuation IDs under 190 bytes with a collision-resistant hash suffix for strict proxy path limits.
+	if len(combined) > 190 {
+		sum := sha256.Sum256([]byte(prefix + ":" + runID + ":" + callID))
+		return combined[:176] + "_" + hex.EncodeToString(sum[:6])
+	}
+	return combined
+}
+
+// sanitizeURLToken retains [A-Za-z0-9_-] characters verbatim and normalizes all other runes to underscores.
+func sanitizeURLToken(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		// Keep URL-path-safe ASCII identifier characters unchanged so standard OpenAI/UUID IDs remain identical.
+		if isURLSafeIdentifierRune(r) {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
+}
+
+// isURLSafeIdentifierRune reports whether r is an ASCII letter, digit, underscore, or hyphen.
+func isURLSafeIdentifierRune(r rune) bool {
+	// Accept uppercase and lowercase ASCII letters.
+	if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+		return true
+	}
+	return (r >= '0' && r <= '9') || r == '_' || r == '-'
 }

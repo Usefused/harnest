@@ -13,6 +13,7 @@ import (
 //go:embed harnest/agent.go harnest/app.go harnest/app_description.go harnest/bridge.go harnest/bridge_stores.go harnest/extension.go harnest/folder_units.go
 //go:embed harnest/graph.go harnest/ir.go harnest/lifecycle.go harnest/lifecycle_dispatch.go harnest/model.go
 //go:embed harnest/model_stream.go harnest/parity.go harnest/providers.go harnest/remote_a2a.go harnest/schema.go harnest/tools.go harnest/unit_runner.go harnest/unit_runner_callbacks.go
+//go:embed pack/pack.go pack/plan.go pack/runner.go
 var files embed.FS
 
 // ExtractTo writes the embedded Fused Go SDK files (go.mod, unit/*.go, and harnest/*.go) into dst.

@@ -7,11 +7,12 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
 
-from unit import RetryableError, Suspension, UnitContext, UnitDefinition, build_app_description
+from unit import HostError, ResumeDecision, RetryableError, Suspension, UnitContext, UnitDefinition, build_app_description
 from unit.app import Agent, Graph, get_app_registry
 from unit.loader import _coerce_unit_object
 from unit.protocol import _call_maybe_async, _unit_descriptor
 
+from .governance import ApprovalHandler, GovernanceCore
 from .sidecar import EventCallback, SidecarClient
 
 
@@ -44,6 +45,41 @@ class RunResult:
         )
 
 
+def _wrap_suspended(susp: Suspension) -> dict[str, Any]:
+    """Serialize a unit Suspension into a SidecarProtocol ReverseReply suspended frame."""
+    state = susp.state if isinstance(susp.state, dict) else {"value": susp.state}
+    return {"ok": True, "suspended": {"message": susp.message, "state": state}}
+
+
+class _EmbeddedHostInvoker:
+    """Bridges UnitContext reverse host calls (state, memory, journal, credentials) to `loop.host_call`."""
+
+    def __init__(self, client: SidecarClient, *, run_id: str, call_id: str, session_id: str) -> None:
+        self._client = client
+        self._run_id = run_id
+        self._call_id = call_id
+        self._session_id = session_id
+
+    async def invoke_host(self, request_id: str, op: str, args: dict[str, Any]) -> Any:
+        """Forward one protocol v1 host helper op through the sidecar multiplexer."""
+        _ = request_id
+        reply = await self._client.request(
+            "loop.host_call",
+            {
+                "run_id": self._run_id,
+                "call_id": self._call_id,
+                "session_id": self._session_id,
+                "op": op,
+                "args": dict(args or {}),
+            },
+        )
+        if not isinstance(reply, dict) or not reply.get("ok"):
+            err_msg = str((reply or {}).get("error_message") or f"host op {op!r} failed") if isinstance(reply, dict) else f"host op {op!r} failed"
+            err_kind = str((reply or {}).get("error_kind") or "error") if isinstance(reply, dict) else "error"
+            raise HostError(err_msg, kind=err_kind, op=op)
+        return reply.get("value")
+
+
 def _collect_units_and_handlers() -> tuple[list[dict[str, Any]], dict[str, UnitDefinition]]:
     """Convert all registered in-memory UnitDefinitions into descriptors and live callable units."""
     registry = get_app_registry()
@@ -59,25 +95,164 @@ def _collect_units_and_handlers() -> tuple[list[dict[str, Any]], dict[str, UnitD
     return descriptors, handlers
 
 
+def detect_target_framework(target: Any) -> str:
+    """Detect whether target is a native Harnest Agent/Graph, an ADK object, or a LangGraph graph."""
+    if isinstance(target, (Agent, Graph)):
+        return "harnest"
+    for cls in type(target).__mro__:
+        mod = getattr(cls, "__module__", "") or ""
+        # Match google.adk types strictly by module prefix without eagerly importing google-adk.
+        if mod.startswith("google.adk"):
+            return "adk"
+        # Match langgraph types strictly by module prefix without eagerly importing langgraph.
+        if mod.startswith("langgraph"):
+            return "langgraph"
+    # Duck-typed fallbacks for unit tests or thin framework wrappers.
+    if isinstance(getattr(target, "plugins", None), list):
+        return "adk"
+    if callable(getattr(target, "ainvoke", None)) or callable(getattr(target, "compile", None)):
+        return "langgraph"
+    raise TypeError(
+        f"Expected a Harnest Agent/Graph, ADK App/Runner/BaseAgent, or LangGraph StateGraph/CompiledStateGraph, got {type(target).__name__}"
+    )
+
+
+def govern(
+    target: Any,
+    *,
+    pack: str | os.PathLike[str] | list[str | os.PathLike[str]] | None = None,
+    approval_handler: ApprovalHandler | None = None,
+    expose_pack_tools: bool = True,
+    binary: str | None = None,
+) -> Any:
+    """Attach Fused Pack governance via `harnest sidecar` to an existing ADK or LangGraph object."""
+    framework = detect_target_framework(target)
+    if framework == "adk":
+        from . import adk as _adk_mod
+
+        return _adk_mod.govern(
+            target,
+            pack=pack,
+            approval_handler=approval_handler,
+            expose_pack_tools=expose_pack_tools,
+            binary=binary,
+        )
+    if framework == "langgraph":
+        from . import langgraph as _lg_mod
+
+        return _lg_mod.govern(
+            target,
+            pack=pack,
+            approval_handler=approval_handler,
+            expose_pack_tools=expose_pack_tools,
+            binary=binary,
+        )
+    raise TypeError("Use Runtime(agent, pack=...) for native Harnest Agents and Graphs.")
+
+
+def _extract_adk_event_text(event: Any) -> str:
+    """Extract visible non-thought text from an ADK Event."""
+    parts = getattr(getattr(event, "content", None), "parts", None) or []
+    chunks = [str(p.text) for p in parts if getattr(p, "text", None) and not bool(getattr(p, "thought", False))]
+    if chunks:
+        return "".join(chunks)
+    return str(getattr(event, "text", "") or "")
+
+
+def _extract_langgraph_text(output: Any) -> str:
+    """Extract final assistant message text from a LangGraph invoke output dict when present."""
+    if isinstance(output, str):
+        return output
+    if isinstance(output, dict):
+        messages = output.get("messages")
+        if isinstance(messages, list) and messages:
+            last = messages[-1]
+            content = getattr(last, "content", None)
+            if isinstance(content, str):
+                return content
+            if isinstance(last, dict) and isinstance(last.get("content"), str):
+                return last["content"]
+    return ""
+
+
 class Runtime:
-    """Runs a native Harnest Agent or Graph inside `harnest sidecar` while keeping closures live in Python."""
+    """Unified runtime for native Harnest Agents/Graphs and governed existing ADK/LangGraph apps."""
 
     def __init__(
         self,
-        app_root: Agent | Graph,
+        app_root: Any,
         *,
         pack: str | os.PathLike[str] | list[str | os.PathLike[str]] | None = None,
+        approval_handler: ApprovalHandler | None = None,
+        expose_pack_tools: bool = True,
         binary: str | None = None,
         cwd: str | os.PathLike[str] | None = None,
         env: dict[str, str] | None = None,
     ) -> None:
-        if not isinstance(app_root, (Agent, Graph)):
-            raise TypeError(f"Runtime requires a Harnest Agent or Graph, got {type(app_root).__name__}")
+        framework = detect_target_framework(app_root)
+        self._framework = framework
         self._app_root = app_root
-        self._client = SidecarClient(pack=pack, binary=binary, cwd=cwd, env=env, on_call=self._handle_reverse_call)
         self._handlers: dict[str, UnitDefinition] = {}
         self._initialized = False
         self._init_loop: asyncio.AbstractEventLoop | None = None
+        self._governed: Any = None
+        self._core: GovernanceCore | None = None
+        self._adk_runner: Any = None
+        self._owned_adk_runner = False
+        self._compiled_graph: Any = None
+        self._adk_sessions: set[tuple[str, str]] = set()
+
+        # Delegate existing ADK/LangGraph targets directly to govern() so Runtime and govern share one code path.
+        if framework in ("adk", "langgraph"):
+            self._governed = govern(
+                app_root,
+                pack=pack,
+                approval_handler=approval_handler,
+                expose_pack_tools=expose_pack_tools,
+                binary=binary,
+            )
+            if framework == "adk":
+                from . import adk as _adk_mod
+
+                self._core = _adk_mod.extract_core(self._governed)
+            else:
+                self._core = getattr(self._governed, "core", None)
+            if self._core is None:
+                raise RuntimeError(f"govern() did not attach GovernanceCore to {framework} target")
+            self._client = self._core.client
+            return
+
+        self._client = SidecarClient(pack=pack, binary=binary, cwd=cwd, env=env, on_call=self._handle_reverse_call)
+
+    @property
+    def framework(self) -> str:
+        """Return 'harnest', 'adk', or 'langgraph'."""
+        return self._framework
+
+    @property
+    def governed(self) -> Any:
+        """Return the governed ADK/LangGraph target (or the native Agent/Graph for Harnest)."""
+        return self._governed if self._governed is not None else self._app_root
+
+    @property
+    def target(self) -> Any:
+        """Alias for governed."""
+        return self.governed
+
+    @property
+    def app(self) -> Any:
+        """Alias for governed (ergonomic for ADK callers)."""
+        return self.governed
+
+    @property
+    def graph(self) -> Any:
+        """Alias for governed (ergonomic for LangGraph callers)."""
+        return self.governed
+
+    @property
+    def core(self) -> GovernanceCore | None:
+        """Return the attached GovernanceCore when governing an existing ADK or LangGraph object."""
+        return self._core
 
     @property
     def client(self) -> SidecarClient:
@@ -92,10 +267,31 @@ class Runtime:
         await self.close()
 
     async def start(self) -> dict[str, Any]:
-        """Start the sidecar subprocess and initialize the embedded Go loop runtime once per event loop."""
+        """Start the sidecar subprocess and initialize the embedded Go loop or framework governance handshake."""
         loop = asyncio.get_running_loop()
         if self._initialized and self._init_loop is loop:
             return {}
+        if self._framework in ("adk", "langgraph"):
+            assert self._core is not None
+            hello = await self._core.hello(refresh=True)
+            # Eagerly apply any stamped-binary packs on start() so package checks fail fast before first user turn.
+            if self._framework == "adk":
+                from . import adk as _adk_mod
+
+                new_plugins = _adk_mod._load_unseen_sidecar_adk_plugins(self._core, hello)
+                if new_plugins and isinstance(getattr(self._governed, "plugins", None), list):
+                    existing = list(self._governed.plugins)
+                    harnest_plugin = next((p for p in existing if isinstance(p, _adk_mod.HarnestPlugin)), None)
+                    if harnest_plugin is not None:
+                        harnest_plugin.register_pinned_plugins(new_plugins)
+                        pinned = harnest_plugin.pinned_plugins
+                        pinned_ids = {id(p) for p in pinned}
+                        self._governed.plugins = [*pinned, *[p for p in existing if id(p) not in pinned_ids]]
+            else:
+                await self._governed._ensure_sidecar_packs_applied()
+            self._initialized = True
+            self._init_loop = loop
+            return hello if isinstance(hello, dict) else {}
         await self._client.start()
         descriptors, handlers = _collect_units_and_handlers()
         app_desc = build_app_description(self._app_root)
@@ -111,10 +307,16 @@ class Runtime:
         *,
         session_id: str = "",
         run_id: str = "",
+        user_id: str = "user",
+        config: dict[str, Any] | None = None,
         on_event: EventCallback | None = None,
     ) -> RunResult:
-        """Execute one embedded loop turn and return its terminal RunResult."""
+        """Execute one turn on the embedded Go loop, governed ADK app/runner, or governed LangGraph graph."""
         await self.start()
+        if self._framework == "adk":
+            return await self._run_adk(input, session_id=session_id, user_id=user_id, on_event=on_event)
+        if self._framework == "langgraph":
+            return await self._run_langgraph(input, session_id=session_id, config=config)
         raw = await self._client.request(
             "loop.run",
             {
@@ -126,6 +328,68 @@ class Runtime:
             on_event=on_event,
         )
         return RunResult.from_wire(raw)
+
+    async def _run_adk(
+        self,
+        input: Any,
+        *,
+        session_id: str = "",
+        user_id: str = "user",
+        on_event: EventCallback | None = None,
+    ) -> RunResult:
+        """Execute one governed ADK turn through the caller's Runner or a cached InMemoryRunner."""
+        from google.adk.runners import InMemoryRunner  # type: ignore[import-not-found]
+        from google.genai import types as genai_types  # type: ignore[import-not-found]
+
+        if self._adk_runner is None:
+            if hasattr(self._governed, "run_async") and hasattr(self._governed, "session_service"):
+                self._adk_runner = self._governed
+                self._owned_adk_runner = False
+            else:
+                self._adk_runner = InMemoryRunner(app=self._governed)
+                self._owned_adk_runner = True
+        sid = session_id or "default"
+        sess_key = (user_id, sid)
+        if sess_key not in self._adk_sessions:
+            app_name = str(getattr(self._adk_runner, "app_name", "") or getattr(self._governed, "name", "") or "adk-app")
+            existing = await self._adk_runner.session_service.get_session(app_name=app_name, user_id=user_id, session_id=sid)
+            if existing is None:
+                await self._adk_runner.session_service.create_session(app_name=app_name, user_id=user_id, session_id=sid)
+            self._adk_sessions.add(sess_key)
+        msg = genai_types.Content(role="user", parts=[genai_types.Part(text=str(input))]) if isinstance(input, str) else input
+        text_parts: list[str] = []
+        async for ev in self._adk_runner.run_async(user_id=user_id, session_id=sid, new_message=msg):
+            if on_event is not None:
+                res = on_event(ev)
+                if asyncio.iscoroutine(res):
+                    await res
+            chunk = _extract_adk_event_text(ev)
+            if chunk:
+                text_parts.append(chunk)
+        return RunResult(status="done", text="".join(text_parts))
+
+    async def _run_langgraph(
+        self,
+        input: Any,
+        *,
+        session_id: str = "",
+        config: dict[str, Any] | None = None,
+    ) -> RunResult:
+        """Execute one governed LangGraph turn on the compiled graph."""
+        if self._compiled_graph is None:
+            self._compiled_graph = (
+                self._governed.compile()
+                if hasattr(self._governed, "compile") and not hasattr(self._governed, "ainvoke")
+                else self._governed
+            )
+        merged_cfg = dict(config or {})
+        if session_id:
+            configurable = dict(merged_cfg.get("configurable") or {})
+            configurable.setdefault("thread_id", session_id)
+            merged_cfg["configurable"] = configurable
+        payload = {"messages": [("user", input)]} if isinstance(input, str) else input
+        output = await self._compiled_graph.ainvoke(payload, config=merged_cfg or None)
+        return RunResult(status="done", text=_extract_langgraph_text(output), output=output)
 
     async def stream(
         self,
@@ -184,36 +448,66 @@ class Runtime:
         return RunResult.from_wire(raw)
 
     async def close(self) -> None:
-        """Close the embedded sidecar runtime."""
+        """Close the embedded sidecar runtime and any owned ADK runner."""
         self._initialized = False
         self._init_loop = None
+        if self._owned_adk_runner and self._adk_runner is not None and hasattr(self._adk_runner, "close"):
+            try:
+                res = self._adk_runner.close()
+                if asyncio.iscoroutine(res):
+                    await res
+            except Exception:
+                pass
         await self._client.close()
 
     async def _handle_reverse_call(self, call: dict[str, Any]) -> dict[str, Any]:
-        """Dispatch a Go sidecar reverse unit.invoke call to the live in-memory Python closure."""
+        """Dispatch a Go sidecar reverse unit.invoke or unit.resume call to the live in-memory Python closure."""
         unit_name = str(call.get("unit") or "")
         unit_def = self._handlers.get(unit_name)
         if unit_def is None or unit_def.run is None:
             return {"ok": False, "error": {"message": f"unknown embedded unit {unit_name!r}"}}
         meta = call.get("context") if isinstance(call.get("context"), dict) else {}
+        run_id = str(meta.get("run_id") or "")
+        call_id = str(meta.get("call_id") or "")
+        session_id = str(meta.get("session_id") or "")
+        host = _EmbeddedHostInvoker(self._client, run_id=run_id, call_id=call_id, session_id=session_id)
         ctx = UnitContext(
             unit=unit_name,
-            request_id=str(meta.get("run_id") or meta.get("call_id") or "embedded"),
-            invocation_id=str(meta.get("run_id") or ""),
-            call_id=str(meta.get("call_id") or ""),
-            session_id=str(meta.get("session_id") or ""),
+            request_id=run_id or call_id or "embedded",
+            invocation_id=run_id,
+            call_id=call_id,
+            session_id=session_id,
             framework="harnest",
-            host=None,
+            host=host,
+            loop=asyncio.get_running_loop(),
         )
         raw_input = call.get("input") if isinstance(call.get("input"), dict) else {}
         try:
-            out = await _call_maybe_async(unit_def.run, ctx, raw_input)
+            if call.get("op") == "unit.resume":
+                decision = ResumeDecision(
+                    approved=bool(raw_input.get("approved")),
+                    reason=str(raw_input.get("reason") or ""),
+                    state=raw_input.get("state"),
+                )
+                # Invoke the author's on_resume handler when declared; otherwise apply default approval/denial semantics.
+                if unit_def.on_resume is not None:
+                    out = await _call_maybe_async(unit_def.on_resume, ctx, decision)
+                elif decision.approved:
+                    out = {"approved": True, "state": decision.state}
+                else:
+                    return {"ok": False, "error": {"message": decision.reason or "tool approval denied"}}
+            else:
+                out = await _call_maybe_async(unit_def.run, ctx, raw_input)
         except Suspension as susp:
-            return {"ok": True, "suspended": {"message": susp.message, "state": susp.state if isinstance(susp.state, dict) else {"value": susp.state}}}
+            return _wrap_suspended(susp)
         except RetryableError as exc:
             return {"ok": False, "error": {"message": str(exc), "retryable": True}}
         except Exception as exc:
             return {"ok": False, "error": {"message": str(exc) or type(exc).__name__}}
         if isinstance(out, Suspension):
-            return {"ok": True, "suspended": {"message": out.message, "state": out.state if isinstance(out.state, dict) else {"value": out.state}}}
-        return {"ok": True, "output": out}
+            return _wrap_suspended(out)
+        reply: dict[str, Any] = {"ok": True, "output": out}
+        # Forward deferred task effects recorded during execution or resume.
+        if ctx.effects:
+            reply["effects"] = list(ctx.effects)
+        return reply

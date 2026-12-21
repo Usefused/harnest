@@ -6,6 +6,8 @@ only when explicitly imported so core `harnest` keeps zero third-party dependenc
 
 from __future__ import annotations
 
+from typing import Any
+
 from unit import (
     END,
     LIFECYCLE_PHASES,
@@ -47,8 +49,17 @@ from .governance import (
     GovernanceCore,
     PolicyDeniedError,
 )
-from .runtime import RunResult, Runtime
+from .runtime import RunResult, Runtime, govern
 from .sidecar import SidecarClient, SidecarError, resolve_sidecar_binary
+
+
+def __getattr__(name: str) -> Any:
+    """Lazy-load optional pack.py helpers so native-only bundles without pack.py import cleanly."""
+    if name in ("GovernancePack", "Pack", "PackContext"):
+        from . import pack as _pack_mod
+
+        return getattr(_pack_mod, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __all__ = [
     "Agent",
@@ -60,6 +71,7 @@ __all__ = [
     "CredentialsProxy",
     "END",
     "GovernanceCore",
+    "GovernancePack",
     "Graph",
     "HostError",
     "JournalProxy",
@@ -67,6 +79,8 @@ __all__ = [
     "MCPHandle",
     "MemoryProxy",
     "Model",
+    "Pack",
+    "PackContext",
     "PolicyDeniedError",
     "REDACTED_CREDENTIAL_VALUE",
     "RetryableError",
@@ -84,6 +98,7 @@ __all__ = [
     "UnitDefinition",
     "build_app_description",
     "cron",
+    "govern",
     "hook",
     "lifecycle",
     "reset_app_registry",

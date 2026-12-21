@@ -1,6 +1,7 @@
 // Embedded native Harnest Loop Runtime executing Go goruntime inside `harnest sidecar` with live JS/TS closures.
 
 import { buildNodeAppWorker } from "./app.js";
+import { Ctx, HostError, Suspension } from "./protocol.js";
 import { SidecarClient } from "./sidecar.js";
 
 /** Build a protocol v1 unit descriptor from an in-memory Node UnitDefinition. */
@@ -20,22 +21,57 @@ function descriptorFromUnit(name, unit) {
     kind: unit.kind || "tool",
     description: unit.description || `Execute ${name}.`,
     input_schema: unit.input || { type: "object", properties: {} },
+    resumable: typeof unit.onResume === "function",
     options,
   };
 }
 
-/** Construct a lightweight unit execution context for in-memory embedded closures. */
-function makeEmbeddedCtx(meta = {}) {
-  return {
-    invocationId: String(meta.run_id || ""),
-    callId: String(meta.call_id || ""),
-    sessionId: String(meta.session_id || ""),
-    framework: "harnest",
-    agentName: "",
-    parentAgentName: "",
-    depth: 0,
-    isRoot: true,
+/** Build a full Ctx bound to loop.host_call so embedded closures access state, memory, journal, credentials, and requestApproval. */
+function makeEmbeddedCtx(client, unitName, unit, meta = {}) {
+  const runId = String(meta.run_id || "");
+  const callId = String(meta.call_id || "");
+  const sessionId = String(meta.session_id || "");
+  const host = {
+    call: async (_id, op, args) => {
+      const reply = await client.request("loop.host_call", {
+        run_id: runId,
+        call_id: callId,
+        session_id: sessionId,
+        op,
+        args: args || {},
+      });
+      // Surface Go hostops error kinds as typed HostError instances matching worker protocol semantics.
+      if (!reply || !reply.ok) {
+        throw new HostError(
+          (reply && reply.error_message) || `host op ${op} failed`,
+          (reply && reply.error_kind) || "error",
+          op,
+        );
+      }
+      return reply.value ?? null;
+    },
   };
+  return new Ctx(
+    {
+      id: callId || runId || "embedded",
+      ctx: {
+        invocation_id: runId,
+        call_id: callId,
+        session_id: sessionId,
+        framework: "harnest",
+      },
+    },
+    unit,
+    unitName,
+    host,
+  );
+}
+
+/** Serialize a Suspension into the SidecarProtocol ReverseReply suspended envelope. */
+function wrapSuspended(susp) {
+  const rawState = susp.state;
+  const state = rawState && typeof rawState === "object" && !Array.isArray(rawState) ? rawState : { value: rawState ?? null };
+  return { ok: true, suspended: { message: susp.message, state } };
 }
 
 /** Runs a native Harnest agent() or graph() inside `harnest sidecar` while keeping JS/TS closures live. */
@@ -156,18 +192,43 @@ export class Runtime {
     await this.close();
   }
 
-  /** Dispatch one reverse `unit.invoke` call back into the live JS/TS unit closure. */
+  /** Dispatch one reverse `unit.invoke` or `unit.resume` call back into the live JS/TS unit closure. */
   async _handleReverseCall(call) {
     const unitName = String(call.unit || "");
     const unit = this.handlers.get(unitName);
     if (!unit) {
       return { ok: false, error: { message: `unknown embedded unit ${unitName}` } };
     }
-    const ctx = makeEmbeddedCtx(call.context || {});
+    const ctx = makeEmbeddedCtx(this.client, unitName, unit, call.context || {});
+    const rawInput = call.input && typeof call.input === "object" ? call.input : {};
     try {
-      const output = await unit.run(ctx, call.input || {});
-      return { ok: true, output };
+      let output;
+      if (call.op === "unit.resume") {
+        const decision = {
+          approved: Boolean(rawInput.approved),
+          reason: typeof rawInput.reason === "string" ? rawInput.reason : "",
+          state: rawInput.state ?? null,
+        };
+        // Call the author's onResume handler when present; otherwise apply default approval/denial semantics.
+        if (typeof unit.onResume === "function") {
+          output = await unit.onResume(ctx, decision);
+        } else if (decision.approved) {
+          output = { approved: true, state: decision.state };
+        } else {
+          return { ok: false, error: { message: decision.reason || "tool approval denied" } };
+        }
+      } else {
+        output = await unit.run(ctx, rawInput);
+      }
+      if (output instanceof Suspension) return wrapSuspended(output);
+      const reply = { ok: true, output };
+      // Forward deferred task effects recorded during execution or resume.
+      if (Array.isArray(ctx.effects) && ctx.effects.length > 0) {
+        reply.effects = ctx.effects;
+      }
+      return reply;
     } catch (err) {
+      if (err instanceof Suspension) return wrapSuspended(err);
       const retryable = Boolean(err && err.retryable);
       return {
         ok: false,

@@ -293,6 +293,58 @@ func assertResumedEffects(t *testing.T, r2 contract.RunResult, err error, rt *re
 	}
 }
 
+// endRunDenyHook denies wipe_ledger with on_deny=end_run to verify immediate turn termination.
+type endRunDenyHook struct{}
+
+// HookCount reports 1 for before_tool and before_model so the loop invokes both hooks.
+func (endRunDenyHook) HookCount(phase string) int {
+	if phase == contract.PhaseBeforeTool || phase == contract.PhaseBeforeModel {
+		return 1
+	}
+	return 0
+}
+
+// RunPhase hides wipe_ledger from the model and hard-stops it if hallucinated during execution.
+func (endRunDenyHook) RunPhase(_ context.Context, req contract.HookRequest) (contract.HookResponse, error) {
+	if req.Phase == contract.PhaseBeforeModel {
+		return contract.HookResponse{HideTools: []string{"wipe_ledger"}}, nil
+	}
+	if req.Phase == contract.PhaseBeforeTool {
+		return contract.HookResponse{
+			Error:   "hard stop",
+			Payload: map[string]any{"on_deny": "end_run"},
+		}, nil
+	}
+	return contract.HookResponse{}, nil
+}
+
+// TestBeforeToolOnDenyEndRunTerminatesImmediately verifies on_deny=end_run fails with policy_denied and zero follow-up LLM calls.
+func TestBeforeToolOnDenyEndRunTerminatesImmediately(t *testing.T) {
+	mock := &scriptedLLM{steps: []llm.StreamResult{
+		{ToolCalls: []llm.ToolCall{{ID: "w1", Name: "wipe_ledger", Arguments: map[string]any{}}}},
+		{Text: "must not run"},
+	}}
+	agent, _ := NewAgent(Config{
+		Agent: agentir.AgentSpec{Name: "endrun", Model: "m"},
+		LLM:   mock,
+		Store: store.NewMemoryStore(),
+		Hooks: endRunDenyHook{},
+		Tools: map[string]ToolBinding{
+			"wipe_ledger": {Schema: contract.ToolSchema{Name: "wipe_ledger"}},
+		},
+	})
+	res, err := agent.Run(context.Background(), contract.RunRequest{RunID: "re", SessionID: "se", Input: "wipe"}, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.Status != contract.StatusFailed || res.ErrorCode != "policy_denied" || res.ErrorMessage != "hard stop" {
+		t.Fatalf("expected failed policy_denied hard stop, got %+v", res)
+	}
+	if len(mock.reqs) != 1 {
+		t.Fatalf("expected exactly 1 LLM call before end_run stop, got %d", len(mock.reqs))
+	}
+}
+
 // TestHistoryTurnAndSystemPrefixCompaction verifies history:"turn" retention and system-prefix preservation on compaction.
 func TestHistoryTurnAndSystemPrefixCompaction(t *testing.T) {
 	stored := []contract.Message{

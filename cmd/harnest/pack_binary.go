@@ -16,6 +16,7 @@ import (
 
 	"harnest.dev/harnest/internal/agentpack"
 	"harnest.dev/harnest/internal/packbinary"
+	"harnest.dev/harnest/internal/packengine"
 )
 
 const (
@@ -96,7 +97,7 @@ func packBinaryCacheRoot(sys system) (string, error) {
 	return sys.userCacheDir()
 }
 
-// registerEmbeddedPackCommands rebrands the root CLI when running as a stamped pack binary.
+// registerEmbeddedPackCommands rebrands the root CLI and attaches custom pack.go commands.
 func (a *application) registerEmbeddedPackCommands(root *cobra.Command) {
 	if a.embeddedPack == nil {
 		return
@@ -107,6 +108,37 @@ func (a *application) registerEmbeddedPackCommands(root *cobra.Command) {
 		root.Short = manifest.Title
 	}
 	root.Version = fmt.Sprintf("%s (harnest %s)", manifest.Version, a.version)
+	for _, entry := range manifest.Commands {
+		// Never shadow reserved built-in Harnest subcommands even if a tampered manifest requests it.
+		if reservedRootCommands[entry.Name] {
+			continue
+		}
+		root.AddCommand(a.newEmbeddedPackSubcommand(entry))
+	}
+}
+
+// newEmbeddedPackSubcommand wraps one custom pack.go command for direct execution on a branded CLI binary.
+func (a *application) newEmbeddedPackSubcommand(entry packbinary.CommandEntry) *cobra.Command {
+	help := entry.Help
+	if help == "" {
+		help = fmt.Sprintf("Run %s command", entry.Name)
+	}
+	return &cobra.Command{
+		Use:                entry.Name,
+		Short:              help,
+		DisableFlagParsing: true,
+		RunE: func(command *cobra.Command, args []string) error {
+			return packengine.RunCommand(
+				command.Context(),
+				a.embeddedPack.PackDir(),
+				entry.Name,
+				args,
+				command.InOrStdin(),
+				command.OutOrStdout(),
+				command.ErrOrStderr(),
+			)
+		},
+	}
 }
 
 // prependEmbeddedPack attaches the embedded pack folder once ahead of explicit --pack flags.

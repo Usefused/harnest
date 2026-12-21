@@ -133,7 +133,7 @@ const NO_HOST = {
   call: (_id, op) => Promise.reject(new HostError("this program is not connected to Harnest", "unavailable", op)),
 };
 
-class Suspension {
+export class Suspension {
   constructor(message, state) {
     this.message = String(message);
     this.state = state === undefined ? null : state;
@@ -141,7 +141,7 @@ class Suspension {
 }
 
 /** Ctx carries one call's identity, deadline, and requested effects. */
-class Ctx {
+export class Ctx {
   #host;
   #id;
   #deadline;

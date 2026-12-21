@@ -7,6 +7,7 @@ import atexit
 import json
 import os
 import shutil
+import sys
 import weakref
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -126,10 +127,13 @@ class SidecarClient:
     async def start(self) -> None:
         """Spawn the Go sidecar subprocess lazily on the active asyncio event loop."""
         loop = asyncio.get_running_loop()
-        # Reset stale state when the caller runs inside a new event loop (e.g., across pytest cases).
-        if self._loop is not loop:
+        # Reset stale state only when no loop was bound yet or the prior event loop has closed.
+        if self._loop is None or self._loop.is_closed():
             self._kill_process_sync()
             self._reset_loop_state(loop)
+        elif self._loop is not loop:
+            # Never terminate an active sidecar owned by another running event loop (e.g., worker threads).
+            raise SidecarError("cross_loop_call", "SidecarClient is bound to another active event loop")
         assert self._start_lock is not None
         async with self._start_lock:
             if self._proc is not None and self._proc.returncode is None:
@@ -157,10 +161,13 @@ class SidecarClient:
             args.extend(["--pack", p])
         if self._cwd:
             args.extend(["--cwd", self._cwd])
-        proc_env = None
+        proc_env = dict(os.environ)
         # Merge caller env overrides onto the inherited process environment when specified.
         if self._env is not None:
-            proc_env = {**os.environ, **self._env}
+            proc_env.update(self._env)
+        # Default HARNEST_PYTHON to this interpreter so Go pyunit pack hooks resolve the active venv's `unit` package.
+        if not str(proc_env.get("HARNEST_PYTHON") or "").strip() and sys.executable:
+            proc_env["HARNEST_PYTHON"] = sys.executable
         self._proc = await asyncio.create_subprocess_exec(
             bin_path,
             *args,

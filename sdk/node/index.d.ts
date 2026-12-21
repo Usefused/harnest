@@ -81,6 +81,13 @@ export declare class Credential {
   toJSON(): string;
 }
 
+/** Opaque mid-call pause marker returned from ctx.requestApproval() inside run(). */
+export declare class Suspension {
+  readonly message: string;
+  readonly state: unknown;
+  constructor(message: string, state?: unknown);
+}
+
 /** One call's identity, deadline, and requested effects. Read configuration and secrets from process.env. */
 export interface Ctx {
   /** The Harnest agent run this call belongs to; shared by every call in the run. */

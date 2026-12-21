@@ -62,6 +62,8 @@ class GovernanceCore:
         self._framework = framework
         self._agent_name = agent_name
         self._approval_handler = approval_handler
+        self._hello_cache: dict[str, Any] | None = None
+        self._applied_pack_dirs: set[str] = set()
 
     @property
     def client(self) -> SidecarClient:
@@ -209,9 +211,30 @@ class GovernanceCore:
                 return rewritten
         return None
 
+    @property
+    def framework(self) -> str:
+        """Return the governed host framework identifier."""
+        return self._framework
+
+    @property
+    def agent_name(self) -> str:
+        """Return the governed agent or graph name."""
+        return self._agent_name
+
+    @property
+    def applied_pack_dirs(self) -> set[str]:
+        """Return resolved pack directories already loaded in-process for this core."""
+        return self._applied_pack_dirs
+
+    async def hello(self, *, refresh: bool = False) -> dict[str, Any]:
+        """Fetch and cache the sidecar.hello handshake payload (pack details and pack tool schemas)."""
+        if self._hello_cache is None or refresh:
+            self._hello_cache = await self._client.hello()
+        return self._hello_cache
+
     async def list_pack_tools(self) -> list[dict[str, Any]]:
         """Query the sidecar handshake for Pack-contributed Fused tool schemas."""
-        hello = await self._client.hello()
+        hello = await self.hello()
         tools = hello.get("pack_tools")
         return list(tools) if isinstance(tools, list) else []
 

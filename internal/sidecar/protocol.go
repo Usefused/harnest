@@ -48,11 +48,11 @@ type ReverseCall struct {
 
 // ReverseReply carries the host outcome for an outbound ReverseCall.
 type ReverseReply struct {
-	OK        bool           `json:"ok"`
-	Output    any            `json:"output,omitempty"`
-	Effects   map[string]any `json:"effects,omitempty"`
-	Suspended *SuspendFrame  `json:"suspended,omitempty"`
-	Error     *ReverseError  `json:"error,omitempty"`
+	OK        bool            `json:"ok"`
+	Output    any             `json:"output,omitempty"`
+	Effects   json.RawMessage `json:"effects,omitempty"`
+	Suspended *SuspendFrame   `json:"suspended,omitempty"`
+	Error     *ReverseError   `json:"error,omitempty"`
 }
 
 // SuspendFrame conveys a mid-call suspension raised by an embedded host unit.
@@ -74,12 +74,25 @@ type PackToolSchema struct {
 	InputSchema map[string]any `json:"input_schema,omitempty"`
 }
 
+// PackHelloDetail advertises one loaded pack's filesystem location, packages, and pack.py presence for host SDKs.
+type PackHelloDetail struct {
+	Name        string   `json:"name"`
+	Version     string   `json:"version"`
+	Dir         string   `json:"dir"`
+	Digest      string   `json:"digest"`
+	Enforcement string   `json:"enforcement,omitempty"`
+	Packages    []string `json:"packages,omitempty"`
+	HasPackPy   bool     `json:"has_pack_py,omitempty"`
+	WheelsDir   string   `json:"wheels_dir,omitempty"`
+}
+
 // HelloResult advertises protocol version, composed pack metadata, and pack-provided tools.
 type HelloResult struct {
 	Version       int                         `json:"version"`
 	CLIVersion    string                      `json:"cli_version,omitempty"`
 	HasGovernance bool                        `json:"has_governance"`
 	Packs         []agentir.GovernancePackRef `json:"packs,omitempty"`
+	PackDetails   []PackHelloDetail           `json:"pack_details,omitempty"`
 	PackTools     []PackToolSchema            `json:"pack_tools,omitempty"`
 }
 
@@ -230,4 +243,22 @@ type LoopResumeRequest struct {
 // LoopCancelRequest cancels an in-flight embedded Harnest Loop turn.
 type LoopCancelRequest struct {
 	RunID string `json:"run_id"`
+}
+
+// LoopHostCallRequest proxies a protocol v1 Ctx host helper call (state, memory, journal, credentials) into Go goruntime.
+type LoopHostCallRequest struct {
+	RunID     string             `json:"run_id,omitempty"`
+	CallID    string             `json:"call_id,omitempty"`
+	SessionID string             `json:"session_id,omitempty"`
+	Op        string             `json:"op"`
+	Args      map[string]any     `json:"args,omitempty"`
+	Principal contract.Principal `json:"principal,omitempty"`
+}
+
+// LoopHostCallReply returns either a successful host op value or a structured HostError kind/message.
+type LoopHostCallReply struct {
+	OK           bool   `json:"ok"`
+	Value        any    `json:"value,omitempty"`
+	ErrorKind    string `json:"error_kind,omitempty"`
+	ErrorMessage string `json:"error_message,omitempty"`
 }

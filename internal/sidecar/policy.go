@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -31,19 +32,22 @@ type Server struct {
 
 	mu           sync.Mutex
 	composed     *governance.ComposedPolicy
+	loadedPacks  []*governance.LoadedPack
 	packsLoaded  bool
 	packRuntime  *goruntime.WiredRuntime
 	packStageDir string
 	loopRuntime  *goruntime.WiredRuntime
 	loopStageDir string
 	activeRuns   map[string]context.CancelFunc
+	activeCalls  map[string]contract.ToolCallRequest
 }
 
 // NewServer constructs a sidecar server configured with optional Pack directories and base working directory.
 func NewServer(cfg Config) *Server {
 	return &Server{
-		cfg:        cfg,
-		activeRuns: make(map[string]context.CancelFunc),
+		cfg:         cfg,
+		activeRuns:  make(map[string]context.CancelFunc),
+		activeCalls: make(map[string]contract.ToolCallRequest),
 	}
 }
 
@@ -134,6 +138,7 @@ func (s *Server) loadComposedPacks() (*governance.ComposedPolicy, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.loadedPacks = loaded
 	s.composed = composed
 	return composed, nil
 }
@@ -210,15 +215,60 @@ func (s *Server) handleHello(ctx context.Context) (HelloResult, error) {
 		return HelloResult{}, err
 	}
 	out := HelloResult{
-		Version:    ProtocolVersion,
-		CLIVersion: s.cfg.CLIVersion,
-		PackTools:  collectPackToolSchemas(rt.Document),
+		Version:     ProtocolVersion,
+		CLIVersion:  s.cfg.CLIVersion,
+		PackDetails: s.buildPackHelloDetails(),
+		PackTools:   collectPackToolSchemas(rt.Document),
 	}
 	if rt.Document.Runtime.Governance != nil {
 		out.HasGovernance = true
 		out.Packs = append([]agentir.GovernancePackRef(nil), rt.Document.Runtime.Governance.Packs...)
 	}
 	return out, nil
+}
+
+// buildPackHelloDetails returns per-pack directory, package, and pack.py descriptors for Python/Node hosts.
+func (s *Server) buildPackHelloDetails() []PackHelloDetail {
+	s.mu.Lock()
+	packs := append([]*governance.LoadedPack(nil), s.loadedPacks...)
+	s.mu.Unlock()
+	if len(packs) == 0 {
+		return nil
+	}
+	details := make([]PackHelloDetail, 0, len(packs))
+	for _, p := range packs {
+		enforcement := ""
+		// Prefer each pack's declared enforcement mode when present.
+		if p.Manifest.Governance != nil {
+			enforcement = strings.TrimSpace(p.Manifest.Governance.Enforcement)
+		}
+		details = append(details, PackHelloDetail{
+			Name:        p.Manifest.Name,
+			Version:     p.Manifest.Version,
+			Dir:         p.Dir,
+			Digest:      p.Digest,
+			Enforcement: enforcement,
+			Packages:    append([]string(nil), p.Manifest.Packages...),
+			HasPackPy:   p.HasPackPy,
+			WheelsDir:   findPackWheelsDir(p.Dir),
+		})
+	}
+	return details
+}
+
+// findPackWheelsDir locates bundled wheels in either stamped-binary sibling layout or pack-local layout.
+func findPackWheelsDir(packDir string) string {
+	// Stamped binaries materialize wheels alongside pack/ at <cache>/wheels.
+	sibling := filepath.Join(filepath.Dir(packDir), "wheels")
+	if info, err := os.Stat(sibling); err == nil && info.IsDir() {
+		return sibling
+	}
+	// Source packs may store local wheels inside <packDir>/wheels.
+	local := filepath.Join(packDir, "wheels")
+	if info, err := os.Stat(local); err == nil && info.IsDir() {
+		return local
+	}
+	return ""
 }
 
 // collectPackToolSchemas returns deterministic descriptors for all non-internal Pack tools on doc.

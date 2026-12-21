@@ -56,3 +56,56 @@ test("Runtime dispatches reverse unit.invoke to live in-memory JS closure", asyn
   assert.deepEqual(reply, { ok: true, output: { calls: 3 } });
   assert.equal(calls, 3);
 });
+
+test("Runtime forwards requestApproval Suspension, unit.resume, and Ctx host helpers", async () => {
+  resetAppRegistry();
+  const askTool = tool({
+    name: "ask_js",
+    description: "Suspend mid-call and read state on resume.",
+    input: { amount: s.number("Amount") },
+    async run(ctx, input) {
+      await ctx.state.set("amt", input.amount);
+      return ctx.requestApproval(`Approve ${input.amount}?`, { amount: input.amount });
+    },
+    async onResume(ctx, decision) {
+      const stored = await ctx.state.get("amt");
+      return { approved: decision.approved, amount: decision.state?.amount, stored };
+    },
+  });
+  const root = agent({
+    name: "js_resumable",
+    model: model({ name: "default", provider: "openai", model: "gpt-4o" }),
+    tools: [askTool],
+  });
+  const rt = new Runtime(root, { binary: "/nonexistent/harnest" });
+  const hostCalls = [];
+  rt.client.start = async () => {};
+  rt.client.request = async (op, params) => {
+    if (op === "loop.host_call") {
+      hostCalls.push(params);
+      if (params.op === "state.get") return { ok: true, value: { amt: 25 } };
+      return { ok: true, value: { ok: true } };
+    }
+    return { version: 1 };
+  };
+  await rt.start();
+
+  const first = await rt._handleReverseCall({
+    op: "unit.invoke",
+    unit: "ask_js",
+    kind: "tool",
+    input: { amount: 25 },
+    context: { run_id: "r1", call_id: "c1", session_id: "s1" },
+  });
+  assert.deepEqual(first, { ok: true, suspended: { message: "Approve 25?", state: { amount: 25 } } });
+
+  const second = await rt._handleReverseCall({
+    op: "unit.resume",
+    unit: "ask_js",
+    kind: "tool",
+    input: { approved: true, reason: "ok", state: { amount: 25 } },
+    context: { run_id: "r1", call_id: "c1", session_id: "s1" },
+  });
+  assert.deepEqual(second, { ok: true, output: { approved: true, amount: 25, stored: 25 } });
+  assert.deepEqual(hostCalls.map((c) => c.op), ["state.set", "state.get"]);
+});

@@ -498,11 +498,13 @@ async def _invoke_handler(
         if unit.on_resume is None:
             raise RuntimeError(f"unit {unit.name!r} cannot be resumed: it has no on_resume handler")
         decision_raw = req.get("decision") if isinstance(req.get("decision"), Mapping) else {}
-        decision = {
-            "approved": bool(decision_raw.get("approved")),
-            "reason": str(decision_raw.get("reason", "")),
-            "state": req.get("state"),
-        }
+        from . import ResumeDecision
+
+        decision = ResumeDecision(
+            approved=bool(decision_raw.get("approved")),
+            reason=str(decision_raw.get("reason", "")),
+            state=req.get("state"),
+        )
         return await _call_maybe_async(unit.on_resume, ctx, decision)
     input_data = {} if req.get("input") is None else req.get("input")
     assert unit.run is not None

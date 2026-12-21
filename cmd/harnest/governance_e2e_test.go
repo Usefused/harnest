@@ -373,12 +373,16 @@ async def _run_turn(app, script, prompt):
     runner = Runner(app=app, session_service=sessions)
     msg = genai_types.Content(role="user", parts=[genai_types.Part(text=prompt)])
     text = ""
+    confirmations = []
     async for ev in runner.run_async(user_id="u1", session_id="s1", new_message=msg):
         if ev.content and ev.content.parts:
             for p in ev.content.parts:
                 if getattr(p, "text", None):
                     text = p.text
-    return text
+                fc = getattr(p, "function_call", None)
+                if fc is not None and getattr(fc, "name", "") == "adk_request_confirmation":
+                    confirmations.append(dict(getattr(fc, "args", None) or {}))
+    return text, confirmations
 
 async def main():
     def _agent_before_model(callback_context: Any, llm_request: Any) -> Any:
@@ -393,16 +397,12 @@ async def main():
     )
     app = App(name="ops", root_agent=agent, plugins=[_UserPlugin()])
     govern(app, pack=%q)
-    out = await _run_turn(app, [("read_item", {"id": "42"}), "OK"], "read")
+    out, _ = await _run_turn(app, [("read_item", {"id": "42"}), "OK"], "read")
     assert out == "OK" and seen["read_args"]["from_pack"] is True, seen
     assert seen["user_plugin"] >= 1 and seen["agent_cb"] >= 1 and seen["directive"], seen
-    # Verify ApprovalRequiredError fires when pay_invoice runs without an approval_handler.
-    try:
-        await _run_turn(app, [("pay_invoice", {"amount": 99}), "paid"], "pay")
-        raise AssertionError("expected ApprovalRequiredError")
-    except Exception as exc:
-        chain = str(exc) + " " + str(getattr(exc, "__cause__", ""))
-        assert "Approve invoice payment" in chain, repr(exc)
+    # Verify native ADK tool confirmation pause event fires when pay_invoice runs without an approval_handler.
+    _, confirmations = await _run_turn(app, [("pay_invoice", {"amount": 99}), "paid"], "pay")
+    assert len(confirmations) == 1 and "Approve invoice payment" in str(confirmations[0]), confirmations
     print("REAL_ADK_GOVERN_OK")
 
 asyncio.run(main())

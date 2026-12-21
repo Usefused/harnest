@@ -19,6 +19,8 @@ import (
 
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/skills"
+	"harnest.dev/harnest/internal/governance"
+	"harnest.dev/harnest/internal/packengine"
 )
 
 const (
@@ -43,21 +45,47 @@ var bundledCodingAgentSkills = []bundledCodingAgentSkill{
 	{name: studioUISkillName, root: "authoring_skill/" + studioUISkillName},
 }
 
-// effectiveCodingAgentSkills merges Harnest's built-ins with embedded pack skills.
-func (a *application) effectiveCodingAgentSkills() []bundledCodingAgentSkill {
+// effectiveCodingAgentSkills merges Harnest's built-ins with embedded and explicit --pack skills.
+func (a *application) effectiveCodingAgentSkills(extraPacks ...string) []bundledCodingAgentSkill {
 	skills := make([]bundledCodingAgentSkill, 0, len(bundledCodingAgentSkills))
 	for _, skill := range bundledCodingAgentSkills {
 		skill.files = authoringSkill
 		skills = append(skills, skill)
 	}
-	if a.embeddedPack == nil {
+	if a.embeddedPack != nil {
+		packFS := os.DirFS(a.embeddedPack.Root)
+		for _, entry := range a.embeddedPack.Manifest.Skills {
+			skills = mergeCodingAgentSkill(skills, bundledCodingAgentSkill{
+				name:  entry.Name,
+				root:  entry.Root,
+				files: packFS,
+			})
+		}
+	}
+	for _, packDir := range extraPacks {
+		skills = mergeDiskPackSkills(skills, packDir)
+	}
+	return skills
+}
+
+// mergeDiskPackSkills appends coding-IDE skills declared in pack.yaml or pack.go for an explicit --pack directory.
+func mergeDiskPackSkills(skills []bundledCodingAgentSkill, packDir string) []bundledCodingAgentSkill {
+	loaded, err := governance.LoadPack(packDir)
+	if err != nil {
 		return skills
 	}
-	packFS := os.DirFS(a.embeddedPack.Root)
-	for _, entry := range a.embeddedPack.Manifest.Skills {
+	rels := append([]string(nil), loaded.Manifest.Skills...)
+	if packengine.HasPackGo(packDir) {
+		if desc, err := packengine.Describe(context.Background(), packDir); err == nil {
+			rels = mergeUniqueStrings(rels, desc.Skills)
+		}
+	}
+	packFS := os.DirFS(loaded.Dir)
+	for _, rel := range rels {
+		clean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(rel)))
 		skills = mergeCodingAgentSkill(skills, bundledCodingAgentSkill{
-			name:  entry.Name,
-			root:  entry.Root,
+			name:  filepath.Base(clean),
+			root:  clean,
 			files: packFS,
 		})
 	}
@@ -259,9 +287,10 @@ func writeJSONOutput(out io.Writer, v any) error {
 	return enc.Encode(v)
 }
 
-// newSkillsShowCommand prints one explicitly selected embedded skill entrypoint.
+// newSkillsShowCommand prints one explicitly selected embedded or pack skill entrypoint.
 func (a *application) newSkillsShowCommand() *cobra.Command {
-	return &cobra.Command{
+	var packs []string
+	cmd := &cobra.Command{
 		Use:   "show [skill]",
 		Short: "Print a bundled Harnest coding-agent skill",
 		Args:  cobra.MaximumNArgs(1),
@@ -270,7 +299,7 @@ func (a *application) newSkillsShowCommand() *cobra.Command {
 			if len(args) == 1 {
 				name = args[0]
 			}
-			skill, err := bundledSkill(a.effectiveCodingAgentSkills(), name)
+			skill, err := bundledSkill(a.effectiveCodingAgentSkills(packs...), name)
 			if err != nil {
 				return err
 			}
@@ -282,6 +311,8 @@ func (a *application) newSkillsShowCommand() *cobra.Command {
 			return err
 		},
 	}
+	cmd.Flags().StringSliceVar(&packs, "pack", nil, "pack directory contributing coding-agent skills (repeatable)")
+	return cmd
 }
 
 // newSkillsInstallCommand installs the complete cooperating skill set together.
@@ -289,6 +320,7 @@ func (a *application) newSkillsInstallCommand() *cobra.Command {
 	var targetName string
 	var projectDirectory string
 	var force bool
+	var packs []string
 	command := &cobra.Command{
 		Use:   "install",
 		Short: "Install Harnest skills for a coding agent",
@@ -310,7 +342,7 @@ func (a *application) newSkillsInstallCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			destinations := skillDestinations(a.effectiveCodingAgentSkills(), project, target)
+			destinations := skillDestinations(a.effectiveCodingAgentSkills(packs...), project, target)
 			for _, destination := range destinations {
 				if err := validateSkillDestination(destination.path, force); err != nil {
 					return err
@@ -348,6 +380,7 @@ func (a *application) newSkillsInstallCommand() *cobra.Command {
 		false,
 		"replace existing installed Harnest coding-agent skills",
 	)
+	command.Flags().StringSliceVar(&packs, "pack", nil, "pack directory contributing coding-agent skills (repeatable)")
 	return command
 }
 

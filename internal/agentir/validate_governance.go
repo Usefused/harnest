@@ -44,7 +44,7 @@ func validateEnforcementMode(label, mode string) error {
 	}
 }
 
-// validateToolGovernance checks glob syntax and approval rule constraints on tool governance rules.
+// validateToolGovernance checks glob syntax, deny rules, and approval rule constraints on tool governance rules.
 func validateToolGovernance(spec *ToolGovernanceSpec) error {
 	// Skip validation when no tool governance rules are declared.
 	if spec == nil {
@@ -56,30 +56,34 @@ func validateToolGovernance(spec *ToolGovernanceSpec) error {
 	if err := validateGlobList("runtime.governance.tools.deny", spec.Deny); err != nil {
 		return err
 	}
+	for i, rule := range spec.DenyRules {
+		if err := validateToolRuleSpec(fmt.Sprintf("runtime.governance.tools.denyRules[%d]", i), rule.Tools, rule.OnDeny); err != nil {
+			return err
+		}
+	}
 	for i, rule := range spec.RequireApproval {
-		if err := validateApprovalRule(i, rule); err != nil {
+		if err := validateToolRuleSpec(fmt.Sprintf("runtime.governance.tools.requireApproval[%d]", i), rule.Tools, rule.OnDeny); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// validateApprovalRule verifies a tool approval rule has valid globs and supported onDeny policy.
-func validateApprovalRule(idx int, rule GovernanceApprovalRule) error {
-	label := fmt.Sprintf("runtime.governance.tools.requireApproval[%d]", idx)
+// validateToolRuleSpec verifies a deny or approval rule has valid globs and supported onDeny policy.
+func validateToolRuleSpec(label string, tools []string, onDeny string) error {
 	// Require at least one target tool pattern so rules never match silently by accident.
-	if len(rule.Tools) == 0 {
+	if len(tools) == 0 {
 		return fmt.Errorf("%s.tools must be non-empty", label)
 	}
-	if err := validateGlobList(label+".tools", rule.Tools); err != nil {
+	if err := validateGlobList(label+".tools", tools); err != nil {
 		return err
 	}
 	// Restrict onDeny to canonical tool-denial outcomes.
-	switch strings.ToLower(strings.TrimSpace(rule.OnDeny)) {
+	switch strings.ToLower(strings.TrimSpace(onDeny)) {
 	case "", "tell_model", "end_run":
 		return nil
 	default:
-		return fmt.Errorf("%s.onDeny: unsupported value %q (expected tell_model or end_run)", label, rule.OnDeny)
+		return fmt.Errorf("%s.onDeny: unsupported value %q (expected tell_model or end_run)", label, onDeny)
 	}
 }
 

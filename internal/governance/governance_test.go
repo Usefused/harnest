@@ -332,3 +332,111 @@ func assertModelAndCoverageDecisions(t *testing.T, ev *Evaluator) {
 		t.Fatalf("expected bridge_intercepted coverage, got %+v", rep)
 	}
 }
+
+// TestDenyRulesMixedYAMLAndComposePrecedence verifies tools.deny accepts string globs and object rules with end_run precedence.
+func TestDenyRulesMixedYAMLAndComposePrecedence(t *testing.T) {
+	p1Dir := t.TempDir()
+	writeTestFile(t, filepath.Join(p1Dir, "pack.yaml"), `
+apiVersion: harnest.dev/pack/v1
+name: base-deny
+version: 1.0.0
+governance:
+  enforcement: strict
+  tools:
+    deny:
+      - drop_table
+      - tools: [wipe_ledger]
+        message: "Ledger wipe hard-stopped"
+        onDeny: end_run
+`, 0o644)
+
+	p2Dir := t.TempDir()
+	writeTestFile(t, filepath.Join(p2Dir, "pack.yaml"), `
+apiVersion: harnest.dev/pack/v1
+name: soft-deny
+version: 1.0.0
+governance:
+  enforcement: warn
+  tools:
+    deny:
+      - tool: wipe_ledger
+        message: "Softer team denial"
+        onDeny: tell_model
+`, 0o644)
+
+	packs, err := LoadPacks([]string{p1Dir, p2Dir})
+	if err != nil {
+		t.Fatalf("LoadPacks failed: %v", err)
+	}
+	composed, err := Compose(packs)
+	if err != nil {
+		t.Fatalf("Compose failed: %v", err)
+	}
+	ev := NewEvaluator(&agentir.GovernanceRuntimeSpec{Enforcement: composed.Enforcement, Tools: composed.Tools})
+	// Confirm plain string deny entries still default to tell_model.
+	if d := ev.CheckTool("drop_table"); d.Decision != DecisionDeny || d.OnDeny != "tell_model" {
+		t.Fatalf("expected drop_table deny tell_model, got %+v", d)
+	}
+	// Confirm end_run from any composed pack beats tell_model and keeps the end_run message.
+	if d := ev.CheckTool("wipe_ledger"); d.Decision != DecisionDeny || d.OnDeny != "end_run" || d.Reason != "Ledger wipe hard-stopped" {
+		t.Fatalf("expected wipe_ledger deny end_run with custom message, got %+v", d)
+	}
+}
+
+// TestLoadPackSkillsPackagesAndCodeMarkers verifies inert validation of skills, packages, pack.py, and pack.go markers.
+func TestLoadPackSkillsPackagesAndCodeMarkers(t *testing.T) {
+	dir := t.TempDir()
+	writeTestFile(t, filepath.Join(dir, "skills", "acme-guide", "SKILL.md"), "---\nname: acme-guide\n---\n", 0o644)
+	writeTestFile(t, filepath.Join(dir, "wheels", "acme_guard-1.0.0-py3-none-any.whl"), "whl", 0o644)
+	writeTestFile(t, filepath.Join(dir, "pack.py"), "# inert\n", 0o644)
+	writeTestFile(t, filepath.Join(dir, "pack.go"), "package main\n", 0o644)
+	writeTestFile(t, filepath.Join(dir, "pack.yaml"), `
+apiVersion: harnest.dev/pack/v1
+name: acme-ext
+version: 1.0.0
+description: Acme extension pack
+skills:
+  - skills/acme-guide
+packages:
+  - pydantic>=2.0
+  - wheels/acme_guard-1.0.0-py3-none-any.whl
+`, 0o644)
+	loaded, err := LoadPack(dir)
+	if err != nil {
+		t.Fatalf("LoadPack failed: %v", err)
+	}
+	if !loaded.HasPackPy || !loaded.HasPackGo || len(loaded.Manifest.Skills) != 1 || len(loaded.Manifest.Packages) != 2 {
+		t.Fatalf("unexpected loaded pack metadata: %+v", loaded)
+	}
+	assertInvalidPackAssetsRejected(t)
+}
+
+// assertInvalidPackAssetsRejected ensures direct URL packages and skills missing SKILL.md fail validation.
+func assertInvalidPackAssetsRejected(t *testing.T) {
+	t.Helper()
+	badURL := t.TempDir()
+	writeTestFile(t, filepath.Join(badURL, "pack.yaml"), `
+apiVersion: harnest.dev/pack/v1
+name: bad-pkg
+version: 1.0.0
+packages:
+  - "foo @ https://example.com/foo.whl"
+`, 0o644)
+	if _, err := LoadPack(badURL); err == nil || !strings.Contains(err.Error(), "direct URLs") {
+		t.Fatalf("expected direct URL rejection, got %v", err)
+	}
+	badSkill := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(badSkill, "skills", "empty-skill"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(badSkill, "pack.yaml"), `
+apiVersion: harnest.dev/pack/v1
+name: bad-skill
+version: 1.0.0
+skills:
+  - skills/empty-skill
+`, 0o644)
+	if _, err := LoadPack(badSkill); err == nil || !strings.Contains(err.Error(), "SKILL.md") {
+		t.Fatalf("expected missing SKILL.md error, got %v", err)
+	}
+}

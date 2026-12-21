@@ -46,6 +46,28 @@ class Suspension:
     state: Any = None
 
 
+class ResumeDecision(dict[str, Any]):
+    """Approval resume decision supporting both dict keys (decision['approved']) and attributes (decision.approved)."""
+
+    def __init__(self, approved: bool, reason: str = "", state: Any = None) -> None:
+        super().__init__(approved=bool(approved), reason=str(reason), state=state)
+
+    @property
+    def approved(self) -> bool:
+        """Return whether the human approved resuming execution."""
+        return bool(self.get("approved"))
+
+    @property
+    def reason(self) -> str:
+        """Return optional approver rationale text."""
+        return str(self.get("reason") or "")
+
+    @property
+    def state(self) -> Any:
+        """Return the opaque suspension state saved before pausing."""
+        return self.get("state")
+
+
 class HostInvoker(Protocol):
     """Internal transport callback used by UnitContext to issue reverse calls."""
 
@@ -905,6 +927,7 @@ __all__ = [
     "MemoryProxy",
     "Model",
     "REDACTED_CREDENTIAL_VALUE",
+    "ResumeDecision",
     "RetryableError",
     "START",
     "SkillsProxy",

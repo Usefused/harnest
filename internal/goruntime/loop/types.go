@@ -118,6 +118,7 @@ type toolOutcome struct {
 	Call             llm.ToolCall            `json:"call"`
 	Result           contract.ToolCallResult `json:"result"`
 	Err              string                  `json:"err,omitempty"`
+	EndRun           bool                    `json:"end_run,omitempty"`
 	LoadedSkill      string                  `json:"loaded_skill,omitempty"`
 	StateDelta       map[string]any          `json:"state_delta,omitempty"`
 	ServerState      map[string]any          `json:"server_state,omitempty"`

@@ -19,6 +19,7 @@ var Files embed.FS
 var frameworkShims = map[string]bool{
 	"adk.py":       true,
 	"langgraph.py": true,
+	"pack.py":      true,
 }
 
 // ExtractAllTo writes every embedded harnest Python source file (including lazy adk/langgraph shims) into dstDir.

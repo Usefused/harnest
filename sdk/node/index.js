@@ -22,7 +22,7 @@ import { inputSchema } from "./fields.js";
 import { serveProtocol } from "./protocol.js";
 
 export { s, isField } from "./fields.js";
-export { HostError, Credential, REDACTED_CREDENTIAL_VALUE } from "./protocol.js";
+export { HostError, Credential, Suspension, REDACTED_CREDENTIAL_VALUE } from "./protocol.js";
 export {
   START,
   END,

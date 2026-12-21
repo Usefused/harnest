@@ -12,11 +12,12 @@ import (
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime"
 	"harnest.dev/harnest/internal/goruntime/contract"
+	"harnest.dev/harnest/internal/goruntime/hostops"
 	"harnest.dev/harnest/internal/goruntime/procunit"
 	"harnest.dev/harnest/internal/governance"
 )
 
-// handleLoopOp dispatches loop.init, loop.run, loop.resume, and loop.cancel requests.
+// handleLoopOp dispatches loop.init, loop.run, loop.resume, loop.cancel, and loop.host_call requests.
 func (s *Server) handleLoopOp(ctx context.Context, env Envelope) (any, *RPCError, bool) {
 	switch env.Op {
 	case "loop.init":
@@ -27,6 +28,8 @@ func (s *Server) handleLoopOp(ctx context.Context, env Envelope) (any, *RPCError
 		return wrapRPCResult(s.handleLoopResume(ctx, env.ID, env.Params))
 	case "loop.cancel":
 		return wrapRPCResult(s.handleLoopCancel(env.Params))
+	case "loop.host_call":
+		return wrapRPCResult(s.handleLoopHostCall(ctx, env.Params))
 	default:
 		return nil, &RPCError{Code: "unsupported_op", Message: fmt.Sprintf("unsupported sidecar op %q", env.Op)}, false
 	}
@@ -38,7 +41,7 @@ func (s *Server) handleLoopInit(ctx context.Context, raw json.RawMessage) (Hello
 	if err := decodeParams(raw, &req); err != nil {
 		return HelloResult{}, err
 	}
-	doc, hostTools, hostHooks, err := buildEmbeddedLoopDoc(req, s.mux)
+	doc, hostTools, hostHooks, err := buildEmbeddedLoopDoc(req, s)
 	if err != nil {
 		return HelloResult{}, err
 	}
@@ -83,7 +86,7 @@ func (s *Server) replaceLoopRuntime(rt *goruntime.WiredRuntime, stageDir string)
 // buildEmbeddedLoopDoc converts a describe.app payload and host UnitDescriptors into an IR Document and reverse-call executors.
 func buildEmbeddedLoopDoc(
 	req LoopInitRequest,
-	mux *Mux,
+	srv *Server,
 ) (*agentir.Document, map[string]contract.ToolExecutor, map[string]contract.HookExecutor, error) {
 	var doc agentir.Document
 	if len(strings.TrimSpace(string(req.App))) > 0 {
@@ -108,7 +111,7 @@ func buildEmbeddedLoopDoc(
 	doc.Hooks = nil
 	hostTools := make(map[string]contract.ToolExecutor)
 	hostHooks := make(map[string]contract.HookExecutor)
-	registerEmbeddedUnits(&doc, req.Units, mux, hostTools, hostHooks)
+	registerEmbeddedUnits(&doc, req.Units, srv, hostTools, hostHooks)
 	return &doc, hostTools, hostHooks, nil
 }
 
@@ -116,7 +119,7 @@ func buildEmbeddedLoopDoc(
 func registerEmbeddedUnits(
 	doc *agentir.Document,
 	units []procunit.UnitDescriptor,
-	mux *Mux,
+	srv *Server,
 	hostTools map[string]contract.ToolExecutor,
 	hostHooks map[string]contract.HookExecutor,
 ) {
@@ -129,16 +132,16 @@ func registerEmbeddedUnits(
 		switch kind {
 		case "task":
 			registerEmbeddedTask(doc, desc, rtSpec)
-			hostTools[desc.Name] = &reverseUnitTool{mux: mux, name: desc.Name, kind: "task"}
+			hostTools[desc.Name] = &reverseUnitTool{srv: srv, mux: srv.mux, name: desc.Name, kind: "task"}
 		case "cron":
 			registerEmbeddedCron(doc, desc, rtSpec)
-			hostTools[desc.Name] = &reverseUnitTool{mux: mux, name: desc.Name, kind: "cron"}
+			hostTools[desc.Name] = &reverseUnitTool{srv: srv, mux: srv.mux, name: desc.Name, kind: "cron"}
 		case "hook":
 			registerEmbeddedHook(doc, desc, rtSpec)
-			hostHooks[desc.Name] = &reverseUnitHook{mux: mux, name: desc.Name}
+			hostHooks[desc.Name] = &reverseUnitHook{mux: srv.mux, name: desc.Name}
 		default:
 			registerEmbeddedTool(doc, desc, rtSpec)
-			hostTools[desc.Name] = &reverseUnitTool{mux: mux, name: desc.Name, kind: "tool"}
+			hostTools[desc.Name] = &reverseUnitTool{srv: srv, mux: srv.mux, name: desc.Name, kind: "tool"}
 		}
 	}
 }
@@ -372,29 +375,121 @@ func (s *Server) buildEmitter(reqID string, stream bool) contract.EmitFunc {
 	}
 }
 
-// reverseUnitTool invokes a host-owned tool, task, or cron closure via SidecarProtocol reverse call.
+// handleLoopHostCall routes embedded Ctx host helper operations (state, memory, journal, credentials) through hostops.
+func (s *Server) handleLoopHostCall(ctx context.Context, raw json.RawMessage) (LoopHostCallReply, error) {
+	var req LoopHostCallRequest
+	if err := decodeParams(raw, &req); err != nil {
+		return LoopHostCallReply{}, err
+	}
+	rt, err := s.requireLoopRuntime()
+	if err != nil {
+		return LoopHostCallReply{}, err
+	}
+	active := s.resolveActiveCall(req)
+	out, errKind, errMsg := hostops.Dispatch(ctx, rt.Callbacks, active, nil, req.Op, req.Args)
+	// Return structured HostError fields instead of aborting the RPC when a host op fails or is missing.
+	if errKind != "" {
+		return LoopHostCallReply{OK: false, ErrorKind: errKind, ErrorMessage: errMsg}, nil
+	}
+	return LoopHostCallReply{OK: true, Value: out}, nil
+}
+
+// resolveActiveCall returns the in-flight ToolCallRequest matching req.CallID, or synthesizes one from req metadata.
+func (s *Server) resolveActiveCall(req LoopHostCallRequest) contract.ToolCallRequest {
+	// Prefer the tracked in-flight ToolCallRequest so Principal and InvocationID remain authoritative.
+	if trimmed := strings.TrimSpace(req.CallID); trimmed != "" {
+		s.mu.Lock()
+		active, ok := s.activeCalls[trimmed]
+		s.mu.Unlock()
+		if ok {
+			return active
+		}
+	}
+	return contract.ToolCallRequest{
+		InvocationID: req.RunID,
+		CallID:       req.CallID,
+		SessionID:    req.SessionID,
+		Principal:    req.Principal,
+	}
+}
+
+// trackToolCall records an active reverse tool call for correlated loop.host_call lookups until the call returns.
+func (s *Server) trackToolCall(call contract.ToolCallRequest) func() {
+	key := strings.TrimSpace(call.CallID)
+	// Skip tracking when the runtime omitted a call identifier.
+	if s == nil || key == "" {
+		return func() {}
+	}
+	s.mu.Lock()
+	s.activeCalls[key] = call
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		delete(s.activeCalls, key)
+		s.mu.Unlock()
+	}
+}
+
+// Compile-time check ensuring reverseUnitTool supports mid-call suspension resume via unit.resume.
+var _ contract.ResumableToolExecutor = (*reverseUnitTool)(nil)
+
+// reverseUnitTool invokes a host-owned tool, task, or cron closure via SidecarProtocol reverse calls.
 type reverseUnitTool struct {
+	srv  *Server
 	mux  *Mux
 	name string
 	kind string
 }
 
-// Execute sends unit.invoke back to the host process and maps output, errors, or suspension.
+// Execute sends unit.invoke back to the host process and maps output, effects, errors, or suspension.
 func (t *reverseUnitTool) Execute(ctx context.Context, call contract.ToolCallRequest) (contract.ToolCallResult, error) {
+	cleanup := t.srv.trackToolCall(call)
+	defer cleanup()
 	reply, err := t.mux.Call(ctx, ReverseCall{
-		Op:    "unit.invoke",
-		Unit:  t.name,
-		Kind:  t.kind,
-		Input: call.Input,
-		Context: map[string]any{
-			"run_id":     call.InvocationID,
-			"call_id":    call.CallID,
-			"session_id": call.SessionID,
-		},
+		Op:      "unit.invoke",
+		Unit:    t.name,
+		Kind:    t.kind,
+		Input:   call.Input,
+		Context: buildReverseToolContext(call),
 	})
 	if err != nil {
 		return contract.ToolCallResult{}, err
 	}
+	return mapReverseToolReply(reply), nil
+}
+
+// Resume sends unit.resume back to the host process with the approval decision and opaque suspension state.
+func (t *reverseUnitTool) Resume(ctx context.Context, call contract.ToolCallRequest, approved bool, reason string, state map[string]any) (contract.ToolCallResult, error) {
+	cleanup := t.srv.trackToolCall(call)
+	defer cleanup()
+	reply, err := t.mux.Call(ctx, ReverseCall{
+		Op:   "unit.resume",
+		Unit: t.name,
+		Kind: t.kind,
+		Input: map[string]any{
+			"approved": approved,
+			"reason":   reason,
+			"state":    state,
+		},
+		Context: buildReverseToolContext(call),
+	})
+	if err != nil {
+		return contract.ToolCallResult{}, err
+	}
+	return mapReverseToolReply(reply), nil
+}
+
+// buildReverseToolContext extracts the correlation metadata sent with unit.invoke and unit.resume frames.
+func buildReverseToolContext(call contract.ToolCallRequest) map[string]any {
+	return map[string]any{
+		"run_id":     call.InvocationID,
+		"call_id":    call.CallID,
+		"session_id": call.SessionID,
+	}
+}
+
+// mapReverseToolReply converts a host ReverseReply into contract.ToolCallResult including suspensions and effects.
+func mapReverseToolReply(reply ReverseReply) contract.ToolCallResult {
 	// Map host mid-call suspension directly onto goruntime SuspendInfo.
 	if reply.Suspended != nil {
 		return contract.ToolCallResult{
@@ -403,16 +498,25 @@ func (t *reverseUnitTool) Execute(ctx context.Context, call contract.ToolCallReq
 				Message: reply.Suspended.Message,
 				State:   reply.Suspended.State,
 			},
-		}, nil
+		}
 	}
 	if !reply.OK {
 		msg := "host unit execution failed"
 		if reply.Error != nil && reply.Error.Message != "" {
 			msg = reply.Error.Message
 		}
-		return contract.ToolCallResult{IsErr: true, Error: msg}, nil
+		return contract.ToolCallResult{IsErr: true, Error: msg}
 	}
-	return contract.ToolCallResult{Output: reply.Output}, nil
+	return contract.ToolCallResult{Output: reply.Output, Effects: parseReverseEffects(reply.Effects)}
+}
+
+// parseReverseEffects converts optional reverse-call effect payloads (object or array) into contract.ToolEffects via hostops.
+func parseReverseEffects(effects json.RawMessage) *contract.ToolEffects {
+	// Skip decoding when the host unit recorded no deferred effects.
+	if len(effects) == 0 {
+		return nil
+	}
+	return hostops.ParseEffects(effects)
 }
 
 // reverseUnitHook invokes a host-owned @lifecycle hook closure via SidecarProtocol reverse call.

@@ -8,13 +8,16 @@ import (
 
 // PackManifest represents a validated pack.yaml (harnest.dev/pack/v1) manifest.
 type PackManifest struct {
-	APIVersion string          `yaml:"apiVersion" json:"apiVersion"`
-	Name       string          `yaml:"name" json:"name"`
-	Version    string          `yaml:"version" json:"version"`
-	Title      string          `yaml:"title,omitempty" json:"title,omitempty"`
-	Command    string          `yaml:"command,omitempty" json:"command,omitempty"`
-	Resources  any             `yaml:"resources,omitempty" json:"resources,omitempty"`
-	Governance *GovernanceSpec `yaml:"governance,omitempty" json:"governance,omitempty"`
+	APIVersion  string          `yaml:"apiVersion" json:"apiVersion"`
+	Name        string          `yaml:"name" json:"name"`
+	Version     string          `yaml:"version" json:"version"`
+	Title       string          `yaml:"title,omitempty" json:"title,omitempty"`
+	Description string          `yaml:"description,omitempty" json:"description,omitempty"`
+	Command     string          `yaml:"command,omitempty" json:"command,omitempty"`
+	Skills      []string        `yaml:"skills,omitempty" json:"skills,omitempty"`
+	Packages    []string        `yaml:"packages,omitempty" json:"packages,omitempty"`
+	Resources   any             `yaml:"resources,omitempty" json:"resources,omitempty"`
+	Governance  *GovernanceSpec `yaml:"governance,omitempty" json:"governance,omitempty"`
 }
 
 // GovernanceSpec declares non-relaxable declarative policies and custom unit hooks inside pack.yaml.
@@ -66,9 +69,11 @@ type BoundPackHook struct {
 
 // LoadedPack represents a validated pack loaded from disk along with its content digest.
 type LoadedPack struct {
-	Dir      string
-	Digest   string
-	Manifest PackManifest
+	Dir       string
+	Digest    string
+	Manifest  PackManifest
+	HasPackPy bool
+	HasPackGo bool
 }
 
 // ComposedPolicy holds the non-relaxable union/intersection of one or more ordered packs.
@@ -156,12 +161,12 @@ func Summarize(doc *agentir.Document, coverage string) *Summary {
 	return out
 }
 
-// countToolRules returns the total number of allow, deny, and approval rules declared on tools.
+// countToolRules returns the total number of allow, deny, deny-rule, and approval rules declared on tools.
 func countToolRules(spec *agentir.ToolGovernanceSpec) int {
 	if spec == nil {
 		return 0
 	}
-	return len(spec.Allow) + len(spec.Deny) + len(spec.RequireApproval)
+	return len(spec.Allow) + len(spec.Deny) + len(spec.DenyRules) + len(spec.RequireApproval)
 }
 
 // countModelRules returns the count of provider/model allowlist entries plus one when tokenPolicy is set.

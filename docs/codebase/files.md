@@ -55,6 +55,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`skills.go`](../../cmd/harnest/skills.go): `harnest skills`: shows or installs the embedded Harnest guidance for coding agents and manages learned skills.
 - [`studio_launcher.go`](../../cmd/harnest/studio_launcher.go): `harnest studio`: starts the native Go Harnest Studio server on loopback.
 - [`units.go`](../../cmd/harnest/units.go): `harnest units`: extracts embedded Go, Node, and Python unit SDKs into .harnest/sdk.
+- [`upgrade.go`](../../cmd/harnest/upgrade.go): `harnest upgrade`: runs Go-authored pack.go schema migrations safely using harnest-packs.lock ownership checks.
 
 ### cmd/harnest-agent/
 
@@ -403,6 +404,12 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`binary.go`](../../internal/packbinary/binary.go): Stamps, detects, and materializes standalone branded Harnest CLI binaries with appended pack payloads.
 - [`manifest.go`](../../internal/packbinary/manifest.go): Defines and validates the manifest embedded inside a standalone branded Harnest pack binary.
 
+### internal/packengine/
+
+- [`apply.go`](../../internal/packengine/apply.go): Package packengine applies declarative file and YAML operations transactionally with digest-based ownership.
+- [`compiler.go`](../../internal/packengine/compiler.go): Package packengine compiles `pack.go` offline using embedded sdk/go and invokes pack runner subcommands.
+- [`lock.go`](../../internal/packengine/lock.go): Package packengine reads and writes deterministic harnest-packs.lock ownership files and aliases sdk/go/pack wire types.
+
 ### internal/playground/
 
 - [`assets.go`](../../internal/playground/assets.go): Package playground embeds development UI assets in the native CLI, not the Python wheel.
@@ -470,6 +477,12 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`tools.go`](../../sdk/go/harnest/tools.go): Tool, client tool, queued task, cron schedule, and MCP server authoring definitions for Harnest by Fused.
 - [`unit_runner.go`](../../sdk/go/harnest/unit_runner.go): In-process unit.Run NDJSON pipe runner for executing Go tools, tasks, and crons inside --serve-app.
 - [`unit_runner_callbacks.go`](../../sdk/go/harnest/unit_runner_callbacks.go): Extended reverse host callback dispatchers (assets, credentials, session state, journals, UI events, client tools, memory, skills, MCP, and resources) for unitRunner.
+
+### sdk/go/pack/
+
+- [`pack.go`](../../sdk/go/pack/pack.go): Package pack provides pure-Go authoring primitives for Fused Harnest company packs (`pack.go`).
+- [`plan.go`](../../sdk/go/pack/plan.go): Package pack defines declarative file and YAML operations collected in a ChangePlan.
+- [`runner.go`](../../sdk/go/pack/runner.go): Package pack implements the CLI runner protocol used by Harnest to invoke compiled pack.go executables.
 
 ### sdk/go/stores/postgres/
 

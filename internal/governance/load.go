@@ -20,7 +20,10 @@ import (
 
 const packManifestFile = "pack.yaml"
 
-var hookIDPattern = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,62}$`)
+var (
+	hookIDPattern    = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,62}$`)
+	skillNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
+)
 
 // LoadPacks reads and validates multiple pack directories in order.
 func LoadPacks(dirs []string) ([]*LoadedPack, error) {
@@ -55,6 +58,12 @@ func LoadPack(dir string) (*LoadedPack, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := validatePackSkills(absDir, manifest.Skills); err != nil {
+		return nil, fmt.Errorf("%s: %w", manifestPath, err)
+	}
+	if err := validatePackPackages(absDir, manifest.Packages); err != nil {
+		return nil, fmt.Errorf("%s: %w", manifestPath, err)
+	}
 	if err := validateGovernanceSpec(absDir, manifest.Governance); err != nil {
 		return nil, fmt.Errorf("%s: %w", manifestPath, err)
 	}
@@ -62,7 +71,100 @@ func LoadPack(dir string) (*LoadedPack, error) {
 	if err != nil {
 		return nil, fmt.Errorf("digest pack %s: %w", absDir, err)
 	}
-	return &LoadedPack{Dir: absDir, Digest: digest, Manifest: manifest}, nil
+	return &LoadedPack{
+		Dir:       absDir,
+		Digest:    digest,
+		Manifest:  manifest,
+		HasPackPy: isRegularFile(filepath.Join(absDir, "pack.py")),
+		HasPackGo: hasPackGoEntry(absDir),
+	}, nil
+}
+
+// isRegularFile reports whether path exists and is a regular file (never following a directory).
+func isRegularFile(p string) bool {
+	info, err := os.Stat(p)
+	// Treat missing, unreadable, or directory entries as non-regular files.
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	return true
+}
+
+// hasPackGoEntry reports whether packDir includes pack.go or a precompiled _prebuilt_pack_runner binary.
+func hasPackGoEntry(packDir string) bool {
+	// Detect either source pack.go or a stamped prebuilt runner without executing either file.
+	return isRegularFile(filepath.Join(packDir, "pack.go")) || isRegularFile(filepath.Join(packDir, "_prebuilt_pack_runner"))
+}
+
+// validatePackSkills ensures every declared coding-IDE skill folder is contained, kebab-named, and has SKILL.md.
+func validatePackSkills(packDir string, skills []string) error {
+	for i, raw := range skills {
+		rel := strings.TrimSpace(raw)
+		// Reject empty or blank skill entries explicitly.
+		if rel == "" {
+			return fmt.Errorf("skills[%d]: entry must be non-empty", i)
+		}
+		resolved, err := ResolveSafePackPath(packDir, rel)
+		if err != nil {
+			return fmt.Errorf("skills[%d]: %w", i, err)
+		}
+		name := filepath.Base(resolved)
+		// Enforce kebab-case skill folder names matching `harnest skills` discovery rules.
+		if !skillNamePattern.MatchString(name) {
+			return fmt.Errorf("skills[%d]: skill directory name %q must be kebab-case starting with a letter", i, name)
+		}
+		// Require a regular SKILL.md file so coding agents can load the skill safely.
+		if !isRegularFile(filepath.Join(resolved, "SKILL.md")) {
+			return fmt.Errorf("skills[%d]: %q must contain a regular SKILL.md file", i, rel)
+		}
+	}
+	return nil
+}
+
+// validatePackPackages validates PEP 508 requirements and contained pack-relative wheel or package directories.
+func validatePackPackages(packDir string, packages []string) error {
+	for i, raw := range packages {
+		entry := strings.TrimSpace(raw)
+		// Reject empty or multiline entries before parsing path vs PEP 508 syntax.
+		if entry == "" || strings.ContainsAny(raw, "\r\n") {
+			return fmt.Errorf("packages[%d]: invalid package entry %q", i, raw)
+		}
+		// Block direct URLs in PEP 508 specs before path detection so "pkg @ https://..." returns a clear error.
+		if strings.Contains(entry, "://") || strings.HasPrefix(strings.ToLower(entry), "file:") || strings.Contains(entry, " @ ") {
+			return fmt.Errorf("packages[%d]: direct URLs are not allowed in %q; use a pack-relative .whl or directory", i, entry)
+		}
+		// Validate path-shaped entries as contained local .whl files or package directories.
+		if looksLikePackPath(entry) {
+			if err := validateLocalPackageEntry(packDir, i, entry); err != nil {
+				return err
+			}
+			continue
+		}
+	}
+	return nil
+}
+
+// looksLikePackPath reports whether a package entry syntactically refers to a local filesystem path.
+func looksLikePackPath(entry string) bool {
+	// Slashes, wheel suffixes, or leading dots distinguish local assets from PEP 508 requirements.
+	return strings.ContainsAny(entry, `/\`) || strings.HasPrefix(entry, ".") || strings.HasSuffix(strings.ToLower(entry), ".whl")
+}
+
+// validateLocalPackageEntry checks a local wheel or package directory stays inside packDir and exists.
+func validateLocalPackageEntry(packDir string, idx int, entry string) error {
+	resolved, err := ResolveSafePackPath(packDir, entry)
+	if err != nil {
+		return fmt.Errorf("packages[%d]: %w", idx, err)
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return fmt.Errorf("packages[%d]: %q not found: %w", idx, entry, err)
+	}
+	// Accept only regular .whl files or package directories.
+	if info.IsDir() || (info.Mode().IsRegular() && strings.HasSuffix(strings.ToLower(resolved), ".whl")) {
+		return nil
+	}
+	return fmt.Errorf("packages[%d]: local path %q must be a .whl file or directory", idx, entry)
 }
 
 // parsePackManifest strictly decodes YAML bytes and verifies required pack identity fields.
@@ -129,7 +231,7 @@ func validateAuthSpec(auth *agentir.AuthRuntimeSpec) error {
 	}
 }
 
-// validateToolsSpec validates tool allow/deny globs and approval rule entries.
+// validateToolsSpec validates tool allow/deny globs, per-rule deny entries, and approval rule entries.
 func validateToolsSpec(tools *agentir.ToolGovernanceSpec) error {
 	if tools == nil {
 		return nil
@@ -140,28 +242,34 @@ func validateToolsSpec(tools *agentir.ToolGovernanceSpec) error {
 	if err := validateGlobs("governance.tools.deny", tools.Deny); err != nil {
 		return err
 	}
+	for i, rule := range tools.DenyRules {
+		if err := validateRuleEntry(fmt.Sprintf("governance.tools.denyRules[%d]", i), rule.Tools, rule.OnDeny); err != nil {
+			return err
+		}
+	}
 	for i, rule := range tools.RequireApproval {
-		if err := validateApprovalRuleSpec(i, rule); err != nil {
+		if err := validateRuleEntry(fmt.Sprintf("governance.tools.requireApproval[%d]", i), rule.Tools, rule.OnDeny); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// validateApprovalRuleSpec verifies an approval rule declares valid tool globs and onDeny action.
-func validateApprovalRuleSpec(idx int, rule agentir.GovernanceApprovalRule) error {
-	label := fmt.Sprintf("governance.tools.requireApproval[%d]", idx)
-	if len(rule.Tools) == 0 {
+// validateRuleEntry verifies a deny or approval rule declares valid tool globs and onDeny action.
+func validateRuleEntry(label string, tools []string, onDeny string) error {
+	// Require non-empty tool globs so rules never match silently by accident.
+	if len(tools) == 0 {
 		return fmt.Errorf("%s.tools must be non-empty", label)
 	}
-	if err := validateGlobs(label+".tools", rule.Tools); err != nil {
+	if err := validateGlobs(label+".tools", tools); err != nil {
 		return err
 	}
-	switch strings.ToLower(strings.TrimSpace(rule.OnDeny)) {
+	// Accept only canonical tell_model or end_run denial outcomes.
+	switch strings.ToLower(strings.TrimSpace(onDeny)) {
 	case "", "tell_model", "end_run":
 		return nil
 	default:
-		return fmt.Errorf("%s.onDeny: unsupported value %q (expected tell_model or end_run)", label, rule.OnDeny)
+		return fmt.Errorf("%s.onDeny: unsupported value %q (expected tell_model or end_run)", label, onDeny)
 	}
 }
 

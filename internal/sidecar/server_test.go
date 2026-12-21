@@ -15,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"harnest.dev/harnest/internal/goruntime/contract"
 )
 
 // TestSidecarPolicyGovernanceRPCs verifies hello, before_tool, after_tool, before_model, and after_model against a Pack.
@@ -302,6 +304,7 @@ func newSidecarMockLLM(t *testing.T, onRequest func(body string)) *httptest.Serv
 
 type testSidecarClient struct {
 	t       *testing.T
+	srv     *Server
 	inW     io.WriteCloser
 	cancel  context.CancelFunc
 	done    chan error
@@ -321,6 +324,7 @@ func startInProcessSidecar(t *testing.T, cfg Config) *testSidecarClient {
 	srv := NewServer(cfg)
 	cli := &testSidecarClient{
 		t:       t,
+		srv:     srv,
 		inW:     inW,
 		cancel:  cancel,
 		done:    make(chan error, 1),
@@ -445,5 +449,120 @@ func mustRequestJSON(t *testing.T, cli *testSidecarClient, op, params string, ds
 	}
 	if err := json.Unmarshal(raw, dst); err != nil {
 		t.Fatalf("decode %s failed: %v (%s)", op, err, string(raw))
+	}
+}
+
+// TestSidecarEmbeddedResumeAndHostCall verifies reverseUnitTool mid-call suspend/resume and loop.host_call dispatch.
+func TestSidecarEmbeddedResumeAndHostCall(t *testing.T) {
+	cli := startInProcessSidecar(t, Config{CLIVersion: "test"})
+	defer cli.close()
+
+	appJSON := json.RawMessage(`{
+		"apiVersion": "harnest.dev/ir/v1",
+		"metadata": {"name": "embedded-resume-test"},
+		"entrypoint": {"kind": "agent", "id": "main"},
+		"models": {"default": {"provider": "openai", "model": "gpt-4o", "apiStyle": "chat_completions", "baseUrlEnv": "OPENAI_BASE_URL", "apiKeyEnv": "OPENAI_API_KEY", "modelEnv": "OPENAI_MODEL"}},
+		"agents": {"main": {"name": "main", "model": "default", "instruction": {"inline": "Run."}, "tools": ["ask_human"]}}
+	}`)
+	units := json.RawMessage(`[{"name":"ask_human","kind":"tool","description":"Ask human","input_schema":{"type":"object","properties":{}}}]`)
+	if _, err := cli.request("loop.init", json.RawMessage(fmt.Sprintf(`{"app":%s,"units":%s}`, string(appJSON), string(units)))); err != nil {
+		t.Fatalf("loop.init failed: %v", err)
+	}
+
+	// Verify loop.host_call executes state.set, state.get, journal.put, and memory.store against goruntime callbacks.
+	assertLoopHostCallOK(t, cli, `{"session_id":"hs1","op":"state.set","args":{"key":"k","value":"v"}}`)
+	gotState := assertLoopHostCallOK(t, cli, `{"session_id":"hs1","op":"state.get","args":{}}`)
+	if m, ok := gotState.Value.(map[string]any); !ok || m["k"] != "v" {
+		t.Fatalf("expected state k=v, got %+v", gotState)
+	}
+	assertLoopHostCallOK(t, cli, `{"session_id":"hs1","op":"journal.put","args":{"key":"j","value":{"ok":true}}}`)
+	assertLoopHostCallOK(t, cli, `{"session_id":"hs1","op":"memory.store","args":{"scope":"user","key":"m","value":{"v":1}}}`)
+
+	// Verify reverseUnitTool implements ResumableToolExecutor for unit.invoke -> suspend -> unit.resume.
+	assertReverseUnitSuspendResume(t, cli)
+}
+
+// assertReverseUnitSuspendResume checks mid-call suspension, unit.resume dispatch, and effect propagation.
+func assertReverseUnitSuspendResume(t *testing.T, cli *testSidecarClient) {
+	t.Helper()
+	resumedOp := ""
+	cli.onCall = func(call ReverseCall) (ReverseReply, error) {
+		if call.Op == "unit.invoke" {
+			return ReverseReply{OK: true, Suspended: &SuspendFrame{Message: "Approve?", State: map[string]any{"amt": 42}}}, nil
+		}
+		resumedOp = call.Op
+		return ReverseReply{OK: true, Output: map[string]any{"approved": call.Input["approved"]}, Effects: json.RawMessage(`[{"defer_task":{"task":"notify","input":{"ok":true}}}]`)}, nil
+	}
+	tool := &reverseUnitTool{srv: cli.srv, mux: cli.srv.mux, name: "ask_human", kind: "tool"}
+	first, err := tool.Execute(context.Background(), callReqForSidecarTest("c1"))
+	if err != nil || first.Suspend == nil || first.Suspend.Message != "Approve?" {
+		t.Fatalf("expected suspension reply, got res=%+v err=%v", first, err)
+	}
+	second, err := tool.Resume(context.Background(), callReqForSidecarTest("c1"), true, "ok", first.Suspend.State)
+	if err != nil || resumedOp != "unit.resume" || second.IsErr || second.Effects == nil || len(second.Effects.DeferTasks) != 1 {
+		t.Fatalf("expected unit.resume success with effects, got op=%q res=%+v err=%v", resumedOp, second, err)
+	}
+}
+
+// assertLoopHostCallOK invokes loop.host_call and fails the test when OK is false.
+func assertLoopHostCallOK(t *testing.T, cli *testSidecarClient, params string) LoopHostCallReply {
+	t.Helper()
+	var reply LoopHostCallReply
+	mustRequestJSON(t, cli, "loop.host_call", params, &reply)
+	if !reply.OK {
+		t.Fatalf("loop.host_call %s failed: %+v", params, reply)
+	}
+	return reply
+}
+
+// callReqForSidecarTest constructs a minimal ToolCallRequest for reverseUnitTool tests.
+func callReqForSidecarTest(callID string) contract.ToolCallRequest {
+	return contract.ToolCallRequest{
+		InvocationID: "inv1",
+		CallID:       callID,
+		SessionID:    "hs1",
+		Name:         "ask_human",
+		Input:        map[string]any{},
+	}
+}
+
+// TestSidecarHelloReturnsPackDetails verifies pack_details advertises dir, packages, has_pack_py, enforcement, and wheels_dir.
+func TestSidecarHelloReturnsPackDetails(t *testing.T) {
+	packDir, wheelsDir := writeHelloDetailsTestPack(t)
+	cli := startInProcessSidecar(t, Config{CLIVersion: "test", PackDirs: []string{packDir}})
+	defer cli.close()
+
+	var hello HelloResult
+	mustRequestJSON(t, cli, "sidecar.hello", "{}", &hello)
+	if len(hello.PackDetails) != 1 {
+		t.Fatalf("expected 1 pack detail, got %+v", hello.PackDetails)
+	}
+	d := hello.PackDetails[0]
+	if d.Name != "acme-py" || !d.HasPackPy || d.Enforcement != "warn" || len(d.Packages) != 1 || d.WheelsDir != wheelsDir {
+		t.Fatalf("unexpected pack detail: %+v", d)
+	}
+}
+
+// writeHelloDetailsTestPack creates a temp pack/ + sibling wheels/ fixture for sidecar.hello tests.
+func writeHelloDetailsTestPack(t *testing.T) (string, string) {
+	t.Helper()
+	root := t.TempDir()
+	packDir := filepath.Join(root, "pack")
+	wheelsDir := filepath.Join(root, "wheels")
+	mustWriteSidecarFixture(t, filepath.Join(wheelsDir, "acme_guard-1.0.0-py3-none-any.whl"), "whl")
+	mustWriteSidecarFixture(t, filepath.Join(packDir, "pack.py"), "# python pack\n")
+	manifest := "apiVersion: harnest.dev/pack/v1\nname: acme-py\nversion: 1.2.3\npackages:\n  - pydantic>=2.0\ngovernance:\n  enforcement: warn\n"
+	mustWriteSidecarFixture(t, filepath.Join(packDir, "pack.yaml"), manifest)
+	return packDir, wheelsDir
+}
+
+// mustWriteSidecarFixture creates parent directories and writes content for sidecar tests.
+func mustWriteSidecarFixture(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }

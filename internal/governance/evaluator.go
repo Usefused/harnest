@@ -92,13 +92,9 @@ func (e *Evaluator) CheckTool(toolName string) ToolDecision {
 		return ToolDecision{Decision: DecisionAllow}
 	}
 	tools := e.spec.Tools
-	// Deny always takes precedence over allowlists and approval rules.
-	if matchesAnyGlob(tools.Deny, toolName) {
-		return ToolDecision{
-			Decision: DecisionDeny,
-			Reason:   fmt.Sprintf("tool %q is denied by pack governance", toolName),
-			OnDeny:   "tell_model",
-		}
+	// Deny rules and legacy string deny globs always take precedence over allowlists and approval rules.
+	if dec, denied := checkDenyMatch(tools, toolName); denied {
+		return dec
 	}
 	// Non-empty allowlists reject any tool that does not match an allowed pattern.
 	if len(tools.Allow) > 0 && !matchesAnyGlob(tools.Allow, toolName) {
@@ -118,6 +114,39 @@ func (e *Evaluator) CheckTool(toolName string) ToolDecision {
 		}
 	}
 	return ToolDecision{Decision: DecisionAllow}
+}
+
+// checkDenyMatch evaluates per-rule DenyRules and plain Deny globs, preferring stricter end_run across matches.
+func checkDenyMatch(tools *agentir.ToolGovernanceSpec, toolName string) (ToolDecision, bool) {
+	matched := matchesAnyGlob(tools.Deny, toolName)
+	onDeny := "tell_model"
+	reason := fmt.Sprintf("tool %q is denied by pack governance", toolName)
+	customMsg := false
+	for _, rule := range tools.DenyRules {
+		if !matchesAnyGlob(rule.Tools, toolName) {
+			continue
+		}
+		matched = true
+		ruleOnDeny := strings.ToLower(strings.TrimSpace(rule.OnDeny))
+		// Promote to end_run when any matching deny rule demands hard termination.
+		if ruleOnDeny == "end_run" {
+			onDeny = "end_run"
+			if strings.TrimSpace(rule.Message) != "" {
+				reason = strings.TrimSpace(rule.Message)
+				customMsg = true
+			}
+			continue
+		}
+		// Keep the first custom message on tell_model rules without overriding an end_run message.
+		if !customMsg && strings.TrimSpace(rule.Message) != "" {
+			reason = strings.TrimSpace(rule.Message)
+			customMsg = true
+		}
+	}
+	if !matched {
+		return ToolDecision{}, false
+	}
+	return ToolDecision{Decision: DecisionDeny, Reason: reason, OnDeny: onDeny}, true
 }
 
 // HiddenDeniedTools filters tools down to names statically denied by pack governance.

@@ -119,7 +119,7 @@ func mergeClaims(dst, src map[string]string) map[string]string {
 	return out
 }
 
-// mergeToolGovernance unions deny/approval lists and intersects non-empty allowlists.
+// mergeToolGovernance unions deny/deny-rule/approval lists and intersects non-empty allowlists.
 func mergeToolGovernance(dst, src *agentir.ToolGovernanceSpec) *agentir.ToolGovernanceSpec {
 	if src == nil {
 		return dst
@@ -128,12 +128,14 @@ func mergeToolGovernance(dst, src *agentir.ToolGovernanceSpec) *agentir.ToolGove
 		return &agentir.ToolGovernanceSpec{
 			Allow:           uniqueSorted(src.Allow),
 			Deny:            uniqueSorted(src.Deny),
+			DenyRules:       append([]agentir.GovernanceDenyRule(nil), src.DenyRules...),
 			RequireApproval: append([]agentir.GovernanceApprovalRule(nil), src.RequireApproval...),
 		}
 	}
 	return &agentir.ToolGovernanceSpec{
 		Allow:           intersectAllowlist(dst.Allow, src.Allow),
 		Deny:            uniqueSorted(append(append([]string(nil), dst.Deny...), src.Deny...)),
+		DenyRules:       append(append([]agentir.GovernanceDenyRule(nil), dst.DenyRules...), src.DenyRules...),
 		RequireApproval: append(append([]agentir.GovernanceApprovalRule(nil), dst.RequireApproval...), src.RequireApproval...),
 	}
 }
