@@ -1,4 +1,4 @@
-//go:build !harnest_slim || harnest_Postgres || harnest_postgres
+//go:build harnest_Postgres || harnest_postgres
 
 // Package goruntime verifies PostgreSQL feedback and eval capture store dispatch when Postgres is linked.
 package goruntime

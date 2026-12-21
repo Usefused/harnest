@@ -1,4 +1,4 @@
-//go:build !harnest_slim || harnest_Postgres || harnest_postgres
+//go:build harnest_Postgres || harnest_postgres
 
 // Package feedback implements PostgresFeedbackStore supporting durable votes, revisions, expiry, review, and inbox pagination.
 package feedback

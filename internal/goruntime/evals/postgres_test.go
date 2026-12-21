@@ -1,4 +1,4 @@
-//go:build !harnest_slim || harnest_Postgres || harnest_postgres
+//go:build harnest_Postgres || harnest_postgres
 
 // Package evals tests PostgreSQL SQL query builders, prefix validation, and metadata helpers.
 package evals

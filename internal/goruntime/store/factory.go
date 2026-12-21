@@ -12,10 +12,20 @@ import (
 	features "harnest.dev/harnest/internal/nativefeatures"
 )
 
-// Optional drivers register only in builds that include their implementation.
+// Optional drivers register only in builds or host apps that import their package.
 type sessionFactory func(context.Context, string) (contract.SessionStore, error)
 
 var remoteStores = map[string]sessionFactory{}
+
+// RegisterSessionBackend registers an opt-in SessionStore constructor for kind (such as "postgres" or "redis").
+func RegisterSessionBackend(kind string, factory func(context.Context, string) (contract.SessionStore, error)) {
+	normalized := strings.ToLower(strings.TrimSpace(kind))
+	// Ignore blank names or nil constructors to keep lookup fail-closed.
+	if normalized == "" || factory == nil {
+		return
+	}
+	remoteStores[normalized] = factory
+}
 
 // NewSessionStore constructs the configured SessionStore backend and fails closed on missing DSNs or unknown kinds.
 func NewSessionStore(ctx context.Context, spec *agentir.StorageBackendSpec) (contract.SessionStore, error) {
@@ -40,9 +50,20 @@ func NewSessionStore(ctx context.Context, spec *agentir.StorageBackendSpec) (con
 			}
 			return open(ctx, dsn)
 		}
-		// Fail closed on unrecognized storage kinds so misconfigurations never silently lose data.
-		return nil, fmt.Errorf("unsupported storage backend kind %q", spec.Kind)
+		// Give actionable opt-in package guidance when postgres or redis is requested on the lean default CLI.
+		return nil, unregisteredBackendError(kind, spec.Kind)
 	}
+}
+
+// unregisteredBackendError formats an actionable opt-in package hint for postgres/redis or an unsupported-kind error.
+func unregisteredBackendError(kind, raw string) error {
+	if kind == "postgres" || kind == "postgresql" {
+		return fmt.Errorf("storage backend %q is not bundled in the default CLI (use sdk/go/stores/postgres or rebuild with -tags harnest_postgres)", raw)
+	}
+	if kind == "redis" {
+		return fmt.Errorf("storage backend %q is not bundled in the default CLI (use sdk/go/stores/redis or rebuild with -tags harnest_redis)", raw)
+	}
+	return fmt.Errorf("unsupported storage backend kind %q", raw)
 }
 
 // requireURLEnv resolves a mandatory DSN env var and returns a descriptive error when unset or blank.

@@ -1,4 +1,4 @@
-//go:build !harnest_slim || harnest_Postgres || harnest_postgres
+//go:build harnest_Postgres || harnest_postgres
 
 // Package evals implements PostgresEvalStore with SQL-side filtering and cursor pagination for online evaluation captures.
 package evals

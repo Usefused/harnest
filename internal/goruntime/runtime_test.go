@@ -704,9 +704,9 @@ func TestRuntimeEvalsStorageModesAndUnsupportedKind(t *testing.T) {
 		_ = rt.Close()
 	}
 	_, err := Build(context.Background(), newEvalsStorageTestDocument(&agentir.StorageBackendSpec{Kind: "postgres"}), t.TempDir(), BuildOptions{})
-	// Postgres evals storage must dispatch to the Postgres backend and reject missing urlEnv.
-	if err == nil || !strings.Contains(err.Error(), "postgres evals backend requires urlEnv") {
-		t.Fatalf("expected postgres evals urlEnv error, got %v", err)
+	// Postgres evals storage must fail closed when unlinked (default) or missing urlEnv (opt-in harnest_postgres build).
+	if err == nil || (!strings.Contains(err.Error(), "not linked") && !strings.Contains(err.Error(), "postgres evals backend requires urlEnv")) {
+		t.Fatalf("expected postgres evals not-linked or urlEnv error, got %v", err)
 	}
 	_, err = Build(context.Background(), newEvalsStorageTestDocument(&agentir.StorageBackendSpec{Kind: "oracle"}), t.TempDir(), BuildOptions{})
 	// Unsupported evals storage kinds must fail closed during Runtime.Build.

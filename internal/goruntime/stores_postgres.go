@@ -1,4 +1,4 @@
-//go:build !harnest_slim || harnest_Postgres || harnest_postgres
+//go:build harnest_Postgres || harnest_postgres
 
 // Package goruntime wires PostgreSQL-backed feedback and online evaluation stores when Postgres is linked.
 package goruntime

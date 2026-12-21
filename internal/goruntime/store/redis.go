@@ -1,4 +1,4 @@
-//go:build !harnest_slim || harnest_Redis
+//go:build harnest_Redis || harnest_redis
 
 // Package store implements contract.SessionStore backends for memory, PostgreSQL, and Redis.
 package store

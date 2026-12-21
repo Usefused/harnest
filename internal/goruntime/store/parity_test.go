@@ -1,4 +1,4 @@
-// Package store tests protected state prefix stripping, Postgres policy SQL, Redis TTL/leases/CAS/hash-tags, and full long-term memory.
+// Package store tests protected state prefix stripping and full in-memory long-term memory behavior.
 package store
 
 import (
@@ -7,10 +7,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/redis/go-redis/v9"
-
-	"harnest.dev/harnest/internal/goruntime/contract"
 )
 
 // Compile-time check that InMemoryLongTermStore implements FullMemoryStore.
@@ -39,55 +35,6 @@ func TestStripProtectedStateKeysMandatoryAndCustomPrefixes(t *testing.T) {
 	}
 	if StripProtectedStateKeys(nil, []string{"a"}) != nil {
 		t.Fatalf("expected nil map preserved")
-	}
-}
-
-// TestPostgresPolicySchemaAndEncoding verifies policy columns exist in DDL, queries, and JSONB encoders.
-func TestPostgresPolicySchemaAndEncoding(t *testing.T) {
-	q, err := buildPostgresQueries("pg_")
-	if err != nil {
-		t.Fatalf("buildPostgresQueries: %v", err)
-	}
-	required := []string{"server_state", "metadata", "hidden", "ttl_seconds", "expires_at", "created_at"}
-	for _, col := range required {
-		if !strings.Contains(q.createSQL, col) || !strings.Contains(q.putSession, col) || !strings.Contains(q.getSession, col) {
-			t.Fatalf("expected column %q in postgres DDL/queries", col)
-		}
-	}
-	if !strings.Contains(q.getSession, "expires_at IS NULL OR expires_at > NOW()") {
-		t.Fatalf("expected expiry filter in getSession: %s", q.getSession)
-	}
-	ss, meta, err := encodeSessionPolicyColumns(&contract.SessionRecord{
-		ServerState: map[string]any{"role": "admin"},
-		Metadata:    map[string]any{"tenant": "t1"},
-	})
-	if err != nil || string(ss) != `{"role":"admin"}` || string(meta) != `{"tenant":"t1"}` {
-		t.Fatalf("unexpected policy column encoding: %s %s err=%v", ss, meta, err)
-	}
-}
-
-// TestRedisClusterHashTagAndTTL verifies cluster slot tags, lease/expiry keys, and TTL calculation.
-func TestRedisClusterHashTagAndTTL(t *testing.T) {
-	rc := redis.NewClient(&redis.Options{Addr: "127.0.0.1:6379"})
-	rs := NewRedisStoreWithClient(rc, "fused").WithClusterHashTag("tenant-a")
-	defer rs.Close()
-	if !strings.Contains(rs.sessionKey("s1"), "{tenant-a}") || !strings.Contains(rs.expiryKey(), "{tenant-a}") || !strings.Contains(rs.leaseKey("s1"), "{tenant-a}") {
-		t.Fatalf("expected cluster hash tag in redis keys: %s %s %s", rs.sessionKey("s1"), rs.expiryKey(), rs.leaseKey("s1"))
-	}
-	if ClusterHashTag("abc") != "{abc}" || ClusterHashTag("") != "" {
-		t.Fatalf("unexpected ClusterHashTag outputs")
-	}
-	now := time.Now().UTC()
-	future := now.Add(5 * time.Second)
-	past := now.Add(-1 * time.Second)
-	if computeRedisTTL(&contract.SessionRecord{}, now) != 0 {
-		t.Fatalf("expected zero TTL when ExpiresAt is nil")
-	}
-	if got := computeRedisTTL(&contract.SessionRecord{ExpiresAt: &future}, now); got < 4*time.Second {
-		t.Fatalf("expected positive remaining TTL, got %v", got)
-	}
-	if got := computeRedisTTL(&contract.SessionRecord{ExpiresAt: &past}, now); got != time.Millisecond {
-		t.Fatalf("expected past TTL clamped to 1ms, got %v", got)
 	}
 }
 

@@ -1,4 +1,4 @@
-//go:build !harnest_slim || harnest_Postgres || harnest_postgres
+//go:build harnest_Postgres || harnest_postgres
 
 // Package feedback tests durable vote/revision/expiry/review state, form validation, inbox pagination, outbox retries, and Postgres SQL builders.
 package feedback

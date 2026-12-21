@@ -1,4 +1,4 @@
-//go:build !harnest_slim || harnest_Postgres || harnest_postgres
+//go:build harnest_Postgres || harnest_postgres
 
 // Package evals tests offline EvalSet loading, test_config scoping, metrics, judges, custom metrics,
 // schema-valid envelopes, online policy registry, env controls, deferred leases, LocalCaptureStore, exporter retries, and Postgres SQL.

@@ -1,6 +1,6 @@
-//go:build harnest_slim && !harnest_Postgres && !harnest_postgres
+//go:build !harnest_Postgres && !harnest_postgres
 
-// Package goruntime returns explicit errors for PostgreSQL feedback and eval backends in slim builds without Postgres.
+// Package goruntime returns explicit opt-in errors for PostgreSQL feedback and eval backends when Postgres is not linked.
 package goruntime
 
 import (
@@ -11,12 +11,12 @@ import (
 	"harnest.dev/harnest/internal/goruntime/contract"
 )
 
-// newPostgresFeedbackStore rejects postgres feedback backends when built with harnest_slim and without harnest_postgres.
+// newPostgresFeedbackStore rejects postgres feedback backends unless the opt-in Postgres driver is linked.
 func newPostgresFeedbackStore(_ context.Context, _ *agentir.StorageBackendSpec) (contract.FeedbackStore, error) {
-	return nil, fmt.Errorf("postgres feedback backend not linked (rebuild with -tags harnest_postgres)")
+	return nil, fmt.Errorf("postgres feedback backend not linked (use sdk/go/stores/postgres or rebuild with -tags harnest_postgres)")
 }
 
-// newPostgresEvalCaptureStore rejects postgres eval backends when built with harnest_slim and without harnest_postgres.
+// newPostgresEvalCaptureStore rejects postgres eval backends unless the opt-in Postgres driver is linked.
 func newPostgresEvalCaptureStore(_ context.Context, _ *agentir.StorageBackendSpec) (contract.EvalCaptureStore, error) {
-	return nil, fmt.Errorf("postgres evals backend not linked (rebuild with -tags harnest_postgres)")
+	return nil, fmt.Errorf("postgres evals backend not linked (use sdk/go/stores/postgres or rebuild with -tags harnest_postgres)")
 }
