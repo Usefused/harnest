@@ -44,6 +44,11 @@ class GovernanceCore:
         self._approved_calls = approved_calls if approved_calls is not None else set()
         self._denied_calls = denied_calls if denied_calls is not None else set()
 
+    @property
+    def client(self) -> HarnessClient:
+        """Return the active HarnessClient for reverse policy and Fused tool RPCs."""
+        return self._client
+
     async def before_tool(self, tool_name: str, args: dict[str, Any], *, call_id: str = "") -> dict[str, Any] | None:
         """Evaluate policy.before_tool; returns a denial dict for tell_model or None to proceed."""
         key = approval_cache_key(tool_name, args)
@@ -204,7 +209,13 @@ class BaseGovernanceWrapper:
             approved_calls=approved_calls,
             denied_calls=denied_calls,
         )
-        return await self._execute({**(saved.get("run_payload") or {}), **payload}, core, emit)
+        merged = dict(saved.get("run_payload") or {})
+        for key, val in payload.items():
+            # Preserve saved turn context when resume omits or passes empty optional fields.
+            if val is None or (key in ("session_id", "input", "tools", "ctx") and not val and key in merged):
+                continue
+            merged[key] = val
+        return await self._execute(merged, core, emit)
 
     async def _execute(self, payload: dict[str, Any], core: GovernanceCore, emit: EmitFn) -> dict[str, Any]:
         """Capture SuspendLoop state into _pending before re-raising to LoopProtocolServer."""

@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -18,11 +19,11 @@ func synthesizeAdapterIR(bundle engine.Bundle) (*agentir.Document, error) {
 	if adapter == nil {
 		return nil, fmt.Errorf("missing spec.adapter configuration")
 	}
-	cmd, err := resolveAdapterCommand(adapter)
+	cwd := resolveAdapterCwd(bundle.Directory, adapter.Cwd)
+	cmd, err := resolveAdapterCommand(bundle.Directory, cwd, adapter)
 	if err != nil {
 		return nil, err
 	}
-	cwd := resolveAdapterCwd(bundle.Directory, adapter.Cwd)
 	var cwdPtr *string
 	if cwd != "" {
 		cwdPtr = &cwd
@@ -60,7 +61,8 @@ func synthesizeAdapterIR(bundle engine.Bundle) (*agentir.Document, error) {
 }
 
 // resolveAdapterCommand uses explicit command or derives the unified harnest_wrapper CLI command.
-func resolveAdapterCommand(adapter *engine.AgentAdapter) ([]string, error) {
+func resolveAdapterCommand(bundleDir, cwd string, adapter *engine.AgentAdapter) ([]string, error) {
+	// Respect explicit user-configured commands without rewriting the interpreter path.
 	if len(adapter.Command) > 0 {
 		return append([]string(nil), adapter.Command...), nil
 	}
@@ -68,10 +70,41 @@ func resolveAdapterCommand(adapter *engine.AgentAdapter) ([]string, error) {
 	fw := strings.ToLower(strings.TrimSpace(adapter.Framework))
 	switch fw {
 	case "adk", "langgraph":
-		return []string{"python3", "-m", "harnest_wrapper", "--framework", fw, "--entrypoint", entry}, nil
+		py := resolveAdapterPython(bundleDir, cwd)
+		return []string{py, "-m", "harnest_wrapper", "--framework", fw, "--entrypoint", entry}, nil
 	default:
 		return nil, fmt.Errorf("spec.adapter.command is required for framework %q", adapter.Framework)
 	}
+}
+
+// resolveAdapterPython prefers a project-local virtualenv Python before falling back to system python3.
+func resolveAdapterPython(bundleDir, cwd string) string {
+	roots := make([]string, 0, 2)
+	// Check the adapter working directory first, then the bundle directory if distinct.
+	if cwd != "" {
+		roots = append(roots, cwd)
+	}
+	if bundleDir != "" && bundleDir != cwd {
+		roots = append(roots, bundleDir)
+	}
+	relCandidates := []string{
+		filepath.Join(".venv", "bin", "python"),
+		filepath.Join(".venv", "bin", "python3"),
+		filepath.Join("venv", "bin", "python"),
+		filepath.Join("venv", "bin", "python3"),
+		filepath.Join(".venv", "Scripts", "python.exe"),
+		filepath.Join("venv", "Scripts", "python.exe"),
+	}
+	for _, root := range roots {
+		for _, rel := range relCandidates {
+			candidate := filepath.Join(root, rel)
+			// Use the first existing virtualenv interpreter file so installed framework extras resolve automatically.
+			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+				return candidate
+			}
+		}
+	}
+	return "python3"
 }
 
 // resolveAdapterCwd defaults wrapped adapter working directory to the absolute agent directory.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import sys
 
 from .adk import ADKGovernanceWrapper
 from .governance import BaseGovernanceWrapper, load_entrypoint
@@ -25,14 +26,17 @@ def build_wrapper(framework: str, target: object, *, name: str = "") -> BaseGove
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Parse arguments, load the target agent entrypoint, and serve LoopProtocol v1.1 over stdio."""
+    """Parse arguments, isolate protocol stdout from user print() calls, load the entrypoint, and serve LoopProtocol."""
     parser = argparse.ArgumentParser(description="Run a Google ADK or LangGraph agent under Fused Harnest governance over stdio.")
     parser.add_argument("--framework", required=True, choices=sorted(_WRAPPERS), help="Target agent framework.")
     parser.add_argument("--entrypoint", required=True, help="Target module:symbol pointing to the agent or graph.")
     parser.add_argument("--name", default="", help="Optional logical agent or graph name.")
     args = parser.parse_args(argv)
+    # Keep real stdout dedicated to LoopProtocol NDJSON frames so user module/tool print() calls go safely to stderr.
+    protocol_out = sys.stdout
+    sys.stdout = sys.stderr
     wrapper = build_wrapper(args.framework, load_entrypoint(args.entrypoint), name=args.name)
-    asyncio.run(LoopProtocolServer(wrapper).serve_stdio())
+    asyncio.run(LoopProtocolServer(wrapper, out=protocol_out).serve_stdio())
 
 
 if __name__ == "__main__":

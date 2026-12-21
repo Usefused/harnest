@@ -148,8 +148,11 @@ class HarnessClient:
 class LoopProtocolServer:
     """Serves LoopProtocol v1.1 envelopes over stdin/stdout NDJSON."""
 
-    def __init__(self, handler: Any) -> None:
+    def __init__(self, handler: Any, *, out: Any = None, inp: Any = None) -> None:
         self._handler = handler
+        # Allow callers to bind dedicated stdio streams so user print() calls cannot corrupt NDJSON framing.
+        self._out = out if out is not None else sys.stdout
+        self._inp = inp if inp is not None else sys.stdin
         self._write_lock = asyncio.Lock()
         self._pending_replies: dict[tuple[str, int], asyncio.Future[dict[str, Any]]] = {}
         self._active_tasks: dict[str, asyncio.Task[None]] = {}
@@ -170,14 +173,14 @@ class LoopProtocolServer:
         """Write one JSONL envelope to stdout under lock so concurrent tasks never interleave frames."""
         line = json.dumps(env, separators=(",", ":")) + "\n"
         async with self._write_lock:
-            sys.stdout.write(line)
-            sys.stdout.flush()
+            self._out.write(line)
+            self._out.flush()
 
     async def serve_stdio(self) -> None:
         """Read NDJSON frames from stdin until EOF or shutdown."""
         loop = asyncio.get_running_loop()
         while True:
-            raw = await loop.run_in_executor(None, sys.stdin.readline)
+            raw = await loop.run_in_executor(None, self._inp.readline)
             # Stop cleanly when the Go runtime closes stdin.
             if not raw:
                 break

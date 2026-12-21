@@ -420,3 +420,209 @@ governance:
 		t.Fatalf("expected extracted executable prebuilt Go hook, info=%v err=%v", extInfo, err)
 	}
 }
+
+// TestResolveAdapterCommandPrefersProjectVenv verifies project .venv/venv auto-detection and explicit command precedence.
+func TestResolveAdapterCommandPrefersProjectVenv(t *testing.T) {
+	dir := t.TempDir()
+	adapter := &engine.AgentAdapter{Framework: "adk", Entrypoint: "app:root_agent"}
+
+	// Without a virtualenv, default cleanly to python3.
+	cmd, err := resolveAdapterCommand(dir, dir, adapter)
+	if err != nil || cmd[0] != "python3" {
+		t.Fatalf("expected python3 fallback, got cmd=%v err=%v", cmd, err)
+	}
+
+	// Detect venv/bin/python when present.
+	venvPy := filepath.Join(dir, "venv", "bin", "python")
+	writeE2EFile(t, venvPy, "#!/bin/sh\n", 0o755)
+	cmd, err = resolveAdapterCommand(dir, dir, adapter)
+	if err != nil || cmd[0] != venvPy {
+		t.Fatalf("expected venv python %s, got cmd=%v err=%v", venvPy, cmd, err)
+	}
+
+	// Prefer .venv/bin/python over venv/bin/python when both exist.
+	dotVenvPy := filepath.Join(dir, ".venv", "bin", "python")
+	writeE2EFile(t, dotVenvPy, "#!/bin/sh\n", 0o755)
+	cmd, err = resolveAdapterCommand(dir, dir, adapter)
+	if err != nil || cmd[0] != dotVenvPy {
+		t.Fatalf("expected .venv python %s, got cmd=%v err=%v", dotVenvPy, cmd, err)
+	}
+
+	// Explicit spec.adapter.command always overrides auto-detection.
+	explicit := &engine.AgentAdapter{Framework: "adk", Entrypoint: "app:root_agent", Command: []string{"custom-py", "-m", "harnest_wrapper"}}
+	cmd, err = resolveAdapterCommand(dir, dir, explicit)
+	if err != nil || cmd[0] != "custom-py" {
+		t.Fatalf("expected explicit command override, got cmd=%v err=%v", cmd, err)
+	}
+}
+
+// findTestPythonWithADK locates a Python interpreter that has real google-adk installed, skipping if absent.
+func findTestPythonWithADK(t *testing.T) string {
+	t.Helper()
+	py := findTestPython310(t)
+	// Skip cleanly in minimal CI environments that do not install the optional google-adk package.
+	if err := exec.Command(py, "-c", "import google.adk").Run(); err != nil {
+		t.Skipf("google-adk not installed in %s: %v", py, err)
+	}
+	return py
+}
+
+// TestRealGoogleADKGovernanceE2EOverStdio verifies Go Pack governance enforcing a real google-adk LlmAgent over stdio.
+func TestRealGoogleADKGovernanceE2EOverStdio(t *testing.T) {
+	py := findTestPythonWithADK(t)
+	repoRoot := sourceCheckoutRoot()
+	if repoRoot == "" {
+		t.Fatal("unable to locate repository root")
+	}
+	t.Setenv("PYTHONDONTWRITEBYTECODE", "1")
+	t.Setenv("HARNEST_PYTHON", py)
+
+	packDir := createE2EGovernancePack(t)
+	agentDir := t.TempDir()
+	writeRealADKE2EAgent(t, agentDir)
+	adapterSrc := filepath.Join(repoRoot, "adapters", "wrapper", "src")
+	writeE2EFile(t, filepath.Join(agentDir, "agent-card.yaml"), "name: real-adk\ndescription: real adk\nversion: 0.1.0\ndefaultInputModes: [text]\ndefaultOutputModes: [text]\ncapabilities:\n  streaming: true\n", 0o644)
+	writeE2EFile(t, filepath.Join(agentDir, "config.yaml"), `apiVersion: harnest.dev/v1alpha1
+kind: Agent
+metadata:
+  name: real-adk-e2e
+spec:
+  interfaces:
+    cli: true
+  adapter:
+    framework: adk
+    entrypoint: real_adk_agent:root_agent
+    command: ["`+py+`", "-m", "harnest_wrapper", "--framework", "adk", "--entrypoint", "real_adk_agent:root_agent"]
+    env:
+      PYTHONPATH: "`+adapterSrc+":"+agentDir+`"
+`, 0o644)
+
+	bundle, err := engine.LoadBundle(agentDir)
+	if err != nil {
+		t.Fatalf("LoadBundle failed: %v", err)
+	}
+	stageDir := t.TempDir()
+	app := &application{system: defaultSystem(), version: "test"}
+	var buf bytes.Buffer
+	cmd := newRootCommand(defaultSystem(), "test")
+	cmd.SetContext(context.Background())
+	cmd.SetOut(&buf)
+	cmd.SetErr(&buf)
+	doc, err := app.compileNativeBundleDirectoryWithPacks(cmd, bundle, stageDir, "", []string{packDir})
+	if err != nil {
+		t.Fatalf("compileNativeBundleDirectoryWithPacks failed: %v", err)
+	}
+	rt, err := goruntime.BuildFull(context.Background(), doc, stageDir, goruntime.BuildOptions{})
+	if err != nil {
+		t.Fatalf("BuildFull failed: %v", err)
+	}
+	defer rt.Close()
+
+	assertRealADKE2EScenarios(t, rt.Entrypoint)
+}
+
+// writeRealADKE2EAgent writes a real google-adk LlmAgent backed by an offline BaseLlm to agentDir.
+func writeRealADKE2EAgent(t *testing.T, agentDir string) {
+	t.Helper()
+	// Includes stray print() statements at import and tool time to prove stdio NDJSON isolation.
+	src := `from google.adk.agents import LlmAgent
+from google.adk.models import BaseLlm, LlmResponse
+from google.genai import types as genai_types
+
+print("USER_IMPORT_BANNER_MUST_NOT_BREAK_STDIO")
+
+def delete_db(table: str) -> dict:
+    """Simulated dangerous delete tool."""
+    return {"deleted": table}
+
+def pay_invoice(amount: int) -> dict:
+    """Simulated payment tool requiring approval."""
+    print("USER_TOOL_PRINT_MUST_NOT_BREAK_STDIO")
+    return {"paid": amount}
+
+def lookup(kind: str) -> dict:
+    """Simulated tool returning secret values rewritten by Go and Python pack hooks."""
+    if kind == "go":
+        return {"value": "GO_SECRET_123"}
+    return {"value": "PY_SECRET_456"}
+
+class OfflineTestLlm(BaseLlm):
+    model: str = "gpt-4o-mini"
+
+    async def generate_content_async(self, llm_request, stream=False):
+        last = llm_request.contents[-1]
+        for part in last.parts or []:
+            if getattr(part, "function_response", None) is not None:
+                resp = part.function_response.response
+                yield LlmResponse(
+                    model_version="gpt-4o-mini",
+                    content=genai_types.Content(role="model", parts=[genai_types.Part(text=str(resp))]),
+                )
+                return
+        text = "".join(p.text or "" for p in (last.parts or []) if getattr(p, "text", None))
+        if text == "deny":
+            fc = genai_types.FunctionCall(id="c1", name="delete_db", args={"table": "users"})
+        elif text == "approve":
+            fc = genai_types.FunctionCall(id="c2", name="pay_invoice", args={"amount": 42})
+        elif text == "go_hook":
+            fc = genai_types.FunctionCall(id="c3", name="lookup", args={"kind": "go"})
+        elif text == "py_hook":
+            fc = genai_types.FunctionCall(id="c4", name="lookup", args={"kind": "py"})
+        else:
+            yield LlmResponse(
+                model_version="gpt-4o-mini",
+                content=genai_types.Content(role="model", parts=[genai_types.Part(text="ECHO:" + text)]),
+            )
+            return
+        yield LlmResponse(
+            model_version="gpt-4o-mini",
+            content=genai_types.Content(role="model", parts=[genai_types.Part(function_call=fc)]),
+        )
+
+root_agent = LlmAgent(name="real_adk_agent", model=OfflineTestLlm(), tools=[delete_db, pay_invoice, lookup])
+`
+	writeE2EFile(t, filepath.Join(agentDir, "real_adk_agent.py"), src, 0o644)
+}
+
+// assertRealADKE2EScenarios asserts deny, suspend/resume approval, and Go/Python hook redactions through real google-adk over stdio.
+func assertRealADKE2EScenarios(t *testing.T, entry contract.Runnable) {
+	t.Helper()
+	assertRealADKDenyAndApproval(t, entry)
+	assertRealADKHookRedactions(t, entry)
+}
+
+// assertRealADKDenyAndApproval verifies pack tool deny and approval suspend/resume through real google-adk over stdio.
+func assertRealADKDenyAndApproval(t *testing.T, entry contract.Runnable) {
+	t.Helper()
+	rDeny, err := entry.Run(context.Background(), contract.RunRequest{RunID: "adk-deny", SessionID: "adk-s1", Input: "deny"}, nil)
+	if err != nil || rDeny.Status != contract.StatusDone || !strings.Contains(rDeny.Text, "denied_by_policy") {
+		t.Fatalf("expected denied_by_policy through real ADK, got res=%+v err=%v", rDeny, err)
+	}
+	rSusp, err := entry.Run(context.Background(), contract.RunRequest{RunID: "adk-appr", SessionID: "adk-s2", Input: "approve"}, nil)
+	if err != nil || rSusp.Status != contract.StatusSuspended || rSusp.Suspend == nil {
+		t.Fatalf("expected real ADK suspend for pay_invoice, got res=%+v err=%v", rSusp, err)
+	}
+	rRes, err := entry.Resume(context.Background(), contract.ResumeRequest{
+		RunID:          "adk-appr",
+		SessionID:      "adk-s2",
+		ContinuationID: rSusp.Suspend.ContinuationID,
+		Reason:         "approval",
+		Payload:        map[string]any{"approved": true},
+	}, nil)
+	if err != nil || rRes.Status != contract.StatusDone || !strings.Contains(rRes.Text, "42") {
+		t.Fatalf("expected resumed payment result containing 42, got res=%+v err=%v", rRes, err)
+	}
+}
+
+// assertRealADKHookRedactions verifies Go and Python pack after_tool hooks redact real google-adk tool results over stdio.
+func assertRealADKHookRedactions(t *testing.T, entry contract.Runnable) {
+	t.Helper()
+	rGo, err := entry.Run(context.Background(), contract.RunRequest{RunID: "adk-go", SessionID: "adk-s3", Input: "go_hook"}, nil)
+	if err != nil || !strings.Contains(rGo.Text, "[GO_REDACTED]") {
+		t.Fatalf("expected [GO_REDACTED] from Go pack hook through real ADK, got res=%+v err=%v", rGo, err)
+	}
+	rPy, err := entry.Run(context.Background(), contract.RunRequest{RunID: "adk-py", SessionID: "adk-s4", Input: "py_hook"}, nil)
+	if err != nil || !strings.Contains(rPy.Text, "[PY_REDACTED]") {
+		t.Fatalf("expected [PY_REDACTED] from Python pack hook through real ADK, got res=%+v err=%v", rPy, err)
+	}
+}
