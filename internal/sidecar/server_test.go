@@ -60,6 +60,12 @@ func TestSidecarEmbeddedLoopReverseUnitInvokeAndPackDeny(t *testing.T) {
 	defer cli.close()
 
 	initEmbeddedTestLoop(t, cli)
+	var hello HelloResult
+	mustRequestJSON(t, cli, "sidecar.hello", "{}", &hello)
+	// Confirm embedded host-owned native_go tools are excluded from Pack tool discovery.
+	if len(hello.PackTools) != 0 {
+		t.Fatalf("expected no host tools in pack_tools, got %+v", hello.PackTools)
+	}
 	var events []EventFrame
 	runResRaw, err := cli.requestWithEvents("loop.run", json.RawMessage(`{"input":"run tool","session_id":"s1","stream":true}`), func(ev EventFrame) {
 		events = append(events, ev)

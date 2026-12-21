@@ -234,8 +234,8 @@ func collectPackToolSchemas(doc *agentir.Document) []PackToolSchema {
 	out := make([]PackToolSchema, 0, len(names))
 	for _, name := range names {
 		spec := doc.Tools[name]
-		// Exclude internal sidecar-only hooks and synthetic host proxies from framework Pack tool discovery.
-		if strings.HasPrefix(name, "_pack_") {
+		// Exclude internal Pack hooks and host-owned embedded closures so pack_tools reports only Pack-contributed tools.
+		if strings.HasPrefix(name, "_pack_") || spec.Runtime.Kind == "native_go" {
 			continue
 		}
 		desc := ""
