@@ -167,7 +167,8 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`stores_postgres_stub.go`](../../internal/goruntime/stores_postgres_stub.go): Package goruntime returns explicit opt-in errors for PostgreSQL feedback and eval backends when Postgres is not linked.
 - [`wire.go`](../../internal/goruntime/wire.go): Package goruntime assembles the native Go runtime (store, MCP, skills, tools, loops, graphs, and HTTP server) from agent-ir.
 - [`wire_extended.go`](../../internal/goruntime/wire_extended.go): Package goruntime implements ExtendedUnitCallbacks on wiredCallbacks for Harnest by Fused unit runtimes.
-- [`wire_governance.go`](../../internal/goruntime/wire_governance.go): Package goruntime wires pack governance evaluation, external loop startup, outer invocation middleware, and policy.* reverse RPCs.
+- [`wire_external_loops.go`](../../internal/goruntime/wire_external_loops.go): Package goruntime binds the optional stdio LoopProtocol v1.1 external loop transport and reverse policy.* RPCs.
+- [`wire_governance.go`](../../internal/goruntime/wire_governance.go): Package goruntime wires pack governance evaluation, external loop outer middleware, and native tool governance.
 - [`wire_mcp.go`](../../internal/goruntime/wire_mcp.go): Package goruntime links the MCP client, OpenAPI adapter, capability tools, and subscriptions when MCP is enabled.
 - [`wire_procunit.go`](../../internal/goruntime/wire_procunit.go): Package goruntime binds the optional process_unit executor to the native runtime.
 - [`wire_pyunit.go`](../../internal/goruntime/wire_pyunit.go): Package goruntime binds the optional python_unit executor to the native runtime.

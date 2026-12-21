@@ -1,21 +1,31 @@
-// Package goruntime wires pack governance evaluation, external loop startup, outer invocation middleware, and policy.* reverse RPCs.
+// Package goruntime wires pack governance evaluation, external loop outer middleware, and native tool governance.
 package goruntime
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/loop"
-	"harnest.dev/harnest/internal/goruntime/loopclient"
 	"harnest.dev/harnest/internal/governance"
+	features "harnest.dev/harnest/internal/nativefeatures"
 )
 
-// ExternalLoopFactory constructs an initialized ExternalLoop runnable from an IR spec (used by tests and hosts).
-type ExternalLoopFactory func(ctx context.Context, id string, spec agentir.ExternalLoopSpec, cb contract.HarnessCallbacks) (loopclient.ExternalLoop, error)
+// ExternalLoopFactory constructs an external loop runnable from an IR spec (used by tests and hosts).
+// Returned runnables may also implement io.Closer and GovernanceHookReporter.
+type ExternalLoopFactory func(ctx context.Context, id string, spec agentir.ExternalLoopSpec, cb contract.HarnessCallbacks) (contract.Runnable, error)
+
+// GovernanceHookReporter is optionally implemented by external loops to advertise inner governance hooks.
+type GovernanceHookReporter interface {
+	GovernanceHooks() []string
+}
+
+// defaultExternalLoopStarter is registered by wire_external_loops.go only in builds that include loopclient.
+var defaultExternalLoopStarter ExternalLoopFactory
 
 // initGovernance initializes the declarative governance evaluator and default coverage label.
 func (r *Runtime) initGovernance() {
@@ -41,16 +51,25 @@ func (r *Runtime) initExternalLoops(ctx context.Context, opts BuildOptions) erro
 	if len(r.Document.ExternalLoops) == 0 {
 		return nil
 	}
+	// Fail closed when a slim binary without ExternalLoops tries to run an external_loop document.
+	if !features.ExternalLoops && opts.ExternalLoopFactory == nil {
+		return fmt.Errorf("external loops are not linked in this slim executable")
+	}
 	factory := opts.ExternalLoopFactory
 	if factory == nil {
-		factory = defaultExternalLoopFactory
+		factory = defaultExternalLoopStarter
+	}
+	if factory == nil {
+		return fmt.Errorf("external loop transport is not registered in this build")
 	}
 	for id, spec := range r.Document.ExternalLoops {
 		client, err := factory(ctx, id, spec, r.Callbacks)
 		if err != nil {
 			return fmt.Errorf("init external loop %q: %w", id, err)
 		}
-		r.extraClosers = append(r.extraClosers, client)
+		if closer, ok := client.(io.Closer); ok {
+			r.extraClosers = append(r.extraClosers, closer)
+		}
 		if err := r.verifyExternalLoopCoverage(id, spec, client); err != nil {
 			return err
 		}
@@ -59,21 +78,11 @@ func (r *Runtime) initExternalLoops(ctx context.Context, opts BuildOptions) erro
 	return nil
 }
 
-// defaultExternalLoopFactory spawns a real stdio LoopProtocol v1.1 external loop process.
-func defaultExternalLoopFactory(
-	ctx context.Context,
-	_ string,
-	spec agentir.ExternalLoopSpec,
-	cb contract.HarnessCallbacks,
-) (loopclient.ExternalLoop, error) {
-	return loopclient.NewExternalLoop(ctx, spec, cb)
-}
-
 // verifyExternalLoopCoverage checks advertised governance_hooks and fails closed under strict enforcement.
-func (r *Runtime) verifyExternalLoopCoverage(id string, spec agentir.ExternalLoopSpec, client loopclient.ExternalLoop) error {
+func (r *Runtime) verifyExternalLoopCoverage(id string, spec agentir.ExternalLoopSpec, client contract.Runnable) error {
 	var advertised []string
-	if info := client.Info(); info != nil {
-		advertised = info.Capabilities.GovernanceHooks
+	if reporter, ok := client.(GovernanceHookReporter); ok {
+		advertised = reporter.GovernanceHooks()
 	}
 	report := r.Governance.CheckCoverage(advertised)
 	if r.Document.Entrypoint.Kind == "external_loop" && r.Document.Entrypoint.ID == id {
@@ -86,8 +95,8 @@ func (r *Runtime) verifyExternalLoopCoverage(id string, spec agentir.ExternalLoo
 	return nil
 }
 
-// wrapExternalLoop wraps an external loop with outer lifecycle hooks, OutputPolicy filtering, and telemetry spans.
-func (r *Runtime) wrapExternalLoop(id string, spec agentir.ExternalLoopSpec, inner loopclient.ExternalLoop) contract.Runnable {
+// wrapExternalLoop wraps an external loop with outer lifecycle hooks and OutputPolicy filtering.
+func (r *Runtime) wrapExternalLoop(id string, spec agentir.ExternalLoopSpec, inner contract.Runnable) contract.Runnable {
 	return &governedExternalRunnable{
 		rt:        r,
 		id:        id,
@@ -100,7 +109,7 @@ type governedExternalRunnable struct {
 	rt        *Runtime
 	id        string
 	framework string
-	inner     loopclient.ExternalLoop
+	inner     contract.Runnable
 }
 
 // Run executes outer before_invoke/after_invoke/on_error hooks and OutputPolicy filtering around an external loop turn.
@@ -200,21 +209,30 @@ func (g *governedExternalRunnable) finishTurn(ctx context.Context, req contract.
 	return res, nil
 }
 
+// resolveExternalOutputPolicy resolves the effective output visibility policy for an external loop.
+func (g *governedExternalRunnable) resolveExternalOutputPolicy() contract.OutputPolicy {
+	// Prefer an explicit runtime output policy override when configured.
+	if g.rt.outputPolicy != nil {
+		return *g.rt.outputPolicy
+	}
+	// Otherwise resolve the pack governance output policy from the IR document.
+	if g.rt.Document.Runtime.Governance != nil && g.rt.Document.Runtime.Governance.OutputPolicy != nil {
+		if resolved := resolveOutputPolicy(nil, g.rt.Document.Runtime.Governance.OutputPolicy); resolved != nil {
+			return *resolved
+		}
+	}
+	return contract.DefaultOutputPolicy()
+}
+
 // wrapEmitter applies OutputPolicy suppression and PhaseOnEvent hooks to external loop stream events.
 func (g *governedExternalRunnable) wrapEmitter(ctx context.Context, req contract.RunRequest, emit contract.EmitFunc) contract.EmitFunc {
+	// Skip wrapper allocation when the caller did not request streaming events.
 	if emit == nil {
 		return nil
 	}
-	var outPolicy contract.OutputPolicy
-	if g.rt.outputPolicy != nil {
-		outPolicy = *g.rt.outputPolicy
-	} else if resolved := resolveOutputPolicy(nil, g.rt.Document.Runtime.Governance.OutputPolicy); resolved != nil {
-		// Apply compiled pack OutputPolicy floor directly when BuildOptions omitted an explicit override.
-		outPolicy = *resolved
-	} else {
-		outPolicy = contract.DefaultOutputPolicy()
-	}
+	outPolicy := g.resolveExternalOutputPolicy()
 	return func(ev contract.StreamEvent) {
+		// Suppress stream events hidden by pack output policy before hooks or delivery.
 		if isExternalEventSuppressed(ev.Type, outPolicy) {
 			return
 		}
@@ -228,6 +246,7 @@ func (g *governedExternalRunnable) wrapEmitter(ctx context.Context, req contract
 				Principal:    req.Principal,
 				Payload:      map[string]any{"type": ev.Type, "data": ev.Data},
 			})
+			// Honor explicit event drops from custom on_event hooks.
 			if errors.Is(err, contract.ErrDropEvent) || resp.DropEvent {
 				return
 			}
@@ -291,150 +310,4 @@ func (r *Runtime) governanceFrameworkLabel() string {
 		}
 	}
 	return "harnest"
-}
-
-// PolicyBeforeTool evaluates declarative governance and pack Go/WASM/Python before_tool hooks for external loops.
-func (w *wiredCallbacks) PolicyBeforeTool(ctx context.Context, req loopclient.PolicyBeforeToolRequest) (loopclient.PolicyBeforeToolReply, error) {
-	rt, err := w.runtime()
-	if err != nil {
-		return loopclient.PolicyBeforeToolReply{}, err
-	}
-	if rt.Hooks == nil {
-		return loopclient.PolicyBeforeToolReply{Decision: governance.DecisionAllow}, nil
-	}
-	resp, err := rt.Hooks.RunPhase(ctx, contract.HookRequest{
-		Phase:        contract.PhaseBeforeTool,
-		Framework:    req.Framework,
-		AgentName:    req.AgentName,
-		InvocationID: req.RunID,
-		SessionID:    req.SessionID,
-		CallID:       req.CallID,
-		Principal:    req.Principal,
-		Payload:      map[string]any{"tool": req.Tool, "name": req.Tool, "args": req.Args},
-	})
-	if err != nil {
-		return loopclient.PolicyBeforeToolReply{Decision: governance.DecisionDeny, Reason: err.Error(), OnDeny: "tell_model"}, nil
-	}
-	return hookResponseToBeforeToolReply(resp), nil
-}
-
-// hookResponseToBeforeToolReply translates a chained HookResponse into a LoopProtocol policy.before_tool reply.
-func hookResponseToBeforeToolReply(resp contract.HookResponse) loopclient.PolicyBeforeToolReply {
-	onDeny := "tell_model"
-	if v, ok := resp.Payload["on_deny"].(string); ok && v != "" {
-		onDeny = v
-	}
-	// Any hook error denies the tool call immediately.
-	if resp.Error != "" {
-		return loopclient.PolicyBeforeToolReply{Decision: governance.DecisionDeny, Reason: resp.Error, OnDeny: onDeny}
-	}
-	if dec, ok := resp.Payload["governance_decision"].(string); ok && dec != "" && dec != governance.DecisionAllow {
-		prompt, _ := resp.Payload["approval_prompt"].(string)
-		return loopclient.PolicyBeforeToolReply{Decision: dec, ApprovalPrompt: prompt, OnDeny: onDeny}
-	}
-	var modified map[string]any
-	if m, ok := resp.Payload["modified_args"].(map[string]any); ok {
-		modified = m
-	}
-	return loopclient.PolicyBeforeToolReply{Decision: governance.DecisionAllow, ModifiedArgs: modified}
-}
-
-// PolicyAfterTool runs pack Go/WASM/Python after_tool hooks for external tool audit and redaction.
-func (w *wiredCallbacks) PolicyAfterTool(ctx context.Context, req loopclient.PolicyAfterToolRequest) (loopclient.PolicyAfterToolReply, error) {
-	rt, err := w.runtime()
-	if err != nil {
-		return loopclient.PolicyAfterToolReply{}, err
-	}
-	if rt.Hooks == nil {
-		return loopclient.PolicyAfterToolReply{}, nil
-	}
-	resp, err := rt.Hooks.RunPhase(ctx, contract.HookRequest{
-		Phase:        contract.PhaseAfterTool,
-		Framework:    req.Framework,
-		AgentName:    req.AgentName,
-		InvocationID: req.RunID,
-		SessionID:    req.SessionID,
-		CallID:       req.CallID,
-		Principal:    req.Principal,
-		Payload:      map[string]any{"tool": req.Tool, "name": req.Tool, "args": req.Args, "result": req.Result, "error": req.Error},
-	})
-	if err != nil {
-		return loopclient.PolicyAfterToolReply{}, err
-	}
-	out := loopclient.PolicyAfterToolReply{Drop: resp.DropEvent}
-	if resp.RewrittenOutput != nil {
-		out.RewrittenResult = resp.RewrittenOutput
-	} else if v, ok := resp.Payload["rewritten_result"]; ok {
-		out.RewrittenResult = v
-	}
-	return out, nil
-}
-
-// PolicyBeforeModel evaluates model allowlists, token budgets, hidden tools, and pack before_model hooks.
-func (w *wiredCallbacks) PolicyBeforeModel(ctx context.Context, req loopclient.PolicyBeforeModelRequest) (loopclient.PolicyBeforeModelReply, error) {
-	rt, err := w.runtime()
-	if err != nil {
-		return loopclient.PolicyBeforeModelReply{}, err
-	}
-	if rt.Hooks == nil {
-		return loopclient.PolicyBeforeModelReply{Decision: governance.DecisionAllow}, nil
-	}
-	resp, err := rt.Hooks.RunPhase(ctx, contract.HookRequest{
-		Phase:        contract.PhaseBeforeModel,
-		Framework:    req.Framework,
-		AgentName:    req.AgentName,
-		InvocationID: req.RunID,
-		SessionID:    req.SessionID,
-		Principal:    req.Principal,
-		Payload:      map[string]any{"provider": req.Provider, "model": req.Model, "tools": req.Tools},
-	})
-	if err != nil {
-		return loopclient.PolicyBeforeModelReply{Decision: governance.DecisionDeny, Reason: err.Error()}, nil
-	}
-	if resp.Error != "" {
-		return loopclient.PolicyBeforeModelReply{Decision: governance.DecisionDeny, Reason: resp.Error}, nil
-	}
-	return loopclient.PolicyBeforeModelReply{
-		Decision:         governance.DecisionAllow,
-		ModelOverride:    resp.ModelOverride,
-		HideTools:        resp.HideTools,
-		SystemDirectives: resp.SystemDirectives,
-	}, nil
-}
-
-// PolicyAfterModel records token usage, checks hard token ceilings, and runs pack after_model hooks.
-func (w *wiredCallbacks) PolicyAfterModel(ctx context.Context, req loopclient.PolicyAfterModelRequest) (loopclient.PolicyAfterModelReply, error) {
-	rt, err := w.runtime()
-	if err != nil {
-		return loopclient.PolicyAfterModelReply{}, err
-	}
-	if rt.Hooks == nil {
-		return loopclient.PolicyAfterModelReply{Decision: governance.DecisionAllow}, nil
-	}
-	resp, err := rt.Hooks.RunPhase(ctx, contract.HookRequest{
-		Phase:        contract.PhaseAfterModel,
-		Framework:    req.Framework,
-		AgentName:    req.AgentName,
-		InvocationID: req.RunID,
-		SessionID:    req.SessionID,
-		Principal:    req.Principal,
-		Payload: map[string]any{
-			"provider":      req.Provider,
-			"model":         req.Model,
-			"input_tokens":  req.InputTokens,
-			"output_tokens": req.OutputTokens,
-			"text":          req.Text,
-		},
-	})
-	if err != nil {
-		return loopclient.PolicyAfterModelReply{Decision: governance.DecisionDeny, Reason: err.Error()}, nil
-	}
-	if resp.Error != "" {
-		return loopclient.PolicyAfterModelReply{Decision: governance.DecisionDeny, Reason: resp.Error}, nil
-	}
-	out := loopclient.PolicyAfterModelReply{Decision: governance.DecisionAllow}
-	if s, ok := resp.RewrittenOutput.(string); ok {
-		out.RewrittenOutput = s
-	}
-	return out, nil
 }

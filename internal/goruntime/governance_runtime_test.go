@@ -1,3 +1,5 @@
+//go:build !harnest_slim || harnest_ExternalLoops
+
 // Package goruntime tests pack governance wiring across native agents and stdio external loops.
 package goruntime
 
@@ -23,6 +25,14 @@ type stubExternalLoop struct {
 
 // Info returns advertised external loop metadata.
 func (s *stubExternalLoop) Info() *loopclient.InitializedInfo { return s.info }
+
+// GovernanceHooks exposes advertised hooks for GovernanceHookReporter checks.
+func (s *stubExternalLoop) GovernanceHooks() []string {
+	if s.info == nil {
+		return nil
+	}
+	return s.info.Capabilities.GovernanceHooks
+}
 
 // Health succeeds unconditionally for stub loops.
 func (s *stubExternalLoop) Health(context.Context) error { return nil }
@@ -68,7 +78,7 @@ func TestStrictExternalLoopCoverageFailsClosed(t *testing.T) {
 		},
 	}
 	_, err := BuildFull(context.Background(), doc, t.TempDir(), BuildOptions{
-		ExternalLoopFactory: func(_ context.Context, _ string, _ agentir.ExternalLoopSpec, cb contract.HarnessCallbacks) (loopclient.ExternalLoop, error) {
+		ExternalLoopFactory: func(_ context.Context, _ string, _ agentir.ExternalLoopSpec, cb contract.HarnessCallbacks) (contract.Runnable, error) {
 			return &stubExternalLoop{
 				cb:   cb,
 				info: &loopclient.InitializedInfo{Name: "adk", Framework: "adk", Capabilities: loopclient.LoopCapabilities{GovernanceHooks: []string{"before_tool"}}},
@@ -118,7 +128,7 @@ func TestExternalLoopReverseGovernanceAndAgentMeta(t *testing.T) {
 	var gotBeforeTool, gotApprove, gotModelDeny, gotBudgetDeny string
 	rt, err := BuildFull(context.Background(), doc, t.TempDir(), BuildOptions{
 		OutputPolicy: &contract.OutputPolicy{Thinking: false, ToolActivity: true, SubagentMessages: true},
-		ExternalLoopFactory: func(_ context.Context, _ string, _ agentir.ExternalLoopSpec, cb contract.HarnessCallbacks) (loopclient.ExternalLoop, error) {
+		ExternalLoopFactory: func(_ context.Context, _ string, _ agentir.ExternalLoopSpec, cb contract.HarnessCallbacks) (contract.Runnable, error) {
 			gov := cb.(loopclient.GovernanceCallbacks)
 			return &stubExternalLoop{
 				cb:   cb,

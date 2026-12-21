@@ -238,6 +238,15 @@ func (c *StdioClient) Info() *InitializedInfo {
 	return c.info
 }
 
+// GovernanceHooks returns the inner governance hook phases advertised during initialize.
+func (c *StdioClient) GovernanceHooks() []string {
+	info := c.Info()
+	if info == nil {
+		return nil
+	}
+	return append([]string(nil), info.Capabilities.GovernanceHooks...)
+}
+
 // Health verifies that the external loop sidecar is responsive.
 func (c *StdioClient) Health(ctx context.Context) error {
 	reqID := c.allocID("health")

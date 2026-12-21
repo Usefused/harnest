@@ -27,6 +27,7 @@ func ForDocument(doc *agentir.Document) Plan {
 		"Skills":          len(doc.Skills) > 0 || doc.Runtime.Learning != nil,
 		"Sandboxes":       len(doc.Sandboxes) > 0,
 		"RemoteAgents":    len(doc.RemoteAgents) > 0,
+		"ExternalLoops":   len(doc.ExternalLoops) > 0,
 		"Work":            len(doc.Tasks)+len(doc.Crons) > 0,
 		"MCP":             len(doc.MCPServers) > 0 || server.Playground,
 		"SQLite":          stores["sqlite"],
