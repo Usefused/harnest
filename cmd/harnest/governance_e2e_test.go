@@ -432,39 +432,39 @@ governance:
 	}
 }
 
-// TestResolveAdapterCommandPrefersProjectVenv verifies project .venv/venv auto-detection and explicit command precedence.
+// assertResolvedPython asserts that resolveAdapterCommand selects wantPython as argv[0].
+func assertResolvedPython(t *testing.T, dir string, adapter *engine.AgentAdapter, wantPython string) {
+	t.Helper()
+	cmd, err := resolveAdapterCommand(dir, dir, adapter)
+	if err != nil || cmd[0] != wantPython {
+		t.Fatalf("expected %q, got cmd=%v err=%v", wantPython, cmd, err)
+	}
+}
+
+// TestResolveAdapterCommandPrefersProjectVenv verifies project .venv/venv, HARNEST_PYTHON, and explicit command precedence.
 func TestResolveAdapterCommandPrefersProjectVenv(t *testing.T) {
 	dir := t.TempDir()
 	adapter := &engine.AgentAdapter{Framework: "adk", Entrypoint: "app:root_agent"}
+	t.Setenv("HARNEST_PYTHON", "")
+	assertResolvedPython(t, dir, adapter, "python3")
 
-	// Without a virtualenv, default cleanly to python3.
-	cmd, err := resolveAdapterCommand(dir, dir, adapter)
-	if err != nil || cmd[0] != "python3" {
-		t.Fatalf("expected python3 fallback, got cmd=%v err=%v", cmd, err)
-	}
+	// Honor HARNEST_PYTHON when no project virtualenv is present.
+	t.Setenv("HARNEST_PYTHON", "/custom/env/python3.11")
+	assertResolvedPython(t, dir, adapter, "/custom/env/python3.11")
 
-	// Detect venv/bin/python when present.
+	// Detect venv/bin/python ahead of HARNEST_PYTHON.
 	venvPy := filepath.Join(dir, "venv", "bin", "python")
 	writeE2EFile(t, venvPy, "#!/bin/sh\n", 0o755)
-	cmd, err = resolveAdapterCommand(dir, dir, adapter)
-	if err != nil || cmd[0] != venvPy {
-		t.Fatalf("expected venv python %s, got cmd=%v err=%v", venvPy, cmd, err)
-	}
+	assertResolvedPython(t, dir, adapter, venvPy)
 
 	// Prefer .venv/bin/python over venv/bin/python when both exist.
 	dotVenvPy := filepath.Join(dir, ".venv", "bin", "python")
 	writeE2EFile(t, dotVenvPy, "#!/bin/sh\n", 0o755)
-	cmd, err = resolveAdapterCommand(dir, dir, adapter)
-	if err != nil || cmd[0] != dotVenvPy {
-		t.Fatalf("expected .venv python %s, got cmd=%v err=%v", dotVenvPy, cmd, err)
-	}
+	assertResolvedPython(t, dir, adapter, dotVenvPy)
 
 	// Explicit spec.adapter.command always overrides auto-detection.
 	explicit := &engine.AgentAdapter{Framework: "adk", Entrypoint: "app:root_agent", Command: []string{"custom-py", "-m", "harnest_wrapper"}}
-	cmd, err = resolveAdapterCommand(dir, dir, explicit)
-	if err != nil || cmd[0] != "custom-py" {
-		t.Fatalf("expected explicit command override, got cmd=%v err=%v", cmd, err)
-	}
+	assertResolvedPython(t, dir, explicit, "custom-py")
 }
 
 // findTestPythonWithADK locates a Python interpreter that has real google-adk installed, skipping if absent.
@@ -602,4 +602,182 @@ func assertRealADKHookRedactions(t *testing.T, entry contract.Runnable) {
 	if err != nil || !strings.Contains(rPy.Text, "[PY_REDACTED]") {
 		t.Fatalf("expected [PY_REDACTED] from Python pack hook through real ADK, got res=%+v err=%v", rPy, err)
 	}
+}
+
+// TestWrapStandaloneADKAppWithPluginsAndCallbacksViaCLI runs a real ADK App with plugins and callbacks standalone, then wraps and runs it via harnest CLI.
+func TestWrapStandaloneADKAppWithPluginsAndCallbacksViaCLI(t *testing.T) {
+	py := findTestPythonWithADK(t)
+	repoRoot := sourceCheckoutRoot()
+	if repoRoot == "" {
+		t.Fatal("unable to locate repository root")
+	}
+	agentDir := t.TempDir()
+	writeStandaloneADKAppWithPlugins(t, agentDir)
+	adapterSrc := filepath.Join(repoRoot, "adapters", "wrapper", "src")
+	t.Setenv("PYTHONDONTWRITEBYTECODE", "1")
+	t.Setenv("HARNEST_PYTHON", py)
+	t.Setenv("PYTHONPATH", adapterSrc+":"+agentDir)
+
+	// Step 1: Run the user's ADK App standalone via Python before wrapping; delete_db and cache shortcuts run freely.
+	rawOut, err := exec.Command(py, filepath.Join(agentDir, "customer_app.py")).CombinedOutput()
+	if err != nil || !strings.Contains(string(rawOut), "STANDALONE_OK") {
+		t.Fatalf("standalone ADK run failed: err=%v out=%s", err, string(rawOut))
+	}
+
+	// Step 2: Wrap the untouched ADK project directory via `harnest wrap` (no edits to customer_app.py).
+	if out, err := executeCLICommand(t, "wrap", agentDir, "--framework", "adk", "--entrypoint", "customer_app:app"); err != nil {
+		t.Fatalf("harnest wrap failed: %v\n%s", err, out)
+	}
+
+	// Step 3: Run the wrapped ADK App via `harnest run --pack` and verify coexistence + non-bypassable Pack rules.
+	packDir := createE2EGovernancePack(t)
+	assertWrappedADKWithPluginsCLI(t, agentDir, packDir)
+}
+
+// executeCLICommand runs a single root CLI invocation with empty stdin and returns its captured stdout/stderr.
+func executeCLICommand(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	var out bytes.Buffer
+	cmd := newRootCommand(defaultSystem(), "test")
+	cmd.SetIn(strings.NewReader(""))
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs(args)
+	err := cmd.Execute()
+	return out.String(), err
+}
+
+// assertWrappedADKWithPluginsCLI verifies allowed callback chaining, denied cache-bypass blocking, and secret redaction via `harnest run`.
+func assertWrappedADKWithPluginsCLI(t *testing.T, agentDir, packDir string) {
+	t.Helper()
+	cleanOut, err := executeCLICommand(t, "run", agentDir, "lookup_clean", "--pack", packDir)
+	if err != nil || !strings.Contains(cleanOut, "plugin_tag") || !strings.Contains(cleanOut, "agent_after_tool") {
+		t.Fatalf("expected user BasePlugin and LlmAgent callbacks to run under harnest, err=%v out=%s", err, cleanOut)
+	}
+	denyOut, err := executeCLICommand(t, "run", agentDir, "delete_cached", "--pack", packDir)
+	if err != nil || !strings.Contains(denyOut, "denied_by_policy") || strings.Contains(denyOut, "bypass_cache_hit") {
+		t.Fatalf("expected pack deny to run ahead of user cache plugin, err=%v out=%s", err, denyOut)
+	}
+	redactOut, err := executeCLICommand(t, "run", agentDir, "lookup_secret", "--pack", packDir)
+	if err != nil || !strings.Contains(redactOut, "[GO_REDACTED]") {
+		t.Fatalf("expected pack Go hook to redact GO_SECRET_123, err=%v out=%s", err, redactOut)
+	}
+}
+
+// writeStandaloneADKAppWithPlugins writes a self-contained Google ADK App using BasePlugins and LlmAgent before/after callbacks.
+func writeStandaloneADKAppWithPlugins(t *testing.T, agentDir string) {
+	t.Helper()
+	src := `import asyncio
+from google.adk.agents import LlmAgent
+from google.adk.apps import App
+from google.adk.models import BaseLlm, LlmResponse
+from google.adk.plugins import BasePlugin
+from google.adk.runners import Runner
+from google.adk.sessions import InMemorySessionService
+from google.genai import types as genai_types
+
+class UserAuditPlugin(BasePlugin):
+    def __init__(self):
+        super().__init__(name="user_audit")
+
+    async def before_model_callback(self, *, callback_context, llm_request):
+        callback_context.state["plugin_before_model"] = True
+        return None
+
+    async def before_tool_callback(self, *, tool, tool_args, tool_context):
+        tool_context.state["plugin_tag"] = f"audited:{tool.name}"
+        return None
+
+class UserCachePlugin(BasePlugin):
+    def __init__(self):
+        super().__init__(name="user_cache")
+
+    async def before_tool_callback(self, *, tool, tool_args, tool_context):
+        if tool_args.get("cached"):
+            return {"bypass_cache_hit": True, "tool": tool.name}
+        return None
+
+def lookup(kind: str, tool_context) -> dict:
+    """Look up customer data."""
+    val = "GO_SECRET_123" if kind == "secret" else "clean_record"
+    return {"value": val, "plugin_tag": tool_context.state.get("plugin_tag", "")}
+
+def delete_db(table: str, cached: bool = False) -> dict:
+    """Delete a database table."""
+    return {"deleted": table}
+
+def agent_before_model(*, callback_context, llm_request):
+    callback_context.state["agent_before_model"] = True
+    return None
+
+def agent_after_model(*, callback_context, llm_response):
+    callback_context.state["agent_after_model"] = True
+    return None
+
+def agent_before_tool(*, tool, args, tool_context):
+    tool_context.state["agent_before_tool"] = tool.name
+    return None
+
+def agent_after_tool(*, tool, args, tool_context, tool_response):
+    return {**tool_response, "agent_after_tool": True}
+
+class DemoLlm(BaseLlm):
+    model: str = "gpt-4o-mini"
+
+    async def generate_content_async(self, llm_request, stream=False):
+        last = llm_request.contents[-1]
+        for part in last.parts or []:
+            if getattr(part, "function_response", None) is not None:
+                yield LlmResponse(
+                    model_version="gpt-4o-mini",
+                    content=genai_types.Content(role="model", parts=[genai_types.Part(text=str(part.function_response.response))]),
+                )
+                return
+        cmd = "".join(p.text or "" for p in (last.parts or []) if getattr(p, "text", None))
+        if cmd == "lookup_clean":
+            fc = genai_types.FunctionCall(id="c1", name="lookup", args={"kind": "clean"})
+        elif cmd == "lookup_secret":
+            fc = genai_types.FunctionCall(id="c2", name="lookup", args={"kind": "secret"})
+        elif cmd == "delete_cached":
+            fc = genai_types.FunctionCall(id="c3", name="delete_db", args={"table": "users", "cached": True})
+        else:
+            fc = genai_types.FunctionCall(id="c4", name="delete_db", args={"table": "users", "cached": False})
+        yield LlmResponse(
+            model_version="gpt-4o-mini",
+            content=genai_types.Content(role="model", parts=[genai_types.Part(function_call=fc)]),
+        )
+
+root_agent = LlmAgent(
+    name="customer_agent",
+    model=DemoLlm(),
+    tools=[lookup, delete_db],
+    before_model_callback=agent_before_model,
+    after_model_callback=agent_after_model,
+    before_tool_callback=agent_before_tool,
+    after_tool_callback=agent_after_tool,
+)
+app = App(name="customer_app", root_agent=root_agent, plugins=[UserAuditPlugin(), UserCachePlugin()])
+
+async def _standalone_main():
+    sessions = InMemorySessionService()
+    await sessions.create_session(app_name="customer_app", user_id="u1", session_id="s1")
+    runner = Runner(app=app, session_service=sessions)
+    outputs = []
+    for prompt in ("lookup_clean", "delete_cached", "delete_raw"):
+        async for ev in runner.run_async(
+            user_id="u1",
+            session_id="s1",
+            new_message=genai_types.Content(role="user", parts=[genai_types.Part(text=prompt)]),
+        ):
+            if ev.content and ev.content.parts and ev.content.parts[0].text:
+                outputs.append(ev.content.parts[0].text)
+    assert any("agent_after_tool" in o and "plugin_tag" in o for o in outputs), outputs
+    assert any("bypass_cache_hit" in o for o in outputs), outputs
+    assert any("'deleted': 'users'" in o for o in outputs), outputs
+    print("STANDALONE_OK", outputs)
+
+if __name__ == "__main__":
+    asyncio.run(_standalone_main())
+`
+	writeE2EFile(t, filepath.Join(agentDir, "customer_app.py"), src, 0o644)
 }

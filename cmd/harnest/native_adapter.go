@@ -76,7 +76,7 @@ func resolveAdapterCommand(bundleDir, cwd string, adapter *engine.AgentAdapter) 
 	}
 }
 
-// resolveAdapterPython prefers a project-local virtualenv Python before falling back to system python3.
+// resolveAdapterPython prefers a project-local virtualenv Python, then HARNEST_PYTHON, before system python3.
 func resolveAdapterPython(bundleDir, cwd string) string {
 	relPaths := []string{
 		filepath.Join(".venv", "bin", "python"),
@@ -97,6 +97,10 @@ func resolveAdapterPython(bundleDir, cwd string) string {
 				return candidate
 			}
 		}
+	}
+	// Honor HARNEST_PYTHON when no project-local virtualenv exists so non-default host interpreters work seamlessly.
+	if envPy := strings.TrimSpace(os.Getenv("HARNEST_PYTHON")); envPy != "" {
+		return envPy
 	}
 	return "python3"
 }

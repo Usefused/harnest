@@ -265,8 +265,10 @@ class ADKGovernanceWrapper(BaseGovernanceWrapper):
             sessions = self._ensure_session_service(adk)
 
         root = _clone_agent_with_tools(raw_root, proxy_tools)
-        existing = list(getattr(base_app, "plugins", None) or [])
-        plugins = [p for p in existing if getattr(p, "name", "") != plugin.name] + [plugin]
+        existing = [p for p in (getattr(base_app, "plugins", None) or []) if getattr(p, "name", "") != plugin.name]
+        # Register Fused governance first so early-exiting user plugins cannot bypass pack deny, approval, or redaction rules,
+        # while returning None on allowed paths lets all user App plugins and LlmAgent callbacks run normally afterward.
+        plugins = [plugin, *existing]
         # Attach plugins on a cloned App because ADK 2.x forbids passing both app= and plugins= to Runner.
         app = (
             base_app.model_copy(update={"root_agent": root, "plugins": plugins})

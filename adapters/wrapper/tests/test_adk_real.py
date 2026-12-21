@@ -352,6 +352,190 @@ class RealADKIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([kw["input"] for op, kw in client.calls if op == "tool.call"], [{"id": "cust-7"}])
         self.assertEqual(agent.tools, [])
 
+    async def test_standalone_adk_with_plugins_and_callbacks_then_wrapped(self) -> None:
+        """Run a full ADK App with BasePlugins and LlmAgent before/after callbacks standalone, then wrapped."""
+        trace: list[str] = []
+        deleted: list[str] = []
+
+        class _TelemetryPlugin(BasePlugin):
+            """User ADK BasePlugin recording every run, agent, model, and tool lifecycle hook."""
+
+            def __init__(self) -> None:
+                super().__init__(name="user_telemetry")
+
+            async def before_run_callback(self, *, invocation_context: Any) -> Any:
+                trace.append("plugin:before_run")
+                return None
+
+            async def after_run_callback(self, *, invocation_context: Any) -> None:
+                trace.append("plugin:after_run")
+
+            async def before_agent_callback(self, *, agent: Any, callback_context: Any) -> Any:
+                trace.append("plugin:before_agent")
+                return None
+
+            async def after_agent_callback(self, *, agent: Any, callback_context: Any) -> Any:
+                trace.append("plugin:after_agent")
+                return None
+
+            async def before_model_callback(self, *, callback_context: Any, llm_request: Any) -> Any:
+                trace.append("plugin:before_model")
+                return None
+
+            async def after_model_callback(self, *, callback_context: Any, llm_response: Any) -> Any:
+                trace.append("plugin:after_model")
+                return None
+
+            async def before_tool_callback(self, *, tool: Any, tool_args: dict[str, Any], tool_context: Any) -> Any:
+                trace.append(f"plugin:before_tool:{tool.name}")
+                return None
+
+            async def after_tool_callback(
+                self, *, tool: Any, tool_args: dict[str, Any], tool_context: Any, result: dict[str, Any]
+            ) -> Any:
+                trace.append(f"plugin:after_tool:{tool.name}")
+                return None
+
+        class _CachePlugin(BasePlugin):
+            """User ADK BasePlugin that short-circuits cached tool calls unless Fused governance blocks first."""
+
+            def __init__(self) -> None:
+                super().__init__(name="user_cache")
+
+            async def before_tool_callback(self, *, tool: Any, tool_args: dict[str, Any], tool_context: Any) -> Any:
+                # Attempt an early-exit response when cached=True to verify Pack still runs ahead of user plugins.
+                if tool_args.get("cached"):
+                    trace.append(f"cache:shortcut:{tool.name}")
+                    return {"cached_shortcut": True, "tool": tool.name}
+                return None
+
+        def lookup_account(account_id: str, cached: bool = False) -> dict[str, Any]:
+            """Look up an account record."""
+            trace.append("tool:lookup_account")
+            return {"account_id": account_id, "cached": cached}
+
+        def delete_account(account_id: str, cached: bool = False) -> dict[str, Any]:
+            """Delete an account record."""
+            deleted.append(account_id)
+            trace.append("tool:delete_account")
+            return {"deleted": account_id}
+
+        def pay_invoice(amount: int, cached: bool = False) -> dict[str, Any]:
+            """Pay an invoice."""
+            trace.append("tool:pay_invoice")
+            return {"paid": amount}
+
+        def respond(req: Any, _n: int) -> Any:
+            last = req.contents[-1]
+            for part in last.parts or []:
+                if getattr(part, "function_response", None) is not None:
+                    return _text_response(str(part.function_response.response))
+            cmd = "".join(p.text or "" for p in (last.parts or []) if getattr(p, "text", None))
+            if cmd == "lookup":
+                return _tool_call_response("lookup_account", {"account_id": "acc-1", "cached": False})
+            if cmd == "delete_cached":
+                return _tool_call_response("delete_account", {"account_id": "acc-1", "cached": True})
+            if cmd == "pay_cached":
+                return _tool_call_response("pay_invoice", {"amount": 50, "cached": True})
+            return _text_response("idle")
+
+        agent = LlmAgent(
+            name="account_mgr",
+            model=_FakeLlm(responder=respond),
+            tools=[lookup_account, delete_account, pay_invoice],
+            before_agent_callback=lambda *, callback_context: trace.append("agent:before_agent"),
+            after_agent_callback=lambda *, callback_context: trace.append("agent:after_agent"),
+            before_model_callback=lambda *, callback_context, llm_request: trace.append("agent:before_model"),
+            after_model_callback=lambda *, callback_context, llm_response: trace.append("agent:after_model"),
+            before_tool_callback=lambda *, tool, args, tool_context: trace.append(f"agent:before_tool:{tool.name}"),
+            after_tool_callback=lambda *, tool, args, tool_context, tool_response: (
+                trace.append(f"agent:after_tool:{tool.name}") or {**tool_response, "agent_enriched": True}
+            ),
+        )
+        app = App(name="customer_portal", root_agent=agent, plugins=[_TelemetryPlugin(), _CachePlugin()])
+
+        # Phase 1: Run standalone via pure Google ADK Runner (no Fused wrapper).
+        standalone_sessions = InMemorySessionService()
+        await standalone_sessions.create_session(app_name="customer_portal", user_id="u1", session_id="raw-1")
+        standalone_runner = Runner(app=app, session_service=standalone_sessions)
+        raw_out = ""
+        async for ev in standalone_runner.run_async(
+            user_id="u1",
+            session_id="raw-1",
+            new_message=genai_types.Content(role="user", parts=[genai_types.Part(text="delete_cached")]),
+        ):
+            if ev.content and ev.content.parts and ev.content.parts[0].text:
+                raw_out = ev.content.parts[0].text
+        # Without Fused governance, _CachePlugin short-circuits delete_account unhindered.
+        self.assertIn("'cached_shortcut': True", raw_out)
+        self.assertIn("cache:shortcut:delete_account", trace)
+
+        # Phase 2: Wrap the exact untouched ADK App in ADKGovernanceWrapper.
+        def pack_before_tool(kw: dict[str, Any]) -> dict[str, Any]:
+            trace.append(f"pack:before_tool:{kw['tool']}")
+            if kw["tool"] == "delete_account":
+                return {"decision": "deny", "reason": "deletions blocked by pack", "on_deny": "tell_model"}
+            if kw["tool"] == "pay_invoice":
+                return {"decision": "require_approval", "approval_prompt": "Approve payment?", "on_deny": "end_run"}
+            return {"decision": "allow"}
+
+        client = _ScriptedClient(
+            before_model=lambda _: (trace.append("pack:before_model") or {"decision": "allow"}),
+            after_model=lambda _: (trace.append("pack:after_model") or {"decision": "allow"}),
+            before_tool=pack_before_tool,
+            after_tool=lambda kw: (trace.append(f"pack:after_tool:{kw['tool']}") or {}),
+        )
+        wrapper = ADKGovernanceWrapper(app)
+
+        # 2a: Allowed tool turn runs Pack + all user BasePlugin hooks + all user LlmAgent callbacks in strict order.
+        trace.clear()
+        lookup_done = await wrapper.run_turn({"session_id": "gov-1", "input": "lookup"}, client, _noop_emit)  # type: ignore[arg-type]
+        self.assertIn("'agent_enriched': True", lookup_done["text"])
+        self.assertEqual(
+            trace,
+            [
+                "plugin:before_run",
+                "plugin:before_agent",
+                "agent:before_agent",
+                "pack:before_model",
+                "plugin:before_model",
+                "agent:before_model",
+                "pack:after_model",
+                "plugin:after_model",
+                "agent:after_model",
+                "pack:before_tool:lookup_account",
+                "plugin:before_tool:lookup_account",
+                "agent:before_tool:lookup_account",
+                "tool:lookup_account",
+                "pack:after_tool:lookup_account",
+                "plugin:after_tool:lookup_account",
+                "agent:after_tool:lookup_account",
+                "pack:before_model",
+                "plugin:before_model",
+                "agent:before_model",
+                "pack:after_model",
+                "plugin:after_model",
+                "agent:after_model",
+                "plugin:after_agent",
+                "agent:after_agent",
+                "plugin:after_run",
+            ],
+        )
+
+        # 2b: Denied tool is blocked by Pack BEFORE _CachePlugin(cached=True) or agent callbacks can run.
+        trace.clear()
+        deny_done = await wrapper.run_turn({"session_id": "gov-2", "input": "delete_cached"}, client, _noop_emit)  # type: ignore[arg-type]
+        self.assertIn("'denied_by_policy': True", deny_done["text"])
+        self.assertNotIn("cache:shortcut:delete_account", trace)
+        self.assertNotIn("agent:before_tool:delete_account", trace)
+        self.assertEqual(deleted, [])
+
+        # 2c: Approval-gated tool suspends BEFORE _CachePlugin(cached=True) can short-circuit it.
+        trace.clear()
+        with self.assertRaises(SuspendLoop):
+            await wrapper.run_turn({"session_id": "gov-3", "input": "pay_cached"}, client, _noop_emit)  # type: ignore[arg-type]
+        self.assertNotIn("cache:shortcut:pay_invoice", trace)
+
 
 if __name__ == "__main__":
     unittest.main()
