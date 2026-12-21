@@ -1,16 +1,17 @@
 # Authoring workflows
 
 Read this reference when initializing, validating, testing, compiling, serving,
-or running a Harnest Loop agent.
+or running a Harnest Loop agent, embedding `Runtime`, or attaching in-app
+governance to Google ADK or LangGraph.
 
 ## Diagnose installation
 
 Harnest ships as a single native Go executable containing the CLI, compiler,
-loop runtime, and Harnest Studio. Run `harnest doctor` to inspect available
-build toolchains (`go`, `node`, host `python3` for optional Python units) and
-runtime status.
+loop runtime, sidecar server, and Harnest Studio. Run `harnest doctor` to
+inspect available build toolchains (`go`, `node`, host `python3` for optional
+Python units) and runtime status.
 
-## Initialize and add resources
+## Workflow A — Standalone folder agents
 
 ```bash
 harnest init support-agent                   # zero-code: config.yaml + instructions.md
@@ -21,12 +22,48 @@ harnest add tool lookup-ticket
 harnest add tool fetch-order --lang py       # stdlib-only unit SDK (from unit import tool)
 harnest add subagent researcher
 harnest add cron daily-report --schedule "0 9 * * 1-5"
+harnest units sync
 harnest doctor
 ```
 
 `init` refuses a non-empty destination. Use `--minimal` for core files only or
-`--example` for ignored starter samples. Use `harnest units sync` after adding
-or updating unit manifests/dependencies.
+`--example` for ignored starter samples. Run `harnest units sync` after adding
+or updating unit manifests or dependencies.
+
+There is no `pyproject.toml`, no `spec.framework`, no `harnest-runtime.lock`,
+and no `harnest env sync`.
+
+## Workflow B — Embedded `Runtime` (Node/TS & Python)
+
+Install the pure-source SDK offline from the `harnest` binary (stamps the
+binary path automatically so you never run `harnest sidecar` manually):
+
+```bash
+harnest sdk install node                      # @harnest/unit + @harnest/sdk
+harnest sdk install python                    # unit + harnest + dist-info
+```
+
+Use `harnest sdk export node|python --output DIR` to vendor source copies.
+
+- **Node/TS (`@harnest/unit`):** `Runtime.start(rootAgent, { pack })` (`pack`
+  optional), `rt.run(...)`, `rt.stream(...)`, `rt.resume(...)`, `rt.close()`.
+- **Python (`harnest`):** `Runtime(root, pack=...)` (`pack` optional),
+  `await rt.run(...)`, `await rt.stream(...)`, `await rt.resume(...)`.
+
+## Workflow C — In-app ADK & LangGraph governance
+
+Existing Python ADK and LangGraph apps keep running their own runner directly:
+
+```bash
+harnest sdk install python
+```
+
+- **Google ADK (`harnest.adk`):** `govern(app, pack="./company-pack")` (also
+  accepts `Runner` or `BaseAgent`/`LlmAgent`; pins `HarnestPlugin` at
+  `plugins[0]`).
+- **LangGraph (`harnest.langgraph`):**
+  `govern(builder, pack="./company-pack").compile(checkpointer=checkpointer)` or
+  `govern(compiled_graph, pack="./company-pack")`.
 
 ## Validate and test
 
@@ -58,18 +95,20 @@ spec:
 ```
 
 ```bash
-harnest compile support-agent --output .harnest/support-agent
+harnest compile support-agent --output ./dist/agent --format executable
 harnest run support-agent "Summarize the open incidents"
 printf '%s\n' 'Continue' | harnest run support-agent --session incident-session
-harnest serve support-agent
+harnest serve support-agent --reload
 harnest studio --workspace support-agent
 ```
 
-- `harnest compile` builds a standalone native executable bundling the loop
-  runtime and compiled units.
+- `harnest compile --format executable` emits a single self-contained native
+  binary (`agent serve` / `agent run`, supporting `--server-config` and
+  `--watch-stdin`).
 - `harnest run` executes one turn locally without binding an HTTP port; use
   `--output text|json|ndjson` and `--session`.
 - `harnest serve` exposes `/healthz`, `/agent`, `/sessions`, `/responses`,
-  `/approvals/{id}`, `/agui`, and the embedded Playground at `/`.
+  `/approvals/{id}`, `/agui`, and the embedded Playground at `/` (default
+  `http://127.0.0.1:1907`).
 - `harnest studio` starts the Go-native Harnest Studio server on loopback with a
   private launch token.
