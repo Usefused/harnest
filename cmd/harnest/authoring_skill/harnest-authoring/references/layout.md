@@ -6,7 +6,7 @@ Read this reference when adding, moving, or removing authored resources.
 
 | Path | Purpose |
 | --- | --- |
-| `config.yaml` | Agent metadata, model settings, optional `spec.interfaces.cli`, and `server` overrides. `spec.framework` defaults to `harnest`. |
+| `config.yaml` | Agent metadata, model settings, optional `spec.interfaces.cli`, and `server` overrides. |
 | `instructions.md` | Non-empty root instructions supplied to the Harnest Loop agent. |
 | `agent-card.yaml` | Public agent identity, interfaces, capabilities, and advertised A2A skills. |
 | `agent.go` + `go.mod` | Optional Go agent entry point created with `harnest init --lang go`. |

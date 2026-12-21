@@ -8,8 +8,9 @@ and visual Studio** with three user-facing workflows:
    optional polyglot folder units (`tools/`, `tasks/`, `cron/`, `hooks/`) in Go,
    TypeScript/JavaScript, stdlib-only Python, or WASM.
 2. **Embedded agents (`Runtime`)** — native Harnest Loop agents/graphs running
-   inside a host Node/TypeScript (`@harnest/unit`) or Python (`harnest`) app
-   over `SidecarProtocol v1`, keeping host closures live in memory.
+   in-process in Go (`harnest.dev/harnest/embedded`) or inside a host
+   Node/TypeScript (`@harnest/unit`) or Python (`harnest`) app over
+   `SidecarProtocol v1`, keeping host closures live in memory.
 3. **In-app governance for existing ADK & LangGraph apps** — teams keep their
    own Python runner and call `harnest.adk.govern(...)` or
    `harnest.langgraph.govern(...)` backed by `harnest sidecar`.
@@ -51,9 +52,7 @@ and `agent run`, supporting `--server-config` and `--watch-stdin`).
 - `harnest.lock`
 - `.gitignore`
 
-There is no `pyproject.toml`, no `spec.framework`, no `harnest-runtime.lock`,
-and no `harnest env sync`. `agentir.LoadDeclarativeBundle` compiles the folder
-directly to `agent-ir.json` in pure Go.
+`agentir.LoadDeclarativeBundle` compiles the folder directly to `agent-ir.json`.
 
 ### Go-authored root
 
@@ -146,7 +145,7 @@ and are synced with `harnest units sync`:
 | --- | --- | --- |
 | Go | `github.com/usefused/harnest/sdk/go/unit` | Compiled and linked natively (or `procunit`) |
 | TypeScript / JS | `@harnest/unit` (`s.*` schema builder) | Bundled with `esbuild` into `units.mjs`, run via `procunit` on `node` |
-| Python | Stdlib-only `unit` (`from unit import ...`) | Executed on host `python3` via `internal/goruntime/pyunit` (no venv/wheels required) |
+| Python | Stdlib-only `unit` (`from unit import ...`) | Executed on host `python3` via `internal/goruntime/pyunit` (stdlib only) |
 | WASM | Any WASI module | Executed in-process via `wazero` (`internal/goruntime/wasm`) |
 
 Reverse host callbacks (`tool.call`, `sandbox.run`, `storage.call`, credentials,
@@ -176,21 +175,24 @@ loop over bidirectional stdio NDJSON (`SidecarProtocol v1`):
 - `sidecar.hello`, `sidecar.ping`, `sidecar.shutdown`
 - `policy.{before_invoke,after_invoke,before_model,after_model,before_tool,after_tool}`
 - `pack.tool_call`
-- `loop.{init,run,resume,cancel}` with live `event` frames and reverse
-  `unit.invoke` callbacks into host closures
+- `loop.{init,run,resume,cancel,host_call}` with live `event` frames, host
+  helper calls, and reverse `unit.invoke`/`unit.resume` callbacks into host
+  closures
 
 See [../sdk/sidecar-protocol/PROTOCOL.md](../sdk/sidecar-protocol/PROTOCOL.md)
 and [frameworks.md](frameworks.md).
 
 ## Source map
 
-- `cmd/harnest/` — CLI commands (`init`, `add`, `units`, `test`, `compile`,
-  `run`, `serve`, `studio`, `mcp`, `pack`, `sdk`, hidden `sidecar`, `doctor`,
-  `extensions`)
+- `cmd/harnest/` — CLI commands (`init`, `upgrade`, `add`, `units`, `test`,
+  `compile`, `run`, `serve`, `studio`, `mcp`, `pack`, `skills`, `sdk`, hidden
+  `sidecar`, `doctor`, `extensions`)
+- `embedded/` — in-process Go runtime (`harnest.dev/harnest/embedded`)
 - `internal/agentir/` — IR schema, folder discovery, validation
 - `internal/goruntime/` — native turn loop, graph engine, HTTP server, unit
   runners, MCP, sandboxes, stores, governance wiring
 - `internal/governance/` — pack loading, composition, IR application, evaluation
+- `internal/packengine/` — `pack.go` runner and `harnest-packs.lock` engine
 - `internal/sidecar/` — `SidecarProtocol v1` NDJSON mux, policy RPCs, embedded
   loop host
 - `internal/agentlauncher/` — compiled executable launcher

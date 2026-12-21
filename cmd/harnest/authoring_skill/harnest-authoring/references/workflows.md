@@ -28,15 +28,23 @@ harnest doctor
 
 `init` refuses a non-empty destination. Use `--minimal` for core files only or
 `--example` for ignored starter samples. Run `harnest units sync` after adding
-or updating unit manifests or dependencies.
+or updating unit manifests or dependencies. Use `harnest upgrade` to apply
+`pack.go` schema migrations safely (tracked in `harnest-packs.lock`),
+`harnest pack` to initialize/validate/build/run company packs, and
+`harnest skills show|install --pack <dir>` to manage pack coding skills.
 
-There is no `pyproject.toml`, no `spec.framework`, no `harnest-runtime.lock`,
-and no `harnest env sync`.
+## Workflow B — Embedded `Runtime` (Go, Node/TS & Python)
 
-## Workflow B — Embedded `Runtime` (Node/TS & Python)
+Go hosts embed the Harnest Loop runtime directly in-process with zero
+subprocesses or TCP ports:
 
-Install the pure-source SDK offline from the `harnest` binary (stamps the
-binary path automatically so you never run `harnest sidecar` manually):
+- **Go (`harnest.dev/harnest/embedded`):** `embedded.Start(ctx, agent, embedded.Options{Registry: reg, Name: "...", Packs: []string{...}})`,
+  `rt.Run(...)`, `rt.Resume(...)`, `rt.Handler()`, `rt.RoundTripper()`,
+  `rt.Close()`.
+
+For Node/TS and Python, install the pure-source SDK offline from the `harnest`
+binary (stamps the binary path automatically so you never run `harnest sidecar`
+manually):
 
 ```bash
 harnest sdk install node                      # @harnest/unit + @harnest/sdk
@@ -52,12 +60,16 @@ Use `harnest sdk export node|python --output DIR` to vendor source copies.
 
 ## Workflow C — In-app ADK & LangGraph governance
 
-Existing Python ADK and LangGraph apps keep running their own runner directly:
+Python ADK and LangGraph apps keep running their own runner directly:
 
 ```bash
 harnest sdk install python
 ```
 
+- **Unified Python API:** `harnest.govern(app_or_graph, pack="./company-pack")`
+  and `harnest.Runtime(app_or_graph, pack="./company-pack")` share the same
+  governance path and load optional `pack.py` (`GovernancePack`) plugins and
+  required `packages`.
 - **Google ADK (`harnest.adk`):** `govern(app, pack="./company-pack")` (also
   accepts `Runner` or `BaseAgent`/`LlmAgent`; pins `HarnestPlugin` at
   `plugins[0]`).

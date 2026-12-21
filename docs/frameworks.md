@@ -1,16 +1,18 @@
 # Framework governance & embedded runtimes
 
-Harnest no longer wraps external Python frameworks at the CLI or manages their
-virtualenvs (legacy CLI framework-selection flags and wrapper targets are
-retired). Instead, teams choose between two clean integration models powered
-by `SidecarProtocol v1` (`harnest sidecar`):
+Harnest provides two integration models alongside standalone folder agents:
 
-1. **In-app governance** for existing Google ADK (`harnest.adk`) and LangGraph
-   (`harnest.langgraph`) Python applications — keep your own runner, event loop,
-   checkpointer, and dependencies.
-2. **Embedded `Runtime`** in Node/TypeScript (`@harnest/unit`) or Python
-   (`harnest`) — run the native pure-Go Harnest Loop inside your host process
-   while keeping tools, tasks, crons, and hooks as live in-memory closures.
+1. **In-app governance** for Google ADK (`harnest.adk`), LangGraph
+   (`harnest.langgraph`), and unified `harnest.govern` / `harnest.Runtime`
+   Python applications — keep your own runner, event loop, checkpointer, and
+   dependencies.
+2. **Embedded `Runtime`** in Go (`harnest.dev/harnest/embedded`, in-process),
+   Node/TypeScript (`@harnest/unit`), and Python (`harnest`) — run the native
+   Harnest Loop inside your host process while keeping tools, tasks, crons, and
+   hooks as live in-memory closures.
+
+Node/TypeScript and Python integrations communicate over `SidecarProtocol v1`
+(`harnest sidecar`), while Go hosts run directly in-process.
 
 Both SDKs install 100% offline from the `harnest` binary, which stamps its own
 executable path into `_sidecar_binary.py` / `_sidecar_binary.js` so users never

@@ -2,9 +2,8 @@
 
 ## Install the standalone CLI
 
-Harnest releases ship a single pure-Go `harnest` executable containing the
-CLI, compiler, loop runtime, Playground, and Go-native Harnest Studio. No
-Python runtime bootstrap or `uv` download is required.
+Harnest releases ship a single self-contained Go `harnest` executable
+containing the CLI, compiler, loop runtime, Playground, and Harnest Studio.
 
 ```bash
 curl -fsSL \

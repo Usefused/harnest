@@ -8,7 +8,7 @@ Harnest is a pure-Go CLI, compiler, loop runtime, and visual Studio for building
 
 ## Install
 
-Install the single-binary CLI on macOS or Linux. No Python runtime bootstrap is required.
+Install the single-binary CLI on macOS or Linux:
 
 ```bash
 curl -fsSL \

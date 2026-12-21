@@ -82,7 +82,7 @@ A pack folder can also contain:
     emit `REVIEW` warnings instead.
 - `pack.py` — optional trusted Python module exporting a `GovernancePack`
   (alias `Pack`) from [sdk/python/harnest/pack.py](../../sdk/python/harnest/pack.py)
-  for legacy Python ADK/LangGraph in-process governance:
+  for Python ADK and LangGraph in-process governance:
   - `@pack.adk_plugin` / `add_adk_plugin` — attaches ADK `BasePlugin`s pinned
     immediately behind `HarnestPlugin`.
   - `@pack.langgraph_callbacks` / `add_langgraph_callback` — injects LangChain

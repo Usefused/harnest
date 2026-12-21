@@ -1,10 +1,9 @@
-# Plugins (Retired)
+# Agent Plugins
 
-> **Retired.** The legacy `plugins/<name>/mcp/*.py` + `skills/` format has been
-> superseded by **Agent Plugins 1.0** in `agent-plugins/<name>/` (containing
-> `plugin.json`, optional `mcp.json`, and optional `skills/`).
+Harnest supports **Agent Plugins 1.0** in `agent-plugins/<name>/` (containing
+`plugin.json`, optional `mcp.json`, and optional `skills/`).
 
-## Current layout: `agent-plugins/<name>/`
+## Layout: `agent-plugins/<name>/`
 
 ```text
 agent-plugins/
