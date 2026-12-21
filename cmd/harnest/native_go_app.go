@@ -205,10 +205,17 @@ func (a *application) compileAndEmitNativeGoApp(
 	if err != nil {
 		return nil, err
 	}
+	resolvedOutput, err := canonicalizeOutputPath(output)
+	// Canonicalize output before joining .harnest/bin/agent-app so `go build -o` in a temp dir never writes a relative binary.
+	if err != nil {
+		return nil, err
+	}
+	output = resolvedOutput
 	binRel := goappbridge.DefaultBinaryRelPath()
 	binAbs := filepath.Join(output, filepath.FromSlash(binRel))
-	// Compile the staged Go app binary into <output>/.harnest/bin/agent-app.
-	if err := buildStagedGoAppBinary(ctx, goBin, bundle.Directory, binAbs, rootSpec, folderUnits); err != nil {
+	skipDir := nestedBundleOutputDir(evalSymlinksOrAbs(bundle.Directory), output)
+	// Compile the staged Go app binary into <output>/.harnest/bin/agent-app while excluding any nested output directory.
+	if err := buildStagedGoAppBinary(ctx, goBin, bundle.Directory, binAbs, skipDir, rootSpec, folderUnits); err != nil {
 		return nil, err
 	}
 	manifest, err := runGoAppEmitIR(ctx, a, bundle, binAbs)
@@ -228,10 +235,24 @@ func (a *application) compileAndEmitNativeGoApp(
 	return doc, err
 }
 
+// nestedBundleOutputDir returns the canonical nested output path when output lies strictly inside realBundle.
+func nestedBundleOutputDir(realBundle, output string) string {
+	resolved, err := canonicalizeOutputPath(output)
+	// Ignore unresolvable or root-equal paths so root Go sources remain visible.
+	if err != nil || resolved == realBundle {
+		return ""
+	}
+	// Exclude the output tree when compiling into a subdirectory of the agent root (such as ./dist).
+	if pathWithinDirectory(realBundle, resolved) {
+		return resolved
+	}
+	return ""
+}
+
 // buildStagedGoAppBinary stages user Go code + embedded SDK in a clean temp workspace and compiles binAbs.
 func buildStagedGoAppBinary(
 	ctx context.Context,
-	goBin, bundleDir, binAbs string,
+	goBin, bundleDir, binAbs, skipAbsDir string,
 	rootSpec goAppRootSpec,
 	folderUnits []scopedGoFolderUnit,
 ) error {
@@ -239,6 +260,12 @@ func buildStagedGoAppBinary(
 	if _, err := os.Stat(filepath.Join(bundleDir, goAppGeneratedMainDir)); err == nil {
 		return fmt.Errorf("%s/ is reserved for Fused's generated Go app entry point", goAppGeneratedMainDir)
 	}
+	resolvedBinAbs, err := canonicalizeOutputPath(binAbs)
+	// Ensure -o always receives an absolute path because `go build` runs with cmd.Dir set to stageDir.
+	if err != nil {
+		return err
+	}
+	binAbs = resolvedBinAbs
 	stageDir, err := os.MkdirTemp("", "harnest-go-app-*")
 	if err != nil {
 		return err
@@ -247,7 +274,7 @@ func buildStagedGoAppBinary(
 	stageDir = evalSymlinksOrAbs(stageDir)
 	realBundle := evalSymlinksOrAbs(bundleDir)
 
-	targetPkg, err := stageGoAppWorkspace(ctx, goBin, realBundle, stageDir, rootSpec, folderUnits)
+	targetPkg, err := stageGoAppWorkspace(ctx, goBin, realBundle, stageDir, skipAbsDir, rootSpec, folderUnits)
 	// Abort before `go build` if staging or SDK pinning failed.
 	if err != nil {
 		return err
@@ -263,11 +290,11 @@ func buildStagedGoAppBinary(
 // stageGoAppWorkspace copies Go sources, extracts embedded sdk/go, pins go.mod, and writes the generated main entry point.
 func stageGoAppWorkspace(
 	ctx context.Context,
-	goBin, realBundle, stageDir string,
+	goBin, realBundle, stageDir, skipAbsDir string,
 	rootSpec goAppRootSpec,
 	folderUnits []scopedGoFolderUnit,
 ) (string, error) {
-	if err := copyGoAppSources(realBundle, stageDir); err != nil {
+	if err := copyGoAppSources(realBundle, stageDir, skipAbsDir); err != nil {
 		return "", err
 	}
 	if err := ensureStagedGoMod(realBundle, stageDir); err != nil {
@@ -290,11 +317,15 @@ func stageGoAppWorkspace(
 	return writeGeneratedGoAppMain(stageDir, modulePath, rootSpec, hasLifecycle, extNames, folderUnits)
 }
 
-// copyGoAppSources copies non-test Go source files from realBundle into stageDir while excluding ignored folders and nested extension go.mod files.
-func copyGoAppSources(realBundle, stageDir string) error {
+// copyGoAppSources copies non-test Go source files from realBundle into stageDir while excluding ignored folders, nested outputs, and extension go.mod files.
+func copyGoAppSources(realBundle, stageDir, skipAbsDir string) error {
 	return filepath.WalkDir(realBundle, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil || path == realBundle {
 			return walkErr
+		}
+		// Exclude the active nested --output target and any previously compiled bundle directories.
+		if shouldSkipSubtree(realBundle, path, skipAbsDir, entry) {
+			return filepath.SkipDir
 		}
 		rel, err := filepath.Rel(realBundle, path)
 		if err != nil {

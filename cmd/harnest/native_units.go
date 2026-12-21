@@ -551,7 +551,8 @@ func copyUnitBuildTree(srcDir, dstDir, skipPath string) error {
 	}
 	for _, entry := range entries {
 		srcPath := filepath.Join(srcDir, entry.Name())
-		if srcPath == skipPath || isSkippedBuildEntry(entry) {
+		// Skip explicit artifacts, dotfiles/caches, and nested compiled bundle directories.
+		if shouldSkipUnitBuildEntry(srcPath, skipPath, entry) {
 			continue
 		}
 		dstPath := filepath.Join(dstDir, entry.Name())
@@ -566,6 +567,16 @@ func copyUnitBuildTree(srcDir, dstDir, skipPath string) error {
 		}
 	}
 	return nil
+}
+
+// shouldSkipUnitBuildEntry reports whether one directory entry should be excluded when staging a custom unit build tree.
+func shouldSkipUnitBuildEntry(srcPath, skipPath string, entry os.DirEntry) bool {
+	// Exclude the configured output artifact path and standard hidden/cache entries.
+	if srcPath == skipPath || isSkippedBuildEntry(entry) {
+		return true
+	}
+	// Exclude previously compiled Harnest bundle directories nested inside the project tree.
+	return entry.IsDir() && isCompiledBundleDir(srcPath)
 }
 
 // isSkippedBuildEntry excludes symlinks, dotfiles like .env, and VCS/cache directories from staging copies.

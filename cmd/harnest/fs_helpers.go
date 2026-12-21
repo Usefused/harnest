@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"harnest.dev/harnest/internal/agentpack"
 )
 
 var (
@@ -62,11 +64,59 @@ func replaceRegularFileMode(path string, data []byte, perm os.FileMode) error {
 	return os.Rename(tmpPath, path)
 }
 
+// canonicalizeOutputPath resolves path to an absolute path and evaluates symlinks on its deepest existing ancestor.
+func canonicalizeOutputPath(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	// Propagate working-directory lookup failures before touching build outputs.
+	if err != nil {
+		return "", err
+	}
+	return evalExistingAncestorSymlinks(abs), nil
+}
+
+// evalExistingAncestorSymlinks canonicalizes symlinks on the longest existing prefix of absPath so /var and /private/var match.
+func evalExistingAncestorSymlinks(absPath string) string {
+	cur := filepath.Clean(absPath)
+	var tail []string
+	for {
+		// Re-append not-yet-created leaf segments once an existing ancestor resolves on disk.
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return resolved
+		}
+		parent := filepath.Dir(cur)
+		// Stop climbing once the filesystem root is reached without resolving.
+		if parent == cur {
+			return filepath.Clean(absPath)
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+// isCompiledBundleDir reports whether dirPath is an existing compiled bundle artifact containing harnest-build-report.json.
+func isCompiledBundleDir(dirPath string) bool {
+	return fileExists(filepath.Join(dirPath, agentpack.BuildReportFile))
+}
+
+// shouldSkipSubtree excludes the active nested output target and any previously compiled bundle directories during source walks.
+func shouldSkipSubtree(rootDir, path, skipAbsDir string, entry os.DirEntry) bool {
+	// Never skip the root directory being walked or non-directory entries.
+	if path == rootDir || !entry.IsDir() {
+		return false
+	}
+	// Exclude the in-progress nested --output folder and any prior compiled bundle directory.
+	return (skipAbsDir != "" && path == skipAbsDir) || isCompiledBundleDir(path)
+}
+
 // compiledArtifactDirectory returns output (if non-empty) or creates a temporary build directory with cleanup.
 func compiledArtifactDirectory(output, name, prefix string) (string, func(), error) {
 	// Honor an explicit destination directory without scheduling deletion.
 	if strings.TrimSpace(output) != "" {
-		abs, err := filepath.Abs(output)
+		abs, err := canonicalizeOutputPath(output)
+		// Fail closed if the requested output path cannot be resolved against the working directory.
 		if err != nil {
 			return "", nil, err
 		}

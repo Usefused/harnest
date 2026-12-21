@@ -430,3 +430,54 @@ func assertResponsesContains(t *testing.T, baseURL, prompt, want string) {
 		t.Fatalf("POST /responses (%d): want %q in %s", resp.StatusCode, want, string(raw))
 	}
 }
+
+// TestNativeGoAppCompileRelativeOutputPathsE2E verifies `harnest compile . --output <relative>` succeeds for Go apps
+// without losing the staged agent-app binary before `--emit-ir` or recursing into nested output directories.
+func TestNativeGoAppCompileRelativeOutputPathsE2E(t *testing.T) {
+	tmp := t.TempDir()
+	project := filepath.Join(tmp, "go-rel-agent")
+	runCLICommand(t, "init", project, "--framework", "harnest", "--lang", "go", "--example")
+	chdirForTest(t, project)
+
+	// Compile into a relative nested subdirectory inside `.` so both `go build -o` and self-copy exclusion are exercised.
+	runCLICommand(t, "compile", ".", "--output", "./dist/bundle")
+	assertRequiredFilesExist(t, filepath.Join(project, "dist", "bundle"), []string{
+		"agent-ir.json",
+		"harnest-build-report.json",
+		"server.yaml",
+		".harnest/go-app.json",
+		".harnest/bin/agent-app",
+	})
+	assertForbiddenFilesAbsent(t, filepath.Join(project, "dist", "bundle"), []string{"dist/bundle/agent-ir.json"})
+
+	// Re-compile into a second relative nested folder and verify the first compiled bundle is excluded automatically.
+	runCLICommand(t, "compile", ".", "--output", "dist2")
+	assertRequiredFilesExist(t, filepath.Join(project, "dist2"), []string{
+		"agent-ir.json",
+		".harnest/bin/agent-app",
+	})
+	assertForbiddenFilesAbsent(t, filepath.Join(project, "dist2"), []string{"dist/bundle/harnest-build-report.json"})
+
+	// Verify relative executable targets work both outside `.` and inside `.harnest/`.
+	runCLICommand(t, "compile", ".", "--output", "../rel-go-agent-bin", "--format", "executable")
+	assertNativeBuildReportZeroPython(t, filepath.Join(tmp, "rel-go-agent-bin"))
+	runCLICommand(t, "compile", ".", "--output", ".harnest/rel-in-tree-bin", "--format", "executable")
+	assertNativeBuildReportZeroPython(t, filepath.Join(project, ".harnest", "rel-in-tree-bin"))
+}
+
+// chdirForTest switches the process working directory for a test and restores the original directory on cleanup.
+func chdirForTest(t *testing.T, dir string) {
+	t.Helper()
+	prev, err := os.Getwd()
+	// Fail immediately if the initial working directory cannot be queried.
+	if err != nil {
+		t.Fatalf("os.Getwd: %v", err)
+	}
+	// Fail immediately if switching into the target directory fails.
+	if err := os.Chdir(dir); err != nil {
+		t.Fatalf("os.Chdir(%s): %v", dir, err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chdir(prev)
+	})
+}

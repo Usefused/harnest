@@ -47,7 +47,8 @@ func (a *application) compileExecutable(command *cobra.Command, source, output, 
 
 // validateAgentBuildOutput keeps executable payloads out of subsequent source snapshots.
 func validateAgentBuildOutput(bundle engine.Bundle, output string) error {
-	absolute, err := filepath.Abs(output)
+	absolute, err := canonicalizeOutputPath(output)
+	// Abort when the target executable path cannot be canonicalized.
 	if err != nil {
 		return err
 	}

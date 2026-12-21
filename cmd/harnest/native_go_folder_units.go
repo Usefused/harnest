@@ -289,7 +289,7 @@ func stageInProcessGoModule(
 		return nil, err
 	}
 	realBundle := evalSymlinksOrAbs(bundleDir)
-	if err := copyGoAppSources(realBundle, stageDir); err != nil {
+	if err := copyGoAppSources(realBundle, stageDir, ""); err != nil {
 		return nil, err
 	}
 	// Rewrite root `package main` (without custom func main) so cmd/harnest-agent can import the root package.

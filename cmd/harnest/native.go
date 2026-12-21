@@ -56,13 +56,12 @@ func (a *application) compileNativeBundleDirectoryWithPacks(
 	entrypoint string,
 	packs []string,
 ) (*agentir.Document, error) {
-	if err := os.MkdirAll(output, 0755); err != nil {
+	resolvedOutput, err := prepareNativeBundleOutputDir(bundle.Directory, output)
+	// Abort if output path canonicalization, directory creation, or asset staging fails.
+	if err != nil {
 		return nil, err
 	}
-	// Copy authoring assets BEFORE writing agent-ir.json so stale source IR never overwrites fresh output.
-	if err := copyNativeAssets(bundle.Directory, output); err != nil {
-		return nil, err
-	}
+	output = resolvedOutput
 	irPath := filepath.Join(output, "agent-ir.json")
 	doc, err := a.emitBundleIR(command, bundle, output, irPath, entrypoint)
 	if err != nil {
@@ -85,6 +84,24 @@ func (a *application) compileNativeBundleDirectoryWithPacks(
 		return nil, err
 	}
 	return doc, nil
+}
+
+// prepareNativeBundleOutputDir canonicalizes output, creates the destination directory, and copies non-IR authoring assets.
+func prepareNativeBundleOutputDir(srcDir, output string) (string, error) {
+	resolvedOutput, err := canonicalizeOutputPath(output)
+	// Canonicalize relative --output paths upfront so child compilers with custom working directories write to the real target.
+	if err != nil {
+		return "", err
+	}
+	// Ensure the destination root exists before copying authored assets or emitting binaries.
+	if err := os.MkdirAll(resolvedOutput, 0755); err != nil {
+		return "", err
+	}
+	// Copy authoring assets BEFORE writing agent-ir.json so stale source IR never overwrites fresh output.
+	if err := copyNativeAssets(srcDir, resolvedOutput); err != nil {
+		return "", err
+	}
+	return resolvedOutput, nil
 }
 
 // emitBundleIR lowers a Go agent app, a zero-code declarative bundle, or a Python agent module into a validated IR Document.
@@ -238,11 +255,13 @@ func sourceCheckoutRoot() string {
 
 // copyNativeAssets copies authored runtime assets while preventing recursive self-copy or stale IR reuse.
 func copyNativeAssets(srcDir, dstDir string) error {
-	absSrc, err := filepath.Abs(srcDir)
+	absSrc, err := canonicalizeOutputPath(srcDir)
+	// Fail closed if the source bundle path cannot be canonicalized.
 	if err != nil {
 		return err
 	}
-	absDst, err := filepath.Abs(dstDir)
+	absDst, err := canonicalizeOutputPath(dstDir)
+	// Fail closed if the destination bundle path cannot be canonicalized.
 	if err != nil {
 		return err
 	}
@@ -251,20 +270,21 @@ func copyNativeAssets(srcDir, dstDir string) error {
 		return nil
 	}
 	skipDir := ""
-	// Skip the output tree when output resides inside the agent source directory (e.g., under .harnest/).
+	// Skip the output tree when output resides inside the agent source directory (e.g., under .harnest/ or ./dist).
 	if pathWithinDirectory(absSrc, absDst) {
 		skipDir = absDst
 	}
 	return copyTreeFiltered(absSrc, absDst, skipDir, true)
 }
 
-// copyTreeFiltered recursively copies regular runtime files while excluding hidden dirs, caches, and virtualenvs.
+// copyTreeFiltered recursively copies regular runtime files while excluding hidden dirs, caches, virtualenvs, and compiled outputs.
 func copyTreeFiltered(srcDir, dstDir, skipAbsDir string, skipRootIR bool) error {
 	return filepath.WalkDir(srcDir, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		if skipAbsDir != "" && path == skipAbsDir {
+		// Skip the active nested output folder and any previously compiled bundle directories.
+		if shouldSkipSubtree(srcDir, path, skipAbsDir, entry) {
 			return filepath.SkipDir
 		}
 		rel, err := filepath.Rel(srcDir, path)
@@ -390,9 +410,16 @@ func (a *application) compileNativeExecutable(
 	entrypoint string,
 	options executableOptions,
 ) error {
+	// Require .exe on Windows before resolving paths or staging build artifacts.
 	if runtime.GOOS == "windows" && !strings.EqualFold(filepath.Ext(output), ".exe") {
 		return fmt.Errorf("Windows executable output must end in .exe")
 	}
+	resolvedOutput, err := canonicalizeOutputPath(output)
+	// Canonicalize relative --output executable targets so atomic publishing and reports use an absolute path.
+	if err != nil {
+		return err
+	}
+	output = resolvedOutput
 	if err := validateAgentBuildOutput(bundle, output); err != nil {
 		return err
 	}

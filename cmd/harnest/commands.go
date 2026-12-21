@@ -34,19 +34,24 @@ func (a *application) newCompileCommand() *cobra.Command {
 			if err := executable.validate(); err != nil {
 				return err
 			}
+			resolvedOutput, err := canonicalizeOutputPath(output)
+			// Fail early if a relative --output path cannot be resolved against the current working directory.
+			if err != nil {
+				return err
+			}
 			// Dispatch executable packaging when --format executable is requested.
 			if executable.enabled() {
-				return a.compileExecutable(command, arguments[0], output, entrypoint, executable)
+				return a.compileExecutable(command, arguments[0], resolvedOutput, entrypoint, executable)
 			}
 			bundle, err := loadAgentBundle(arguments[0])
 			if err != nil {
 				return err
 			}
-			doc, err := a.compileNativeBundleDirectoryWithPacks(command, bundle, output, entrypoint, packs)
+			doc, err := a.compileNativeBundleDirectoryWithPacks(command, bundle, resolvedOutput, entrypoint, packs)
 			if err != nil {
 				return err
 			}
-			return writeNativeDirectoryCompileArtifacts(output, doc)
+			return writeNativeDirectoryCompileArtifacts(resolvedOutput, doc)
 		},
 	}
 	command.Flags().StringVarP(&output, "output", "o", "", "compiled artifact directory or executable file")
