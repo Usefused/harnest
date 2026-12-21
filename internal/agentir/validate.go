@@ -1450,8 +1450,14 @@ func (d *Document) UnitKinds() map[string]bool {
 	return kinds
 }
 
-// hasPythonHookRefs reports whether any agent hook binding invokes a Python hook unit or legacy module:symbol.
+// hasPythonHookRefs reports whether any runtime or agent hook binding invokes a Python hook unit or legacy module:symbol.
 func hasPythonHookRefs(d *Document) bool {
+	for _, refs := range d.Runtime.Hooks {
+		// Treat app-wide runtime.hooks referencing python_unit hooks as requiring a host Python runtime.
+		if hookListUsesPython(d.Hooks, refs) {
+			return true
+		}
+	}
 	for _, agent := range d.Agents {
 		for _, refs := range agent.Hooks {
 			if hookListUsesPython(d.Hooks, refs) {

@@ -253,6 +253,8 @@ type Result = unknown;
 type Awaitable<T> = T | Promise<T>;
 
 interface Common<Input> {
+  /** Optional explicit unit name when declared inline inside agent.ts or graph. */
+  name?: string;
   /** What the unit does. Models read this for tools. */
   description: string;
   /** Harnest stops a call that runs longer than this. */
@@ -357,3 +359,111 @@ export interface RunOptions {
 /** Called by Harnest's generated entry module. */
 export function run(units: ReadonlyArray<readonly [string, UnitDefinition]>, options?: RunOptions): Promise<void>;
 export function isUnit(value: unknown): value is UnitDefinition;
+
+export const START: "START";
+export const END: "END";
+
+export interface ModelDefinition {
+  readonly name: string;
+  toIR(): Record<string, unknown>;
+}
+
+export interface ModelOptions {
+  name?: string;
+  provider?: string;
+  model?: string;
+  apiStyle?: string;
+  baseUrlEnv?: string;
+  apiKeyEnv?: string;
+  modelEnv?: string;
+  temperature?: number;
+  maxOutputTokens?: number;
+}
+
+export interface AgentDefinition {
+  readonly name: string;
+  readonly description?: string;
+  toIR(): Record<string, unknown>;
+}
+
+export type InlineToolRef =
+  | string
+  | UnitDefinition
+  | readonly [string, UnitDefinition]
+  | ((ctx: Ctx, input: Record<string, unknown>) => unknown);
+
+export interface AgentOptions {
+  name: string;
+  instructions?: string;
+  model?: string | ModelDefinition;
+  description?: string;
+  tools?: ReadonlyArray<InlineToolRef> | Record<string, InlineToolRef>;
+  subagents?: ReadonlyArray<string | AgentDefinition>;
+  mcpServers?: ReadonlyArray<string>;
+  skills?: ReadonlyArray<string>;
+  sandboxes?: ReadonlyArray<string>;
+  permissions?: ReadonlyArray<string>;
+  hooks?: Record<string, InlineToolRef | ReadonlyArray<InlineToolRef>>;
+  maxSteps?: number;
+  outputSchema?: Record<string, unknown>;
+}
+
+export interface GraphDefinition {
+  readonly name: string;
+  readonly description?: string;
+  addAgent(nodeId: string, target: string | AgentDefinition): GraphDefinition;
+  addUnit(nodeId: string, target: InlineToolRef): GraphDefinition;
+  addJoin(nodeId: string): GraphDefinition;
+  addEdge(source: string, target: string, route?: unknown): GraphDefinition;
+  toIR(): Record<string, unknown>;
+}
+
+export interface GraphOptions {
+  name: string;
+  description?: string;
+  maxConcurrency?: number;
+  outputSchema?: Record<string, unknown>;
+}
+
+export interface LifecycleHookConfig {
+  name?: string;
+  description?: string;
+  order?: number;
+  timeoutSeconds?: number;
+  run: (ctx: Ctx, request: Record<string, unknown>) => unknown;
+}
+
+export type LifecycleRegistrar = (
+  configOrFn: LifecycleHookConfig | ((ctx: Ctx, request: Record<string, unknown>) => unknown),
+) => UnitDefinition;
+
+export interface LifecycleNamespace {
+  on(
+    phase: string,
+    configOrFn: LifecycleHookConfig | ((ctx: Ctx, request: Record<string, unknown>) => unknown),
+  ): UnitDefinition;
+  readonly [phase: string]: unknown;
+  beforeModel: LifecycleRegistrar;
+  afterModel: LifecycleRegistrar;
+  beforeTool: LifecycleRegistrar;
+  afterTool: LifecycleRegistrar;
+  beforeInvoke: LifecycleRegistrar;
+  afterInvoke: LifecycleRegistrar;
+  authenticate: LifecycleRegistrar;
+  onEvent: LifecycleRegistrar;
+  onError: LifecycleRegistrar;
+  beforeMcp: LifecycleRegistrar;
+  afterMcp: LifecycleRegistrar;
+  beforeHttp: LifecycleRegistrar;
+  afterHttp: LifecycleRegistrar;
+  sessionCreated: LifecycleRegistrar;
+  onlineEval: LifecycleRegistrar;
+}
+
+export function model(options?: ModelOptions): ModelDefinition;
+export function agent(options: AgentOptions): AgentDefinition;
+export function graph(options: GraphOptions): GraphDefinition;
+export const lifecycle: LifecycleNamespace;
+export function isAppRoot(value: unknown): value is AgentDefinition | GraphDefinition;
+export function buildAppDescription(explicitRoot?: unknown): Record<string, unknown> | null;
+export function resetAppRegistry(): void;

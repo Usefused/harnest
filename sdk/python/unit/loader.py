@@ -13,37 +13,72 @@ import typing
 from typing import Any, Union, get_args, get_origin
 
 from . import UnitContext, UnitDefinition, tool
+from .app import Agent, Graph, build_app_description, get_app_registry, select_root_from_modules
 
 _MISSING = object()
 
 
 def load_units(targets: Iterable[str], *, alias: str | None = None) -> dict[str, UnitDefinition]:
     """Resolve one or more target specs into a mapping of unit name to UnitDefinition."""
+    units, _ = load_app_and_units(targets, alias=alias)
+    return units
+
+
+def load_app_and_units(
+    targets: Iterable[str], *, alias: str | None = None
+) -> tuple[dict[str, UnitDefinition], Callable[[], Any] | None]:
+    """Load target units and return an optional describe.app provider when app objects or roots exist."""
     registry: dict[str, UnitDefinition] = {}
+    modules: list[ModuleType] = []
+    explicit_symbol: str | None = None
     target_list = [t.strip() for t in targets if t and t.strip()]
     for target in target_list:
-        loaded = _load_single_target(target)
+        loaded, target_mods, app_sym = _load_single_target(target)
         registry.update(loaded)
+        modules.extend(target_mods)
+        if app_sym is not None:
+            explicit_symbol = app_sym
+    # Merge inline Agent/Graph tools and @lifecycle hook units registered during module import.
+    registry.update(get_app_registry().units)
     # Apply explicit single-unit alias when provided by a supervisor (e.g. IR tool name).
     if alias and len(registry) == 1:
         _, unit_def = next(iter(registry.items()))
         unit_def.name = alias
         registry = {alias: unit_def}
-    return registry
+    has_root_attr = any(any(k in vars(m) for k in ("root_agent", "app", "agent", "graph")) for m in modules)
+    if not (explicit_symbol or has_root_attr or get_app_registry().has_declarations()):
+        return registry, None
+
+    def _app_provider() -> dict[str, Any] | None:
+        """Build the describe.app payload lazily so protocol v1 reports app_description_failed on errors."""
+        return build_app_description(select_root_from_modules(modules, explicit_symbol))
+
+    return registry, _app_provider
 
 
-def _load_single_target(target: str) -> dict[str, UnitDefinition]:
-    """Load units from a directory, file.py[:symbol], or module[:symbol] spec."""
+def _load_single_target(target: str) -> tuple[dict[str, UnitDefinition], list[ModuleType], str | None]:
+    """Load units from a directory[:symbol], file.py[:symbol], or module[:symbol] spec."""
     path_candidate = Path(target)
-    # Load all unit files from a directory path such as `tools/`.
+    # Load all unit files from a directory path such as `tools/` or `lifecycle/`.
     if path_candidate.is_dir():
         return _load_directory(path_candidate)
     module_part, symbol = _split_target_spec(target)
+    if Path(module_part).is_dir():
+        units, mods, _ = _load_directory(Path(module_part))
+        if symbol is None:
+            return units, mods, None
+        if symbol in get_app_registry().units:
+            return {symbol: get_app_registry().units[symbol]}, mods, None
+        if symbol in units:
+            return {symbol: units[symbol]}, mods, None
+        raise AttributeError(f"directory {module_part!r} has no unit {symbol!r}")
     module = _import_target_module(module_part)
     # Extract a specific exported symbol when `target` uses `module:symbol` syntax.
     if symbol is not None:
-        return _extract_symbol(module, symbol)
-    return _discover_module_units(module)
+        if hasattr(module, symbol) and isinstance(getattr(module, symbol), (Agent, Graph)):
+            return _discover_module_units(module), [module], symbol
+        return _extract_symbol(module, symbol), [module], None
+    return _discover_module_units(module), [module], None
 
 
 def _split_target_spec(target: str) -> tuple[str, str | None]:
@@ -81,20 +116,24 @@ def _load_file_module(path: Path) -> ModuleType:
     return module
 
 
-def _load_directory(directory: Path) -> dict[str, UnitDefinition]:
+def _load_directory(directory: Path) -> tuple[dict[str, UnitDefinition], list[ModuleType], str | None]:
     """Load units from every non-private `*.py` file under directory."""
     registry: dict[str, UnitDefinition] = {}
+    modules: list[ModuleType] = []
     for file_path in sorted(directory.glob("*.py")):
-        # Skip dunder or private helper files when scanning `tools/*.py`.
+        # Skip dunder or private helper files when scanning `tools/*.py` or `lifecycle/*.py`.
         if file_path.name.startswith("_"):
             continue
         module = _load_file_module(file_path.resolve())
+        modules.append(module)
         registry.update(_discover_module_units(module, default_name=file_path.stem))
-    return registry
+    return registry, modules, None
 
 
 def _extract_symbol(module: ModuleType, symbol: str) -> dict[str, UnitDefinition]:
-    """Extract and adapt one symbol from module."""
+    """Extract and adapt one symbol from module or the active app unit registry."""
+    if symbol in get_app_registry().units:
+        return {symbol: get_app_registry().units[symbol]}
     if not hasattr(module, symbol):
         raise AttributeError(f"module {module.__name__!r} has no symbol {symbol!r}")
     obj = getattr(module, symbol)
@@ -114,6 +153,9 @@ def _discover_module_units(module: ModuleType, *, default_name: str | None = Non
     registry = _collect_declared_units(module, default_name=default_name)
     if registry:
         return registry
+    # Do not auto-expose private helper functions as tools inside code-first Agent/Graph/lifecycle modules.
+    if get_app_registry().has_declarations():
+        return {}
     return _collect_module_callables(module, default_name=default_name)
 
 
@@ -184,7 +226,7 @@ def _unwrap_unit_handlers(unit_def: UnitDefinition) -> UnitDefinition:
     if unit_def.run is not None:
         target = _unwrap_approval(unit_def.run)
         # Adapt direct parameter signatures such as `@tool def greet(name: str)` to `(ctx, input_data)`.
-        unit_def.run, inferred_schema = _adapt_run_handler(target)
+        unit_def.run, inferred_schema = _adapt_run_handler(target, is_hook=(unit_def.kind == "hook"))
         # Fill inferred schema when the decorator did not supply an explicit input schema.
         if inferred_schema is not None and not (unit_def.input_schema or {}).get("properties"):
             unit_def.input_schema = inferred_schema
@@ -193,11 +235,13 @@ def _unwrap_unit_handlers(unit_def: UnitDefinition) -> UnitDefinition:
     return unit_def
 
 
-def _adapt_run_handler(target: Callable[..., Any]) -> tuple[Callable[..., Any], dict[str, Any] | None]:
+def _adapt_run_handler(
+    target: Callable[..., Any], *, is_hook: bool = False
+) -> tuple[Callable[..., Any], dict[str, Any] | None]:
     """Wrap handlers that do not accept raw `(ctx, input_data)` using `_bind_arguments`."""
     sig = inspect.signature(target)
     hints = _safe_type_hints(target)
-    takes_ctx, raw_dict_mode, param_specs = _analyze_signature(sig, hints)
+    takes_ctx, raw_dict_mode, param_specs = _analyze_signature(sig, hints, is_hook=is_hook)
     # Preserve handlers that already match the protocol `(ctx, input_data)` signature directly.
     if takes_ctx and raw_dict_mode:
         return target, None
@@ -263,6 +307,8 @@ def _safe_type_hints(fn: Callable[..., Any]) -> dict[str, Any]:
 def _analyze_signature(
     sig: inspect.Signature,
     hints: dict[str, Any],
+    *,
+    is_hook: bool = False,
 ) -> tuple[bool, bool, list[tuple[str, Any, Any, inspect._ParameterKind]]]:
     """Determine whether fn expects UnitContext, raw input dict, or individual parameters."""
     params = list(sig.parameters.values())
@@ -270,9 +316,11 @@ def _analyze_signature(
     if params and _is_context_param(params[0], hints.get(params[0].name, inspect.Parameter.empty)):
         takes_ctx = True
         params = params[1:]
-    # Treat `(ctx, param)` as raw dict mode only when annotation is empty/Any/dict/Mapping.
-    if takes_ctx and len(params) == 1 and _is_raw_input_param(params[0], hints.get(params[0].name, inspect.Parameter.empty)):
-        return True, True, []
+    # Lifecycle hook handlers with 1 payload parameter and `(ctx, param)` raw-dict handlers receive input_data directly.
+    if len(params) == 1 and (
+        is_hook or (takes_ctx and _is_raw_input_param(params[0], hints.get(params[0].name, inspect.Parameter.empty)))
+    ):
+        return takes_ctx, True, []
     specs: list[tuple[str, Any, Any, inspect._ParameterKind]] = []
     for param in params:
         if param.kind in {inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD}:
@@ -295,7 +343,7 @@ def _is_raw_input_param(param: inspect.Parameter, annotation: Any) -> bool:
     if origin in {dict, Mapping}:
         return True
     # Only infer raw-dict mode from parameter name when unannotated or typed as Any.
-    if param.name in {"input", "input_data", "payload", "data"}:
+    if param.name in {"input", "input_data", "payload", "data", "req", "request", "event", "state"}:
         return annotation in {inspect.Parameter.empty, Any}
     return False
 

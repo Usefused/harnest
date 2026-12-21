@@ -12,6 +12,7 @@ UNIT_DIRECTORIES: dict[str, str] = {
     "tasks": "task",
     "cron": "cron",
     "hooks": "hook",
+    "lifecycle": "hook",
 }
 
 _DECORATOR_KINDS: set[str] = {"tool", "task", "cron", "hook"}

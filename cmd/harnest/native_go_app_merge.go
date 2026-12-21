@@ -46,6 +46,7 @@ func mergeGoResourcesIntoDeclarativeDoc(declDoc, appDoc *agentir.Document) *agen
 	copyAbsentMapEntries(&declDoc.Hooks, appDoc.Hooks)
 	copyAbsentMapEntries(&declDoc.Sandboxes, appDoc.Sandboxes)
 	copyAbsentMapEntries(&declDoc.MCPServers, appDoc.MCPServers)
+	mergeRuntimeHooksMap(&declDoc.Runtime.Hooks, appDoc.Runtime.Hooks)
 	mergeGoExtensionsMap(declDoc, appDoc.Extensions)
 	rootID := resolveNativeRootAgentID(declDoc)
 	attachGoExtensionContributions(declDoc, rootID, appDoc.Extensions)
@@ -74,6 +75,7 @@ func mergeDeclarativeResourcesIntoGoDoc(
 	copyAbsentMapEntries(&appDoc.Crons, declDoc.Crons)
 	copyAbsentMapEntries(&appDoc.MCPServers, declDoc.MCPServers)
 	copyAbsentMapEntries(&appDoc.Tools, declDoc.Tools)
+	mergeRuntimeHooksMap(&appDoc.Runtime.Hooks, declDoc.Runtime.Hooks)
 	mergeDiscoveredSkillsIntoGoDoc(appDoc, declDoc.Skills)
 	mergeGoExtensionsMap(appDoc, declDoc.Extensions)
 
@@ -287,6 +289,35 @@ func hasAnyFeedbackPhase(phases []string) bool {
 		slices.Contains(phases, contract.PhaseFeedbackBefore) ||
 		slices.Contains(phases, contract.PhaseFeedbackAfter) ||
 		slices.Contains(phases, contract.PhaseFeedbackOnError)
+}
+
+// mergeRuntimeHooksMap appends missing phase hook bindings from src onto dst without duplicating unit refs.
+func mergeRuntimeHooksMap(dst *map[string]agentir.HookList, src map[string]agentir.HookList) {
+	if len(src) == 0 {
+		return
+	}
+	if *dst == nil {
+		*dst = make(map[string]agentir.HookList, len(src))
+	}
+	for phase, refs := range src {
+		existing := (*dst)[phase]
+		for _, ref := range refs {
+			if !containsHookUnitRef(existing, ref.Unit) {
+				existing = append(existing, ref)
+			}
+		}
+		(*dst)[phase] = existing
+	}
+}
+
+// containsHookUnitRef reports whether list already references unitName.
+func containsHookUnitRef(list agentir.HookList, unitName string) bool {
+	for _, item := range list {
+		if item.Unit == unitName {
+			return true
+		}
+	}
+	return false
 }
 
 // hasConfiguredInstruction reports whether spec defines non-empty inline text or a file path.

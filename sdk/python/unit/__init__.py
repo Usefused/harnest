@@ -884,21 +884,30 @@ def serve_protocol(
     _serve(units, stdin=stdin, stdout=stdout, app_description=app_description)
 
 
-# Alias package names so `from unit import ...` and `from sdk.python.unit import ...` share one identity.
+from .app import END, LIFECYCLE_PHASES, START, Agent, Graph, Model, build_app_description, lifecycle, reset_app_registry
+
+# Alias package names so `from harnest import ...`, `from unit import ...`, and `from sdk.python.unit import ...` share one identity.
+sys.modules.setdefault("harnest", sys.modules[__name__])
 sys.modules.setdefault("unit", sys.modules[__name__])
 sys.modules.setdefault("sdk.python.unit", sys.modules[__name__])
 
 
 __all__ = [
+    "Agent",
     "AssetsProxy",
     "Credential",
     "CredentialsProxy",
+    "END",
+    "Graph",
     "HostError",
     "JournalProxy",
+    "LIFECYCLE_PHASES",
     "MCPHandle",
     "MemoryProxy",
+    "Model",
     "REDACTED_CREDENTIAL_VALUE",
     "RetryableError",
+    "START",
     "SkillsProxy",
     "StateProxy",
     "Suspension",
@@ -906,8 +915,11 @@ __all__ = [
     "UIProxy",
     "UnitContext",
     "UnitDefinition",
+    "build_app_description",
     "cron",
     "hook",
+    "lifecycle",
+    "reset_app_registry",
     "retryable",
     "serve_protocol",
     "task",

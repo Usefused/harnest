@@ -30,7 +30,6 @@ import (
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/httpserver"
 	playground "harnest.dev/harnest/internal/playground"
-	unitpy "harnest.dev/harnest/sdk/python/unit"
 )
 
 const (
@@ -109,7 +108,7 @@ func (a *application) emitBundleIR(
 	return doc, writeIRFile(doc, irPath)
 }
 
-// loadOrEmitRawBundleIR selects Go app compilation or zero-code folder synthesis for loop bundles.
+// loadOrEmitRawBundleIR selects Go, Python, Node/TS, custom describe.app, or zero-code folder synthesis for loop bundles.
 func (a *application) loadOrEmitRawBundleIR(
 	command *cobra.Command,
 	bundle engine.Bundle,
@@ -120,19 +119,27 @@ func (a *application) loadOrEmitRawBundleIR(
 	if bundle.Config.Spec.Adapter != nil {
 		return synthesizeAdapterIR(bundle)
 	}
-	// Loop engine projects cannot author root agents in Python; units (tools/*.py) remain supported.
-	if isPythonRootEntrypoint(bundle.Directory, entry, hasExplicit) {
-		return nil, fmt.Errorf("The harnest loop engine does not support agent.py. Use zero-code folders, agent.go, or units (tools/*.py are still supported). See docs.")
-	}
 	// Compile and emit IR from agent-app when Go root, folder units, lifecycle, or extension code is present.
 	if hasNativeGoBundle(bundle) {
 		return a.compileAndEmitNativeGoApp(command.Context(), bundle, output, entry, hasExplicit)
+	}
+	// Lower code-first Python agent.py and/or lifecycle/*.py over UnitProtocol describe.app.
+	if hasPythonAppOrLifecycle(bundle.Directory, entry, hasExplicit) {
+		return a.compileAndEmitPythonApp(command.Context(), bundle, output, entry, hasExplicit)
+	}
+	// Lower code-first TypeScript/JS agent.ts/agent.js and/or lifecycle/*.{ts,js} over UnitProtocol describe.app.
+	if hasNodeAppOrLifecycle(bundle.Directory, entry, hasExplicit) {
+		return a.compileAndEmitNodeApp(command.Context(), bundle, output, entry, hasExplicit)
 	}
 	// Synthesize zero-code single-agent native bundles directly from config.yaml, instructions.md, and resource folders.
 	if shouldUseDeclarativeBundle(bundle, hasExplicit) {
 		return agentir.LoadDeclarativeBundle(bundle.Directory, bundle.Config.Metadata.Name)
 	}
-	return nil, fmt.Errorf("The harnest loop engine requires zero-code folders (config.yaml + instructions.md) or agent.go.")
+	// Support pure custom spec.units.<lang> (e.g. Java) apps that declare their root Agent/Graph via describe.app.
+	if len(bundle.Config.Spec.Units) > 0 {
+		return a.compileCustomSpecApp(command.Context(), bundle, output)
+	}
+	return nil, fmt.Errorf("The harnest loop engine requires zero-code folders (config.yaml + instructions.md), agent.go, agent.py, agent.ts, or a spec.units describe.app binary.")
 }
 
 // isPythonRootEntrypoint reports whether the configured or default root entrypoint resolves to a Python module on disk.
@@ -186,14 +193,14 @@ func fileExists(path string) bool {
 	return err == nil && !info.IsDir()
 }
 
-// applyPackagingAndCopySDK extracts the embedded stdlib sdk/python/unit when Python units are declared.
+// applyPackagingAndCopySDK extracts the embedded stdlib Python unit + harnest alias SDK when Python units are declared.
 func applyPackagingAndCopySDK(doc *agentir.Document, output string) error {
 	// Skip extraction when no Python unit tools, tasks, cron jobs, or hooks are present.
 	if !doc.UnitKinds()["python_unit"] {
 		return nil
 	}
 	// Fail closed if the embedded stdlib unit SDK cannot be extracted into a Python-unit bundle.
-	if err := unitpy.ExtractTo(filepath.Join(output, "sdk", "python", "unit")); err != nil {
+	if err := extractPythonUnitAndHarnestSDK(filepath.Join(output, "sdk", "python")); err != nil {
 		return fmt.Errorf("extract embedded Python unit SDK: %w", err)
 	}
 	return nil

@@ -10,7 +10,6 @@ import (
 	"harnest.dev/harnest/engine"
 	"harnest.dev/harnest/internal/agentir"
 	sdknode "harnest.dev/harnest/sdk/node"
-	unitpy "harnest.dev/harnest/sdk/python/unit"
 )
 
 // newUnitsCommand groups multi-language unit SDK maintenance commands.
@@ -51,7 +50,7 @@ func syncNativeUnitSDKs(bundle engine.Bundle, command *cobra.Command) error {
 	if err := sdknode.ExtractTo(filepath.Join(sdkRoot, "node")); err != nil {
 		return fmt.Errorf("sync Node unit SDK: %w", err)
 	}
-	if err := unitpy.ExtractTo(filepath.Join(sdkRoot, "python", "unit")); err != nil {
+	if err := extractPythonUnitAndHarnestSDK(filepath.Join(sdkRoot, "python")); err != nil {
 		return fmt.Errorf("sync Python unit SDK: %w", err)
 	}
 	// Emit typed Go and TypeScript model bindings when the declarative bundle declares dataModels.

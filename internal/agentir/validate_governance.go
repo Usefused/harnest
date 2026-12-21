@@ -43,6 +43,10 @@ func validateExternalLoopSpec(id string, spec ExternalLoopSpec) error {
 // validateGovernanceRuntime validates compiled pack governance rules and hook unit cross-references.
 func validateGovernanceRuntime(d *Document) error {
 	gov := d.Runtime.Governance
+	// Validate app-wide runtime.hooks references even when no pack governance policy is attached.
+	if err := validateGovernanceHookRefs(d.Hooks, d.Runtime.Hooks); err != nil {
+		return err
+	}
 	// Skip governance validation when no pack governance policy is attached.
 	if gov == nil {
 		return nil

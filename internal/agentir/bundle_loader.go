@@ -25,14 +25,14 @@ func LoadDeclarativeBundle(bundleDir, fallbackName string) (*Document, error) {
 	return loadZeroYAMLNativeBundle(absBase, resolvedName)
 }
 
-// loadZeroYAMLNativeBundle builds a single-agent IR Document from config.yaml + instructions.md (or agent.go) and discovered folders.
+// loadZeroYAMLNativeBundle builds a single-agent IR Document from config.yaml + instructions.md (or a code-first root) and discovered folders.
 func loadZeroYAMLNativeBundle(absBase, fallbackName string) (*Document, error) {
 	cfgPath := filepath.Join(absBase, "config.yaml")
 	hasInst := isRegularFile(filepath.Join(absBase, "instructions.md"))
-	hasAgentGo := isRegularFile(filepath.Join(absBase, "agent.go"))
-	// Require config.yaml plus either instructions.md (zero-code) or agent.go (Go-authored).
-	if !isRegularFile(cfgPath) || (!hasInst && !hasAgentGo) {
-		return nil, fmt.Errorf("bundle %s requires config.yaml and instructions.md (or agent.go)", absBase)
+	hasCodeRoot := hasNativeCodeRoot(absBase, cfgPath)
+	// Require config.yaml plus either instructions.md (zero-code) or a code-first/custom root.
+	if !isRegularFile(cfgPath) || (!hasInst && !hasCodeRoot) {
+		return nil, fmt.Errorf("bundle %s requires config.yaml and instructions.md (or agent.go, agent.py, agent.ts, or spec.units)", absBase)
 	}
 	meta, learning := readBundleConfigMetadataAndLearning(cfgPath, fallbackName)
 	doc := &Document{
@@ -52,6 +52,37 @@ func loadZeroYAMLNativeBundle(absBase, fallbackName string) (*Document, error) {
 		Runtime:    RuntimeSpec{Learning: learning},
 	}
 	return finalizeDeclarativeDocument(doc, absBase)
+}
+
+// hasNativeCodeRoot reports whether absBase defines a code-first Go/Python/TS root or custom spec.units entry.
+func hasNativeCodeRoot(absBase, cfgPath string) bool {
+	for _, name := range []string{"agent.go", "agent.py", "agent.ts", "agent.js", "agent.mts", "agent.mjs"} {
+		if isRegularFile(filepath.Join(absBase, name)) {
+			return true
+		}
+	}
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return false
+	}
+	var cfg struct {
+		Spec struct {
+			Entrypoint string         `yaml:"entrypoint"`
+			Units      map[string]any `yaml:"units"`
+		} `yaml:"spec"`
+	}
+	if yaml.Unmarshal(raw, &cfg) != nil {
+		return false
+	}
+	if mod, _, ok := strings.Cut(strings.TrimSpace(cfg.Spec.Entrypoint), ":"); ok && mod != "" {
+		relMod := filepath.FromSlash(strings.ReplaceAll(strings.TrimSpace(mod), ".", "/"))
+		for _, ext := range []string{".go", ".py", ".ts", ".js", ".mts", ".mjs"} {
+			if isRegularFile(filepath.Join(absBase, relMod+ext)) {
+				return true
+			}
+		}
+	}
+	return len(cfg.Spec.Units) > 0
 }
 
 // readBundleConfigMetadataAndLearning reads metadata and optional spec.learning.skills from config.yaml with fallbackName.
@@ -229,8 +260,37 @@ func finalizeDeclarativeDocument(doc *Document, baseDir string) (*Document, erro
 	if err := discoverBundleResources(doc, baseDir); err != nil {
 		return nil, err
 	}
+	// Mark Python required when a Python code-first root module exists even before describe.app runs.
+	if baseDir != "" && hasPythonBundleRoot(baseDir, filepath.Join(baseDir, "config.yaml")) {
+		doc.Runtime.Python.Required = true
+	}
 	applyPythonDefaults(doc)
 	return finalizeDecodedDocument(doc, baseDir)
+}
+
+// hasPythonBundleRoot reports whether baseDir declares agent.py or a Python spec.entrypoint in config.yaml.
+func hasPythonBundleRoot(baseDir, cfgPath string) bool {
+	if isRegularFile(filepath.Join(baseDir, "agent.py")) {
+		return true
+	}
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return false
+	}
+	var cfg struct {
+		Spec struct {
+			Entrypoint string `yaml:"entrypoint"`
+		} `yaml:"spec"`
+	}
+	if yaml.Unmarshal(raw, &cfg) != nil {
+		return false
+	}
+	mod, _, ok := strings.Cut(strings.TrimSpace(cfg.Spec.Entrypoint), ":")
+	if !ok || strings.TrimSpace(mod) == "" {
+		return false
+	}
+	relPy := filepath.FromSlash(strings.ReplaceAll(strings.TrimSpace(mod), ".", "/")) + ".py"
+	return isRegularFile(filepath.Join(baseDir, relPy))
 }
 
 // finalizeDecodedDocument loads optional sibling agent-card.yaml, populates digest, and runs ValidateDeep.

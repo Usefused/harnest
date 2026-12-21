@@ -65,9 +65,9 @@ func TestInitRejectsLegacyPythonFrameworks(t *testing.T) {
 	}
 }
 
-// TestLoopCompileRejectsAgentPy verifies loop bundles reject Python-authored agent.py with a clear error message.
-func TestLoopCompileRejectsAgentPy(t *testing.T) {
-	project := filepath.Join(t.TempDir(), "loop-with-agent-py")
+// TestLoopCompileRejectsInvalidAgentPyRoot verifies invalid non-Harnest root_agent values in agent.py fail compilation clearly.
+func TestLoopCompileRejectsInvalidAgentPyRoot(t *testing.T) {
+	project := filepath.Join(t.TempDir(), "loop-with-invalid-agent-py")
 	if _, _, err := executeForTest(t, defaultSystem(), "init", project, "--minimal"); err != nil {
 		t.Fatal(err)
 	}
@@ -75,9 +75,30 @@ func TestLoopCompileRejectsAgentPy(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _, err := executeForTest(t, defaultSystem(), "compile", project, "--output", filepath.Join(t.TempDir(), "out"))
-	if err == nil || !strings.Contains(err.Error(), "does not support agent.py") {
-		t.Fatalf("expected clear agent.py rejection error, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "must be a Fused Agent or Graph") {
+		t.Fatalf("expected clear invalid agent.py root error, got %v", err)
 	}
+}
+
+// TestInitNativeLangPythonAndTS verifies `harnest init --lang python` and `--lang ts` scaffold code-first roots and offline SDKs.
+func TestInitNativeLangPythonAndTS(t *testing.T) {
+	pyDir := filepath.Join(t.TempDir(), "py-starter")
+	if _, _, err := executeForTest(t, defaultSystem(), "init", pyDir, "--lang", "python", "--minimal"); err != nil {
+		t.Fatalf("init --lang python failed: %v", err)
+	}
+	assertRequiredFilesExist(t, pyDir, []string{
+		"config.yaml", "agent.py", "instructions.md", "agent-card.yaml",
+		".harnest/sdk/python/unit/app.py", ".harnest/sdk/python/harnest/__init__.py",
+	})
+
+	tsDir := filepath.Join(t.TempDir(), "ts-starter")
+	if _, _, err := executeForTest(t, defaultSystem(), "init", tsDir, "--lang", "ts", "--minimal"); err != nil {
+		t.Fatalf("init --lang ts failed: %v", err)
+	}
+	assertRequiredFilesExist(t, tsDir, []string{
+		"config.yaml", "agent.ts", "package.json", "instructions.md", "agent-card.yaml",
+		".harnest/sdk/node/app.js", ".harnest/sdk/node/index.d.ts",
+	})
 }
 
 // assertRequiredFilesExist checks that every relative file path exists inside project.

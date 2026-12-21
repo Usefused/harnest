@@ -415,9 +415,9 @@ type HTTPHookContext struct {
 	ResponseHeaders map[string]string `json:"response_headers,omitempty"`
 	FinishResult    any               `json:"finish_result,omitempty"`
 	hasFinished     bool
-	Principal       AuthPrincipal     `json:"principal,omitempty"`
-	Metadata        map[string]any    `json:"metadata,omitempty"`
-	Payload         map[string]any    `json:"payload,omitempty"`
+	Principal       AuthPrincipal  `json:"principal,omitempty"`
+	Metadata        map[string]any `json:"metadata,omitempty"`
+	Payload         map[string]any `json:"payload,omitempty"`
 }
 
 // Header performs a case-insensitive lookup in HTTPHookContext.Headers.

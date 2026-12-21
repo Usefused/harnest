@@ -38,19 +38,21 @@ var (
 		{"tasks", "task"},
 		{"cron", "cron"},
 		{"hooks", "hook"},
+		{"lifecycle", "hook"},
 	}
 	unitNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 )
 
 // discoveredUnitFile represents one single-file Go or Node unit in tools/, tasks/, cron/, or hooks/.
 type discoveredUnitFile struct {
-	name     string
-	kind     string
-	folder   string
-	path     string
-	relPath  string
-	variable string
-	doc      string
+	name             string
+	kind             string
+	folder           string
+	path             string
+	relPath          string
+	variable         string
+	doc              string
+	hasDefaultExport bool
 }
 
 // compileNativeBuildUnits compiles built-in Node units and custom spec.units.<lang> programs into output and updates doc.
@@ -122,8 +124,10 @@ func compileBuiltinUnits(
 	configured engine.CompiledUnits,
 ) (bool, error) {
 	nodeBuilt := false
+	// Skip root Node unit bundling when compileAndEmitNodeApp already produced compiled_units/node/units.mjs.
+	alreadyBundledNode := slugPrefix == "" && fileExists(filepath.Join(output, "compiled_units", "node", "units.mjs"))
 	// Use the built-in Node builder unless spec.units.node supplies a custom artifact override.
-	if !hasCustomArtifact(configured, "node") {
+	if !alreadyBundledNode && !hasCustomArtifact(configured, "node") {
 		built, err := buildBuiltinNodeUnits(ctx, dir, output, doc, agentID, slugPrefix, configured["node"])
 		if err != nil {
 			return false, err
@@ -186,6 +190,11 @@ func buildCustomSpecUnits(
 	for _, lang := range names {
 		settings := configured[lang]
 		if strings.TrimSpace(settings.Artifact) == "" || !isCustomUnitActive(dir, lang, settings) {
+			continue
+		}
+		destRel := filepath.ToSlash(filepath.Join("compiled_units", slugPrefix+lang, filepath.Base(filepath.FromSlash(settings.Artifact))))
+		// Skip custom units already built and described during compileCustomSpecApp.
+		if slugPrefix == "" && fileExists(filepath.Join(output, filepath.FromSlash(destRel))) {
 			continue
 		}
 		if err := buildOneCustomSpecUnit(ctx, dir, output, doc, agentID, slugPrefix+lang, lang, settings); err != nil {
@@ -313,7 +322,7 @@ func materializeCustomArtifact(
 	return destRel, copyExecutableArtifact(builtAbs, destAbs)
 }
 
-// describeAndRegisterUnitProgram queries a compiled unit program via protocol v1 describe and wires tool descriptors into doc.
+// describeAndRegisterUnitProgram probes a compiled unit program via protocol v1 describe.app (falling back to describe) and wires units and optional app IR into doc.
 func describeAndRegisterUnitProgram(
 	ctx context.Context,
 	output string,
@@ -324,14 +333,26 @@ func describeAndRegisterUnitProgram(
 	mode string,
 	defaultTimeout int,
 ) error {
-	descriptors, err := procunit.Describe(ctx, cmd, output, nil)
+	descriptors, appRaw, err := procunit.DescribeApp(ctx, cmd, output, nil)
 	if err != nil {
 		return fmt.Errorf("describe %s: %w", label, err)
+	}
+	attachAgentID := agentID
+	// Overlay app-level Agents, Graphs, Models, and runtime.hooks when the worker answered describe.app.
+	if hasNonNullAppDescription(appRaw) {
+		hasRoot, mergeErr := applyDescribedAppOverlay(doc, appRaw)
+		if mergeErr != nil {
+			return fmt.Errorf("describe.app %s: %w", label, mergeErr)
+		}
+		// Keep explicit agent/graph tool lists authoritative when describe.app supplied a root entrypoint.
+		if hasRoot {
+			attachAgentID = ""
+		}
 	}
 	ensureToolMap(doc)
 	for _, desc := range descriptors {
 		// Route tool, task, cron, and hook descriptors into their corresponding IR maps.
-		if err := registerDescribedUnit(doc, agentID, cmd, mode, defaultTimeout, desc); err != nil {
+		if err := registerDescribedUnit(doc, attachAgentID, cmd, mode, defaultTimeout, desc); err != nil {
 			return err
 		}
 	}

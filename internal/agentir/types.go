@@ -940,6 +940,7 @@ type RuntimeSpec struct {
 	Auth        *AuthRuntimeSpec       `json:"auth,omitempty" yaml:"auth,omitempty"`
 	Learning    *LearningRuntimeSpec   `json:"learning,omitempty" yaml:"learning,omitempty"`
 	Governance  *GovernanceRuntimeSpec `json:"governance,omitempty" yaml:"governance,omitempty"`
+	Hooks       map[string]HookList    `json:"hooks,omitempty" yaml:"hooks,omitempty"`
 	AgentCard   map[string]any         `json:"agentCard,omitempty" yaml:"agentCard,omitempty"`
 }
 

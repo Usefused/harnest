@@ -23,6 +23,19 @@ import { serveProtocol } from "./protocol.js";
 
 export { s, isField } from "./fields.js";
 export { HostError, Credential, REDACTED_CREDENTIAL_VALUE } from "./protocol.js";
+export {
+  START,
+  END,
+  LIFECYCLE_PHASES,
+  agent,
+  graph,
+  model,
+  lifecycle,
+  isAppRoot,
+  buildAppDescription,
+  buildNodeAppWorker,
+  resetAppRegistry,
+} from "./app.js";
 
 const KINDS = new Set(["tool", "task", "cron", "hook"]);
 const DEFINITION = Symbol.for("harnest.unit.definition");
@@ -101,6 +114,7 @@ function define(kind, options) {
   return Object.freeze({
     [DEFINITION]: true,
     kind,
+    name: typeof options.name === "string" && options.name.trim() ? options.name.trim() : undefined,
     description: options.description ?? "",
     input: input ?? { type: "object", properties: {} },
     approval: options.approval,

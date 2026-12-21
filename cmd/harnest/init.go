@@ -39,7 +39,7 @@ func (a *application) newInitCommand() *cobra.Command {
 		},
 	}
 	command.Flags().StringVar(&framework, "framework", frameworks.LoopName, "agent runtime engine (built-in: "+frameworks.LoopName+")")
-	command.Flags().StringVar(&language, "lang", "", "starter language: go (adds agent.go + go.mod; omit for zero-code config.yaml + instructions.md)")
+	command.Flags().StringVar(&language, "lang", "", "starter language: go, python, or ts (omit for zero-code config.yaml + instructions.md)")
 	command.Flags().BoolVar(&example, "example", false, "include starter skills, plugin, evalset, and _example snippets")
 	command.Flags().BoolVar(&minimal, "minimal", false, "create only files required to validate and run the agent")
 	command.MarkFlagsMutuallyExclusive("example", "minimal")
@@ -87,14 +87,20 @@ func (a *application) runInit(
 	return nil
 }
 
-// validateInitLanguage normalizes --lang to empty (zero-code) or "go" (agent.go + go.mod).
+// validateInitLanguage normalizes --lang to empty (zero-code), "go", "python", or "ts".
 func validateInitLanguage(language string) (string, error) {
-	lang := strings.ToLower(strings.TrimSpace(language))
-	// Reject unsupported starter languages upfront before touching disk.
-	if lang != "" && lang != "go" {
-		return "", fmt.Errorf("--lang must be go (or omitted for zero-code native agents), got %q", language)
+	switch strings.ToLower(strings.TrimSpace(language)) {
+	case "":
+		return "", nil
+	case "go":
+		return "go", nil
+	case "python", "py":
+		return "python", nil
+	case "ts", "typescript", "js", "javascript":
+		return "ts", nil
+	default:
+		return "", fmt.Errorf("--lang must be go, python, or ts (or omitted for zero-code native agents), got %q", language)
 	}
-	return lang, nil
 }
 
 // scaffoldProfileForFlags converts mutually exclusive CLI flags into a scaffold profile.

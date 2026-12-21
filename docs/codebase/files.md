@@ -32,6 +32,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`mcp.go`](../../cmd/harnest/mcp.go): `harnest mcp`: inspects MCP tools, resources, and prompts natively in Go or via the Python runtime.
 - [`native.go`](../../cmd/harnest/native.go): Implements Go-native IR compilation, self-contained executable bundling, serve, and run in the CLI.
 - [`native_adapter.go`](../../cmd/harnest/native_adapter.go): Synthesizes external_loop IR documents for spec.adapter bundles and applies pack governance policies and hooks.
+- [`native_app_describe.go`](../../cmd/harnest/native_app_describe.go): Lowers code-first Python (agent.py, lifecycle/*.py), TypeScript/JS (agent.ts, lifecycle/*.ts), and custom describe.app programs into agent-ir.json.
 - [`native_assets.go`](../../cmd/harnest/native_assets.go): Selects the files reachable from the final native IR for standalone executables.
 - [`native_config.go`](../../cmd/harnest/native_config.go): Merges config.yaml sections into compiled agent-ir documents and stages optional embedded Python project dependencies.
 - [`native_go_app.go`](../../cmd/harnest/native_go_app.go): Compiles Go-authored Harnest bundles (agent.go, lifecycle/*.go, extensions/*/extension.go) into .harnest/bin/agent-app and emits IR.
@@ -516,6 +517,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 
 - [`__init__.py`](../../sdk/python/unit/__init__.py): Fused stdlib-only Python unit SDK public authoring API.
 - [`__main__.py`](../../sdk/python/unit/__main__.py): CLI entrypoint for running Fused Python unit workers in exec or serve mode.
+- [`app.py`](../../sdk/python/unit/app.py): Zero-dependency Python Agent, Graph, Model, and lifecycle IR authoring built on sdk/python/unit.
 - [`describe.py`](../../sdk/python/unit/describe.py): Static AST inspector describing Fused Python units under tools/, tasks/, cron/, and hooks/.
 - [`loader.py`](../../sdk/python/unit/loader.py): Load Fused Python units from module:symbol targets, unit modules, or tools/*.py directories.
 - [`protocol.py`](../../sdk/python/unit/protocol.py): Fused compiled-unit protocol v1 NDJSON loop, schema validation, deadlines, and reverse calls.

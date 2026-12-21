@@ -10,7 +10,7 @@ import sys
 from typing import BinaryIO, Sequence
 
 from . import serve_protocol
-from .loader import load_units
+from .loader import load_app_and_units
 
 
 def _resolve_targets(args: argparse.Namespace) -> list[str]:
@@ -88,8 +88,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     # Isolate protocol stdout BEFORE load_units() so import-time prints cannot corrupt NDJSON frames.
     proto_out = _isolate_protocol_stdout()
     try:
-        units = load_units(targets, alias=args.name or None)
-        serve_protocol(units, stdout=proto_out)
+        units, app_provider = load_app_and_units(targets, alias=args.name or None)
+        serve_protocol(units, stdout=proto_out, app_description=app_provider)
     finally:
         if proto_out is not None:
             proto_out.close()

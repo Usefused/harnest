@@ -355,20 +355,18 @@ func hasRegularBundleFile(directory, name string) bool {
 	return err == nil
 }
 
-// errLoopPythonAgent explains that Python-authored root agents are not part of the loop engine.
-func errLoopPythonAgent(directory string) error {
-	return fmt.Errorf(
-		"%s/config.yaml: The harnest loop engine does not support agent.py. Use zero-code folders, agent.go, or units (tools/*.py are still supported). See docs.",
-		directory,
-	)
+// hasCodeBundleRoot reports whether directory contains a code-first root entrypoint or custom spec.units app.
+func hasCodeBundleRoot(directory string, config *AgentConfig) bool {
+	for _, name := range []string{"agent.go", "agent.py", "agent.ts", "agent.js", "agent.mts", "agent.mjs"} {
+		if hasRegularBundleFile(directory, name) {
+			return true
+		}
+	}
+	return config != nil && len(config.Spec.Units) > 0
 }
 
-// resolveLoopEntrypoint defaults omitted spec.entrypoint for loop Go or zero-code bundles.
+// resolveLoopEntrypoint defaults omitted spec.entrypoint for loop Go, Python, TS/JS, or zero-code bundles.
 func resolveLoopEntrypoint(directory string, config *AgentConfig) error {
-	// A Python-authored root agent never runs on the loop engine, whether or not an entrypoint names it.
-	if hasRegularBundleFile(directory, "agent.py") {
-		return errLoopPythonAgent(directory)
-	}
 	// Keep explicit entrypoints untouched for downstream module:symbol validation.
 	if strings.TrimSpace(config.Spec.Entrypoint) != "" {
 		return nil
@@ -377,14 +375,17 @@ func resolveLoopEntrypoint(directory string, config *AgentConfig) error {
 	if hasRegularBundleFile(directory, "agent.go") {
 		config.Spec.Entrypoint = "agent:RootAgent"
 	}
-	// Zero-code bundles keep spec.entrypoint empty and compose from config.yaml + instructions.md.
+	// Zero-code, Python, TS/JS, and custom spec.units bundles keep spec.entrypoint empty unless explicitly set.
 	return nil
 }
 
-// validateHarnestFrameworkBundle dispatches validation for zero-code or Go loop bundles.
+// validateHarnestFrameworkBundle dispatches validation for zero-code or code-first Go/Python/TS/custom loop bundles.
 func validateHarnestFrameworkBundle(directory string, config *AgentConfig, card AgentCard) (string, error) {
-	// Validate zero-code bundles (config.yaml + instructions.md + folders) when spec.entrypoint is empty.
+	// Validate zero-code or default code-root bundles when spec.entrypoint is omitted.
 	if config.Spec.Entrypoint == "" {
+		if hasCodeBundleRoot(directory, config) {
+			return validateGoNativeBundle(directory, config, card)
+		}
 		return validateZeroCodeNativeBundle(directory, config, card)
 	}
 	parts := entrypointPattern.FindStringSubmatch(config.Spec.Entrypoint)
@@ -393,13 +394,11 @@ func validateHarnestFrameworkBundle(directory string, config *AgentConfig, card 
 		return "", fmt.Errorf("%s/config.yaml: spec.entrypoint must use module:symbol syntax", directory)
 	}
 	relMod := filepath.FromSlash(strings.ReplaceAll(parts[1], ".", "/"))
-	// A Python module as the entrypoint is the removed agent.py authoring path.
-	if hasRegularBundleFile(directory, relMod+".py") {
-		return "", errLoopPythonAgent(directory)
-	}
-	// Validate Go-authored bundles without requiring pyproject.toml or instructions.md.
-	if hasRegularBundleFile(directory, relMod+".go") {
-		return validateGoNativeBundle(directory, config, card)
+	// Validate code-first Go, Python, or TS/JS entrypoint modules without requiring instructions.md.
+	for _, ext := range []string{".go", ".py", ".ts", ".js", ".mts", ".mjs"} {
+		if hasRegularBundleFile(directory, relMod+ext) {
+			return validateGoNativeBundle(directory, config, card)
+		}
 	}
 	return "", fmt.Errorf("%s/config.yaml: entrypoint module %q does not exist", directory, parts[1])
 }

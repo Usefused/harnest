@@ -33,7 +33,7 @@ func (r *Runtime) initGovernance() {
 	r.GovernanceCoverage = governance.CoverageFull
 }
 
-// packPriorityHooks chains declarative governance, pack hook units, and global hooks ahead of agent hooks.
+// packPriorityHooks chains declarative governance, pack hook units, runtime-wide lifecycle hooks, and global hooks ahead of agent hooks.
 func (r *Runtime) packPriorityHooks(globalHooks contract.HookExecutor) contract.HookExecutor {
 	var packUnitHooks contract.HookExecutor
 	if r.Document.Runtime.Governance != nil {
@@ -43,7 +43,9 @@ func (r *Runtime) packPriorityHooks(globalHooks contract.HookExecutor) contract.
 	if r.Governance != nil {
 		govEvalHooks = r.Governance.AsHookExecutor()
 	}
-	return chainHookExecutors(govEvalHooks, packUnitHooks, globalHooks)
+	// Run app-wide runtime.hooks (authored in Python, TS/JS, Java, or YAML) after non-relaxable pack hooks and ahead of per-agent hooks.
+	runtimeHooks := r.buildAgentHookExecutor(r.Document.Runtime.Hooks)
+	return chainHookExecutors(govEvalHooks, packUnitHooks, runtimeHooks, globalHooks)
 }
 
 // initExternalLoops starts all declared stdio external loops and verifies required governance hook coverage.

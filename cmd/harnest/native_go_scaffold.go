@@ -9,6 +9,7 @@ import (
 	sdkgo "github.com/usefused/harnest/sdk/go"
 	"harnest.dev/harnest/internal/agentscaffold"
 	"harnest.dev/harnest/internal/unitscaffold"
+	sdknode "harnest.dev/harnest/sdk/node"
 )
 
 // managedResourceDirectories lists every optional capability folder created in guided/example scaffolds.
@@ -26,12 +27,16 @@ var managedResourceDirectories = []string{
 	"tests/evals",
 }
 
-// renderNativeStarterConfigYAML renders config.yaml for zero-boilerplate native agents or Go agent.go bundles.
+// renderNativeStarterConfigYAML renders config.yaml for zero-boilerplate native agents or code-first Go/Python/TS bundles.
 func renderNativeStarterConfigYAML(name, title, lang string) string {
 	entrypointLine := ""
-	// Declare spec.entrypoint only when scaffolding a programmatic Go agent.go root.
-	if lang == "go" {
+	switch lang {
+	case "go":
 		entrypointLine = "  entrypoint: agent:RootAgent\n"
+	case "python":
+		entrypointLine = "  entrypoint: agent:root_agent\n"
+	case "ts":
+		entrypointLine = "  entrypoint: agent:default\n"
 	}
 	return fmt.Sprintf(`apiVersion: harnest.dev/v1alpha1
 kind: Agent
@@ -252,7 +257,7 @@ func ensureNativeGoProjectManifestAndSDK(root string) error {
 	return ensureNativeGoSDKExtracted(root)
 }
 
-// createNativeStarterScaffoldWithLanguage writes either the zero-boilerplate native scaffold or --lang go (agent.go + go.mod).
+// createNativeStarterScaffoldWithLanguage writes zero-code or code-first (--lang go|python|ts) native starter scaffolds.
 func createNativeStarterScaffoldWithLanguage(directory, name, lang string, profile scaffoldProfile) error {
 	title := agentscaffold.Title(name)
 	files := map[string]string{
@@ -260,9 +265,15 @@ func createNativeStarterScaffoldWithLanguage(directory, name, lang string, profi
 		"instructions.md": "Be concise, accurate, and helpful.\n",
 		"agent-card.yaml": renderNativeStarterAgentCardYAML(name),
 	}
-	// Add agent.go and go.mod when --lang go is selected on the native Harnest runtime.
-	if lang == "go" {
+	// Add language-specific root entrypoint files when --lang go, python, or ts is selected.
+	switch lang {
+	case "go":
 		addNativeGoRootFiles(files, name)
+	case "python":
+		files["agent.py"] = renderNativeStarterAgentPy(name)
+	case "ts":
+		files["agent.ts"] = renderNativeStarterAgentTS(name)
+		files["package.json"] = renderNativeStarterPackageJSON(name)
 	}
 	includeOptional := profile != scaffoldMinimalProfile
 	// Populate every standard Harnest resource folder and guide outside --minimal mode.
@@ -273,11 +284,61 @@ func createNativeStarterScaffoldWithLanguage(directory, name, lang string, profi
 	if err := writeNewScaffold(directory, files, includeOptional); err != nil {
 		return err
 	}
-	// Extract the embedded Go SDK right during `init --lang go` so editors/gopls have instant offline autocomplete.
-	if lang == "go" {
+	// Extract the embedded language SDK right during `init` so editors have instant offline autocomplete.
+	return extractStarterSDKForInit(directory, lang)
+}
+
+// extractStarterSDKForInit materializes the offline .harnest/sdk/<lang> files matching the chosen starter language.
+func extractStarterSDKForInit(directory, lang string) error {
+	switch lang {
+	case "go":
 		return extractNativeGoSDKForInit(directory)
+	case "python":
+		return extractPythonUnitAndHarnestSDK(filepath.Join(directory, ".harnest", "sdk", "python"))
+	case "ts":
+		return sdknode.ExtractTo(filepath.Join(directory, ".harnest", "sdk", "node"))
+	default:
+		return nil
 	}
-	return nil
+}
+
+// renderNativeStarterAgentPy emits the starter agent.py exporting root_agent on the Go Harnest loop engine.
+func renderNativeStarterAgentPy(name string) string {
+	return fmt.Sprintf(`"""Root agent configuration compiled to agent-ir.json and executed by the Fused Go loop."""
+
+from harnest import Agent
+
+root_agent = Agent(
+    name=%q,
+    description="Helpful assistant.",
+)
+`, name)
+}
+
+// renderNativeStarterAgentTS emits the starter agent.ts default-exporting a root agent on the Go Harnest loop engine.
+func renderNativeStarterAgentTS(name string) string {
+	return fmt.Sprintf(`// Root agent configuration compiled to agent-ir.json and executed by the Fused Go loop.
+import { agent } from "@harnest/sdk";
+
+export default agent({
+  name: %q,
+  description: "Helpful assistant.",
+});
+`, name)
+}
+
+// renderNativeStarterPackageJSON emits a minimal ESM package.json resolving @harnest/sdk and @harnest/unit offline.
+func renderNativeStarterPackageJSON(name string) string {
+	return fmt.Sprintf(`{
+  "name": %q,
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@harnest/sdk": "file:.harnest/sdk/node",
+    "@harnest/unit": "file:.harnest/sdk/node"
+  }
+}
+`, name)
 }
 
 // addNativeFolderGuidesForLanguage populates standard Harnest resource folder guides and optional --example assets.
