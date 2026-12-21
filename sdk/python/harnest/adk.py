@@ -172,7 +172,12 @@ class HarnestPlugin(_ADKBasePlugin):  # type: ignore[valid-type, misc]
         rewritten, value = await self._core.after_tool(getattr(tool, "name", str(tool)), tool_args, raw, call_id=call_id)
         if not rewritten:
             return None
-        # ADK 2.x expects dict payloads from after_tool_callback.
+        # Mutate ADK dict results in place and return None so user plugins and LlmAgent after_tool_callbacks still execute on the redacted payload.
+        if self._real_adk and isinstance(raw, dict) and isinstance(value, dict):
+            raw.clear()
+            raw.update(value)
+            return None
+        # ADK 2.x expects dict payloads from after_tool_callback when replacing non-dict values.
         if self._real_adk and not isinstance(value, dict):
             return {"result": value}
         return value

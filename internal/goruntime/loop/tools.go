@@ -568,6 +568,8 @@ func runBeforeToolHook(ctx context.Context, cfg Config, st *turnState, tc llm.To
 	resp, err := runTurnHook(ctx, cfg, st, contract.PhaseBeforeTool, tc.ID, map[string]any{
 		"tool":  tc.Name,
 		"input": tc.Arguments,
+		// Populate "args" alongside "input" so Pack hooks written for sidecar/policy and native loops share one contract.
+		"args": tc.Arguments,
 	})
 	if err != nil || resp.Error != "" {
 		action.errMsg = hookErrorMessage(resp, err)
@@ -577,10 +579,7 @@ func runBeforeToolHook(ctx context.Context, cfg Config, st *turnState, tc llm.To
 	action.serverState = cloneMap(resp.ServerState)
 	action.hideTools = append([]string(nil), resp.HideTools...)
 	action.systemDirectives = append([]string(nil), resp.SystemDirectives...)
-	// Apply rewritten tool arguments when hook returns an object map.
-	if rewritten, ok := resp.RewrittenInput.(map[string]any); ok {
-		action.call.Arguments = cloneMap(rewritten)
-	}
+	applyBeforeToolArgRewrite(&action, resp)
 	// Allow before_tool to short-circuit execution with synthetic output.
 	if resp.ShortCircuitText != nil {
 		sc := contract.ToolCallResult{Output: *resp.ShortCircuitText}
@@ -590,6 +589,18 @@ func runBeforeToolHook(ctx context.Context, cfg Config, st *turnState, tc llm.To
 		action.shortCircuit = &sc
 	}
 	return action
+}
+
+// applyBeforeToolArgRewrite applies rewritten_input or Pack payload.modified_args onto the tool call arguments.
+func applyBeforeToolArgRewrite(action *beforeToolAction, resp contract.HookResponse) {
+	if rewritten, ok := resp.RewrittenInput.(map[string]any); ok {
+		action.call.Arguments = cloneMap(rewritten)
+		return
+	}
+	// Honor Pack before_tool modified_args payloads when RewrittenInput was not set directly.
+	if modified, ok := resp.Payload["modified_args"].(map[string]any); ok {
+		action.call.Arguments = cloneMap(modified)
+	}
 }
 
 // mergeHookDeltasIntoOutcome merges before_tool mutations beneath after_tool mutations on one toolOutcome.
@@ -641,7 +652,13 @@ func finalizeToolOutcome(ctx context.Context, span contract.TelemetrySpan, cfg C
 // applyAfterToolHook runs after_tool and applies output rewrites, short-circuits, errors, and deferred mutations.
 func applyAfterToolHook(ctx context.Context, cfg Config, st *turnState, tc llm.ToolCall, res contract.ToolCallResult) toolOutcome {
 	out := toolOutcome{Call: tc, Result: res}
-	resp, err := runTurnHook(ctx, cfg, st, contract.PhaseAfterTool, tc.ID, map[string]any{"tool": tc.Name, "output": res.Output})
+	resp, err := runTurnHook(ctx, cfg, st, contract.PhaseAfterTool, tc.ID, map[string]any{
+		"tool":   tc.Name,
+		"args":   tc.Arguments,
+		"output": res.Output,
+		// Populate "result" alongside "output" so Pack after_tool hooks share one payload contract across frameworks.
+		"result": res.Output,
+	})
 	if err != nil || resp.Error != "" {
 		errMsg := hookErrorMessage(resp, err)
 		out.Result = contract.ToolCallResult{IsErr: true, Error: errMsg}
@@ -652,15 +669,22 @@ func applyAfterToolHook(ctx context.Context, cfg Config, st *turnState, tc llm.T
 	out.ServerState = cloneMap(resp.ServerState)
 	out.HideTools = append([]string(nil), resp.HideTools...)
 	out.SystemDirectives = append([]string(nil), resp.SystemDirectives...)
+	applyAfterToolRewrite(&out, resp)
+	return out
+}
+
+// applyAfterToolRewrite applies rewritten output, payload.rewritten_result, or short-circuit overrides.
+func applyAfterToolRewrite(out *toolOutcome, resp contract.HookResponse) {
 	if resp.RewrittenOutput != nil {
 		out.Result.Output = resp.RewrittenOutput
+	} else if rewritten, ok := resp.Payload["rewritten_result"]; ok && rewritten != nil {
+		out.Result.Output = rewritten
 	}
 	if resp.ShortCircuitText != nil {
 		out.Result.Output = *resp.ShortCircuitText
 	} else if resp.FinishResult != nil {
 		out.Result.Output = resp.FinishResult
 	}
-	return out
 }
 
 // withToolTimeout applies tool.options.timeoutSeconds when configured.
