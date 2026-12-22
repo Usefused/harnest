@@ -34,6 +34,6 @@ make quality
 ```
 
 `make quality` checks JSON schemas, Go tests (`go test ./...`), Go/Node/Python
-SDK tests (including Python runtime and governance tests), Studio JS tests,
+SDK tests (including Python runtime and governance tests), Studio and Playground JS tests,
 `gocyclo -over 10`, `gofmt`, `go vet`, skill word limits (`<= 400` words),
 and `scripts/codebase_map.py --check`.

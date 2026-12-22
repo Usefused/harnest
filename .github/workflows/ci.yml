@@ -37,13 +37,8 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Run quality gates
+      - name: Run quality gates including Playground JS
         run: make quality PYTHON=python3
-
-      - name: Validate Playground JS checks
-        run: |
-          node tests/javascript/playground_markdown.cjs
-          node tests/javascript/playground_workspaces.cjs
 
       - name: Validate Studio TypeScript contract
         run: |

@@ -1,12 +1,12 @@
 PYTHON ?= $(shell command -v python3.14 2>/dev/null || command -v python3.13 2>/dev/null || command -v python3.12 2>/dev/null || command -v python3.11 2>/dev/null || command -v python3)
 GOCACHE ?= $(CURDIR)/.cache/go-build
 
-.PHONY: build test test-go test-sdk test-studio test-contracts quality complexity format-check vet schemas skill-quality codebase-map
+.PHONY: build test test-go test-sdk test-studio test-playground test-contracts quality complexity format-check vet schemas skill-quality codebase-map
 
 build:
 	GOCACHE=$(GOCACHE) go build -o bin/harnest ./cmd/harnest
 
-test: schemas test-go test-sdk test-studio
+test: schemas test-go test-sdk test-studio test-playground
 
 # Build the CLI before running Go tests so contracts/wire has a binary to exercise.
 test-go: build
@@ -22,10 +22,14 @@ test-sdk:
 test-studio:
 	node --test studio/tests/*.test.mjs
 
+test-playground:
+	node tests/javascript/playground_markdown.cjs
+	node tests/javascript/playground_workspaces.cjs
+
 test-contracts: build
 	HARNEST_CONTRACT_CLI=$(CURDIR)/bin/harnest GOCACHE=$(GOCACHE) go test -count=1 ./contracts/wire
 
-quality: schemas test-go test-sdk test-studio complexity format-check vet skill-quality codebase-map
+quality: test complexity format-check vet skill-quality codebase-map
 
 complexity:
 	GOCACHE=$(GOCACHE) go tool gocyclo -over 10 cmd embedded engine internal schemas

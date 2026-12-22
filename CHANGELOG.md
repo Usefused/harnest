@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Switching Playground sessions during reload recovery now clears unsent attachments. The file removal button scales with the browser's font size.
 - Fixed file attachments in native chat, streaming, Live and AG-UI. The Playground now accepts multiple files and file-only messages. Uploads preserve filenames, and tools can read files only within the owning user and session.
 - Native chat agents can analyze images, PDFs and CSVs together. The built-in CSV reader selects columns and calculates totals. Attachment bytes and its private results stay out of chat history, traces, approval checkpoints and later turns.
 - Fixed a sidecar bug that let requests proceed without governance after a pack failed to load or compose. Requests now keep reporting the error until the packs are corrected.

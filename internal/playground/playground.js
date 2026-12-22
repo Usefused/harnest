@@ -1095,7 +1095,7 @@ function monitorReload() {
   window.addEventListener("focus", probe);
 }
 
-/** Create a session, preserving a just-submitted turn for implicit creation. */
+/** Create a session, keeping the draft on recovery and the current turn on implicit creation. */
 async function createSession(clearConversation = true, missing = null) {
   setStatus("Creating session…");
   const response = await api(endpoints.sessions, { method: "POST", body: "{}" });
@@ -1104,7 +1104,8 @@ async function createSession(clearConversation = true, missing = null) {
     if (!stillSelected(missing.id, missing.token)) return;
     if (typeof harnestAgui !== "undefined") harnestAgui.forget(missing.id);
   }
-  setActiveSession(session.id, clearConversation);
+  // Only this transition can inherit the expired session's files, even if the list refresh takes longer.
+  setActiveSession(session.id, {clearConversation, preserveAttachments: Boolean(missing)});
   syncSessionUrl(session.id);
   closeLiveSocket();
   await loadSessions(session.id, clearConversation);
@@ -2190,13 +2191,13 @@ async function changeSession(sessionId) {
   setStatus(sessionId ? "Session selected" : "No session", sessionId ? "ok" : "pending");
 }
 
-/** Select a session and reset client state only when ownership changes. */
-function setActiveSession(sessionId, clearConversation = true) {
+/** Select a session and discard local files on explicit ownership changes. */
+function setActiveSession(sessionId, {clearConversation = true, preserveAttachments = false} = {}) {
   const changed = runtime.sessionId !== sessionId;
   if (changed && clearConversation && (runtime.busy || (typeof harnestAgui !== "undefined" && harnestAgui.pending(runtime.sessionId)))) throw new Error("Finish or cancel the active run before changing sessions.");
   runtime.sessionId = sessionId;
-  // Explicit session changes discard selected files. Automatic reload recovery keeps the draft.
-  if (changed && clearConversation && !runtime.replacement) harnestAttachments.clear();
+  // A background refresh must never exempt a later user selection from draft cleanup.
+  if (changed && clearConversation && !preserveAttachments) harnestAttachments.clear();
   if (changed && clearConversation) resetConversation();
 }
 
