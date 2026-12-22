@@ -15,6 +15,9 @@
 - Added zero-Python declarative `agent.yaml` compilation alongside `harnest.ir_emit` for Python `agent.py` bundles, defaulting `runtime.python.packaging` to `"host"` (zero CPython downloads) with opt-in `--embed-python` for self-contained hybrid binaries.
 - Added pure-Go `wazero` WebAssembly tool execution (`internal/goruntime/wasm`) supporting WASI stdin/stdout and `harnest.host_call` callbacks, plus the stdlib-only `sdk/python/unit` worker and `internal/goruntime/pyunit` supervisor.
 - Added `LoopProtocol v1` (`sdk/loop-protocol/PROTOCOL.md`, `internal/goruntime/loopclient`) and thin `harnest-loop-adk` and `harnest-loop-langgraph` sidecar bridges so existing ADK and LangGraph loops run inside the Go harness without modifying user agent code.
+
+## [0.5.1](https://github.com/Usefused/harnest/compare/v0.5.0...v0.5.1) (2026-12-18)
+
 - A `durable.Agent` response keeps running when its streaming client disconnects. Reconnect with `GET /responses/{id}/events`, or stop it with the new `POST /responses/{id}/cancel?sessionId=`, which also stops waiting responses and works through any server. Plain agents, AG-UI and WebSockets behave as before.
 - Durable responses that are still running when a server shuts down are handed over, so another server or the restarted one continues them at once.
 - Added `harnest.store.SQLiteStore`, one file for the conversations and durable work of a single server. Harnest now warns at startup when durable work is stored but conversations are only in memory, because such runs cannot continue after a restart.
@@ -22,6 +25,16 @@
 - On ADK, the answer of a recovered graph no longer contains the values of earlier steps.
 - On ADK, the first model call no longer blocks other requests while LiteLLM is imported.
 - Fixed three human-in-the-loop approval and durability issues across ADK and LangGraph: a durable agent inside a plain graph now surfaces approvals and client tools cleanly instead of hanging, WebSocket `/live` now routes and resumes durable (`dur_*`) approvals and client tools, and expired approvals or client tools on plain agents now close `requires_action` responses to terminal `denied` / `failed` states.
+
+### Features
+
+* **durability:** keep runs going without their client and add SQLiteStore ([93aba89](https://github.com/Usefused/harnest/commit/93aba89c563d08dff292fa82c0f47b2cc607dedc))
+
+
+### Fixes
+
+* **runtime:** fix durable approvals, live WS resume, and CI packaging checks ([bef4b36](https://github.com/Usefused/harnest/commit/bef4b36b3670486a295b65b9bb072f24d77af703))
+* **runtime:** keep pruned embedded executables free of upgrade and learning imports ([4d02f1b](https://github.com/Usefused/harnest/commit/4d02f1b3701b470139fe236accd0ffc44c89393a))
 
 ## [0.5.0](https://github.com/Usefused/harnest/compare/v0.4.0...v0.5.0) (2026-12-18)
 
