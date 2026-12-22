@@ -486,8 +486,9 @@ func (s *Server) finishLiveTurnStep(ctx context.Context, lc *liveConn, turn *liv
 	s.runEvents.recordStep(req.RunID, "turn."+status)
 	s.recordResponse(ctx, req.RunID, userID, req.SessionID, status, completed, "")
 	s.traces.finish(req.RunID, status, res.Text, "")
-	rec.emitLocked("response.completed", completed)
+	// Clear lc.active before flushing response.completed so an immediate follow-up response.create cannot race canCreateNewTurn.
 	lc.clearFinishedTurn(turn)
+	rec.emitLocked("response.completed", completed)
 }
 
 // parkLiveTurnLocked records a suspended wait and emits client_tool.requested or approval.requested + requires_action.
@@ -707,7 +708,7 @@ func (lc *liveConn) clearFinishedTurn(turn *liveActiveTurn) {
 	lc.mu.Unlock()
 }
 
-// emitLiveFailure records a failed receipt and sends a v0.5.1 live error frame for turn.
+// emitLiveFailure records a failed receipt, clears lc.active, and sends a v0.5.1 live error frame for turn.
 func (s *Server) emitLiveFailure(ctx context.Context, lc *liveConn, turn *liveActiveTurn, userID, msg string) {
 	rec := turn.rec
 	req := rec.req
@@ -723,6 +724,8 @@ func (s *Server) emitLiveFailure(ctx context.Context, lc *liveConn, turn *liveAc
 		"error":      msg,
 	}
 	attachOptionalRequestID(errFrame, req.RequestID)
+	// Clear lc.active before sending the terminal error frame so a follow-up response.create is not rejected as concurrent.
+	lc.clearFinishedTurn(turn)
 	rec.emitLocked("error", errFrame)
 }
 

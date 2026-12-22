@@ -8,8 +8,9 @@ build:
 
 test: schemas test-go test-sdk test-studio
 
-test-go:
-	GOCACHE=$(GOCACHE) go test ./...
+# Build the CLI before running Go tests so contracts/wire has a binary to exercise.
+test-go: build
+	HARNEST_CONTRACT_CLI=$(CURDIR)/bin/harnest GOCACHE=$(GOCACHE) go test ./...
 
 test-sdk:
 	cd sdk/go && GOCACHE=$(GOCACHE) go test ./...

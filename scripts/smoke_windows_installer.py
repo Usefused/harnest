@@ -6,7 +6,6 @@ import argparse
 import os
 from pathlib import Path
 import subprocess
-import tempfile
 import winreg
 
 from build_windows_installer import build
@@ -45,23 +44,12 @@ def verify_cli(directory: str) -> None:
 
 
 def exercise(package: Path, cli: Path, output: Path, arch: str) -> None:
-    """Check native bootstrap failure before exercising install and upgrade with release bytes."""
+    """Exercise pure-Go MSI install, reinstall, repair, upgrade, downgrade rejection, and uninstall."""
     original_path = user_path()
-    with tempfile.TemporaryDirectory(prefix="harnest-msi-failure-") as temporary:
-        fixture = Path(temporary)
-        # An actual failing PE exercises MSI's rollback handling without mocking msiexec.
-        (fixture / "main.go").write_text('package main\nimport "os"\nfunc main() { os.Exit(42) }\n')
-        bad_cli = fixture / "harnest.exe"
-        subprocess.run(["go", "build", "-o", str(bad_cli), str(fixture / "main.go")], check=True)
-        failure = build(bad_cli, "254.0.0", arch, output / "failure")
-        run_msi(failure, "/i", output / "failure.log", success=False)
-        if user_path() != original_path:
-            raise AssertionError("Failed installation changed PATH")
+    # Install the standalone pure-Go MSI (no post-install bootstrap custom action runs).
     run_msi(package, "/i", output / "install.log")
     try:
         directory = installed_path()
-        verify_cli(directory)
-        run_msi(failure, "/i", output / "failed-upgrade.log", success=False)
         verify_cli(directory)
         # Repackaging a release must replace its registration instead of duplicating it.
         rebuilt = build(cli, package.name.split("_")[1], arch, output / "rebuilt")
@@ -73,6 +61,9 @@ def exercise(package: Path, cli: Path, output: Path, arch: str) -> None:
         upgrade = build(cli, "254.0.1", arch, output / "upgrade")
         run_msi(upgrade, "/i", output / "upgrade.log")
         package = upgrade
+        verify_cli(directory)
+        # Verify MajorUpgrade rejects downgrading to an older version without disturbing the installed CLI.
+        run_msi(rebuilt, "/i", output / "downgrade.log", success=False)
         verify_cli(directory)
         run_msi(package, "/x", output / "uninstall.log")
         if Path(directory, "harnest.exe").exists() or user_path() != original_path:
