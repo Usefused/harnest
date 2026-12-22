@@ -453,7 +453,7 @@ func (s *Server) handleAGUI(w http.ResponseWriter, r *http.Request) {
 	req, extraResumes, createOnly := parseAGUIRequestExt(r.Context(), body)
 	s.applyAGUIToolResume(r.Context(), principal.UserID, body, &req, extraResumes)
 	// Validate continuation target, session ownership, pending wait guards, and auto-created session hooks.
-	priorCount, ok := s.prepareAGUITurn(w, r, principal, &req, createOnly)
+	prior, ok := s.prepareAGUITurn(w, r, principal, &req, createOnly)
 	if !ok {
 		return
 	}
@@ -469,7 +469,7 @@ func (s *Server) handleAGUI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
-	s.streamAGUIEventsExt(w, r, principal, req, extraResumes, priorCount)
+	s.streamAGUIEventsExt(w, r, principal, req, extraResumes, prior)
 }
 
 // readAGUIRequestBody authenticates the caller, parses JSON, and rejects reserved state prefixes.
@@ -567,30 +567,30 @@ func (s *Server) applyAGUIToolResume(ctx context.Context, userID string, body ma
 }
 
 // prepareAGUITurn checks continuation validity, session isolation, pending thread waits, and auto-session hooks.
-func (s *Server) prepareAGUITurn(w http.ResponseWriter, r *http.Request, principal contract.Principal, req *parsedResponseReq, createOnly bool) (int, bool) {
+func (s *Server) prepareAGUITurn(w http.ResponseWriter, r *http.Request, principal contract.Principal, req *parsedResponseReq, createOnly bool) (*contract.SessionRecord, bool) {
 	// Validate continuation ownership, status, and reason before emitting SSE headers.
 	if req.ContinuationID != "" && !s.resolveResumeTarget(w, r.Context(), principal, req) {
-		return 0, false
+		return nil, false
 	}
-	priorCount, ok := s.checkSessionAccess(w, r, req.SessionID, principal)
+	prior, ok := s.checkSessionAccess(w, r, req.SessionID, principal)
 	// Reject access to threads owned by another principal.
 	if !ok {
-		return 0, false
+		return nil, false
 	}
 	// Use the same validated projection for AG-UI messages and direct response requests.
 	if !s.prepareHTTPContent(w, r, principal, req) {
-		return 0, false
+		return nil, false
 	}
 	// Guard against sending new user input while pending interactions remain unresolved on the thread.
 	if !createOnly && req.ContinuationID == "" && s.hasPendingThreadWait(r.Context(), principal.UserID, req.SessionID) {
 		writeErrorJSON(w, http.StatusConflict, "Resolve every pending interaction before sending new input")
-		return 0, false
+		return nil, false
 	}
 	// Run session policy hooks when AG-UI auto-creates a brand-new thread session.
 	if req.ContinuationID == "" && !s.ensureAutoSessionForTurn(w, r, req.SessionID, req.Metadata, principal) {
-		return 0, false
+		return nil, false
 	}
-	return priorCount, true
+	return prior, true
 }
 
 // streamAGUIThreadCreated emits RUN_STARTED and RUN_FINISHED for empty-messages thread creation.
@@ -806,7 +806,7 @@ func normalizeAGUIApprovalPayload(p map[string]any) map[string]any {
 }
 
 // streamAGUIEventsExt executes a turn plus any remaining items in a multi-item resume[] batch over one SSE stream.
-func (s *Server) streamAGUIEventsExt(w http.ResponseWriter, r *http.Request, principal contract.Principal, req parsedResponseReq, extra []aguiResumeItem, priorCount int) {
+func (s *Server) streamAGUIEventsExt(w http.ResponseWriter, r *http.Request, principal contract.Principal, req parsedResponseReq, extra []aguiResumeItem, prior *contract.SessionRecord) {
 	flusher, _ := w.(http.Flusher)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -840,11 +840,11 @@ func (s *Server) streamAGUIEventsExt(w http.ResponseWriter, r *http.Request, pri
 			emitter.handleEvent(ev)
 		})
 	}
-	s.finishAGUIStream(r.Context(), emitter, principal, req, res, err, priorCount)
+	s.finishAGUIStream(r.Context(), emitter, principal, req, res, err, prior)
 }
 
 // finishAGUIStream closes open assistant messages, handles failures/suspensions, and emits RUN_FINISHED.
-func (s *Server) finishAGUIStream(ctx context.Context, emitter *aguiEmitter, principal contract.Principal, req parsedResponseReq, res contract.RunResult, err error, priorCount int) {
+func (s *Server) finishAGUIStream(ctx context.Context, emitter *aguiEmitter, principal contract.Principal, req parsedResponseReq, res contract.RunResult, err error, prior *contract.SessionRecord) {
 	emitter.mu.Lock()
 	defer emitter.mu.Unlock()
 	emitter.closeMsgLocked()
@@ -865,7 +865,7 @@ func (s *Server) finishAGUIStream(ctx context.Context, emitter *aguiEmitter, pri
 		writeAGUIEvent(emitter.w, emitter.flusher, map[string]any{"type": "RUN_ERROR", "message": errMsg})
 		return
 	}
-	s.finalizeResponseTurn(ctx, principal, req, res, priorCount)
+	s.finalizeResponseTurn(ctx, principal, req, res, prior)
 	finished := map[string]any{"type": "RUN_FINISHED", "threadId": req.SessionID, "runId": req.RunID}
 	// Register continuation and emit suspend metadata before concluding an interrupted AG-UI run.
 	if res.Status == contract.StatusSuspended && res.Suspend != nil {

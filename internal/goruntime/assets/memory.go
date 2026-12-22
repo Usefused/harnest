@@ -118,12 +118,18 @@ func (s *MemoryAssetStore) Delete(_ context.Context, assetID string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.removeLocked(assetID)
+	return nil
+}
+
+// removeLocked keeps quota and leases consistent for single and session deletion.
+func (s *MemoryAssetStore) removeLocked(assetID string) {
+	// Missing IDs are harmless on retries.
 	if prev, ok := s.items[assetID]; ok {
 		s.total -= prev.SizeBytes
 		delete(s.items, assetID)
 	}
 	s.leases.forgetAsset(assetID)
-	return nil
 }
 
 // BindLease associates an existing asset with a transient media lease ID.
@@ -174,9 +180,7 @@ func (s *MemoryAssetStore) deleteIfTransient(assetID string) {
 	if !ok || !prev.Transient {
 		return
 	}
-	s.total -= prev.SizeBytes
-	delete(s.items, assetID)
-	s.leases.forgetAsset(assetID)
+	s.removeLocked(assetID)
 }
 
 // HasLeases reports whether assetID currently holds any active lease bindings.

@@ -137,3 +137,91 @@ func TestCSVScopedRead(t *testing.T) {
 		}
 	}
 }
+
+type pageCountingStore struct {
+	*MemoryAssetStore
+	size  int
+	count int
+}
+
+// Get measures bytes returned by the ordinary memory store.
+func (s *pageCountingStore) Get(ctx context.Context, id string) (*contract.AssetRecord, error) {
+	rec, err := s.MemoryAssetStore.Get(ctx, id)
+	// Only successful lookups contribute bytes.
+	if rec != nil {
+		s.size += len(rec.Data)
+		s.count++
+	}
+	return rec, err
+}
+
+// TestCSVPageIndex follows each returned offset and accounts for retrieval work.
+func TestCSVPageIndex(t *testing.T) {
+	ctx := context.Background()
+	mem := &pageCountingStore{MemoryAssetStore: NewMemoryAssetStore(Config{})}
+	data := []byte("code,amount\n" + strings.Repeat("abc,100\n", 10000))
+	rec, err := mem.Put(ctx, contract.AssetPutRequest{SessionID: "s", UserID: "u", MimeType: "text/csv", Data: data})
+	// Refuse to benchmark a failed upload.
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := CSVQuery{AssetID: rec.ID, Columns: []int{1}}
+	reader := CSVReader{Store: mem}
+	rows := 0
+	for i := 0; i < 100; i++ {
+		raw, err := reader.Read(ctx, "s", "u", q)
+		// A page failure invalidates the measurement.
+		if err != nil {
+			t.Fatal(err)
+		}
+		var page csvPage
+		// Verify the user-visible response.
+		if err = json.Unmarshal([]byte(raw), &page); err != nil {
+			t.Fatal(err)
+		}
+		rows += len(page.Rows)
+		// Follow pagination exactly as documented to the model.
+		if page.NextOffset == nil {
+			break
+		}
+		q.Offset = *page.NextOffset
+	}
+	// Measure performance only when the reader returned the whole table.
+	if rows != 10000 || mem.count != 1 || mem.size != len(data) {
+		t.Fatalf("rows=%d fileBytes=%d reads=%d bytesFetched=%d", rows, len(data), mem.count, mem.size)
+	}
+	t.Logf("rows=%d fileBytes=%d reads=%d bytesFetched=%d", rows, len(data), mem.count, mem.size)
+	// A cached table may never override ownership checks.
+	if _, err := reader.Read(ctx, "s", "other", q); !errors.Is(err, ErrNotFound) {
+		t.Fatal("reader returned a private page for another user")
+	}
+}
+
+// TestCSVPageInvalidation revalidates overwritten, removed and malformed tables.
+func TestCSVPageInvalidation(t *testing.T) {
+	ctx := context.Background()
+	mem := NewMemoryAssetStore(Config{})
+	r := CSVReader{Store: mem}
+	req := contract.AssetPutRequest{ID: "file", SessionID: "s", UserID: "u", MimeType: "text/csv"}
+	q := CSVQuery{AssetID: req.ID, Columns: []int{1}, Offset: maxCSVRows}
+	for _, last := range []string{"one", "two"} {
+		req.Data = []byte("\xef\xbb\xbfid,price\r\n" + strings.Repeat("\"x\ny\",1\r\n", maxCSVRows) + last + ",2\n")
+		// Same-size updates must invalidate the previous file version.
+		if _, err := mem.Put(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := r.Read(ctx, "s", "u", q)
+		// Byte offsets must refer to logical records, including multiline cells.
+		if err != nil || !strings.Contains(raw, last) {
+			t.Fatalf("page=%s err=%v", raw, err)
+		}
+	}
+	// Deletion must revoke the current version during the same invocation.
+	if err := mem.Delete(ctx, req.ID); err != nil {
+		t.Fatal(err)
+	}
+	// A successful previous page must never bypass revocation.
+	if _, err := r.Read(ctx, "s", "u", q); !errors.Is(err, ErrNotFound) {
+		t.Fatal("reader reused a deleted file")
+	}
+}

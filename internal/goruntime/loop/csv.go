@@ -38,7 +38,7 @@ func csvToolSchema() contract.ToolSchema {
 
 // csvReader holds the position of this turn's input and the references allowed on this step.
 type csvReader struct {
-	store   contract.AssetStore
+	pages   assets.CSVReader
 	input   int
 	allowed map[string]bool
 }
@@ -56,14 +56,57 @@ func (a *Agent) withCSVReader(st *turnState, input []contract.ContentPart) *Agen
 			return a
 		}
 	}
+	reader := &csvReader{pages: assets.CSVReader{Store: a.cfg.Assets}, input: len(st.messages) - 1}
+	local := a.bindCSV(reader)
+	st.tools = buildActiveTools(local.cfg, st.extraTools)
+	return local
+}
+
+// bindCSV applies the same approval and denial rules to an invocation-local tool as authored tools.
+func (a *Agent) bindCSV(reader *csvReader) *Agent {
 	cfg := a.cfg
-	cfg.Tools = make(map[string]ToolBinding, len(a.cfg.Tools)+1)
-	maps.Copy(cfg.Tools, a.cfg.Tools)
-	reader := &csvReader{store: cfg.Assets, input: len(st.messages) - 1}
-	cfg.Tools[csvToolName] = ToolBinding{Schema: csvToolSchema(), Executor: reader}
-	// Use the normal permission, before_model, before_tool and after_tool paths.
-	st.tools = buildActiveTools(cfg, st.extraTools)
+	added := map[string]ToolBinding{csvToolName: {Schema: csvToolSchema(), Executor: reader}}
+	// Resolve governance before the scheduler chooses between parallel and interactive execution.
+	if cfg.GovernTools != nil {
+		cfg.GovernTools(added)
+	}
+	maps.Copy(added, cfg.Tools)
+	cfg.Tools = added
 	return &Agent{cfg: cfg}
+}
+
+// pendingCSV preserves only a visible durable identifier for the specific call awaiting approval.
+func (a *Agent) pendingCSV(ctx context.Context, calls []llm.ToolCall, index int) (string, error) {
+	// Non-tool suspensions have no file authority.
+	if index < 0 || index >= len(calls) {
+		return "", nil
+	}
+	call := calls[index]
+	reader, ok := a.cfg.Tools[call.Name].Executor.(*csvReader)
+	// Authored tools continue to use their normal approval flow.
+	if !ok {
+		return "", nil
+	}
+	id, _ := call.Arguments["asset_id"].(string)
+	// An inline file expires with the request and must never enter a checkpoint.
+	if a.cfg.Store == nil || !reader.allowed[id] || assets.ToolFile(ctx, id) != nil {
+		return "", errors.New("CSV approval requires a session upload. Reattach the file as a session asset.")
+	}
+	return id, nil
+}
+
+// approvalAgent restores one pending CSV call without granting future steps access to old files.
+func (a *Agent) approvalAgent(cp checkpointState, st *turnState) (*Agent, error) {
+	// Ordinary approvals and custom readers retain their original lifecycle.
+	if cp.CSVAsset == "" {
+		return a, nil
+	}
+	call := cp.PendingCalls[cp.SuspendIndex]
+	// Never lend the binding to a different tool, principal, session or attachment.
+	if call.Name != csvToolName || cp.SuspendReason != "approval" || cp.SessionID != st.sessionID || cp.UserID != st.principal.UserID || call.Arguments["asset_id"] != cp.CSVAsset {
+		return nil, errors.New("CSV approval does not match the pending request")
+	}
+	return a.bindCSV(&csvReader{pages: assets.CSVReader{Store: a.cfg.Assets}, allowed: map[string]bool{cp.CSVAsset: true}}), nil
 }
 
 // scopeCSVReader limits execution to attachments still visible after hooks and token policy.
@@ -124,7 +167,7 @@ func (r *csvReader) Execute(ctx context.Context, call contract.ToolCallRequest) 
 	if !r.allowed[query.AssetID] {
 		return contract.ToolCallResult{}, assets.ErrNotFound
 	}
-	text, err := assets.ReadCSV(ctx, r.store, call.SessionID, call.Principal.UserID, query)
+	text, err := r.pages.Read(ctx, call.SessionID, call.Principal.UserID, query)
 	// Only a complete page may enter the model window.
 	if err != nil {
 		return contract.ToolCallResult{}, err

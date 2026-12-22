@@ -46,6 +46,7 @@ func runLivePostgresRoundTrip(t *testing.T, dsn string) {
 		t.Fatalf("NewPostgresStore live: %v", err)
 	}
 	defer ps.Close()
+	assertSessionRevisions(t, ps, ps)
 	_ = ps.PutSession(ctx, &contract.SessionRecord{ID: "pg-test-1", UserID: "u1", State: map[string]any{"ok": true}})
 	got, err := ps.GetSession(ctx, "pg-test-1")
 	if err != nil || got == nil || got.State["ok"] != true {

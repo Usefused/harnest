@@ -473,6 +473,26 @@ test("themed option menus fit mobile edges and open upwards near the bottom", ()
 });
 
 
+// An early EOF between valid SSE frames must never label a partial answer complete.
+test("native streaming requires response.completed before reporting success", async function verifyTerminalFrame() {
+  const page = workspacePage();
+  page.context.TextDecoderStream = TextDecoderStream;
+  const chunks = [{type:"response.created"}, {type:"response.text.delta", delta:"partial"}];
+  /** Simulate a clean close immediately after the current final event. */
+  page.context.fetch = async function stream() {
+    return new Response(chunks.map(formatFrame).join(""));
+  };
+  /** Encode the same frame format used by the HTTP server. */
+  function formatFrame(data) { return "data: " + JSON.stringify(data) + "\n\n"; }
+  // Observe the renderer without requiring a browser layout engine.
+  page.run("let rendered = ''; appendStreamingText = text => { rendered += text; }; clearTypingIndicator = () => {};");
+  await assert.rejects(page.run('sendResponse("test")'), /incomplete/);
+  assert.equal(page.run("rendered"), "partial");
+  chunks.push({type:"response.completed", status:"completed"});
+  await page.run('sendResponse("test")');
+  assert.equal(page.run("rendered"), "partialpartial");
+});
+
 test("AG-UI renders streaming tools and output without replaying a transcript", async () => {
   const page=workspacePage();
   page.run(`

@@ -3,6 +3,7 @@ package governance
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -119,44 +120,57 @@ func mergeClaims(dst, src map[string]string) map[string]string {
 	return out
 }
 
-// mergeToolGovernance unions deny/deny-rule/approval lists and intersects non-empty allowlists.
+// mergeToolGovernance keeps every pack's allow constraint and combines denials and approvals.
 func mergeToolGovernance(dst, src *agentir.ToolGovernanceSpec) *agentir.ToolGovernanceSpec {
+	// A missing policy adds no restrictions.
 	if src == nil {
 		return dst
 	}
+	// Use a new value so composition never mutates the source manifests.
 	if dst == nil {
-		return &agentir.ToolGovernanceSpec{
-			Allow:           uniqueSorted(src.Allow),
-			Deny:            uniqueSorted(src.Deny),
-			DenyRules:       append([]agentir.GovernanceDenyRule(nil), src.DenyRules...),
-			RequireApproval: append([]agentir.GovernanceApprovalRule(nil), src.RequireApproval...),
-		}
+		dst = &agentir.ToolGovernanceSpec{}
 	}
+	allow, groups := combinePatterns(dst.Allow, src.Allow, dst.AllowGroups, src.AllowGroups)
 	return &agentir.ToolGovernanceSpec{
-		Allow:           intersectAllowlist(dst.Allow, src.Allow),
-		Deny:            uniqueSorted(append(append([]string(nil), dst.Deny...), src.Deny...)),
-		DenyRules:       append(append([]agentir.GovernanceDenyRule(nil), dst.DenyRules...), src.DenyRules...),
-		RequireApproval: append(append([]agentir.GovernanceApprovalRule(nil), dst.RequireApproval...), src.RequireApproval...),
+		Allow: allow, AllowGroups: groups,
+		Deny:            uniqueSorted(append(slices.Clone(dst.Deny), src.Deny...)),
+		DenyRules:       append(slices.Clone(dst.DenyRules), src.DenyRules...),
+		RequireApproval: append(slices.Clone(dst.RequireApproval), src.RequireApproval...),
 	}
 }
 
-// mergeModelGovernance intersects non-empty provider/model allowlists and picks the strictest token policy.
+// mergeModelGovernance intersects provider and model patterns independently and selects the strictest caps.
 func mergeModelGovernance(dst, src *agentir.ModelGovernanceSpec) *agentir.ModelGovernanceSpec {
+	// A missing policy adds no restrictions.
 	if src == nil {
 		return dst
 	}
+	// Seed the first constraint without special-casing each field.
 	if dst == nil {
-		return &agentir.ModelGovernanceSpec{
-			AllowedProviders: uniqueSorted(src.AllowedProviders),
-			AllowedModels:    uniqueSorted(src.AllowedModels),
-			TokenPolicy:      mergeTokenPolicyFloor(nil, src.TokenPolicy),
+		dst = &agentir.ModelGovernanceSpec{}
+	}
+	providers, pg := combinePatterns(dst.AllowedProviders, src.AllowedProviders, dst.ProviderGroups, src.ProviderGroups)
+	models, mg := combinePatterns(dst.AllowedModels, src.AllowedModels, dst.ModelGroups, src.ModelGroups)
+	return &agentir.ModelGovernanceSpec{AllowedProviders: providers, ProviderGroups: pg, AllowedModels: models, ModelGroups: mg, TokenPolicy: mergeTokenPolicyFloor(dst.TokenPolicy, src.TokenPolicy)}
+}
+
+// combinePatterns keeps a conjunction of alternatives when two glob lists cannot be collapsed exactly.
+func combinePatterns(a, b []string, left, right [][]string) ([]string, [][]string) {
+	a, b = uniqueSorted(a), uniqueSorted(b)
+	groups := append(slices.Clone(left), right...)
+	// Prefer the smaller primary list. Empty means this pack placed no constraint.
+	if len(a) == 0 || (len(b) > 0 && len(b) < len(a)) {
+		a, b = b, a
+	}
+	// An exact subset already satisfies the larger set, including identical wildcard expressions.
+	for _, pat := range a {
+		// Otherwise retain both constraints for matching against each actual identifier.
+		if len(b) > 0 && !slices.Contains(b, pat) {
+			groups = append(groups, b)
+			break
 		}
 	}
-	return &agentir.ModelGovernanceSpec{
-		AllowedProviders: intersectAllowlist(dst.AllowedProviders, src.AllowedProviders),
-		AllowedModels:    intersectAllowlist(dst.AllowedModels, src.AllowedModels),
-		TokenPolicy:      mergeTokenPolicyFloor(dst.TokenPolicy, src.TokenPolicy),
-	}
+	return a, groups
 }
 
 // mergeTokenPolicyFloor selects the minimum positive token cap and strictest onExceed policy.

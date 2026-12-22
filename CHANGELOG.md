@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Native chat now applies pack approvals to CSV reads, checks every pack's allowlist, and publishes only the final governed answer. CSV paging reuses a validated file within the invocation.
+- Concurrent turns preserve each other's messages and respect session deletion. Deleting a session removes owned uploads across restarts and reports cleanup failures for retry.
+- Token limits now include earlier steps and resumed usage. Warnings report actual overages, and history cleanup and trimming keep tool calls and results together.
+- Playground flags interrupted response streams as incomplete.
+
 - Switching Playground sessions during reload recovery now clears unsent attachments. The file removal button scales with the browser's font size.
 - Fixed file attachments in native chat, streaming, Live and AG-UI. The Playground now accepts multiple files and file-only messages. Uploads preserve filenames, and tools can read files only within the owning user and session.
 - Native chat agents can analyze images, PDFs and CSVs together. The built-in CSV reader selects columns and calculates totals. Attachment bytes and its private results stay out of chat history, traces, approval checkpoints and later turns.

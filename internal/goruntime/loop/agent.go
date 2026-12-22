@@ -99,6 +99,8 @@ func (a *Agent) newTurnState(ctx context.Context, req contract.RunRequest, initi
 		principal:    req.Principal,
 		maxSteps:     effectiveMaxSteps(req, a.cfg.Agent),
 		maxTokens:    effectiveMaxTokens(req, a.cfg.Agent),
+		base:         initial.base,
+		start:        initial.start,
 		messages:     initial.promptHistory,
 		modelContent: initial.modelContent,
 		transcript:   initial.transcript,
@@ -194,7 +196,13 @@ func (a *Agent) Resume(ctx context.Context, req contract.ResumeRequest, emit con
 	ctx = contract.WithActiveRunTracker(ctx, &contract.ActiveRunTracker{InvocationID: st.runID})
 	ctx = contract.WithSessionID(ctx, st.sessionID)
 	defer a.revokeSessionCredentialsOnDone(ctx, st.sessionID)
-	action, err := a.applyResumePayload(ctx, st, cp, req)
+	// Only the suspended batch may need to recover a governed CSV binding.
+	approved, err := a.approvalAgent(cp, st)
+	// Reject mismatched approvals without consuming the rightful owner's checkpoint.
+	if err != nil {
+		return newFailedResult("resume_invalid", err.Error(), nil), err
+	}
+	action, err := approved.applyResumePayload(ctx, st, cp, req)
 	if err != nil {
 		_ = a.saveSession(ctx, st, nil)
 		return newFailedResult("resume_failed", err.Error(), st.stateDelta), err
@@ -205,7 +213,7 @@ func (a *Agent) Resume(ctx context.Context, req contract.ResumeRequest, emit con
 		return newFailedResult(action.FailedCode, action.FailedMsg, st.stateDelta), nil
 	}
 	if action.Suspend != nil {
-		return a.suspendTurn(ctx, st, action.Suspend, action.SuspendReason, action.MidCallToolState, action.SubagentSuspend, cp.PendingCalls, action.SuspendIdx, action.Outcomes)
+		return approved.suspendTurn(ctx, st, action.Suspend, action.SuspendReason, action.MidCallToolState, action.SubagentSuspend, cp.PendingCalls, action.SuspendIdx, action.Outcomes)
 	}
 	if err := a.commitToolOutcomes(ctx, st, action.Outcomes); err != nil {
 		_ = a.saveSession(ctx, st, nil)
@@ -291,6 +299,32 @@ func (a *Agent) maybeRetryStructuredOutput(st *turnState, text string) bool {
 	return false
 }
 
+// holdsAnswer reports whether an output hook can reject or replace the model's text.
+func holdsAnswer(h contract.HookExecutor) bool {
+	// Keep the fast, incremental path for runs without output hooks.
+	if h == nil {
+		return false
+	}
+	counter, known := h.(contract.HookPhaseCounter)
+	// An opaque executor may implement either output phase.
+	return !known || counter.HookCount(contract.PhaseAfterModel) > 0 || counter.HookCount(contract.PhaseAfterInvoke) > 0
+}
+
+// modelEvents forwards progress while leaving provisional answer text inside the model client.
+func modelEvents(h contract.HookExecutor, emit contract.EmitFunc) contract.EmitFunc {
+	// Preserve genuinely ungoverned streaming and nil callbacks.
+	if emit == nil || !holdsAnswer(h) {
+		return emit
+	}
+	// Withhold answer fragments until all output policies accept the complete result.
+	return func(ev contract.StreamEvent) {
+		// Include both forms recognized by the public response adapters.
+		if ev.Type != "text.delta" && ev.Type != "message" {
+			emit(ev)
+		}
+	}
+}
+
 // invokeLLM builds the private prompt after hook rewrites and enforces token policy before streaming.
 func (a *Agent) invokeLLM(ctx context.Context, st *turnState) (llm.StreamResult, error) {
 	activeLLM, modelCfg, tools, instructions, shortCircuit, err := a.prepareModelCall(ctx, st)
@@ -302,7 +336,8 @@ func (a *Agent) invokeLLM(ctx context.Context, st *turnState) (llm.StreamResult,
 	recordLastModelIdentity(st, modelCfg)
 	// Skip calling LLM.Stream when before_model supplied a ShortCircuitText or FinishResult completion.
 	if shortCircuit != nil {
-		if *shortCircuit != "" {
+		// A governed short circuit must pass the same final hook as an ordinary answer.
+		if *shortCircuit != "" && !holdsAnswer(a.cfg.Hooks) {
 			emitEvent(st.emit, "text.delta", map[string]any{"text": *shortCircuit})
 		}
 		return llm.StreamResult{Text: *shortCircuit}, nil
@@ -337,7 +372,7 @@ func (a *Agent) invokeLLM(ctx context.Context, st *turnState) (llm.StreamResult,
 		Messages:     msgs,
 		Tools:        tools,
 		OutputSchema: a.cfg.Agent.OutputSchema,
-	}, st.emit)
+	}, modelEvents(a.cfg.Hooks, st.emit))
 	// Custom clients can also echo request content. Sanitize before tracing or notifying hooks.
 	if err != nil {
 		err = llm.MediaSafeError(msgs, err)
@@ -352,11 +387,25 @@ func (a *Agent) invokeLLM(ctx context.Context, st *turnState) (llm.StreamResult,
 	span.SetAttribute("input_tokens", res.Usage.InputTokens)
 	span.SetAttribute("output_tokens", res.Usage.OutputTokens)
 	span.SetAttribute("cached_tokens", res.Usage.CachedTokens)
-	if nextReport, outErr := checkTokenPolicyOutput(a.cfg.TokenPolicy, res.Usage.InputTokens, res.Usage.OutputTokens, st.sessionID, tokReport); outErr != nil {
-		emitEvent(st.emit, "token.report", tokenReportMap(nextReport))
-		return llm.StreamResult{}, outErr
+	// Report observed violations even when dry-run or warn mode permits completion.
+	if err := a.checkUsage(st, res.Usage, tokReport); err != nil {
+		return llm.StreamResult{}, err
 	}
 	return a.applyAfterModelHook(spanCtx, st, modelCfg.Model, res)
+}
+
+// checkUsage evaluates actual model usage, including the cost of earlier steps and resumes.
+func (a *Agent) checkUsage(st *turnState, u llm.Usage, estimated contract.TokenReport) error {
+	report, err := checkTokenPolicyOutput(a.cfg.TokenPolicy, st.totalTokens+u.InputTokens, u.OutputTokens, st.sessionID, estimated)
+	// Only emit a second report if the provider's counts added a violation.
+	if len(report.Actions) > len(estimated.Actions) {
+		data := tokenReportMap(report)
+		data["input_tokens"] = u.InputTokens
+		data["output_tokens"] = u.OutputTokens
+		data["total_tokens"] = st.totalTokens + u.InputTokens + u.OutputTokens
+		emitEvent(st.emit, "token.report", data)
+	}
+	return err
 }
 
 // recordLastModelIdentity stores non-empty model and provider names on turnState for metadata emission.
@@ -372,10 +421,15 @@ func recordLastModelIdentity(st *turnState, cfg llm.ModelConfig) {
 // applyAfterModelHook runs after_model and applies returned state, tool, directive, rewrite, and short-circuit mutations.
 func (a *Agent) applyAfterModelHook(ctx context.Context, st *turnState, modelName string, res llm.StreamResult) (llm.StreamResult, error) {
 	resp, err := runTurnHook(ctx, a.cfg, st, contract.PhaseAfterModel, "", map[string]any{
-		"step":       st.step,
-		"model":      modelName,
-		"tool_calls": len(res.ToolCalls),
-		"text":       res.Text,
+		"step":  st.step,
+		"model": modelName,
+		// Publish per-step usage and the checkpoint-backed totals before any tool runs.
+		"input_tokens":      res.Usage.InputTokens,
+		"output_tokens":     res.Usage.OutputTokens,
+		"run_input_tokens":  st.inputTokens + res.Usage.InputTokens,
+		"run_output_tokens": st.totalTokens - st.inputTokens + res.Usage.OutputTokens,
+		"tool_calls":        len(res.ToolCalls),
+		"text":              res.Text,
 	})
 	if err != nil || resp.Error != "" {
 		return llm.StreamResult{}, fmt.Errorf("%s", hookErrorMessage(resp, err))
@@ -519,6 +573,8 @@ func toolNamesFromSchemas(tools []contract.ToolSchema) []string {
 
 // recordUsage emits a canonical usage event and checks maxTokens guardrail.
 func (a *Agent) recordUsage(st *turnState, u llm.Usage) bool {
+	// Keep the input/output split across approvals for cumulative governance.
+	st.inputTokens += u.InputTokens
 	st.totalTokens += u.InputTokens + u.OutputTokens
 	emitEvent(st.emit, "usage", map[string]any{
 		"input_tokens":  u.InputTokens,
@@ -546,10 +602,11 @@ func (a *Agent) handleToolStep(ctx context.Context, st *turnState, res llm.Strea
 	return false, contract.RunResult{}, nil
 }
 
-// appendAssistantToolMessage records the assistant text + tool_call parts and emits tool.call events.
+// appendAssistantToolMessage records calls without retaining provisional text under output policies.
 func (a *Agent) appendAssistantToolMessage(st *turnState, res llm.StreamResult) {
 	var parts []contract.ContentPart
-	if res.Text != "" {
+	// A tool preamble has not passed the final output hook and could enter a checkpoint.
+	if res.Text != "" && !holdsAnswer(a.cfg.Hooks) {
 		parts = append(parts, contract.ContentPart{Type: "text", Text: res.Text})
 	}
 	for _, tc := range res.ToolCalls {
@@ -617,6 +674,10 @@ func (a *Agent) commitToolOutcomes(ctx context.Context, st *turnState, outs []to
 func (st *turnState) appendToolResult(out toolOutcome) {
 	// Only the invocation-bound CSV reader returns private text, and only for an attached file.
 	if out.modelText != "" {
+		// Approved reads may start a new private window after checkpoint restoration.
+		if st.modelContent == nil {
+			st.modelContent = make(map[int][]contract.ContentPart)
+		}
 		st.modelContent[len(st.messages)] = []contract.ContentPart{{Type: "text", Text: out.modelText, Sensitive: true}}
 	}
 	st.appendMessage(contract.Message{
@@ -627,46 +688,52 @@ func (st *turnState) appendToolResult(out toolOutcome) {
 	})
 }
 
-// finishTextTurn validates optional outputSchema, writes outputKey stateDelta, applies after_invoke mutations, and saves the session.
+// finishTextTurn validates the candidate and commits a single governed answer to every surface.
 func (a *Agent) finishTextTurn(ctx context.Context, st *turnState, text string) (contract.RunResult, error) {
-	parsedOutput := st.pendingOutput
-	// Validate structured output unless a hook explicitly supplied a FinishResult/RewrittenOutput payload.
+	output := st.pendingOutput
+	// Explicit structured hook completions are already authoritative.
 	if !st.hasPendingOutput {
 		var err error
-		parsedOutput, err = validateOutputSchema(a.cfg.Agent.OutputSchema, text)
+		output, err = validateOutputSchema(a.cfg.Agent.OutputSchema, text)
+		// Failed candidates must never enter the transcript or output key.
 		if err != nil {
 			return newFailedResult("invalid_output", err.Error(), st.stateDelta), nil
 		}
 	}
-	st.appendMessage(contract.Message{
-		Role:    "assistant",
-		Content: []contract.ContentPart{{Type: "text", Text: text}},
-	})
-	if a.cfg.Agent.OutputKey != nil && *a.cfg.Agent.OutputKey != "" {
-		val := any(text)
-		if parsedOutput != nil {
-			val = parsedOutput
+	result := contract.RunResult{Status: contract.StatusDone, Text: text, Output: output, StateDelta: st.stateDelta}
+	mode := effectiveOutputPolicy(a.cfg).EffectiveAgentMetadataMode()
+	// Only expose execution metadata when the output policy permits it.
+	if mode == contract.AgentMetadataModeNormalized || mode == contract.AgentMetadataModeRaw {
+		result.Metadata = buildResultMetadata(st, mode)
+	}
+	result, err := a.applyAfterInvokeHook(ctx, st, result)
+	// Refuse a rejected answer before publishing any representation of it.
+	if err != nil {
+		return newFailedResult("hook_error", err.Error(), st.stateDelta), nil
+	}
+	return a.commitAnswer(ctx, st, result)
+}
+
+// commitAnswer publishes approved text, structured data and durable state together.
+func (a *Agent) commitAnswer(ctx context.Context, st *turnState, result contract.RunResult) (contract.RunResult, error) {
+	st.appendMessage(contract.Message{Role: "assistant", Content: []contract.ContentPart{{Type: "text", Text: result.Text}}})
+	// Output keys store the approved structured value when present.
+	if key := a.cfg.Agent.OutputKey; key != nil && *key != "" {
+		value := result.Output
+		// Free-form answers use the same text as the assistant turn.
+		if value == nil {
+			value = result.Text
 		}
-		st.state[*a.cfg.Agent.OutputKey] = val
-		st.stateDelta[*a.cfg.Agent.OutputKey] = val
+		st.state[*key], st.stateDelta[*key] = value, value
 	}
-	result := contract.RunResult{
-		Status:     contract.StatusDone,
-		Text:       text,
-		Output:     parsedOutput,
-		StateDelta: st.stateDelta,
-	}
-	// Expose agent execution metadata according to effective AgentMetadataMode (suppress, normalized, or raw).
-	metaMode := effectiveOutputPolicy(a.cfg).EffectiveAgentMetadataMode()
-	if metaMode == contract.AgentMetadataModeNormalized || metaMode == contract.AgentMetadataModeRaw {
-		result.Metadata = buildResultMetadata(st, metaMode)
-	}
-	result, hookErr := a.applyAfterInvokeHook(ctx, st, result)
-	if hookErr != nil {
-		return newFailedResult("hook_error", hookErr.Error(), st.stateDelta), nil
-	}
+	// Publish a withheld delta only after the durable write succeeds.
 	if err := a.saveSession(ctx, st, nil); err != nil {
 		return newFailedResult("session_save_failed", err.Error(), st.stateDelta), err
+	}
+	result.SessionHandled = a.cfg.Store != nil && st.sessionID != ""
+	// Incremental clients already received their ungoverned text.
+	if holdsAnswer(a.cfg.Hooks) && result.Text != "" {
+		emitEvent(st.emit, "text.delta", map[string]any{"text": result.Text})
 	}
 	return result, nil
 }
@@ -708,20 +775,14 @@ func (a *Agent) applyAfterInvokeHook(ctx context.Context, st *turnState, result 
 	}
 	applyHookTurnMutations(st, resp)
 	result.StateDelta = st.stateDelta
-	if resp.ShortCircuitText != nil {
-		result.Text = *resp.ShortCircuitText
-	}
-	if resp.RewrittenOutput != nil {
-		result.Output = resp.RewrittenOutput
-		if s, ok := resp.RewrittenOutput.(string); ok {
-			result.Text = s
-		}
-	}
-	if resp.FinishResult != nil {
-		result.Output = resp.FinishResult
-		if s, ok := resp.FinishResult.(string); ok {
-			result.Text = s
-		}
+	// Never carry an earlier structured result or raw text through a final replacement.
+	switch {
+	case resp.FinishResult != nil:
+		result.Text, result.Output = stringifyHookValue(resp.FinishResult), resp.FinishResult
+	case resp.RewrittenOutput != nil:
+		result.Text, result.Output = stringifyHookValue(resp.RewrittenOutput), resp.RewrittenOutput
+	case resp.ShortCircuitText != nil:
+		result.Text, result.Output = *resp.ShortCircuitText, nil
 	}
 	return result, nil
 }
@@ -743,14 +804,25 @@ func (a *Agent) suspendTurn(ctx context.Context, st *turnState, info *contract.S
 		suspendReason = info.Reason
 	}
 	cpMap := encodeCheckpointMap(st, suspendReason, info.Payload, midCallState, subSuspend, pendingCalls, suspendIdx, outs)
+	// Keep only the authorized ID. The original argument hash also binds the selection.
+	id, err := a.pendingCSV(ctx, pendingCalls, suspendIdx)
+	// A temporary file cannot survive asynchronous approval without persisting its bytes.
+	if err != nil {
+		return newFailedResult("csv_reattach_required", err.Error(), st.stateDelta), nil
+	}
+	// Omit file authority from all other suspensions.
+	if id != "" {
+		cpMap["csv_asset"] = id
+	}
 	info.State = cpMap
 	if err := a.saveSession(ctx, st, info); err != nil {
 		return newFailedResult("session_save_failed", err.Error(), st.stateDelta), err
 	}
 	return contract.RunResult{
-		Status:     contract.StatusSuspended,
-		StateDelta: st.stateDelta,
-		Suspend:    info,
+		SessionHandled: a.cfg.Store != nil && st.sessionID != "",
+		Status:         contract.StatusSuspended,
+		StateDelta:     st.stateDelta,
+		Suspend:        info,
 	}, nil
 }
 
@@ -770,6 +842,7 @@ func encodeCheckpointMap(st *turnState, suspendReason string, suspendPayload, mi
 		MaxSteps:         st.maxSteps,
 		MaxTokens:        st.maxTokens,
 		TotalTokens:      st.totalTokens,
+		InputTokens:      st.inputTokens,
 		Messages:         st.messages,
 		Transcript:       st.transcript,
 		ExtraTools:       st.extraTools,
@@ -796,10 +869,50 @@ func encodeCheckpointMap(st *turnState, suspendReason string, suspendPayload, mi
 
 // loadCheckpoint extracts checkpointState from req.State or the session's stored Checkpoint.
 func (a *Agent) loadCheckpoint(ctx context.Context, req contract.ResumeRequest) (checkpointState, error) {
-	stateMap, err := a.resolveCheckpointMap(ctx, req)
-	// Abort if checkpoint lookup itself failed or no state could be resolved.
+	sessionID, _ := req.State["session_id"].(string)
+	base, err := loadSessionRecord(ctx, a.cfg.Store, firstNonEmpty(req.SessionID, sessionID))
+	// Read the resume revision and corresponding checkpoint together.
 	if err != nil {
 		return checkpointState{}, err
+	}
+	stateMap := req.State
+	stored := hasContinuation(base, req.ContinuationID)
+	var authorizedCSV string
+	// Only a server-held checkpoint can restore file authority and the original argument hash.
+	if stored {
+		authorizedCSV, _ = base.Checkpoint.State["csv_asset"].(string)
+		// Other tool types may provide explicit resume state through their existing protocol.
+		if authorizedCSV != "" || len(stateMap) == 0 {
+			stateMap = base.Checkpoint.State
+		}
+	}
+	cp, err := decodeCheckpoint(stateMap)
+	// Never run an invalid or expired continuation.
+	if err != nil {
+		return checkpointState{}, err
+	}
+	// Require both the stored grant and the original authenticated user.
+	if cp.CSVAsset != "" && (cp.CSVAsset != authorizedCSV || cp.UserID != req.Principal.UserID) {
+		return checkpointState{}, fmt.Errorf("CSV approval does not match the stored request")
+	}
+	cp.base = base
+	// Keep session changes made while the original call was waiting for approval.
+	if stored {
+		cp.Transcript, cp.State, cp.ServerState, cp.Metadata = base.Messages, base.State, base.ServerState, base.Metadata
+	}
+	return cp, nil
+}
+
+// hasContinuation checks that a stored checkpoint belongs to this resume attempt.
+func hasContinuation(rec *contract.SessionRecord, id string) bool {
+	return rec != nil && rec.Checkpoint != nil && rec.Checkpoint.ContinuationID == id
+}
+
+// decodeCheckpoint verifies the suspended call before any tool action can run.
+func decodeCheckpoint(stateMap map[string]any) (checkpointState, error) {
+	// A missing continuation must not be treated as a zero-value call.
+	if len(stateMap) == 0 {
+		return checkpointState{}, fmt.Errorf("missing checkpoint state for continuation")
 	}
 	raw, err := json.Marshal(stateMap)
 	// Reject unserializable state maps cleanly.
@@ -816,29 +929,6 @@ func (a *Agent) loadCheckpoint(ctx context.Context, req contract.ResumeRequest) 
 		return checkpointState{}, fmt.Errorf("invalid suspend index %d in checkpoint", cp.SuspendIndex)
 	}
 	return cp, nil
-}
-
-// resolveCheckpointMap prefers explicit ResumeRequest.State and verifies continuationID when loading from store.
-func (a *Agent) resolveCheckpointMap(ctx context.Context, req contract.ResumeRequest) (map[string]any, error) {
-	// Use explicit caller-provided state map when present.
-	if len(req.State) > 0 {
-		return req.State, nil
-	}
-	// Fall back to the persisted session checkpoint when SessionStore is available.
-	if a.cfg.Store != nil && req.SessionID != "" {
-		rec, err := a.cfg.Store.GetSession(ctx, req.SessionID)
-		if err != nil {
-			return nil, err
-		}
-		if rec != nil && rec.Checkpoint != nil && len(rec.Checkpoint.State) > 0 {
-			// Reject mismatched continuation IDs so stale or forged resume tokens cannot hijack a suspension.
-			if rec.Checkpoint.ContinuationID != req.ContinuationID {
-				return nil, fmt.Errorf("continuation ID mismatch for session %q", req.SessionID)
-			}
-			return rec.Checkpoint.State, nil
-		}
-	}
-	return nil, fmt.Errorf("missing checkpoint state for continuation %q", req.ContinuationID)
 }
 
 // restoreTurnState rebuilds mutable turnState from a decoded checkpoint while preserving budgets, tools, and owner.
@@ -873,14 +963,18 @@ func (a *Agent) restoreTurnState(ctx context.Context, cp checkpointState, req co
 	}
 	principal := req.Principal
 	principal.UserID = firstNonEmpty(req.Principal.UserID, cp.UserID)
+	sessionID := firstNonEmpty(req.SessionID, cp.SessionID)
 	st := &turnState{
 		runID:       firstNonEmpty(req.RunID, cp.RunID),
-		sessionID:   firstNonEmpty(req.SessionID, cp.SessionID),
+		sessionID:   sessionID,
+		base:        cp.base,
+		start:       len(transcript),
 		principal:   principal,
 		step:        cp.Step,
 		maxSteps:    maxSteps,
 		maxTokens:   maxTokens,
 		totalTokens: cp.TotalTokens,
+		inputTokens: cp.InputTokens,
 		// Checkpoints created by older versions may include media in either window.
 		messages:     historyMessages(cp.Messages),
 		transcript:   historyMessages(transcript),
@@ -1064,50 +1158,4 @@ func parseApprovalPayload(payload map[string]any) (bool, string) {
 	}
 	dec, _ := payload["decision"].(string)
 	return strings.EqualFold(dec, "approve") || strings.EqualFold(dec, "approved"), reason
-}
-
-// saveSession persists full transcript messages, state, server state, and policy metadata to SessionStore.
-func (a *Agent) saveSession(ctx context.Context, st *turnState, cp *contract.SuspendInfo) error {
-	if a.cfg.Store == nil || st.sessionID == "" {
-		return nil
-	}
-	msgs := st.transcript
-	// Fall back to prompt window messages only if transcript was not populated.
-	if len(msgs) == 0 {
-		msgs = st.messages
-	}
-	rec := a.prepareSavedSessionRecord(ctx, st, msgs, cp)
-	return a.cfg.Store.PutSession(ctx, rec)
-}
-
-// prepareSavedSessionRecord merges turn transcript and state onto any pre-existing session policy fields.
-func (a *Agent) prepareSavedSessionRecord(ctx context.Context, st *turnState, msgs []contract.Message, cp *contract.SuspendInfo) *contract.SessionRecord {
-	meta := cloneMap(st.metadata)
-	// Strip raw_agent_metadata from persisted session metadata unless PersistRawAgentMetadata is enabled.
-	if !effectiveOutputPolicy(a.cfg).PersistRawAgentMetadata {
-		delete(meta, "raw_agent_metadata")
-	}
-	rec := &contract.SessionRecord{
-		ID:          st.sessionID,
-		UserID:      st.principal.UserID,
-		Messages:    msgs,
-		State:       st.state,
-		ServerState: cloneMap(st.serverState),
-		Metadata:    meta,
-		Checkpoint:  cp,
-	}
-	existing, err := a.cfg.Store.GetSession(ctx, st.sessionID)
-	// Preserve session-level visibility, TTL, timestamps, and base server state when updating an existing record.
-	if err == nil && existing != nil {
-		rec.Hidden = existing.Hidden
-		rec.TTLSeconds = existing.TTLSeconds
-		rec.ExpiresAt = existing.ExpiresAt
-		rec.CreatedAt = existing.CreatedAt
-		rec.ServerState = mergeMaps(existing.ServerState, st.serverState)
-		rec.Metadata = mergeMaps(existing.Metadata, meta)
-		if !effectiveOutputPolicy(a.cfg).PersistRawAgentMetadata {
-			delete(rec.Metadata, "raw_agent_metadata")
-		}
-	}
-	return rec
 }

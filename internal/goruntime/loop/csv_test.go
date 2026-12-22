@@ -12,6 +12,7 @@ import (
 	"harnest.dev/harnest/internal/goruntime/assets"
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/llm"
+	"harnest.dev/harnest/internal/goruntime/store"
 )
 
 const privateCSV = "project,units,note\nAmberRow,29,private-column\n"
@@ -51,6 +52,28 @@ func checkCSVPrivacy(t *testing.T, value any) {
 			t.Errorf("private attachment leaked to %T", value)
 		}
 	}
+}
+
+// TestInlineCSVApprovalRequiresReattachment prevents storing transient bytes for an asynchronous grant.
+func TestInlineCSVApprovalRequiresReattachment(t *testing.T) {
+	req := contract.RunRequest{SessionID: "s", Principal: contract.Principal{UserID: "u"}, ModelInput: []contract.ContentPart{
+		{Type: "file", MimeType: "text/csv", Base64: base64.StdEncoding.EncodeToString([]byte(privateCSV))},
+	}}
+	ctx, err := assets.BindToolFiles(context.Background(), &req)
+	// Use the real invocation-scoped ID rather than a synthesized missing reference.
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := req.ModelInput[0].AssetID
+	a := &Agent{cfg: Config{Store: store.NewMemoryStore()}}
+	a = a.bindCSV(&csvReader{allowed: map[string]bool{id: true}})
+	st := &turnState{sessionID: "s", principal: req.Principal}
+	res, err := a.suspendTurn(ctx, st, &contract.SuspendInfo{Reason: "approval"}, "approval", nil, nil, []llm.ToolCall{csvCall("read", id)}, 0, nil)
+	// There is no way to resume this file without retaining bytes beyond its request.
+	if err != nil || res.ErrorCode != "csv_reattach_required" || res.Suspend != nil {
+		t.Fatalf("unsafe temporary-file approval: %s %v", res.ErrorCode, err)
+	}
+	checkCSVPrivacy(t, res)
 }
 
 // TestCSVApprovalPrivacy covers both committed tool messages and a result pending in a suspended batch.

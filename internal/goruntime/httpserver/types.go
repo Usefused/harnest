@@ -135,7 +135,6 @@ type Server struct {
 	evalRuns               *playgroundEvalRunStore
 	runEvents              *responseEventStore
 	sessionsMeta           *sessionMetaStore
-	sessionAssets          *sessionAssetIndex
 	sessionPlugins         *sessionPluginStore
 	feedbackState          *feedbackStateStore
 	workTracker            *playgroundWorkTracker
@@ -198,7 +197,6 @@ func New(cfg Config) (*Server, error) {
 		mux:                    http.NewServeMux(),
 		runEvents:              newResponseEventStore(200),
 		sessionsMeta:           newSessionMetaStore(),
-		sessionAssets:          newSessionAssetIndex(),
 		sessionPlugins:         newSessionPluginStore(),
 	}
 	// An executable with no developer UI must not retain prompts in a trace buffer.
@@ -214,7 +212,21 @@ func New(cfg Config) (*Server, error) {
 	if err := s.registerRoutes(); err != nil {
 		return nil, err
 	}
+	s.connectAssetExpiry()
 	return s, nil
+}
+
+// connectAssetExpiry attaches the native ownership check to automatic idle expiration.
+func (s *Server) connectAssetExpiry() {
+	// Store backends opt in without changing custom store contracts.
+	if store, ok := s.store.(interface {
+		SetSessionAssetCleaner(contract.SessionAssetCleaner)
+	}); ok {
+		// Only stores with owner enumeration can clean assets during lazy expiry.
+		if cleaner, ok := s.assets.(contract.SessionAssetCleaner); ok {
+			store.SetSessionAssetCleaner(cleaner)
+		}
+	}
 }
 
 // resolveAgentInvoker preserves an explicit AgentInvoker callback or falls back to cfg.Runnable.Run.
@@ -509,42 +521,41 @@ func (s *Server) withRequestTimeout(ctx context.Context) (context.Context, conte
 }
 
 // checkSessionAccess verifies an existing session belongs to principal, responding 404 on mismatch.
-func (s *Server) checkSessionAccess(w http.ResponseWriter, r *http.Request, sessID string, principal contract.Principal) (int, bool) {
+func (s *Server) checkSessionAccess(w http.ResponseWriter, r *http.Request, sessID string, principal contract.Principal) (*contract.SessionRecord, bool) {
 	// Skip ownership lookup when store is disabled or request has no session ID.
 	if s.store == nil || sessID == "" {
-		return 0, true
+		return nil, true
 	}
 	rec, err := s.store.GetSession(r.Context(), sessID)
 	if err != nil {
 		writeErrorJSON(w, http.StatusInternalServerError, err.Error())
-		return 0, false
+		return nil, false
 	}
 	// Reject access when another principal owns this session ID.
 	if rec != nil && rec.UserID != principal.UserID {
 		writeErrorJSON(w, http.StatusNotFound, "Session not found")
-		return 0, false
+		return nil, false
 	}
-	if rec == nil {
-		return 0, true
-	}
-	return len(rec.Messages), true
+	return rec, true
 }
 
-// persistTurnMessages records user/assistant turns for runnables that do not write SessionRecord.Messages themselves.
-func (s *Server) persistTurnMessages(ctx context.Context, principal contract.Principal, sessID string, input any, res contract.RunResult, priorCount int) {
-	// Skip persistence when no store or session ID is active or when the turn failed.
-	if s.store == nil || sessID == "" || res.Status == contract.StatusFailed {
+// persistTurnMessages owns the fallback for external runnables without a native session commit.
+func (s *Server) persistTurnMessages(ctx context.Context, principal contract.Principal, sessID string, input any, res contract.RunResult, prior *contract.SessionRecord) {
+	// Native turns already wrote the session or intentionally abandoned a stale commit.
+	if res.SessionHandled || s.store == nil || sessID == "" || res.Status == contract.StatusFailed {
 		return
 	}
-	rec, err := s.store.GetSession(ctx, sessID)
-	// Avoid duplicating turns already persisted by the native loop runnable.
-	if err != nil || (rec != nil && len(rec.Messages) > priorCount) {
-		return
-	}
-	rec = normalizeSessionForTurn(rec, sessID, principal.UserID)
-	appendTurnMessages(rec, input, res)
+	// Rebase a fallback turn on the latest record instead of guessing from message counts.
+	_ = contract.UpdateSession(ctx, s.store, sessID, func(rec *contract.SessionRecord) (*contract.SessionRecord, error) {
+		// Respect a deletion or change of ownership during inference.
+		if !contract.SameSession(prior, rec, principal.UserID) {
+			return nil, nil
+		}
+		rec = normalizeSessionForTurn(rec, sessID, principal.UserID)
+		appendTurnMessages(rec, input, res)
+		return rec, nil
+	})
 	s.sessionsMeta.touch(sessID)
-	_ = s.store.PutSession(ctx, rec)
 }
 
 // normalizeSessionForTurn ensures a SessionRecord has initialized ownership and state before appending messages.
@@ -604,46 +615,6 @@ func stringifyInputValue(input any) string {
 	}
 	raw, _ := json.Marshal(input)
 	return string(raw)
-}
-
-// sessionAssetIndex tracks uploaded asset IDs per session so session deletion cleans up binary blobs.
-type sessionAssetIndex struct {
-	mu   sync.Mutex
-	byID map[string][]string
-}
-
-// newSessionAssetIndex creates an empty session-to-asset index.
-func newSessionAssetIndex() *sessionAssetIndex {
-	return &sessionAssetIndex{byID: map[string][]string{}}
-}
-
-// add records assetID as belonging to sessionID.
-func (idx *sessionAssetIndex) add(sessionID, assetID string) {
-	// Skip blank identifiers defensively.
-	if idx == nil || sessionID == "" || assetID == "" {
-		return
-	}
-	idx.mu.Lock()
-	idx.byID[sessionID] = append(idx.byID[sessionID], assetID)
-	idx.mu.Unlock()
-}
-
-// drain removes and returns all asset IDs recorded for sessionID.
-func (idx *sessionAssetIndex) drain(sessionID string) []string {
-	// Return nil when index is absent or sessionID is empty.
-	if idx == nil || sessionID == "" {
-		return nil
-	}
-	idx.mu.Lock()
-	ids := idx.byID[sessionID]
-	delete(idx.byID, sessionID)
-	idx.mu.Unlock()
-	return ids
-}
-
-// trackSessionAsset records a newly uploaded asset ID for post-delete cleanup.
-func (s *Server) trackSessionAsset(sessionID, assetID string) {
-	s.sessionAssets.add(sessionID, assetID)
 }
 
 // sessionPluginEntry retains validated plugin archive metadata uploaded on POST /sessions.
@@ -706,7 +677,7 @@ type durabilitySessionCleaner interface {
 	DeleteSessionStatuses(ctx context.Context, sessionID, userID string) error
 }
 
-// cleanupSessionEntries deletes waits, buffered events, plugin archives, assets, and metadata for a deleted session.
+// cleanupSessionEntries deletes waits, buffered events, plugin archives, and metadata for a deleted session.
 func (s *Server) cleanupSessionEntries(ctx context.Context, sessID, userID string) {
 	// Skip cleanup when session ID is blank.
 	if sessID == "" {
@@ -715,20 +686,7 @@ func (s *Server) cleanupSessionEntries(ctx context.Context, sessID, userID strin
 	s.sessionsMeta.delete(sessID)
 	s.sessionPlugins.delete(sessID)
 	s.runEvents.deleteSession(sessID)
-	s.cleanupSessionAssets(ctx, sessID)
 	s.cleanupSessionDurability(ctx, sessID, userID)
-}
-
-// cleanupSessionAssets removes tracked binary assets scoped to sessID from the configured AssetStore.
-func (s *Server) cleanupSessionAssets(ctx context.Context, sessID string) {
-	ids := s.sessionAssets.drain(sessID)
-	// Skip asset deletion when no AssetStore is wired or no assets were tracked.
-	if s.assets == nil || len(ids) == 0 {
-		return
-	}
-	for _, assetID := range ids {
-		_ = s.assets.Delete(ctx, assetID)
-	}
 }
 
 // cleanupSessionDurability removes pending waits and any optional session-scoped run statuses.

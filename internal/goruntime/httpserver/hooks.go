@@ -670,8 +670,9 @@ func (s *Server) createSessionWithHooks(ctx context.Context, r *http.Request, pr
 			return status, detail
 		}
 	}
-	if err := s.store.PutSession(ctx, rec); err != nil {
-		return http.StatusInternalServerError, err.Error()
+	// Recheck identity atomically after policy hooks, which may take time.
+	if status, detail := s.insertSession(ctx, rec); status != 0 {
+		return status, detail
 	}
 	s.sessionsMeta.ensure(rec.ID, rec.Metadata)
 	// Notify session_created observers after durable persistence succeeds.
@@ -685,6 +686,29 @@ func (s *Server) createSessionWithHooks(ctx context.Context, r *http.Request, pr
 		req.ServerState = nonNilMapCopy(rec.ServerState)
 		req.Metadata = nonNilMapCopy(rec.Metadata)
 		_, _ = s.hooks.RunPhase(ctx, req)
+	}
+	return 0, ""
+}
+
+// insertSession prevents a simultaneous create from replacing another caller's session.
+func (s *Server) insertSession(ctx context.Context, rec *contract.SessionRecord) (int, string) {
+	var exists bool
+	// Hooks run once before the conditional insert, outside the session lock.
+	err := contract.UpdateSession(ctx, s.store, rec.ID, func(current *contract.SessionRecord) (*contract.SessionRecord, error) {
+		// A retry that finds an existing session must not upsert it.
+		if current != nil {
+			exists = true
+			return nil, nil
+		}
+		return rec, nil
+	})
+	// Surface storage errors independently of a concurrent create.
+	if err != nil {
+		return http.StatusInternalServerError, err.Error()
+	}
+	// Preserve the established conflict response on duplicate IDs.
+	if exists {
+		return http.StatusConflict, "Session already exists"
 	}
 	return 0, ""
 }

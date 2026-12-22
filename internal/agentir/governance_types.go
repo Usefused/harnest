@@ -33,6 +33,7 @@ type GovernanceDenyRule struct {
 // ToolGovernanceSpec declares non-relaxable tool allowlists, denylists, and approval gates.
 type ToolGovernanceSpec struct {
 	Allow           []string                 `json:"allow,omitempty" yaml:"allow,omitempty"`
+	AllowGroups     [][]string               `json:"allowGroups,omitempty" yaml:"allowGroups,omitempty"`
 	Deny            []string                 `json:"deny,omitempty" yaml:"deny,omitempty"`
 	DenyRules       []GovernanceDenyRule     `json:"denyRules,omitempty" yaml:"denyRules,omitempty"`
 	RequireApproval []GovernanceApprovalRule `json:"requireApproval,omitempty" yaml:"requireApproval,omitempty"`
@@ -42,6 +43,7 @@ type ToolGovernanceSpec struct {
 func (s *ToolGovernanceSpec) UnmarshalYAML(value *yaml.Node) error {
 	var raw struct {
 		Allow           []string                 `yaml:"allow"`
+		AllowGroups     [][]string               `yaml:"allowGroups"`
 		Deny            []yaml.Node              `yaml:"deny"`
 		DenyRules       []GovernanceDenyRule     `yaml:"denyRules"`
 		RequireApproval []GovernanceApprovalRule `yaml:"requireApproval"`
@@ -55,6 +57,7 @@ func (s *ToolGovernanceSpec) UnmarshalYAML(value *yaml.Node) error {
 		return err
 	}
 	s.Allow = raw.Allow
+	s.AllowGroups = raw.AllowGroups
 	s.Deny = denyGlobs
 	s.DenyRules = append(denyRules, raw.DenyRules...)
 	s.RequireApproval = raw.RequireApproval
@@ -89,6 +92,7 @@ func decodeYAMLDenyEntries(nodes []yaml.Node) ([]string, []GovernanceDenyRule, e
 func (s *ToolGovernanceSpec) UnmarshalJSON(data []byte) error {
 	var raw struct {
 		Allow           []string                 `json:"allow"`
+		AllowGroups     [][]string               `json:"allowGroups"`
 		Deny            []json.RawMessage        `json:"deny"`
 		DenyRules       []GovernanceDenyRule     `json:"denyRules"`
 		RequireApproval []GovernanceApprovalRule `json:"requireApproval"`
@@ -102,6 +106,7 @@ func (s *ToolGovernanceSpec) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	s.Allow = raw.Allow
+	s.AllowGroups = raw.AllowGroups
 	s.Deny = denyGlobs
 	s.DenyRules = append(denyRules, raw.DenyRules...)
 	s.RequireApproval = raw.RequireApproval
@@ -156,6 +161,8 @@ func (r rawDenyRuleObject) toRule() GovernanceDenyRule {
 
 // ModelGovernanceSpec declares non-relaxable provider/model allowlists and token budget ceilings.
 type ModelGovernanceSpec struct {
+	ProviderGroups   [][]string       `json:"providerGroups,omitempty" yaml:"providerGroups,omitempty"`
+	ModelGroups      [][]string       `json:"modelGroups,omitempty" yaml:"modelGroups,omitempty"`
 	AllowedProviders []string         `json:"allowedProviders,omitempty" yaml:"allowedProviders,omitempty"`
 	AllowedModels    []string         `json:"allowedModels,omitempty" yaml:"allowedModels,omitempty"`
 	TokenPolicy      *TokenPolicySpec `json:"tokenPolicy,omitempty" yaml:"tokenPolicy,omitempty"`

@@ -161,7 +161,10 @@ func (s *Server) writeContinuationOutcome(w http.ResponseWriter, ctx context.Con
 		failure.write(w)
 		return
 	}
-	s.persistResumeStateDelta(ctx, principal.UserID, req.SessionID, res.StateDelta)
+	// Native resumes already committed their result and cleared the checkpoint.
+	if !res.SessionHandled {
+		s.persistResumeStateDelta(ctx, principal.UserID, req.SessionID, res.StateDelta)
+	}
 	s.maybeRunOnlineEval(ctx, principal, req.RunID, req.SessionID, nil, res)
 	wire := s.buildResponseJSONWithOutput(ctx, req.RunID, req.SessionID, principal.UserID, req.Metadata, res, out)
 	s.attachContinuationID(wire, res, req.ContinuationID, kind)

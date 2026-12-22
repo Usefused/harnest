@@ -4,6 +4,7 @@ package httpserver
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"fmt"
 	"net/http"
@@ -470,20 +471,18 @@ func (s *Server) handlePatchSession(w http.ResponseWriter, r *http.Request) {
 		writeErrorJSON(w, http.StatusBadRequest, fmt.Sprintf("Protected state key %q is not permitted", badKey))
 		return
 	}
-	// Initialize nil session state maps before applying stripped delta keys.
-	if rec.State == nil {
-		rec.State = map[string]any{}
-	}
-	for k, v := range s.stripClientState(delta) {
-		rec.State[k] = v
-	}
-	// Persist updated session state before advancing updatedAt metadata.
-	if err := s.store.PutSession(r.Context(), rec); err != nil {
+	saved, err := s.mergeSessionDelta(r.Context(), rec.ID, rec.UserID, rec, s.stripClientState(delta))
+	// Surface persistence failure before reporting the updated session.
+	if err != nil {
 		writeErrorJSON(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.sessionsMeta.touch(rec.ID)
-	writeJSON(w, http.StatusOK, s.buildSessionPayload(rec))
+	// Session deletion during request parsing must take precedence.
+	if saved == nil {
+		writeErrorJSON(w, http.StatusNotFound, "Session not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, s.buildSessionPayload(saved))
 }
 
 // handleDeleteSession deletes a principal-owned session record.
@@ -493,13 +492,28 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// Surface storage deletion errors as HTTP 500.
-	if err := s.store.DeleteSession(r.Context(), rec.ID); err != nil {
-		writeErrorJSON(w, http.StatusInternalServerError, err.Error())
+	// Keep the session available until every owned upload has been reclaimed.
+	if err := s.deleteSession(r.Context(), rec); err != nil {
+		writeErrorJSON(w, http.StatusInternalServerError, "Session cleanup failed")
 		return
 	}
 	s.cleanupSessionEntries(r.Context(), rec.ID, rec.UserID)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// deleteSession excludes concurrent uploads while cleaning assets and the session journal.
+func (s *Server) deleteSession(ctx context.Context, rec *contract.SessionRecord) error {
+	defer contract.LockSession(rec.ID)()
+	current, err := s.store.GetSession(ctx, rec.ID)
+	// A second delete may have completed or the ID may have been reused.
+	if err != nil || !contract.SameSession(rec, current, rec.UserID) {
+		return err
+	}
+	// A cleanup failure must preserve the session and journal for retry.
+	if err := s.cleanupSessionAssets(ctx, rec.ID, rec.UserID); err != nil {
+		return err
+	}
+	return s.store.DeleteSession(ctx, rec.ID)
 }
 
 // loadOwnedSession authenticates the caller and verifies session existence and ownership.

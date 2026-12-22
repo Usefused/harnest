@@ -105,6 +105,7 @@ func configureSQLitePragmas(db *sql.DB, path string) error {
 
 // SQLiteStore implements contract.SessionStore backed by a pure-Go SQLite database.
 type SQLiteStore struct {
+	expiryCleanup
 	db    *sql.DB
 	owned bool
 }
@@ -235,7 +236,7 @@ func (s *SQLiteStore) GetSession(ctx context.Context, sessionID string) (*contra
 	}
 	// Evict sessions past their idle TTL deadline and report absent.
 	if isSessionExpired(rec, time.Now().UTC()) {
-		_ = s.DeleteSession(ctx, sessionID)
+		_ = s.deleteSession(ctx, sessionID, rec)
 		return nil, nil
 	}
 	return rec, nil
@@ -249,37 +250,62 @@ func (s *SQLiteStore) PutSession(ctx context.Context, rec *contract.SessionRecor
 	}
 	now := time.Now().UTC()
 	prevCreated := s.lookupActiveCreatedAt(ctx, rec.ID, now)
-	prepared := prepareSessionForSave(rec, prevCreated, now)
+	_, err := s.writeSession(ctx, prepareSessionForSave(rec, prevCreated, now), nil, false)
+	return err
+}
+
+// CompareAndSwapSession uses a single guarded SQL statement across independent connections.
+func (s *SQLiteStore) CompareAndSwapSession(ctx context.Context, expected, next *contract.SessionRecord) (bool, error) {
+	// Avoid writing malformed identifiers even when called outside the loop.
+	if next == nil || next.ID == "" {
+		return false, fmt.Errorf("session record and id must be non-empty")
+	}
+	var created time.Time
+	now := time.Now().UTC()
+	// An expired snapshot is never a permissible update target.
+	if expected != nil {
+		if isSessionExpired(expected, now) {
+			return false, nil
+		}
+		created = expected.CreatedAt
+	}
+	return s.writeSession(ctx, prepareSessionForSave(next, created, now), expected, true)
+}
+
+// writeSession shares one encoding and column order for creation, replacement and guarded updates.
+func (s *SQLiteStore) writeSession(ctx context.Context, prepared, expected *contract.SessionRecord, conditional bool) (bool, error) {
 	encoded, err := encodeSQLiteSession(prepared)
+	// Encoding failures never partially update the session.
 	if err != nil {
-		return err
+		return false, err
 	}
-	_, err = s.db.ExecContext(
-		ctx,
-		`INSERT INTO sessions (
-			id, user_id, messages_json, state_json, server_state_json, metadata_json,
-			hidden, ttl_seconds, expires_at, created_at, checkpoint_json, updated_at
-		 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		 ON CONFLICT(id) DO UPDATE SET
-		   user_id = excluded.user_id,
-		   messages_json = excluded.messages_json,
-		   state_json = excluded.state_json,
-		   server_state_json = excluded.server_state_json,
-		   metadata_json = excluded.metadata_json,
-		   hidden = excluded.hidden,
-		   ttl_seconds = excluded.ttl_seconds,
-		   expires_at = excluded.expires_at,
-		   created_at = excluded.created_at,
-		   checkpoint_json = excluded.checkpoint_json,
-		   updated_at = excluded.updated_at`,
-		prepared.ID, prepared.UserID, encoded.msgsRaw, encoded.stateRaw,
+	const columns = `(id, user_id, messages_json, state_json, server_state_json, metadata_json,
+		hidden, ttl_seconds, expires_at, created_at, checkpoint_json, updated_at)`
+	const values = `(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)`
+	args := []any{prepared.ID, prepared.UserID, encoded.msgsRaw, encoded.stateRaw,
 		encoded.srvStateRaw, encoded.metaRaw, encoded.hiddenInt, encoded.ttlSeconds,
-		encoded.expiresAt, encoded.createdAt, encoded.cpRaw, encoded.updatedAt,
-	)
-	if err != nil {
-		return fmt.Errorf("sqlite put session %q: %w", rec.ID, err)
+		encoded.expiresAt, encoded.createdAt, encoded.cpRaw, encoded.updatedAt}
+	query := "INSERT INTO sessions " + columns + " VALUES " + values
+	// Separate creation from update so an old writer can never recreate a deleted row.
+	switch {
+	case !conditional:
+		// Keep the existing unconditional store API for explicit replacement.
+		query += " ON CONFLICT(id) DO UPDATE SET " + columns + " = " + values
+	case expected == nil:
+		// A concurrent insert must be merged before retry.
+		query += " ON CONFLICT(id) DO NOTHING"
+	default:
+		// A matching creation time also prevents reuse of a deleted session ID.
+		query = "UPDATE sessions SET " + columns + " = " + values + " WHERE id = ? AND updated_at = ? AND created_at = ?"
+		args = append(args, expected.ID, expected.UpdatedAt.UTC().Format(time.RFC3339Nano), expected.CreatedAt.UTC().Format(time.RFC3339Nano))
 	}
-	return nil
+	result, err := s.db.ExecContext(ctx, query, args...)
+	// Only a zero-row successful write represents a revision conflict.
+	if err != nil {
+		return false, fmt.Errorf("sqlite put session %q: %w", prepared.ID, err)
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
 }
 
 // lookupActiveCreatedAt reads any existing non-expired session's CreatedAt timestamp for recID.
@@ -304,6 +330,11 @@ func (s *SQLiteStore) lookupActiveCreatedAt(ctx context.Context, recID string, n
 
 // DeleteSession atomically removes a session and all of its journal entries.
 func (s *SQLiteStore) DeleteSession(ctx context.Context, sessionID string) error {
+	return s.deleteSession(ctx, sessionID, nil)
+}
+
+// deleteSession guards lazy expiry against concurrent TTL refreshes inside the delete transaction.
+func (s *SQLiteStore) deleteSession(ctx context.Context, sessionID string, expired *contract.SessionRecord) error {
 	// Reject blank IDs so deletes stay explicitly scoped.
 	if sessionID == "" {
 		return fmt.Errorf("session_id must be non-empty")
@@ -313,11 +344,33 @@ func (s *SQLiteStore) DeleteSession(ctx context.Context, sessionID string) error
 		return fmt.Errorf("sqlite begin delete tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	query := `DELETE FROM sessions WHERE id = ?`
+	args := []any{sessionID}
+	// Delete only the specific expired revision observed before the transaction.
+	if expired != nil {
+		query += " AND updated_at = ?"
+		args = append(args, expired.UpdatedAt.UTC().Format(time.RFC3339Nano))
+	}
+	result, err := tx.ExecContext(ctx, query, args...)
+	// Roll back both row and journal changes on errors.
+	if err != nil {
+		return fmt.Errorf("sqlite delete session %q: %w", sessionID, err)
+	}
+	// Explicit HTTP deletion already reclaimed its assets before deleting the session.
+	if expired != nil {
+		n, err := result.RowsAffected()
+		// A refreshed or replaced session retains both assets and journal.
+		if err != nil || n == 0 {
+			return err
+		}
+		// Roll back on cleanup failure so the next expiry sweep can retry.
+		if err := s.reclaim(ctx, expired); err != nil {
+			return err
+		}
+	}
+	// Journals must disappear in the same transaction as their owning session.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM session_journals WHERE session_id = ?`, sessionID); err != nil {
 		return fmt.Errorf("sqlite delete session journals %q: %w", sessionID, err)
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE id = ?`, sessionID); err != nil {
-		return fmt.Errorf("sqlite delete session %q: %w", sessionID, err)
 	}
 	return tx.Commit()
 }
@@ -328,15 +381,15 @@ func (s *SQLiteStore) ListSessions(ctx context.Context, userID string) ([]*contr
 	if err != nil {
 		return nil, err
 	}
-	out, expiredIDs, scanErr := scanSessionRows(rows, time.Now().UTC())
+	out, expired, scanErr := scanSessionRows(rows, time.Now().UTC())
 	_ = rows.Close()
 	// Surface row decoding failures before attempting cleanup writes.
 	if scanErr != nil {
 		return nil, scanErr
 	}
 	// Purge expired sessions after closing rows so single-connection SQLite handles never block.
-	for _, id := range expiredIDs {
-		_ = s.DeleteSession(ctx, id)
+	for _, rec := range expired {
+		_ = s.deleteSession(ctx, rec.ID, rec)
 	}
 	return out, nil
 }
@@ -358,9 +411,9 @@ func (s *SQLiteStore) querySessionRows(ctx context.Context, userID string) (*sql
 }
 
 // scanSessionRows decodes active session rows and collects expired session IDs for deferred eviction.
-func scanSessionRows(rows *sql.Rows, now time.Time) ([]*contract.SessionRecord, []string, error) {
+func scanSessionRows(rows *sql.Rows, now time.Time) ([]*contract.SessionRecord, []*contract.SessionRecord, error) {
 	var out []*contract.SessionRecord
-	var expiredIDs []string
+	var expired []*contract.SessionRecord
 	for rows.Next() {
 		var row sqliteSessionRow
 		err := rows.Scan(
@@ -377,7 +430,7 @@ func scanSessionRows(rows *sql.Rows, now time.Time) ([]*contract.SessionRecord, 
 		}
 		// Omit sessions past their idle TTL deadline and mark them for cleanup.
 		if isSessionExpired(rec, now) {
-			expiredIDs = append(expiredIDs, rec.ID)
+			expired = append(expired, rec)
 			continue
 		}
 		out = append(out, rec)
@@ -385,7 +438,7 @@ func scanSessionRows(rows *sql.Rows, now time.Time) ([]*contract.SessionRecord, 
 	if err := rows.Err(); err != nil {
 		return nil, nil, fmt.Errorf("sqlite iterate session rows: %w", err)
 	}
-	return out, expiredIDs, nil
+	return out, expired, nil
 }
 
 // GetJournal retrieves a durable journal entry for sessionID and key.

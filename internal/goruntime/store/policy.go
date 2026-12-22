@@ -100,6 +100,10 @@ func prepareSessionForSave(rec *contract.SessionRecord, prevCreated time.Time, n
 	if cp.CreatedAt.IsZero() {
 		cp.CreatedAt = now
 	}
+	// Keep revisions distinct even when a clock tick spans multiple writes.
+	if !now.Truncate(time.Microsecond).After(rec.UpdatedAt) {
+		now = rec.UpdatedAt.Add(time.Microsecond)
+	}
 	cp.UpdatedAt = now
 	// Refresh sliding idle expiry window whenever a positive TTLSeconds policy is configured.
 	if cp.TTLSeconds != nil && *cp.TTLSeconds > 0 {

@@ -48,6 +48,7 @@ type Config struct {
 	Skills              *skills.Loader
 	SkillSelector       skills.Selector
 	Tools               map[string]ToolBinding
+	GovernTools         func(map[string]ToolBinding)
 	Subagents           map[string]SubagentBinding
 	CompactionChars     int
 	ResolveModelClient  func(provider, model string) (llm.Client, llm.ModelConfig, bool)
@@ -87,6 +88,8 @@ type subagentSuspendState struct {
 
 // checkpointState captures durable turn-loop state across approval, client-tool, or subagent suspensions.
 type checkpointState struct {
+	// Loaded separately from storage. Never serialize the entire session into its own checkpoint.
+	base             *contract.SessionRecord
 	RunID            string                `json:"run_id"`
 	SessionID        string                `json:"session_id"`
 	UserID           string                `json:"user_id,omitempty"`
@@ -94,6 +97,7 @@ type checkpointState struct {
 	Step             int                   `json:"step"`
 	MaxSteps         int                   `json:"max_steps,omitempty"`
 	MaxTokens        int                   `json:"max_tokens,omitempty"`
+	InputTokens      int                   `json:"input_tokens,omitempty"`
 	TotalTokens      int                   `json:"total_tokens"`
 	Messages         []contract.Message    `json:"messages"`
 	Transcript       []contract.Message    `json:"transcript,omitempty"`
@@ -103,6 +107,7 @@ type checkpointState struct {
 	Metadata         map[string]any        `json:"metadata,omitempty"`
 	StateDelta       map[string]any        `json:"state_delta,omitempty"`
 	PendingCalls     []llm.ToolCall        `json:"pending_calls"`
+	CSVAsset         string                `json:"csv_asset,omitempty"`
 	SuspendIndex     int                   `json:"suspend_index"`
 	ArgumentHash     string                `json:"argument_hash,omitempty"`
 	MidCallToolState map[string]any        `json:"mid_call_tool_state,omitempty"`
@@ -132,6 +137,8 @@ type toolOutcome struct {
 
 // turnState holds mutable execution state across steps of one Run or Resume invocation.
 type turnState struct {
+	base                 *contract.SessionRecord
+	start                int
 	runID                string
 	sessionID            string
 	principal            contract.Principal
@@ -139,6 +146,7 @@ type turnState struct {
 	step                 int
 	maxSteps             int
 	maxTokens            int
+	inputTokens          int
 	totalTokens          int
 	lastModel            string
 	lastProvider         string

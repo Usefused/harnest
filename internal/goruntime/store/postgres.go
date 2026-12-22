@@ -35,6 +35,8 @@ type postgresQueries struct {
 	createSQL     string
 	getSession    string
 	putSession    string
+	insertSession string
+	updateSession string
 	deleteSession string
 	deleteJournal string
 	reapExpired   string
@@ -223,13 +225,15 @@ CREATE TABLE IF NOT EXISTS %s (
 );`, sessTbl, sessTbl, sessTbl, sessTbl, sessTbl, sessTbl, sessTbl, sessTbl, sessTbl, sessTbl, sessTbl, jourTbl)
 
 	const sessionCols = `id, user_id, messages, state, server_state, metadata, hidden, ttl_seconds, expires_at, created_at, updated_at, checkpoint`
+	insert := fmt.Sprintf("INSERT INTO %s (%s) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)", sessTbl, sessionCols)
 	return postgresQueries{
 		sessionsTable: sessTbl,
 		journalTable:  jourTbl,
 		createSQL:     createSQL,
 		getSession:    fmt.Sprintf(`SELECT %s FROM %s WHERE id = $1 AND (expires_at IS NULL OR expires_at > NOW())`, sessionCols, sessTbl),
-		putSession: fmt.Sprintf(`INSERT INTO %s (id, user_id, messages, state, server_state, metadata, hidden, ttl_seconds, expires_at, created_at, updated_at, checkpoint)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		insertSession: insert + fmt.Sprintf(" ON CONFLICT (id) DO UPDATE SET (%s) = ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) WHERE %s.expires_at <= NOW()", sessionCols, sessTbl),
+		updateSession: fmt.Sprintf("UPDATE %s SET (%s) = ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) WHERE id=$1 AND created_at=$13 AND updated_at=$14 AND (expires_at IS NULL OR expires_at > NOW())", sessTbl, sessionCols),
+		putSession: insert + `
 ON CONFLICT (id) DO UPDATE SET
 	user_id = EXCLUDED.user_id,
 	messages = EXCLUDED.messages,
@@ -240,7 +244,7 @@ ON CONFLICT (id) DO UPDATE SET
 	ttl_seconds = EXCLUDED.ttl_seconds,
 	expires_at = EXCLUDED.expires_at,
 	updated_at = EXCLUDED.updated_at,
-	checkpoint = EXCLUDED.checkpoint`, sessTbl),
+	checkpoint = EXCLUDED.checkpoint`,
 		deleteSession: fmt.Sprintf(`DELETE FROM %s WHERE id = $1`, sessTbl),
 		deleteJournal: fmt.Sprintf(`DELETE FROM %s WHERE session_id = $1`, jourTbl),
 		reapExpired:   fmt.Sprintf(`DELETE FROM %s WHERE expires_at IS NOT NULL AND expires_at <= $1 RETURNING id`, sessTbl),
@@ -326,32 +330,49 @@ func (s *PostgresStore) GetSession(ctx context.Context, sessionID string) (*cont
 
 // PutSession upserts a SessionRecord including policy columns using parameterized SQL.
 func (s *PostgresStore) PutSession(ctx context.Context, rec *contract.SessionRecord) error {
+	_, err := s.writeSession(ctx, rec, s.queries.putSession, nil)
+	return err
+}
+
+// CompareAndSwapSession guards both insertion and replacement across PostgreSQL workers.
+func (s *PostgresStore) CompareAndSwapSession(ctx context.Context, expected, next *contract.SessionRecord) (bool, error) {
+	// A missing session may only replace an already expired row.
+	if expected == nil {
+		return s.writeSession(ctx, next, s.queries.insertSession, nil)
+	}
+	return s.writeSession(ctx, next, s.queries.updateSession, expected)
+}
+
+// writeSession encodes once for all PostgreSQL writes and reports revision conflicts separately.
+func (s *PostgresStore) writeSession(ctx context.Context, rec *contract.SessionRecord, query string, expected *contract.SessionRecord) (bool, error) {
 	// Reject nil records or missing session IDs before encoding.
 	if rec == nil || rec.ID == "" {
-		return fmt.Errorf("session record and id must be non-empty")
+		return false, fmt.Errorf("session record and id must be non-empty")
 	}
 	prepared := prepareSessionForSave(rec, time.Time{}, time.Now().UTC())
 	msgsRaw, stateRaw, cpRaw, err := encodeSessionColumns(prepared)
+	// Avoid opening a connection for an invalid transcript.
 	if err != nil {
-		return err
+		return false, err
 	}
 	serverStateRaw, metaRaw, err := encodeSessionPolicyColumns(prepared)
+	// Invalid policy data must never be silently discarded.
 	if err != nil {
-		return err
+		return false, err
+	}
+	args := []any{prepared.ID, prepared.UserID, msgsRaw, stateRaw, serverStateRaw, metaRaw, prepared.Hidden, prepared.TTLSeconds, prepared.ExpiresAt, prepared.CreatedAt, prepared.UpdatedAt, cpRaw}
+	// Only the revision-guarded update has the two comparison parameters.
+	if expected != nil {
+		args = append(args, expected.CreatedAt, expected.UpdatedAt)
 	}
 	conn, err := s.pool.acquire(ctx)
+	// A pool failure is different from losing a concurrent update.
 	if err != nil {
-		return err
+		return false, err
 	}
-	_, execErr := conn.Exec(
-		ctx,
-		s.queries.putSession,
-		prepared.ID, prepared.UserID, msgsRaw, stateRaw,
-		serverStateRaw, metaRaw, prepared.Hidden, prepared.TTLSeconds,
-		prepared.ExpiresAt, prepared.CreatedAt, prepared.UpdatedAt, cpRaw,
-	)
+	tag, execErr := conn.Exec(ctx, query, args...)
 	s.pool.release(ctx, conn, execErr)
-	return execErr
+	return tag.RowsAffected() == 1, execErr
 }
 
 // ReapExpired deletes expired sessions and their journals, returning the count of removed sessions.

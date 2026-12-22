@@ -4,6 +4,8 @@
 package httpserver
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"mime"
 	"net/http"
@@ -50,7 +52,7 @@ func (s *Server) handleUploadSessionAsset(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	rec, err := s.assets.Put(r.Context(), contract.AssetPutRequest{
+	rec, err := s.storeUpload(r.Context(), contract.AssetPutRequest{
 		SessionID: sessionID,
 		UserID:    principal.UserID,
 		Filename:  uploadFilename(r.Header),
@@ -62,7 +64,6 @@ func (s *Server) handleUploadSessionAsset(w http.ResponseWriter, r *http.Request
 		writeErrorJSON(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.trackSessionAsset(sessionID, rec.ID)
 	payload := map[string]any{
 		"assetId":   rec.ID,
 		"mediaType": firstNonEmptyStr(rec.MimeType, resolvedType),
@@ -76,6 +77,87 @@ func (s *Server) handleUploadSessionAsset(w http.ResponseWriter, r *http.Request
 		payload["metadata"] = metaMap
 	}
 	writeJSON(w, http.StatusCreated, payload)
+}
+
+// storeUpload serializes the final ownership check and write with session deletion.
+func (s *Server) storeUpload(ctx context.Context, req contract.AssetPutRequest) (*contract.AssetRecord, error) {
+	defer contract.LockSession(req.SessionID)()
+	// Session deletion may have finished while the body was being read.
+	if s.store != nil {
+		session, err := s.store.GetSession(ctx, req.SessionID)
+		// Never store bytes after the owner has lost the session.
+		if err != nil || session == nil || session.UserID != req.UserID {
+			return nil, fmt.Errorf("session unavailable")
+		}
+	}
+	rec, err := s.assets.Put(ctx, req)
+	// Only legacy stores without owner enumeration need a durable list of uploaded IDs.
+	_, native := s.assets.(contract.SessionAssetCleaner)
+	if err != nil || native || s.store == nil {
+		return rec, err
+	}
+	ids, err := s.uploadIDs(ctx, req.SessionID)
+	// Record a new ID only if all earlier uploads can still be accounted for.
+	if err == nil {
+		err = s.store.PutJournal(ctx, req.SessionID, uploadJournalKey, append(ids, rec.ID))
+	}
+	// Roll back untracked uploads when journal persistence fails.
+	if err != nil {
+		_ = s.assets.Delete(context.WithoutCancel(ctx), rec.ID)
+		return nil, fmt.Errorf("could not record session upload")
+	}
+	return rec, nil
+}
+
+const uploadJournalKey = "_harnest.uploads"
+
+// uploadIDs decodes the legacy-store fallback across memory and JSON journal backends.
+func (s *Server) uploadIDs(ctx context.Context, sessionID string) ([]string, error) {
+	value, found, err := s.store.GetJournal(ctx, sessionID, uploadJournalKey)
+	// The first upload has no previous journal entry.
+	if err != nil || !found {
+		return nil, err
+	}
+	raw, err := json.Marshal(value)
+	// Invalid entries must never silently discard earlier asset IDs.
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	err = json.Unmarshal(raw, &ids)
+	return ids, err
+}
+
+// cleanupSessionAssets deletes by owner, retaining the session for retry on failure.
+func (s *Server) cleanupSessionAssets(ctx context.Context, sessionID, userID string) error {
+	// No asset store means no uploads to reclaim.
+	if s.assets == nil {
+		return nil
+	}
+	// Native stores own membership and include uploads from previous processes.
+	if cleaner, ok := s.assets.(contract.SessionAssetCleaner); ok {
+		return cleaner.DeleteSessionAssets(ctx, sessionID, userID)
+	}
+	ids, err := s.uploadIDs(ctx, sessionID)
+	// Do not acknowledge deletion without reading the complete membership list.
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		rec, err := s.assets.Get(ctx, id)
+		// Keep the journal available if the backend is temporarily unavailable.
+		if err != nil {
+			return err
+		}
+		// Ignore individually deleted or reassigned IDs.
+		if rec.OwnedBy(sessionID, userID) {
+			// Retrying is safe because already deleted IDs are absent.
+			if err := s.assets.Delete(ctx, id); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // uploadFilename accepts the existing raw header and RFC 5987 filenames from browser uploads.

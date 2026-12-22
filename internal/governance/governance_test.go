@@ -3,6 +3,7 @@ package governance
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,63 @@ import (
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/contract"
 )
+
+// TestComposedPatternsRoundTrip preserves every provider, model and tool constraint in compiled IR.
+func TestComposedPatternsRoundTrip(t *testing.T) {
+	var spec agentir.GovernanceRuntimeSpec
+	for _, p := range [][3]string{{"open*", "gpt-*", "read_*"}, {"*ai", "*-4?", "*_csv"}, {"openai", "gpt-4o", "read_csv"}} {
+		spec.Tools = mergeToolGovernance(spec.Tools, &agentir.ToolGovernanceSpec{Allow: []string{p[2]}})
+		spec.Models = mergeModelGovernance(spec.Models, &agentir.ModelGovernanceSpec{AllowedProviders: []string{p[0]}, AllowedModels: []string{p[1]}})
+	}
+	raw, err := json.Marshal(spec)
+	var restored agentir.GovernanceRuntimeSpec
+	// Compile and load the composite instead of testing only its in-memory representation.
+	if err != nil || json.Unmarshal(raw, &restored) != nil {
+		t.Fatalf("invalid governance IR: %v", err)
+	}
+	e := NewEvaluator(&restored)
+	// All three contributors permit exactly this combination.
+	if e.CheckModel("openai", "gpt-4o", "").Decision != DecisionAllow || e.CheckTool("read_csv").Decision != DecisionAllow {
+		t.Fatal("intersection lost a shared match")
+	}
+	for _, pair := range [][2]string{{"otherai", "gpt-4o"}, {"openai", "gpt-4x"}, {"openai", "gpt-5"}} {
+		// Matching only a subset of contributing rules must remain insufficient.
+		if e.CheckModel(pair[0], pair[1], "").Decision != DecisionDeny {
+			t.Errorf("accepted %v", pair)
+		}
+	}
+	// The flat tool list cannot override the remaining pattern groups.
+	if e.CheckTool("read_pdf").Decision != DecisionDeny || e.CheckTool("write_csv").Decision != DecisionDeny {
+		t.Fatal("composition widened tool access")
+	}
+}
+
+// TestBridgeUsageLifetime prevents preflight or terminal hooks from retaining run counters.
+func TestBridgeUsageLifetime(t *testing.T) {
+	cap := 12
+	e := NewEvaluator(&agentir.GovernanceRuntimeSpec{Models: &agentir.ModelGovernanceSpec{TokenPolicy: &agentir.TokenPolicySpec{MaxTotalTokens: &cap}}})
+	hooks := e.AsHookExecutor()
+	for _, phase := range []string{contract.PhaseAfterInvoke, contract.PhaseOnError} {
+		e.CheckModel("openai", "gpt-4o", "r")
+		// Checking permissions alone must never allocate a run counter.
+		if len(e.usage) != 0 {
+			t.Fatal("empty usage retained")
+		}
+		req := contract.HookRequest{Phase: contract.PhaseAfterModel, InvocationID: "r", Payload: map[string]any{"input_tokens": 6, "output_tokens": 2}}
+		for i := range 2 {
+			resp, err := hooks.RunPhase(context.Background(), req)
+			// The strict cap is crossed on exactly the second response.
+			if err != nil || (resp.Error != "") != (i == 1) {
+				t.Fatalf("step %d unexpected usage decision: %s %v", i, resp.Error, err)
+			}
+		}
+		_, err := hooks.RunPhase(context.Background(), contract.HookRequest{Phase: phase, InvocationID: "r"})
+		// A reused run ID must never inherit usage from a completed or failed run.
+		if err != nil || len(e.usage) != 0 {
+			t.Errorf("usage survived %s: %v", phase, err)
+		}
+	}
+}
 
 // writeTestFile writes content to path creating parent directories as needed.
 func writeTestFile(t *testing.T, path, content string, mode os.FileMode) {

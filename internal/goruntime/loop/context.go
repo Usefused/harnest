@@ -246,6 +246,8 @@ func prepareChatInput(ctx context.Context, cfg Config, req *contract.RunRequest)
 
 // initialSessionHistory separates invocation-only model content from the two checkpointable windows.
 type initialSessionHistory struct {
+	base          *contract.SessionRecord
+	start         int
 	promptHistory []contract.Message
 	modelContent  map[int][]contract.ContentPart
 	transcript    []contract.Message
@@ -273,6 +275,7 @@ func loadInitialHistory(ctx context.Context, cfg Config, req contract.RunRequest
 		cleanStored := sanitizeDanglingToolCalls(rec.Messages)
 		// Filter stored legacy media before selecting the prompt or saving a new checkpoint.
 		out.transcript = historyMessages(cleanStored)
+		out.base, out.start = rec, len(out.transcript)
 		out.promptHistory = selectHistory(out.transcript, cfg.Agent.History)
 	}
 	// Direct callers may also supply typed media outside the HTTP chat envelope.
@@ -348,70 +351,66 @@ func (st *turnState) modelMessages(cfg Config) []contract.Message {
 	return append(earlier, msgs[first:]...)
 }
 
-// sanitizeDanglingToolCalls removes unanswered assistant tool_call messages so future LLM requests stay valid.
+// sanitizeDanglingToolCalls drops incomplete exchanges, including orphan results from earlier sessions.
 func sanitizeDanglingToolCalls(msgs []contract.Message) []contract.Message {
-	// Return early when stored history is empty.
-	if len(msgs) == 0 {
-		return nil
-	}
-	out := make([]contract.Message, 0, len(msgs))
-	for i := 0; i < len(msgs); i++ {
-		msg := msgs[i]
-		callIDs := assistantToolCallIDs(msg)
-		// Preserve non-tool-call messages verbatim.
-		if len(callIDs) == 0 {
-			out = append(out, msg)
-			continue
+	var out []contract.Message
+	// Consume each assistant call and all its adjacent results in a single pass.
+	for i := 0; i < len(msgs); {
+		next, valid := exchangeEnd(msgs, i)
+		// Never forward only one side of a tool exchange.
+		if valid {
+			out = append(out, msgs[i:next]...)
 		}
-		endIdx := collectAnsweredToolSpan(msgs, i+1, callIDs)
-		// Drop the assistant tool_call turn when its tool results were never persisted.
-		if endIdx < 0 {
-			continue
-		}
-		out = append(out, msgs[i:endIdx]...)
-		i = endIdx - 1
+		i = next
 	}
 	return out
 }
 
-// assistantToolCallIDs extracts all tool call IDs declared in an assistant message.
-func assistantToolCallIDs(msg contract.Message) map[string]bool {
-	// Only assistant turns can initiate tool calls.
+// exchangeEnd identifies an indivisible message or a complete assistant/tool result group.
+func exchangeEnd(msgs []contract.Message, i int) (int, bool) {
+	pending, valid := assistantToolCallIDs(msgs[i])
+	// Ordinary messages stand alone. Stray results cannot begin a new exchange.
+	if len(pending) == 0 {
+		return i + 1, valid && msgs[i].Role != "tool"
+	}
+	j := i + 1
+	// Consume the whole span even on failure to avoid retaining orphaned results.
+	for j < len(msgs) && msgs[j].Role == "tool" {
+		id := msgs[j].ToolCallID
+		// Duplicate and unrelated replies cannot fulfill an outstanding call.
+		if !pending[id] {
+			valid = false
+		}
+		delete(pending, id)
+		j++
+	}
+	return j, valid && len(pending) == 0
+}
+
+// assistantToolCallIDs requires a distinct nonempty ID for every declared call.
+func assistantToolCallIDs(msg contract.Message) (map[string]bool, bool) {
+	// Only assistant turns can initiate a group.
 	if msg.Role != "assistant" {
-		return nil
+		return nil, true
 	}
 	var ids map[string]bool
 	for _, p := range msg.Content {
-		if p.Type != "tool_call" || p.Data == nil {
+		// Accompanying text does not need a result.
+		if p.Type != "tool_call" {
 			continue
 		}
 		id, _ := p.Data["id"].(string)
-		if id == "" {
-			continue
+		// No result can unambiguously satisfy a missing or repeated identifier.
+		if id == "" || ids[id] {
+			return ids, false
 		}
+		// Plain assistant replies do not allocate a call set.
 		if ids == nil {
 			ids = make(map[string]bool)
 		}
 		ids[id] = true
 	}
-	return ids
-}
-
-// collectAnsweredToolSpan advances past contiguous tool messages and returns the end index if all IDs matched.
-func collectAnsweredToolSpan(msgs []contract.Message, start int, needed map[string]bool) int {
-	matched := 0
-	j := start
-	for j < len(msgs) && msgs[j].Role == "tool" {
-		if needed[msgs[j].ToolCallID] {
-			matched++
-		}
-		j++
-	}
-	// Require every tool call ID in the assistant turn to have a matching tool response.
-	if matched < len(needed) {
-		return -1
-	}
-	return j
+	return ids, true
 }
 
 // loadSessionRecord fetches the stored session when both Store and SessionID are available.
@@ -434,12 +433,19 @@ func selectHistory(stored []contract.Message, mode string) []contract.Message {
 	}
 }
 
-// alignSplitBeforeTool walks backward so a retained suffix never starts with a role="tool" message.
+// alignSplitBeforeTool moves a compaction boundary to the start of any crossing exchange.
 func alignSplitBeforeTool(msgs []contract.Message, split int) int {
-	for split > 0 && msgs[split].Role == "tool" {
-		split--
+	start := 0
+	// Advance only by the same complete spans used for validation and budget trimming.
+	for start < split {
+		end, _ := exchangeEnd(msgs, start)
+		// Keep a crossing call and all of its results in the recent tail.
+		if end > split {
+			break
+		}
+		start = end
 	}
-	return split
+	return start
 }
 
 // inputToMessage converts an arbitrary RunRequest.Input payload into a user Message.

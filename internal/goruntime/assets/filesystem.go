@@ -156,12 +156,10 @@ func (s *FilesystemAssetStore) Get(_ context.Context, assetID string) (*contract
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	metaRaw, err := os.ReadFile(metaPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read asset metadata %q: %w", assetID, err)
+	meta, err := readAssetMetaFile(metaPath, assetID)
+	// A missing sidecar makes the blob unavailable.
+	if err != nil || meta == nil {
+		return nil, err
 	}
 	data, err := os.ReadFile(dataPath)
 	if errors.Is(err, os.ErrNotExist) {
@@ -170,52 +168,45 @@ func (s *FilesystemAssetStore) Get(_ context.Context, assetID string) (*contract
 	if err != nil {
 		return nil, fmt.Errorf("read asset blob %q: %w", assetID, err)
 	}
-	var meta assetMeta
-	if err := json.Unmarshal(metaRaw, &meta); err != nil {
-		return nil, fmt.Errorf("decode asset metadata %q: %w", assetID, err)
-	}
-	return &contract.AssetRecord{
-		ID:        meta.ID,
-		SessionID: meta.SessionID,
-		UserID:    meta.UserID,
-		Filename:  meta.Filename,
-		MimeType:  meta.MimeType,
-		SizeBytes: int64(len(data)),
-		Data:      data,
-		Transient: meta.Transient,
-		CreatedAt: meta.CreatedAt,
-	}, nil
+	rec := meta.record()
+	rec.Data, rec.SizeBytes = data, int64(len(data))
+	return rec, nil
 }
 
-// Stat reads asset metadata JSON without loading the binary blob from disk, returning nil, nil when absent.
+// Stat reads ownership and version metadata without loading the binary blob.
 func (s *FilesystemAssetStore) Stat(_ context.Context, assetID string) (*contract.AssetRecord, error) {
-	_, metaPath, err := s.assetPaths(assetID)
+	dataPath, metaPath, err := s.assetPaths(assetID)
+	// Validate paths before probing the filesystem.
 	if err != nil {
 		return nil, err
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	metaRaw, err := os.ReadFile(metaPath)
+	meta, err := readAssetMetaFile(metaPath, assetID)
+	// A missing sidecar makes the blob unavailable.
+	if err != nil || meta == nil {
+		return nil, err
+	}
+	info, err := os.Stat(dataPath)
+	// A partial delete must invalidate any cached pages immediately.
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
+	// Report inaccessible blobs as storage failures.
 	if err != nil {
-		return nil, fmt.Errorf("read asset metadata %q: %w", assetID, err)
+		return nil, err
 	}
-	var meta assetMeta
-	if err := json.Unmarshal(metaRaw, &meta); err != nil {
-		return nil, fmt.Errorf("decode asset metadata %q: %w", assetID, err)
-	}
+	meta.SizeBytes = info.Size()
+	return meta.record(), nil
+}
+
+// record projects the same ownership and version fields for both Get and Stat.
+func (meta *assetMeta) record() *contract.AssetRecord {
 	return &contract.AssetRecord{
-		ID:        meta.ID,
-		SessionID: meta.SessionID,
-		UserID:    meta.UserID,
-		Filename:  meta.Filename,
-		MimeType:  meta.MimeType,
-		SizeBytes: meta.SizeBytes,
-		Transient: meta.Transient,
-		CreatedAt: meta.CreatedAt,
-	}, nil
+		ID: meta.ID, SessionID: meta.SessionID, UserID: meta.UserID,
+		Filename: meta.Filename, MimeType: meta.MimeType, SizeBytes: meta.SizeBytes,
+		Transient: meta.Transient, CreatedAt: meta.CreatedAt,
+	}
 }
 
 // URL returns the canonical session-scoped download path for an existing asset on disk.
@@ -252,15 +243,13 @@ func (s *FilesystemAssetStore) removeAssetFilesLocked(assetID, dataPath, metaPat
 	if err := os.Remove(dataPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove asset blob %q: %w", assetID, err)
 	}
+	// Reclaim quota as soon as the bytes are gone, even if metadata cleanup needs a retry.
+	s.total = max(0, s.total-existing)
+	s.leases.forgetAsset(assetID)
+	// Keep an undeletable sidecar discoverable for the next cleanup attempt.
 	if err := os.Remove(metaPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove asset metadata %q: %w", assetID, err)
 	}
-	// Never let quota tracking drift negative if files were removed externally.
-	s.total -= existing
-	if s.total < 0 {
-		s.total = 0
-	}
-	s.leases.forgetAsset(assetID)
 	return nil
 }
 

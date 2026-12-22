@@ -266,7 +266,7 @@ func (s *Server) executeA2ASend(ctx context.Context, w http.ResponseWriter, r *h
 
 	taskID := extractA2ATaskID(params)
 	sessID := extractA2ASessionID(params, taskID)
-	priorCount, ok := s.checkSessionAccess(w, r, sessID, principal)
+	prior, ok := s.checkSessionAccess(w, r, sessID, principal)
 	// checkSessionAccess already wrote the 404/500 HTTP error; skip writing a second body.
 	if !ok {
 		return nil, &a2aRPCError{code: -32001, http: http.StatusNotFound, message: "session not found"}
@@ -274,7 +274,7 @@ func (s *Server) executeA2ASend(ctx context.Context, w http.ResponseWriter, r *h
 	inputText, inputData := extractA2AInput(params)
 	// Honor A2A v1.0 returnImmediately by returning a submitted task while finishing execution asynchronously.
 	if extractA2AReturnImmediately(params) {
-		return s.submitA2ATaskAsync(ctx, principal, taskID, sessID, inputText, inputData, priorCount, emit), nil
+		return s.submitA2ATaskAsync(ctx, principal, taskID, sessID, inputText, inputData, prior, emit), nil
 	}
 	runCtx, cancelRun := context.WithCancel(ctx)
 	runCtx, cancelTimeout := s.withRequestTimeout(runCtx)
@@ -290,7 +290,7 @@ func (s *Server) executeA2ASend(ctx context.Context, w http.ResponseWriter, r *h
 		s.traces.finish(taskID, "failed", nil, err.Error())
 		return nil, &a2aRPCError{code: -32000, http: http.StatusInternalServerError, message: err.Error()}
 	}
-	return s.persistA2ATaskResult(runCtx, principal, taskID, sessID, inputText, res, priorCount), nil
+	return s.persistA2ATaskResult(runCtx, principal, taskID, sessID, inputText, res, prior), nil
 }
 
 // extractA2AReturnImmediately reads returnImmediately from top-level params or params.configuration.
@@ -303,7 +303,7 @@ func extractA2AReturnImmediately(params map[string]any) bool {
 }
 
 // submitA2ATaskAsync persists a submitted task immediately and executes the turn in a detached goroutine.
-func (s *Server) submitA2ATaskAsync(ctx context.Context, principal contract.Principal, taskID, sessID, inputText string, inputData map[string]any, priorCount int, emit contract.EmitFunc) map[string]any {
+func (s *Server) submitA2ATaskAsync(ctx context.Context, principal contract.Principal, taskID, sessID, inputText string, inputData map[string]any, prior *contract.SessionRecord, emit contract.EmitFunc) map[string]any {
 	submitted := buildA2ASubmittedTask(taskID, sessID)
 	_ = s.durability.SaveA2ATask(ctx, contract.A2ATaskRecord{
 		ID:        taskID,
@@ -314,12 +314,12 @@ func (s *Server) submitA2ATaskAsync(ctx context.Context, principal contract.Prin
 		UpdatedAt: time.Now().UTC(),
 	})
 	bgCtx := context.WithoutCancel(ctx)
-	go s.runA2ATaskBackground(bgCtx, principal, taskID, sessID, inputText, inputData, priorCount, emit)
+	go s.runA2ATaskBackground(bgCtx, principal, taskID, sessID, inputText, inputData, prior, emit)
 	return submitted
 }
 
 // runA2ATaskBackground finishes an asynchronous returnImmediately turn and updates the stored A2A task record.
-func (s *Server) runA2ATaskBackground(bgCtx context.Context, principal contract.Principal, taskID, sessID, inputText string, inputData map[string]any, priorCount int, emit contract.EmitFunc) {
+func (s *Server) runA2ATaskBackground(bgCtx context.Context, principal contract.Principal, taskID, sessID, inputText string, inputData map[string]any, prior *contract.SessionRecord, emit contract.EmitFunc) {
 	runCtx, cancelRun := context.WithCancel(bgCtx)
 	runCtx, cancelTimeout := s.withRequestTimeout(runCtx)
 	defer cancelTimeout()
@@ -333,10 +333,10 @@ func (s *Server) runA2ATaskBackground(bgCtx context.Context, principal contract.
 	if err != nil {
 		s.traces.finish(taskID, "failed", nil, err.Error())
 		failRes := contract.RunResult{Status: contract.StatusFailed, ErrorMessage: err.Error()}
-		_ = s.persistA2ATaskResult(runCtx, principal, taskID, sessID, inputText, failRes, priorCount)
+		_ = s.persistA2ATaskResult(runCtx, principal, taskID, sessID, inputText, failRes, prior)
 		return
 	}
-	_ = s.persistA2ATaskResult(runCtx, principal, taskID, sessID, inputText, res, priorCount)
+	_ = s.persistA2ATaskResult(runCtx, principal, taskID, sessID, inputText, res, prior)
 }
 
 // buildA2ASubmittedTask formats an initial A2A v1.0 submitted task envelope for returnImmediately responses.
@@ -355,8 +355,8 @@ func buildA2ASubmittedTask(taskID, contextID string) map[string]any {
 }
 
 // persistA2ATaskResult persists turn messages, optional continuations, traces, and the formatted A2A task record.
-func (s *Server) persistA2ATaskResult(ctx context.Context, principal contract.Principal, taskID, sessID, inputText string, res contract.RunResult, priorCount int) map[string]any {
-	s.persistTurnMessages(ctx, principal, sessID, inputText, res, priorCount)
+func (s *Server) persistA2ATaskResult(ctx context.Context, principal contract.Principal, taskID, sessID, inputText string, res contract.RunResult, prior *contract.SessionRecord) map[string]any {
+	s.persistTurnMessages(ctx, principal, sessID, inputText, res, prior)
 	s.maybeSaveA2AContinuation(ctx, taskID, sessID, principal.UserID, res)
 	task := buildA2ATask(taskID, sessID, res)
 	state := extractA2ATaskState(task)

@@ -67,7 +67,7 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		writeErrorJSON(w, http.StatusBadRequest, "Invalid response request")
 		return
 	}
-	priorCount, ok := s.checkSessionAccess(w, r, req.SessionID, principal)
+	prior, ok := s.checkSessionAccess(w, r, req.SessionID, principal)
 	// Abort if the session belongs to another principal.
 	if !ok {
 		return
@@ -89,10 +89,10 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	defer release()
 	// Route streaming requests through the incremental SSE encoder.
 	if req.Stream {
-		s.serveResponseSSE(w, r, principal, req, priorCount)
+		s.serveResponseSSE(w, r, principal, req, prior)
 		return
 	}
-	s.serveResponseJSON(w, r, principal, req, priorCount)
+	s.serveResponseJSON(w, r, principal, req, prior)
 }
 
 // parseResponseRequest validates the strict ResponseRequest envelope {input, sessionId, stream, metadata}.
@@ -247,7 +247,7 @@ func normalizeMetaWithTrace(ctx context.Context, src map[string]any) map[string]
 }
 
 // serveResponseJSON executes a synchronous turn and writes the v0.5.1 JSON receipt or transport failure.
-func (s *Server) serveResponseJSON(w http.ResponseWriter, r *http.Request, principal contract.Principal, req parsedResponseReq, priorCount int) {
+func (s *Server) serveResponseJSON(w http.ResponseWriter, r *http.Request, principal contract.Principal, req parsedResponseReq, prior *contract.SessionRecord) {
 	runCtx, cancelRun := context.WithCancel(r.Context())
 	runCtx, cancelTimeout := s.withRequestTimeout(runCtx)
 	defer cancelTimeout()
@@ -272,7 +272,7 @@ func (s *Server) serveResponseJSON(w http.ResponseWriter, r *http.Request, princ
 		failure.write(w)
 		return
 	}
-	s.finalizeResponseTurnWithObservations(runCtx, principal, req, res, priorCount, rec.observations)
+	s.finalizeResponseTurnWithObservations(runCtx, principal, req, res, prior, rec.observations)
 	wire := s.buildResponseJSONWithOutput(runCtx, req.RunID, req.SessionID, principal.UserID, req.Metadata, res, rec.output)
 	status := statusFromWire(wire)
 	rec.appendTerminal(res, wire)
@@ -282,7 +282,7 @@ func (s *Server) serveResponseJSON(w http.ResponseWriter, r *http.Request, princ
 }
 
 // serveResponseSSE streams response.created, incremental frames, and the terminal frame as text/event-stream.
-func (s *Server) serveResponseSSE(w http.ResponseWriter, r *http.Request, principal contract.Principal, req parsedResponseReq, priorCount int) {
+func (s *Server) serveResponseSSE(w http.ResponseWriter, r *http.Request, principal contract.Principal, req parsedResponseReq, prior *contract.SessionRecord) {
 	flusher, _ := w.(http.Flusher)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -322,7 +322,7 @@ func (s *Server) serveResponseSSE(w http.ResponseWriter, r *http.Request, princi
 		})
 		return
 	}
-	s.finalizeResponseTurnWithObservations(runCtx, principal, req, res, priorCount, rec.observations)
+	s.finalizeResponseTurnWithObservations(runCtx, principal, req, res, prior, rec.observations)
 	s.emitTerminalFrames(runCtx, rec, principal.UserID, res)
 }
 
@@ -514,21 +514,27 @@ func (s *Server) ensureAutoSessionForTurn(w http.ResponseWriter, r *http.Request
 }
 
 // finalizeResponseTurn persists transcript messages, client-supplied state, or resume deltas and triggers online evaluation hooks.
-func (s *Server) finalizeResponseTurn(ctx context.Context, principal contract.Principal, req parsedResponseReq, res contract.RunResult, priorCount int) {
-	s.finalizeResponseTurnWithObservations(ctx, principal, req, res, priorCount, nil)
+func (s *Server) finalizeResponseTurn(ctx context.Context, principal contract.Principal, req parsedResponseReq, res contract.RunResult, prior *contract.SessionRecord) {
+	s.finalizeResponseTurnWithObservations(ctx, principal, req, res, prior, nil)
 }
 
 // finalizeResponseTurnWithObservations persists turn messages, browser-supplied req.State, and runs online evals with tool observations.
-func (s *Server) finalizeResponseTurnWithObservations(ctx context.Context, principal contract.Principal, req parsedResponseReq, res contract.RunResult, priorCount int, observations []evals.ToolObservation) {
-	// Persist messages for runnables (such as external loops or unit-only graphs) that do not write transcripts.
-	if req.ContinuationID == "" {
-		s.persistTurnMessages(ctx, principal, req.SessionID, req.Input, res, priorCount)
-	} else {
-		s.persistResumeStateDelta(ctx, principal.UserID, req.SessionID, res.StateDelta)
-	}
-	// Persist stripped browser-supplied AG-UI state so subsequent thread turns observe it.
-	if len(req.State) > 0 {
-		s.persistResumeStateDelta(ctx, principal.UserID, req.SessionID, s.stripClientState(req.State))
+func (s *Server) finalizeResponseTurnWithObservations(ctx context.Context, principal contract.Principal, req parsedResponseReq, res contract.RunResult, prior *contract.SessionRecord, observations []evals.ToolObservation) {
+	// Native commits already include browser input state and tool deltas.
+	if !res.SessionHandled {
+		// Resume state is a private checkpoint, never a browser state delta.
+		if req.ContinuationID != "" {
+			s.persistResumeStateDelta(ctx, principal.UserID, req.SessionID, res.StateDelta)
+		} else {
+			// Apply browser state and output deltas in a single fallback commit.
+			state := nonNilMapCopy(s.stripClientState(req.State))
+			for key, value := range res.StateDelta {
+				state[key] = value
+			}
+			fallback := res
+			fallback.StateDelta = state
+			s.persistTurnMessages(ctx, principal, req.SessionID, req.Input, fallback, prior)
+		}
 	}
 	s.maybeRunOnlineEvalWithObservations(ctx, principal, req.RunID, req.SessionID, req.Input, res, observations)
 }
@@ -539,17 +545,31 @@ func (s *Server) persistResumeStateDelta(ctx context.Context, userID, sessID str
 	if s.store == nil || sessID == "" || len(delta) == 0 {
 		return
 	}
-	rec, err := s.store.GetSession(ctx, sessID)
-	// Ignore best-effort state persistence when session read fails.
-	if err != nil {
-		return
+	_, _ = s.mergeSessionDelta(ctx, sessID, userID, nil, delta)
+}
+
+// mergeSessionDelta applies PATCH and external resume state to the current owned revision.
+func (s *Server) mergeSessionDelta(ctx context.Context, sessID, userID string, base *contract.SessionRecord, delta map[string]any) (*contract.SessionRecord, error) {
+	var saved *contract.SessionRecord
+	// Never recreate a deleted session from a patch or continuation.
+	err := contract.UpdateSession(ctx, s.store, sessID, func(rec *contract.SessionRecord) (*contract.SessionRecord, error) {
+		// A stale patch cannot change the replacement session even under the same owner.
+		if rec == nil || !contract.SameSession(base, rec, userID) {
+			saved = nil
+			return nil, nil
+		}
+		rec = normalizeSessionForTurn(rec, sessID, userID)
+		for k, v := range delta {
+			rec.State[k] = v
+		}
+		saved = rec
+		return rec, nil
+	})
+	// Update wire metadata only after a successful commit.
+	if err == nil && saved != nil {
+		s.sessionsMeta.touch(sessID)
 	}
-	rec = normalizeSessionForTurn(rec, sessID, userID)
-	for k, v := range delta {
-		rec.State[k] = v
-	}
-	s.sessionsMeta.touch(sessID)
-	_ = s.store.PutSession(ctx, rec)
+	return saved, err
 }
 
 // turnFailure describes a v0.5.1 transport failure for a turn that produced no public receipt.

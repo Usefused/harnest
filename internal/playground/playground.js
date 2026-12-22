@@ -1464,6 +1464,7 @@ function stopTracePolling() {
   runtime.traceTimer = null;
 }
 
+/** Require a terminal response from the selected transport before declaring success. */
 async function sendResponse(input) {
   const sessionId = await ensureSession();
   if (runtime.transport === "agui") return harnestAgui.run(sessionId, input);
@@ -1473,8 +1474,21 @@ async function sendResponse(input) {
     method: "POST",
     body: JSON.stringify({ input, sessionId, stream }),
   });
-  if (stream) await consumeSse(response);
-  else renderCompleted(await response.json());
+  // A clean HTTP EOF can still interrupt a response between two complete frames.
+  if (stream) {
+    let completed = false;
+    /** Record terminal delivery after the normal renderer accepts the frame. */
+    function receive(frame) {
+      handleStreamFrame(frame);
+      // Pending actions also arrive in a response.completed frame.
+      if (frame.type === "response.completed") completed = true;
+    }
+    await consumeSse(response, receive);
+    // Leave partial text visible and route the failure through the standard retry UI.
+    if (!completed) throw new Error("Stream ended before the response completed. The answer may be incomplete.");
+    return;
+  }
+  renderCompleted(await response.json());
 }
 
 function renderCompleted(response, actionTransport = runtime.transport) {

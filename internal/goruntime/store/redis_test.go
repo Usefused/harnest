@@ -77,6 +77,7 @@ func TestRedisStoreOwnershipReassignment(t *testing.T) {
 	rc := redis.NewClient(&redis.Options{Addr: ln.Addr().String(), Protocol: 2})
 	rs := NewRedisStoreWithClient(rc, "test")
 	defer rs.Close()
+	assertSessionRevisions(t, rs, rs)
 	ctx := context.Background()
 
 	if err := rs.PutSession(ctx, &contract.SessionRecord{ID: "s1", UserID: "alice", State: map[string]any{}}); err != nil {
@@ -150,6 +151,10 @@ func writeMiniRedisReply(conn net.Conn, args []string, mu *sync.Mutex, kv map[st
 	mu.Lock()
 	defer mu.Unlock()
 	switch strings.ToUpper(args[0]) {
+	// Remove the stored value before the stale writer retries.
+	case "DEL":
+		delete(kv, args[1])
+		_, _ = fmt.Fprint(conn, ":1\r\n")
 	case "HELLO", "CLIENT":
 		_, _ = fmt.Fprint(conn, "-ERR unsupported\r\n")
 	case "PING":

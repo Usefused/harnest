@@ -97,7 +97,7 @@ func (e *Evaluator) CheckTool(toolName string) ToolDecision {
 		return dec
 	}
 	// Non-empty allowlists reject any tool that does not match an allowed pattern.
-	if len(tools.Allow) > 0 && !matchesAnyGlob(tools.Allow, toolName) {
+	if !matchesAllGroups(toolName, tools.Allow, tools.AllowGroups) {
 		return ToolDecision{
 			Decision: DecisionDeny,
 			Reason:   fmt.Sprintf("tool %q is not in pack governance allowlist", toolName),
@@ -192,11 +192,22 @@ func (e *Evaluator) checkCumulativeTokens(runID string, addIn, addOut int) Model
 	cur := e.usage[runID]
 	cur.input += addIn
 	cur.output += addOut
-	if runID != "" {
+	// Preflight checks with no new usage must not retain a run ID.
+	if runID != "" && (addIn != 0 || addOut != 0) {
 		e.usage[runID] = cur
 	}
 	e.mu.Unlock()
+	return checkUsageLimits(tp, cur)
+}
+
+// checkUsageLimits applies shared overflow semantics to native and bridge totals.
+func checkUsageLimits(tp *agentir.TokenPolicySpec, cur runTokenUsage) ModelDecision {
+	// A dry-run ceiling is diagnostic, never a hard stop.
+	if tp == nil || tp.DryRun {
+		return ModelDecision{Decision: DecisionAllow}
+	}
 	onExceed := "error"
+	// Use hard enforcement unless the pack explicitly says otherwise.
 	if tp.OnExceed != nil && strings.TrimSpace(*tp.OnExceed) != "" {
 		onExceed = strings.ToLower(strings.TrimSpace(*tp.OnExceed))
 	}
@@ -232,11 +243,11 @@ func CheckModelAllowed(spec *agentir.ModelGovernanceSpec, provider, model string
 		return nil
 	}
 	// Check provider allowlist only when non-empty and caller provided a provider label.
-	if len(spec.AllowedProviders) > 0 && strings.TrimSpace(provider) != "" && !matchesAnyGlob(spec.AllowedProviders, provider) {
+	if strings.TrimSpace(provider) != "" && !matchesAllGroups(provider, spec.AllowedProviders, spec.ProviderGroups) {
 		return fmt.Errorf("provider %q is not allowed by pack governance", provider)
 	}
 	// Check model allowlist only when non-empty and caller provided a model identifier.
-	if len(spec.AllowedModels) > 0 && strings.TrimSpace(model) != "" && !matchesAnyGlob(spec.AllowedModels, model) {
+	if strings.TrimSpace(model) != "" && !matchesAllGroups(model, spec.AllowedModels, spec.ModelGroups) {
 		return fmt.Errorf("model %q is not allowed by pack governance", model)
 	}
 	return nil
@@ -296,7 +307,14 @@ type evaluatorHookExecutor struct {
 // HookCount reports 1 for phases actively evaluated by declarative pack governance.
 func (h *evaluatorHookExecutor) HookCount(phase string) int {
 	switch phase {
-	case contract.PhaseBeforeTool, contract.PhaseBeforeModel, contract.PhaseAfterModel:
+	// Tool-only governance need not delay ordinary streaming answers.
+	case contract.PhaseAfterModel, contract.PhaseAfterInvoke, contract.PhaseOnError:
+		// Only a token policy evaluates usage and needs terminal cleanup.
+		if h.eval.spec.Models == nil || h.eval.spec.Models.TokenPolicy == nil {
+			return 0
+		}
+		return 1
+	case contract.PhaseBeforeTool, contract.PhaseBeforeModel:
 		return 1
 	default:
 		return 0
@@ -312,6 +330,12 @@ func (h *evaluatorHookExecutor) RunPhase(_ context.Context, req contract.HookReq
 		return h.runBeforeModel(req), nil
 	case contract.PhaseAfterModel:
 		return h.runAfterModel(req), nil
+	case contract.PhaseAfterInvoke, contract.PhaseOnError:
+		// External bridges keep per-run usage only until termination.
+		h.eval.mu.Lock()
+		delete(h.eval.usage, req.InvocationID)
+		h.eval.mu.Unlock()
+		return contract.HookResponse{}, nil
 	default:
 		return contract.HookResponse{}, nil
 	}
@@ -363,9 +387,13 @@ func (h *evaluatorHookExecutor) runBeforeModel(req contract.HookRequest) contrac
 
 // runAfterModel records reported token usage and returns an error when hard token caps are exceeded.
 func (h *evaluatorHookExecutor) runAfterModel(req contract.HookRequest) contract.HookResponse {
-	inTok := intField(req.Payload, "input_tokens")
-	outTok := intField(req.Payload, "output_tokens")
-	dec := h.eval.RecordModelUsage(req.InvocationID, inTok, outTok)
+	// Native runs supply checkpointed totals. External bridges report each step separately.
+	var dec ModelDecision
+	if _, native := req.Payload["run_input_tokens"]; native && h.eval.spec.Models != nil {
+		dec = checkUsageLimits(h.eval.spec.Models.TokenPolicy, runTokenUsage{input: intField(req.Payload, "run_input_tokens"), output: intField(req.Payload, "run_output_tokens")})
+	} else {
+		dec = h.eval.RecordModelUsage(req.InvocationID, intField(req.Payload, "input_tokens"), intField(req.Payload, "output_tokens"))
+	}
 	if dec.Decision == DecisionDeny {
 		return contract.HookResponse{
 			Error:   dec.Reason,
@@ -373,6 +401,21 @@ func (h *evaluatorHookExecutor) runAfterModel(req contract.HookRequest) contract
 		}
 	}
 	return contract.HookResponse{}
+}
+
+// matchesAllGroups requires a concrete name to satisfy every contributing pack.
+func matchesAllGroups(name string, primary []string, groups [][]string) bool {
+	// A single pack uses the original flat allowlist representation.
+	if len(primary) > 0 && !matchesAnyGlob(primary, name) {
+		return false
+	}
+	for _, group := range groups {
+		// A match in one pack cannot compensate for a rejection by another.
+		if !matchesAnyGlob(group, name) {
+			return false
+		}
+	}
+	return true
 }
 
 // matchesAnyGlob checks whether name matches any pattern using case-sensitive path.Match semantics.

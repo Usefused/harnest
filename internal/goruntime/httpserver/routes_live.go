@@ -401,7 +401,7 @@ func (s *Server) launchLiveWorker(baseCtx context.Context, lc *liveConn, princip
 
 // runLiveWorker acquires capacity, executes or resumes the turn, and publishes frames or suspension state.
 func (s *Server) runLiveWorker(ctx context.Context, lc *liveConn, turn *liveActiveTurn, principal contract.Principal, emitCreated bool) {
-	priorCount, ok := s.checkLiveSessionAccess(ctx, lc, turn, principal)
+	prior, ok := s.checkLiveSessionAccess(ctx, lc, turn, principal)
 	// Abort when session ownership lookup failed.
 	if !ok {
 		lc.clearFinishedTurn(turn)
@@ -418,36 +418,33 @@ func (s *Server) runLiveWorker(ctx context.Context, lc *liveConn, turn *liveActi
 	}
 	defer release()
 
-	s.executeLiveTurnLocked(ctx, lc, turn, principal, priorCount, emitCreated)
+	s.executeLiveTurnLocked(ctx, lc, turn, principal, prior, emitCreated)
 }
 
 // checkLiveSessionAccess verifies the bound live session still belongs to principal.
-func (s *Server) checkLiveSessionAccess(ctx context.Context, lc *liveConn, turn *liveActiveTurn, principal contract.Principal) (int, bool) {
+func (s *Server) checkLiveSessionAccess(ctx context.Context, lc *liveConn, turn *liveActiveTurn, principal contract.Principal) (*contract.SessionRecord, bool) {
 	req := turn.rec.req
 	// Skip lookup when no SessionStore is configured.
 	if s.store == nil || req.SessionID == "" {
-		return 0, true
+		return nil, true
 	}
 	sess, err := s.store.GetSession(ctx, req.SessionID)
 	// Surface unexpected SessionStore read errors as live error frames.
 	if err != nil {
 		s.emitLiveFailure(ctx, lc, turn, principal.UserID, err.Error())
-		return 0, false
+		return nil, false
 	}
 	// Reject cross-user access attempts cleanly.
 	if sess != nil && sess.UserID != principal.UserID {
 		s.emitLiveFailure(ctx, lc, turn, principal.UserID, "Session not found")
-		return 0, false
+		return nil, false
 	}
-	// Return zero prior messages when the session has none yet.
-	if sess == nil {
-		return 0, true
-	}
-	return len(sess.Messages), true
+	// Keep the creation identity for detecting deletion during the live turn.
+	return sess, true
 }
 
 // executeLiveTurnLocked runs s.executeTurn with turnRecorder and handles completion, suspension, or error.
-func (s *Server) executeLiveTurnLocked(ctx context.Context, lc *liveConn, turn *liveActiveTurn, principal contract.Principal, priorCount int, emitCreated bool) {
+func (s *Server) executeLiveTurnLocked(ctx context.Context, lc *liveConn, turn *liveActiveTurn, principal contract.Principal, prior *contract.SessionRecord, emitCreated bool) {
 	rec := turn.rec
 	req := rec.req
 	// Only this execution owns the media. A later resume sees the safe projection.
@@ -475,7 +472,7 @@ func (s *Server) executeLiveTurnLocked(ctx context.Context, lc *liveConn, turn *
 		lc.clearFinishedTurn(turn)
 		return
 	}
-	s.finalizeResponseTurn(timedCtx, principal, req, res, priorCount)
+	s.finalizeResponseTurn(timedCtx, principal, req, res, prior)
 	s.finishLiveTurnStep(timedCtx, lc, turn, principal.UserID, res)
 }
 

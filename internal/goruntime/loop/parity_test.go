@@ -117,10 +117,11 @@ func TestHookMutationsApplied(t *testing.T) {
 	assertHookMutationsObserved(t, res, mock, seenToolArg)
 }
 
-// assertHookMutationsObserved checks every mutation applied across hook phases.
+// assertHookMutationsObserved requires the final hook to replace both public answer representations.
 func assertHookMutationsObserved(t *testing.T, res contract.RunResult, mock *scriptedLLM, seenToolArg string) {
 	t.Helper()
-	if seenToolArg != "rewritten" || res.Text != "after-model-text" || res.Output.(map[string]any)["final"] != true {
+	// A structured final rewrite must also replace the provisional text.
+	if seenToolArg != "rewritten" || res.Text != `{"final":true}` || res.Output.(map[string]any)["final"] != true {
 		t.Fatalf("unexpected mutated outputs: arg=%q res=%+v", seenToolArg, res)
 	}
 	for _, k := range []string{"bt", "at", "am", "ai"} {

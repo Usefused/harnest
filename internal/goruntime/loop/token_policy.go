@@ -71,18 +71,8 @@ func enforceInputExceed(
 	case "warn":
 		report.Actions = append(report.Actions, "on_exceed_warn")
 		return msgs, tools, report, nil
-	case "truncate":
-		trimmed, dropped := trimMessagesToTokenBudget(msgs, tools, policy.MaxInputTokens)
-		report.DroppedMessages += dropped
-		report.EstimatedInputTokens = estimatePromptTokens(trimmed, tools)
-		report.Actions = append(report.Actions, fmt.Sprintf("on_exceed_truncate:%d", dropped))
-		return trimmed, tools, report, nil
-	case "compact":
-		compacted, dropped := compactMessagesForBudget(msgs, tools, policy.MaxInputTokens, &report.Actions)
-		report.DroppedMessages += dropped
-		report.EstimatedInputTokens = estimatePromptTokens(compacted, tools)
-		report.Actions = append(report.Actions, fmt.Sprintf("on_exceed_compact:%d", dropped))
-		return compacted, tools, report, nil
+	case "truncate", "compact":
+		return reduceToBudget(msgs, tools, policy, report, sessionID)
 	default:
 		return msgs, tools, report, &contract.TokenBudgetExceededError{
 			Kind:      "input",
@@ -94,35 +84,47 @@ func enforceInputExceed(
 	}
 }
 
-// trimMessagesToTokenBudget drops oldest non-system messages until estimated prompt tokens fit within limit.
-func trimMessagesToTokenBudget(msgs []contract.Message, tools []contract.ToolSchema, limit int) ([]contract.Message, int) {
-	prefixLen := leadingSystemCount(msgs)
-	body := msgs[prefixLen:]
-	dropped := 0
-	// Always retain at least the most recent message so the model receives an actionable prompt.
-	for len(body) > 1 && estimatePromptTokens(append(append([]contract.Message(nil), msgs[:prefixLen]...), body...), tools) > limit {
-		body = body[1:]
-		dropped++
+// reduceToBudget trims whole exchanges and rejects a request whose required suffix cannot fit.
+func reduceToBudget(msgs []contract.Message, tools []contract.ToolSchema, policy *contract.TokenPolicy, report contract.TokenReport, sessionID string) ([]contract.Message, []contract.ToolSchema, contract.TokenReport, error) {
+	// Compact mode prefers shortening tool output over removing history.
+	if policy.OnExceed == "compact" {
+		var count int
+		msgs, count = truncateToolResults(msgs, 512, &report.Actions)
+		report.TruncatedToolResults += count
 	}
-	out := make([]contract.Message, 0, prefixLen+len(body))
-	out = append(out, msgs[:prefixLen]...)
-	out = append(out, body...)
-	return out, dropped
+	trimmed, dropped := trimMessagesToTokenBudget(msgs, tools, policy.MaxInputTokens)
+	report.DroppedMessages += dropped
+	report.EstimatedInputTokens = estimatePromptTokens(trimmed, tools)
+	report.Actions = append(report.Actions, fmt.Sprintf("on_exceed_%s:%d", policy.OnExceed, dropped))
+	// The system prefix, tools and active input may exceed the budget on their own.
+	if report.EstimatedInputTokens > policy.MaxInputTokens {
+		return nil, nil, report, &contract.TokenBudgetExceededError{Kind: "input", Limit: policy.MaxInputTokens, Actual: report.EstimatedInputTokens, SessionID: sessionID, Report: report}
+	}
+	return trimmed, tools, report, nil
 }
 
-// compactMessagesForBudget truncates tool outputs first and then trims older non-system turns to fit limit.
-func compactMessagesForBudget(msgs []contract.Message, tools []contract.ToolSchema, limit int, actions *[]string) ([]contract.Message, int) {
-	compacted, _ := truncateToolResults(msgs, 512, actions)
-	if estimatePromptTokens(compacted, tools) <= limit {
-		return compacted, 0
+// trimMessagesToTokenBudget removes whole exchanges without repeatedly copying or recounting the prefix.
+func trimMessagesToTokenBudget(msgs []contract.Message, tools []contract.ToolSchema, limit int) ([]contract.Message, int) {
+	prefix := leadingSystemCount(msgs)
+	start := prefix
+	chars := promptChars(msgs, tools)
+	// Never split the newest exchange or leave a response detached from its call.
+	for start < len(msgs) && (chars+3)/4 > limit {
+		end, _ := exchangeEnd(msgs, start)
+		// Let the caller report an impossible limit instead of dropping the final input.
+		if end == len(msgs) {
+			break
+		}
+		chars -= totalMessageChars(msgs[start:end])
+		start = end
 	}
-	return trimMessagesToTokenBudget(compacted, tools, limit)
+	return append(msgs[:prefix:prefix], msgs[start:]...), start - prefix
 }
 
 // clampModelMaxOutputTokens constrains modelCfg.MaxOutputTokens to policy.MaxOutputTokens before calling upstream LLMs.
 func clampModelMaxOutputTokens(modelCfg *llm.ModelConfig, policy *contract.TokenPolicy) {
 	// Skip clamping when policy or MaxOutputTokens limit is unset.
-	if modelCfg == nil || policy == nil || policy.MaxOutputTokens <= 0 {
+	if modelCfg == nil || policy == nil || policy.DryRun || policy.MaxOutputTokens <= 0 {
 		return
 	}
 	if modelCfg.MaxOutputTokens == nil || *modelCfg.MaxOutputTokens <= 0 || *modelCfg.MaxOutputTokens > policy.MaxOutputTokens {
@@ -132,38 +134,29 @@ func clampModelMaxOutputTokens(modelCfg *llm.ModelConfig, policy *contract.Token
 }
 
 // checkTokenPolicyOutput enforces TokenPolicy.MaxOutputTokens and MaxTotalTokens against reported usage.
-func checkTokenPolicyOutput(policy *contract.TokenPolicy, inputTokens, outputTokens int, sessionID string, report contract.TokenReport) (contract.TokenReport, error) {
+func checkTokenPolicyOutput(policy *contract.TokenPolicy, priorAndInputTokens, outputTokens int, sessionID string, report contract.TokenReport) (contract.TokenReport, error) {
 	// Skip checks entirely when no TokenPolicy is attached.
 	if policy == nil {
 		return report, nil
 	}
-	// Check explicit MaxOutputTokens cap independently of MaxTotalTokens.
-	if policy.MaxOutputTokens > 0 && outputTokens > policy.MaxOutputTokens {
-		report.Exceeded = true
-		report.Actions = append(report.Actions, "max_output_tokens_exceeded")
-		if !policy.DryRun && policy.OnExceed != "warn" {
-			return report, &contract.TokenBudgetExceededError{
-				Kind:      "output",
-				Limit:     policy.MaxOutputTokens,
-				Actual:    outputTokens,
-				SessionID: sessionID,
-				Report:    report,
-			}
-		}
+	// A response has its own output cap and contributes to the full run total.
+	limits := []struct {
+		kind            string
+		actual, maximum int
+	}{
+		{"output", outputTokens, policy.MaxOutputTokens},
+		{"total", priorAndInputTokens + outputTokens, policy.MaxTotalTokens},
 	}
-	// Enforce MaxTotalTokens independently over the input + output token sum.
-	totalTokens := inputTokens + outputTokens
-	if policy.MaxTotalTokens > 0 && totalTokens > policy.MaxTotalTokens {
+	for _, limit := range limits {
+		// Unset and satisfied ceilings do not add an action.
+		if limit.maximum <= 0 || limit.actual <= limit.maximum {
+			continue
+		}
 		report.Exceeded = true
-		report.Actions = append(report.Actions, "max_total_tokens_exceeded")
+		report.Actions = append(report.Actions, "max_"+limit.kind+"_tokens_exceeded")
+		// Diagnostic policies report all crossings without stopping the model loop.
 		if !policy.DryRun && policy.OnExceed != "warn" {
-			return report, &contract.TokenBudgetExceededError{
-				Kind:      "total",
-				Limit:     policy.MaxTotalTokens,
-				Actual:    totalTokens,
-				SessionID: sessionID,
-				Report:    report,
-			}
+			return report, &contract.TokenBudgetExceededError{Kind: limit.kind, Limit: limit.maximum, Actual: limit.actual, SessionID: sessionID, Report: report}
 		}
 	}
 	return report, nil
@@ -294,6 +287,11 @@ func applyRequestTransform(
 
 // estimatePromptTokens approximates token usage for messages and tool schemas using 4 characters per token.
 func estimatePromptTokens(msgs []contract.Message, tools []contract.ToolSchema) int {
+	return (promptChars(msgs, tools) + 3) / 4
+}
+
+// promptChars accounts for the schema overhead once when deciding how many exchanges to retain.
+func promptChars(msgs []contract.Message, tools []contract.ToolSchema) int {
 	chars := totalMessageChars(msgs)
 	for _, t := range tools {
 		chars += len(t.Name) + len(t.Description)
@@ -302,10 +300,7 @@ func estimatePromptTokens(msgs []contract.Message, tools []contract.ToolSchema) 
 			chars += len(raw)
 		}
 	}
-	if chars == 0 {
-		return 0
-	}
-	return (chars + 3) / 4
+	return chars
 }
 
 // cloneMessages makes a copy of message slices and their Content slices so policy edits never mutate transcripts.

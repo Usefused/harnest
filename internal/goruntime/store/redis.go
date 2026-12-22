@@ -167,6 +167,59 @@ func (s *RedisStore) PutSession(ctx context.Context, rec *contract.SessionRecord
 	if err != nil {
 		return err
 	}
+	return s.writeSession(ctx, s.client.TxPipeline(), existing, rec)
+}
+
+// CompareAndSwapSession watches the row through the atomic payload, TTL, and index transaction.
+func (s *RedisStore) CompareAndSwapSession(ctx context.Context, expected, next *contract.SessionRecord) (bool, error) {
+	// Validate the row before deriving the watched Redis key.
+	if next == nil || next.ID == "" {
+		return false, fmt.Errorf("session record and id must be non-empty")
+	}
+	key := s.sessionKey(next.ID)
+	// WATCH rejects a deletion or replacement between the GET and EXEC operations.
+	err := s.client.Watch(ctx, func(tx *redis.Tx) error {
+		raw, err := tx.Get(ctx, key).Bytes()
+		// A missing or changed value is a conflict, not a new session.
+		if err := matchRedisRevision(raw, err, expected); err != nil {
+			return err
+		}
+		return s.writeSession(ctx, tx.TxPipeline(), expected, next)
+	}, key)
+	// The shared commit helper retries the merge only for conflicts.
+	if errors.Is(err, redis.TxFailedErr) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// matchRedisRevision distinguishes missing keys from expired and updated session records.
+func matchRedisRevision(raw []byte, err error, expected *contract.SessionRecord) error {
+	// A new row may only be created against a cache miss.
+	if errors.Is(err, redis.Nil) {
+		if expected == nil {
+			return nil
+		}
+		return redis.TxFailedErr
+	}
+	// Propagate transport errors to the caller.
+	if err != nil {
+		return err
+	}
+	current, err := decodeSessionJSON(raw)
+	// A malformed stored value cannot be safely overwritten.
+	if err != nil {
+		return err
+	}
+	// TTL expiry and another writer both invalidate the observed revision.
+	if expected == nil || !current.CreatedAt.Equal(expected.CreatedAt) || !current.UpdatedAt.Equal(expected.UpdatedAt) || isSessionExpired(current, time.Now().UTC()) {
+		return redis.TxFailedErr
+	}
+	return nil
+}
+
+// writeSession applies the same payload, expiry and owner indexes to ordinary and watched transactions.
+func (s *RedisStore) writeSession(ctx context.Context, pipe redis.Pipeliner, existing, rec *contract.SessionRecord) error {
 	now := time.Now().UTC()
 	var prevCreated time.Time
 	// Preserve original CreatedAt when updating an active session.
@@ -179,7 +232,6 @@ func (s *RedisStore) PutSession(ctx context.Context, rec *contract.SessionRecord
 		return err
 	}
 	ttl := computeRedisTTL(prepared, now)
-	pipe := s.client.TxPipeline()
 	pipe.Set(ctx, s.sessionKey(prepared.ID), raw, ttl)
 	pipe.SAdd(ctx, s.indexKey(""), prepared.ID)
 	s.queueExpiryUpdate(ctx, pipe, prepared)

@@ -277,15 +277,17 @@ type SuspendInfo struct {
 
 // RunResult holds the terminal outcome, accumulated state delta, and usage counts of a turn.
 type RunResult struct {
-	Status       Status         `json:"status"`
-	Text         string         `json:"text,omitempty"`
-	Output       any            `json:"output,omitempty"`
-	StateDelta   map[string]any `json:"state_delta,omitempty"`
-	Suspend      *SuspendInfo   `json:"suspend,omitempty"`
-	ErrorCode    string         `json:"error_code,omitempty"`
-	ErrorMessage string         `json:"error_message,omitempty"`
-	Retryable    bool           `json:"retryable,omitempty"`
-	Metadata     map[string]any `json:"metadata,omitempty"`
+	// SessionHandled prevents a transport from reapplying a native commit after deletion.
+	SessionHandled bool           `json:"-"`
+	Status         Status         `json:"status"`
+	Text           string         `json:"text,omitempty"`
+	Output         any            `json:"output,omitempty"`
+	StateDelta     map[string]any `json:"state_delta,omitempty"`
+	Suspend        *SuspendInfo   `json:"suspend,omitempty"`
+	ErrorCode      string         `json:"error_code,omitempty"`
+	ErrorMessage   string         `json:"error_message,omitempty"`
+	Retryable      bool           `json:"retryable,omitempty"`
+	Metadata       map[string]any `json:"metadata,omitempty"`
 }
 
 // EmitFunc delivers canonical streaming events from a Runnable back to callers.
@@ -768,6 +770,11 @@ type DurabilityStore interface {
 	SaveA2ATask(ctx context.Context, rec A2ATaskRecord) error
 	GetA2ATask(ctx context.Context, taskID string) (*A2ATaskRecord, error)
 	ListA2ATasks(ctx context.Context, userID string, limit, offset int) ([]A2ATaskRecord, error)
+}
+
+// SessionAssetCleaner finds uploads by durable ownership without a separate server index.
+type SessionAssetCleaner interface {
+	DeleteSessionAssets(ctx context.Context, sessionID, userID string) error
 }
 
 // AssetStore persists session-scoped binary/media assets with quota enforcement.

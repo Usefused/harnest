@@ -188,6 +188,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`filesystem.go`](../../internal/goruntime/assets/filesystem.go): Package assets implements a filesystem-backed contract.AssetStore with path-traversal guards, quotas, and leases.
 - [`inspect.go`](../../internal/goruntime/assets/inspect.go): Package assets provides bounded magic-byte inspection, MIME verification, pixel/duration caps, and PDF page counting.
 - [`memory.go`](../../internal/goruntime/assets/memory.go): Package assets implements an in-memory contract.AssetStore with quotas and transient lease tracking.
+- [`session.go`](../../internal/goruntime/assets/session.go): Package assets removes session uploads by authoritative ownership, including after restart.
 
 ### internal/goruntime/connectors/
 
@@ -203,6 +204,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`callbacks_ext.go`](../../internal/goruntime/contract/callbacks_ext.go): File callbacks_ext.go defines additive unit callback companion interfaces without breaking HarnessCallbacks implementors.
 - [`decisions.go`](../../internal/goruntime/contract/decisions.go): File decisions.go defines typed decision request, result, capability, and provider contracts.
 - [`extensions.go`](../../internal/goruntime/contract/extensions.go): File extensions.go defines lifecycle and capability contracts for runtime extensions.
+- [`session.go`](../../internal/goruntime/contract/session.go): Package contract coordinates revision-aware session updates across runtime and transport writers.
 - [`tokens.go`](../../internal/goruntime/contract/tokens.go): File tokens.go defines token budgeting policies, enforcement reports, and budget-exceeded errors.
 - [`types.go`](../../internal/goruntime/contract/types.go): Package contract defines the shared execution interfaces and canonical turn types for the Go native runtime.
 
@@ -309,6 +311,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`csv.go`](../../internal/goruntime/loop/csv.go): Package loop binds the built-in CSV reader to one chat invocation and keeps its results private.
 - [`hooks.go`](../../internal/goruntime/loop/hooks.go): Package loop provides lifecycle hook dispatch, telemetry spans, permission/input guards, and effect application.
 - [`schema.go`](../../internal/goruntime/loop/schema.go): Package loop implements the event-sourced native Harnest turn loop and guardrails.
+- [`session.go`](../../internal/goruntime/loop/session.go): Package loop commits a completed turn against the latest session without replaying inference.
 - [`subagent.go`](../../internal/goruntime/loop/subagent.go): Package loop provides the imperative SubAgentRunner handle with depth limiting and isolated sessions.
 - [`token_policy.go`](../../internal/goruntime/loop/token_policy.go): Package loop implements non-destructive TokenPolicy request reduction, dry-run reporting, and budget enforcement.
 - [`tools.go`](../../internal/goruntime/loop/tools.go): Package loop implements the event-sourced native Harnest turn loop and guardrails.
@@ -366,6 +369,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 ### internal/goruntime/store/
 
 - [`custom.go`](../../internal/goruntime/store/custom.go): Package store provides a registry for named custom storage backends invoked via Call(storeName, method, args).
+- [`expiry.go`](../../internal/goruntime/store/expiry.go): Package store connects lazy session expiry to native asset reclamation.
 - [`factory.go`](../../internal/goruntime/store/factory.go): Package store constructs contract.SessionStore backends with fail-closed validation.
 - [`memory.go`](../../internal/goruntime/store/memory.go): Package store implements contract.SessionStore backends for memory, PostgreSQL, and Redis.
 - [`memory_full.go`](../../internal/goruntime/store/memory_full.go): Package store implements the full long-term MemoryStore contract with scopes, revisions, expiry, substring search, and pagination.

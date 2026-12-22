@@ -14,6 +14,7 @@ import (
 
 // MemoryStore is a concurrency-safe in-memory implementation of contract.SessionStore.
 type MemoryStore struct {
+	expiryCleanup
 	mu       sync.RWMutex
 	sessions map[string]*contract.SessionRecord
 	journal  map[string]map[string]any
@@ -28,7 +29,7 @@ func NewMemoryStore() *MemoryStore {
 }
 
 // GetSession returns a cloned SessionRecord for sessionID, or nil when absent or expired.
-func (s *MemoryStore) GetSession(_ context.Context, sessionID string) (*contract.SessionRecord, error) {
+func (s *MemoryStore) GetSession(ctx context.Context, sessionID string) (*contract.SessionRecord, error) {
 	// Reject blank session IDs so callers do not silently share an empty key.
 	if sessionID == "" {
 		return nil, fmt.Errorf("session_id must be non-empty")
@@ -45,18 +46,18 @@ func (s *MemoryStore) GetSession(_ context.Context, sessionID string) (*contract
 	s.mu.RUnlock()
 	// Evict expired sessions lazily under write lock and report absent (nil, nil).
 	if expired {
-		s.evictIfExpired(sessionID, now)
+		s.evictIfExpired(ctx, sessionID, now)
 		return nil, nil
 	}
 	return cloned, nil
 }
 
 // evictIfExpired removes sessionID and its journal entries if the stored record is still past its ExpiresAt deadline.
-func (s *MemoryStore) evictIfExpired(sessionID string, now time.Time) {
+func (s *MemoryStore) evictIfExpired(ctx context.Context, sessionID string, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Re-check under write lock in case a concurrent PutSession refreshed the TTL.
-	if rec, ok := s.sessions[sessionID]; ok && isSessionExpired(rec, now) {
+	if rec, ok := s.sessions[sessionID]; ok && isSessionExpired(rec, now) && s.reclaim(ctx, rec) == nil {
 		delete(s.sessions, sessionID)
 		delete(s.journal, sessionID)
 	}
@@ -80,6 +81,32 @@ func (s *MemoryStore) PutSession(_ context.Context, rec *contract.SessionRecord)
 	return nil
 }
 
+// CompareAndSwapSession compares timestamps and writes under the same lock as deletion.
+func (s *MemoryStore) CompareAndSwapSession(_ context.Context, expected, next *contract.SessionRecord) (bool, error) {
+	// Only a valid record may select a session lock and revision.
+	if next == nil || next.ID == "" {
+		return false, fmt.Errorf("session record and id must be non-empty")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current := s.sessions[next.ID]
+	// A deleted or newly inserted row invalidates the old snapshot.
+	if (current == nil) != (expected == nil) {
+		return false, nil
+	}
+	now := time.Now().UTC()
+	var created time.Time
+	// Existing records must still be live and unchanged.
+	if current != nil {
+		if !current.UpdatedAt.Equal(expected.UpdatedAt) || !current.CreatedAt.Equal(expected.CreatedAt) || isSessionExpired(current, now) {
+			return false, nil
+		}
+		created = current.CreatedAt
+	}
+	s.sessions[next.ID] = prepareSessionForSave(next, created, now)
+	return true, nil
+}
+
 // DeleteSession removes a session and its associated durable journal entries.
 func (s *MemoryStore) DeleteSession(_ context.Context, sessionID string) error {
 	// Reject blank session IDs consistently across store methods.
@@ -94,7 +121,7 @@ func (s *MemoryStore) DeleteSession(_ context.Context, sessionID string) error {
 }
 
 // ListSessions returns sorted cloned non-expired sessions filtered by userID (or all sessions if userID is empty).
-func (s *MemoryStore) ListSessions(_ context.Context, userID string) ([]*contract.SessionRecord, error) {
+func (s *MemoryStore) ListSessions(ctx context.Context, userID string) ([]*contract.SessionRecord, error) {
 	now := time.Now().UTC()
 	s.mu.RLock()
 	var out []*contract.SessionRecord
@@ -113,7 +140,7 @@ func (s *MemoryStore) ListSessions(_ context.Context, userID string) ([]*contrac
 	}
 	s.mu.RUnlock()
 	for _, id := range expiredIDs {
-		s.evictIfExpired(id, now)
+		s.evictIfExpired(ctx, id, now)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].ID < out[j].ID

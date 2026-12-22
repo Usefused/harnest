@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"harnest.dev/harnest/internal/goruntime/contract"
@@ -46,23 +47,76 @@ type CSVQuery struct {
 	GroupBy   int    `json:"group_by"`
 }
 
-// ReadCSV rechecks ownership and file type on each tool read, including temporary inline uploads.
+// ReadCSV performs one independent selection without retaining private bytes across invocations.
 func ReadCSV(ctx context.Context, store contract.AssetStore, sessionID, userID string, q CSVQuery) (string, error) {
-	rec := ToolFile(ctx, q.AssetID)
-	// Temporary files never need to be copied into persistent session storage.
-	if rec == nil {
-		var err error
-		rec, err = loadAttachment(ctx, store, q.AssetID, sessionID, userID)
-		// Never return backend errors that may reveal other assets or paths.
-		if err != nil {
-			return "", ErrNotFound
+	return (&CSVReader{Store: store}).Read(ctx, sessionID, userID, q)
+}
+
+// CSVReader keeps at most one validated attachment for the lifetime of a single tool binding.
+type CSVReader struct {
+	Store contract.AssetStore
+	mu    sync.Mutex
+	table *csvTable
+}
+
+// Read verifies ownership and version before every page, including temporary inline files.
+func (r *CSVReader) Read(ctx context.Context, sessionID, userID string, q CSVQuery) (string, error) {
+	store := r.Store
+	// Prefer the private invocation store when the ID represents an inline file.
+	if files, _ := ctx.Value(toolFileKey{}).(*MemoryAssetStore); files != nil {
+		if rec, _ := files.Stat(ctx, q.AssetID); rec != nil {
+			store = files
 		}
 	}
-	// Apply the same ownership and type checks if the asset changed after upload validation.
-	if !rec.OwnedBy(sessionID, userID) || !IsCSV(rec.MimeType, rec.Filename) {
-		return "", ErrNotFound
+	table, err := r.load(ctx, store, sessionID, userID, q.AssetID)
+	// Never disclose partial results or backend errors for a missing attachment.
+	if err != nil {
+		return "", err
 	}
-	return q.page(ctx, rec.Data)
+	return table.page(ctx, q)
+}
+
+// load shares the initial validation across concurrent readers of the same immutable version.
+func (r *CSVReader) load(ctx context.Context, store contract.AssetStore, sessionID, userID, id string) (*csvTable, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	// Only stores that support versioned metadata lookups can safely reuse a table.
+	if stat, ok := store.(interface {
+		Stat(context.Context, string) (*contract.AssetRecord, error)
+	}); ok && r.table != nil && r.table.file.ID == id {
+		current, err := stat.Stat(ctx, id)
+		// A removed or reassigned asset immediately loses access to all pages.
+		if err != nil || !current.OwnedBy(sessionID, userID) {
+			r.table = nil
+			return nil, ErrNotFound
+		}
+		// Reject a stale cache entry even for a same-size overwrite.
+		if r.table.matches(current) {
+			return r.table, nil
+		}
+	}
+	rec, err := loadAttachment(ctx, store, id, sessionID, userID)
+	// Arbitrary files cannot become CSV inputs just by changing a tool argument.
+	if err != nil || !IsCSV(rec.MimeType, rec.Filename) {
+		return nil, ErrNotFound
+	}
+	r.table, err = indexCSV(ctx, rec)
+	return r.table, err
+}
+
+// csvTable stores a byte position every page of records, including quoted multiline records.
+type csvTable struct {
+	file    *contract.AssetRecord
+	header  []string
+	offsets []int64
+	rows    int
+}
+
+// matches requires an actual version identifier as well as matching ownership and type.
+func (t *csvTable) matches(rec *contract.AssetRecord) bool {
+	f := t.file
+	return !f.CreatedAt.IsZero() && rec.CreatedAt.Equal(f.CreatedAt) && rec.OwnedBy(f.SessionID, f.UserID) &&
+		rec.SizeBytes == f.SizeBytes && rec.MimeType == f.MimeType && rec.Filename == f.Filename
 }
 
 // csvPage is a model-only projection. TotalRows covers the entire parsed file, including unseen pages.
@@ -109,20 +163,56 @@ func boundedRecords(data []byte) bool {
 	return true
 }
 
-// page validates the entire file so a malformed tail cannot silently corrupt a reported total.
-func (q CSVQuery) page(ctx context.Context, data []byte) (string, error) {
-	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+// indexCSV validates the entire file before any header, page or total can be returned.
+func indexCSV(ctx context.Context, rec *contract.AssetRecord) (*csvTable, error) {
+	data := bytes.TrimPrefix(rec.Data, []byte("\xef\xbb\xbf"))
 	// Exclude binary spreadsheets and invalid encodings even when a filename suggests CSV.
 	if !boundedCSV(data) {
-		return "", errInvalidCSV
+		return nil, errInvalidCSV
 	}
 	reader := csv.NewReader(bytes.NewReader(data))
 	reader.ReuseRecord = true
 	header, err := reader.Read()
-	// Require an actual header and a bounded number of fields before selecting columns.
+	// Even a header-only query requires a well-formed header.
 	if err != nil {
-		return "", errInvalidCSV
+		return nil, errInvalidCSV
 	}
+	table := &csvTable{file: rec, header: append([]string(nil), header...)}
+	for {
+		// Bound the cost of a cancelled call during full-file validation.
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		// Offsets refer to original bytes, including any leading BOM.
+		if table.rows%maxCSVRows == 0 {
+			table.offsets = append(table.offsets, reader.InputOffset()+int64(len(rec.Data)-len(data)))
+		}
+		_, err := reader.Read()
+		// Publish the table only after a clean end of file.
+		if err == io.EOF {
+			return table, nil
+		}
+		// Hide parser diagnostics containing private input.
+		if err != nil {
+			return nil, errInvalidCSV
+		}
+		table.rows++
+	}
+}
+
+// page reads a standalone byte slice with the same validation as uploaded assets.
+func (q CSVQuery) page(ctx context.Context, data []byte) (string, error) {
+	table, err := indexCSV(ctx, &contract.AssetRecord{Data: data})
+	// Never present a valid prefix from a malformed table.
+	if err != nil {
+		return "", err
+	}
+	return table.page(ctx, q)
+}
+
+// page starts projections near their selected offset while aggregates always span the full file.
+func (t *csvTable) page(ctx context.Context, q CSVQuery) (string, error) {
+	header := t.header
 	// Validate the aggregation even on a header-only CSV.
 	if err := q.validateTotals(len(header)); err != nil {
 		return "", err
@@ -135,9 +225,19 @@ func (q CSVQuery) page(ctx context.Context, data []byte) (string, error) {
 	result := csvPage{Columns: columns}
 	// A header-only read discloses names, never sample data.
 	if len(q.Columns) == 0 && q.SumColumn == 0 {
-		result.Headers = append([]string(nil), header...)
+		result.Headers = header
+		result.TotalRows = t.rows
+		return result.encode()
 	}
-	return q.readRows(ctx, reader, result)
+	index := 0
+	// Whole-table aggregates need every record regardless of the requested page.
+	if q.SumColumn == 0 {
+		index = min(q.Offset, t.rows) / maxCSVRows
+	}
+	result.TotalRows = index * maxCSVRows
+	reader := csv.NewReader(bytes.NewReader(t.file.Data[t.offsets[index]:]))
+	reader.ReuseRecord = true
+	return q.readRows(ctx, reader, result, t.rows)
 }
 
 // selectFields projects fields in requested order without matching on potentially sensitive names.
@@ -165,7 +265,7 @@ func (q CSVQuery) selectFields(record []string) ([]string, error) {
 }
 
 // readRows computes totals over the full table while delivering only one bounded page of selected fields.
-func (q CSVQuery) readRows(ctx context.Context, reader *csv.Reader, result csvPage) (string, error) {
+func (q CSVQuery) readRows(ctx context.Context, reader *csv.Reader, result csvPage, totalRows int) (string, error) {
 	var totals csvTotals
 	header, _ := json.Marshal(result)
 	remaining := maxCSVPageBytes - len(header) - 128
@@ -173,16 +273,13 @@ func (q CSVQuery) readRows(ctx context.Context, reader *csv.Reader, result csvPa
 	if remaining < 0 {
 		return "", errors.New("CSV header exceeds the model page limit")
 	}
-	for {
-		// Honor cancellation during scans even after the requested page fills.
+	// Stop once the page is full unless a whole-file total is requested.
+	for result.TotalRows < totalRows && (q.SumColumn != 0 || result.NextOffset == nil) {
+		// Honor cancellation while scanning the selected records.
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
 		record, err := reader.Read()
-		// A clean EOF is the only successful end of a full scan.
-		if err == io.EOF {
-			break
-		}
 		// Parser diagnostics can include details about private input.
 		if err != nil {
 			return "", errInvalidCSV
@@ -198,6 +295,7 @@ func (q CSVQuery) readRows(ctx context.Context, reader *csv.Reader, result csvPa
 			return "", err
 		}
 	}
+	result.TotalRows = totalRows
 	// Only explicit aggregate queries may return numeric summaries and group labels.
 	if q.SumColumn != 0 {
 		totals.publish(&result)
