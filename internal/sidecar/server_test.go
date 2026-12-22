@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -191,53 +192,14 @@ func assertSidecarModelPolicies(t *testing.T, cli *testSidecarClient) {
 	}
 }
 
-// writeTestGovernancePack creates a Pack with declarative rules and a pure-Go hook handling all four policy phases.
+// writeTestGovernancePack builds one Go hook for all four phases before starting the RPC timer.
 func writeTestGovernancePack(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	hookDir := filepath.Join(dir, "hooks")
-	if err := os.MkdirAll(hookDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	hookSrc := `package main
-import (
-	"bufio"
-	"encoding/json"
-	"os"
-)
-func main() {
-	sc := bufio.NewScanner(os.Stdin)
-	for sc.Scan() {
-		var req map[string]any
-		_ = json.Unmarshal(sc.Bytes(), &req)
-		if req["op"] == "describe" {
-			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
-				"v": 1,
-				"describe": map[string]any{"units": []any{map[string]any{"name": "pack_guard", "kind": "hook", "description": "Test guard"}}},
-			})
-			continue
-		}
-		input, _ := req["input"].(map[string]any)
-		phase, _ := input["phase"].(string)
-		out := map[string]any{}
-		switch phase {
-		case "before_tool":
-			out = map[string]any{"payload": map[string]any{"modified_args": map[string]any{"id": "1", "injected": true}}}
-		case "after_tool":
-			out = map[string]any{"rewritten_output": "REDACTED_BY_PACK"}
-		case "before_model":
-			out = map[string]any{"model_override": "gpt-4o-mini", "hide_tools": []string{"delete_db"}}
-		case "after_model":
-			if payload, _ := input["payload"].(map[string]any); payload["text"] == "draft" {
-				out = map[string]any{"rewritten_output": "REWRITTEN_MODEL_TEXT"}
-			}
-		}
-		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"v": 1, "id": req["id"], "done": out})
-	}
-}
-`
-	if err := os.WriteFile(filepath.Join(hookDir, "guard.go"), []byte(hookSrc), 0o644); err != nil {
-		t.Fatal(err)
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", filepath.Join(dir, "guard"), "testdata/guard.go")
+	// Report build failures directly and keep cold compiler startup outside the handshake deadline.
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build sidecar test hook: %v\n%s", err, out)
 	}
 	packYAML := `apiVersion: harnest.dev/pack/v1
 name: sidecar-test-pack
@@ -254,23 +216,21 @@ governance:
     before_tool:
       - id: guard_bt
         kind: go
-        path: hooks/guard.go
+        path: guard
     after_tool:
       - id: guard_at
         kind: go
-        path: hooks/guard.go
+        path: guard
     before_model:
       - id: guard_bm
         kind: go
-        path: hooks/guard.go
+        path: guard
     after_model:
       - id: guard_am
         kind: go
-        path: hooks/guard.go
+        path: guard
 `
-	if err := os.WriteFile(filepath.Join(dir, "pack.yaml"), []byte(packYAML), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	mustWriteSidecarFixture(t, filepath.Join(dir, "pack.yaml"), packYAML)
 	return dir
 }
 

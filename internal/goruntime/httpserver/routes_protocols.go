@@ -577,6 +577,10 @@ func (s *Server) prepareAGUITurn(w http.ResponseWriter, r *http.Request, princip
 	if !ok {
 		return 0, false
 	}
+	// Use the same validated projection for AG-UI messages and direct response requests.
+	if !s.prepareHTTPContent(w, r, principal, req) {
+		return 0, false
+	}
 	// Guard against sending new user input while pending interactions remain unresolved on the thread.
 	if !createOnly && req.ContinuationID == "" && s.hasPendingThreadWait(r.Context(), principal.UserID, req.SessionID) {
 		writeErrorJSON(w, http.StatusConflict, "Resolve every pending interaction before sending new input")

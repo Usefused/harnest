@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"harnest.dev/harnest/internal/goruntime/assets"
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/llm"
 )
@@ -24,7 +25,7 @@ func NewAgent(cfg Config) (*Agent, error) {
 	return &Agent{cfg: cfg}, nil
 }
 
-// Run executes a turn loop from user input through streaming LLM steps and tool invocations.
+// Run binds attachment access to one invocation and executes its streaming model and tool steps.
 func (a *Agent) Run(ctx context.Context, req contract.RunRequest, emit contract.EmitFunc) (contract.RunResult, error) {
 	spanCtx, span := startSpan(ctx, a.cfg.Telemetry, "agent.turn", map[string]any{
 		"agent":      a.cfg.Agent.Name,
@@ -43,6 +44,15 @@ func (a *Agent) Run(ctx context.Context, req contract.RunRequest, emit contract.
 		span.SetAttribute("error_code", res.ErrorCode)
 		return res, nil
 	}
+	// Fail before hooks or history can observe unvalidated inline user media.
+	if err := prepareChatInput(spanCtx, a.cfg, &req); err != nil {
+		return newFailedResult("invalid_input", err.Error(), nil), nil
+	}
+	spanCtx, err := assets.BindToolFiles(spanCtx, &req)
+	// Abort before inference if a tool-only file could not be prepared safely.
+	if err != nil {
+		return newFailedResult("invalid_input", err.Error(), nil), nil
+	}
 	initial, err := loadInitialHistory(spanCtx, a.cfg, req)
 	if err != nil {
 		return a.failWithHook(spanCtx, span, req.RunID, req.SessionID, req.Principal, newFailedResult("session_load_failed", err.Error(), nil), err)
@@ -52,6 +62,8 @@ func (a *Agent) Run(ctx context.Context, req contract.RunRequest, emit contract.
 	if err != nil {
 		return a.failWithHook(spanCtx, span, req.RunID, req.SessionID, req.Principal, newFailedResult("skill_selection_failed", err.Error(), nil), err)
 	}
+	// Bind only this request's CSVs before applying hook restrictions to the tool list.
+	a = a.withCSVReader(st, req.ModelInput)
 	// Run before_invoke after session hydration so hooks see State, ServerState, and Metadata.
 	if res, blocked := a.runBeforeInvoke(spanCtx, st, req.Input); blocked {
 		span.SetAttribute("status", string(res.Status))
@@ -74,7 +86,7 @@ func (a *Agent) Run(ctx context.Context, req contract.RunRequest, emit contract.
 	return res, err
 }
 
-// newTurnState constructs an initialized turnState from RunRequest and hydrated session history.
+// newTurnState initializes safe history and the current invocation's model-only inputs.
 func (a *Agent) newTurnState(ctx context.Context, req contract.RunRequest, initial initialSessionHistory, emit contract.EmitFunc) (*turnState, error) {
 	baseInstr, err := buildBaseInstructions(ctx, a.cfg, extractQueryText(req.Input))
 	// Propagate strict DecisionSkillSelector failures instead of continuing with missing skill context.
@@ -88,6 +100,7 @@ func (a *Agent) newTurnState(ctx context.Context, req contract.RunRequest, initi
 		maxSteps:     effectiveMaxSteps(req, a.cfg.Agent),
 		maxTokens:    effectiveMaxTokens(req, a.cfg.Agent),
 		messages:     initial.promptHistory,
+		modelContent: initial.modelContent,
 		transcript:   initial.transcript,
 		state:        initial.state,
 		serverState:  initial.serverState,
@@ -201,7 +214,7 @@ func (a *Agent) Resume(ctx context.Context, req contract.ResumeRequest, emit con
 	return a.executeLoop(ctx, st)
 }
 
-// executeLoop runs step iterations until final text completion, suspension, or guardrail exit.
+// executeLoop preserves invocation-local files across tool and repair steps until return.
 func (a *Agent) executeLoop(ctx context.Context, st *turnState) (contract.RunResult, error) {
 	for {
 		if err := checkContext(ctx); err != nil {
@@ -212,9 +225,7 @@ func (a *Agent) executeLoop(ctx context.Context, st *turnState) (contract.RunRes
 		}
 		st.step++
 		emitEvent(st.emit, "step.started", map[string]any{"step": st.step})
-		promptMsgs := maybeCompactHistory(a.cfg, st.messages, st.maxTokens)
-
-		res, err := a.invokeLLM(ctx, st, promptMsgs)
+		res, err := a.invokeLLM(ctx, st)
 		if err != nil {
 			return a.handleModelCallError(st, err), err
 		}
@@ -280,8 +291,8 @@ func (a *Agent) maybeRetryStructuredOutput(st *turnState, text string) bool {
 	return false
 }
 
-// invokeLLM streams one model step with before_model/after_model/on_model_error hooks and tracing spans.
-func (a *Agent) invokeLLM(ctx context.Context, st *turnState, msgs []contract.Message) (llm.StreamResult, error) {
+// invokeLLM builds the private prompt after hook rewrites and enforces token policy before streaming.
+func (a *Agent) invokeLLM(ctx context.Context, st *turnState) (llm.StreamResult, error) {
 	activeLLM, modelCfg, tools, instructions, shortCircuit, err := a.prepareModelCall(ctx, st)
 	// Abort before opening an upstream model stream when before_model rejects the step.
 	if err != nil {
@@ -299,11 +310,8 @@ func (a *Agent) invokeLLM(ctx context.Context, st *turnState, msgs []contract.Me
 	if st.pendingFinish != nil {
 		return llm.StreamResult{Text: st.pendingFinish.Text}, nil
 	}
-	// Apply non-destructive TokenPolicy reductions, reporting, and input budget enforcement.
-	if st.pendingMessages != nil {
-		msgs = st.pendingMessages
-		st.pendingMessages = nil
-	}
+	// Count selected CSV values in the prompt budget without storing them in the conversation.
+	msgs := st.modelMessages(a.cfg)
 	msgs, tools, tokReport, err := applyTokenPolicy(ctx, a.cfg.TokenPolicy, msgs, tools, st.sessionID)
 	clampModelMaxOutputTokens(&modelCfg, a.cfg.TokenPolicy)
 	if a.cfg.TokenPolicy != nil {
@@ -321,6 +329,8 @@ func (a *Agent) invokeLLM(ctx context.Context, st *turnState, msgs []contract.Me
 	})
 	defer span.End()
 
+	// Tool workers may read only the CSV references remaining in the final model request.
+	a.scopeCSVReader(st, msgs, tools)
 	res, err := activeLLM.Stream(spanCtx, llm.StreamRequest{
 		Model:        modelCfg,
 		Instructions: instructions,
@@ -328,7 +338,9 @@ func (a *Agent) invokeLLM(ctx context.Context, st *turnState, msgs []contract.Me
 		Tools:        tools,
 		OutputSchema: a.cfg.Agent.OutputSchema,
 	}, st.emit)
+	// Custom clients can also echo request content. Sanitize before tracing or notifying hooks.
 	if err != nil {
+		err = llm.MediaSafeError(msgs, err)
 		span.RecordError(err)
 		_, _ = runTurnHook(spanCtx, a.cfg, st, contract.PhaseOnModelError, "", map[string]any{
 			"step":  st.step,
@@ -554,7 +566,7 @@ func (a *Agent) appendAssistantToolMessage(st *turnState, res llm.StreamResult) 
 	})
 }
 
-// commitToolOutcomes merges deferred mutations, emits tool.result events in deterministic order, and updates doom-loop tracking.
+// commitToolOutcomes publishes receipts in call order while retaining private results only for inference.
 func (a *Agent) commitToolOutcomes(ctx context.Context, st *turnState, outs []toolOutcome) error {
 	for _, out := range outs {
 		// Merge loaded skill markers deterministically after parallel execution completes.
@@ -583,12 +595,7 @@ func (a *Agent) commitToolOutcomes(ctx context.Context, st *turnState, outs []to
 			"output":   out.Result.Output,
 			"is_error": out.Result.IsErr,
 		})
-		st.appendMessage(contract.Message{
-			Role:       "tool",
-			Name:       out.Call.Name,
-			ToolCallID: out.Call.ID,
-			Content:    []contract.ContentPart{{Type: "text", Text: formatToolOutput(out.Result)}},
-		})
+		st.appendToolResult(out)
 	}
 	switch st.doom.observe(outs) {
 	case "nudge":
@@ -604,6 +611,20 @@ func (a *Agent) commitToolOutcomes(ctx context.Context, st *turnState, outs []to
 		return fmt.Errorf("doom loop detected after %d consecutive identical failing calls", st.doom.count)
 	}
 	return nil
+}
+
+// appendToolResult keeps the public receipt in both durable windows and the data in neither.
+func (st *turnState) appendToolResult(out toolOutcome) {
+	// Only the invocation-bound CSV reader returns private text, and only for an attached file.
+	if out.modelText != "" {
+		st.modelContent[len(st.messages)] = []contract.ContentPart{{Type: "text", Text: out.modelText, Sensitive: true}}
+	}
+	st.appendMessage(contract.Message{
+		Role:       "tool",
+		Name:       out.Call.Name,
+		ToolCallID: out.Call.ID,
+		Content:    []contract.ContentPart{{Type: "text", Text: formatToolOutput(out.Result)}},
+	})
 }
 
 // finishTextTurn validates optional outputSchema, writes outputKey stateDelta, applies after_invoke mutations, and saves the session.
@@ -853,15 +874,16 @@ func (a *Agent) restoreTurnState(ctx context.Context, cp checkpointState, req co
 	principal := req.Principal
 	principal.UserID = firstNonEmpty(req.Principal.UserID, cp.UserID)
 	st := &turnState{
-		runID:        firstNonEmpty(req.RunID, cp.RunID),
-		sessionID:    firstNonEmpty(req.SessionID, cp.SessionID),
-		principal:    principal,
-		step:         cp.Step,
-		maxSteps:     maxSteps,
-		maxTokens:    maxTokens,
-		totalTokens:  cp.TotalTokens,
-		messages:     cp.Messages,
-		transcript:   transcript,
+		runID:       firstNonEmpty(req.RunID, cp.RunID),
+		sessionID:   firstNonEmpty(req.SessionID, cp.SessionID),
+		principal:   principal,
+		step:        cp.Step,
+		maxSteps:    maxSteps,
+		maxTokens:   maxTokens,
+		totalTokens: cp.TotalTokens,
+		// Checkpoints created by older versions may include media in either window.
+		messages:     historyMessages(cp.Messages),
+		transcript:   historyMessages(transcript),
 		state:        cloneMap(cp.State),
 		serverState:  cloneMap(cp.ServerState),
 		metadata:     cloneMap(cp.Metadata),

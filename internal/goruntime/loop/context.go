@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
+	"harnest.dev/harnest/internal/goruntime/assets"
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/skills"
 	features "harnest.dev/harnest/internal/nativefeatures"
@@ -99,6 +101,18 @@ func isStrictDecisionSelector(sel skills.Selector) bool {
 
 // extractQueryText extracts plain text from RunRequest.Input for dynamic skill selection.
 func extractQueryText(input any) string {
+	// Match skills against the user's words without filenames, IDs or encoded media.
+	if parts, ok := input.([]contract.ContentPart); ok {
+		var words []string
+		// Preserve text order across interleaved attachments.
+		for _, part := range parts {
+			// Media labels must not act as skill-selection instructions.
+			if part.Type == "text" {
+				words = append(words, part.Text)
+			}
+		}
+		return strings.Join(words, " ")
+	}
 	if s, ok := input.(string); ok {
 		return s
 	}
@@ -199,16 +213,48 @@ func subagentToolSchema(name, desc string) contract.ToolSchema {
 	}
 }
 
-// initialSessionHistory bundles loaded prompt messages, transcript, public state, server state, and metadata.
+// prepareChatInput normalizes direct native requests using the same contract as HTTP chat.
+func prepareChatInput(ctx context.Context, cfg Config, req *contract.RunRequest) error {
+	// HTTP has already resolved attachments. Custom schema inputs belong to their author.
+	if len(req.ModelInput) > 0 || len(cfg.Agent.InputSchema) > 0 {
+		return nil
+	}
+	items, ok := req.Input.([]any)
+	// Normalize typed Go slices using the same canonical names as JSON wire inputs.
+	switch req.Input.(type) {
+	case []contract.ContentPart, []map[string]any:
+		raw, err := json.Marshal(req.Input)
+		// Do not allow an unserializable part to fall through as plain text.
+		if err != nil || json.Unmarshal(raw, &items) != nil {
+			return fmt.Errorf("invalid message content")
+		}
+		ok = true
+	}
+	// Keep ordinary text and map-based inputs on the existing path.
+	if !ok {
+		return nil
+	}
+	parts, err := assets.ResolveParts(ctx, items, cfg.Assets, req.SessionID, req.Principal.UserID)
+	// Prevent malformed input from falling through to the JSON text fallback.
+	if err != nil {
+		return err
+	}
+	req.ModelInput = parts
+	req.Input = assets.HistoryParts(req.ModelInput)
+	return nil
+}
+
+// initialSessionHistory separates invocation-only model content from the two checkpointable windows.
 type initialSessionHistory struct {
 	promptHistory []contract.Message
+	modelContent  map[int][]contract.ContentPart
 	transcript    []contract.Message
 	state         map[string]any
 	serverState   map[string]any
 	metadata      map[string]any
 }
 
-// loadInitialHistory returns the LLM prompt window, full persisted transcript, and merged public/server state.
+// loadInitialHistory builds both windows from safe messages and keeps attachments in a separate overlay.
 func loadInitialHistory(ctx context.Context, cfg Config, req contract.RunRequest) (initialSessionHistory, error) {
 	out := initialSessionHistory{
 		state:       cloneMap(req.State),
@@ -225,20 +271,81 @@ func loadInitialHistory(ctx context.Context, cfg Config, req contract.RunRequest
 		out.serverState = cloneMap(rec.ServerState)
 		out.metadata = mergeMaps(rec.Metadata, out.metadata)
 		cleanStored := sanitizeDanglingToolCalls(rec.Messages)
-		out.transcript = append([]contract.Message(nil), cleanStored...)
-		out.promptHistory = selectHistory(cleanStored, cfg.Agent.History)
+		// Filter stored legacy media before selecting the prompt or saving a new checkpoint.
+		out.transcript = historyMessages(cleanStored)
+		out.promptHistory = selectHistory(out.transcript, cfg.Agent.History)
 	}
-	// Append explicit request messages when supplied (e.g., direct multi-turn call).
-	if len(req.Messages) > 0 {
-		out.promptHistory = append(out.promptHistory, req.Messages...)
-		out.transcript = append(out.transcript, req.Messages...)
+	// Direct callers may also supply typed media outside the HTTP chat envelope.
+	for _, msg := range req.Messages {
+		safe := msg
+		safe.Content = assets.StoredParts(msg)
+		out.appendInput(safe, directMedia(msg))
 	}
-	// Append current turn user input as a canonical message when present.
+	// Only validated, newly supplied media can override a safe user message.
 	if msg, ok := inputToMessage(req.Input); ok {
-		out.promptHistory = append(out.promptHistory, msg)
-		out.transcript = append(out.transcript, msg)
+		out.appendInput(msg, req.ModelInput)
 	}
 	return out, nil
+}
+
+// directMedia keeps ordinary history eligible for compaction and never restores legacy JSON payloads.
+func directMedia(msg contract.Message) []contract.ContentPart {
+	// Only typed media supplied directly by this caller needs a private copy.
+	for _, p := range msg.Content {
+		// Retain its surrounding ordered parts, including text interleaved with media.
+		if p.Base64 != "" || p.URL != "" {
+			return msg.Content
+		}
+	}
+	return nil
+}
+
+// appendInput keeps bytes out of the transcript and the message list used for suspension.
+func (h *initialSessionHistory) appendInput(msg contract.Message, model []contract.ContentPart) {
+	// Normal string prompts require no separate content.
+	if len(model) > 0 {
+		// Allocate a private lookup only when an invocation supplies model-specific content.
+		if h.modelContent == nil {
+			h.modelContent = make(map[int][]contract.ContentPart)
+		}
+		h.modelContent[len(h.promptHistory)] = model
+	}
+	h.promptHistory = append(h.promptHistory, msg)
+	h.transcript = append(h.transcript, msg)
+}
+
+// historyMessages detaches media payloads without modifying a provider's request or the caller's messages.
+func historyMessages(messages []contract.Message) []contract.Message {
+	out := append([]contract.Message(nil), messages...)
+	// Replace only the content slices. Roles and tool call associations remain intact.
+	for i := range out {
+		out[i].Content = assets.StoredParts(out[i])
+	}
+	return out
+}
+
+// modelMessages restores private inputs only for active inference, including post-tool steps.
+func (st *turnState) modelMessages(cfg Config) []contract.Message {
+	// A hook's full replacement owns this step and must never regain removed content.
+	if st.pendingMessages != nil {
+		msgs := st.pendingMessages
+		st.pendingMessages = nil
+		return msgs
+	}
+	// Keep ordinary text and resumed invocations on the original compaction path.
+	if len(st.modelContent) == 0 {
+		return maybeCompactHistory(cfg, st.messages, st.maxTokens)
+	}
+	msgs := slices.Clone(st.messages)
+	first := len(msgs)
+	// An index is stable across appends. A hook rewriting a message invalidates its override.
+	for index, content := range st.modelContent {
+		msgs[index].Content = content
+		first = min(first, index)
+	}
+	// Compact only earlier history so no summary copies private data or drops the active files.
+	earlier := maybeCompactHistory(cfg, msgs[:first], st.maxTokens)
+	return append(earlier, msgs[first:]...)
 }
 
 // sanitizeDanglingToolCalls removes unanswered assistant tool_call messages so future LLM requests stay valid.
@@ -342,6 +449,9 @@ func inputToMessage(input any) (contract.Message, bool) {
 		return contract.Message{}, false
 	}
 	switch v := input.(type) {
+	case []contract.ContentPart:
+		// Preserve the ordered chat projection instead of serializing it into a text prompt.
+		return contract.Message{Role: "user", Content: v}, len(v) > 0
 	case string:
 		// Ignore whitespace-only inputs when caller relied solely on req.Messages.
 		if strings.TrimSpace(v) == "" {

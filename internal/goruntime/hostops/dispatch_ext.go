@@ -23,7 +23,8 @@ func dispatchAdditiveOp(
 	case "state.set", "state.update", "state.delete", "state.server_get", "state.server_set", "state.server_delete", "state.server_snapshot":
 		return dispatchExtStateOp(ctx, cb, active.SessionID, op, args)
 	case "asset.stat", "asset.delete", "asset.url":
-		return dispatchExtAssetOp(ctx, cb, op, args)
+		// The active call supplies ownership, never the tool arguments.
+		return dispatchExtAssetOp(ctx, cb, active, op, args)
 	case "memory.search", "memory.store":
 		return dispatchExtMemoryOp(ctx, cb, op, args)
 	case "skill.load", "mcp.call", "resource.get":
@@ -92,6 +93,7 @@ func callSessionStateOp(
 func dispatchExtAssetOp(
 	ctx context.Context,
 	rawCB contract.HarnessCallbacks,
+	active contract.ToolCallRequest,
 	op string,
 	args map[string]any,
 ) (any, string, string) {
@@ -105,15 +107,18 @@ func dispatchExtAssetOp(
 	if assetID == "" {
 		return nil, "error", op + " requires args.asset_id or args.id"
 	}
+	rec, err := cb.AssetStat(ctx, assetID)
+	// Check scope before revealing metadata, issuing a URL, or deleting a blob.
+	if err != nil || !rec.OwnedBy(active.SessionID, active.Principal.UserID) {
+		return nil, "not_found", fmt.Sprintf("asset %q not found", assetID)
+	}
 	// Dispatch the requested extended asset operation.
 	switch op {
 	case "asset.stat":
-		rec, err := cb.AssetStat(ctx, assetID)
-		// Surface missing assets with the canonical not_found kind.
-		if err == nil && rec == nil {
-			return nil, "not_found", fmt.Sprintf("asset %q not found", assetID)
-		}
-		return okOrErr(rec, err)
+		// A custom metadata callback may have returned a complete record.
+		meta := *rec
+		meta.Data = nil
+		return okOrErr(&meta, nil)
 	case "asset.delete":
 		return okOrErr(map[string]any{"deleted": true}, cb.AssetDelete(ctx, assetID))
 	case "asset.url":

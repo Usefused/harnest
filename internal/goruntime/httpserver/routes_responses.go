@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"harnest.dev/harnest/internal/goruntime/assets"
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/evals"
 )
@@ -39,6 +40,7 @@ type parsedResponseReq struct {
 	SessionID      string
 	RequestID      *string
 	Input          any
+	modelInput     []contract.ContentPart
 	Stream         bool
 	State          map[string]any
 	Metadata       map[string]any
@@ -68,6 +70,10 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	priorCount, ok := s.checkSessionAccess(w, r, req.SessionID, principal)
 	// Abort if the session belongs to another principal.
 	if !ok {
+		return
+	}
+	// Resolve attachments before auto-creation, tracing, or committing streaming headers.
+	if !s.prepareHTTPContent(w, r, principal, &req) {
 		return
 	}
 	// Run session policy hooks on auto-created sessions before starting turn execution.
@@ -124,7 +130,7 @@ func (s *Server) parseResponseRequest(ctx context.Context, raw map[string]any) (
 	}, true
 }
 
-// validResponseInput enforces a non-blank string for text entrypoints and any JSON value for schema entrypoints.
+// validResponseInput accepts chat text or ordered parts and preserves authored input schemas.
 func (s *Server) validResponseInput(raw map[string]any) (any, bool) {
 	input, present := raw["input"]
 	// The input field is required by every v0.5.1 response request model.
@@ -132,21 +138,69 @@ func (s *Server) validResponseInput(raw map[string]any) (any, bool) {
 		return nil, false
 	}
 	// Entrypoints with an authored input schema accept structured input under "input".
-	if !s.entrypointTextOnly() {
+	if !s.chatEntrypoint() {
 		return input, true
+	}
+	// Defer part validation until the authenticated session is known.
+	if items, ok := input.([]any); ok {
+		return input, len(items) > 0
 	}
 	text, isString := input.(string)
 	return text, isString && strings.TrimSpace(text) != ""
 }
 
-// entrypointTextOnly reports whether the entrypoint uses the default text ResponseRequest model.
-func (s *Server) entrypointTextOnly() bool {
-	// Only agent entrypoints can be text-only; graphs and units define their own input.
+// chatEntrypoint reports whether an agent uses the built-in chat content contract.
+func (s *Server) chatEntrypoint() bool {
+	// Graphs and units define their own input.
 	if s.doc.Entrypoint.Kind != "agent" {
 		return false
 	}
 	spec, ok := s.doc.Agents[s.doc.Entrypoint.ID]
 	return !ok || len(spec.InputSchema) == 0
+}
+
+// prepareContent gives all transports the same safe input for traces, evaluation and persistence.
+func (s *Server) prepareContent(ctx context.Context, principal contract.Principal, req *parsedResponseReq) error {
+	// Leave application-specific JSON inputs under the control of the declared schema.
+	if !s.chatEntrypoint() {
+		return nil
+	}
+	// AG-UI supports direct input as well as messages. Never stringify an unvalidated object there.
+	if _, ok := req.Input.(string); ok || req.Input == nil {
+		return nil
+	}
+	items, ok := req.Input.([]any)
+	// Only a structured message array may carry chat attachments.
+	if !ok {
+		return errors.New("invalid message content")
+	}
+	parts, err := assets.ResolveParts(ctx, items, s.assets, req.SessionID, principal.UserID)
+	// Never fall back to stringifying an invalid attachment.
+	if err != nil {
+		return err
+	}
+	req.Input = assets.HistoryParts(parts)
+	// A resume uses its checkpoint and must not retain a second copy of user media.
+	if req.ContinuationID == "" {
+		req.modelInput = parts
+	}
+	return nil
+}
+
+// prepareHTTPContent rejects invalid or inaccessible parts before starting JSON or SSE output.
+func (s *Server) prepareHTTPContent(w http.ResponseWriter, r *http.Request, principal contract.Principal, req *parsedResponseReq) bool {
+	err := s.prepareContent(r.Context(), principal, req)
+	// Preserve the same ownership-hiding failure as the download route.
+	if errors.Is(err, assets.ErrNotFound) {
+		writeErrorJSON(w, http.StatusNotFound, err.Error())
+		return false
+	}
+	// Avoid including untrusted values in validation errors or traces.
+	if err != nil {
+		writeErrorJSON(w, http.StatusBadRequest, "Invalid message content")
+		return false
+	}
+	return true
 }
 
 // optionalNonEmptyString reads an optional string field that must be non-blank when present and non-null.
@@ -615,12 +669,13 @@ func (s *Server) executeTurn(ctx context.Context, principal contract.Principal, 
 		return s.resumeTurn(ctx, principal, req, emit)
 	}
 	return s.runnable.Run(ctx, contract.RunRequest{
-		RunID:     req.RunID,
-		SessionID: req.SessionID,
-		Input:     req.Input,
-		State:     s.stripClientState(req.State),
-		Metadata:  req.Metadata,
-		Principal: principal,
+		RunID:      req.RunID,
+		SessionID:  req.SessionID,
+		Input:      req.Input,
+		ModelInput: req.modelInput,
+		State:      s.stripClientState(req.State),
+		Metadata:   req.Metadata,
+		Principal:  principal,
 	}, emit)
 }
 

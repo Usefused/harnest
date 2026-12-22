@@ -200,8 +200,9 @@ func (m *mockProcCallbacks) CallCustomStore(_ context.Context, storeName, method
 	return map[string]any{"store": storeName, "method": method, "args": args}, nil
 }
 
+// GetAsset returns the file owned by the active unit call.
 func (m *mockProcCallbacks) GetAsset(_ context.Context, assetID string) (*contract.AssetRecord, error) {
-	return &contract.AssetRecord{ID: assetID, MimeType: "text/plain", Data: []byte("hello"), SizeBytes: 5}, nil
+	return &contract.AssetRecord{ID: assetID, SessionID: "s-1", UserID: "u-1", MimeType: "text/plain", Data: []byte("hello"), SizeBytes: 5}, nil
 }
 
 func (m *mockProcCallbacks) PutAsset(_ context.Context, req contract.AssetPutRequest) (*contract.AssetRecord, error) {

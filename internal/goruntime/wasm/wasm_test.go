@@ -47,7 +47,7 @@ func (f *fakeCallbacks) CallCustomStore(_ context.Context, storeName, method str
 
 // GetAsset returns a stub asset record.
 func (f *fakeCallbacks) GetAsset(_ context.Context, assetID string) (*contract.AssetRecord, error) {
-	return &contract.AssetRecord{ID: assetID, MimeType: "text/plain", Data: []byte("wasm-bytes"), SizeBytes: 10}, nil
+	return &contract.AssetRecord{ID: assetID, SessionID: "s-1", UserID: "u-w", MimeType: "text/plain", Data: []byte("wasm-bytes"), SizeBytes: 10}, nil
 }
 
 // PutAsset records uploaded asset bytes.

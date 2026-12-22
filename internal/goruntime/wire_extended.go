@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"harnest.dev/harnest/internal/goruntime/assets"
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/skills"
 	"harnest.dev/harnest/internal/goruntime/store"
@@ -207,6 +208,11 @@ func (w *wiredCallbacks) ClientToolRequest(ctx context.Context, req contract.Cli
 
 // AssetStat returns metadata for assetID, preferring store Stat and falling back to Get without payload bytes.
 func (w *wiredCallbacks) AssetStat(ctx context.Context, assetID string) (*contract.AssetRecord, error) {
+	// A tool may inspect a temporary file without transferring the bytes to the worker.
+	if rec := assets.ToolFile(ctx, assetID); rec != nil {
+		rec.Data = nil
+		return rec, nil
+	}
 	if ext, ok := w.custom.(contract.AssetCallbacks); ok {
 		return ext.AssetStat(ctx, assetID)
 	}

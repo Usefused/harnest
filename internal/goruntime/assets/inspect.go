@@ -51,6 +51,11 @@ var (
 	}
 )
 
+// InspectedMediaType identifies formats that require byte inspection before inline presentation.
+func InspectedMediaType(mediaType string) bool {
+	return inspectedMediaTypes[mediaType]
+}
+
 // MediaMetadata captures trusted dimensions, duration, or page count extracted from asset bytes.
 type MediaMetadata struct {
 	Width           int     `json:"width,omitempty"`

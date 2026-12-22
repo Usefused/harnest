@@ -1,3 +1,4 @@
+// Tests local extension scaffolding, manifest validation, and installation into agents.
 package main
 
 import (
@@ -5,7 +6,57 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"harnest.dev/harnest/internal/agentir"
 )
+
+// TestPythonExtensionInit checks the generated Python package and next steps for all destinations.
+func TestPythonExtensionInit(t *testing.T) {
+	project := evalSymlinksOrAbs(t.TempDir())
+	// Use a real agent so discovery validates the generated entrypoint and Python runtime flag.
+	if err := createMinimalNativeScaffold(project, "support"); err != nil {
+		t.Fatal(err)
+	}
+	pack := t.TempDir()
+	writeTestFile(t, pack, "pack.yaml", "apiVersion: harnest.dev/pack/v1\nname: acme\nversion: 1.0.0\n")
+	t.Chdir(pack)
+	standalone := t.TempDir()
+	// Only agent-local extensions can be tested directly. Other targets need installation first.
+	for _, tc := range []struct {
+		dir  string
+		args []string
+		hint string
+	}{
+		{filepath.Join(project, "extensions", "audit"), []string{"--project", project}, "harnest test " + project},
+		{filepath.Join(pack, "extensions", "audit"), nil, "harnest extensions install"},
+		{filepath.Join(standalone, "audit"), []string{"--output", standalone}, "harnest extensions install"},
+	} {
+		args := append([]string{"extensions", "init", "audit", "--lang", "python", "--contribute", "tools"}, tc.args...)
+		stdout, _, err := executeForTest(t, defaultSystem(), args...)
+		// Each destination must support explicit Python authoring with the native CLI.
+		if err != nil {
+			t.Fatalf("init %s: %v", tc.dir, err)
+		}
+		assertContainsAll(t, tc.dir, stdout, []string{tc.hint, "harnest sdk install python"})
+		// Retired managed Python commands and lockfiles are unusable in the Go CLI.
+		if strings.Contains(stdout, "env sync") || strings.Contains(stdout, "harnest-runtime.lock") {
+			t.Fatalf("obsolete Python guidance for %s: %s", tc.dir, stdout)
+		}
+		assertFilesContain(t, tc.dir, map[string]string{
+			"extension.yaml": "entrypoint: extension:extension",
+			"extension.py":   "extension = ",
+		})
+		// A stray Go source file would make the compiler build an unintended Go app.
+		if fileExists(filepath.Join(tc.dir, "extension.go")) {
+			t.Fatalf("Python scaffold contains extension.go in %s", tc.dir)
+		}
+	}
+	doc, err := agentir.LoadDeclarativeBundle(project, "")
+	// Check discovery as well as file contents to guard the compiler's runtime selection.
+	if err != nil || !doc.Runtime.Python.Required || doc.Extensions["audit"].Language != "python" {
+		t.Fatalf("expected a discovered Python extension, got doc=%+v, err=%v", doc, err)
+	}
+}
 
 func TestExtensionInitCreatesCanonicalLocalPackage(t *testing.T) {
 	project := extensionTestProject(t)

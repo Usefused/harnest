@@ -2,19 +2,20 @@
 
 ## Unreleased
 
+- Fixed file attachments in native chat, streaming, Live and AG-UI. The Playground now accepts multiple files and file-only messages. Uploads preserve filenames, and tools can read files only within the owning user and session.
+- Native chat agents can analyze images, PDFs and CSVs together. The built-in CSV reader selects columns and calculates totals. Attachment bytes and its private results stay out of chat history, traces, approval checkpoints and later turns.
+- Fixed a sidecar bug that let requests proceed without governance after a pack failed to load or compose. Requests now keep reporting the error until the packs are corrected.
+- `harnest extensions init --lang python` now creates `extension.py` and a matching manifest. The CLI shows how to install the Python SDK and test or install the extension.
 - Added public `harnest.dev/harnest/embedded` Go package (with `Options.Packs` non-relaxable governance support) and stateless `goappbridge.BuildInProcessApp` helper so Go hosts can embed Harnest Loop applications directly in-process with isolated per-instance registries, zero subprocesses, and zero TCP ports.
 - Added pure-Go `pack.go` authoring (`github.com/usefused/harnest/sdk/go/pack`, `harnest upgrade`, `harnest pack init --go`, `harnest pack run`, `harnest skills --pack`, `harnest-packs.lock` ownership tracking), Python `pack.py` (`GovernancePack`, required `packages:` verification, stamped-binary `pack_details` auto-loading), unified Python `harnest.Runtime(...)` / `harnest.govern(...)` sharing, and full 3-layer loop/ADK/LangGraph parity.
 - Fixed standalone Go executable compilation (`harnest compile --format executable`) to stage `//go:embed` companion files inside Go agent packages, link dynamic `SkillSource` and `SandboxProvider` features into slim native binaries, and sanitize continuation identifiers to URL-safe `[A-Za-z0-9_-]` tokens.
 - Merged Harnest Loop and Go-owned Harnest Studio directly into `harnest` as a single lightweight Go binary with no `harnest-python` runtime or download fallback. Preserved the legacy Python/ADK/LangGraph stack on the `harnest-python` branch. Polyglot unit SDKs (`sdk/go`, `sdk/node`, and stdlib-only `sdk/python/unit`) remain supported.
-- Changing a managed Python agent’s framework now refreshes its runtime and locks on the next test, run, serve or build. Harnest removes unused dependencies and retires old environments once active commands finish. Frozen sync still rejects a changed selection.
-- `harnest init` and `harnest upgrade --apply` now sync the project’s Python runtime, refresh `harnest-runtime.lock` and configure the editor automatically. Upgrade previews and pack dry runs leave the project untouched.
-- The Python authoring SDK no longer installs LiteLLM, FastAPI or Uvicorn by default. ADK and LangGraph ship as separate `harnest-adk` and `harnest-langgraph` wheels. Existing imports, framework selections and `harnest[adk]` and `harnest[langgraph]` installs keep working.
-
+- `harnest sdk install python` installs the bundled `harnest` and `unit` packages offline. Existing ADK and LangGraph applications keep their own framework dependencies and runners.
 - Added a Go-native Harnest runtime (`internal/goruntime`) and canonical `agent-ir.json` (`harnest.dev/ir/v1` + `schemas/agent-ir.schema.json`) so agents omitting `spec.framework` (or setting `spec.framework.name: "harnest"`) execute on Harnest's native event-sourced loop, DAG graph runner, streaming LLM clients (OpenAI Responses/Chat Completions, Anthropic Messages, Gemini), MCP client (`streamable_http`/`sse`/`stdio`), progressive skills, Memory/Postgres/Redis session stores, and HTTP/SSE server with no default CPython dependency.
-- Native executables now link the model protocols, stores, worker engines and optional server features selected by the compiled agent. The build report lists capabilities and byte counts. Python-only authoring needs no runtime interpreter, and embedded Python workers load declared dependencies or fail the build if installation fails.
-- Added zero-Python declarative `agent.yaml` compilation alongside `harnest.ir_emit` for Python `agent.py` bundles, defaulting `runtime.python.packaging` to `"host"` (zero CPython downloads) with opt-in `--embed-python` for self-contained hybrid binaries.
+- Native executables now link the model protocols, stores, worker engines and optional server features selected by the compiled agent. The build report lists capabilities and byte counts.
+- Declarative agents compile from `config.yaml` and `instructions.md`. Python agents and units use the host interpreter.
 - Added pure-Go `wazero` WebAssembly tool execution (`internal/goruntime/wasm`) supporting WASI stdin/stdout and `harnest.host_call` callbacks, plus the stdlib-only `sdk/python/unit` worker and `internal/goruntime/pyunit` supervisor.
-- Added `LoopProtocol v1` (`sdk/loop-protocol/PROTOCOL.md`, `internal/goruntime/loopclient`) and thin `harnest-loop-adk` and `harnest-loop-langgraph` sidecar bridges so existing ADK and LangGraph loops run inside the Go harness without modifying user agent code.
+- Added `SidecarProtocol v1` for embedded Python and Node runtimes and in-app governance for ADK and LangGraph.
 
 ## [0.5.1](https://github.com/Usefused/harnest/compare/v0.5.0...v0.5.1) (2026-12-18)
 

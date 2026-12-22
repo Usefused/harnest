@@ -4,9 +4,14 @@ Harnest provides two complementary mechanisms for cross-cutting behavior:
 
 1. **Lifecycle hooks** — ordered callbacks registered in Go (`sdk/go/harnest`),
    polyglot `hooks/` folder units, or Pack `governance.hooks` (`pack.yaml`).
-2. **Go Harnest Extensions** — reusable packages under `extensions/<name>/`
-   (`extension.go` + `extension.yaml`) that bundle tools, MCP servers,
+2. **Harnest Extensions** — reusable packages under `extensions/<name>/`
+   (`extension.yaml` with `extension.go` or `extension.py`) that bundle tools, MCP servers,
    subagents, capabilities, and lifecycle hooks.
+
+`harnest extensions init` defaults to Go. With `--lang python`, the scaffold
+exports `extension:extension` from `extension.py`. The Go compiler reads the
+manifest and discovers the declared contribution folders without importing
+the Python module. Python units use the host interpreter.
 
 ## Go lifecycle hooks (`sdk/go/harnest`)
 

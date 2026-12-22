@@ -17,6 +17,8 @@ This guide is for contributors and teams modifying Harnest itself. For end-user 
 | `cmd/harnest-agent/` | The native launcher embedded inside compiled agent executables |
 | `engine/` | Shared Go library for loading bundles, validating cron schedules, and managing evaluation metadata |
 | `internal/goruntime/` | The pure-Go loop runtime, streaming LLM clients, graph runner, MCP client, eval runner, sandbox, telemetry, storage, and HTTP/SSE/WebSocket server |
+| `internal/goruntime/assets/` | Session asset stores, media inspection, attachment resolution, bounded CSV projections and exact sums, invocation-local files and safe history |
+| `internal/goruntime/loop/` | Model and tool steps, the per-request CSV reader, private model inputs, token policies and approval checkpoints |
 | `internal/studio/` | Go-native Harnest Studio server and embedded Loop-native UI assets (`assets/`) |
 | `internal/playground/` | Embedded Playground web UI assets served by `harnest serve` and reused by Studio (`selects.{js,css}`) |
 | `internal/agentir/` | Canonical `agent-ir.json` IR model, declarative loader, and deep validation |

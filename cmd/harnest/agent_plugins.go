@@ -1,5 +1,4 @@
-// `harnest agent-plugins`: installs standard Agent Plugins into an agent and validates their manifests.
-
+// Installs standard Agent Plugins into an agent and validates their manifests.
 package main
 
 import (
@@ -26,7 +25,7 @@ type agentPluginManifest struct {
 	Name string
 }
 
-// newAgentPluginsCommand owns portable Agent Plugins separately from executable Extensions.
+// newAgentPluginsCommand registers portable Agent Plugins separately from Go and Python extensions.
 func (a *application) newAgentPluginsCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "agent-plugins",
@@ -34,9 +33,8 @@ func (a *application) newAgentPluginsCommand() *cobra.Command {
 		Long: `Install portable Agent Plugins 1.0 without importing package code.
 
 The install command accepts a local plugin directory containing plugin.json and
-copies it to agent-plugins/<manifest-name> in the selected Harnest agent. Harnest
-Extensions are executable Python packages and use the separate extensions
-command namespace.`,
+copies it to agent-plugins/<manifest-name> in the selected Harnest agent.
+Use the extensions command for local Go or Python Harnest Extensions.`,
 	}
 	command.AddCommand(a.newAgentPluginInstallCommand())
 	return command

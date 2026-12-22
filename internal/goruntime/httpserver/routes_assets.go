@@ -5,6 +5,7 @@ package httpserver
 
 import (
 	"fmt"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,16 +13,6 @@ import (
 	"harnest.dev/harnest/internal/goruntime/assets"
 	"harnest.dev/harnest/internal/goruntime/contract"
 )
-
-// defaultMaxAssetBytes mirrors v0.5.1 DEFAULT_MAX_ASSET_BYTES (10 MiB).
-const defaultMaxAssetBytes = 10 << 20
-
-// inspectedMediaTypes mirrors v0.5.1 INSPECTED_MEDIA_TYPES; other types download as attachments.
-var inspectedMediaTypes = map[string]bool{
-	"audio/mp3": true, "audio/mp4": true, "audio/x-m4a": true, "audio/webm": true,
-	"application/pdf": true, "audio/mpeg": true, "audio/wav": true, "image/gif": true,
-	"image/jpeg": true, "image/png": true, "image/webp": true, "video/mp4": true, "video/webm": true,
-}
 
 // mountAssetRoutes registers the v0.5.1 session-scoped asset routes.
 func (s *Server) mountAssetRoutes() {
@@ -44,7 +35,7 @@ func (s *Server) handleUploadSessionAsset(w http.ResponseWriter, r *http.Request
 		writeErrorJSON(w, http.StatusUnsupportedMediaType, "Asset Content-Type is required")
 		return
 	}
-	data, ok := readBoundedBody(w, r, defaultMaxAssetBytes)
+	data, ok := readBoundedBody(w, r, assets.DefaultMaxAssetBytes)
 	// readBoundedBody already wrote 400 or 413.
 	if !ok {
 		return
@@ -62,6 +53,7 @@ func (s *Server) handleUploadSessionAsset(w http.ResponseWriter, r *http.Request
 	rec, err := s.assets.Put(r.Context(), contract.AssetPutRequest{
 		SessionID: sessionID,
 		UserID:    principal.UserID,
+		Filename:  uploadFilename(r.Header),
 		MimeType:  resolvedType,
 		Data:      data,
 	})
@@ -76,10 +68,24 @@ func (s *Server) handleUploadSessionAsset(w http.ResponseWriter, r *http.Request
 		"mediaType": firstNonEmptyStr(rec.MimeType, resolvedType),
 		"sizeBytes": assetSize(rec),
 	}
+	// Preserve the established unnamed response shape for callers without a filename.
+	if rec.Filename != "" {
+		payload["filename"] = rec.Filename
+	}
 	if metaMap := projectAssetMetadata(meta); len(metaMap) > 0 {
 		payload["metadata"] = metaMap
 	}
 	writeJSON(w, http.StatusCreated, payload)
+}
+
+// uploadFilename accepts the existing raw header and RFC 5987 filenames from browser uploads.
+func uploadFilename(headers http.Header) string {
+	// Prefer the explicit Harnest header when both conventions are supplied.
+	if name := headers.Get("X-Asset-Filename"); name != "" {
+		return assets.Filename(name)
+	}
+	_, params, _ := mime.ParseMediaType(headers.Get("Content-Disposition"))
+	return assets.Filename(params["filename"])
 }
 
 // inspectUploadedAsset runs magic-byte sniffing, MIME spoof checks, pixel/duration caps, and PDF page counting.
@@ -139,7 +145,7 @@ func (s *Server) handleHeadSessionAsset(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	setAssetCommonHeaders(w, rec, assetSize(rec))
+	setAssetDownloadHeaders(w, rec, assetSize(rec))
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -254,12 +260,20 @@ func setAssetCommonHeaders(w http.ResponseWriter, rec *contract.AssetRecord, con
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 }
 
-// setAssetDownloadHeaders adds Content-Disposition: attachment for media types v0.5.1 does not inspect.
+// setAssetDownloadHeaders preserves filenames while restricting inline rendering to inspected formats.
 func setAssetDownloadHeaders(w http.ResponseWriter, rec *contract.AssetRecord, contentLen int) {
 	setAssetCommonHeaders(w, rec, contentLen)
-	// Uninspected uploader-chosen types (HTML, SVG, ...) must never render in place.
-	if !inspectedMediaTypes[rec.MimeType] {
-		w.Header().Set("Content-Disposition", "attachment")
+	disposition := "attachment"
+	// Uninspected uploader-chosen types such as HTML and SVG must never render in place.
+	if assets.InspectedMediaType(rec.MimeType) {
+		disposition = "inline"
+	}
+	// Encode Unicode and quoted filenames safely on full downloads, ranges and HEAD.
+	if name := assets.Filename(rec.Filename); name != "" {
+		w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": name}))
+	} else if disposition == "attachment" {
+		// Unnamed, uninspected downloads still require an explicit attachment disposition.
+		w.Header().Set("Content-Disposition", disposition)
 	}
 }
 
@@ -277,7 +291,7 @@ func (s *Server) loadOwnedSessionAsset(w http.ResponseWriter, r *http.Request) (
 		return nil, false
 	}
 	// Hide missing, cross-user, and cross-session assets identically with HTTP 404.
-	if rec == nil || rec.UserID != principal.UserID || rec.SessionID != sessionID {
+	if !rec.OwnedBy(sessionID, principal.UserID) {
 		writeErrorJSON(w, http.StatusNotFound, "Asset not found")
 		return nil, false
 	}

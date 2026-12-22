@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 
+	"harnest.dev/harnest/internal/goruntime/assets"
 	"harnest.dev/harnest/internal/goruntime/contract"
 )
 
@@ -72,7 +73,8 @@ func routeExtendedOp(
 	// Route standard non-storage host operations before checking optional companion interfaces.
 	switch op {
 	case "asset.get":
-		return dispatchAssetGetOp(ctx, cb, args)
+		// Tool-supplied IDs must be checked against the actual invocation.
+		return dispatchAssetGetOp(ctx, cb, active, args)
 	case "asset.put":
 		return dispatchAssetPutOp(ctx, cb, active, args)
 	case "credential.get":
@@ -287,8 +289,8 @@ func dispatchJournalPutOp(
 	return okOrErr(map[string]any{"saved": true}, cb.PutJournal(ctx, sessID, key, args["value"]))
 }
 
-// dispatchAssetGetOp fetches a binary asset by ID and returns base64-encoded bytes with metadata.
-func dispatchAssetGetOp(ctx context.Context, cb contract.HarnessCallbacks, args map[string]any) (any, string, string) {
+// dispatchAssetGetOp returns bytes and metadata only for the active user's current session.
+func dispatchAssetGetOp(ctx context.Context, cb contract.HarnessCallbacks, active contract.ToolCallRequest, args map[string]any) (any, string, string) {
 	assetID := FirstNonEmpty(StringArg(args, "asset_id"), StringArg(args, "id"))
 	// Require an explicit asset identifier before querying the asset store.
 	if assetID == "" {
@@ -299,8 +301,8 @@ func dispatchAssetGetOp(ctx context.Context, cb contract.HarnessCallbacks, args 
 	if err != nil {
 		return nil, "error", err.Error()
 	}
-	// Surface absent records under the canonical not_found error kind.
-	if rec == nil {
+	// Hide missing and foreign records behind the same result.
+	if !rec.OwnedBy(active.SessionID, active.Principal.UserID) {
 		return nil, "not_found", fmt.Sprintf("asset %q not found", assetID)
 	}
 	return map[string]any{
@@ -327,15 +329,30 @@ func dispatchAssetPutOp(
 	if err != nil {
 		return nil, "error", err.Error()
 	}
+	id := StringArg(args, "id")
+	// An explicit ID may update an owned file, never take over another session's upload.
+	if id != "" {
+		previous, lookupErr := cb.GetAsset(ctx, id)
+		// Fail closed if ownership could not be checked.
+		if lookupErr != nil || (previous != nil && !previous.OwnedBy(active.SessionID, active.Principal.UserID)) {
+			return nil, "not_found", "asset not found"
+		}
+	}
 	rec, err := cb.PutAsset(ctx, contract.AssetPutRequest{
-		ID:        StringArg(args, "id"),
+		ID:        id,
 		SessionID: active.SessionID,
 		UserID:    active.Principal.UserID,
-		Filename:  StringArg(args, "filename"),
+		Filename:  assets.Filename(StringArg(args, "filename")),
 		MimeType:  StringArg(args, "mime_type"),
 		Data:      data,
 	})
-	return okOrErr(rec, err)
+	// Only asset.get transfers file bytes. Upload results are safe to return as tool metadata.
+	if rec != nil {
+		metadata := *rec
+		metadata.Data = nil
+		return okOrErr(&metadata, err)
+	}
+	return okOrErr(nil, err)
 }
 
 // dispatchCredentialGetOp resolves a named credential scoped to the active principal and optional OAuth scopes.

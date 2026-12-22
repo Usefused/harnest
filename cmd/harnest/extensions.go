@@ -3,13 +3,14 @@ package main
 
 import "github.com/spf13/cobra"
 
-// newExtensionsCommand owns local extension authoring and installation.
+// newExtensionsCommand exposes local Go and Python extension authoring and installation.
 func (a *application) newExtensionsCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "extensions",
 		Short: "Create and install local Harnest Extensions",
-		Long: `Create a local Go Harnest Extension or install an application-local extension
-folder into an agent's extensions/ directory without executing package code.
+		Long: `Create a local Go Harnest Extension by default or use init --lang python
+for a Python extension. Install a local extension folder into an agent's
+extensions/ directory without executing package code.
 
 PyPI Python extension discovery and installation live in the harnest-python branch.`,
 	}

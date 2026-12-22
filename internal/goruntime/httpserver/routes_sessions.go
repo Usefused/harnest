@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"harnest.dev/harnest/internal/goruntime/assets"
 	"harnest.dev/harnest/internal/goruntime/contract"
 )
 
@@ -426,7 +427,8 @@ func (s *Server) handleGetSessionMessages(w http.ResponseWriter, r *http.Request
 
 // sessionMessageWirePayload projects one contract.Message with deterministic id, role, content, createdAt, and metadata.
 func sessionMessageWirePayload(msg contract.Message, idx int, createdAt string) map[string]any {
-	parts := msg.Content
+	// Avoid exposing inline bytes saved by older agents when restoring a session in the Playground.
+	parts := assets.StoredParts(msg)
 	// Ensure content always serializes as a JSON array rather than null.
 	if parts == nil {
 		parts = []contract.ContentPart{}

@@ -100,7 +100,7 @@ func (c *extTestCallbacks) ClientToolRequest(context.Context, contract.ClientToo
 
 // AssetStat returns metadata for a test asset.
 func (c *extTestCallbacks) AssetStat(_ context.Context, id string) (*contract.AssetRecord, error) {
-	return &contract.AssetRecord{ID: id, MimeType: "text/plain"}, nil
+	return &contract.AssetRecord{SessionID: "s1", ID: id, MimeType: "text/plain"}, nil
 }
 
 // AssetDelete succeeds for test asset deletions.

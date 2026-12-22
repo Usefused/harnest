@@ -37,6 +37,7 @@ type Config struct {
 	Instruction         string
 	LLM                 llm.Client
 	Store               contract.SessionStore
+	Assets              contract.AssetStore
 	Callbacks           contract.HarnessCallbacks
 	Hooks               contract.HookExecutor
 	Telemetry           contract.TelemetryRecorder
@@ -115,6 +116,8 @@ type checkpointState struct {
 
 // toolOutcome records the execution result and deferred state mutations of a single tool call inside a step batch.
 type toolOutcome struct {
+	// Only the live model window receives this text. Checkpoints serialize the public result.
+	modelText        string
 	Call             llm.ToolCall            `json:"call"`
 	Result           contract.ToolCallResult `json:"result"`
 	Err              string                  `json:"err,omitempty"`
@@ -142,23 +145,25 @@ type turnState struct {
 	lastFinishReason     string
 	outputRepairAttempts int
 	messages             []contract.Message
-	pendingMessages      []contract.Message
-	transcript           []contract.Message
-	state                map[string]any
-	serverState          map[string]any
-	metadata             map[string]any
-	stateDelta           map[string]any
-	loadedSkills         map[string]struct{}
-	doom                 doomTracker
-	emit                 contract.EmitFunc
-	baseInstr            string
-	tools                []contract.ToolSchema
-	extraTools           []contract.ToolSchema
-	stepHiddenTools      map[string]bool
-	stepAllowedTools     map[string]bool
-	pendingFinish        *contract.RunResult
-	pendingOutput        any
-	hasPendingOutput     bool
+	// Indexed by position in the append-only message window, never by an untrusted tool call ID.
+	modelContent     map[int][]contract.ContentPart
+	pendingMessages  []contract.Message
+	transcript       []contract.Message
+	state            map[string]any
+	serverState      map[string]any
+	metadata         map[string]any
+	stateDelta       map[string]any
+	loadedSkills     map[string]struct{}
+	doom             doomTracker
+	emit             contract.EmitFunc
+	baseInstr        string
+	tools            []contract.ToolSchema
+	extraTools       []contract.ToolSchema
+	stepHiddenTools  map[string]bool
+	stepAllowedTools map[string]bool
+	pendingFinish    *contract.RunResult
+	pendingOutput    any
+	hasPendingOutput bool
 }
 
 // appendMessage appends a message to both the active LLM prompt window and the full persisted transcript.

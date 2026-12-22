@@ -1,5 +1,4 @@
-// `harnest extensions init|install`: creates a local extension project and installs extensions into an agent.
-
+// Creates and installs local Go and Python extensions for Harnest agents.
 package main
 
 import (
@@ -145,7 +144,7 @@ func (a *application) newExtensionInitCommand() *cobra.Command {
 		&output, "output", "o", "", "standalone directory where the extension folder will be created (no config.yaml required)",
 	)
 	command.Flags().StringVar(
-		&language, "lang", "", "extension runtime language: python or go (defaults to go for native Go projects without agent.py)",
+		&language, "lang", "", "extension runtime language (go by default, or python)",
 	)
 	command.Flags().StringSliceVar(
 		&capabilities, "capability", nil,
@@ -158,7 +157,7 @@ func (a *application) newExtensionInitCommand() *cobra.Command {
 	return command
 }
 
-// printExtensionInitFollowUp ensures Go project SDK manifests when needed and prints target-specific guidance.
+// printExtensionInitFollowUp prepares Go agent imports and suggests supported commands for each destination.
 func printExtensionInitFollowUp(
 	out io.Writer,
 	cliName string,
@@ -166,40 +165,24 @@ func printExtensionInitFollowUp(
 	targetKind extensionInitTargetKind,
 	resolvedLang string,
 ) error {
-	// Tailor Go extension guidance to native Go builds without invoking Python env sync.
+	// The Python SDK is optional for editor support and installs into the author's own environment.
+	if resolvedLang == "python" {
+		fmt.Fprintf(out, "For Python SDK imports in your editor, activate your virtual environment and run `%s sdk install python`.\n", cliName)
+	}
+	// Pack and standalone folders need an agent destination before they can be tested.
+	if targetKind != extensionInitTargetAgent {
+		fmt.Fprintf(out, "Install into a native Harnest agent with `%s extensions install %s --project <agent-dir>`.\n", cliName, created.Path)
+		return nil
+	}
+	root := extensionProjectRoot(created.Path)
+	// Only Go extensions need a module and a local SDK in the owning agent.
 	if resolvedLang == "go" {
-		return printGoExtensionInitFollowUp(out, cliName, created, targetKind)
-	}
-	// Tailor Python extension guidance to whether the extension lives inside an agent, pack, or standalone path.
-	switch targetKind {
-	case extensionInitTargetAgent:
-		fmt.Fprintf(out, "Run `%s env sync %s` to refresh harnest-runtime.lock.\n", cliName, extensionProjectRoot(created.Path))
-	case extensionInitTargetPack:
-		fmt.Fprintf(out, "Add `extensions/%s` under `extensions:` in pack.yaml.\n", created.Name)
-		fmt.Fprintf(out, "Run `%s env sync %s` to attach Harnest and framework packages for your editor.\n", cliName, extensionProjectRoot(created.Path))
-	case extensionInitTargetStandalone:
-		fmt.Fprintf(out, "Run `%s env sync %s` to attach Harnest and framework packages for your editor.\n", cliName, created.Path)
-	}
-	return nil
-}
-
-// printGoExtensionInitFollowUp ensures go.mod and .harnest/sdk/go on agent targets and prints Go compile hints.
-func printGoExtensionInitFollowUp(
-	out io.Writer,
-	cliName string,
-	created installedExtension,
-	targetKind extensionInitTargetKind,
-) error {
-	// Ensure the owning native Go agent has go.mod and offline .harnest/sdk/go for editor autocomplete.
-	if targetKind == extensionInitTargetAgent {
-		root := extensionProjectRoot(created.Path)
+		// Avoid recommending a test command if the agent's Go imports are incomplete.
 		if err := ensureNativeGoProjectManifestAndSDK(root); err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "Run `%s test %s` to compile and verify the Go extension.\n", cliName, root)
-		return nil
 	}
-	fmt.Fprintf(out, "Install into a native Harnest agent with `%s extensions install %s --project <agent-dir>`.\n", cliName, created.Path)
+	fmt.Fprintf(out, "Run `%s test %s` to verify the extension in the agent.\n", cliName, root)
 	return nil
 }
 
@@ -286,10 +269,10 @@ func initializeExtensionWithLanguage(
 	return installedExtension{Name: name, Path: destination}, targetKind, resolvedLang, nil
 }
 
-// resolveExtensionInitLanguage selects explicit --lang or auto-detects Go on native projects without agent.py.
+// resolveExtensionInitLanguage validates an explicit language and defaults new extensions to Go.
 func resolveExtensionInitLanguage(language, project string, targetKind extensionInitTargetKind) (string, error) {
 	trimmed := strings.ToLower(strings.TrimSpace(language))
-	// Validate explicit --lang flags before auto-detection.
+	// Validate an explicit request before applying the Go default.
 	if trimmed != "" {
 		// Restrict extension runtime languages to python or go.
 		if trimmed != "python" && trimmed != "go" {
@@ -303,15 +286,6 @@ func resolveExtensionInitLanguage(language, project string, targetKind extension
 	}
 	// Default Harnest Loop extensions to Go when --lang is omitted.
 	return "go", nil
-}
-
-// isNativeGoExtensionDefaultProject reports whether project is a native Harnest bundle without agent.py or pyproject.toml.
-func isNativeGoExtensionDefaultProject(project string) bool {
-	// Require a valid native Harnest bundle before defaulting extensions to Go.
-	if !isNativeProjectRoot(project) {
-		return false
-	}
-	return !fileExists(filepath.Join(project, "agent.py")) && !fileExists(filepath.Join(project, "pyproject.toml"))
 }
 
 // resolveExtensionInitDestination selects standalone --output, pack root (when pack.yaml exists), or agent extensions/.
@@ -469,27 +443,46 @@ func writeStagedExtensionScaffoldForLanguage(staged, name, lang string, capabili
 	return nil
 }
 
-// stagedExtensionFilesForLanguage builds Go extension manifest and source files.
+// stagedExtensionFilesForLanguage pairs the extension manifest with its requested entrypoint.
 func stagedExtensionFilesForLanguage(name, lang string, capabilities, contributions []string) map[string]string {
-	// Native Harnest extensions use Go runtime entrypoints exclusively.
-	if lang != "" && lang != "go" {
+	// A Python extension must stay importable without a Go module or the legacy Python runtime.
+	if lang == "python" {
 		return map[string]string{
-			"extension.yaml": extensionManifestScaffoldForLanguage(name, "go", capabilities, contributions),
-			"extension.go":   extensionGoScaffold(name),
+			"extension.yaml": extensionManifestScaffoldForLanguage(name, lang, capabilities, contributions),
+			"extension.py":   extensionPythonScaffold(name),
 		}
 	}
+	// Go remains the default for callers that omit the language.
 	return map[string]string{
 		"extension.yaml": extensionManifestScaffoldForLanguage(name, "go", capabilities, contributions),
 		"extension.go":   extensionGoScaffold(name),
 	}
 }
 
+// extensionPythonScaffold exports the extension:extension singleton without third-party imports.
+func extensionPythonScaffold(name string) string {
+	return fmt.Sprintf(`"""Defines the %s extension for this Harnest agent."""
+
+
+class %[2]s:
+    """Identify the extension whose contributions are declared in extension.yaml."""
+
+    name = %[1]q
+
+
+extension = %[2]s()
+`, name, extensionClassName(name))
+}
+
 // extensionManifestScaffoldForLanguage emits extension.yaml for Python or Go runtime entrypoints.
 func extensionManifestScaffoldForLanguage(name, lang string, capabilities, contributions []string) string {
 	var content strings.Builder
 	fmt.Fprintf(&content, "apiVersion: harnest.dev/v1alpha1\nkind: Extension\nmetadata:\n  name: %s\n  version: 0.1.0\n", name)
-	// Emit explicit Go runtime metadata; omit runtime block on Python so extension:extension remains implicit.
-	if lang == "go" {
+	// Match the runtime and entrypoint required by the extension schema for each language.
+	if lang == "python" {
+		content.WriteString("runtime:\n  language: python\n  entrypoint: extension:extension\n")
+	} else {
+		// Keep Go starters and extension init on the same entrypoint.
 		content.WriteString("runtime:\n  language: go\n  entrypoint: extension.go\n")
 	}
 	// Emit contributes only when the caller requested one or more contribution directories.
@@ -570,7 +563,7 @@ func validateLocalExtensionLayout(root string, manifest localExtensionManifest) 
 	}
 	for _, entry := range entries {
 		path := filepath.Join(root, entry.Name())
-		// Ignore top-level IDE/env state created by `harnest env sync` (including the managed .venv symlink).
+		// Ignore author-local editor and virtual environment state, including a linked .venv.
 		if isLocalAuthoringStateEntry(root, path) {
 			continue
 		}

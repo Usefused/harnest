@@ -77,7 +77,7 @@ func (c *fullTestCallbacks) GetAsset(_ context.Context, id string) (*contract.As
 	if id == "missing" {
 		return nil, nil
 	}
-	return &contract.AssetRecord{ID: id, MimeType: "text/plain", Data: []byte("hi"), SizeBytes: 2}, nil
+	return &contract.AssetRecord{ID: id, SessionID: "sess-1", UserID: "u-1", MimeType: "text/plain", Data: []byte("hi"), SizeBytes: 2}, nil
 }
 
 // PutAsset returns a synthetic stored AssetRecord.
@@ -162,7 +162,7 @@ func (c *fullTestCallbacks) AssetStat(_ context.Context, id string) (*contract.A
 	if id == "missing" {
 		return nil, nil
 	}
-	return &contract.AssetRecord{ID: id}, nil
+	return &contract.AssetRecord{ID: id, SessionID: "sess-1", UserID: "u-1"}, nil
 }
 
 // AssetDelete succeeds for test asset deletions.
@@ -225,6 +225,25 @@ func TestDispatchUnionAndPolicies(t *testing.T) {
 	}
 	assertDispatchSuccessOps(t, cb, active)
 	assertDispatchPolicyAndErrors(t, cb, active)
+}
+
+// TestAssetCallbackScope rejects foreign reads, metadata, URLs, mutations and deletes equally.
+func TestAssetCallbackScope(t *testing.T) {
+	cb := &fullTestCallbacks{}
+	// The callback fixture owns a1 under user u-1 and session sess-1.
+	for _, active := range []contract.ToolCallRequest{
+		{SessionID: "sess-2", Principal: contract.Principal{UserID: "u-1"}},
+		{SessionID: "sess-1", Principal: contract.Principal{UserID: "u-2"}},
+	} {
+		// No reverse operation should let a supplied ID override the invocation's identity.
+		for _, op := range []string{"asset.get", "asset.stat", "asset.url", "asset.put", "asset.delete"} {
+			out, kind, _ := Dispatch(context.Background(), cb, active, nil, op, map[string]any{"id": "a1", "data": "sample"})
+			// The same not_found result hides the owner and existence of the foreign file.
+			if out != nil || kind != "not_found" {
+				t.Fatalf("%s returned kind %q for foreign asset", op, kind)
+			}
+		}
+	}
 }
 
 // assertDispatchSuccessOps exercises every supported reverse op on a full callback implementation.

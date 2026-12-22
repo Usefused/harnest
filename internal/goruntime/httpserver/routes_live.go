@@ -30,6 +30,7 @@ func (s *Server) mountLiveRoutes() {
 
 // liveActiveTurn tracks the currently running or suspended v0.5.1 response on one WebSocket connection.
 type liveActiveTurn struct {
+	modelInput    []contract.ContentPart
 	rec           *turnRecorder
 	cancel        context.CancelFunc
 	executing     bool
@@ -301,6 +302,11 @@ func (s *Server) handleLiveResponseCreate(ctx context.Context, lc *liveConn, pri
 		_ = lc.writeJSON(map[string]any{"type": "error", "error": errMsg})
 		return
 	}
+	// Resolve before creating the recorder so raw content never enters a live trace.
+	if err := s.prepareContent(ctx, principal, &req); err != nil {
+		_ = lc.writeJSON(map[string]any{"type": "error", "error": err.Error()})
+		return
+	}
 	rec := newTurnRecorder(s, req)
 	rec.sink = func(_ string, payload map[string]any) { _ = lc.writeJSON(payload) }
 	s.launchLiveWorker(ctx, lc, principal, rec, true)
@@ -324,7 +330,7 @@ func (s *Server) parseLiveCreateRequest(ctx context.Context, lc *liveConn, raw m
 		return parsedResponseReq{}, "Invalid live input frame"
 	}
 	input, ok := s.validResponseInput(raw)
-	// Input is required and must satisfy the entrypoint's text or schema contract.
+	// Input is required and must satisfy the entrypoint's chat or schema contract.
 	if !ok {
 		return parsedResponseReq{}, "Invalid live input frame"
 	}
@@ -373,7 +379,9 @@ func parseOptionalRequestIDPtr(raw map[string]any) (*string, bool) {
 // launchLiveWorker runs a fresh or resumed turn in a tracked background goroutine on lc.
 func (s *Server) launchLiveWorker(baseCtx context.Context, lc *liveConn, principal contract.Principal, rec *turnRecorder, emitCreated bool) {
 	runCtx, cancel := context.WithCancel(baseCtx)
-	turn := &liveActiveTurn{rec: rec, cancel: cancel, executing: true}
+	// Transfer transient bytes to the worker before publishing the shared recorder to the socket.
+	turn := &liveActiveTurn{rec: rec, cancel: cancel, executing: true, modelInput: rec.req.modelInput}
+	rec.req.modelInput = nil
 	rec.drop = func() bool {
 		lc.mu.Lock()
 		defer lc.mu.Unlock()
@@ -442,6 +450,8 @@ func (s *Server) checkLiveSessionAccess(ctx context.Context, lc *liveConn, turn 
 func (s *Server) executeLiveTurnLocked(ctx context.Context, lc *liveConn, turn *liveActiveTurn, principal contract.Principal, priorCount int, emitCreated bool) {
 	rec := turn.rec
 	req := rec.req
+	// Only this execution owns the media. A later resume sees the safe projection.
+	req.modelInput, turn.modelInput = turn.modelInput, nil
 	timedCtx, cancelTimeout := s.withRequestTimeout(ctx)
 	defer cancelTimeout()
 	s.runEvents.registerCancel(req.RunID, turn.cancel)

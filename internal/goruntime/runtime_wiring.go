@@ -1119,8 +1119,20 @@ func (o *observationTracker) snapshot() ([]string, bool, bool) {
 	return append([]string(nil), o.tools...), o.toolErr, o.overlap
 }
 
-// extractAssetIDs pulls asset ID strings from an input map's "asset_id" or "asset_ids" fields.
+// extractAssetIDs collects leases for validated chat references and legacy asset_id or asset_ids fields.
 func extractAssetIDs(input any) []string {
+	// Use the safe projection so inline data never acquires a durable asset lease.
+	if parts, ok := input.([]contract.ContentPart); ok {
+		var ids []string
+		// Include each explicitly referenced upload for the duration of tool execution.
+		for _, part := range parts {
+			// Text and transient media carry no asset ID.
+			if part.AssetID != "" {
+				ids = append(ids, part.AssetID)
+			}
+		}
+		return ids
+	}
 	m, ok := input.(map[string]any)
 	if !ok || m == nil {
 		return nil

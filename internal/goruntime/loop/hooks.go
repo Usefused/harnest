@@ -487,24 +487,27 @@ func applyHookTurnMutations(st *turnState, resp contract.HookResponse) {
 	st.baseInstr = appendSystemDirectives(st.baseInstr, resp.SystemDirectives)
 }
 
-// rewriteLastUserMessage replaces the latest user message text in both prompt window and transcript.
+// rewriteLastUserMessage replaces the latest input and revokes any model-only attachment override.
 func rewriteLastUserMessage(st *turnState, rewritten any) {
 	msg, ok := inputToMessage(rewritten)
 	if !ok {
 		return
 	}
-	replaceLastUser(st.messages, msg)
+	// A replacement must not silently expose attachments removed by the hook.
+	delete(st.modelContent, replaceLastUser(st.messages, msg))
 	replaceLastUser(st.transcript, msg)
 }
 
-// replaceLastUser overwrites the most recent role="user" message in slice when present.
-func replaceLastUser(msgs []contract.Message, replacement contract.Message) {
+// replaceLastUser returns the rewritten index or a sentinel outside the model content map.
+func replaceLastUser(msgs []contract.Message, replacement contract.Message) int {
 	for i := len(msgs) - 1; i >= 0; i-- {
+		// Tool results may follow the user input during a multi-step turn.
 		if msgs[i].Role == "user" {
 			msgs[i] = replacement
-			return
+			return i
 		}
 	}
+	return -1
 }
 
 // stringifyHookValue renders an arbitrary hook FinishResult/RewrittenOutput as text without dropping structured data.

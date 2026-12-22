@@ -71,6 +71,11 @@ Initializes the active Pack governance runtime (or reports the initialized
 embedded loop runtime) and advertises protocol metadata and Pack-contributed
 tools.
 
+If any configured pack fails to load or the packs conflict, the sidecar
+returns `sidecar_error`. Subsequent handshakes, policy calls, pack tool calls,
+and `loop.init` retry loading the packs. The sidecar caches the first successful
+composition for the lifetime of the process.
+
 - **Params:** omitted or `{}`.
 - **Result (`HelloResult`):**
 

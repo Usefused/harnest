@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="dark light">
     <title>Harnest Playground</title>
-    <link rel="stylesheet" href="/_harnest/playground.css?v=21">
+    <link rel="stylesheet" href="/_harnest/playground.css?v=22">
     <link rel="stylesheet" href="/_harnest/builder.css?v=6">
     <link rel="stylesheet" href="/_harnest/selects.css?v=4">
   </head>
@@ -145,9 +145,17 @@
           </section>
 
           <form id="composer" class="composer">
-            <div class="conversation-actions"><button id="save-as-eval" class="secondary-button" type="button">Save as eval</button></div>
+            <div class="conversation-actions">
+              <button id="attach-files" class="secondary-button" type="button" hidden>
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M20 11 11 20a6 6 0 0 1-8.5-8.5L12 2a4 4 0 0 1 5.7 5.7L8.5 17a2 2 0 0 1-2.8-2.8L14 6"/></svg>
+                Attach files
+              </button>
+              <input id="file-input" type="file" aria-label="Attach files" multiple hidden>
+              <button id="save-as-eval" class="secondary-button" type="button">Save as eval</button>
+            </div>
+            <div id="attachments" aria-label="Selected files" aria-live="polite" hidden></div>
             <label class="sr-only" for="message-input">Message</label>
-            <textarea id="message-input" rows="1" placeholder="Send a message…" required></textarea>
+            <textarea id="message-input" rows="1" placeholder="Send a message…"></textarea>
             <button id="send-message" class="send-button" type="submit">
               <span>Send</span><span aria-hidden="true">↑</span>
             </button>
@@ -278,6 +286,7 @@
     <script src="/_harnest/online.js?v=3" defer></script>
     <script src="/_harnest/feedback.js?v=3" defer></script>
     <script src="/_harnest/agui.js"></script>
-    <script src="/_harnest/playground.js?v=18" defer></script>
+    <script src="/_harnest/attachments.js?v=1" defer></script>
+    <script src="/_harnest/playground.js?v=19" defer></script>
   </body>
 </html>

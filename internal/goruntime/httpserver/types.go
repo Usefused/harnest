@@ -583,7 +583,8 @@ func formatTurnUserMessage(input any) (contract.Message, bool) {
 	if input == nil {
 		return contract.Message{}, false
 	}
-	if parts, ok := parseMultimodalParts(input); ok && len(parts) > 0 {
+	// Use only the validated, byte-free chat projection. Schema inputs remain ordinary JSON.
+	if parts, ok := input.([]contract.ContentPart); ok && len(parts) > 0 {
 		return contract.Message{Role: "user", Content: parts}, true
 	}
 	text := stringifyInputValue(input)
@@ -603,44 +604,6 @@ func stringifyInputValue(input any) string {
 	}
 	raw, _ := json.Marshal(input)
 	return string(raw)
-}
-
-// parseMultimodalParts converts a JSON array of content part maps into canonical ContentPart values.
-func parseMultimodalParts(input any) ([]contract.ContentPart, bool) {
-	items, ok := input.([]any)
-	if !ok {
-		return nil, false
-	}
-	parts := make([]contract.ContentPart, 0, len(items))
-	for _, item := range items {
-		if part, ok := decodeContentPart(item); ok {
-			parts = append(parts, part)
-		}
-	}
-	return parts, true
-}
-
-// decodeContentPart converts a single raw content part value into a contract.ContentPart.
-func decodeContentPart(item any) (contract.ContentPart, bool) {
-	if s, ok := item.(string); ok && s != "" {
-		return contract.ContentPart{Type: "text", Text: s}, true
-	}
-	m, ok := item.(map[string]any)
-	if !ok {
-		return contract.ContentPart{}, false
-	}
-	raw, err := json.Marshal(m)
-	if err != nil {
-		return contract.ContentPart{}, false
-	}
-	var part contract.ContentPart
-	if err := json.Unmarshal(raw, &part); err != nil {
-		return contract.ContentPart{}, false
-	}
-	if part.Type == "" {
-		part.Type = "text"
-	}
-	return part, true
 }
 
 // sessionAssetIndex tracks uploaded asset IDs per session so session deletion cleans up binary blobs.

@@ -29,7 +29,7 @@ func NewHTTPClient(hc *http.Client) *HTTPClient {
 	return &HTTPClient{httpClient: hc}
 }
 
-// Stream dispatches a single streaming LLM inference call based on Model.APIStyle and runs optional ModelLifecycle hooks.
+// Stream dispatches one provider request and removes attachment echoes before reporting errors.
 func (c *HTTPClient) Stream(ctx context.Context, req StreamRequest, emit contract.EmitFunc) (StreamResult, error) {
 	// Reject nil receivers defensively so miswired callers fail explicitly.
 	if c == nil || c.httpClient == nil {
@@ -44,10 +44,12 @@ func (c *HTTPClient) Stream(ctx context.Context, req StreamRequest, emit contrac
 	res, err := streamProtocol(ctx, hc, req, emit)
 	// Report upstream or SSE streaming failures to the model lifecycle observer.
 	if err != nil {
+		// A provider may quote request data in an error seen by traces and lifecycle hooks.
+		err = MediaSafeError(req.Messages, err)
 		notifyLifecycleError(ctx, req.Model, err)
 		return StreamResult{}, err
 	}
-	return applyAfterResponse(ctx, req.Model, res)
+	return applyAfterResponse(ctx, req, res)
 }
 
 // resolveHTTPClient returns a custom per-model http.Client from ModelLifecycle when provided, falling back to c.httpClient.
@@ -68,8 +70,9 @@ func (c *HTTPClient) resolveHTTPClient(ctx context.Context, model ModelConfig) (
 	return c.httpClient, nil
 }
 
-// applyAfterResponse runs ModelLifecycle.AfterResponse when attached and notifies OnError if transformation fails.
-func applyAfterResponse(ctx context.Context, model ModelConfig, res StreamResult) (StreamResult, error) {
+// applyAfterResponse protects private model inputs when reporting response transformation failures.
+func applyAfterResponse(ctx context.Context, req StreamRequest, res StreamResult) (StreamResult, error) {
+	model := req.Model
 	// Return the stream result unchanged when no lifecycle hook is configured.
 	if model.Lifecycle == nil {
 		return res, nil
@@ -77,6 +80,7 @@ func applyAfterResponse(ctx context.Context, model ModelConfig, res StreamResult
 	transformed, err := model.Lifecycle.AfterResponse(ctx, res, model)
 	// Notify OnError when post-response validation or transformation rejects the result.
 	if err != nil {
+		err = MediaSafeError(req.Messages, err)
 		notifyLifecycleError(ctx, model, err)
 		return StreamResult{}, err
 	}

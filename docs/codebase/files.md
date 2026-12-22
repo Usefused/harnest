@@ -18,16 +18,16 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`add_eval_files.go`](../../cmd/harnest/add_eval_files.go): Writes the files behind `harnest add eval`: eval sets, custom criteria, and test_config.json updates.
 - [`add_language.go`](../../cmd/harnest/add_language.go): `harnest add tool|task|cron --lang go|ts|js`: scaffolds compiled units and the agent's go.mod or package.json on first use.
 - [`add_native.go`](../../cmd/harnest/add_native.go): Scaffolds native Go bundle resources (mcp/*.yaml, subagents/*/instructions.md, lifecycle/*.go, hooks/*.yaml, and yaml/wasm units).
-- [`agent_plugins.go`](../../cmd/harnest/agent_plugins.go): `harnest agent-plugins`: installs standard Agent Plugins into an agent and validates their manifests.
+- [`agent_plugins.go`](../../cmd/harnest/agent_plugins.go): Installs standard Agent Plugins into an agent and validates their manifests.
 - [`commands.go`](../../cmd/harnest/commands.go): Implements `harnest compile`, `harnest test`, and `harnest serve` on the native Go Harnest loop engine.
 - [`compile_executable.go`](../../cmd/harnest/compile_executable.go): `harnest compile --format executable`: packages a native Harnest agent into one self-contained executable.
 - [`doctor.go`](../../cmd/harnest/doctor.go): `harnest doctor`: checks the native Go toolchain, embedded unit SDKs, optional host unit runtimes, and project IR.
 - [`eval_selection.go`](../../cmd/harnest/eval_selection.go): Validates invocation-only evaluation choices and forwards them to compiler and runtime children.
 - [`extensions.go`](../../cmd/harnest/extensions.go): `harnest extensions`: scaffolds and installs local Harnest Extension packages.
-- [`extensions_local.go`](../../cmd/harnest/extensions_local.go): `harnest extensions init|install`: creates a local extension project and installs extensions into an agent.
+- [`extensions_local.go`](../../cmd/harnest/extensions_local.go): Creates and installs local Go and Python extensions for Harnest agents.
 - [`fs_helpers.go`](../../cmd/harnest/fs_helpers.go): Shared pure-Go filesystem, naming, and temporary artifact helpers for the Harnest CLI.
 - [`init.go`](../../cmd/harnest/init.go): `harnest init`: creates a native Harnest loop agent (zero-code YAML/Markdown or --lang go).
-- [`local_package.go`](../../cmd/harnest/local_package.go): Copies a local package tree (plugin or extension) into an agent safely: no links, no paths outside the tree.
+- [`local_package.go`](../../cmd/harnest/local_package.go): Copies local plugin and extension packages into an agent while enforcing directory boundaries.
 - [`main.go`](../../cmd/harnest/main.go): Entry point of the `harnest` CLI.
 - [`mcp.go`](../../cmd/harnest/mcp.go): `harnest mcp`: inspects MCP tools, resources, and prompts natively in Go or via the Python runtime.
 - [`native.go`](../../cmd/harnest/native.go): Implements Go-native IR compilation, self-contained executable bundling, serve, and run in the CLI.
@@ -182,6 +182,9 @@ Start with [README.md](README.md) for how the pieces fit together.
 ### internal/goruntime/assets/
 
 - [`assets.go`](../../internal/goruntime/assets/assets.go): Package assets defines shared asset validation, quota defaults, and transient lease tracking.
+- [`content.go`](../../internal/goruntime/assets/content.go): Package assets validates chat attachments and separates invocation-only media from durable message content.
+- [`csv.go`](../../internal/goruntime/assets/csv.go): Package assets reads bounded column selections from validated, owner-scoped CSV files.
+- [`csv_totals.go`](../../internal/goruntime/assets/csv_totals.go): Package assets computes exact CSV totals and grouped sums without disclosing individual numeric cells.
 - [`filesystem.go`](../../internal/goruntime/assets/filesystem.go): Package assets implements a filesystem-backed contract.AssetStore with path-traversal guards, quotas, and leases.
 - [`inspect.go`](../../internal/goruntime/assets/inspect.go): Package assets provides bounded magic-byte inspection, MIME verification, pixel/duration caps, and PDF page counting.
 - [`memory.go`](../../internal/goruntime/assets/memory.go): Package assets implements an in-memory contract.AssetStore with quotas and transient lease tracking.
@@ -303,6 +306,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 
 - [`agent.go`](../../internal/goruntime/loop/agent.go): Package loop implements the event-sourced native Harnest turn loop and guardrails.
 - [`context.go`](../../internal/goruntime/loop/context.go): Package loop implements the event-sourced native Harnest turn loop and guardrails.
+- [`csv.go`](../../internal/goruntime/loop/csv.go): Package loop binds the built-in CSV reader to one chat invocation and keeps its results private.
 - [`hooks.go`](../../internal/goruntime/loop/hooks.go): Package loop provides lifecycle hook dispatch, telemetry spans, permission/input guards, and effect application.
 - [`schema.go`](../../internal/goruntime/loop/schema.go): Package loop implements the event-sourced native Harnest turn loop and guardrails.
 - [`subagent.go`](../../internal/goruntime/loop/subagent.go): Package loop provides the imperative SubAgentRunner handle with depth limiting and isolated sessions.

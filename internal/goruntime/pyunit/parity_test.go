@@ -95,7 +95,7 @@ func (c *pyExtCallbacks) ClientToolRequest(context.Context, contract.ClientToolR
 
 // AssetStat returns metadata for a test asset.
 func (c *pyExtCallbacks) AssetStat(_ context.Context, id string) (*contract.AssetRecord, error) {
-	return &contract.AssetRecord{ID: id}, nil
+	return &contract.AssetRecord{SessionID: "s1", ID: id}, nil
 }
 
 // AssetDelete succeeds for test asset deletions.

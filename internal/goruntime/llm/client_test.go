@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -448,6 +449,32 @@ func assertMultimodalAllProviders(t *testing.T) {
 	r2, _ := newGeminiRequest("http://example.com", "", hdrs, nil)
 	if r1.Header.Get("X-Trace") != "t-1" || r2.Header.Get("X-Trace") != "t-1" {
 		t.Fatalf("expected X-Trace propagated to json and gemini requests")
+	}
+}
+
+// TestBedrockAttachments checks ordered native media, references and file-only turns.
+func TestBedrockAttachments(t *testing.T) {
+	pdf := contract.ContentPart{Type: "file", MimeType: "application/pdf", Filename: "untrusted.pdf", Base64: "cGRm"}
+	content := []contract.ContentPart{
+		{Type: "image", MimeType: "image/png", Base64: "aW1n"},
+		{Type: "text", Text: "read"},
+		pdf,
+		{Type: "asset_ref", AssetID: "file_1", MimeType: "text/csv"},
+	}
+	_, blocks := convertSingleBedrockMessage(contract.Message{Role: "user", Content: content})
+	// Bedrock must preserve native image and document blocks in their original positions.
+	if len(blocks) != 4 || blocks[0]["image"] == nil || blocks[1]["text"] != "read" || blocks[2]["document"] == nil {
+		t.Fatal("Bedrock dropped or reordered attachments")
+	}
+	raw, _ := json.Marshal(blocks)
+	// Pass only the trusted document name while retaining tool-readable IDs.
+	if strings.Contains(string(raw), "untrusted") || !strings.Contains(string(raw), "file_1") {
+		t.Fatal("unexpected Bedrock document name or missing file reference")
+	}
+	_, only := convertSingleBedrockMessage(contract.Message{Role: "user", Content: []contract.ContentPart{pdf}})
+	// A PDF-only turn still needs a companion text block.
+	if len(only) != 2 || only[1]["text"] == nil {
+		t.Fatal("missing companion text")
 	}
 }
 

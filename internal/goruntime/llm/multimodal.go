@@ -2,7 +2,9 @@
 package llm
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -78,6 +80,40 @@ func applyCustomHeaders(req *http.Request, headers map[string]string) {
 		}
 		req.Header.Set(name, value)
 	}
+}
+
+// MediaSafeError retains transport status without echoing an attachment or selected cells.
+func MediaSafeError(messages []contract.Message, err error) error {
+	// Preserve the normal diagnostics for text requests and history placeholders.
+	for _, msg := range messages {
+		// Inspect every attachment because a rejection may refer to a later part.
+		for _, p := range msg.Content {
+			// A CSV tool result contains plain text and can be quoted even on a CSV-only turn.
+			if p.Base64 == "" && !p.Sensitive {
+				continue
+			}
+			var status *HTTPStatusError
+			// HTTP snippets may contain a truncated echo. Keep the useful transport metadata.
+			if errors.As(err, &status) {
+				return &HTTPStatusError{StatusCode: status.StatusCode, RetryAfter: status.RetryAfter}
+			}
+			// Partial SSE echoes can start anywhere in a cell or encoded document.
+			return safeAttachmentFailure(err)
+		}
+	}
+	return err
+}
+
+// safeAttachmentFailure preserves cancellation semantics while discarding arbitrary provider text.
+func safeAttachmentFailure(err error) error {
+	// Return only the cause, excluding any provider-supplied wrapper.
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		// Keep deadline and cancellation distinct for the HTTP response path.
+		if errors.Is(err, cause) {
+			return cause
+		}
+	}
+	return errors.New("model request with attachments failed")
 }
 
 // isTextPart reports whether part represents plain text content.
@@ -160,6 +196,10 @@ func formatAssetRef(part contract.ContentPart) string {
 
 // formatMediaPlaceholder formats a text fallback for media types unsupported natively by a provider.
 func formatMediaPlaceholder(kind string, part contract.ContentPart) string {
+	// Keep an uploaded file addressable by tools when a provider lacks its native media block.
+	if part.AssetID != "" {
+		return formatAssetRef(part)
+	}
 	mime := mimeOrDefault(part.MimeType, "application/octet-stream")
 	if part.URL != "" {
 		return fmt.Sprintf("[%s url=%s mime_type=%s]", kind, part.URL, mime)

@@ -198,6 +198,8 @@ func (c Credential) MarshalJSON() ([]byte, error) {
 
 // ContentPart represents a typed text, multimodal, data, or asset reference segment inside a message.
 type ContentPart struct {
+	// Sensitive marks invocation-only model text whose provider errors must never include payloads.
+	Sensitive bool           `json:"-"`
 	Type      string         `json:"type"`
 	Text      string         `json:"text,omitempty"`
 	Data      map[string]any `json:"data,omitempty"`
@@ -232,9 +234,11 @@ type ToolSchema struct {
 
 // RunRequest carries inputs and context for starting an execution turn.
 type RunRequest struct {
-	RunID      string         `json:"run_id"`
-	SessionID  string         `json:"session_id"`
-	Input      any            `json:"input"`
+	RunID     string `json:"run_id"`
+	SessionID string `json:"session_id"`
+	Input     any    `json:"input"`
+	// ModelInput is private to model steps in the current invocation. Input is the safe projection.
+	ModelInput []ContentPart  `json:"-"`
 	Messages   []Message      `json:"messages,omitempty"`
 	State      map[string]any `json:"state,omitempty"`
 	Metadata   map[string]any `json:"metadata,omitempty"`
@@ -471,6 +475,11 @@ type AssetRecord struct {
 	Data      []byte    `json:"data,omitempty"`
 	Transient bool      `json:"transient,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
+}
+
+// OwnedBy checks both dimensions of a session asset before exposing its bytes or metadata.
+func (r *AssetRecord) OwnedBy(sessionID, userID string) bool {
+	return r != nil && r.SessionID == sessionID && r.UserID == userID
 }
 
 // AssetPutRequest uploads a binary asset scoped to a session or user.

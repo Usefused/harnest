@@ -15,7 +15,9 @@ test-go: build
 test-sdk:
 	cd sdk/go && GOCACHE=$(GOCACHE) go test ./...
 	cd sdk/node && node --test test/*.test.js
-	$(PYTHON) -m unittest discover -s sdk/python/unit/tests -p 'test_*.py'
+	# Exercise this checkout's unit and runtime SDKs even when another harnest is installed.
+	PYTHONPATH="$(CURDIR)/sdk/python" $(PYTHON) -m unittest discover -s sdk/python/unit/tests -p 'test_*.py'
+	PYTHONPATH="$(CURDIR)/sdk/python" $(PYTHON) -m unittest discover -s sdk/python/tests -p 'test_*.py'
 
 test-studio:
 	node --test studio/tests/*.test.mjs

@@ -622,6 +622,7 @@ async function loadAgent() {
   runtime.inbox = Boolean(runtime.feedback && agent.endpoints?.feedbackInbox);
   if (runtime.inbox) await harnestFeedback.checkAccess();
   configureLiveTransport(agent);
+  harnestAttachments.configure(agent);
   const agui = document.querySelector('.transport[data-transport="agui"]');
   agui.disabled = !agent.endpoints?.agui;
   agui.title = agui.disabled ? "AG-UI is disabled for this agent" : "";
@@ -1117,8 +1118,9 @@ async function createSession(clearConversation = true, missing = null) {
   return session.id;
 }
 
+/** Preserve the current draft or rendered turn when creating an implicit session. */
 async function ensureSession() {
-  // startRequest has already rendered the user's turn at this point.
+  // A pending attachment must receive its asset ID from this same session.
   return runtime.sessionId || createSession(false);
 }
 
@@ -1173,11 +1175,22 @@ function renderSessionMessage(message) {
   else appendResult(message.content);
 }
 
+/** Render ordered text and attachment labels without exposing raw data or asset IDs. */
 function sessionMessageText(content) {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return content == null ? "" : pretty(content);
-  const text = content.filter((part) => part?.type === "text" && typeof part.text === "string").map((part) => part.text).join("");
-  return text || pretty(content);
+  let text = "";
+  // Keep every attachment visible, including alongside ordinary message text.
+  for (const part of content) {
+    // The browser draft and the stored transcript use different metadata spellings.
+    if (["asset_ref", "image", "audio", "video", "file"].includes(part?.type)) {
+      text += `\n📎 ${part.filename || part.mediaType || part.mime_type || part.type}\n`;
+    } else if (part?.type === "text") {
+      // Preserve adjacent text segments without adding whitespace.
+      text += part.text || "";
+    }
+  }
+  return text.trim() || pretty(content);
 }
 
 function sessionIdFromLocation() {
@@ -1916,23 +1929,36 @@ function closeLiveSocket() {
   runtime.liveSessionId = "";
 }
 
+/** Validate and upload the current draft before starting any of the four chat transports. */
 async function submitMessage(event) {
   event.preventDefault();
-  if (!ui.input.value.trim() || runtime.busy || runtime.preparingSend) return;
+  // File-only submissions are valid, but an overlapping submission must never upload twice.
+  if (runtime.busy || runtime.preparingSend || (!ui.input.value.trim() && !harnestAttachments.hasFiles())) return;
   runtime.preparingSend = true;
+  ui.send.disabled = ui.input.readOnly = true;
+  harnestAttachments.render();
+  let input;
   try {
     // Validate before consuming the draft, including sends between two idle checks.
     await checkReload();
+    // Resolve pending AG-UI actions before creating any new session assets.
+    if (harnestAgui.pending(runtime.sessionId)) throw new Error("Complete the pending AG-UI actions before sending another message.");
+    input = await harnestAttachments.prepare(ui.input.value.trim());
   } catch (error) {
+    // Retain the original draft and picker selection on a failed upload.
     showError(error);
     return;
   } finally {
+    // Unlock file controls for retries and for the next draft.
     runtime.preparingSend = false;
+    ui.input.readOnly = false;
+    ui.send.disabled = runtime.busy;
+    harnestAttachments.render();
   }
-  const input = ui.input.value.trim();
+  // A session switch during preparation may have discarded a file-only draft.
   if (!input || runtime.busy) return;
-  if (typeof harnestAgui !== "undefined" && harnestAgui.pending(runtime.sessionId)) { showError(new Error("Complete the pending AG-UI actions before sending another message.")); return; }
-  startRequest(input);
+  harnestAttachments.clear();
+  startRequest(sessionMessageText(input));
   try {
     await sendResponse(input);
     if (!["live", "agui"].includes(runtime.transport)) await finishRequest("Response complete");
@@ -2051,8 +2077,11 @@ function moveThemeFocus(event, index) {
   options[target].focus();
 }
 
+/** Wire composer, session, and workspace controls after the page has loaded. */
 function bindEvents() {
-  ui.token.addEventListener("input", () => {
+  // Files selected under one identity must never be uploaded under another.
+  ui.token.addEventListener("input", function resetIdentity() {
+    harnestAttachments.clear();
     if (runtime.online) harnestOnline.clear();
     if (!runtime.inbox) return;
     harnestFeedback.clearInbox();
@@ -2166,6 +2195,8 @@ function setActiveSession(sessionId, clearConversation = true) {
   const changed = runtime.sessionId !== sessionId;
   if (changed && clearConversation && (runtime.busy || (typeof harnestAgui !== "undefined" && harnestAgui.pending(runtime.sessionId)))) throw new Error("Finish or cancel the active run before changing sessions.");
   runtime.sessionId = sessionId;
+  // Explicit session changes discard selected files. Automatic reload recovery keeps the draft.
+  if (changed && clearConversation && !runtime.replacement) harnestAttachments.clear();
   if (changed && clearConversation) resetConversation();
 }
 

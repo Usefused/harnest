@@ -114,9 +114,13 @@ stays zero-dependency.
 ## Checks
 
 ```bash
-cd sdk/go && go test ./...                                            # Go SDK + unit fixtures
-cd sdk/node && node --test test/*.test.js                             # JS SDK + Runtime + fixtures
-npx -p typescript@5 tsc -p sdk/node/test                              # JS/TS library types
-python3 -m unittest discover -s sdk/python/unit/tests -p 'test_*.py'  # Python stdlib unit SDK
-python3 -m unittest discover -s sdk/python/tests -p 'test_*.py'       # Python Runtime + governance SDK
+make test-sdk                             # Go, Node, Python units, Runtime and governance
+npx -p typescript@5 tsc -p sdk/node/test  # JS/TS library types
+```
+
+Run the Python suites against the local SDK from the repository root.
+
+```bash
+PYTHONPATH=sdk/python python3 -m unittest discover -s sdk/python/unit/tests
+PYTHONPATH=sdk/python python3 -m unittest discover -s sdk/python/tests
 ```

@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"harnest.dev/harnest/internal/agentir"
+	"harnest.dev/harnest/internal/goruntime/assets"
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/security"
 	features "harnest.dev/harnest/internal/nativefeatures"
@@ -377,8 +378,12 @@ func (w *wiredCallbacks) PutJournal(ctx context.Context, sessionID, key string, 
 	return rt.Store.PutJournal(ctx, sessionID, key, value)
 }
 
-// GetAsset fetches a binary asset from the runtime AssetStore.
+// GetAsset resolves invocation-local tool inputs before consulting persistent asset storage.
 func (w *wiredCallbacks) GetAsset(ctx context.Context, assetID string) (*contract.AssetRecord, error) {
+	// Temporary user files are available only on the current turn's callback context.
+	if rec := assets.ToolFile(ctx, assetID); rec != nil {
+		return rec, nil
+	}
 	if w.custom != nil {
 		return w.custom.GetAsset(ctx, assetID)
 	}

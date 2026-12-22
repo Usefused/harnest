@@ -1100,6 +1100,7 @@ func (r *Runtime) buildAgentRecursive(id string, llmClient llm.Client, opts Buil
 		Instruction:        instr,
 		LLM:                llmClient,
 		Store:              r.Store,
+		Assets:             r.Assets,
 		Callbacks:          r.Callbacks,
 		Hooks:              agentHooks,
 		Telemetry:          r.Telemetry,

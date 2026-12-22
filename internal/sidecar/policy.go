@@ -33,7 +33,6 @@ type Server struct {
 	mu           sync.Mutex
 	composed     *governance.ComposedPolicy
 	loadedPacks  []*governance.LoadedPack
-	packsLoaded  bool
 	packRuntime  *goruntime.WiredRuntime
 	packStageDir string
 	loopRuntime  *goruntime.WiredRuntime
@@ -118,28 +117,26 @@ func wrapRPCResult(res any, err error) (any, *RPCError, bool) {
 	return res, nil, false
 }
 
-// loadComposedPacks loads and composes configured Pack directories once per server lifetime.
+// loadComposedPacks caches the first successful composition and retries failed loads on later requests.
 func (s *Server) loadComposedPacks() (*governance.ComposedPolicy, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.packsLoaded {
+	// Only a completed policy or an intentionally empty configuration can skip loading.
+	if s.composed != nil || len(s.cfg.PackDirs) == 0 {
 		return s.composed, nil
 	}
-	s.packsLoaded = true
-	// Leave composed nil when no Pack directories were configured.
-	if len(s.cfg.PackDirs) == 0 {
-		return nil, nil
-	}
 	loaded, err := governance.LoadPacks(s.cfg.PackDirs)
+	// A broken manifest must keep blocking every runtime until it is repaired.
 	if err != nil {
 		return nil, err
 	}
 	composed, err := governance.Compose(loaded)
+	// Conflicting packs must never leave a partial policy in the cache.
 	if err != nil {
 		return nil, err
 	}
-	s.loadedPacks = loaded
-	s.composed = composed
+	// Publish matching metadata and rules together under the server lock.
+	s.loadedPacks, s.composed = loaded, composed
 	return composed, nil
 }
 

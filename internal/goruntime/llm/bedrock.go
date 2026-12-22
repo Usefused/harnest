@@ -759,10 +759,7 @@ func convertSingleBedrockMessage(msg contract.Message) (string, []map[string]any
 	if msg.Role == "assistant" {
 		role = "assistant"
 	}
-	var blocks []map[string]any
-	if text := messageText(msg); text != "" {
-		blocks = append(blocks, map[string]any{"text": text})
-	}
+	blocks := bedrockContent(msg)
 	for _, tc := range extractToolCalls(msg) {
 		blocks = append(blocks, map[string]any{
 			"toolUse": map[string]any{
@@ -773,6 +770,58 @@ func convertSingleBedrockMessage(msg contract.Message) (string, []map[string]any
 		})
 	}
 	return role, blocks
+}
+
+// bedrockContent keeps user attachments ordered while retaining the existing text and tool paths.
+func bedrockContent(msg contract.Message) []map[string]any {
+	var blocks []map[string]any
+	// Only user messages can carry native media blocks.
+	if msg.Role != "user" || !hasMultimodalParts(msg) {
+		// Omit empty text on assistant tool-call messages.
+		if text := messageText(msg); text != "" {
+			blocks = append(blocks, map[string]any{"text": text})
+		}
+		return blocks
+	}
+	hasText, hasDocument := false, false
+	// Preserve the relative positions of text, files, and tool-readable references.
+	for i, p := range msg.Content {
+		// Only the active invocation has bytes. Later turns receive ordinary placeholders.
+		if block := bedrockMediaBlock(p, i); block != nil {
+			blocks = append(blocks, block)
+			hasDocument = hasDocument || block["document"] != nil
+		} else if text := toolPartText(p); text != "" {
+			// Reuse the common safe fallback for references and expired media.
+			hasText = true
+			blocks = append(blocks, map[string]any{"text": text})
+		}
+	}
+	// Converse requires a companion text block even for a document-only user turn.
+	if hasDocument && !hasText {
+		blocks = append(blocks, map[string]any{"text": "[Attached document]"})
+	}
+	return blocks
+}
+
+// bedrockMediaBlock encodes one verified inline source using Converse's tagged block format.
+func bedrockMediaBlock(part contract.ContentPart, index int) map[string]any {
+	// Empty payloads represent historical media and must stay byte-free.
+	if part.Base64 == "" {
+		return nil
+	}
+	_, format, _ := strings.Cut(part.MimeType, "/")
+	kind := part.Type
+	source := map[string]any{"bytes": part.Base64}
+	// Keep the user-controlled filename out of the restricted document name field.
+	switch kind {
+	case "file":
+		return map[string]any{"document": map[string]any{"name": fmt.Sprintf("Attachment %d", index+1), "format": format, "source": source}}
+	case "image", "video", "audio":
+		format = strings.TrimPrefix(format, "x-")
+		return map[string]any{kind: map[string]any{"format": format, "source": source}}
+	default:
+		return nil
+	}
 }
 
 // convertBedrockTools converts canonical ToolSchemas into Bedrock toolSpec entries.
