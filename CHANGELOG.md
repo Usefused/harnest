@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Built-in `load_skill` and `load_skill_resource` now run tool hooks. Go `AfterTool` receives the executed arguments and result, so policies can unlock tools on the next model step.
 - Native chat now applies pack approvals to CSV reads, checks every pack's allowlist, and publishes only the final governed answer. CSV paging reuses a validated file within the invocation.
 - Concurrent turns preserve each other's messages and respect session deletion. Deleting a session removes owned uploads across restarts and reports cleanup failures for retry.
 - Token limits now include earlier steps and resumed usage. Warnings report actual overages, and history cleanup and trimming keep tool calls and results together.

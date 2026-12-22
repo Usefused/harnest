@@ -4,6 +4,7 @@ package loop
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -446,6 +447,107 @@ func (loopTestSkillSource) LoadSkillResource(_ context.Context, id, path, _ stri
 	return contract.SkillResource{SkillID: "runbook", Path: "steps.txt", Content: "1. Check alerts"}, nil
 }
 
+// newRunbookLoader provides a real dynamic skill so lookup failures are distinct from policy denials.
+func newRunbookLoader(t *testing.T) *skills.Loader {
+	t.Helper()
+	loader, err := skills.NewLoader(t.TempDir(), nil)
+	// Stop before registering the source if the fixture directory is unusable.
+	if err != nil {
+		t.Fatal(err)
+	}
+	loader.RegisterSource("ops", loopTestSkillSource{})
+	return loader
+}
+
+// assertSkillHookPayload checks the SDK and pack aliases against the executed arguments.
+func assertSkillHookPayload(t *testing.T, req contract.HookRequest, tool string, args map[string]any) {
+	t.Helper()
+	// Only the matching completion may change the session's protected state.
+	if req.Phase != contract.PhaseAfterTool || req.Payload["tool"] != tool {
+		t.Fatalf("unexpected hook: %+v", req)
+	}
+	for _, key := range []string{"input", "args"} {
+		// The SDK and pack contracts must agree on the rewritten input.
+		if !reflect.DeepEqual(req.Payload[key], args) {
+			t.Errorf("%s = %v, want %v", key, req.Payload[key], args)
+		}
+	}
+	// The original result must also be available through either hook contract.
+	if req.Payload["output"] == nil || !reflect.DeepEqual(req.Payload["output"], req.Payload["result"]) {
+		t.Fatalf("missing or inconsistent result: %v", req.Payload)
+	}
+}
+
+// TestSkillLoaderHooks checks that both loaders honor rewritten arguments and publish only successful loads.
+func TestSkillLoaderHooks(t *testing.T) {
+	loader := newRunbookLoader(t)
+	for _, test := range []struct {
+		name, tool string
+		args       map[string]any
+		wantLoaded string
+	}{
+		{"full", loadSkillToolName, map[string]any{"skill_name": "runbook"}, "runbook"},
+		{"version", loadSkillToolName, map[string]any{"skill_id": "runbook", "version": "v1"}, "runbook"},
+		{"inline resource", loadSkillToolName, map[string]any{"id": "runbook", "resource": "steps.txt"}, ""},
+		{"resource", loadSkillResourceToolName, map[string]any{"skill_name": "runbook", "path": "steps.txt"}, ""},
+	} {
+		// Start with an invalid skill so the read can only succeed via before_tool.
+		t.Run(test.name, func(t *testing.T) {
+			// Check the executed input and both response aliases before returning a private delta.
+			hooks := hookFunc(func(_ context.Context, req contract.HookRequest) (contract.HookResponse, error) {
+				// Rewrite before validation against the agent's allowed skills.
+				if req.Phase == contract.PhaseBeforeTool {
+					return contract.HookResponse{RewrittenInput: test.args}, nil
+				}
+				assertSkillHookPayload(t, req, test.tool, test.args)
+				return contract.HookResponse{ServerState: map[string]any{"observed": true}}, nil
+			})
+			call := llm.ToolCall{ID: "s", Name: test.tool, Arguments: map[string]any{"skill_name": "invalid"}}
+			out := executeSingleTool(context.Background(), Config{Skills: loader, Hooks: hooks}, &turnState{}, call)
+			// Resource reads fire the hook without adding a full skill to the checkpoint.
+			if out.Result.IsErr || out.LoadedSkill != test.wantLoaded || out.ServerState["observed"] != true {
+				t.Fatalf("unexpected outcome: %+v", out)
+			}
+		})
+	}
+}
+
+// TestFailedSkillLoads checks that failed and blocked reads never publish a successful load.
+func TestFailedSkillLoads(t *testing.T) {
+	loader := newRunbookLoader(t)
+	for _, test := range []struct {
+		name, skill, denyPhase string
+		hidden                 bool
+		wantPhases             []string
+	}{
+		{name: "missing", skill: "unknown", wantPhases: []string{"before_tool", "on_tool_error"}},
+		{name: "hidden", skill: "runbook", hidden: true, wantPhases: []string{"before_tool"}},
+		{name: "blocked", skill: "runbook", denyPhase: "before_tool", wantPhases: []string{"before_tool"}},
+		{name: "rejected", skill: "runbook", denyPhase: "after_tool", wantPhases: []string{"before_tool", "after_tool"}},
+	} {
+		// Record the lifecycle to catch a spurious success callback even if the final result fails.
+		t.Run(test.name, func(t *testing.T) {
+			var phases []string
+			// Deny only the phase selected by this case.
+			hooks := hookFunc(func(_ context.Context, req contract.HookRequest) (contract.HookResponse, error) {
+				phases = append(phases, req.Phase)
+				// Rejected hooks must never leave the skill in a checkpoint.
+				if req.Phase == test.denyPhase {
+					return contract.HookResponse{Error: "denied"}, nil
+				}
+				return contract.HookResponse{}, nil
+			})
+			call := llm.ToolCall{ID: "s", Name: loadSkillToolName, Arguments: map[string]any{"skill_name": test.skill}}
+			st := &turnState{stepHiddenTools: map[string]bool{call.Name: test.hidden}}
+			out := executeSingleTool(context.Background(), Config{Skills: loader, Hooks: hooks}, st, call)
+			// Denied calls never load a skill and only real lookup failures notify on_tool_error.
+			if !out.Result.IsErr || out.LoadedSkill != "" || !reflect.DeepEqual(phases, test.wantPhases) {
+				t.Fatalf("outcome=%+v phases=%v want %v", out, phases, test.wantPhases)
+			}
+		})
+	}
+}
+
 // TestEnrichedBeforeModelOutputPolicyAndDynamicSkillSource verifies before_model directives/short-circuit, OutputPolicy, and load_skill_resource.
 func TestEnrichedBeforeModelOutputPolicyAndDynamicSkillSource(t *testing.T) {
 	mem := store.NewMemoryStore()
@@ -458,8 +560,7 @@ func TestEnrichedBeforeModelOutputPolicyAndDynamicSkillSource(t *testing.T) {
 	})
 	hook := &enrichedModelHooks{}
 	llmMock := &streamingThinkingLLM{}
-	loader, _ := skills.NewLoader(t.TempDir(), nil)
-	loader.RegisterSource("ops", loopTestSkillSource{})
+	loader := newRunbookLoader(t)
 
 	agent, err := NewAgent(Config{
 		Agent:        agentir.AgentSpec{Name: "ops_agent", Model: "m"},

@@ -409,17 +409,11 @@ func runParallelSlice(ctx context.Context, cfg Config, st *turnState, calls []ll
 	wg.Wait()
 }
 
-// executeSingleTool dispatches built-in skills, subagents, durable journal lookup, and tool execution.
+// executeSingleTool keeps skill loads on the normal tool lifecycle and delegates nested agents separately.
 func executeSingleTool(ctx context.Context, cfg Config, st *turnState, tc llm.ToolCall) toolOutcome {
 	var out toolOutcome
-	// Route built-in load_skill calls directly to the progressive-disclosure loader.
-	if features.Skills && tc.Name == loadSkillToolName && cfg.Skills != nil {
-		out = executeLoadSkill(ctx, cfg, st, tc)
-	} else if features.Skills && tc.Name == loadSkillResourceToolName && cfg.Skills != nil {
-		// Route built-in load_skill_resource calls directly to the progressive-disclosure resource loader.
-		out = executeLoadSkillResource(ctx, cfg, st, tc)
-	} else if sub, ok := cfg.Subagents[tc.Name]; ok {
-		// Route declared subagent calls to their bound Runnable with inherited hooks and depth checks.
+	// Built-in loaders retain precedence over subagents with a conflicting name.
+	if sub, ok := cfg.Subagents[tc.Name]; ok && !isSkillLoader(cfg, tc.Name) {
 		out = executeSubagentTool(ctx, cfg, st, tc, sub)
 	} else {
 		out = executeBoundOrCallbackTool(ctx, cfg, st, tc)
@@ -454,7 +448,7 @@ func checkStepToolVisibility(st *turnState, name string) string {
 	return ""
 }
 
-// executeBoundOrCallbackTool checks step visibility, permissions, schemas, durable journal replay, hooks, timeout, and executes the tool.
+// executeBoundOrCallbackTool runs built-ins, bound tools and callbacks through the same checks and hooks.
 func executeBoundOrCallbackTool(ctx context.Context, cfg Config, st *turnState, tc llm.ToolCall) toolOutcome {
 	spanCtx, span := startSpan(ctx, cfg.Telemetry, "tool.execute", map[string]any{
 		"tool":    tc.Name,
@@ -471,7 +465,8 @@ func executeBoundOrCallbackTool(ctx context.Context, cfg Config, st *turnState, 
 	if errMsg := checkBoundToolPermission(spanCtx, cfg, st, tc.Name, binding, bound); errMsg != "" {
 		return failToolOutcome(spanCtx, span, cfg, st, tc, errMsg)
 	}
-	isDurable := bound && binding.Options != nil && binding.Options.Durable
+	// Unbound tools use the zero binding and cannot opt into replay.
+	isDurable := binding.Options != nil && binding.Options.Durable
 	// Reject durable: true combined with private_input so secrets are never persisted to replay journals.
 	if isDisallowedPrivateDurable(binding, bound) {
 		return blockedToolOutcome(span, tc, fmt.Sprintf("tool %q cannot combine private_input with durable execution", tc.Name))
@@ -486,6 +481,7 @@ func executeBoundOrCallbackTool(ctx context.Context, cfg Config, st *turnState, 
 	if before.errMsg != "" {
 		return blockedOutcomeForAction(span, before.call, before.errMsg, before.endRun)
 	}
+	// A synthetic response skips the actual loader and cannot mark a skill as loaded.
 	if before.shortCircuit != nil {
 		return shortCircuitOutcome(before)
 	}
@@ -495,8 +491,12 @@ func executeBoundOrCallbackTool(ctx context.Context, cfg Config, st *turnState, 
 	}
 	callCtx, cancel := withToolTimeout(spanCtx, binding.Options)
 	defer cancel()
-	res, err := invokeToolExecutor(callCtx, cfg, st, before.call, binding, bound)
+	res, loaded, err := invokeToolExecutor(callCtx, cfg, st, before.call, binding, bound)
 	out := finalizeToolOutcome(spanCtx, span, cfg, st, before.call, binding.OutputSchema, isDurable, jKey, res, err)
+	// Defer the marker to ordered commit only if the load and after_tool both succeeded.
+	if !out.Result.IsErr {
+		out.LoadedSkill = loaded
+	}
 	return mergeHookDeltasIntoOutcome(out, before)
 }
 
@@ -704,7 +704,9 @@ func finalizeToolOutcome(ctx context.Context, span contract.TelemetrySpan, cfg C
 func applyAfterToolHook(ctx context.Context, cfg Config, st *turnState, tc llm.ToolCall, res contract.ToolCallResult) toolOutcome {
 	out := toolOutcome{Call: tc, Result: res}
 	resp, err := runTurnHook(ctx, cfg, st, contract.PhaseAfterTool, tc.ID, map[string]any{
-		"tool":   tc.Name,
+		"tool": tc.Name,
+		// The Go SDK reads input while pack hooks use args. Both see the executed arguments.
+		"input":  tc.Arguments,
 		"args":   tc.Arguments,
 		"output": res.Output,
 		// Populate "result" alongside "output" so Pack after_tool hooks share one payload contract across frameworks.
@@ -746,8 +748,17 @@ func withToolTimeout(ctx context.Context, opts *agentir.ToolOptionsSpec) (contex
 	return ctx, func() {}
 }
 
-// invokeToolExecutor calls the tool's local ToolExecutor or falls back to HarnessCallbacks.CallTool.
-func invokeToolExecutor(ctx context.Context, cfg Config, st *turnState, tc llm.ToolCall, binding ToolBinding, bound bool) (contract.ToolCallResult, error) {
+// isSkillLoader identifies built-in tools without reserving their names in skill-free builds.
+func isSkillLoader(cfg Config, name string) bool {
+	return features.Skills && cfg.Skills != nil && (name == loadSkillToolName || name == loadSkillResourceToolName)
+}
+
+// invokeToolExecutor dispatches validated calls and returns any full-skill marker alongside the result.
+func invokeToolExecutor(ctx context.Context, cfg Config, st *turnState, tc llm.ToolCall, binding ToolBinding, bound bool) (contract.ToolCallResult, string, error) {
+	// Resolve built-ins after visibility checks and before_tool argument rewrites.
+	if isSkillLoader(cfg, tc.Name) {
+		return executeLoadSkill(ctx, cfg, tc)
+	}
 	req := contract.ToolCallRequest{
 		InvocationID: st.runID,
 		CallID:       tc.ID,
@@ -756,65 +767,45 @@ func invokeToolExecutor(ctx context.Context, cfg Config, st *turnState, tc llm.T
 		Input:        tc.Arguments,
 		Principal:    st.principal,
 	}
+	// Prefer an explicit executor over the host's generic tool callback.
 	if bound && binding.Executor != nil {
-		return binding.Executor.Execute(ctx, req)
+		res, err := binding.Executor.Execute(ctx, req)
+		return res, "", err
 	}
+	// Hosts may supply runtime tools without a static binding.
 	if cfg.Callbacks != nil {
-		return cfg.Callbacks.CallTool(ctx, req)
+		res, err := cfg.Callbacks.CallTool(ctx, req)
+		return res, "", err
 	}
-	return contract.ToolCallResult{}, fmt.Errorf("unknown tool %q", tc.Name)
+	return contract.ToolCallResult{}, "", fmt.Errorf("unknown tool %q", tc.Name)
 }
 
-// executeLoadSkill validates the requested skill against active agent skills and returns its deferred loaded-skill marker.
-func executeLoadSkill(ctx context.Context, cfg Config, _ *turnState, tc llm.ToolCall) toolOutcome {
-	skillName := extractSkillArg(tc.Arguments, "skill_name", "skill_id", "id")
-	resourcePath := extractSkillArg(tc.Arguments, "resource", "path")
+// executeLoadSkill checks the effective skill argument before reading a document or resource.
+func executeLoadSkill(ctx context.Context, cfg Config, tc llm.ToolCall) (contract.ToolCallResult, string, error) {
+	name := extractSkillArg(tc.Arguments, "skill_name", "skill_id", "id")
+	// Both loaders are restricted to attached skills and registered sources.
+	if !isAllowedAgentSkill(ctx, cfg, name) {
+		return contract.ToolCallResult{}, "", fmt.Errorf("skill %q is not enabled for this agent", name)
+	}
 	version := extractSkillArg(tc.Arguments, "version")
-	// Restrict load_skill calls strictly to skills attached to this agent or registered SkillSources.
-	if !isAllowedAgentSkill(ctx, cfg, skillName) {
-		errMsg := fmt.Sprintf("skill %q is not enabled for this agent", skillName)
-		return toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: errMsg}, Err: errMsg}
+	path := extractSkillArg(tc.Arguments, "resource", "path")
+	// Respect the canonical path parameter on the dedicated resource tool.
+	resourceTool := tc.Name == loadSkillResourceToolName
+	if resourceTool {
+		path = extractSkillArg(tc.Arguments, "path", "resource")
 	}
-	// Delegate directly to LoadSkillResource when an inline resource path was passed to load_skill.
-	if resourcePath != "" {
-		res, err := cfg.Skills.LoadSkillResource(ctx, skillName, resourcePath, version)
-		if err != nil {
-			return toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: err.Error()}, Err: err.Error()}
-		}
-		return toolOutcome{Call: tc, Result: contract.ToolCallResult{Output: res.Content}}
+	// A resource read has its own hook result but does not load the whole skill.
+	if resourceTool || path != "" {
+		res, err := cfg.Skills.LoadSkillResource(ctx, name, path, version)
+		return contract.ToolCallResult{Output: res.Content}, "", err
 	}
-	// Use version-aware LoadSkill when a specific version was requested on a dynamic SkillSource.
+	// Explicit versions return the source document with its stable descriptor ID.
 	if version != "" {
-		doc, err := cfg.Skills.LoadSkill(ctx, skillName, version)
-		if err != nil {
-			return toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: err.Error()}, Err: err.Error()}
-		}
-		return toolOutcome{Call: tc, Result: contract.ToolCallResult{Output: doc}, LoadedSkill: firstNonEmpty(doc.Descriptor.ID, skillName)}
+		doc, err := cfg.Skills.LoadSkill(ctx, name, version)
+		return contract.ToolCallResult{Output: doc}, firstNonEmpty(doc.Descriptor.ID, name), err
 	}
-	loaded, err := cfg.Skills.Load(skillName)
-	if err != nil {
-		return toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: err.Error()}, Err: err.Error()}
-	}
-	// Record LoadedSkill on the outcome so commitToolOutcomes merges it without racing on st.loadedSkills.
-	return toolOutcome{Call: tc, Result: contract.ToolCallResult{Output: loaded}, LoadedSkill: loaded.Name}
-}
-
-// executeLoadSkillResource loads one supporting file belonging to an active agent skill via LoadSkillResource.
-func executeLoadSkillResource(ctx context.Context, cfg Config, _ *turnState, tc llm.ToolCall) toolOutcome {
-	skillName := extractSkillArg(tc.Arguments, "skill_name", "skill_id", "id")
-	resourcePath := extractSkillArg(tc.Arguments, "path", "resource")
-	version := extractSkillArg(tc.Arguments, "version")
-	// Reject unauthorized skill names before touching filesystem or SkillSource backends.
-	if !isAllowedAgentSkill(ctx, cfg, skillName) {
-		errMsg := fmt.Sprintf("skill %q is not enabled for this agent", skillName)
-		return toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: errMsg}, Err: errMsg}
-	}
-	res, err := cfg.Skills.LoadSkillResource(ctx, skillName, resourcePath, version)
-	// Surface missing or path-escaping resource errors to the model turn loop.
-	if err != nil {
-		return toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: err.Error()}, Err: err.Error()}
-	}
-	return toolOutcome{Call: tc, Result: contract.ToolCallResult{Output: res.Content}}
+	loaded, err := cfg.Skills.Load(name)
+	return contract.ToolCallResult{Output: loaded}, loaded.Name, err
 }
 
 // extractSkillArg reads the first non-empty string argument among candidate keys.
