@@ -274,7 +274,10 @@
             "user_id",
             "agent",
             "checks",
-            "messages"
+            "messages",
+            "source",
+            "request",
+            "answer"
           ],
           "properties": {
             "run_id": {
@@ -300,6 +303,24 @@
               "items": {
                 "$ref": "#/$defs/message"
               }
+            },
+            "source": {
+              "enum": [
+                "run",
+                "test"
+              ],
+              "type": "string",
+              "description": "run is a finished conversation turn, test is a case of `harnest test --evals`."
+            },
+            "request": {
+              "type": "string"
+            },
+            "answer": {
+              "type": "string"
+            },
+            "expected": {
+              "type": "string",
+              "description": "The reference answer of a test case, when it has one."
             }
           }
         },
@@ -315,6 +336,13 @@
                 "type": "number",
                 "minimum": 0,
                 "maximum": 1
+              }
+            },
+            "reasons": {
+              "type": "object",
+              "description": "Why a check got its score. Shown by `harnest test --evals` and never stored for live runs.",
+              "additionalProperties": {
+                "type": "string"
               }
             }
           }
@@ -361,20 +389,29 @@
         }
       }
     },
-    "skills_improvement.match": {
+    "skills_improvement.capture": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/workflowRun"
+        },
+        "output": {
+          "$ref": "#/$defs/workflow",
+          "description": "null skips the run."
+        }
+      }
+    },
+    "skills_improvement.decide": {
       "type": "object",
       "properties": {
         "input": {
           "type": "object",
           "required": [
-            "agent",
             "workflow",
-            "groups"
+            "groups",
+            "skills"
           ],
           "properties": {
-            "agent": {
-              "type": "string"
-            },
             "workflow": {
               "$ref": "#/$defs/workflow"
             },
@@ -383,18 +420,43 @@
               "items": {
                 "$ref": "#/$defs/workflowGroup"
               }
+            },
+            "skills": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "description"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  }
+                }
+              }
             }
           }
         },
         "output": {
           "type": "object",
           "required": [
-            "group"
+            "group",
+            "create"
           ],
           "properties": {
             "group": {
               "type": "string",
-              "description": "The ID of a group, or empty for a new workflow."
+              "description": "The group's name. Empty ignores the workflow."
+            },
+            "create": {
+              "type": "boolean"
+            },
+            "reason": {
+              "type": "string"
             }
           }
         }
@@ -406,27 +468,27 @@
         "input": {
           "type": "object",
           "required": [
-            "agent",
             "group",
-            "tools"
+            "runs"
           ],
           "properties": {
-            "agent": {
-              "type": "string"
-            },
             "group": {
               "$ref": "#/$defs/workflowGroup"
             },
-            "tools": {
-              "type": "object",
-              "additionalProperties": {
-                "type": "string"
+            "reason": {
+              "type": "string"
+            },
+            "runs": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/workflowRun"
               }
             }
           }
         },
         "output": {
-          "$ref": "#/$defs/skillDraft"
+          "$ref": "#/$defs/skillDraft",
+          "description": "null writes no skill."
         }
       }
     },
@@ -436,33 +498,32 @@
         "input": {
           "type": "object",
           "required": [
+            "id",
             "name",
             "description",
             "instructions",
-            "id",
-            "agent",
+            "group",
             "tools",
             "runs"
           ],
           "properties": {
-            "name": {
-              "type": "string",
-              "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
-              "maxLength": 64
-            },
-            "description": {
-              "type": "string",
-              "minLength": 1
-            },
-            "instructions": {
-              "type": "string",
-              "minLength": 1
-            },
             "id": {
               "type": "string",
               "description": "A retry repeats the same ID."
             },
-            "agent": {
+            "name": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "instructions": {
+              "type": "string"
+            },
+            "group": {
+              "type": "string"
+            },
+            "reason": {
               "type": "string"
             },
             "tools": {
@@ -472,8 +533,13 @@
               }
             },
             "runs": {
-              "type": "integer",
-              "minimum": 0
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "requested": {
+              "type": "boolean"
             }
           }
         },
@@ -503,20 +569,76 @@
         }
       }
     },
-    "workflowStep": {
+    "workflowRun": {
       "type": "object",
-      "description": "One tool call. Arguments are listed by name only.",
+      "description": "One completed run, rebuilt from the agent's own record.",
       "required": [
-        "tool"
+        "run_id",
+        "session_id",
+        "agent",
+        "status",
+        "request",
+        "answer",
+        "tool_calls"
       ],
       "properties": {
-        "tool": {
+        "run_id": {
           "type": "string"
         },
-        "arguments": {
+        "session_id": {
+          "type": "string"
+        },
+        "user_id": {
+          "type": "string"
+        },
+        "agent": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "succeeded",
+            "failed"
+          ],
+          "description": "Set when a tool reported whether the run did what the user needed."
+        },
+        "request": {
+          "type": "string"
+        },
+        "answer": {
+          "type": "string"
+        },
+        "tool_calls": {
           "type": "array",
           "items": {
-            "type": "string"
+            "type": "object",
+            "required": [
+              "step",
+              "name",
+              "ok"
+            ],
+            "properties": {
+              "step": {
+                "type": "integer",
+                "description": "Calls with the same step number ran in parallel."
+              },
+              "name": {
+                "type": "string"
+              },
+              "arguments": {
+                "type": "object",
+                "additionalProperties": {}
+              },
+              "output": {
+                "type": "string"
+              },
+              "ok": {
+                "type": "boolean"
+              }
+            }
           }
         }
       }
@@ -524,56 +646,94 @@
     "workflow": {
       "type": "object",
       "required": [
-        "tools",
+        "run_id",
+        "session_id",
+        "request",
         "steps"
       ],
       "properties": {
-        "tools": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
+        "run_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "request": {
+          "type": "string"
         },
         "steps": {
           "type": "array",
+          "description": "Tool names in order. Tools in the same step ran in parallel.",
           "items": {
-            "$ref": "#/$defs/workflowStep"
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       }
     },
     "workflowGroup": {
       "type": "object",
-      "description": "Runs that did the same job.",
+      "description": "Runs that did the same kind of work.",
       "required": [
-        "id",
-        "tools",
+        "name",
         "steps",
         "runs",
-        "proposed"
+        "count",
+        "status"
       ],
       "properties": {
-        "id": {
+        "name": {
           "type": "string"
-        },
-        "tools": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
         },
         "steps": {
           "type": "array",
+          "description": "Tool names in order. Tools in the same step ran in parallel.",
           "items": {
-            "$ref": "#/$defs/workflowStep"
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "runs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "run_id",
+              "session_id"
+            ],
+            "properties": {
+              "run_id": {
+                "type": "string"
+              },
+              "session_id": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "count": {
           "type": "integer",
           "minimum": 0
         },
-        "proposed": {
-          "type": "boolean"
+        "status": {
+          "type": "string",
+          "enum": [
+            "open",
+            "proposed",
+            "published",
+            "rejected",
+            "retired"
+          ]
+        },
+        "proposal_id": {
+          "type": "string"
+        },
+        "last_seen": {
+          "type": "integer"
         }
       }
     },
@@ -586,17 +746,13 @@
       ],
       "properties": {
         "name": {
-          "type": "string",
-          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
-          "maxLength": 64
+          "type": "string"
         },
         "description": {
-          "type": "string",
-          "minLength": 1
+          "type": "string"
         },
         "instructions": {
-          "type": "string",
-          "minLength": 1
+          "type": "string"
         }
       }
     }

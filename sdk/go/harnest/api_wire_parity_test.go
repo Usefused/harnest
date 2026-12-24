@@ -407,7 +407,7 @@ func assertAuthFeedbackAndInvoker(t *testing.T) {
 	}
 }
 
-// assertExtensionAndRuntimeIR verifies ContributeLifecycle auto-declares lifecycle.agent and IR emits Sandbox, Learning, MCP, and Server configs.
+// assertExtensionAndRuntimeIR verifies ContributeLifecycle auto-declares lifecycle.agent and IR emits Sandbox, features, MCP, and Server configs.
 func assertExtensionAndRuntimeIR(t *testing.T) {
 	t.Helper()
 	reg := buildParityIRRegistry()
@@ -419,7 +419,7 @@ func assertExtensionAndRuntimeIR(t *testing.T) {
 	assertParityRuntimeAndMCP(t, manifest)
 }
 
-// buildParityIRRegistry constructs a registry populated with extension, sandbox, learning, server, and MCP definitions.
+// buildParityIRRegistry constructs a registry populated with extension, sandbox, feature, server, and MCP definitions.
 func buildParityIRRegistry() *harnest.Registry {
 	reg := harnest.NewRegistry()
 	reg.RegisterExtension(harnest.NewExtension("obs", "1.0.0").ContributeLifecycle(func(*harnest.Registry) {}))
@@ -428,7 +428,7 @@ func buildParityIRRegistry() *harnest.Registry {
 		Network: &harnest.SandboxNetworkPolicy{Mode: harnest.SandboxNetworkAllowlist, AllowedHosts: []string{"pypi.org"}},
 		Budget:  &harnest.SandboxBudget{CPU: harnest.Float64(1.5), PIDs: harnest.Int(64)},
 	})
-	reg.RegisterSkillLearning(harnest.SkillLearningConfig{Enabled: true, Scope: "agent", RequireEval: true})
+	reg.RegisterSkillsImprovement(harnest.SkillsImprovementConfig{Approval: harnest.ApprovalEvaluated})
 	reg.RegisterServerConfig(harnest.ServerConfig{
 		OpenAPI: true,
 		CORS:    &harnest.ServerCORSConfig{AllowedOrigins: []string{"https://app.example.com"}},
@@ -451,7 +451,7 @@ func assertParityExtensionAndSandbox(t *testing.T, manifest *harnest.AppManifest
 	}
 }
 
-// assertParityRuntimeAndMCP validates runtime.learning, runtime.server.cors, enriched MCP IR fields, and UnitBinary.
+// assertParityRuntimeAndMCP validates runtime.features, runtime.server.cors, enriched MCP IR fields, and UnitBinary.
 func assertParityRuntimeAndMCP(t *testing.T, manifest *harnest.AppManifest) {
 	t.Helper()
 	assertParityRuntime(t, manifest.IR.Runtime)
@@ -464,11 +464,11 @@ func assertParityRuntimeAndMCP(t *testing.T, manifest *harnest.AppManifest) {
 	}
 }
 
-// assertParityRuntime validates runtime.learning and runtime.server.cors emission on IRRuntimeSpec.
+// assertParityRuntime validates runtime.features and runtime.server.cors emission on IRRuntimeSpec.
 func assertParityRuntime(t *testing.T, rt *harnest.IRRuntimeSpec) {
 	t.Helper()
-	if rt == nil || rt.Learning == nil || !rt.Learning.SkillsEnabled {
-		t.Fatalf("expected runtime.learning populated, got %+v", rt)
+	if rt == nil || rt.Features["skills_improvement"].Settings["approval"] != harnest.ApprovalEvaluated {
+		t.Fatalf("expected runtime.features populated, got %+v", rt)
 	}
 	if rt.Server == nil || rt.Server.CORS == nil {
 		t.Fatalf("expected runtime.server.cors populated, got %+v", rt.Server)

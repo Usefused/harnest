@@ -106,7 +106,12 @@ type Runner struct {
 	Trajectory string
 	Registry   *MetricRegistry
 	Executor   TurnExecutor
+	// Evaluator adds the scores of the project's own evaluator to every turn. It may be nil.
+	Evaluator TurnEvaluator
 }
+
+// TurnEvaluator scores one turn on as many checks as it likes.
+type TurnEvaluator func(ctx context.Context, mc MetricContext) ([]MetricScore, error)
 
 // RunEvalSet replays every multi-turn case in set and returns an EvalSetResult.
 func (r *Runner) RunEvalSet(ctx context.Context, set EvalSet, cfg TestConfig, evalSetFile string) (EvalSetResult, error) {
@@ -217,7 +222,7 @@ func (r *Runner) runEvalCase(
 		if err != nil {
 			return EvalCaseResult{}, err
 		}
-		scores, err := evaluateTurnMetrics(ctx, registry, evalSetID, tc, i, mode, expected, actual, metricNames, cfg)
+		scores, err := r.evaluateTurnMetrics(ctx, registry, evalSetID, tc, i, mode, expected, actual, metricNames, cfg)
 		if err != nil {
 			return EvalCaseResult{}, err
 		}
@@ -249,7 +254,7 @@ func (r *Runner) runEvalCase(
 }
 
 // evaluateTurnMetrics runs every selected metric over one expected/actual turn pair.
-func evaluateTurnMetrics(
+func (r *Runner) evaluateTurnMetrics(
 	ctx context.Context,
 	registry *MetricRegistry,
 	evalSetID string,
@@ -285,7 +290,14 @@ func evaluateTurnMetrics(
 		score = applyConfiguredThreshold(score, cfg)
 		out = append(out, score)
 	}
-	return out, nil
+	if r.Evaluator == nil {
+		return out, nil
+	}
+	scores, err := r.Evaluator(ctx, mc)
+	for _, score := range scores {
+		out = append(out, applyConfiguredThreshold(score, cfg))
+	}
+	return out, err
 }
 
 // applyConfiguredThreshold re-evaluates pass/fail against a TestConfig threshold override when present.

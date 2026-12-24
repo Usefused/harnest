@@ -52,8 +52,7 @@ func TestMergeBundleConfigIntoIR(t *testing.T) {
 					Network:    engine.NetworkPermissions{Outbound: []string{"api.example.com"}},
 					Filesystem: engine.FilesystemPermissions{ReadOnly: []string{"/data"}, ReadWrite: []string{"/tmp"}},
 				},
-				Secrets:  []engine.SecretBinding{{EnvironmentVariable: "MY_KEY", SecretRef: "vault://my-key"}},
-				Learning: &engine.AgentLearning{Skills: map[string]any{"enabled": true, "minSuccessfulRuns": 3, "scope": "agent", "approval": "required", "evaluation": "required"}},
+				Secrets: []engine.SecretBinding{{EnvironmentVariable: "MY_KEY", SecretRef: "vault://my-key"}},
 			},
 		},
 	}
@@ -97,7 +96,7 @@ func assertMergedServerFields(t *testing.T, srv agentir.ServerRuntimeSpec) {
 	}
 }
 
-// assertMergedRuntimeSections verifies storage, telemetry, auth, permissions, secrets, and learning fields.
+// assertMergedRuntimeSections verifies storage, telemetry, auth, permissions, and secrets fields.
 func assertMergedRuntimeSections(t *testing.T, rt agentir.RuntimeSpec) {
 	t.Helper()
 	assertMergedStorageAndTelemetry(t, rt)
@@ -117,7 +116,7 @@ func assertMergedStorageAndTelemetry(t *testing.T, rt agentir.RuntimeSpec) {
 	}
 }
 
-// assertMergedAuthAndPolicy verifies merged auth, permissions, secrets, and learning settings.
+// assertMergedAuthAndPolicy verifies merged auth, permissions, and secrets settings.
 func assertMergedAuthAndPolicy(t *testing.T, rt agentir.RuntimeSpec) {
 	t.Helper()
 	if rt.Auth == nil || rt.Auth.Mode != "bearer_env" || rt.Auth.RequiredClaims["role"] != "admin" {
@@ -125,9 +124,6 @@ func assertMergedAuthAndPolicy(t *testing.T, rt agentir.RuntimeSpec) {
 	}
 	if rt.Permissions == nil || len(rt.Permissions.NetworkOutbound) != 1 || len(rt.Secrets) != 1 {
 		t.Fatalf("expected merged permissions and secrets, got %+v %+v", rt.Permissions, rt.Secrets)
-	}
-	if rt.Learning == nil || !rt.Learning.SkillsEnabled || rt.Learning.MinSuccessfulRuns != 3 {
-		t.Fatalf("expected merged learning config, got %+v", rt.Learning)
 	}
 }
 

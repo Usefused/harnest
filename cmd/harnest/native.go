@@ -121,8 +121,8 @@ func (a *application) emitBundleIR(
 		return nil, err
 	}
 	mergeBundleConfigIntoIR(doc, bundle)
-	// Verify graph and tool invariants after merging config.yaml overrides.
-	if err := doc.ValidateDeep(); err != nil {
+	// Verify graph and tool invariants after merging config.yaml overrides. Units of other languages are built later.
+	if err := doc.ValidateDraft(); err != nil {
 		return nil, err
 	}
 	return doc, writeIRFile(doc, irPath)
@@ -807,6 +807,8 @@ func (a *application) serveCompiledNativeDocument(
 		PlaygroundFS:     playgroundFS,
 		CustomRoutes:     a.buildNativePlaygroundRoutes(bundle, doc, false, rtHolder),
 		ReloadGeneration: nextNativeReloadGeneration(),
+		// The compiled artifact is temporary; stored data belongs to the project.
+		StateDir: bundle.Directory,
 	}
 	rt, err := buildNativeRuntimeWithGoApp(command.Context(), doc, artifact, buildOpts)
 	// Abort before opening the TCP listener if runtime wiring fails.
@@ -917,7 +919,7 @@ func (a *application) runNativeBundle(command *cobra.Command, bundle engine.Bund
 		return err
 	}
 	applyBundleEnvDefaults(bundle.Config.Spec.Environment)
-	rt, err := buildNativeRuntimeWithGoApp(command.Context(), doc, artifact, goruntime.BuildOptions{})
+	rt, err := buildNativeRuntimeWithGoApp(command.Context(), doc, artifact, goruntime.BuildOptions{StateDir: bundle.Directory})
 	if err != nil {
 		return err
 	}

@@ -1,14 +1,42 @@
-"""Turns workflows that the agent repeats into skill drafts. Delete this file to turn it off.
+"""Turns workflows the agent keeps repeating into skills. Delete this file to turn it off, including skills it already learned.
 
-A draft does nothing until a person approves it.
+The steps run after the user has their answer. Drafts are stored in your own database (spec.storage.skills) with
+a withheld flag, and no agent or subagent sees them until you clear it, for example with
+`harnest skills learning approve`. Swap any step for your own function, or for the name of another file in
+lifecycle/, in any language.
 """
 
-from harnest import draft_skill, match_workflow, register_skills_improvement, save_proposal
+from harnest import (
+    capture_workflow,
+    {{if .SameTools}}same_tool_sequence{{else}}decide_skill{{end}},
+    draft_skill,
+    register_skills_improvement,
+    save_proposal,
+)
+{{if .RequireOutcome}}
 
+async def capture(ctx, run):
+    """Only learn from runs a tool marked as successful with ctx.skills.record_outcome(True)."""
+    if run.get("outcome") != "succeeded":
+        return None
+    return await capture_workflow(ctx, run)
+
+{{end}}
 register_skills_improvement(
-    similar_runs=5,  # successful runs of the same job before a draft is written
-    # Swap any step for your own function.
-    match=match_workflow,  # decision model
-    draft=draft_skill,  # small model
-    on_proposal=save_proposal,  # waits for approval
+    # Which finished runs count: every tool worked, and there were at least two.
+    capture={{if .RequireOutcome}}capture{{else}}capture_workflow{{end}},
+{{- if .SameTools}}
+    # Runs with the same tools in the same order. decide_skill also spots similar work, using the decision model.
+    decide=same_tool_sequence({{.Runs}}),
+{{- else}}
+    # The decision model groups similar runs and says if they deserve a skill after {{.Runs}} of them.
+    decide=decide_skill({{.Runs}}),
+{{- end}}
+    # The small model writes the skill and leaves out details of individual users.
+    draft=draft_skill,
+    # The draft is stored, withheld until a person releases it.
+    on_proposal=save_proposal,
+{{- if .Approval}}
+    approval={{quote .Approval}},
+{{- end}}
 )

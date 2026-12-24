@@ -244,8 +244,24 @@
         "apiStyle"
       ],
       "anyOf": [
-        {"properties": {"model": {"minLength": 1}}},
-        {"required": ["modelEnv"], "properties": {"modelEnv": {"type": "string", "minLength": 1}}}
+        {
+          "properties": {
+            "model": {
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "required": [
+            "modelEnv"
+          ],
+          "properties": {
+            "modelEnv": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
       ],
       "properties": {
         "provider": {
@@ -1601,6 +1617,7 @@
     },
     "unitStepSpec": {
       "type": "object",
+      "description": "A step done by a private hook unit from lifecycle/.",
       "additionalProperties": false,
       "required": [
         "unit"
@@ -1828,6 +1845,11 @@
                     "type": "string",
                     "minLength": 1
                   }
+                },
+                "passScore": {
+                  "type": "number",
+                  "exclusiveMinimum": 0,
+                  "maximum": 1
                 }
               }
             },
@@ -1918,9 +1940,13 @@
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "similarRuns": {
-                  "type": "integer",
-                  "minimum": 1
+                "approval": {
+                  "type": "string",
+                  "enum": [
+                    "person",
+                    "evaluated",
+                    "automatic"
+                  ]
                 }
               }
             },
@@ -1928,7 +1954,7 @@
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "match": {
+                "capture": {
                   "oneOf": [
                     {
                       "type": "object",
@@ -1939,7 +1965,60 @@
                       "properties": {
                         "builtin": {
                           "type": "string",
-                          "const": "match_workflow"
+                          "const": "capture_workflow"
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/$defs/unitStepSpec"
+                    }
+                  ]
+                },
+                "decide": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "builtin"
+                      ],
+                      "properties": {
+                        "builtin": {
+                          "type": "string",
+                          "const": "decide_skill"
+                        },
+                        "with": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "runs": {
+                              "type": "integer",
+                              "minimum": 1
+                            }
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "builtin"
+                      ],
+                      "properties": {
+                        "builtin": {
+                          "type": "string",
+                          "const": "same_tool_sequence"
+                        },
+                        "with": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "runs": {
+                              "type": "integer",
+                              "minimum": 1
+                            }
+                          }
                         }
                       }
                     },
@@ -1991,63 +2070,6 @@
               }
             }
           }
-        }
-      }
-    },
-    "learningRuntimeSpec": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "skillsEnabled": {
-          "type": "boolean"
-        },
-        "requireOutcome": {
-          "type": "boolean"
-        },
-        "mode": {
-          "type": "string"
-        },
-        "minPatternCount": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "evalPassThreshold": {
-          "type": "number"
-        },
-        "maxVersions": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "maxStepsPerRun": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "minSuccessfulRuns": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "scope": {
-          "type": "string",
-          "enum": [
-            "agent",
-            "user",
-            "team",
-            "organization"
-          ]
-        },
-        "approval": {
-          "type": "string",
-          "enum": [
-            "required",
-            "automatic"
-          ]
-        },
-        "evaluation": {
-          "type": "string",
-          "enum": [
-            "required",
-            "optional"
-          ]
         }
       }
     },
@@ -2167,6 +2189,9 @@
             "evals": {
               "$ref": "#/$defs/storageBackend"
             },
+            "skills": {
+              "$ref": "#/$defs/storageBackend"
+            },
             "custom": {
               "type": "object",
               "additionalProperties": {
@@ -2244,18 +2269,12 @@
             }
           ]
         },
-        "learning": {
-          "oneOf": [
-            {
-              "type": "null"
-            },
-            {
-              "$ref": "#/$defs/learningRuntimeSpec"
-            }
-          ]
+        "modelRoles": {
+          "$ref": "#/$defs/modelRolesSpec"
         },
-        "modelRoles": {"$ref": "#/$defs/modelRolesSpec"},
-        "features": {"$ref": "#/$defs/featuresSpec"},
+        "features": {
+          "$ref": "#/$defs/featuresSpec"
+        },
         "agentCard": {
           "type": [
             "object",

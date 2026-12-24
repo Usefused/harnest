@@ -40,7 +40,8 @@
       "settings": {
         "checks": {
           "resolved": "Solved?"
-        }
+        },
+        "passScore": 0.7
       },
       "steps": {
         "select": {
@@ -55,12 +56,12 @@
       }
     },
     "skills_improvement": {
-      "settings": {
-        "similarRuns": 5
-      },
       "steps": {
-        "match": {
-          "unit": "skills_improvement_match"
+        "capture": {
+          "unit": "skills_improvement_capture"
+        },
+        "decide": {
+          "unit": "skills_improvement_decide"
         },
         "draft": {
           "unit": "skills_improvement_draft"
@@ -324,7 +325,11 @@
               "role": "assistant",
               "text": "Done"
             }
-          ]
+          ],
+          "source": "test",
+          "request": "Refund it",
+          "answer": "Refunded.",
+          "expected": "Refunded."
         },
         "ctx": {
           "invocation_id": "run-evals_improvement_judge",
@@ -337,69 +342,269 @@
         "done": {
           "scores": {
             "resolved": 1
+          },
+          "reasons": {
+            "resolved": "matches the expected answer"
           }
         }
       }
     },
     {
-      "name": "match names a known group",
+      "name": "capture skips a run that no tool marked as successful",
       "request": {
         "v": 1,
-        "id": "skills_improvement_match",
+        "id": "skills_improvement_capture",
         "op": "invoke",
-        "unit": "skills_improvement_match",
+        "unit": "skills_improvement_capture",
         "input": {
+          "run_id": "r-1",
+          "session_id": "s-1",
           "agent": "demo",
-          "workflow": {
-            "tools": [
-              "find",
-              "refund"
-            ],
-            "steps": [
-              {
-                "tool": "find",
-                "arguments": [
-                  "id"
-                ]
-              },
-              {
-                "tool": "refund"
-              }
-            ]
-          },
-          "groups": [
+          "status": "done",
+          "request": "Refund order 7",
+          "answer": "Done.",
+          "tool_calls": [
             {
-              "id": "workflow-1",
-              "tools": [
-                "find",
-                "refund"
-              ],
-              "steps": [
-                {
-                  "tool": "find",
-                  "arguments": [
-                    "id"
-                  ]
-                },
-                {
-                  "tool": "refund"
-                }
-              ],
-              "runs": 5,
-              "proposed": false
+              "step": 1,
+              "name": "find",
+              "arguments": {
+                "id": 7
+              },
+              "ok": true
+            },
+            {
+              "step": 2,
+              "name": "refund",
+              "ok": true
             }
           ]
         },
         "ctx": {
-          "invocation_id": "run-skills_improvement_match",
+          "invocation_id": "run-skills_improvement_capture",
           "session_id": "s-1",
           "principal": "ana"
         }
       },
       "expect": {
-        "id": "skills_improvement_match",
+        "id": "skills_improvement_capture",
+        "done": null
+      }
+    },
+    {
+      "name": "a wrapped capture passes a run on",
+      "request": {
+        "v": 1,
+        "id": "skills_improvement_capture",
+        "op": "invoke",
+        "unit": "skills_improvement_capture",
+        "input": {
+          "run_id": "r-1",
+          "session_id": "s-1",
+          "agent": "demo",
+          "status": "done",
+          "request": "Refund order 7",
+          "answer": "Done.",
+          "tool_calls": [
+            {
+              "step": 1,
+              "name": "find",
+              "arguments": {
+                "id": 7
+              },
+              "ok": true
+            },
+            {
+              "step": 2,
+              "name": "refund",
+              "ok": true
+            }
+          ],
+          "outcome": "succeeded"
+        },
+        "ctx": {
+          "invocation_id": "run-skills_improvement_capture",
+          "session_id": "s-1",
+          "principal": "ana"
+        }
+      },
+      "host": [
+        {
+          "call": {
+            "op": "step.run",
+            "args": {
+              "step": "skills_improvement.capture",
+              "input": {
+                "run_id": "r-1",
+                "session_id": "s-1",
+                "agent": "demo",
+                "status": "done",
+                "request": "Refund order 7",
+                "answer": "Done.",
+                "tool_calls": [
+                  {
+                    "step": 1,
+                    "name": "find",
+                    "arguments": {
+                      "id": 7
+                    },
+                    "ok": true
+                  },
+                  {
+                    "step": 2,
+                    "name": "refund",
+                    "ok": true
+                  }
+                ],
+                "outcome": "succeeded"
+              }
+            }
+          },
+          "reply": {
+            "ok": {
+              "run_id": "r-1",
+              "session_id": "s-1",
+              "request": "Refund order 7",
+              "steps": [
+                [
+                  "find"
+                ],
+                [
+                  "refund"
+                ]
+              ]
+            }
+          }
+        }
+      ],
+      "expect": {
+        "id": "skills_improvement_capture",
         "done": {
-          "group": "workflow-1"
+          "run_id": "r-1",
+          "session_id": "s-1",
+          "request": "Refund order 7",
+          "steps": [
+            [
+              "find"
+            ],
+            [
+              "refund"
+            ]
+          ]
+        }
+      }
+    },
+    {
+      "name": "a wrapped decision names the builtin it means",
+      "request": {
+        "v": 1,
+        "id": "skills_improvement_decide",
+        "op": "invoke",
+        "unit": "skills_improvement_decide",
+        "input": {
+          "workflow": {
+            "run_id": "r-1",
+            "session_id": "s-1",
+            "request": "Refund order 7",
+            "steps": [
+              [
+                "find"
+              ],
+              [
+                "refund"
+              ]
+            ]
+          },
+          "groups": [
+            {
+              "name": "refunds",
+              "steps": [
+                [
+                  "find"
+                ],
+                [
+                  "refund"
+                ]
+              ],
+              "runs": [
+                {
+                  "run_id": "r-0",
+                  "session_id": "s-0"
+                }
+              ],
+              "count": 4,
+              "status": "open"
+            }
+          ],
+          "skills": []
+        },
+        "ctx": {
+          "invocation_id": "run-skills_improvement_decide",
+          "session_id": "s-1",
+          "principal": "ana"
+        }
+      },
+      "host": [
+        {
+          "call": {
+            "op": "step.run",
+            "args": {
+              "step": "skills_improvement.decide",
+              "builtin": "same_tool_sequence",
+              "with": {
+                "runs": 3
+              },
+              "input": {
+                "workflow": {
+                  "run_id": "r-1",
+                  "session_id": "s-1",
+                  "request": "Refund order 7",
+                  "steps": [
+                    [
+                      "find"
+                    ],
+                    [
+                      "refund"
+                    ]
+                  ]
+                },
+                "groups": [
+                  {
+                    "name": "refunds",
+                    "steps": [
+                      [
+                        "find"
+                      ],
+                      [
+                        "refund"
+                      ]
+                    ],
+                    "runs": [
+                      {
+                        "run_id": "r-0",
+                        "session_id": "s-0"
+                      }
+                    ],
+                    "count": 4,
+                    "status": "open"
+                  }
+                ],
+                "skills": []
+              }
+            }
+          },
+          "reply": {
+            "ok": {
+              "group": "refunds",
+              "create": true
+            }
+          }
+        }
+      ],
+      "expect": {
+        "id": "skills_improvement_decide",
+        "done": {
+          "group": "refunds",
+          "create": true
         }
       }
     },
@@ -411,31 +616,50 @@
         "op": "invoke",
         "unit": "skills_improvement_draft",
         "input": {
-          "agent": "demo",
           "group": {
-            "id": "workflow-1",
-            "tools": [
-              "find",
-              "refund"
-            ],
+            "name": "refunds",
             "steps": [
+              [
+                "find"
+              ],
+              [
+                "refund"
+              ]
+            ],
+            "runs": [
               {
-                "tool": "find",
-                "arguments": [
-                  "id"
-                ]
-              },
-              {
-                "tool": "refund"
+                "run_id": "r-0",
+                "session_id": "s-0"
               }
             ],
-            "runs": 5,
-            "proposed": false
+            "count": 4,
+            "status": "open"
           },
-          "tools": {
-            "find": "Find an order",
-            "refund": ""
-          }
+          "runs": [
+            {
+              "run_id": "r-1",
+              "session_id": "s-1",
+              "agent": "demo",
+              "status": "done",
+              "request": "Refund order 7",
+              "answer": "Done.",
+              "tool_calls": [
+                {
+                  "step": 1,
+                  "name": "find",
+                  "arguments": {
+                    "id": 7
+                  },
+                  "ok": true
+                },
+                {
+                  "step": 2,
+                  "name": "refund",
+                  "ok": true
+                }
+              ]
+            }
+          ]
         },
         "ctx": {
           "invocation_id": "run-skills_improvement_draft",
@@ -460,16 +684,19 @@
         "op": "invoke",
         "unit": "skills_improvement_on_proposal",
         "input": {
+          "id": "p-1",
           "name": "refund-order",
           "description": "Refund an order.",
           "instructions": "1. Use find.",
-          "id": "workflow-1",
-          "agent": "demo",
+          "group": "refunds",
           "tools": [
             "find",
             "refund"
           ],
-          "runs": 5
+          "runs": [
+            "r-0",
+            "r-1"
+          ]
         },
         "ctx": {
           "invocation_id": "run-skills_improvement_on_proposal",
@@ -484,16 +711,19 @@
             "args": {
               "step": "skills_improvement.on_proposal",
               "input": {
+                "id": "p-1",
                 "name": "refund-order",
                 "description": "Refund an order.",
                 "instructions": "1. Use find.",
-                "id": "workflow-1",
-                "agent": "demo",
+                "group": "refunds",
                 "tools": [
                   "find",
                   "refund"
                 ],
-                "runs": 5
+                "runs": [
+                  "r-0",
+                  "r-1"
+                ]
               }
             }
           },

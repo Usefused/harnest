@@ -175,7 +175,7 @@ func TestInitKeepsLocalDataOutOfGit(t *testing.T) {
 	requireTool(t, "git")
 	for _, flags := range [][]string{nil, {"--minimal"}, {"--lang", "py"}, {"--lang", "ts"}} {
 		project := initProjectForTest(t, "agent", flags...)
-		for _, name := range []string{"memory.db", "sessions.db", "evals.db", "learning/skills.json"} {
+		for _, name := range []string{"memory.db", "sessions.db", "evals.db", "skills.db"} {
 			writeTestFile(t, project, ".harnest/"+name, "user data")
 		}
 		command := exec.Command("git", "init", "--quiet")

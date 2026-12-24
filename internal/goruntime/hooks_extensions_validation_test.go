@@ -189,27 +189,14 @@ func TestEvaluateDecisionCallbackAndGating(t *testing.T) {
 	}
 }
 
-// TestSkillProposeSubjectFallbackAndExtensionEnum verifies ProposeDraft-first, defaultLearningSubject, fallback error, and unknown extension capability rejection.
-func TestSkillProposeSubjectFallbackAndExtensionEnum(t *testing.T) {
+// TestSkillSelectorFallbackAndExtensionEnum verifies the strict fallback error and unknown extension capability rejection.
+func TestSkillSelectorFallbackAndExtensionEnum(t *testing.T) {
 	doc := minimalRuntimeTestDoc()
-	doc.Runtime.Learning = &agentir.LearningRuntimeSpec{SkillsEnabled: true, Scope: skills.ScopeAgent, MinSuccessfulRuns: 5}
 	rt, err := Build(context.Background(), doc, t.TempDir(), BuildOptions{})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
 	defer func() { _ = rt.Close() }()
-	cb := rt.Callbacks.(*wiredCallbacks)
-	ok, err := cb.SkillPropose(context.Background(), "fast-draft", "works before 5 runs")
-	if err != nil || !ok {
-		t.Fatalf("expected ProposeDraft to succeed with MinSuccessfulRuns=5, got ok=%v err=%v", ok, err)
-	}
-	if rt.defaultLearningSubject() != "" {
-		t.Fatalf("expected empty subject for ScopeAgent")
-	}
-	rt.Document.Runtime.Learning.Scope = skills.ScopeUser
-	if subj := rt.defaultLearningSubject(); subj == "" {
-		t.Fatalf("expected non-empty subject for ScopeUser")
-	}
 	fallbackErr := "error"
 	sel := rt.agentSkillSelector(agentir.AgentSpec{SkillSelection: &agentir.SkillSelectionSpec{Mode: "decision", Fallback: &fallbackErr}})
 	if _, err := sel.Select(context.Background(), "help", []skills.Summary{{Name: "s1"}}, &agentir.SkillSelectionSpec{Mode: "decision", Fallback: &fallbackErr}); err == nil {

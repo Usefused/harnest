@@ -1,4 +1,4 @@
-// Scores a sample of finished runs with the decision model.
+// Scores finished runs and test cases with the project's evaluator: Harnest's own, or the project's judge function.
 package lifecycle
 
 import (
@@ -17,6 +17,9 @@ import (
 
 // defaultSampleRate scores one in ten runs.
 const defaultSampleRate = 0.1
+
+// defaultPassScore separates a passed test case from a failed one.
+const defaultPassScore = 0.5
 
 // defaultChecks are the questions asked when the project names none.
 var defaultChecks = map[string]string{
@@ -57,19 +60,42 @@ func (e *Evals) Score(ctx context.Context, job Job) error {
 	if err := e.steps.Run(ctx, "evals_improvement.select", call, run, &chosen); err != nil || !chosen {
 		return err
 	}
-	input := RunToJudge{
-		FinishedRun: run,
-		Checks:      descriptions(e.settings["checks"], defaultChecks),
-		Messages:    Transcript(messagesBetween(rec.Messages, job.From, job.To)),
-	}
-	var verdict Judgement
-	if err := e.steps.Run(ctx, "evals_improvement.judge", call, input, &verdict); err != nil {
-		return err
-	}
-	if err := checkScores(verdict.Scores); err != nil {
+	input := RunToJudge{FinishedRun: run, Source: SourceRun, Messages: Transcript(messagesBetween(rec.Messages, job.From, job.To))}
+	input.Request, input.Answer = firstAndLast(input.Messages)
+	verdict, err := e.Judge(ctx, call, input)
+	if err != nil {
 		return err
 	}
 	return e.steps.Run(ctx, "evals_improvement.on_result", call, EvalResult{FinishedRun: run, Scores: verdict.Scores}, nil)
+}
+
+// Judge scores one run or test case. Live scoring and `harnest test --evals` both end here.
+func (e *Evals) Judge(ctx context.Context, call Call, run RunToJudge) (Judgement, error) {
+	run.Checks = descriptions(e.settings["checks"], defaultChecks)
+	var verdict Judgement
+	if err := e.steps.Run(ctx, "evals_improvement.judge", call, run, &verdict); err != nil {
+		return Judgement{}, err
+	}
+	return verdict, checkScores(verdict.Scores)
+}
+
+// PassScore is the lowest score that passes a test case.
+func (e *Evals) PassScore() float64 {
+	return number(e.settings, "passScore", defaultPassScore)
+}
+
+// firstAndLast returns the user's request and the agent's final answer.
+func firstAndLast(messages []Message) (request, answer string) {
+	for _, msg := range messages {
+		// Harnest can add a correction mid-run; only the opening message is the request.
+		if msg.Role == "user" && request == "" {
+			request = msg.Text
+		}
+		if msg.Role == "assistant" && msg.Tool == "" {
+			answer = msg.Text
+		}
+	}
+	return request, answer
 }
 
 // checkScores rejects values that would distort averages, such as a score out of 10.
@@ -114,7 +140,12 @@ func judgeRun(ctx context.Context, decider contract.DecisionProvider, raw json.R
 	for _, name := range names {
 		reqs = append(reqs, contract.DecisionRequest{Kind: contract.DecisionKindPredicate, Name: name, Prompt: run.Checks[name]})
 	}
-	answers, err := decisions.DecideAll(ctx, decider, map[string]any{"messages": run.Messages}, reqs)
+	input := map[string]any{"messages": run.Messages}
+	// A test case says what a good answer looks like.
+	if run.Expected != "" {
+		input["expected_answer"] = run.Expected
+	}
+	answers, err := decisions.DecideAll(ctx, decider, input, reqs)
 	if err != nil {
 		return Judgement{}, err
 	}

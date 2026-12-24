@@ -43,12 +43,14 @@ from unit import (
 )
 
 from unit.features import (
+    capture_workflow,
+    decide_skill,
     draft_skill,
+    same_tool_sequence,
     every_turns,
     extract_memory,
     judge_run,
     load_memory,
-    match_workflow,
     near_context_limit,
     record_scores,
     register_compaction,
@@ -132,12 +134,14 @@ __all__ = [
 
 # Lifecycle features and Harnest's version of each of their steps.
 __all__ += [
+    "capture_workflow",
+    "decide_skill",
     "draft_skill",
+    "same_tool_sequence",
     "every_turns",
     "extract_memory",
     "judge_run",
     "load_memory",
-    "match_workflow",
     "near_context_limit",
     "record_scores",
     "register_compaction",

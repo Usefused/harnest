@@ -437,7 +437,9 @@ export const STEP = Symbol.for("harnest.step");
 
 /** Return the builtin behind fn, or register fn as the unit that runs the step. */
 function describeStep(feature, step, fn) {
-  if (typeof fn !== "function") throw new TypeError(`${feature}.${step} must be a function`);
+  // A name points at a hook in another file, which may use another language.
+  if (typeof fn === "string") return { unit: fn.trim() };
+  if (typeof fn !== "function") throw new TypeError(`${feature}.${step} must be a function or the name of a hook`);
   if (fn[STEP]) return { ...fn[STEP] };
   // The name comes from the step, so files may reuse function names.
   const unit = `${feature}_${step}`;

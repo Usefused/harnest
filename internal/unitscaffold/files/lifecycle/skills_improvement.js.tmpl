@@ -1,12 +1,37 @@
-// Turns workflows that the agent repeats into skill drafts. Delete this file to turn it off.
-// A draft does nothing until a person approves it.
-import { draftSkill, matchWorkflow, registerSkillsImprovement, saveProposal } from "@harnest/sdk";
+// Turns workflows the agent keeps repeating into skills. Delete this file to turn it off, including skills it already learned.
+//
+// The steps run after the user has their answer. Drafts are stored in your own database (spec.storage.skills) with
+// a withheld flag, and no agent or subagent sees them until you clear it, for example with
+// `harnest skills learning approve`. Swap any step for your own function, or for the name of another file in
+// lifecycle/, in any language.
+import {
+  captureWorkflow,
+  {{if .SameTools}}sameToolSequence{{else}}decideSkill{{end}},
+  draftSkill,
+  registerSkillsImprovement,
+  saveProposal,
+} from "@harnest/sdk";
 
 registerSkillsImprovement({
-  similarRuns: 5, // successful runs of the same job before a draft is written
-
-  // Swap any step for your own function.
-  match: matchWorkflow, // decision model
-  draft: draftSkill, // small model
-  onProposal: saveProposal, // waits for approval
+  // Which finished runs count: every tool worked, and there were at least two.
+{{- if .RequireOutcome}}
+  // This project also needs a tool to mark the run as successful with ctx.skills.recordOutcome(true).
+  capture: (ctx, run) => (run.outcome === "succeeded" ? captureWorkflow(ctx, run) : null),
+{{- else}}
+  capture: captureWorkflow,
+{{- end}}
+{{- if .SameTools}}
+  // Runs with the same tools in the same order. decideSkill also spots similar work, using the decision model.
+  decide: sameToolSequence({{.Runs}}),
+{{- else}}
+  // The decision model groups similar runs and says if they deserve a skill after {{.Runs}} of them.
+  decide: decideSkill({{.Runs}}),
+{{- end}}
+  // The small model writes the skill and leaves out details of individual users.
+  draft: draftSkill,
+  // The draft is stored, withheld until a person releases it.
+  onProposal: saveProposal,
+{{- if .Approval}}
+  approval: {{quote .Approval}},
+{{- end}}
 });

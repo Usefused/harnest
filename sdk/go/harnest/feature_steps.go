@@ -88,6 +88,12 @@ type FinishedRun struct {
 // RunToJudge is a finished run with its messages and the questions about it.
 type RunToJudge struct {
 	FinishedRun
+	// Source is "run" for a finished conversation turn and "test" for a case of `harnest test --evals`.
+	Source  string `json:"source"`
+	Request string `json:"request"`
+	Answer  string `json:"answer"`
+	// Expected is the reference answer of a test case. Live runs have none.
+	Expected string            `json:"expected,omitempty"`
 	Checks   map[string]string `json:"checks"`
 	Messages []Message         `json:"messages"`
 }
@@ -95,6 +101,8 @@ type RunToJudge struct {
 // Judgement holds one score from 0 to 1 for each check.
 type Judgement struct {
 	Scores map[string]float64 `json:"scores"`
+	// Reasons explains scores in the output of `harnest test --evals`. They are never stored for live runs.
+	Reasons map[string]string `json:"reasons,omitempty"`
 }
 
 // EvalResult holds the scores of a run. It never contains conversation text.
@@ -103,44 +111,81 @@ type EvalResult struct {
 	Scores map[string]float64 `json:"scores"`
 }
 
-// WorkflowStep is one tool call. Arguments are listed by name only.
-type WorkflowStep struct {
-	Tool      string   `json:"tool"`
-	Arguments []string `json:"arguments,omitempty"`
+// WorkflowRun is one completed run, as the capture step sees it.
+type WorkflowRun struct {
+	RunID     string `json:"run_id"`
+	SessionID string `json:"session_id"`
+	UserID    string `json:"user_id,omitempty"`
+	Agent     string `json:"agent"`
+	Status    string `json:"status"`
+	// Outcome is "succeeded" or "failed" when a tool called ctx.Skills().RecordOutcome, otherwise empty.
+	Outcome   string         `json:"outcome,omitempty"`
+	Request   string         `json:"request"`
+	Answer    string         `json:"answer"`
+	ToolCalls []WorkflowCall `json:"tool_calls"`
 }
 
-// Workflow is the order in which a run used tools.
+// WorkflowCall is one tool the run used. Calls with the same step number ran in parallel.
+type WorkflowCall struct {
+	Step      int            `json:"step"`
+	Name      string         `json:"name"`
+	Arguments map[string]any `json:"arguments,omitempty"`
+	Output    string         `json:"output,omitempty"`
+	OK        bool           `json:"ok"`
+}
+
+// Workflow is the shape of a run: the request and the tools, in order.
 type Workflow struct {
-	Tools []string       `json:"tools"`
-	Steps []WorkflowStep `json:"steps"`
+	RunID     string `json:"run_id"`
+	SessionID string `json:"session_id"`
+	Request   string `json:"request"`
+	// Steps lists tool names in order. Tools in the same step ran in parallel.
+	Steps [][]string `json:"steps"`
 }
 
-// WorkflowGroup is a set of runs that did the same job.
+// WorkflowRef points at one run inside a stored session.
+type WorkflowRef struct {
+	RunID     string `json:"run_id"`
+	SessionID string `json:"session_id"`
+}
+
+// WorkflowGroup counts the runs that did the same kind of work.
 type WorkflowGroup struct {
-	ID       string         `json:"id"`
-	Tools    []string       `json:"tools"`
-	Steps    []WorkflowStep `json:"steps"`
-	Runs     int            `json:"runs"`
-	Proposed bool           `json:"proposed"`
+	Name  string        `json:"name"`
+	Steps [][]string    `json:"steps"`
+	Runs  []WorkflowRef `json:"runs"`
+	Count int           `json:"count"`
+	// Status is open, proposed, published, rejected or retired.
+	Status     string `json:"status"`
+	ProposalID string `json:"proposal_id,omitempty"`
+	LastSeen   int64  `json:"last_seen,omitempty"`
 }
 
-// WorkflowToMatch asks which known group a run belongs to.
-type WorkflowToMatch struct {
-	Agent    string          `json:"agent"`
+// ExistingSkill is a skill the agent already has.
+type ExistingSkill struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
+// DecideInput is what the decide step receives.
+type DecideInput struct {
 	Workflow Workflow        `json:"workflow"`
 	Groups   []WorkflowGroup `json:"groups"`
+	Skills   []ExistingSkill `json:"skills"`
 }
 
-// WorkflowMatch names the group, or is empty when the workflow is new.
-type WorkflowMatch struct {
-	Group string `json:"group"`
+// SkillDecision places a workflow in a group. An empty group ignores the workflow.
+type SkillDecision struct {
+	Group  string `json:"group"`
+	Create bool   `json:"create"`
+	Reason string `json:"reason,omitempty"`
 }
 
-// SkillToDraft is a repeated workflow with the descriptions of its tools.
-type SkillToDraft struct {
-	Agent string            `json:"agent"`
-	Group WorkflowGroup     `json:"group"`
-	Tools map[string]string `json:"tools"`
+// DraftInput is what the draft step receives. Runs whose session was deleted are missing.
+type DraftInput struct {
+	Group  WorkflowGroup `json:"group"`
+	Reason string        `json:"reason,omitempty"`
+	Runs   []WorkflowRun `json:"runs"`
 }
 
 // SkillDraft is a skill that nobody has reviewed yet.
@@ -152,11 +197,14 @@ type SkillDraft struct {
 
 // SkillProposal is a draft with the runs behind it. OnProposal may run twice, so write by ID.
 type SkillProposal struct {
+	ID string `json:"id"`
 	SkillDraft
-	ID    string   `json:"id"`
-	Agent string   `json:"agent"`
-	Tools []string `json:"tools"`
-	Runs  int      `json:"runs"`
+	Group  string   `json:"group"`
+	Reason string   `json:"reason,omitempty"`
+	Tools  []string `json:"tools"`
+	Runs   []string `json:"runs"`
+	// Requested is true when a tool asked for this skill instead of the decide step.
+	Requested bool `json:"requested,omitempty"`
 }
 
 // optionsKey asks a trigger for its options.
@@ -173,12 +221,17 @@ func describeOptions(ctx context.Context, with map[string]any) bool {
 
 // runStep asks the runtime for Harnest's version of a step.
 func runStep(ctx context.Context, step string, with map[string]any, in, out any) error {
+	return runStepWith(ctx, step, "", with, in, out)
+}
+
+// runStepWith does the same for a step that has more than one Harnest version.
+func runStepWith(ctx context.Context, step, builtin string, with map[string]any, in, out any) error {
 	c, ok := unit.FromContext(ctx)
 	// The builtins need the runtime's models and stores, which exist only while an agent runs.
 	if !ok {
 		return errors.New("harnest: " + step + " can only run inside a lifecycle step; pass on the context that the step received")
 	}
-	return c.RunStep(ctx, step, with, in, out)
+	return c.RunStepWith(ctx, step, builtin, with, in, out)
 }
 
 // EveryTurns stores memory after n user messages, and when a conversation goes idle.
@@ -257,19 +310,47 @@ func RecordScores(ctx context.Context, result EvalResult) error {
 	return runStep(ctx, "evals_improvement.on_result", nil, result, nil)
 }
 
-// MatchWorkflow asks the decision model which known group does the same job. An identical order of tools needs no model.
-func MatchWorkflow(ctx context.Context, w WorkflowToMatch) (out WorkflowMatch, err error) {
-	err = runStep(ctx, "skills_improvement.match", nil, w, &out)
+// CaptureWorkflow keeps completed runs that used at least two tools, all of which worked.
+func CaptureWorkflow(ctx context.Context, run WorkflowRun) (out *Workflow, err error) {
+	err = runStep(ctx, "skills_improvement.capture", nil, run, &out)
 	return out, err
 }
 
-// DraftSkill asks the small model to write a skill for a repeated workflow.
-func DraftSkill(ctx context.Context, s SkillToDraft) (out SkillDraft, err error) {
-	err = runStep(ctx, "skills_improvement.draft", nil, s, &out)
+// DecideSkill asks the decision model which runs are alike and whether they are worth a skill after n of them.
+//
+//go:noinline
+func DecideSkill(n int) func(context.Context, DecideInput) (SkillDecision, error) {
+	with := map[string]any{"runs": n}
+	return func(ctx context.Context, in DecideInput) (out SkillDecision, err error) {
+		if describeOptions(ctx, with) {
+			return out, nil
+		}
+		err = runStepWith(ctx, "skills_improvement.decide", "decide_skill", with, in, &out)
+		return out, err
+	}
+}
+
+// SameToolSequence groups runs that used the same tools in the same order. It needs no decision model.
+//
+//go:noinline
+func SameToolSequence(n int) func(context.Context, DecideInput) (SkillDecision, error) {
+	with := map[string]any{"runs": n}
+	return func(ctx context.Context, in DecideInput) (out SkillDecision, err error) {
+		if describeOptions(ctx, with) {
+			return out, nil
+		}
+		err = runStepWith(ctx, "skills_improvement.decide", "same_tool_sequence", with, in, &out)
+		return out, err
+	}
+}
+
+// DraftSkill asks the small model to write the skill, without details of individual users.
+func DraftSkill(ctx context.Context, in DraftInput) (out *SkillDraft, err error) {
+	err = runStep(ctx, "skills_improvement.draft", nil, in, &out)
 	return out, err
 }
 
-// SaveProposal stores a draft until a person approves it with `harnest skills learning approve`.
+// SaveProposal stores the draft in the project's database, withheld from the agent until a person releases it.
 func SaveProposal(ctx context.Context, p SkillProposal) error {
 	return runStep(ctx, "skills_improvement.on_proposal", nil, p, nil)
 }

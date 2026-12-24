@@ -6,6 +6,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"harnest.dev/harnest/engine"
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/skills"
 	"harnest.dev/harnest/internal/governance"
@@ -140,13 +142,9 @@ They are separate from the runtime skills/ directory compiled into an agent.`,
 
 // skillLearningOptions carries shared CLI flags for `harnest skills learning` subcommands.
 type skillLearningOptions struct {
-	storePath  string
-	agentName  string
-	scope      string
-	subject    string
-	url        string
-	minRuns    int
-	evaluation string
+	project   string
+	agentName string
+	url       string
 }
 
 // newSkillsLearningCommand registers `harnest skills learning` (list, approve, reject, rollback, retire).
@@ -157,16 +155,12 @@ func newSkillsLearningCommand() *cobra.Command {
 		Short: "Inspect and review learned skill candidates",
 	}
 	flags := cmd.PersistentFlags()
-	flags.StringVar(&opts.storePath, "store", filepath.Join(".harnest", "learning", "skills.json"), "path to the learned skills JSON store")
-	flags.StringVar(&opts.agentName, "agent", "", "agent name owning the learned skill catalog")
-	flags.StringVar(&opts.scope, "scope", skills.ScopeAgent, "learning scope (agent, user, team, organization)")
-	flags.StringVar(&opts.subject, "subject", "", "tenant subject for non-agent learning scopes")
+	flags.StringVar(&opts.project, "project", ".", "agent project whose database holds the learned skills")
+	flags.StringVar(&opts.agentName, "agent", "", "agent whose learned skills to review; needed only when the database holds several")
 	flags.StringVar(&opts.url, "url", "", "optional base URL of a running Harnest server")
-	flags.IntVar(&opts.minRuns, "min-runs", 0, "optional override for minimum successful runs required to approve (0 uses default 5)")
-	flags.StringVar(&opts.evaluation, "evaluation", "", "evaluation gate mode: required or optional")
 	cmd.AddCommand(
 		newSkillLearningListCmd(opts),
-		newSkillLearningActionCmd(opts, "approve", "Approve a draft learned skill candidate"),
+		newSkillLearningActionCmd(opts, "approve", "Release a draft to the agent by clearing its withheld flag"),
 		newSkillLearningActionCmd(opts, "reject", "Reject a draft learned skill candidate"),
 		newSkillLearningActionCmd(opts, "rollback", "Roll back to a superseded learned skill version"),
 		newSkillLearningActionCmd(opts, "retire", "Retire an active learned skill version"),
@@ -181,14 +175,15 @@ func newSkillLearningListCmd(opts *skillLearningOptions) *cobra.Command {
 		Short: "List learned skill candidates",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			// Query HTTP endpoint when --url is supplied, otherwise inspect local JSON persistence.
+			// Query HTTP endpoint when --url is supplied, otherwise open the project's database.
 			if strings.TrimSpace(opts.url) != "" {
 				return proxyLearningHTTP(cmd, http.MethodGet, opts.url, "/_harnest/skills/learning")
 			}
-			rev, err := openLocalSkillReview(opts)
+			rev, done, err := openProjectSkillReview(cmd.Context(), opts)
 			if err != nil {
 				return err
 			}
+			defer done()
 			items, err := rev.List(cmd.Context())
 			if err != nil {
 				return err
@@ -210,10 +205,11 @@ func newSkillLearningActionCmd(opts *skillLearningOptions, action, shortDesc str
 			if strings.TrimSpace(opts.url) != "" {
 				return proxyLearningHTTP(cmd, http.MethodPost, opts.url, "/_harnest/skills/learning/"+version+"/"+action)
 			}
-			rev, err := openLocalSkillReview(opts)
+			rev, done, err := openProjectSkillReview(cmd.Context(), opts)
 			if err != nil {
 				return err
 			}
+			defer done()
 			cand, err := applySkillLearningAction(cmd.Context(), rev, action, version)
 			if err != nil {
 				return err
@@ -223,21 +219,45 @@ func newSkillLearningActionCmd(opts *skillLearningOptions, action, shortDesc str
 	}
 }
 
-// openLocalSkillReview opens a durable SkillReview handle backed by opts.storePath.
-func openLocalSkillReview(opts *skillLearningOptions) (*skills.SkillReview, error) {
-	persist, err := skills.NewJSONFileLearningPersistence(opts.storePath)
+// openProjectSkillReview opens the learned skills in the database that the project configures.
+func openProjectSkillReview(ctx context.Context, opts *skillLearningOptions) (*skills.SkillReview, func(), error) {
+	bundle, err := engine.LoadBundle(opts.project)
 	if err != nil {
-		return nil, err
+		return nil, nil, fmt.Errorf("open the project (use --project or --url): %w", err)
 	}
-	ls := skills.NewLearningStore(&agentir.LearningRuntimeSpec{
-		SkillsEnabled:     true,
-		Scope:             opts.scope,
-		MinSuccessfulRuns: opts.minRuns,
-		Evaluation:        opts.evaluation,
-	})
-	ls.SetAgentName(opts.agentName)
-	ls.SetPersistence(persist)
-	return ls.Review(opts.subject)
+	applyBundleEnvDefaults(bundle.Config.Spec.Environment)
+	var storage agentir.StorageRuntimeSpec
+	mergeStorageSettingsIntoIR(&storage, bundle.Config.Spec.Storage)
+	// Skills that live in a running server's memory cannot be reached from here.
+	if spec, _ := skills.StoreFor(storage); spec == nil || spec.Kind == "memory" {
+		return nil, nil, errors.New("config.yaml names no database for learned skills; set spec.storage.skills, or use --url for a running server")
+	}
+	persistence, err := skills.OpenLearningPersistence(ctx, storage, bundle.Directory)
+	if err != nil {
+		return nil, nil, err
+	}
+	agent, err := reviewedAgent(ctx, persistence, opts.agentName)
+	store := skills.NewLearningStore(skills.LearningOptions{AgentName: agent, Persistence: persistence})
+	if err != nil {
+		_ = store.Release()
+		return nil, nil, err
+	}
+	return store.Review(), func() { _ = store.Release() }, nil
+}
+
+// reviewedAgent picks the agent whose skills to review, which is only unclear when a database holds several.
+func reviewedAgent(ctx context.Context, persistence skills.LearningPersistence, chosen string) (string, error) {
+	if chosen != "" {
+		return chosen, nil
+	}
+	agents, err := persistence.Agents(ctx)
+	if err != nil || len(agents) == 0 {
+		return "", err
+	}
+	if len(agents) > 1 {
+		return "", fmt.Errorf("the database holds the skills of %s; choose one with --agent", strings.Join(agents, ", "))
+	}
+	return agents[0], nil
 }
 
 // applySkillLearningAction executes one lifecycle transition on rev for version.

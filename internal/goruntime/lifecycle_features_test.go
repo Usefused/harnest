@@ -387,7 +387,7 @@ func TestWrappedStepRunsTheBuiltin(t *testing.T) {
 		call.Input["fields"] = map[string]any{"decisions": "checked by us"}
 		call.Input["user_id"] = "bob"
 		raw, _ := json.Marshal(call.Input)
-		return rt.Callbacks.(contract.StepCallbacks).RunBuiltinStep(context.Background(), call, "memory.save", nil, raw)
+		return rt.Callbacks.(contract.StepCallbacks).RunBuiltinStep(context.Background(), call, contract.BuiltinStepCall{Step: "memory.save", Input: raw})
 	})
 	declared := everyTurn()
 	declared[agentir.FeatureMemory].Steps["save"] = agentir.StepSpec{Unit: "memory_save"}
@@ -401,7 +401,7 @@ func TestWrappedStepRunsTheBuiltin(t *testing.T) {
 			t.Errorf("%s sees the note: %v, want %v", user, got, want)
 		}
 	}
-	_, err := rt.RunBuiltinStep(context.Background(), contract.ToolCallRequest{}, "skills_improvement.draft", nil, nil)
+	_, err := rt.RunBuiltinStep(context.Background(), contract.ToolCallRequest{}, contract.BuiltinStepCall{Step: "skills_improvement.draft"})
 	if err == nil || !strings.Contains(err.Error(), "off") {
 		t.Fatalf("a step of a removed feature must not run: %v", err)
 	}

@@ -93,6 +93,13 @@ func TestFeatureRolesFollowReplacedSteps(t *testing.T) {
 	if got := doc.FeatureRoles(FeatureSkillsImprovement); !reflect.DeepEqual(got, []string{RoleDecision, RoleSmall}) {
 		t.Fatalf("default roles: %v", got)
 	}
+	doc.Runtime.Features[FeatureSkillsImprovement] = FeatureSpec{Steps: map[string]StepSpec{"decide": {Builtin: BuiltinSameToolSequence, With: map[string]any{"runs": 3}}}}
+	if got := doc.FeatureRoles(FeatureSkillsImprovement); !reflect.DeepEqual(got, []string{RoleSmall}) {
+		t.Fatalf("counting equal runs needs no decision model: %v", got)
+	}
+	if err := doc.ValidateDeep(); err != nil {
+		t.Fatal(err)
+	}
 	doc.Runtime.Features[FeatureMemory].Steps["extract"] = StepSpec{Unit: "memory_save"}
 	if got := doc.FeatureRoles(FeatureMemory); len(got) != 0 {
 		t.Fatalf("replaced extract still needs %v", got)
@@ -146,12 +153,16 @@ func checkFeatureSchema(t *testing.T, file string, def FeatureDefinition, got sc
 	}
 	for _, step := range def.Steps {
 		choices := steps[step.Name].OneOf
-		if len(choices) != 2 || choices[0].Properties["builtin"].Const != step.Builtin {
-			t.Errorf("%s: %s.%s does not offer builtin %s", file, def.Name, step.Name, step.Builtin)
+		options := append([]StepDefinition{step}, step.Others...)
+		// The last choice is always the project's own unit.
+		if len(choices) != len(options)+1 {
+			t.Errorf("%s: %s.%s offers %d choices, want %d", file, def.Name, step.Name, len(choices), len(options)+1)
 			continue
 		}
-		if !sameNames(choices[0].Properties["with"].Properties, step.With) {
-			t.Errorf("%s: options of %s.%s differ from the validator", file, def.Name, step.Name)
+		for i, option := range options {
+			if choices[i].Properties["builtin"].Const != option.Builtin || !sameNames(choices[i].Properties["with"].Properties, option.With) {
+				t.Errorf("%s: builtin %s of %s.%s differs from the validator", file, option.Builtin, def.Name, step.Name)
+			}
 		}
 	}
 }

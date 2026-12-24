@@ -31,6 +31,16 @@ func RegisterSkillsImprovement(cfg SkillsImprovementConfig) {
 	DefaultRegistry().RegisterSkillsImprovement(cfg)
 }
 
+// Approval rules for releasing a learned skill to the agent.
+const (
+	// ApprovalPerson withholds a skill until a person releases it. This is the default.
+	ApprovalPerson = "person"
+	// ApprovalEvaluated also requires a passing evaluation before a person can release it.
+	ApprovalEvaluated = "evaluated"
+	// ApprovalAutomatic releases a skill as soon as its evaluation passes.
+	ApprovalAutomatic = "automatic"
+)
+
 // MemoryConfig chooses what memory looks for and which functions do the work.
 type MemoryConfig struct {
 	// Capture names each kind of detail and describes it for the model.
@@ -44,6 +54,9 @@ type MemoryConfig struct {
 	Extract func(ctx context.Context, in MemoryInput) (MemoryExtract, error)
 	Save    func(ctx context.Context, s MemorySnapshot) error
 	Load    func(ctx context.Context, q MemoryQuery) (any, error)
+
+	// Units names hooks that do a step instead, by step name. They may be written in any language.
+	Units map[string]string
 }
 
 // CompactionFeature chooses when a conversation is shortened and which function writes the summary.
@@ -53,26 +66,43 @@ type CompactionFeature struct {
 
 	When      func(ctx context.Context, use ContextUse) (bool, error)
 	Summarize func(ctx context.Context, h History) (Summary, error)
+
+	// Units names hooks that do a step instead, by step name. They may be written in any language.
+	Units map[string]string
 }
 
 // EvalsImprovementConfig chooses which runs are scored, on what, and where the scores go.
+// Judge is the project's evaluator: it scores live runs in the background and every case of `harnest test --evals`.
 type EvalsImprovementConfig struct {
 	// Checks names each yes/no question about a finished run.
 	Checks map[string]string
+	// PassScore is the lowest score that passes in `harnest test --evals`. The default is 0.5.
+	PassScore float64
 
 	Select   func(ctx context.Context, run FinishedRun) (bool, error)
 	Judge    func(ctx context.Context, run RunToJudge) (Judgement, error)
 	OnResult func(ctx context.Context, result EvalResult) error
+
+	// Units names hooks that do a step instead, by step name. They may be written in any language.
+	Units map[string]string
 }
 
-// SkillsImprovementConfig chooses how repeated workflows become skill drafts. A person always approves them.
+// SkillsImprovementConfig chooses how repeated workflows become skill drafts.
 type SkillsImprovementConfig struct {
-	// SimilarRuns is how many similar runs a workflow needs before it is drafted. The default is 5.
-	SimilarRuns int
+	// Approval is ApprovalPerson, ApprovalEvaluated or ApprovalAutomatic.
+	Approval string
 
-	Match      func(ctx context.Context, w WorkflowToMatch) (WorkflowMatch, error)
-	Draft      func(ctx context.Context, s SkillToDraft) (SkillDraft, error)
+	// Capture picks which finished runs count. It returns nil to skip a run.
+	Capture func(ctx context.Context, run WorkflowRun) (*Workflow, error)
+	// Decide groups similar runs and says when a group is worth a skill.
+	Decide func(ctx context.Context, in DecideInput) (SkillDecision, error)
+	// Draft writes the skill. It returns nil to write nothing.
+	Draft func(ctx context.Context, in DraftInput) (*SkillDraft, error)
+	// OnProposal receives the finished draft.
 	OnProposal func(ctx context.Context, p SkillProposal) error
+
+	// Units names hooks that do a step instead, by step name. They may be written in any language.
+	Units map[string]string
 }
 
 // IRModelRoles names the models that background work uses.
@@ -113,8 +143,8 @@ type featureStep struct {
 func (r *Registry) RegisterMemory(cfg MemoryConfig) {
 	r.registerFeature("memory", settings{
 		"capture": textMap(cfg.Capture), "idleMinutes": positive(cfg.IdleMinutes), "maxBytes": positive(cfg.MaxBytes),
-	},
-		triggerStep("when", "every_turns", cfg.When, EveryTurns(10)),
+	}, cfg.Units,
+		optionStep("when", cfg.When, option("every_turns", EveryTurns(10))),
 		resultStep("extract", "extract_memory", cfg.Extract, ExtractMemory),
 		actionStep("save", "save_memory", cfg.Save, SaveMemory),
 		resultStep("load", "load_memory", cfg.Load, LoadMemory),
@@ -123,16 +153,16 @@ func (r *Registry) RegisterMemory(cfg MemoryConfig) {
 
 // RegisterCompaction turns on saved summaries on this registry.
 func (r *Registry) RegisterCompaction(cfg CompactionFeature) {
-	r.registerFeature("compaction", settings{"keepMessages": positive(cfg.KeepMessages)},
-		triggerStep("when", "near_context_limit", cfg.When, NearContextLimit(0.8)),
+	r.registerFeature("compaction", settings{"keepMessages": positive(cfg.KeepMessages)}, cfg.Units,
+		optionStep("when", cfg.When, option("near_context_limit", NearContextLimit(0.8))),
 		resultStep("summarize", "summarize_history", cfg.Summarize, SummarizeHistory),
 	)
 }
 
 // RegisterEvalsImprovement turns on scoring on this registry.
 func (r *Registry) RegisterEvalsImprovement(cfg EvalsImprovementConfig) {
-	r.registerFeature("evals_improvement", settings{"checks": textMap(cfg.Checks)},
-		triggerStep("select", "sample_runs", cfg.Select, SampleRuns(0.1)),
+	r.registerFeature("evals_improvement", settings{"checks": textMap(cfg.Checks), "passScore": positive(cfg.PassScore)}, cfg.Units,
+		optionStep("select", cfg.Select, option("sample_runs", SampleRuns(0.1))),
 		resultStep("judge", "judge_run", cfg.Judge, JudgeRun),
 		actionStep("on_result", "record_scores", cfg.OnResult, RecordScores),
 	)
@@ -140,21 +170,30 @@ func (r *Registry) RegisterEvalsImprovement(cfg EvalsImprovementConfig) {
 
 // RegisterSkillsImprovement turns on learning skills on this registry.
 func (r *Registry) RegisterSkillsImprovement(cfg SkillsImprovementConfig) {
-	r.registerFeature("skills_improvement", settings{"similarRuns": positive(cfg.SimilarRuns)},
-		resultStep("match", "match_workflow", cfg.Match, MatchWorkflow),
+	approval := settings{}
+	// The default stays implicit so every SDK compiles the same project to the same document.
+	if cfg.Approval != "" && cfg.Approval != ApprovalPerson {
+		approval["approval"] = cfg.Approval
+	}
+	r.registerFeature("skills_improvement", approval, cfg.Units,
+		resultStep("capture", "capture_workflow", cfg.Capture, CaptureWorkflow),
+		optionStep("decide", cfg.Decide, option("decide_skill", DecideSkill(5)), option("same_tool_sequence", SameToolSequence(5))),
 		resultStep("draft", "draft_skill", cfg.Draft, DraftSkill),
 		actionStep("on_proposal", "save_proposal", cfg.OnProposal, SaveProposal),
 	)
 }
 
 // registerFeature stores a feature and registers a unit for every replaced step.
-func (r *Registry) registerFeature(name string, values settings, steps ...featureStep) {
+func (r *Registry) registerFeature(name string, values settings, units map[string]string, steps ...featureStep) {
 	// Guard against nil registries.
 	if r == nil {
 		return
 	}
 	spec := IRFeatureSpec{Settings: values.present(), Steps: make(map[string]IRStepSpec, len(steps))}
 	for _, step := range steps {
+		if unit, chosen := units[step.name]; chosen {
+			r.useUnit(name, &step, unit)
+		}
 		if step.unit != nil {
 			// The name comes from the step, so files may reuse function names.
 			step.unit.name = name + "_" + step.name
@@ -167,6 +206,11 @@ func (r *Registry) registerFeature(name string, values settings, steps ...featur
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	for step := range units {
+		if _, known := spec.Steps[step]; !known {
+			r.lifecycle.problems = append(r.lifecycle.problems, fmt.Errorf("harnest: %s has no step %q", name, step))
+		}
+	}
 	// Two files that both turn on a feature would silently replace each other.
 	if _, exists := r.lifecycle.features[name]; exists {
 		r.lifecycle.problems = append(r.lifecycle.problems, fmt.Errorf("harnest: %s is registered more than once", name))
@@ -176,6 +220,18 @@ func (r *Registry) registerFeature(name string, values settings, steps ...featur
 		r.lifecycle.features = make(map[string]IRFeatureSpec)
 	}
 	r.lifecycle.features[name] = spec
+}
+
+// useUnit gives a step to a named hook, which may live in a file of another language.
+func (r *Registry) useUnit(feature string, step *featureStep, unit string) {
+	// Two functions for one step would leave the author guessing which one ran.
+	if step.unit != nil {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.lifecycle.problems = append(r.lifecycle.problems, fmt.Errorf("harnest: %s.%s has both a function and a unit", feature, step.name))
+		return
+	}
+	step.spec = IRStepSpec{Unit: strings.TrimSpace(unit)}
 }
 
 // keepStepUnit remembers a replaced step, so a hook file with the same name is noticed.
@@ -310,7 +366,7 @@ func sameFunction(fn, builtin any) bool {
 // resultStep configures a step that returns a value.
 func resultStep[In, Out any](name, builtin string, fn, original func(context.Context, In) (Out, error)) featureStep {
 	// Harnest's version runs in the runtime itself, without a call into this program.
-	if fn == nil || sameFunction(fn, original) {
+	if fn == nil || original != nil && sameFunction(fn, original) {
 		return featureStep{name: name, spec: IRStepSpec{Builtin: builtin}}
 	}
 	return featureStep{name: name, unit: NewHook(func(ctx *Ctx, in In) (any, error) { return fn(ctx, in) })}
@@ -324,17 +380,31 @@ func actionStep[In any](name, builtin string, fn, original func(context.Context,
 	return featureStep{name: name, unit: NewHook(func(ctx *Ctx, in In) (any, error) { return nil, fn(ctx, in) })}
 }
 
-// triggerStep configures a yes/no step whose builtin takes options, such as EveryTurns(10).
-func triggerStep[In any](name, builtin string, fn, original func(context.Context, In) (bool, error)) featureStep {
+// builtinOption is one of Harnest's versions of a step that takes options, such as EveryTurns(10).
+type builtinOption[In, Out any] struct {
+	name string
+	fn   func(context.Context, In) (Out, error)
+}
+
+// option names a builtin that takes options.
+func option[In, Out any](name string, fn func(context.Context, In) (Out, error)) builtinOption[In, Out] {
+	return builtinOption[In, Out]{name: name, fn: fn}
+}
+
+// optionStep configures a step whose builtins take options. The first builtin is the default.
+func optionStep[In, Out any](name string, fn func(context.Context, In) (Out, error), builtins ...builtinOption[In, Out]) featureStep {
 	if fn == nil {
-		fn = original
+		fn = builtins[0].fn
 	}
-	if !sameFunction(fn, original) {
-		return resultStep(name, builtin, fn, original)
+	for _, builtin := range builtins {
+		if !sameFunction(fn, builtin.fn) {
+			continue
+		}
+		// Harnest's version reports its options instead of running when it is asked through this key.
+		var with map[string]any
+		var in In
+		_, _ = fn(context.WithValue(context.Background(), optionsKey{}, &with), in)
+		return featureStep{name: name, spec: IRStepSpec{Builtin: builtin.name, With: with}}
 	}
-	// Harnest's trigger reports its options instead of running when it is asked through this key.
-	var with map[string]any
-	var in In
-	_, _ = fn(context.WithValue(context.Background(), optionsKey{}, &with), in)
-	return featureStep{name: name, spec: IRStepSpec{Builtin: builtin, With: with}}
+	return resultStep(name, "", fn, nil)
 }

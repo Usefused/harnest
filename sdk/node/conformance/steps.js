@@ -2,6 +2,7 @@
 
 import {
   buildNodeAppWorker,
+  captureWorkflow,
   model,
   registerCompaction,
   registerDecisionModel,
@@ -10,6 +11,7 @@ import {
   registerSkillsImprovement,
   registerSmallModel,
   run,
+  sameToolSequence,
   sampleRuns,
   saveMemory,
   saveProposal,
@@ -28,14 +30,21 @@ registerMemory({
 registerCompaction({ summarize: (_ctx, history) => ({ summary: `${history.previous_summary} 2 more.` }) });
 registerEvalsImprovement({
   checks: { resolved: "Solved?" },
+  passScore: 0.7,
   select: (ctx, finished) => sampleRuns(0.5)(ctx, finished),
-  judge: (_ctx, finished) => ({ scores: { resolved: Object.keys(finished.checks).length } }),
+  judge: (_ctx, finished) => ({
+    scores: { resolved: Object.keys(finished.checks).length },
+    reasons:
+      finished.source === "test" && finished.answer === finished.expected
+        ? { resolved: "matches the expected answer" }
+        : {},
+  }),
 });
 registerSkillsImprovement({
-  similarRuns: 5,
-  match: (_ctx, input) => ({ group: input.groups[0].id }),
+  capture: (ctx, run) => (run.outcome === "succeeded" ? captureWorkflow(ctx, run) : null),
+  decide: (ctx, input) => sameToolSequence(3)(ctx, input),
   draft: (_ctx, input) => ({
-    name: `${input.group.tools[1]}-order`,
+    name: `${input.group.steps[1][0]}-order`,
     description: "Refund an order.",
     instructions: "1. Use find.\n2. Use refund.",
   }),

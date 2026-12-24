@@ -52,19 +52,26 @@ func registerFixture(r *Registry) {
 		return Summary{Summary: h.PreviousSummary + " 2 more."}, nil
 	}})
 	r.RegisterEvalsImprovement(EvalsImprovementConfig{
-		Checks: map[string]string{"resolved": "Solved?"},
+		Checks: map[string]string{"resolved": "Solved?"}, PassScore: 0.7,
 		Select: func(ctx context.Context, run FinishedRun) (bool, error) { return SampleRuns(0.5)(ctx, run) },
 		Judge: func(_ context.Context, run RunToJudge) (Judgement, error) {
-			return Judgement{Scores: map[string]float64{"resolved": float64(len(run.Checks))}}, nil
+			reasons := map[string]string{}
+			if run.Source == "test" && run.Answer == run.Expected {
+				reasons["resolved"] = "matches the expected answer"
+			}
+			return Judgement{Scores: map[string]float64{"resolved": float64(len(run.Checks))}, Reasons: reasons}, nil
 		},
 	})
 	r.RegisterSkillsImprovement(SkillsImprovementConfig{
-		SimilarRuns: 5,
-		Match: func(_ context.Context, w WorkflowToMatch) (WorkflowMatch, error) {
-			return WorkflowMatch{w.Groups[0].ID}, nil
+		Capture: func(ctx context.Context, run WorkflowRun) (*Workflow, error) {
+			if run.Outcome != "succeeded" {
+				return nil, nil
+			}
+			return CaptureWorkflow(ctx, run)
 		},
-		Draft: func(_ context.Context, s SkillToDraft) (SkillDraft, error) {
-			return SkillDraft{Name: s.Group.Tools[1] + "-order", Description: "Refund an order.", Instructions: "1. Use find.\n2. Use refund."}, nil
+		Decide: func(ctx context.Context, in DecideInput) (SkillDecision, error) { return SameToolSequence(3)(ctx, in) },
+		Draft: func(_ context.Context, in DraftInput) (*SkillDraft, error) {
+			return &SkillDraft{Name: in.Group.Steps[1][0] + "-order", Description: "Refund an order.", Instructions: "1. Use find.\n2. Use refund."}, nil
 		},
 		OnProposal: func(ctx context.Context, p SkillProposal) error { return SaveProposal(ctx, p) },
 	})

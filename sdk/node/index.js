@@ -37,12 +37,14 @@ export {
   resetAppRegistry,
 } from "./app.js";
 export {
+  captureWorkflow,
+  decideSkill,
   draftSkill,
+  sameToolSequence,
   everyTurns,
   extractMemory,
   judgeRun,
   loadMemory,
-  matchWorkflow,
   nearContextLimit,
   recordScores,
   registerCompaction,

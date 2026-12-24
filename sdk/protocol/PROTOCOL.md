@@ -153,7 +153,7 @@ only valid until the unit sends its final response.
 | `skill.load_resource` | `id`, `path` | Skill resource content string (or `{"content": "..."}`) |
 | `skill.record_outcome` | `successful` (boolean) | `{"recorded": true}` |
 | `skill.propose` | `name`, optional `reason` | `{"proposed": boolean}` or `{"accepted": boolean}` |
-| `step.run` | `step` (such as `memory.save`), `input` (object), optional `with` (object) | The result of Harnest's own version of the step. See [Lifecycle steps](#lifecycle-steps) |
+| `step.run` | `step` (such as `memory.save`), `input` (object), optional `builtin` (string, for a step with several Harnest versions) and `with` (object) | The result of Harnest's own version of the step. See [Lifecycle steps](#lifecycle-steps) |
 | `mcp.call` | `server`, `tool`, `args` (object) | MCP tool result |
 | `mcp.read_resource` | `server`, `uri` | MCP resource contents |
 | `mcp.get_prompt` | `server`, `name`, `args` (object) | MCP prompt messages/result |

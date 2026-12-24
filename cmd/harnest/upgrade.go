@@ -35,7 +35,7 @@ func (a *application) newUpgradeCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			moved, err := upgradeHooksFolders(command, absDir, dryRun)
+			moved, err := upgradeProjectLayout(command, absDir, dryRun)
 			if err != nil {
 				return err
 			}
@@ -54,6 +54,16 @@ func (a *application) newUpgradeCommand() *cobra.Command {
 	command.Flags().StringArrayVar(&rawOptions, "option", nil, "pack option override in key=value form (repeatable)")
 	command.Flags().BoolVar(&dryRun, "dry-run", false, "preview planned changes without writing files")
 	return command
+}
+
+// upgradeProjectLayout applies every change to files Harnest itself defines and reports whether any was needed.
+func upgradeProjectLayout(command *cobra.Command, agentDir string, dryRun bool) (bool, error) {
+	moved, err := upgradeHooksFolders(command, agentDir, dryRun)
+	if err != nil {
+		return false, err
+	}
+	replaced, err := upgradeLearningConfig(command, agentDir, dryRun)
+	return moved || replaced, err
 }
 
 // runPackUpgrades evaluates each active pack's lock schema version and applies pending migrations.

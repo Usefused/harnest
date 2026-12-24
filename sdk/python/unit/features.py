@@ -1,7 +1,8 @@
 """Lifecycle features for Python projects: memory, compaction, online evals and learning skills from workflows.
 
 Every step of a feature is a function. Leave a step out to use Harnest's version, replace it with
-your own, or wrap Harnest's version by awaiting it inside your own function.
+your own, or wrap Harnest's version by awaiting it inside your own function. A step can also be the
+name of a hook in another lifecycle file, written in any language.
 """
 
 from __future__ import annotations
@@ -9,13 +10,15 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
-from . import HostError, UnitContext, hook
+from . import HostError, UnitContext, UnitDefinition, hook
 from .app import Model, _register_callable_unit, get_app_registry
 
-Step = Callable[[UnitContext, Any], Any]
+Step = Callable[[UnitContext, Any], Any] | UnitDefinition | str
 
 
-def _builtin(step: str, name: str, options: Mapping[str, Any] | None = None) -> Callable[[UnitContext, Any], Awaitable[Any]]:
+def _builtin(
+    step: str, name: str, options: Mapping[str, Any] | None = None, *, one_of_many: bool = False
+) -> Callable[[UnitContext, Any], Awaitable[Any]]:
     """Create Harnest's version of a step. Calling it from another step runs it in the Harnest runtime."""
     chosen = dict(options or {})
 
@@ -24,6 +27,9 @@ def _builtin(step: str, name: str, options: Mapping[str, Any] | None = None) -> 
         if not isinstance(ctx, UnitContext):
             raise HostError(f"{name} needs the ctx that your step received", kind="error", op="step.run")
         args: dict[str, Any] = {"step": step, "input": value}
+        # Only a step with several Harnest versions has to say which one it means.
+        if one_of_many:
+            args["builtin"] = name
         if chosen:
             args["with"] = chosen
         return await ctx._call_host("step.run", args)
@@ -44,6 +50,16 @@ def near_context_limit(ratio: float) -> Step:
     return _builtin("compaction.when", "near_context_limit", {"ratio": ratio})
 
 
+def decide_skill(runs: int = 5) -> Step:
+    """Ask the decision model which runs are alike and whether they are worth a skill after this many of them."""
+    return _builtin("skills_improvement.decide", "decide_skill", {"runs": runs}, one_of_many=True)
+
+
+def same_tool_sequence(runs: int = 5) -> Step:
+    """Group runs that used the same tools in the same order. This needs no decision model."""
+    return _builtin("skills_improvement.decide", "same_tool_sequence", {"runs": runs}, one_of_many=True)
+
+
 def sample_runs(rate: float) -> Step:
     """Score this part of all finished runs, such as 0.1 for one in ten."""
     return _builtin("evals_improvement.select", "sample_runs", {"rate": rate})
@@ -61,11 +77,11 @@ summarize_history = _builtin("compaction.summarize", "summarize_history")
 judge_run = _builtin("evals_improvement.judge", "judge_run")
 # Store the scores and send them to the evaluation exporter, when there is one.
 record_scores = _builtin("evals_improvement.on_result", "record_scores")
-# Ask the decision model which known group of runs does the same job.
-match_workflow = _builtin("skills_improvement.match", "match_workflow")
-# Ask the small model to write a skill for a repeated workflow.
+# Keep completed runs that used at least two tools, all of which worked.
+capture_workflow = _builtin("skills_improvement.capture", "capture_workflow")
+# Ask the small model to write the skill, without details of individual users.
 draft_skill = _builtin("skills_improvement.draft", "draft_skill")
-# Store a draft until a person approves it.
+# Store the draft in the project's database, withheld from the agent until a person releases it.
 save_proposal = _builtin("skills_improvement.on_proposal", "save_proposal")
 
 
@@ -127,31 +143,39 @@ def register_compaction(
 def register_evals_improvement(
     *,
     checks: Mapping[str, str] | None = None,
+    pass_score: float | None = None,
     select: Step | None = None,
     judge: Step | None = None,
     on_result: Step | None = None,
 ) -> None:
-    """Score finished runs in the background. checks names each yes/no question about a run."""
+    """Score finished runs in the background. checks names each yes/no question about a run.
+
+    judge is the project's evaluator. It also scores every case of `harnest test --evals`, where a
+    score below pass_score (0.5 by default) fails the case.
+    """
     _register_feature(
         "evals_improvement",
-        {"checks": checks},
+        {"checks": checks, "passScore": pass_score},
         {"select": select or sample_runs(0.1), "judge": judge or judge_run, "on_result": on_result or record_scores},
     )
 
 
 def register_skills_improvement(
     *,
-    similar_runs: int | None = None,
-    match: Step | None = None,
+    capture: Step | None = None,
+    decide: Step | None = None,
     draft: Step | None = None,
     on_proposal: Step | None = None,
+    approval: str = "person",
 ) -> None:
-    """Turn workflows that the agent repeats into skill drafts. A person always approves them."""
+    """Turn workflows that the agent repeats into skill drafts. approval is "person", "evaluated" or "automatic"."""
     _register_feature(
         "skills_improvement",
-        {"similarRuns": similar_runs},
+        # The default stays implicit so every SDK compiles the same project to the same document.
+        {"approval": approval if approval != "person" else None},
         {
-            "match": match or match_workflow,
+            "capture": capture or capture_workflow,
+            "decide": decide or decide_skill(),
             "draft": draft or draft_skill,
             "on_proposal": on_proposal or save_proposal,
         },
@@ -173,6 +197,13 @@ def _register_feature(name: str, settings: Mapping[str, Any], steps: Mapping[str
 
 def _describe_step(feature: str, step: str, fn: Step) -> dict[str, Any]:
     """Return the builtin behind fn, or register fn as the unit that runs the step."""
+    # A name points at a hook in another file, which may use another language.
+    if isinstance(fn, str):
+        return {"unit": fn.strip()}
+    if isinstance(fn, UnitDefinition):
+        return {"unit": fn.name}
+    if not callable(fn):
+        raise TypeError(f"{feature}.{step} must be a function or the name of a hook")
     builtin = getattr(fn, "harnest_step", None)
     if builtin is not None:
         return dict(builtin)

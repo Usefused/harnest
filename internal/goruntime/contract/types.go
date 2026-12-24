@@ -219,6 +219,8 @@ type Message struct {
 	Content    []ContentPart `json:"content"`
 	// IsError marks the result of a tool call that failed.
 	IsError bool `json:"is_error,omitempty"`
+	// RunID names the run that added the message, so background work can find one run in a session.
+	RunID string `json:"run_id,omitempty"`
 }
 
 // Budget specifies step and token safety caps for an invocation.

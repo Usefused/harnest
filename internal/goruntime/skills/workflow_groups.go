@@ -1,156 +1,141 @@
-// Stores groups of similar runs and the skill drafts that a person still has to approve.
+// File workflow_groups.go owns the groups of similar workflows seen so far. It stores run references, never conversation text.
 package skills
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
+	"strings"
+	"time"
 )
 
-// maxWorkflowGroups bounds how many different workflows are tracked. The oldest unproposed one goes first.
-const maxWorkflowGroups = 64
+// Group states. The state of a proposed group follows the review of its proposal.
+const (
+	GroupOpen      = "open"
+	GroupProposed  = "proposed"
+	GroupPublished = "published"
+	GroupRejected  = "rejected"
+	GroupRetired   = "retired"
+)
 
-// WorkflowRecord is a set of runs that did the same job. It has tool names and run hashes, never conversation text.
-type WorkflowRecord struct {
-	ID       string         `json:"id"`
-	Tools    []string       `json:"tools"`
-	Steps    []WorkflowCall `json:"steps"`
-	Evidence []string       `json:"evidence"`
-	Proposed bool           `json:"proposed"`
+const (
+	maxOpenGroups = 64
+	maxGroupRuns  = 20
+)
+
+// WorkflowRun points at one run inside a stored session.
+type WorkflowRun struct {
+	RunID     string `json:"run_id"`
+	SessionID string `json:"session_id"`
 }
 
-// WorkflowCall is one tool call. Arguments are listed by name only.
-type WorkflowCall struct {
-	Tool      string   `json:"tool"`
-	Arguments []string `json:"arguments,omitempty"`
+// WorkflowGroup counts the runs that did the same kind of work.
+type WorkflowGroup struct {
+	Name string `json:"name"`
+	// Steps lists tool names in order. Tools in the same step ran in parallel.
+	Steps [][]string `json:"steps"`
+	// Runs holds the most recent runs; Count includes older ones.
+	Runs       []WorkflowRun `json:"runs"`
+	Count      int           `json:"count"`
+	Status     string        `json:"status"`
+	ProposalID string        `json:"proposal_id,omitempty"`
+	LastSeen   int64         `json:"last_seen,omitempty"`
 }
 
-// workflowKey keeps groups apart from the skill catalogue, whose format older versions read.
-func (r *SkillReview) workflowKey() string {
-	return r.key + ":workflows"
-}
-
-// Permitted reports whether a learned skill may use all of these tools.
-func (r *SkillReview) Permitted(tools []string) bool {
-	return r.store.allToolsPermitted(tools)
-}
-
-// Workflows returns every tracked group, oldest first.
-func (r *SkillReview) Workflows(ctx context.Context) ([]WorkflowRecord, error) {
-	groups, _, _, err := r.readWorkflows(ctx)
-	return groups, err
-}
-
-// RecordWorkflow adds a run to a group, or starts a new group when groupID is empty. Repeating a run changes nothing.
-func (r *SkillReview) RecordWorkflow(ctx context.Context, groupID, runID string, tools []string, steps []WorkflowCall) (WorkflowRecord, error) {
-	run := digestParts(runID)
-	var recorded WorkflowRecord
-	err := r.updateWorkflows(ctx, func(groups []WorkflowRecord) ([]WorkflowRecord, error) {
-		// A retried job may have been matched differently the first time.
-		if i := slices.IndexFunc(groups, func(g WorkflowRecord) bool { return slices.Contains(g.Evidence, run) }); i >= 0 {
-			recorded = groups[i]
-			return nil, nil
-		}
-		if groupID == "" {
-			recorded = WorkflowRecord{ID: "workflow-" + run[:12], Tools: tools, Steps: steps, Evidence: []string{run}}
-			return append(dropOldestWorkflow(groups), recorded), nil
-		}
-		i := slices.IndexFunc(groups, func(g WorkflowRecord) bool { return g.ID == groupID })
-		if i < 0 {
-			return nil, fmt.Errorf("unknown workflow group %q", groupID)
-		}
-		// More runs than needed add no information, and the record must stay small.
-		if len(groups[i].Evidence) < recentRunWindow {
-			groups[i].Evidence = append(groups[i].Evidence, run)
-		}
-		recorded = groups[i]
-		return groups, nil
-	})
-	return recorded, err
-}
-
-// MarkProposed stops a group from being drafted again, also after a person rejected the skill.
-func (r *SkillReview) MarkProposed(ctx context.Context, groupID string) error {
-	return r.updateWorkflows(ctx, func(groups []WorkflowRecord) ([]WorkflowRecord, error) {
-		for i := range groups {
-			if groups[i].ID == groupID {
-				groups[i].Proposed = true
-			}
-		}
-		return groups, nil
-	})
-}
-
-// SaveProposal stores a draft for review. The version identifies it, so a retry never adds a second one.
-func (r *SkillReview) SaveProposal(ctx context.Context, draft SkillCandidate) error {
-	// Drafts come from a model or from project code.
-	if draft.Name == "" || draft.Version == "" || draft.Instructions == "" || len(draft.Tools) == 0 {
-		return errors.New("a skill proposal needs a name, version, instructions and tools")
+// Groups returns every group with its current state, most recently seen first.
+func (r *SkillReview) Groups(ctx context.Context) ([]WorkflowGroup, error) {
+	cat, _, _, err := r.read(ctx)
+	if err != nil {
+		return nil, err
 	}
-	if !r.store.spec.SkillsEnabled {
-		return errors.New("skill learning is disabled")
+	out := make([]WorkflowGroup, 0, len(cat.Groups))
+	for _, group := range cat.Groups {
+		out = append(out, group.withStatus(&cat))
 	}
-	draft.Status = CandidateDraft
-	return r.update(ctx, func(cat *learnedCatalog) (bool, error) {
-		// A person may already have reviewed the first attempt.
-		if _, exists := cat.Versions[draft.Version]; exists {
+	slices.SortFunc(out, func(a, b WorkflowGroup) int {
+		// Names break ties so the order is the same on every call.
+		if a.LastSeen == b.LastSeen {
+			return strings.Compare(a.Name, b.Name)
+		}
+		return int(b.LastSeen - a.LastSeen)
+	})
+	return out, nil
+}
+
+// AddRun records a run under a group and creates the group when it is new. A run counts once.
+func (r *SkillReview) AddRun(ctx context.Context, name string, steps [][]string, run WorkflowRun) (WorkflowGroup, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || run.RunID == "" {
+		return WorkflowGroup{}, errors.New("a workflow group needs a name and a run")
+	}
+	var out WorkflowGroup
+	err := r.update(ctx, func(cat *learnedCatalog) (bool, error) {
+		group, exists := cat.Groups[name]
+		if !exists {
+			group = WorkflowGroup{Name: name, Steps: steps}
+			dropOldestOpenGroup(cat)
+		}
+		// A retried job must not count the same run twice.
+		if slices.ContainsFunc(group.Runs, func(seen WorkflowRun) bool { return seen.RunID == run.RunID }) {
+			out = group.withStatus(cat)
 			return false, nil
 		}
-		if len(cat.Versions) >= effectiveMaxVersions(r.store.spec) {
-			return false, errors.New("skill catalog version limit reached")
+		group.Count++
+		group.LastSeen = time.Now().UnixMilli()
+		group.Runs = append(group.Runs, run)
+		group.Runs = group.Runs[max(0, len(group.Runs)-maxGroupRuns):]
+		cat.Groups[name] = group
+		out = group.withStatus(cat)
+		return true, nil
+	})
+	return out, err
+}
+
+// MarkProposed links a group to its proposal so it is not drafted again.
+func (r *SkillReview) MarkProposed(ctx context.Context, name, proposalID string) error {
+	return r.update(ctx, func(cat *learnedCatalog) (bool, error) {
+		group, ok := cat.Groups[name]
+		// The group may have been dropped while the draft was written.
+		if !ok {
+			return false, nil
 		}
-		cat.Versions[draft.Version] = draft
+		group.ProposalID = proposalID
+		cat.Groups[name] = group
 		return true, nil
 	})
 }
 
-// dropOldestWorkflow makes room for one more group. Proposed groups stay, or they would be proposed again.
-func dropOldestWorkflow(groups []WorkflowRecord) []WorkflowRecord {
-	if len(groups) < maxWorkflowGroups {
-		return groups
+// withStatus derives the state from the proposal, so a review decision needs no second write.
+func (g WorkflowGroup) withStatus(cat *learnedCatalog) WorkflowGroup {
+	g.Status = GroupOpen
+	if g.ProposalID == "" {
+		return g
 	}
-	i := slices.IndexFunc(groups, func(g WorkflowRecord) bool { return !g.Proposed })
-	// Every group led to a proposal, so forget the oldest one.
-	if i < 0 {
-		i = 0
+	g.Status = GroupProposed
+	switch cat.Versions[g.ProposalID].Status {
+	case CandidateActive, CandidateSuperseded:
+		g.Status = GroupPublished
+	case CandidateRejected:
+		g.Status = GroupRejected
+	case CandidateRetired:
+		g.Status = GroupRetired
 	}
-	return slices.Delete(groups, i, i+1)
+	return g
 }
 
-// readWorkflows decodes the groups with the version that a write must match.
-func (r *SkillReview) readWorkflows(ctx context.Context) ([]WorkflowRecord, int64, bool, error) {
-	raw, version, found, err := r.store.persistenceSnapshot().Load(ctx, r.workflowKey())
-	if err != nil || !found {
-		return nil, 0, false, err
-	}
-	var groups []WorkflowRecord
-	if err := json.Unmarshal(raw, &groups); err != nil {
-		return nil, 0, false, fmt.Errorf("decode workflow groups: %w", err)
-	}
-	return groups, version, true, nil
-}
-
-// updateWorkflows applies a change and retries when another process wrote first. A nil result writes nothing.
-func (r *SkillReview) updateWorkflows(ctx context.Context, change func([]WorkflowRecord) ([]WorkflowRecord, error)) error {
-	for range maxCatalogUpdateRetries {
-		groups, version, found, err := r.readWorkflows(ctx)
-		if err != nil {
-			return err
+// dropOldestOpenGroup keeps the catalog small. Groups with a proposal stay, so a rejection is remembered.
+func dropOldestOpenGroup(cat *learnedCatalog) {
+	open, oldest := 0, ""
+	for name, group := range cat.Groups {
+		if group.ProposalID != "" {
+			continue
 		}
-		next, err := change(groups)
-		if err != nil || next == nil {
-			return err
-		}
-		raw, err := json.Marshal(next)
-		if err != nil {
-			return err
-		}
-		written, err := r.store.persistenceSnapshot().Save(ctx, r.workflowKey(), raw, version, !found)
-		if err != nil || written {
-			return err
+		open++
+		if oldest == "" || group.LastSeen < cat.Groups[oldest].LastSeen {
+			oldest = name
 		}
 	}
-	return errors.New("concurrent workflow updates exceeded retry limit")
+	if open >= maxOpenGroups {
+		delete(cat.Groups, oldest)
+	}
 }

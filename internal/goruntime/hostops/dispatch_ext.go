@@ -232,7 +232,9 @@ func dispatchStepRunOp(
 	if err != nil {
 		return nil, "error", err.Error()
 	}
-	return okOrErr(cb.RunBuiltinStep(ctx, active, step, with, input))
+	return okOrErr(cb.RunBuiltinStep(ctx, active, contract.BuiltinStepCall{
+		Step: step, Builtin: strings.TrimSpace(StringArg(args, "builtin")), With: with, Input: input,
+	}))
 }
 
 // dispatchDecisionEvaluateOp executes decision.evaluate on DecisionCallbacks when supported by the host.

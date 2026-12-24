@@ -113,8 +113,7 @@ var RootAgent = harnest.NewAgent(harnest.AgentConfig{
   `RegisterSkillSource`, `RegisterSandbox`, `RegisterSandboxProvider`,
   `RegisterSmallModel`, `RegisterDecisionModel`, `RegisterMemory`,
   `RegisterCompaction`, `RegisterEvalsImprovement`, `RegisterSkillsImprovement`,
-  `RegisterSkillLearning`, `RegisterServerConfig`, `RegisterHTTPRoute`,
-  `ConfigureFeedback`, `RegisterOutputPolicy`, `RegisterTelemetryExporter`,
+  `RegisterServerConfig`, `RegisterHTTPRoute`, `ConfigureFeedback`, `RegisterOutputPolicy`, `RegisterTelemetryExporter`,
   `RegisterResource`.
 
 Heavy database drivers are kept out of the default ~24 MB CLI binary in opt-in
@@ -131,7 +130,17 @@ governance, serving, testing, and Studio:
 - `Metadata`, `Entrypoint` (`agent` or `graph`), `Models`, `Agents`, `Graphs`
 - `Tools`, `Tasks`, `Crons`, `Hooks`, `MCPServers`, `Skills`, `Extensions`
 - `Runtime` (`Server`, `Auth`, `Telemetry`, `Permissions`, `Governance`,
-  `OutputPolicy`, `Learning`)
+  `OutputPolicy`, `ModelRoles`, `Features`)
+
+A **phase** in `Runtime.Hooks` is a moment that many hooks can watch. A **step**
+in `Runtime.Features` is a job with one owner: a Harnest built-in or a hook unit
+in any language. `internal/agentir/features.go` lists the features, their steps
+and options, and rejects unknown names. A feature that is missing is off. Code
+that replaces a step can still run the built-in through the `step.run` host call.
+
+`skills_improvement` runs its steps in `internal/goruntime/improvement` after a
+run of the entry agent completes, so they never delay or fail an answer. It
+stores tool names and run references; drafts read the text from the session.
 
 Declarative YAML folders, Go apps, and `loop.init` payloads from embedded
 Node/Python `Runtime` instances all lower to this same `agentir.Document` and

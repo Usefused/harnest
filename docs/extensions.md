@@ -112,8 +112,9 @@ backends and policies:
   `RegisterAssetStore`, `RegisterMemoryStore`, `RegisterDurabilityStore`,
   `RegisterDurabilityCodec`, `RegisterCustomStore`
 - **Credentials & skills:** `RegisterCredentialProvider`,
-  `RegisterScopedCredentialProvider`, `RegisterSkillSource`,
-  `RegisterSkillLearning`
+  `RegisterScopedCredentialProvider`, `RegisterSkillSource`
+- **Background work:** `RegisterSmallModel(m)`, `RegisterDecisionModel(m)`,
+  `RegisterSkillsImprovement(cfg)`
 - **Output policy & telemetry:** `RegisterOutputPolicy(harnest.OutputPolicy{...})`,
   `RegisterTelemetryExporter(exp)`, `ConfigureFeedback(cfg)`
 - **Server & lifecycle:** `RegisterServerConfig(cfg)`,

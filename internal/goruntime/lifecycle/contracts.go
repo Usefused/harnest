@@ -1,7 +1,11 @@
 // Defines what each lifecycle step receives and returns. The JSON names are a public contract for every SDK.
 package lifecycle
 
-import "time"
+import (
+	"time"
+
+	"harnest.dev/harnest/internal/goruntime/skills"
+)
 
 // Message is one line of a conversation as a step sees it. Tool calls and results are rendered as text.
 type Message struct {
@@ -82,13 +86,27 @@ type FinishedRun struct {
 // RunToJudge is a finished run with its messages and the questions to answer about it.
 type RunToJudge struct {
 	FinishedRun
+	// Source is SourceRun or SourceTest.
+	Source  string `json:"source"`
+	Request string `json:"request"`
+	Answer  string `json:"answer"`
+	// Expected is the reference answer of a test case. Live runs have none.
+	Expected string            `json:"expected,omitempty"`
 	Checks   map[string]string `json:"checks"`
 	Messages []Message         `json:"messages"`
 }
 
+// Where a run to judge comes from.
+const (
+	SourceRun  = "run"
+	SourceTest = "test"
+)
+
 // Judgement holds one score from 0 to 1 for each check.
 type Judgement struct {
 	Scores map[string]float64 `json:"scores"`
+	// Reasons may quote the conversation, so they are shown for test cases and never stored for live runs.
+	Reasons map[string]string `json:"reasons,omitempty"`
 }
 
 // EvalResult is what evals_improvement.on_result receives. It never contains conversation text.
@@ -97,58 +115,86 @@ type EvalResult struct {
 	Scores map[string]float64 `json:"scores"`
 }
 
-// Workflow is the order in which a run used tools. Arguments are listed by name only.
+// Outcomes a tool can record for the run it belongs to.
+const (
+	OutcomeSucceeded = "succeeded"
+	OutcomeFailed    = "failed"
+)
+
+// WorkflowRun is what skills_improvement.capture receives: one completed run, rebuilt from the agent's own record.
+type WorkflowRun struct {
+	RunID     string `json:"run_id"`
+	SessionID string `json:"session_id"`
+	UserID    string `json:"user_id,omitempty"`
+	Agent     string `json:"agent"`
+	Status    string `json:"status"`
+	// Outcome is empty unless a tool recorded one.
+	Outcome   string         `json:"outcome,omitempty"`
+	Request   string         `json:"request"`
+	Answer    string         `json:"answer"`
+	ToolCalls []WorkflowCall `json:"tool_calls"`
+}
+
+// WorkflowCall is one tool the run used. Calls with the same step number ran in parallel.
+type WorkflowCall struct {
+	Step      int            `json:"step"`
+	Name      string         `json:"name"`
+	Arguments map[string]any `json:"arguments,omitempty"`
+	Output    string         `json:"output,omitempty"`
+	OK        bool           `json:"ok"`
+}
+
+// Workflow is what the capture step returns: the shape of the work, without its results.
 type Workflow struct {
-	Tools []string       `json:"tools"`
-	Steps []WorkflowStep `json:"steps"`
+	RunID     string `json:"run_id"`
+	SessionID string `json:"session_id"`
+	Request   string `json:"request"`
+	// Steps lists tool names in order. Tools in the same step ran in parallel.
+	Steps [][]string `json:"steps"`
 }
 
-// WorkflowStep is one tool call of a workflow.
-type WorkflowStep struct {
-	Tool      string   `json:"tool"`
-	Arguments []string `json:"arguments,omitempty"`
+// DecideInput is what the decide step receives.
+type DecideInput struct {
+	Workflow Workflow               `json:"workflow"`
+	Groups   []skills.WorkflowGroup `json:"groups"`
+	Skills   []ExistingSkill        `json:"skills"`
 }
 
-// WorkflowGroup is a set of runs that did the same job.
-type WorkflowGroup struct {
-	ID       string         `json:"id"`
-	Tools    []string       `json:"tools"`
-	Steps    []WorkflowStep `json:"steps"`
-	Runs     int            `json:"runs"`
-	Proposed bool           `json:"proposed"`
+// ExistingSkill is a skill the agent already has.
+type ExistingSkill struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
 }
 
-// WorkflowToMatch asks skills_improvement.match which known group a run belongs to.
-type WorkflowToMatch struct {
-	Agent    string          `json:"agent"`
-	Workflow Workflow        `json:"workflow"`
-	Groups   []WorkflowGroup `json:"groups"`
+// SkillDecision is what the decide step returns. An empty group ignores the workflow.
+type SkillDecision struct {
+	Group  string `json:"group"`
+	Create bool   `json:"create"`
+	Reason string `json:"reason,omitempty"`
 }
 
-// WorkflowMatch names the group, or is empty when the workflow is new.
-type WorkflowMatch struct {
-	Group string `json:"group"`
+// DraftInput is what the draft step receives. Runs whose session was deleted are missing.
+type DraftInput struct {
+	Group  skills.WorkflowGroup `json:"group"`
+	Reason string               `json:"reason,omitempty"`
+	Runs   []WorkflowRun        `json:"runs"`
 }
 
-// SkillToDraft is a repeated workflow that skills_improvement.draft turns into a skill.
-type SkillToDraft struct {
-	Agent string            `json:"agent"`
-	Group WorkflowGroup     `json:"group"`
-	Tools map[string]string `json:"tools"`
-}
-
-// SkillDraft is a skill that a person has not reviewed yet.
+// SkillDraft is what the draft step returns.
 type SkillDraft struct {
 	Name         string `json:"name"`
 	Description  string `json:"description"`
 	Instructions string `json:"instructions"`
 }
 
-// SkillProposal is a draft with the runs behind it. A retry repeats the same ID.
+// SkillProposal is what the on_proposal step receives. ID stays the same when the step is retried.
 type SkillProposal struct {
+	ID string `json:"id"`
 	SkillDraft
-	ID    string   `json:"id"`
-	Agent string   `json:"agent"`
-	Tools []string `json:"tools"`
-	Runs  int      `json:"runs"`
+	Group  string   `json:"group"`
+	Reason string   `json:"reason,omitempty"`
+	Tools  []string `json:"tools"`
+	Runs   []string `json:"runs"`
+	// Requested is true when a tool asked for this skill instead of the decide step.
+	Requested bool `json:"requested,omitempty"`
 }

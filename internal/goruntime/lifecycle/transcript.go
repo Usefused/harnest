@@ -3,7 +3,6 @@ package lifecycle
 
 import (
 	"encoding/json"
-	"sort"
 
 	"harnest.dev/harnest/internal/goruntime/contract"
 )
@@ -74,18 +73,4 @@ func messagesBetween(messages []contract.Message, from, to int) []contract.Messa
 	to = max(0, min(to, len(messages)))
 	from = max(0, min(from, to))
 	return messages[from:to]
-}
-
-// argumentNames lists the arguments of a call without their values.
-func argumentNames(value any) []string {
-	args, ok := value.(map[string]any)
-	if !ok {
-		return nil
-	}
-	names := make([]string, 0, len(args))
-	for name := range args {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
 }

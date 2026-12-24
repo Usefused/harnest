@@ -52,12 +52,19 @@ type lifecycleFeatures struct {
 	mu       sync.Mutex
 	closed   bool
 	active   map[string]bool
+	notes    runNotes
+	// evaluator is set while evals_improvement runs.
+	evaluator *lifecycle.Evals
+	// learnsSkills is set while skills_improvement runs.
+	learnsSkills bool
 }
 
 // backgroundJob is one feature's work after an answer.
 type backgroundJob struct {
 	name string
 	run  func(ctx context.Context, job lifecycle.Job) error
+	// serial jobs run one at a time for the whole agent, not only for each conversation.
+	serial bool
 }
 
 // newLifecycleFeatures connects models and steps. Features without a model stay idle, which is not an error.
@@ -86,7 +93,10 @@ func (r *Runtime) newLifecycleFeatures(ctx context.Context, opts BuildOptions) (
 	f.addCompaction()
 	f.addEvals()
 	f.addSkills()
-	f.hooks.Finished = f.finished
+	// Runs of a test suite must not end up in the project's scores, memory or learned skills.
+	if !opts.TestRun {
+		f.hooks.Finished = f.finished
+	}
 	return f, f.registerJobs()
 }
 
@@ -140,16 +150,21 @@ func (f *lifecycleFeatures) start(name string) bool {
 		f.status = append(f.status, fmt.Sprintf("%s: idle (%s)", name, reason))
 		return false
 	}
-	f.status = append(f.status, name+": on"+f.signInNote(name))
+	f.status = append(f.status, name+": on"+f.note(name))
 	return true
 }
 
-// signInNote explains why memory stores nothing in a project whose callers cannot be told apart.
-func (f *lifecycleFeatures) signInNote(name string) string {
-	if name != agentir.FeatureMemory || f.signIn {
+// note explains why a running feature keeps less than its author may expect.
+func (f *lifecycleFeatures) note(name string) string {
+	switch {
+	// Callers that cannot be told apart would share one memory.
+	case name == agentir.FeatureMemory && !f.signIn:
+		return ", but nothing is remembered until users sign in (see spec.auth)"
+	case name == agentir.FeatureSkillsImprovement:
+		return f.rt.skillStorageNote()
+	default:
 		return ""
 	}
-	return ", but nothing is remembered until users sign in (see spec.auth)"
 }
 
 // identifiesUsers reports whether some part of the project can give each caller an ID of their own.
@@ -217,8 +232,8 @@ func (f *lifecycleFeatures) registerJobs() error {
 }
 
 // finished queues every feature's job. It returns at once, so the answer never waits.
-func (f *lifecycleFeatures) finished(job lifecycle.Job, principal contract.Principal) {
-	job.Subject = f.rt.learningSubject(principal)
+func (f *lifecycleFeatures) finished(job lifecycle.Job, _ contract.Principal) {
+	f.notes.attach(&job)
 	for _, background := range f.jobs {
 		f.enqueue(background.name, job)
 	}
@@ -335,6 +350,9 @@ func (e *backgroundExecutor) Execute(ctx context.Context, call contract.ToolCall
 	defer context.AfterFunc(e.features.work, cancel)()
 	job := lifecycle.JobFromInput(call.Input)
 	key := e.job.name + "\x00" + job.SessionID
+	if e.job.serial {
+		key = e.job.name
+	}
 	// Memory and summaries read everything since their last position, so a second job would only repeat the first.
 	for !e.features.claim(key) {
 		select {
@@ -435,23 +453,24 @@ func (t *idleTimers) stop() {
 }
 
 // RunBuiltinStep serves the step.run host call: a project's function asks for Harnest's version of a step.
-func (r *Runtime) RunBuiltinStep(ctx context.Context, active contract.ToolCallRequest, step string, with map[string]any, input json.RawMessage) (any, error) {
+func (r *Runtime) RunBuiltinStep(ctx context.Context, active contract.ToolCallRequest, req contract.BuiltinStepCall) (any, error) {
+	req.Step = strings.TrimSpace(req.Step)
 	if r.features == nil {
-		return nil, fmt.Errorf("%w: %s", lifecycle.ErrStepUnavailable, strings.TrimSpace(step))
+		return nil, fmt.Errorf("%w: %s", lifecycle.ErrStepUnavailable, req.Step)
 	}
 	call := lifecycle.Call{InvocationID: active.InvocationID, SessionID: active.SessionID, Principal: active.Principal}
-	return r.features.steps.RunBuiltin(ctx, strings.TrimSpace(step), call, with, input)
+	return r.features.steps.RunBuiltin(ctx, call, req)
 }
 
 // RunBuiltinStep forwards the step.run host call to the runtime.
-func (w *wiredCallbacks) RunBuiltinStep(ctx context.Context, active contract.ToolCallRequest, step string, with map[string]any, input json.RawMessage) (any, error) {
+func (w *wiredCallbacks) RunBuiltinStep(ctx context.Context, active contract.ToolCallRequest, req contract.BuiltinStepCall) (any, error) {
 	// A host application may bring its own steps.
 	if ext, ok := w.custom.(contract.StepCallbacks); ok {
-		return ext.RunBuiltinStep(ctx, active, step, with, input)
+		return ext.RunBuiltinStep(ctx, active, req)
 	}
 	rt, err := w.runtime()
 	if err != nil {
 		return nil, err
 	}
-	return rt.RunBuiltinStep(ctx, active, step, with, input)
+	return rt.RunBuiltinStep(ctx, active, req)
 }

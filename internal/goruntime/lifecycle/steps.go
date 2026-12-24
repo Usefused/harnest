@@ -37,17 +37,23 @@ type Builtin func(ctx context.Context, call Call, with map[string]any, input jso
 type Steps struct {
 	doc      *agentir.Document
 	builtins map[string]Builtin
+	others   map[string]Builtin
 	units    map[string]contract.ToolExecutor
 }
 
 // NewSteps creates an empty runner for the features that doc declares.
 func NewSteps(doc *agentir.Document) *Steps {
-	return &Steps{doc: doc, builtins: make(map[string]Builtin), units: make(map[string]contract.ToolExecutor)}
+	return &Steps{doc: doc, builtins: make(map[string]Builtin), others: make(map[string]Builtin), units: make(map[string]contract.ToolExecutor)}
 }
 
 // AddBuiltin registers Harnest's version of a step such as "memory.save".
 func (s *Steps) AddBuiltin(step string, run Builtin) {
 	s.builtins[step] = run
+}
+
+// AddOther registers a second Harnest version of a step, which a project chooses by its builtin name.
+func (s *Steps) AddOther(step, builtin string, run Builtin) {
+	s.others[step+"\x00"+builtin] = run
 }
 
 // AddUnit registers the executor of a private hook unit that replaces a step.
@@ -84,7 +90,7 @@ func (s *Steps) Run(ctx context.Context, step string, call Call, input, out any)
 	if spec.Unit != "" {
 		result, err = s.runUnit(ctx, spec.Unit, call, raw)
 	} else {
-		result, err = s.RunBuiltin(ctx, step, call, spec.With, raw)
+		result, err = s.RunBuiltin(ctx, call, contract.BuiltinStepCall{Step: step, Input: raw})
 	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", step, err)
@@ -93,23 +99,31 @@ func (s *Steps) Run(ctx context.Context, step string, call Call, input, out any)
 }
 
 // RunBuiltin always runs Harnest's version, so a unit that wraps a step can never call itself.
-func (s *Steps) RunBuiltin(ctx context.Context, step string, call Call, with map[string]any, input json.RawMessage) (any, error) {
-	spec, def, err := s.resolve(step)
+func (s *Steps) RunBuiltin(ctx context.Context, call Call, req contract.BuiltinStepCall) (any, error) {
+	spec, step, err := s.resolve(req.Step)
 	if err != nil {
 		return nil, err
 	}
-	run, ok := s.builtins[step]
-	if !ok {
-		return nil, fmt.Errorf("%w: %s", ErrStepUnavailable, step)
+	// A wrapper that names no version gets the one configured in the project.
+	if req.Builtin == "" {
+		req.Builtin = spec.Builtin
+	}
+	def, known := step.Option(req.Builtin)
+	run, ok := s.builtins[req.Step]
+	if def.Builtin != step.Builtin {
+		run, ok = s.others[req.Step+"\x00"+def.Builtin]
+	}
+	if !known || !ok {
+		return nil, fmt.Errorf("%w: %s", ErrStepUnavailable, strings.TrimSpace(req.Step+" "+req.Builtin))
 	}
 	// A wrapper that sends no options gets the ones configured in the project.
-	if with == nil && spec.Builtin == def.Builtin {
-		with = spec.With
+	if req.With == nil && spec.Builtin == def.Builtin {
+		req.With = spec.With
 	}
-	if err := def.CheckOptions(with); err != nil {
+	if err := def.CheckOptions(req.With); err != nil {
 		return nil, err
 	}
-	return run(ctx, call, with, input)
+	return run(ctx, call, req.With, req.Input)
 }
 
 // ErrStepUnavailable reports a step whose feature is off, idle or left out of this build.

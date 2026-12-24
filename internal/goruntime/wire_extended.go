@@ -10,7 +10,6 @@ import (
 
 	"harnest.dev/harnest/internal/goruntime/assets"
 	"harnest.dev/harnest/internal/goruntime/contract"
-	"harnest.dev/harnest/internal/goruntime/skills"
 	"harnest.dev/harnest/internal/goruntime/store"
 	features "harnest.dev/harnest/internal/nativefeatures"
 )
@@ -390,96 +389,6 @@ func (w *wiredCallbacks) SkillLoad(ctx context.Context, id, version string) (con
 		return contract.SkillDocument{}, fmt.Errorf("skill loader unavailable")
 	}
 	return rt.Skills.LoadSkill(ctx, id, version)
-}
-
-// SkillRecordOutcome records an explicit run outcome on the runtime SkillReview engine using the active turn tracker when present.
-func (w *wiredCallbacks) SkillRecordOutcome(ctx context.Context, successful bool) error {
-	if ext, ok := w.custom.(contract.SkillLearningCallbacks); ok {
-		return ext.SkillRecordOutcome(ctx, successful)
-	}
-	// Guard on features.Skills so minimal slim binaries continue stripping the skills package.
-	if !features.Skills {
-		return fmt.Errorf("skill learning is not enabled")
-	}
-	rt, err := w.runtime()
-	if err != nil {
-		return err
-	}
-	subject := rt.defaultLearningSubject()
-	rev, err := rt.requireSkillReview(subject)
-	if err != nil {
-		return err
-	}
-	agentName := firstNonEmptyStr(agentNameFromContext(ctx), rt.Document.Entrypoint.ID)
-	invID, tools := contract.ActiveRunTrackerFromContext(ctx).Snapshot()
-	// Generate a synthetic invocation ID when invoked directly outside a turn loop.
-	if strings.TrimSpace(invID) == "" {
-		invID = fmt.Sprintf("cb-outcome-%d", assetLeaseSeq.Add(1))
-	}
-	// Supply a non-empty fallback identifier so explicit unit-test outcomes are not dropped by isEligibleObservation.
-	if len(tools) == 0 {
-		tools = []string{agentName}
-	}
-	_, err = rev.RecordOutcome(ctx, skills.RunObservation{
-		AgentName:    agentName,
-		InvocationID: invID,
-		Subject:      subject,
-		Tools:        tools,
-		Status:       string(contract.StatusDone),
-	}, successful)
-	return err
-}
-
-// SkillPropose submits a learned skill proposal to both LearningStore and SkillReview so Playground routes persist and surface it.
-func (w *wiredCallbacks) SkillPropose(ctx context.Context, name, reason string) (bool, error) {
-	if ext, ok := w.custom.(contract.SkillLearningCallbacks); ok {
-		return ext.SkillPropose(ctx, name, reason)
-	}
-	// Guard on features.Skills so minimal slim binaries continue stripping the skills package.
-	if !features.Skills {
-		return false, fmt.Errorf("skill learning is not enabled")
-	}
-	rt, err := w.runtime()
-	if err != nil {
-		return false, err
-	}
-	subject := rt.defaultLearningSubject()
-	rev, err := rt.requireSkillReview(subject)
-	if err != nil {
-		return false, err
-	}
-	agentName := firstNonEmptyStr(agentNameFromContext(ctx), rt.Document.Entrypoint.ID)
-	invID, tools := contract.ActiveRunTrackerFromContext(ctx).Snapshot()
-	// Ensure draft candidates satisfy SkillReview's non-empty tools invariant even outside a multi-tool turn.
-	if len(tools) == 0 {
-		tools = []string{agentName}
-	}
-	trimmedName := strings.TrimSpace(name)
-	trimmedReason := strings.TrimSpace(reason)
-	var evidence []string
-	if strings.TrimSpace(invID) != "" {
-		evidence = []string{strings.TrimSpace(invID)}
-	}
-	// Persist the draft candidate inside SkillReview FIRST so legacy LearningStore thresholds cannot block draft creation.
-	if _, err := rev.ProposeDraft(ctx, skills.SkillCandidate{
-		Name:         trimmedName,
-		Tools:        tools,
-		Evidence:     evidence,
-		Nominated:    true,
-		Instructions: trimmedReason,
-	}); err != nil {
-		return false, err
-	}
-	// Best-effort mirror into legacy LearningStore for in-memory listeners without failing when MinSuccessfulRuns is unmet.
-	_, _ = rt.SkillLearning.Propose(skills.SkillProposal{
-		Name:         trimmedName,
-		Description:  trimmedReason,
-		Scope:        rt.learningScope(),
-		RunID:        invID,
-		Outcome:      "proposed",
-		SuccessCount: len(evidence),
-	})
-	return true, nil
 }
 
 // EvaluateDecision dispatches typed decision requests to Runtime.Decisions and emits gated decision_result events.

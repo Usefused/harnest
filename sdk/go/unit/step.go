@@ -29,7 +29,15 @@ func FromContext(ctx context.Context) (*Ctx, bool) {
 
 // RunStep runs Harnest's version of a lifecycle step, such as "memory.save", and decodes its result into out.
 func (c *Ctx) RunStep(ctx context.Context, step string, with map[string]any, input, out any) error {
+	return c.RunStepWith(ctx, step, "", with, input, out)
+}
+
+// RunStepWith does the same for a step that has more than one Harnest version. An empty builtin uses the default.
+func (c *Ctx) RunStepWith(ctx context.Context, step, builtin string, with map[string]any, input, out any) error {
 	args := map[string]any{"step": step, "input": input}
+	if builtin != "" {
+		args["builtin"] = builtin
+	}
 	// Without options, Harnest uses the ones from the project.
 	if len(with) > 0 {
 		args["with"] = with

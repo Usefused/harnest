@@ -129,7 +129,7 @@ func smallAnswer(request string) string {
 		return `{"fields":{"preferences":["` + e2eFact + `"],"unwanted":["x"]},"summary":"` + e2eSummary + `"}`
 	case strings.Contains(request, "You shorten the older part"):
 		return `{"summary":"` + e2eSummary + `"}`
-	case strings.Contains(request, "You write a reusable skill"):
+	case strings.Contains(request, "You write a skill: instructions"):
 		return `{"name":"refund-an-order","description":"Use for refunds.","instructions":"1. lookup_order\n2. issue_refund"}`
 	default:
 		return "unexpected request"
@@ -433,7 +433,7 @@ func runDefaultStepsE2E(t *testing.T, harnest, language string) {
 	}
 	models.waitForRequest(t, server, "small", "You read part of a conversation")
 	models.waitForRequest(t, server, "small", "You shorten the older part")
-	models.waitForRequest(t, server, "small", "You write a reusable skill")
+	models.waitForRequest(t, server, "small", "You write a skill: instructions")
 	models.waitForRequest(t, server, "decision", "Did the agent solve what the user asked for?")
 	server.ask(t, "ada", "first", "and now?")
 	if !strings.Contains(models.lastRequest("main"), e2eSummary) {
@@ -454,8 +454,8 @@ func runDefaultStepsE2E(t *testing.T, harnest, language string) {
 	server.stop(t)
 	models.assertOwnKeys(t)
 	assertScoresOnly(t, project)
-	if list := project.run(t, "skills", "learning", "list", "--agent", "shop"); !strings.Contains(list, "refund-an-order") || !strings.Contains(list, "draft") {
-		t.Fatalf("the skill does not wait for approval:\n%s", list)
+	if list := project.run(t, "skills", "learning", "list", "--agent", "shop"); !strings.Contains(list, "refund-an-order") || !strings.Contains(list, `"withheld": true`) {
+		t.Fatalf("the skill does not wait for a person:\n%s", list)
 	}
 }
 
@@ -631,7 +631,7 @@ func runCompiledDefaultsE2E(t *testing.T, harnest string) {
 	project.replaceInLifecycle(t, "evals_improvement", "(0.1)", "(1.0)")
 	// Conversations and memory from local testing.
 	const secret = "ada-lives-in-lisbon"
-	for _, name := range []string{"memory.db", "sessions.db", "evals.db", "learning/skills.json"} {
+	for _, name := range []string{"memory.db", "sessions.db", "evals.db", "skills.db"} {
 		writeE2EFile(t, filepath.Join(project.dir, ".harnest", filepath.FromSlash(name)), secret, 0o600)
 	}
 	folder, binary := filepath.Join(t.TempDir(), "folder"), filepath.Join(t.TempDir(), "shop")

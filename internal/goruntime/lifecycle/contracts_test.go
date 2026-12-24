@@ -40,8 +40,9 @@ func TestStepSchemaMatchesTheRuntime(t *testing.T) {
 		"evals_improvement.select":       {FinishedRun{}, true},
 		"evals_improvement.judge":        {RunToJudge{}, Judgement{}},
 		"evals_improvement.on_result":    {EvalResult{}, nil},
-		"skills_improvement.match":       {WorkflowToMatch{}, WorkflowMatch{}},
-		"skills_improvement.draft":       {SkillToDraft{}, SkillDraft{}},
+		"skills_improvement.capture":     {WorkflowRun{}, Workflow{}},
+		"skills_improvement.decide":      {DecideInput{}, SkillDecision{}},
+		"skills_improvement.draft":       {DraftInput{}, SkillDraft{}},
 		"skills_improvement.on_proposal": {SkillProposal{}, nil},
 	}
 	if len(root.Properties) != len(contracts) {

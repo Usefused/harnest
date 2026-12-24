@@ -4,6 +4,7 @@ package agentir
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"sort"
 	"strings"
@@ -62,6 +63,22 @@ type StepSpec struct {
 	Unit    string         `json:"unit,omitempty" yaml:"unit,omitempty"`
 }
 
+// Approval rules for publishing a learned skill.
+const (
+	// ApprovalPerson keeps every learned skill away from agents until a person releases it.
+	ApprovalPerson = "person"
+	// ApprovalEvaluated also requires a passing evaluation before a person can release it.
+	ApprovalEvaluated = "evaluated"
+	// ApprovalAutomatic releases a skill as soon as its evaluation passes.
+	ApprovalAutomatic = "automatic"
+)
+
+// BuiltinSameToolSequence groups runs by the order of their tools, which needs no model.
+const BuiltinSameToolSequence = "same_tool_sequence"
+
+// DefaultSkillRuns is how many similar runs are needed before a skill is written.
+const DefaultSkillRuns = 5
+
 // StepDefinition describes a step that a feature runs.
 type StepDefinition struct {
 	Name    string
@@ -70,6 +87,22 @@ type StepDefinition struct {
 	Role string
 	// With checks the builtin's options.
 	With map[string]settingCheck
+	// Others are builtins that may do the step instead of the default one.
+	Others []StepDefinition
+}
+
+// Option returns the definition of one of the step's builtins. An empty name means the default.
+func (d StepDefinition) Option(builtin string) (StepDefinition, bool) {
+	if builtin == "" || builtin == d.Builtin {
+		return d, true
+	}
+	for _, other := range d.Others {
+		// Names are exact so a typo is reported rather than guessed.
+		if other.Builtin == builtin {
+			return other, true
+		}
+	}
+	return StepDefinition{}, false
 }
 
 // CheckOptions rejects options that the step's builtin does not have.
@@ -111,7 +144,7 @@ var featureDefinitions = []FeatureDefinition{
 	},
 	{
 		Name:     FeatureEvalsImprovement,
-		Settings: map[string]settingCheck{"checks": checkDescriptions},
+		Settings: map[string]settingCheck{"checks": checkDescriptions, "passScore": checkFraction},
 		Steps: []StepDefinition{
 			{Name: "select", Builtin: "sample_runs", With: map[string]settingCheck{"rate": checkFraction}},
 			{Name: "judge", Builtin: "judge_run", Role: RoleDecision},
@@ -120,9 +153,11 @@ var featureDefinitions = []FeatureDefinition{
 	},
 	{
 		Name:     FeatureSkillsImprovement,
-		Settings: map[string]settingCheck{"similarRuns": checkWhole},
+		Settings: map[string]settingCheck{"approval": checkApproval},
 		Steps: []StepDefinition{
-			{Name: "match", Builtin: "match_workflow", Role: RoleDecision},
+			{Name: "capture", Builtin: "capture_workflow"},
+			{Name: "decide", Builtin: "decide_skill", Role: RoleDecision, With: map[string]settingCheck{"runs": checkWhole},
+				Others: []StepDefinition{{Builtin: BuiltinSameToolSequence, With: map[string]settingCheck{"runs": checkWhole}}}},
 			{Name: "draft", Builtin: "draft_skill", Role: RoleSmall},
 			{Name: "on_proposal", Builtin: "save_proposal"},
 		},
@@ -181,12 +216,32 @@ func (d *Document) FeatureRoles(name string) []string {
 	}
 	var roles []string
 	for _, step := range def.Steps {
+		chosen := spec.ResolveStep(step)
+		used, ok := step.Option(chosen.Builtin)
 		// A replaced step brings its own connection, if it needs one.
-		if step.Role != "" && spec.ResolveStep(step).Unit == "" {
-			roles = append(roles, step.Role)
+		if ok && used.Role != "" && chosen.Unit == "" {
+			roles = append(roles, used.Role)
 		}
 	}
 	return roles
+}
+
+// ValidateDraft checks a document whose Node and custom-program units are not built yet. A step may name one of them,
+// so an unknown hook is accepted here and reported by ValidateDeep once every unit is known.
+func (d *Document) ValidateDraft() error {
+	draft := *d
+	draft.Hooks = maps.Clone(d.Hooks)
+	if draft.Hooks == nil {
+		draft.Hooks = map[string]HookUnitSpec{}
+	}
+	for _, feature := range d.Runtime.Features {
+		for _, step := range feature.Steps {
+			if _, known := draft.Hooks[step.Unit]; step.Unit != "" && !known {
+				draft.Hooks[step.Unit] = HookUnitSpec{Name: step.Unit, Runtime: ToolRuntimeSpec{Kind: "process_unit", Symbol: &step.Unit, Command: []string{"pending"}}}
+			}
+		}
+	}
+	return draft.ValidateDeep()
 }
 
 // validateFeatures checks lifecycle features and the models they use against the feature list.
@@ -274,10 +329,20 @@ func (d *Document) validateStep(label string, def StepDefinition, step StepSpec)
 	if step.Unit != "" {
 		return d.validateStepUnit(label, step)
 	}
-	if step.Builtin != def.Builtin {
-		return fmt.Errorf("%s: unknown builtin %q (known: %s)", label, step.Builtin, def.Builtin)
+	chosen, ok := def.Option(step.Builtin)
+	if !ok {
+		return fmt.Errorf("%s: unknown builtin %q (known: %s)", label, step.Builtin, def.builtinNames())
 	}
-	return checkSettings(label+".with", def.With, step.With)
+	return checkSettings(label+".with", chosen.With, step.With)
+}
+
+// builtinNames lists the step's builtins for error messages.
+func (d StepDefinition) builtinNames() string {
+	names := []string{d.Builtin}
+	for _, other := range d.Others {
+		names = append(names, other.Builtin)
+	}
+	return strings.Join(names, ", ")
 }
 
 // validateStepUnit checks that a replaced step names a private hook unit.
@@ -320,6 +385,16 @@ func checkDescriptions(value any) error {
 		}
 	}
 	return nil
+}
+
+// checkApproval requires one of the known approval rules.
+func checkApproval(value any) error {
+	switch value {
+	case ApprovalPerson, ApprovalEvaluated, ApprovalAutomatic:
+		return nil
+	default:
+		return fmt.Errorf("must be %s, %s or %s", ApprovalPerson, ApprovalEvaluated, ApprovalAutomatic)
+	}
 }
 
 // checkPositive requires a number above zero.

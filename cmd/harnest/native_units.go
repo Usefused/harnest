@@ -77,12 +77,13 @@ func (a *application) compileNativeBuildUnits(
 	}
 	changed = changed || subBuilt
 
+	// Every unit is known now, so a step that names a missing hook is an error.
+	if err := doc.ValidateDeep(); err != nil {
+		return err
+	}
 	// Rewrite agent-ir.json only when compiled units added tools to the document.
 	if !changed {
 		return nil
-	}
-	if err := doc.ValidateDeep(); err != nil {
-		return err
 	}
 	return writeIRFile(doc, irPath)
 }

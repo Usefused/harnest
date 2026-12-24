@@ -11,6 +11,7 @@ from harnest import (
     HostError,
     Model,
     build_app_description,
+    capture_workflow,
     register_compaction,
     register_decision_model,
     register_evals_improvement,
@@ -18,6 +19,7 @@ from harnest import (
     register_skills_improvement,
     register_small_model,
     reset_app_registry,
+    same_tool_sequence,
     sample_runs,
     save_memory,
     save_proposal,
@@ -53,6 +55,20 @@ def register_fixture() -> None:
         """Wrap Harnest's sampling."""
         return await sample_runs(0.5)(ctx, run)
 
+    async def capture(ctx, run):
+        """Learn only from runs that a tool marked as successful."""
+        return await capture_workflow(ctx, run) if run.get("outcome") == "succeeded" else None
+
+    async def decide(ctx, data):
+        """Wrap one of the two builtins."""
+        return await same_tool_sequence(3)(ctx, data)
+
+    def judge(run):
+        """Explain the score of a test case."""
+        same = run["source"] == "test" and run["answer"] == run["expected"]
+        reasons = {"resolved": "matches the expected answer"} if same else {}
+        return {"scores": {"resolved": len(run["checks"])}, "reasons": reasons}
+
     async def on_proposal(ctx, proposal):
         """Wrap Harnest's store."""
         await save_proposal(ctx, proposal)
@@ -69,13 +85,13 @@ def register_fixture() -> None:
     )
     register_compaction(summarize=lambda ctx, history: {"summary": f"{history['previous_summary']} 2 more."})
     register_evals_improvement(
-        checks={"resolved": "Solved?"}, select=select, judge=lambda run: {"scores": {"resolved": len(run["checks"])}}
+        checks={"resolved": "Solved?"}, pass_score=0.7, select=select, judge=judge
     )
     register_skills_improvement(
-        similar_runs=5,
-        match=lambda workflow: {"group": workflow["groups"][0]["id"]},
+        capture=capture,
+        decide=decide,
         draft=lambda skill: {
-            "name": f"{skill['group']['tools'][1]}-order",
+            "name": f"{skill['group']['steps'][1][0]}-order",
             "description": "Refund an order.",
             "instructions": "1. Use find.\n2. Use refund.",
         },

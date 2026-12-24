@@ -18,6 +18,7 @@ from harnest import (
     register_skills_improvement,
     register_small_model,
     reset_app_registry,
+    same_tool_sequence,
     sample_runs,
     save_memory,
 )
@@ -64,13 +65,17 @@ class FeatureRegistrationTests(unittest.TestCase):
         register_memory(capture={"decisions": "Choices"}, idle_minutes=5, save=save)
         register_evals_improvement(checks={"polite": "Was it polite?"}, select=sample_runs(1), on_result=on_result)
         register_compaction(keep_messages=6)
-        register_skills_improvement(similar_runs=3)
+        register_skills_improvement(decide=same_tool_sequence(3), capture="capture_refunds")
         features = self.features()
         self.assertEqual(features["memory"]["steps"]["save"], {"unit": "memory_save"})
         self.assertEqual(features["memory"]["settings"], {"capture": {"decisions": "Choices"}, "idleMinutes": 5})
         self.assertEqual(features["evals_improvement"]["steps"]["on_result"], {"unit": "evals_improvement_on_result"})
         self.assertEqual(features["compaction"]["settings"], {"keepMessages": 6})
-        self.assertEqual(features["skills_improvement"]["settings"], {"similarRuns": 3})
+        self.assertNotIn("settings", features["skills_improvement"])
+        steps = features["skills_improvement"]["steps"]
+        self.assertEqual(steps["decide"], {"builtin": "same_tool_sequence", "with": {"runs": 3}})
+        # The hook lives in another file and may use another language.
+        self.assertEqual(steps["capture"], {"unit": "capture_refunds"})
         units = get_app_registry().units
         self.assertEqual(sorted(units), ["evals_improvement_on_result", "memory_save"])
         self.assertEqual(units["memory_save"].kind, "hook")

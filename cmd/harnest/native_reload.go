@@ -246,6 +246,7 @@ func (a *application) assembleNativeGeneration(
 		PlaygroundFS:     playgroundFS,
 		CustomRoutes:     a.buildNativePlaygroundRoutes(bundle, doc, true, rtHolder),
 		ReloadGeneration: nextNativeReloadGeneration(),
+		StateDir:         bundle.Directory,
 	})
 	// Release staged files if runtime wiring fails.
 	if err != nil {

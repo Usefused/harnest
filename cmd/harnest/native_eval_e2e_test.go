@@ -56,14 +56,13 @@ func TestNativeEvalLaneRealLoopAgentE2E(t *testing.T) {
 	assertEvalRunResultEnvelope(t, outFail, evals.MetricFailed, 0, 1)
 }
 
-// runEvalCLICheck executes `harnest test --evals` with judge, runner, and exporter selection flags.
+// runEvalCLICheck executes `harnest test --evals` with runner and exporter selection flags.
 func runEvalCLICheck(t *testing.T, agentDir, outPath string, enableExport bool) {
 	t.Helper()
 	args := []string{
 		"test", agentDir,
 		"--evals",
 		"--eval-output", outPath,
-		"--eval-judge", "quality=strict",
 		"--eval-runner", "harnest",
 	}
 	if enableExport {

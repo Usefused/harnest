@@ -648,7 +648,9 @@ type Registry struct {
 	resources                []namedResource
 	sandboxProviders         map[string]SandboxProviderFunc
 	sandboxConfigs           map[string]SandboxConfig
-	skillLearningCfg         *SkillLearningConfig
+	modelRoles               map[string]*Model
+	features                 map[string]IRFeatureSpec
+	registrationErr          error
 	serverCfg                *ServerConfig
 	modelProviders           map[string]ModelProvider
 	lifecycle                lifecycleRegistry

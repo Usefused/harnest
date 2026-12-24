@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -16,7 +17,7 @@ import (
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/evals"
 	"harnest.dev/harnest/internal/goruntime/llm"
-	"harnest.dev/harnest/internal/goruntime/skills"
+	"harnest.dev/harnest/internal/goruntime/store"
 )
 
 // TestEvalsStoreScoresOnly checks the batched decision call and that no conversation text is stored or exported.
@@ -103,53 +104,115 @@ func callTools(req llm.StreamRequest) (llm.StreamResult, error) {
 	return llm.StreamResult{ToolCalls: []llm.ToolCall{{ID: fmt.Sprintf("c%d", done), Name: tools[done], Arguments: map[string]any{"order": order}}}}, nil
 }
 
-// TestSkillsWaitForAPerson covers grouping, drafting and approval, and that no user's values reach the draft.
-func TestSkillsWaitForAPerson(t *testing.T) {
-	models := newScriptedModels()
+// decideRepeats groups every new workflow with the first known one and finds it useful.
+func decideRepeats(req llm.StreamRequest) (llm.StreamResult, error) {
+	var input struct {
+		Input struct{ Groups []struct{ Name string } }
+	}
+	_ = json.Unmarshal([]byte(prompt(req)), &input)
+	group := "none of these"
+	if len(input.Input.Groups) > 0 {
+		group = input.Input.Groups[0].Name
+	}
+	answers := []map[string]any{{"name": "useful", "answer": true, "confidence": 1}}
+	if strings.Contains(prompt(req), `"name":"group"`) {
+		answers = append(answers, map[string]any{"name": "group", "answer": group, "confidence": 1})
+	}
+	raw, err := json.Marshal(map[string]any{"answers": answers})
+	return llm.StreamResult{Text: string(raw)}, err
+}
+
+// learningRuntime builds an agent with a helper subagent that learns skills after three similar runs, stored in a database.
+func learningRuntime(t *testing.T, models *scriptedModels, database string) *Runtime {
+	t.Helper()
 	models.set("main", callTools)
 	models.set("small-1", say(`{"name": "refund-order", "description": "Use when a customer wants a refund.", "instructions": "1. Use find_order.\n2. Use refund."}`))
-	models.set("decision-1", func(req llm.StreamRequest) (llm.StreamResult, error) {
-		var input struct {
-			Input struct{ Groups []struct{ ID string } }
-		}
-		_ = json.Unmarshal([]byte(prompt(req)), &input)
-		return llm.StreamResult{Text: fmt.Sprintf(`{"answers": [{"name": "group", "answer": %q, "confidence": 1}]}`, input.Input.Groups[0].ID)}, nil
+	models.set("decision-1", decideRepeats)
+	return featureRuntime(t, models, map[string]agentir.FeatureSpec{agentir.FeatureSkillsImprovement: {
+		Steps: map[string]agentir.StepSpec{"decide": {Builtin: "decide_skill", With: map[string]any{"runs": 3.0}}},
+	}}, func(doc *agentir.Document, opts *BuildOptions) {
+		orderTools(doc, opts)
+		inline := "You are the helper."
+		doc.Agents["helper"] = agentir.AgentSpec{Name: "helper", Model: "default", Instruction: &agentir.InstructionSpec{Inline: &inline}}
+		entry := doc.Agents["demo"]
+		entry.Subagents = []string{"helper"}
+		doc.Agents["demo"] = entry
+		doc.Runtime.Storage.Skills = &agentir.StorageBackendSpec{Kind: "sqlite", Path: &database}
 	})
-	rt := featureRuntime(t, models, map[string]agentir.FeatureSpec{
-		agentir.FeatureSkillsImprovement: {Settings: map[string]any{"similarRuns": 3.0}},
-	}, orderTools)
+}
+
+// TestSkillsWaitForAPerson covers grouping, drafting, and that nobody is offered a skill until its flag is cleared.
+func TestSkillsWaitForAPerson(t *testing.T) {
+	models, database := newScriptedModels(), filepath.Join(t.TempDir(), "team.db")
+	rt := learningRuntime(t, models, database)
 	runs := []string{"find_order,refund order-1", "find_order,refund order-2", "find_order,refund missing", "refund order-3", "find_order,check_policy,refund order-4"}
 	for i, text := range runs {
 		turn(t, rt, fmt.Sprintf("s%d", i), "ana", text)
 		eventually(t, "the skills job", func() bool { return settled(rt) })
 	}
-	drafts, err := rt.SkillReviewList(context.Background(), "")
-	if err != nil || len(drafts) != 1 || drafts[0].Status != skills.CandidateDraft || drafts[0].Name != "refund-order" {
+	drafts, err := rt.SkillReview().List(context.Background())
+	if err != nil || len(drafts) != 1 || !drafts[0].Withheld || drafts[0].Name != "refund-order" {
 		t.Fatalf("drafts: %+v %v", drafts, err)
 	}
-	if got := len(models.requests("decision-1")); got != 1 {
-		t.Fatalf("%d decision calls, want one for the only run with a new order of tools", got)
+	if got := len(models.requests("decision-1")); got != 2 {
+		t.Fatalf("%d decision calls, want one for each order of tools that was new", got)
 	}
-	if strings.Contains(prompt(models.requests("small-1")[0]), "order-") {
-		t.Fatal("a user's value reached the draft")
-	}
-	if list := rt.Skills.AgentSummaries(context.Background(), nil); strings.Contains(fmt.Sprint(list), "refund-order") {
-		t.Fatal("the agent can already see an unapproved skill")
-	}
-	approveDraft(t, rt, drafts[0].Version)
-}
-
-// approveDraft checks that a person's approval is enough, and that the workflow is not proposed again.
-func approveDraft(t *testing.T, rt *Runtime, version string) {
-	t.Helper()
-	approved, err := rt.SkillReviewApprove(context.Background(), "", version)
-	if err != nil || approved.Status != skills.CandidateActive {
-		t.Fatalf("approve: %+v %v", approved, err)
-	}
+	assertOffered(t, rt, models, false)
+	clearFlag(t, database)
+	assertOffered(t, rt, models, true)
 	turn(t, rt, "after", "ana", "find_order,refund order-9")
 	eventually(t, "the last job", func() bool { return settled(rt) })
-	if drafts, _ := rt.SkillReviewList(context.Background(), ""); len(drafts) != 1 {
-		t.Fatalf("the workflow was proposed again: %+v", drafts)
+	if drafts, _ := rt.SkillReview().List(context.Background()); len(drafts) != 1 || drafts[0].Withheld {
+		t.Fatalf("the workflow was proposed again or withdrawn: %+v", drafts)
+	}
+}
+
+// clearFlag releases the skill without Harnest. The flag is an ordinary column, so any database tool can do this.
+func clearFlag(t *testing.T, database string) {
+	t.Helper()
+	db, err := store.OpenSQLiteDB(database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("UPDATE harnest_learned_skills SET withheld = FALSE WHERE name = 'refund-order'"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// assertOffered checks what the agent and its subagent are told, and what both can load by name.
+func assertOffered(t *testing.T, rt *Runtime, models *scriptedModels, want bool) {
+	t.Helper()
+	for _, id := range []string{"demo", "helper"} {
+		_, err := rt.Agents[id].Run(context.Background(), contract.RunRequest{RunID: "ask-" + id + fmt.Sprint(want), SessionID: "ask-" + id + fmt.Sprint(want), Input: "refund order-5"}, nil)
+		if err != nil && id == "demo" {
+			t.Fatal(err)
+		}
+		sent := models.requests("main")
+		last := sent[len(sent)-1]
+		if got := strings.Contains(last.Instructions+prompt(last), "Use when a customer wants a refund."); got != want {
+			t.Errorf("%s was offered the skill: %v, want %v", id, got, want)
+		}
+	}
+	if _, err := rt.Skills.LoadSkill(context.Background(), "refund-order", ""); (err == nil) != want {
+		t.Errorf("load by name: %v, want loaded %v", err, want)
+	}
+}
+
+// TestTestRunsLeaveNoTrace keeps `harnest test --evals` out of scores and learned skills.
+func TestTestRunsLeaveNoTrace(t *testing.T) {
+	models := newScriptedModels()
+	models.set("decision-1", decideRepeats)
+	rt := featureRuntime(t, models, map[string]agentir.FeatureSpec{agentir.FeatureEvalsImprovement: {
+		Steps: map[string]agentir.StepSpec{"select": {Builtin: "sample_runs", With: map[string]any{"rate": 1.0}}},
+	}}, func(_ *agentir.Document, opts *BuildOptions) { opts.TestRun = true })
+	turn(t, rt, "s1", "ana", "hello")
+	eventually(t, "the background work", func() bool { return settled(rt) })
+	if records, _ := rt.Evals.List(context.Background(), 10); len(records) != 0 || len(models.requests("decision-1")) != 0 {
+		t.Fatalf("a test run was scored: %+v", records)
+	}
+	if rt.Evaluator() == nil {
+		t.Fatal("the test command needs the evaluator itself")
 	}
 }
 

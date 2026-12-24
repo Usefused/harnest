@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"harnest.dev/harnest/engine"
+	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/unitscaffold"
 )
 
@@ -36,11 +37,13 @@ node_modules/
 __pycache__/
 `
 
-// lifecycleDefaultStorage keeps memory and scores across restarts.
+// lifecycleDefaultStorage keeps memory, scores and learned skills across restarts.
 const lifecycleDefaultStorage = `  storage:
     memory:
       kind: sqlite
     evals:
+      kind: sqlite
+    skills:
       kind: sqlite
 `
 
@@ -54,7 +57,27 @@ func lifecycleDefaultLanguage(lang string) string {
 
 // renderLifecycleDefault returns the source of one default file.
 func renderLifecycleDefault(name, language string) string {
+	if name == agentir.FeatureSkillsImprovement {
+		return renderSkillsImprovement(language, skillsImprovementOptions{Runs: agentir.DefaultSkillRuns})
+	}
 	return unitscaffold.Render("lifecycle/"+name+lifecycleTemplateSuffix(language), map[string]any{})
+}
+
+// skillsImprovementOptions fills in lifecycle/skills_improvement.
+type skillsImprovementOptions struct {
+	Runs int
+	// SameTools groups runs by tool order, which needs no decision model.
+	SameTools      bool
+	RequireOutcome bool
+	// Approval is empty for the default, a person's approval.
+	Approval string
+}
+
+// renderSkillsImprovement returns the source of lifecycle/skills_improvement.
+func renderSkillsImprovement(language string, opts skillsImprovementOptions) string {
+	return unitscaffold.Render("lifecycle/skills_improvement"+lifecycleTemplateSuffix(language), map[string]any{
+		"Runs": opts.Runs, "SameTools": opts.SameTools, "RequireOutcome": opts.RequireOutcome, "Approval": opts.Approval,
+	})
 }
 
 // lifecycleTemplateSuffix maps a language to the ending of its templates.
@@ -102,8 +125,12 @@ func lifecycleDefaultNext(project, name, language string) string {
 	if !hasLifecycleFile(project, "models") {
 		return "connect the background models with `harnest add lifecycle models`; the feature stays off without one"
 	}
-	if name == "memory" && !keepsMemory(project) {
+	storage := projectStorage(project)
+	if name == "memory" && storage.Memory == nil {
 		return "set spec.storage.memory.kind to sqlite in config.yaml, or memory is lost on every restart"
+	}
+	if name == agentir.FeatureSkillsImprovement && storage.Skills == nil && storage.Sessions == nil {
+		return "set spec.storage.skills.kind to sqlite in config.yaml, or skill drafts are lost on every restart"
 	}
 	return "edit the steps in lifecycle/" + name + lifecycleExtension(language) + " and run `harnest test .`"
 }
@@ -118,14 +145,14 @@ func hasLifecycleFile(project, name string) bool {
 	return false
 }
 
-// keepsMemory reports whether the project configures a memory store.
-func keepsMemory(project string) bool {
+// projectStorage returns the storage that a project configures.
+func projectStorage(project string) engine.StorageSettings {
 	bundle, err := engine.LoadBundle(project)
-	// The file was just added to a valid project, so a failure here only costs the hint.
-	if err != nil {
-		return true
+	// The file was just added to a valid project, so a failure here only costs a hint.
+	if err != nil || bundle.Config.Spec.Storage == nil {
+		return engine.StorageSettings{}
 	}
-	return bundle.Config.Spec.Storage != nil && bundle.Config.Spec.Storage.Memory != nil
+	return *bundle.Config.Spec.Storage
 }
 
 // isLifecycleDefault reports whether name is one of the files that init writes.

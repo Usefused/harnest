@@ -20,7 +20,6 @@ func mergeBundleConfigIntoIR(doc *agentir.Document, bundle engine.Bundle) {
 	mergeAuthSettingsIntoIR(&doc.Runtime, bundle.Config.Spec.Auth)
 	mergePermissionsIntoIR(&doc.Runtime, bundle.Config.Spec.Permissions)
 	mergeSecretsIntoIR(&doc.Runtime, bundle.Config.Spec.Secrets)
-	mergeLearningIntoIR(&doc.Runtime, bundle.Config.Spec.Learning)
 	mergePythonRuntimeIntoIR(&doc.Runtime.Python, bundle.Config.Spec.Runtime)
 }
 
@@ -229,6 +228,7 @@ func mergeStorageSettingsIntoIR(dst *agentir.StorageRuntimeSpec, src *engine.Sto
 	dst.Memory = pickStorageBackend(dst.Memory, src.Memory)
 	dst.Feedback = pickStorageBackend(dst.Feedback, src.Feedback)
 	dst.Evals = pickStorageBackend(dst.Evals, src.Evals)
+	dst.Skills = pickStorageBackend(dst.Skills, src.Skills)
 	mergeCustomStorageBackends(dst, src.Custom)
 }
 
@@ -334,46 +334,6 @@ func mergeSecretsIntoIR(dst *agentir.RuntimeSpec, src []engine.SecretBinding) {
 		})
 	}
 	dst.Secrets = out
-}
-
-// mergeLearningIntoIR translates config.yaml spec.learning.skills policy onto doc.Runtime.Learning.
-func mergeLearningIntoIR(dst *agentir.RuntimeSpec, src *engine.AgentLearning) {
-	if src == nil {
-		return
-	}
-	if enabled, ok := src.Skills.(bool); ok {
-		dst.Learning = &agentir.LearningRuntimeSpec{SkillsEnabled: enabled}
-		return
-	}
-	fields, ok := src.Skills.(map[string]any)
-	if !ok {
-		return
-	}
-	dst.Learning = decodeLearningPolicy(fields)
-}
-
-// decodeLearningPolicy converts a detailed spec.learning.skills YAML map into LearningRuntimeSpec.
-func decodeLearningPolicy(fields map[string]any) *agentir.LearningRuntimeSpec {
-	spec := &agentir.LearningRuntimeSpec{}
-	if v, ok := fields["enabled"].(bool); ok {
-		spec.SkillsEnabled = v
-	}
-	if v, ok := fields["requireOutcome"].(bool); ok {
-		spec.RequireOutcome = v
-	}
-	if n, ok := parseConfigInt64(fields["minSuccessfulRuns"]); ok && n > 0 {
-		spec.MinSuccessfulRuns = int(n)
-	}
-	if v, ok := fields["scope"].(string); ok {
-		spec.Scope = strings.TrimSpace(v)
-	}
-	if v, ok := fields["approval"].(string); ok {
-		spec.Approval = strings.TrimSpace(v)
-	}
-	if v, ok := fields["evaluation"].(string); ok {
-		spec.Evaluation = strings.TrimSpace(v)
-	}
-	return spec
 }
 
 // cloneStringMap returns a shallow copy of a string map so IR mutations do not alias bundle config.

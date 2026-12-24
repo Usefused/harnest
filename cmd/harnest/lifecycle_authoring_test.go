@@ -79,7 +79,7 @@ func TestLifecycleRuntimeSettingsReachIR(t *testing.T) {
 import "github.com/usefused/harnest/sdk/go/harnest"
 
 func init() {
-	harnest.RegisterSkillLearning(harnest.SkillLearningConfig{Enabled: true, MinSuccesses: 4})
+	harnest.RegisterSkillsImprovement(harnest.SkillsImprovementConfig{Decide: harnest.SameToolSequence(4)})
 	harnest.RegisterServerConfig(harnest.ServerConfig{A2A: true, MaxConcurrentRequests: 7})
 }
 `
@@ -87,8 +87,8 @@ func init() {
 		project := initProjectForTest(t, "agent", flags...)
 		writeE2EFile(t, filepath.Join(project, "lifecycle", "settings.go"), source, 0o644)
 		runtime := compileProjectForTest(t, project).Runtime
-		if runtime.Learning == nil || !runtime.Learning.SkillsEnabled || runtime.Learning.MinSuccessfulRuns != 4 {
-			t.Fatalf("init %v: skill learning was dropped: %+v", flags, runtime.Learning)
+		if decide := runtime.Features[agentir.FeatureSkillsImprovement].Steps["decide"]; decide.With["runs"] != 4.0 {
+			t.Fatalf("init %v: skill learning was dropped: %+v", flags, runtime.Features)
 		}
 		if limit := runtime.Server.MaxConcurrentRequests; !runtime.Server.A2A || limit == nil || *limit != 7 {
 			t.Fatalf("init %v: server settings were dropped: %+v", flags, runtime.Server)

@@ -520,7 +520,7 @@ func validateStorageSettings(directory string, storage *StorageSettings) error {
 	}
 	for label, cfg := range map[string]*StorageBackendConfig{
 		"sessions": storage.Sessions, "durability": storage.Durability,
-		"assets": storage.Assets, "memory": storage.Memory, "feedback": storage.Feedback,
+		"assets": storage.Assets, "memory": storage.Memory, "feedback": storage.Feedback, "skills": storage.Skills,
 	} {
 		// Require a non-empty backend kind whenever a storage slot block is configured.
 		if cfg != nil && strings.TrimSpace(cfg.Kind) == "" {

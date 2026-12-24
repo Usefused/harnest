@@ -252,10 +252,9 @@ func TestNativePlaygroundDynamicCronAndSkillRoutes(t *testing.T) {
 	verifySkillReviewLifecycleRoutes(t, mux, rt)
 }
 
-// buildSkillReviewTestRuntime constructs a real goruntime.Runtime with SkillLearning enabled and registered tools.
+// buildSkillReviewTestRuntime constructs a real goruntime.Runtime with the skills_improvement feature on and registered tools.
 func buildSkillReviewTestRuntime(t *testing.T) *goruntime.Runtime {
 	t.Helper()
-	minCount := 1
 	doc := &agentir.Document{
 		APIVersion: agentir.APIVersion,
 		Metadata:   agentir.Metadata{Name: "skill-route-agent"},
@@ -276,13 +275,9 @@ func buildSkillReviewTestRuntime(t *testing.T) *goruntime.Runtime {
 		},
 		Runtime: agentir.RuntimeSpec{
 			Python: agentir.PythonRuntimeSpec{Packaging: "none"},
-			Learning: &agentir.LearningRuntimeSpec{
-				SkillsEnabled:   true,
-				Scope:           skills.ScopeAgent,
-				Approval:        skills.ApprovalRequired,
-				Evaluation:      skills.EvalRequired,
-				MinPatternCount: &minCount,
-			},
+			Features: map[string]agentir.FeatureSpec{agentir.FeatureSkillsImprovement: {
+				Settings: map[string]any{"approval": agentir.ApprovalEvaluated},
+			}},
 		},
 	}
 	rt, err := goruntime.Build(context.Background(), doc, t.TempDir(), goruntime.BuildOptions{
@@ -382,7 +377,7 @@ func verifySkillRejectRollbackRetire(t *testing.T, mux *http.ServeMux) {
 	}
 }
 
-// assertSkillLoadedOnRuntime verifies SkillReviewApprove activated the learned skill onto rt.Skills.
+// assertSkillLoadedOnRuntime verifies approval activated the learned skill onto rt.Skills.
 func assertSkillLoadedOnRuntime(t *testing.T, rt *goruntime.Runtime, name, wantText string) {
 	t.Helper()
 	doc, err := rt.Skills.LoadSkill(context.Background(), name, "")

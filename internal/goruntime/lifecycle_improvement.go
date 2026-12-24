@@ -12,7 +12,6 @@ import (
 	"harnest.dev/harnest/internal/goruntime/evals"
 	"harnest.dev/harnest/internal/goruntime/lifecycle"
 	"harnest.dev/harnest/internal/goruntime/llm"
-	"harnest.dev/harnest/internal/goruntime/skills"
 	features "harnest.dev/harnest/internal/nativefeatures"
 )
 
@@ -22,6 +21,7 @@ func (f *lifecycleFeatures) addEvals() {
 		return
 	}
 	scorer := lifecycle.NewEvals(f.steps, f.sessions, f.rt.DecisionProvider, f.rt.Evals, f.rt.exportScores())
+	f.evaluator = scorer
 	f.jobs = append(f.jobs, backgroundJob{name: agentir.FeatureEvalsImprovement, run: scorer.Score})
 }
 
@@ -30,10 +30,21 @@ func (f *lifecycleFeatures) addSkills() {
 	if !features.SkillsImprovement || !f.start(agentir.FeatureSkillsImprovement) {
 		return
 	}
-	learner := lifecycle.NewSkills(f.steps, f.sessions, f.small, f.rt.DecisionProvider, func(job lifecycle.Job) (*skills.SkillReview, error) {
-		return f.rt.requireSkillReview(job.Subject)
+	learner := lifecycle.NewSkills(lifecycle.SkillsConfig{
+		Agent: f.rt.entryAgentName(), Steps: f.steps, Sessions: f.sessions, Small: f.small,
+		Decider: f.rt.DecisionProvider, Review: f.rt.SkillReview(), Known: f.rt.entryAgentSkills,
 	})
-	f.jobs = append(f.jobs, backgroundJob{name: agentir.FeatureSkillsImprovement, run: learner.Learn})
+	f.learnsSkills = true
+	// One run at a time, so two runs never race to propose the same skill.
+	f.jobs = append(f.jobs, backgroundJob{name: agentir.FeatureSkillsImprovement, run: learner.Learn, serial: true})
+}
+
+// Evaluator returns the project's evaluator, or nil when evals_improvement is off or idle.
+func (r *Runtime) Evaluator() *lifecycle.Evals {
+	if r == nil || r.features == nil {
+		return nil
+	}
+	return r.features.evaluator
 }
 
 // exportScores sends scores to the project's evaluation exporter, when it has one.
@@ -102,38 +113,4 @@ func (r *Runtime) decisionService(cfg llm.ModelConfig, opts BuildOptions) (contr
 	}
 	return decisions.NewJEVProvider(cfg.BaseURL,
 		decisions.WithHTTPClient(client), decisions.WithHeaders(headers), decisions.WithURLChecker(r.outboundURLChecker()))
-}
-
-// learningPolicy returns the skill-learning policy, including the default that skills_improvement needs.
-func (r *Runtime) learningPolicy() *agentir.LearningRuntimeSpec {
-	policy := r.Document.Runtime.Learning
-	spec, declared := r.Document.Feature(agentir.FeatureSkillsImprovement)
-	// Without the feature, the project's own policy is all there is.
-	if !features.SkillsImprovement || !declared || learningSkillsEnabled(policy) {
-		return policy
-	}
-	out := agentir.LearningRuntimeSpec{}
-	if policy != nil {
-		out = *policy
-	}
-	out.SkillsEnabled = true
-	// A person approves every draft. Harnest has no evaluation runner yet, so requiring one would block them all.
-	out.Approval, out.Evaluation = "required", "optional"
-	if out.MinSuccessfulRuns == 0 {
-		out.MinSuccessfulRuns = lifecycle.SimilarRuns(spec)
-	}
-	return &out
-}
-
-// learningSubject returns the owner of the skill catalogue for a run, which is empty when the whole agent shares it.
-func (r *Runtime) learningSubject(principal contract.Principal) string {
-	if !features.SkillsImprovement {
-		return ""
-	}
-	owner, err := skills.ResolveSubject(r.learningScope(), principal)
-	// The review then reports that this scope needs an owner.
-	if err != nil {
-		return ""
-	}
-	return owner
 }
