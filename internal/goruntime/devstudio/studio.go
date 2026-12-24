@@ -1004,14 +1004,9 @@ func locateUnitSourcePath(root, subdir, id string, entrypoint *string, fallback 
 	return locateResourceFile(root, subdir, id, []string{".yaml", ".yml", ".go", ".ts", ".js", ".py", ".wasm"}, fallback)
 }
 
-// locateHookSourcePath resolves lifecycle hook files across explicit entrypoints, lifecycle/, and hooks/.
+// locateHookSourcePath resolves lifecycle hook files across explicit entrypoints and lifecycle/.
 func locateHookSourcePath(root, id string, entrypoint *string, fallback string) string {
-	exts := []string{".yaml", ".yml", ".go", ".ts", ".js", ".py", ".wasm"}
-	// Check explicit runtime entrypoint and lifecycle/ first before falling back to hooks/.
-	if p := locateUnitSourcePath(root, "lifecycle", id, entrypoint, ""); p != "" {
-		return p
-	}
-	return locateResourceFile(root, "hooks", id, exts, fallback)
+	return locateUnitSourcePath(root, "lifecycle", id, entrypoint, fallback)
 }
 
 // projectIRGraphs projects GraphSpec containers, START input sentinels, and workflow connections.

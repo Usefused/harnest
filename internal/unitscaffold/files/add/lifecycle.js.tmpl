@@ -1,4 +1,6 @@
-import { lifecycle } from "@harnest/sdk";
+import { lifecycle } from "@harnest/unit";
 
-// Observe a finished response. Return changes to apply, or nothing.
-export default lifecycle.afterInvoke(async (ctx, event) => undefined);
+// Runs before every model call. Return { system_directives: ["..."] } to add instructions.
+export default lifecycle.beforeModel(async (_ctx, _request) => {
+  return {};
+});

@@ -56,30 +56,6 @@ func TestFreshPythonProjectCompiles(t *testing.T) {
 	}
 }
 
-// TestAddLifecycleFollowsProjectLanguage verifies the generated hook compiles into the IR of each kind of project.
-func TestAddLifecycleFollowsProjectLanguage(t *testing.T) {
-	cases := []struct {
-		name, tool, extension string
-		init, add             []string
-	}{
-		{"python root", "python3", ".py", []string{"--lang", "python", "--minimal"}, nil},
-		{"config only python", "python3", ".py", []string{"--minimal"}, []string{"--lang", "python"}},
-		{"config only default", "go", ".go", []string{"--minimal"}, nil},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			requireTool(t, tc.tool)
-			project := initProjectForTest(t, "agent", tc.init...)
-			args := append([]string{"add", "lifecycle", "audit", "--project", project}, tc.add...)
-			if _, stderr, err := executeForTest(t, defaultSystem(), args...); err != nil {
-				t.Fatalf("add lifecycle: %v\n%s", err, stderr)
-			}
-			assertRequiredFilesExist(t, project, []string{"lifecycle/audit" + tc.extension})
-			compileProjectForTest(t, project)
-		})
-	}
-}
-
 // TestAddLifecycleTypeScriptCompiles verifies the TypeScript starter bundles and registers its hook.
 func TestAddLifecycleTypeScriptCompiles(t *testing.T) {
 	requireTool(t, "node")
@@ -90,21 +66,9 @@ func TestAddLifecycleTypeScriptCompiles(t *testing.T) {
 		t.Fatalf("add lifecycle: %v\n%s", err, stderr)
 	}
 	assertRequiredFilesExist(t, project, []string{"lifecycle/audit.ts"})
-	if doc := compileProjectForTest(t, project); len(doc.Runtime.Hooks["after_invoke"]) != 1 {
-		t.Fatalf("expected one after_invoke hook, got %+v", doc.Runtime.Hooks)
+	if doc := compileProjectForTest(t, project); len(doc.Runtime.Hooks["before_model"]) != 1 {
+		t.Fatalf("expected one before_model hook, got %+v", doc.Runtime.Hooks)
 	}
-}
-
-// TestAddLifecycleRefusesAnotherLanguage verifies an explicit language cannot break or be ignored by the build.
-func TestAddLifecycleRefusesAnotherLanguage(t *testing.T) {
-	project := initProjectForTest(t, "agent", "--lang", "python", "--minimal")
-	for _, language := range []string{"go", "ts", "ruby"} {
-		_, _, err := executeForTest(t, defaultSystem(), "add", "lifecycle", "audit", "--project", project, "--lang", language)
-		if err == nil || !strings.Contains(err.Error(), "--lang") {
-			t.Fatalf("expected --lang %s to be refused, got %v", language, err)
-		}
-	}
-	assertForbiddenFilesAbsent(t, project, []string{"lifecycle/audit.go", "lifecycle/audit.ts", "go.mod"})
 }
 
 // TestLifecycleRuntimeSettingsReachIR verifies Go settings survive with and without an agent.go root.

@@ -5,7 +5,7 @@ and visual Studio** with three user-facing workflows:
 
 1. **Folder / standalone agents** — zero-code YAML (`config.yaml` +
    `instructions.md`) or Go-authored (`agent.go` using `sdk/go/harnest`), with
-   optional polyglot folder units (`tools/`, `tasks/`, `cron/`, `hooks/`) in Go,
+   optional polyglot folder units (`tools/`, `tasks/`, `cron/`, `lifecycle/`) in Go,
    TypeScript/JavaScript, stdlib-only Python, or WASM.
 2. **Embedded agents (`Runtime`)** — native Harnest Loop agents/graphs running
    in-process in Go (`harnest.dev/harnest/embedded`) or inside a host
@@ -145,7 +145,7 @@ Harnest discovers capabilities relative to the agent root (or
 | Path | Contents |
 | --- | --- |
 | `config.yaml`, `instructions.md`, `agent-card.yaml` | Agent declaration, system prompt, and public card |
-| `tools/`, `tasks/`, `cron/`, `hooks/` | Polyglot executable units |
+| `tools/`, `tasks/`, `cron/`, `lifecycle/` | Polyglot executable units |
 | `mcp/<name>.yaml` | Declarative MCP servers (`stdio`, `streamable_http`, `sse`) |
 | `agent-plugins/<name>/` | Agent Plugins 1.0 (`plugin.json`, optional `mcp.json`, `skills/`) |
 | `skills/<name>/SKILL.md` | Progressive-disclosure skills |

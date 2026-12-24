@@ -18,7 +18,7 @@ Read this reference when adding, moving, or removing authored resources.
 | `tools/<name>.{go,ts,js,py}` | Tool unit exposed to the model. Python units use stdlib-only `from unit import tool`. |
 | `tasks/<name>.{go,ts,js,py}` | Queued background task unit (not model-visible). |
 | `cron/<name>.{go,ts,js,py}` | Scheduled UTC five-field cron unit. |
-| `hooks/<name>.{go,ts,js,py}` | Private non-model-visible hook unit. |
+| `lifecycle/<name>.{go,ts,js,py}` | Lifecycle hooks and private hook units, never visible to the model. Languages can be mixed. |
 | `subagents/<name>/config.yaml` | Subagent with its own `instructions.md` and optional private `tools/`, `skills/`, `mcp/`. |
 | `mcp/<name>.yaml` | Declarative MCP server configuration (`stdio`, `streamable_http`, or `sse`). |
 | `agent-plugins/<name>/plugin.json` | Agent Plugins 1.0 manifest with optional `mcp.json` and `skills/`. |

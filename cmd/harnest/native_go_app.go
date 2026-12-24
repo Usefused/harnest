@@ -105,8 +105,8 @@ type goAppRootSpec struct {
 
 // resolveGoAppRootSpec validates any root Go module:symbol entrypoint or returns hasRoot=false for hook/extension-only bundles.
 func resolveGoAppRootSpec(bundleDir, entry string, hasExplicit bool) (goAppRootSpec, error) {
-	// Allow zero-agent.go bundles when only lifecycle/*.go or extensions/*/extension.go are present.
-	if !hasPublicGoFilesInDir(bundleDir) && !hasExplicit {
+	// Allow bundles whose root is declarative, Python, or TypeScript and whose Go code only adds hooks, units, or extensions.
+	if nativeRootLanguage(bundleDir, entry, hasExplicit) != "go" {
 		return goAppRootSpec{}, nil
 	}
 	mod, sym, err := parseGoRootEntrypoint(entry, hasExplicit)
@@ -125,6 +125,40 @@ func resolveGoAppRootSpec(bundleDir, entry string, hasExplicit bool) (goAppRootS
 		pkgName: pkgName,
 		hasMain: pkgName == "main" && hasRootMainFunc(bundleDir),
 	}, nil
+}
+
+// nativeRootLanguage names the language owning the root agent (go, python, node), or "" for a declarative root.
+// Lifecycle files in any other language only add hooks to that root.
+func nativeRootLanguage(bundleDir, entry string, hasExplicit bool) string {
+	// Without an entrypoint, root Go sources win, matching the established lookup order.
+	if !hasExplicit && hasPublicGoFilesInDir(bundleDir) {
+		return "go"
+	}
+	// An explicit module selects the file that exists; Go is checked first because all languages may share the name "agent".
+	if hasExplicit && goEntrypointFileExists(bundleDir, entry) {
+		return "go"
+	}
+	if isPythonRootEntrypoint(bundleDir, entry, hasExplicit) {
+		return "python"
+	}
+	if resolveNodeAppEntry(bundleDir, entry, hasExplicit) != "" {
+		return "node"
+	}
+	// Report an unresolvable explicit entrypoint through the Go loader instead of silently ignoring it.
+	if hasExplicit {
+		return "go"
+	}
+	return ""
+}
+
+// goEntrypointFileExists reports whether an explicit module:Symbol entrypoint resolves to a Go source file.
+func goEntrypointFileExists(bundleDir, entry string) bool {
+	mod, _, _ := strings.Cut(strings.TrimSpace(entry), ":")
+	// A blank module would otherwise probe for a file named ".go".
+	if strings.TrimSpace(mod) == "" {
+		return false
+	}
+	return fileExists(filepath.Join(bundleDir, filepath.FromSlash(strings.ReplaceAll(strings.TrimSpace(mod), ".", "/"))+".go"))
 }
 
 // parseGoRootEntrypoint normalizes entry (defaulting to agent:RootAgent) and splits module:Symbol.

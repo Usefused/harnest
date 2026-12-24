@@ -1,6 +1,6 @@
 // Package unit declares Harnest tools, tasks, cron jobs, and private hooks written in Go.
 //
-// Each file in an agent's tools/, tasks/, cron/, or hooks/ folder declares one
+// Each file in an agent's tools/, tasks/, cron/, or lifecycle/ folder declares one
 // unit with a package-level variable named after the file:
 //
 //	// Refund an order.
@@ -30,7 +30,7 @@ const (
 	KindTask Kind = "task"
 	// KindCron is a scheduled job declared in cron/.
 	KindCron Kind = "cron"
-	// KindHook is a private host-invoked lifecycle or sidecar callback declared in hooks/.
+	// KindHook is a private host-invoked lifecycle or sidecar callback declared in lifecycle/.
 	KindHook Kind = "hook"
 )
 

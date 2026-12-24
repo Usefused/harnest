@@ -156,16 +156,16 @@ func parseDescribeAppResponse(raw []byte) ([]UnitDescriptor, json.RawMessage, er
 		}
 		return nil, nil, fmt.Errorf("unit describe failed: %s", env.Failed.Message)
 	}
-	// An app may declare only an agent, model or lifecycle settings. A program with neither is a mistake.
+	// An agent without tools is complete, so only a program that describes neither units nor an app is empty.
 	if env.Describe == nil || (len(env.Describe.Units) == 0 && !describesApp(env.Describe.App)) {
 		return nil, nil, fmt.Errorf("unit program describe returned no units")
 	}
 	return env.Describe.Units, env.Describe.App, nil
 }
 
-// describesApp reports whether a describe.app reply carries an application object.
-func describesApp(raw json.RawMessage) bool {
-	trimmed := bytes.TrimSpace(raw)
+// describesApp reports whether a describe response carries a non-null app object.
+func describesApp(app json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(app)
 	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
 }
 

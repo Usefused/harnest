@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Breaking change.** `lifecycle/` is the only folder for hooks. `hooks/` is no longer read, and `harnest add hook` is removed. A project with hook files in `hooks/` stops compiling with a message; run `harnest upgrade` to move them.
+- Go, Python, TypeScript and JavaScript hooks can be mixed in `lifecycle/`, whatever language the root agent uses. Before, a Python hook in a Go project was skipped without a warning, and a Go hook broke Python and TypeScript agents.
+- `harnest add lifecycle` follows the project's language and accepts `--lang go|python|ts|js`. The Go template no longer registers an empty `AfterAgent` hook, which stopped answers from streaming.
+- `harnest upgrade` updates the project layout without a pack.
+- Hooks in the same phase now build on each other. Before, every hook received the original answer, tool result or input and the last one won, so a hook that removed private data was undone by a later hook.
+- A Python agent without tools, such as a new `harnest init --lang py` project, now compiles.
 - Built-in `load_skill` and `load_skill_resource` now run tool hooks. Go `AfterTool` receives the executed arguments and result, so policies can unlock tools on the next model step.
 - Native chat now applies pack approvals to CSV reads, checks every pack's allowlist, and publishes only the final governed answer. CSV paging reuses a validated file within the invocation.
 - Concurrent turns preserve each other's messages and respect session deletion. Deleting a session removes owned uploads across restarts and reports cleanup failures for retry.
@@ -23,8 +29,6 @@
 - Declarative agents compile from `config.yaml` and `instructions.md`. Python agents and units use the host interpreter.
 - Added pure-Go `wazero` WebAssembly tool execution (`internal/goruntime/wasm`) supporting WASI stdin/stdout and `harnest.host_call` callbacks, plus the stdlib-only `sdk/python/unit` worker and `internal/goruntime/pyunit` supervisor.
 - Added `SidecarProtocol v1` for embedded Python and Node runtimes and in-app governance for ADK and LangGraph.
-- A new `harnest init --lang py` project compiles without any tool, and a project with only `config.yaml` accepts Python files in `lifecycle/`.
-- `harnest add lifecycle` writes Go, Python or TypeScript to match the project, and refuses a language that the project would not compile.
 - Memory search returns entries saved before a restart together with new ones. Replaced and deleted entries stay consistent for units and long-term memory.
 - `RegisterSkillLearning`, `RegisterServerConfig` and other runtime settings in `lifecycle/` now take effect in projects without `agent.go`. A setting that the CLI does not know fails the build.
 - Python and TypeScript agents keep the MCP servers they name in `mcp_servers` and `mcpServers`.

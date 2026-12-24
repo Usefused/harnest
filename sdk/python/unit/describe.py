@@ -1,4 +1,4 @@
-"""Static AST inspector describing Fused Python units under tools/, tasks/, cron/, and hooks/."""
+"""Static AST inspector describing Fused Python units under tools/, tasks/, cron/, and lifecycle/."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ UNIT_DIRECTORIES: dict[str, str] = {
     "tools": "tool",
     "tasks": "task",
     "cron": "cron",
-    "hooks": "hook",
     "lifecycle": "hook",
 }
 
@@ -19,7 +18,7 @@ _DECORATOR_KINDS: set[str] = {"tool", "task", "cron", "hook"}
 
 
 def describe_directory(root: Path) -> dict[str, Any]:
-    """Inspect tools/, tasks/, cron/, and hooks/ under root and return a protocol v1 describe envelope."""
+    """Inspect tools/, tasks/, cron/, and lifecycle/ under root and return a protocol v1 describe envelope."""
     units: list[dict[str, Any]] = []
     for folder, default_kind in UNIT_DIRECTORIES.items():
         subdir = root / folder

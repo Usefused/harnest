@@ -166,7 +166,7 @@ func assertNonToolDescriptors(t *testing.T, doc *agentir.Document) {
 func TestDiscoverPrebuiltWasmAndNonToolDescriptors(t *testing.T) {
 	srcDir := t.TempDir()
 	outDir := t.TempDir()
-	for _, rel := range []string{"tools/calc.wasm", "tasks/digest.wasm", "cron/nightly.wasm", "hooks/audit.wasm"} {
+	for _, rel := range []string{"tools/calc.wasm", "tasks/digest.wasm", "cron/nightly.wasm", "lifecycle/audit.wasm"} {
 		writeWasmFixture(t, srcDir, rel)
 	}
 	doc := &agentir.Document{

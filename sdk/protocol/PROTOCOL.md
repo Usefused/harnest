@@ -92,7 +92,7 @@ Options by kind:
 - cron: `schedule` (five-column UTC cron expression, required), `queue`,
   `max_retries`, `timeout_seconds`.
 - hook: `timeout_seconds` (integer, optional). Private host-invoked lifecycle
-  or sidecar callback (declared in `hooks/`). Hooks are never exposed to the
+  or sidecar callback (declared in `lifecycle/`). Hooks are never exposed to the
   LLM as model-callable tools, never queued as tasks or scheduled as cron jobs,
   and never suspend for approval (`resumable` is false). They receive the same
   JSON `input`, `ctx` (`invocation_id`, `call_id`, `principal`, `deadline_ms`),

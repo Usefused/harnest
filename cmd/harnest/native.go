@@ -166,17 +166,9 @@ func (a *application) loadOrEmitRawBundleIR(
 	output, irPath, entry string,
 	hasExplicit bool,
 ) (*agentir.Document, error) {
-	// Compile and emit IR from agent-app when Go root, folder units, lifecycle, or extension code is present.
-	if hasNativeGoBundle(bundle) {
-		return a.compileAndEmitNativeGoApp(command.Context(), bundle, output, entry, hasExplicit)
-	}
-	// Lower code-first Python agent.py and/or lifecycle/*.py over UnitProtocol describe.app.
-	if hasPythonAppOrLifecycle(bundle.Directory, entry, hasExplicit) {
-		return a.compileAndEmitPythonApp(command.Context(), bundle, output, entry, hasExplicit)
-	}
-	// Lower code-first TypeScript/JS agent.ts/agent.js and/or lifecycle/*.{ts,js} over UnitProtocol describe.app.
-	if hasNodeAppOrLifecycle(bundle.Directory, entry, hasExplicit) {
-		return a.compileAndEmitNodeApp(command.Context(), bundle, output, entry, hasExplicit)
+	// Combine code in every language present; a lifecycle file never depends on the root agent's language.
+	if hasNativeGoBundle(bundle) || hasPythonAppOrLifecycle(bundle.Directory, entry, hasExplicit) || hasNodeAppOrLifecycle(bundle.Directory, entry, hasExplicit) {
+		return a.emitCodeBundleIR(command.Context(), bundle, output, entry, hasExplicit)
 	}
 	// Synthesize zero-code single-agent native bundles directly from config.yaml, instructions.md, and resource folders.
 	if shouldUseDeclarativeBundle(bundle, hasExplicit) {
@@ -187,6 +179,49 @@ func (a *application) loadOrEmitRawBundleIR(
 		return a.compileCustomSpecApp(command.Context(), bundle, output)
 	}
 	return nil, fmt.Errorf("The harnest loop engine requires zero-code folders (config.yaml + instructions.md), agent.go, agent.py, agent.ts, or a spec.units describe.app binary.")
+}
+
+// emitCodeBundleIR starts from the Go app (or declarative folders) and overlays the Python and TypeScript/JS code of the same bundle.
+func (a *application) emitCodeBundleIR(
+	ctx context.Context,
+	bundle engine.Bundle,
+	output, entry string,
+	hasExplicit bool,
+) (*agentir.Document, error) {
+	hasGo := hasNativeGoBundle(bundle)
+	doc, err := a.baseCodeBundleIR(ctx, bundle, output, entry, hasExplicit, hasGo)
+	if err != nil {
+		return nil, err
+	}
+	rootLanguage := nativeRootLanguage(bundle.Directory, entry, hasExplicit)
+	targets := resolvePythonDescribeTargets(bundle.Directory, entry, hasExplicit, rootLanguage == "python")
+	// Overlay a Python root agent, Python lifecycle hooks, or both.
+	if len(targets) > 0 {
+		if err := overlayPythonApp(ctx, bundle, output, doc, targets); err != nil {
+			return nil, err
+		}
+	}
+	// TypeScript/JS hooks beside a Go or Python project are bundled with the other Node units later.
+	if rootLanguage == "node" || (!hasGo && len(targets) == 0) {
+		if err := overlayNodeApp(ctx, bundle, output, entry, hasExplicit, doc); err != nil {
+			return nil, err
+		}
+	}
+	return doc, nil
+}
+
+// baseCodeBundleIR returns the Go app IR when the bundle has Go code, or the IR of its declarative folders.
+func (a *application) baseCodeBundleIR(
+	ctx context.Context,
+	bundle engine.Bundle,
+	output, entry string,
+	hasExplicit, hasGo bool,
+) (*agentir.Document, error) {
+	// Go emits its own IR, already merged with the declarative folders.
+	if hasGo {
+		return a.compileAndEmitNativeGoApp(ctx, bundle, output, entry, hasExplicit)
+	}
+	return agentir.LoadDeclarativeBundle(bundle.Directory, bundle.Config.Metadata.Name)
 }
 
 // isPythonRootEntrypoint reports whether the configured or default root entrypoint resolves to a Python module on disk.

@@ -13,12 +13,16 @@ Start with [README.md](README.md) for how the pieces fit together.
 ### cmd/harnest/
 
 - [`add.go`](../../cmd/harnest/add.go): `harnest add`: the parent command, `add mcp`, and the shared scaffolds behind each `harnest add <kind> NAME`.
+- [`add.go`](../../cmd/harnest/add.go): `harnest add`: the parent command, `add mcp`, and the shared scaffolds behind each `harnest add <kind> NAME`.
+- [`add.go`](../../cmd/harnest/add.go): `harnest add`: the parent command, `add mcp`, and the shared scaffolds behind each `harnest add <kind> NAME`.
 - [`add_cron.go`](../../cmd/harnest/add_cron.go): `harnest add cron NAME`: scaffolds a scheduled task in the agent's cron/ folder.
 - [`add_eval.go`](../../cmd/harnest/add_eval.go): `harnest add eval NAME`: chooses an eval scaffold, by flag or prompt, and writes it.
 - [`add_eval_files.go`](../../cmd/harnest/add_eval_files.go): Writes the files behind `harnest add eval`: eval sets, custom criteria, and test_config.json updates.
 - [`add_language.go`](../../cmd/harnest/add_language.go): `harnest add tool|task|cron --lang go|ts|js`: scaffolds compiled units and the agent's go.mod or package.json on first use.
-- [`add_lifecycle.go`](../../cmd/harnest/add_lifecycle.go): Scaffolds lifecycle/<name> in the one language that the project's lifecycle compiler reads.
-- [`add_native.go`](../../cmd/harnest/add_native.go): Scaffolds native Go bundle resources (mcp/*.yaml, subagents/*/instructions.md, hooks/*.yaml, and yaml/wasm units).
+- [`add_lifecycle.go`](../../cmd/harnest/add_lifecycle.go): Scaffolds lifecycle/<name>: a hook in any language, or one of the default feature files.
+- [`add_native.go`](../../cmd/harnest/add_native.go): Scaffolds native Go bundle resources (mcp/*.yaml, subagents/*/instructions.md, lifecycle hooks, and yaml/wasm units).
+- [`add_native.go`](../../cmd/harnest/add_native.go): Scaffolds native Go bundle resources (mcp/*.yaml, subagents/*/instructions.md, lifecycle hooks, and yaml/wasm units).
+- [`add_native.go`](../../cmd/harnest/add_native.go): Scaffolds native Go bundle resources (mcp/*.yaml, subagents/*/instructions.md, lifecycle hooks, and yaml/wasm units).
 - [`agent_plugins.go`](../../cmd/harnest/agent_plugins.go): Installs standard Agent Plugins into an agent and validates their manifests.
 - [`commands.go`](../../cmd/harnest/commands.go): Implements `harnest compile`, `harnest test`, and `harnest serve` on the native Go Harnest loop engine.
 - [`compile_executable.go`](../../cmd/harnest/compile_executable.go): `harnest compile --format executable`: packages a native Harnest agent into one self-contained executable.
@@ -34,18 +38,22 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`mcp.go`](../../cmd/harnest/mcp.go): `harnest mcp`: inspects MCP tools, resources, and prompts natively in Go or via the Python runtime.
 - [`native.go`](../../cmd/harnest/native.go): Implements Go-native IR compilation, self-contained executable bundling, serve, and run in the CLI.
 - [`native_app_describe.go`](../../cmd/harnest/native_app_describe.go): Lowers code-first Python (agent.py, lifecycle/*.py), TypeScript/JS (agent.ts, lifecycle/*.ts), and custom describe.app programs into agent-ir.json.
+- [`native_app_describe.go`](../../cmd/harnest/native_app_describe.go): Lowers code-first Python (agent.py, lifecycle/*.py), TypeScript/JS (agent.ts, lifecycle/*.ts), and custom describe.app programs into agent-ir.json.
+- [`native_app_describe.go`](../../cmd/harnest/native_app_describe.go): Lowers code-first Python (agent.py, lifecycle/*.py), TypeScript/JS (agent.ts, lifecycle/*.ts), and custom describe.app programs into agent-ir.json.
 - [`native_assets.go`](../../cmd/harnest/native_assets.go): Selects the files reachable from the final native IR for standalone executables.
 - [`native_config.go`](../../cmd/harnest/native_config.go): Merges config.yaml sections into compiled agent-ir documents and stages optional embedded Python project dependencies.
 - [`native_go_app.go`](../../cmd/harnest/native_go_app.go): Compiles Go-authored Harnest bundles (agent.go, lifecycle/*.go, extensions/*/extension.go) into .harnest/bin/agent-app and emits IR.
 - [`native_go_app_merge.go`](../../cmd/harnest/native_go_app_merge.go): Merges Go App `--emit-ir` manifests with declarative bundle resources (instructions.md, skills/, mcp/, subagents/, extensions/).
 - [`native_go_folder_units.go`](../../cmd/harnest/native_go_folder_units.go): Discovers folder-authored Go tools, tasks, crons, and hooks for native compilation and single-binary in-process linking.
 - [`native_go_scaffold.go`](../../cmd/harnest/native_go_scaffold.go): Renders native Harnest starter scaffolds, folder guides, and Go root/unit/lifecycle/extension templates.
+- [`native_go_scaffold.go`](../../cmd/harnest/native_go_scaffold.go): Renders native Harnest starter scaffolds, folder guides, and Go root/unit/lifecycle/extension templates.
+- [`native_go_scaffold.go`](../../cmd/harnest/native_go_scaffold.go): Renders native Harnest starter scaffolds, folder guides, and Go root/unit/lifecycle/extension templates.
 - [`native_playground_routes.go`](../../cmd/harnest/native_playground_routes.go): Wires Playground Builder, Studio, MCP, Connectors, dynamic crons, and skill-learning review routes into native `harnest serve`.
 - [`native_reload.go`](../../cmd/harnest/native_reload.go): Polls authored files and gracefully compiles, builds, and swaps an in-process native Go HTTP server on changes.
 - [`native_runtime_merge.go`](../../cmd/harnest/native_runtime_merge.go): Carries runtime settings declared by lifecycle code into agents that are otherwise defined by config.yaml.
 - [`native_test_runner.go`](../../cmd/harnest/native_test_runner.go): Runs native Go bundle unit tests, in-process smoke probes, and evalset executions for `harnest test`.
 - [`native_units.go`](../../cmd/harnest/native_units.go): Compiles built-in Node units and config.yaml spec.units.<lang> programs, runs protocol describe, and registers them into agent-ir.json.
-- [`native_units_node.go`](../../cmd/harnest/native_units_node.go): Bundles single-file TypeScript and JavaScript units (tools|tasks|cron|hooks/*.{ts,js}) into one ESM module matching v0.5.1.
+- [`native_units_node.go`](../../cmd/harnest/native_units_node.go): Bundles single-file TypeScript and JavaScript units (tools|tasks|cron|lifecycle/*.{ts,js}) into one ESM module matching v0.5.1.
 - [`native_wasm_units.go`](../../cmd/harnest/native_wasm_units.go): Discovers prebuilt .wasm unit modules, stages spec.units.<lang> WASM targets, and registers non-tool descriptors in agent-ir.
 - [`pack.go`](../../cmd/harnest/pack.go): `harnest pack`: pure-Go pack init, validate, and binary stamping commands.
 - [`pack_binary.go`](../../cmd/harnest/pack_binary.go): Builds and loads standalone branded pack binaries that embed Harnest plus company pack payloads.
@@ -58,7 +66,8 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`skills.go`](../../cmd/harnest/skills.go): `harnest skills`: shows or installs the embedded Harnest guidance for coding agents and manages learned skills.
 - [`studio_launcher.go`](../../cmd/harnest/studio_launcher.go): `harnest studio`: starts the native Go Harnest Studio server on loopback.
 - [`units.go`](../../cmd/harnest/units.go): `harnest units`: extracts embedded Go, Node, and Python unit SDKs into .harnest/sdk.
-- [`upgrade.go`](../../cmd/harnest/upgrade.go): `harnest upgrade`: runs Go-authored pack.go schema migrations safely using harnest-packs.lock ownership checks.
+- [`upgrade.go`](../../cmd/harnest/upgrade.go): `harnest upgrade`: updates the project layout and runs Go-authored pack.go schema migrations safely using harnest-packs.lock ownership checks.
+- [`upgrade_lifecycle.go`](../../cmd/harnest/upgrade_lifecycle.go): Moves hook files from the retired hooks/ folder into lifecycle/ as part of `harnest upgrade`.
 
 ### cmd/harnest-agent/
 
@@ -136,6 +145,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`features.go`](../../internal/agentir/features.go): Defines the IR shape of lifecycle features: the steps they run and the models they use.
 - [`governance_types.go`](../../internal/agentir/governance_types.go): Package agentir defines compiled pack governance IR types shared across compilation and runtime.
 - [`models_gen.go`](../../internal/agentir/models_gen.go): Package agentir generates Go structs and TypeScript interfaces from IR JSON Schema dataModels.
+- [`retired_hooks.go`](../../internal/agentir/retired_hooks.go): Finds hook files left in the retired hooks/ folder so projects move them to lifecycle/ instead of losing them silently.
 - [`types.go`](../../internal/agentir/types.go): Package agentir defines the canonical Harnest agent-ir schema types, loader, and validator.
 - [`validate.go`](../../internal/agentir/validate.go): Package agentir provides deep semantic and cross-reference validation for compiled agent-ir documents.
 - [`validate_governance.go`](../../internal/agentir/validate_governance.go): Package agentir validates compiled pack governance policies and runtime hook references.
@@ -212,6 +222,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`callbacks_ext.go`](../../internal/goruntime/contract/callbacks_ext.go): File callbacks_ext.go defines additive unit callback companion interfaces without breaking HarnessCallbacks implementors.
 - [`decisions.go`](../../internal/goruntime/contract/decisions.go): File decisions.go defines typed decision request, result, capability, and provider contracts.
 - [`extensions.go`](../../internal/goruntime/contract/extensions.go): File extensions.go defines lifecycle and capability contracts for runtime extensions.
+- [`hook_rewrites.go`](../../internal/goruntime/contract/hook_rewrites.go): Lets hooks in one phase build on each other: a later hook sees and may replace what an earlier hook rewrote.
 - [`session.go`](../../internal/goruntime/contract/session.go): Package contract coordinates revision-aware session updates across runtime and transport writers.
 - [`tokens.go`](../../internal/goruntime/contract/tokens.go): File tokens.go defines token budgeting policies, enforcement reports, and budget-exceeded errors.
 - [`types.go`](../../internal/goruntime/contract/types.go): Package contract defines the shared execution interfaces and canonical turn types for the Go native runtime.
@@ -353,6 +364,8 @@ Start with [README.md](README.md) for how the pieces fit together.
 ### internal/goruntime/procunit/
 
 - [`callbacks.go`](../../internal/goruntime/procunit/callbacks.go): Package procunit delegates reverse callback dispatch, permission checks, and wire decoding to hostops for compiled-unit workers.
+- [`describe.go`](../../internal/goruntime/procunit/describe.go): Package procunit owns compiled-unit process execution over the Fused unit protocol (v1 NDJSON) for any language.
+- [`describe.go`](../../internal/goruntime/procunit/describe.go): Package procunit owns compiled-unit process execution over the Fused unit protocol (v1 NDJSON) for any language.
 - [`describe.go`](../../internal/goruntime/procunit/describe.go): Package procunit owns compiled-unit process execution over the Fused unit protocol (v1 NDJSON) for any language.
 - [`executor.go`](../../internal/goruntime/procunit/executor.go): Package procunit owns compiled-unit process execution over the Fused unit protocol (v1 NDJSON) for any language.
 
@@ -504,7 +517,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`extension.go`](../../sdk/go/harnest/extension.go): Extension authoring builders and capability contribution registries for Harnest by Fused.
 - [`feature_steps.go`](../../sdk/go/harnest/feature_steps.go): Harnest's own version of every lifecycle step, and the data that steps receive and return.
 - [`features.go`](../../sdk/go/harnest/features.go): Turns on Harnest's lifecycle features: memory, compaction, online evals and learning skills from workflows.
-- [`folder_units.go`](../../sdk/go/harnest/folder_units.go): Native Go folder authoring builders (tools/*.go, tasks/*.go, cron/*.go, hooks/*.go) and Ctx type aliases for Harnest by Fused.
+- [`folder_units.go`](../../sdk/go/harnest/folder_units.go): Native Go folder authoring builders (tools/*.go, tasks/*.go, cron/*.go, lifecycle/*.go) and Ctx type aliases for Harnest by Fused.
 - [`graph.go`](../../sdk/go/harnest/graph.go): Deterministic directed workflow graph definitions (Agent, Tool unit, and Join nodes) for Harnest by Fused.
 - [`ir.go`](../../sdk/go/harnest/ir.go): Canonical harnest.dev/ir/v1 manifest generation (--emit-ir) for Harnest by Fused.
 - [`lifecycle.go`](../../sdk/go/harnest/lifecycle.go): Lifecycle hook phases, typed contexts, fluent model call modifiers, and Registry definitions for Harnest by Fused.
@@ -577,7 +590,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`__init__.py`](../../sdk/python/unit/__init__.py): Fused stdlib-only Python unit SDK public authoring API.
 - [`__main__.py`](../../sdk/python/unit/__main__.py): CLI entrypoint for running Fused Python unit workers in exec or serve mode.
 - [`app.py`](../../sdk/python/unit/app.py): Zero-dependency Python Agent, Graph, Model, and lifecycle IR authoring built on sdk/python/unit.
-- [`describe.py`](../../sdk/python/unit/describe.py): Static AST inspector describing Fused Python units under tools/, tasks/, cron/, and hooks/.
+- [`describe.py`](../../sdk/python/unit/describe.py): Static AST inspector describing Fused Python units under tools/, tasks/, cron/, and lifecycle/.
 - [`features.py`](../../sdk/python/unit/features.py): Lifecycle features for Python projects: memory, compaction, online evals and learning skills from workflows.
 - [`loader.py`](../../sdk/python/unit/loader.py): Load Fused Python units from module:symbol targets, unit modules, or tools/*.py directories.
 - [`protocol.py`](../../sdk/python/unit/protocol.py): Fused compiled-unit protocol v1 NDJSON loop, schema validation, deadlines, and reverse calls.

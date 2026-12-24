@@ -165,17 +165,6 @@ var %s = harnest.NewCron(%q, func(ctx *harnest.Ctx) (any, error) {
 	return map[string]any{"status": "completed"}, nil
 })
 `, name, ident, ident, schedule)
-	case "hook":
-		return fmt.Sprintf(`// Private hook %s for this Fused Harnest bundle.
-package hooks
-
-import "github.com/usefused/harnest/sdk/go/harnest"
-
-// %s handles private runtime hook invocations.
-var %s = harnest.NewHookFunc(func(ctx *harnest.Ctx) (any, error) {
-	return map[string]any{}, nil
-})
-`, name, ident, ident)
 	default:
 		return fmt.Sprintf(`// Tool %s for this Fused Harnest bundle.
 package tools
@@ -195,7 +184,8 @@ var %s = harnest.NewTool(func(ctx *harnest.Ctx, in %sInput) (any, error) {
 	}
 }
 
-// renderGoLifecycleSource emits a lifecycle/<name>.go file registering HTTP and Agent lifecycle hooks.
+// renderGoLifecycleSource emits a lifecycle/<name>.go file registering one HTTP hook.
+// It avoids AfterAgent and AfterModel: either one makes the loop hold the answer back instead of streaming it.
 func renderGoLifecycleSource(name string) string {
 	return fmt.Sprintf(`// Lifecycle hook %s for this Fused Harnest bundle.
 package lifecycle
@@ -209,10 +199,6 @@ import (
 func init() {
 	// Inspect or enrich incoming HTTP requests before route dispatch.
 	harnest.BeforeHTTP(func(ctx context.Context, hc *harnest.HTTPHookContext) error {
-		return nil
-	})
-	// Register an observational post-invocation lifecycle hook on the default Harnest registry.
-	harnest.AfterAgent(func(ctx context.Context, ac *harnest.AgentContext) error {
 		return nil
 	})
 }
@@ -410,8 +396,17 @@ Save: func(ctx context.Context, s harnest.MemorySnapshot) error {
 
 ## Your own hooks
 
-Create a Go lifecycle file with ` + "`harnest add lifecycle audit --lang go`" + ` (` + "`package lifecycle`" + `).
-Register listeners in ` + "`func init()`" + ` using ` + "`github.com/usefused/harnest/sdk/go/harnest`" + `:
+Every hook lives in this folder. Create one with ` + "`harnest add lifecycle audit`" + `; add ` + "`--lang go`" + `, ` + "`python`" + `, ` + "`ts`" + ` or ` + "`js`" + ` to choose
+a language. Files in different languages can sit side by side, whatever language the agent uses.
+
+- **Python** (` + "`lifecycle/audit.py`" + `): decorate a function with ` + "`@lifecycle.before_model`" + ` from ` + "`harnest`" + `.
+- **TypeScript / JavaScript** (` + "`lifecycle/audit.ts`" + `): ` + "`export default lifecycle.beforeModel(...)`" + ` from ` + "`@harnest/unit`" + `.
+- **Go** (` + "`lifecycle/audit.go`" + `, ` + "`package lifecycle`" + `): see below.
+
+An after-agent or after-model hook can change the answer, so Harnest sends the
+answer only when it is complete instead of streaming it.
+
+In Go, register listeners in ` + "`func init()`" + ` using ` + "`github.com/usefused/harnest/sdk/go/harnest`" + `:
 
 - **HTTP & Auth:** ` + "`harnest.OnAuthenticate`" + `, ` + "`harnest.HTTPAgentRuntimePrincipal`" + `, ` + "`harnest.HTTPScope`" + `, ` + "`harnest.BeforeHTTP`" + ` (` + "`hc.SetHeader`" + `, ` + "`hc.RewriteRequest`" + `, ` + "`hc.Finish`" + `), ` + "`harnest.AfterHTTP`" + `, ` + "`harnest.OnHTTPError`" + `, ` + "`harnest.RegisterHTTPRoute`" + `
 - **Agent:** ` + "`harnest.BeforeAgent`" + `, ` + "`harnest.AfterAgent`" + `, ` + "`harnest.OnEvent`" + `, ` + "`harnest.OnAgentError`" + `

@@ -45,7 +45,7 @@ server configuration.
 
 ## Hooks and TLS
 
-- Declare private non-model-visible callbacks in `hooks/` (`kind: "hook"` via
+- Declare private non-model-visible callbacks in `lifecycle/` (`kind: "hook"` via
   `harnest.NewHook` in Go or `from unit import hook` in Python units).
 - Enable HTTPS or mutual TLS via `server.tls` (`certFile`, `keyFile`, `caCerts`,
   `clientAuth`) in `config.yaml`.

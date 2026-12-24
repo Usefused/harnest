@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 )
@@ -27,6 +28,7 @@ func (r *Registry) RunHookPhase(ctx context.Context, req HookRequest) HookRespon
 	}
 	st := &hookRunState{req: cloneHookRequest(req)}
 	for _, listener := range listeners {
+		before := st.resp
 		err := listener.fn(ctx, st)
 		// Treat DropEvent as an intentional event omission rather than an execution failure.
 		if errors.Is(err, DropEvent) {
@@ -42,8 +44,65 @@ func (r *Registry) RunHookPhase(ctx context.Context, req HookRequest) HookRespon
 		if st.resp.DropEvent || st.resp.Error != "" {
 			return st.resp
 		}
+		st.threadRewrites(before)
 	}
 	return st.resp
+}
+
+// threadRewrites shows the next listener what this one rewrote, and lets the latest rewrite win.
+func (st *hookRunState) threadRewrites(before HookResponse) {
+	switch st.req.Phase {
+	case PhaseAfterInvoke, PhaseAfterModel:
+		st.threadOutput(before, "text")
+	case PhaseAfterTool:
+		st.threadOutput(before, "output", "result")
+	case PhaseBeforeInvoke:
+		st.setPayload(st.resp.RewrittenInput, "input")
+	case PhaseBeforeTool:
+		// The runtime accepts only argument objects here.
+		if args, ok := st.resp.RewrittenInput.(map[string]any); ok {
+			st.setPayload(args, "input", "args")
+		}
+	}
+}
+
+// threadOutput resolves FinishResult and RewrittenOutput to whichever this listener changed and publishes it under keys.
+func (st *hookRunState) threadOutput(before HookResponse, keys ...string) {
+	finishChanged := !reflect.DeepEqual(before.FinishResult, st.resp.FinishResult)
+	outputChanged := !reflect.DeepEqual(before.RewrittenOutput, st.resp.RewrittenOutput)
+	// Clear the older field, because the runtime would otherwise prefer FinishResult regardless of order.
+	if outputChanged && !finishChanged {
+		st.resp.FinishResult = nil
+	} else if finishChanged && !outputChanged {
+		st.resp.RewrittenOutput = nil
+	}
+	value := st.resp.FinishResult
+	if value == nil {
+		value = st.resp.RewrittenOutput
+	}
+	// Text hooks read a string even when an earlier listener returned structured data.
+	if _, isText := value.(string); value != nil && !isText && keys[0] == "text" {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return
+		}
+		value = string(raw)
+	}
+	st.setPayload(value, keys...)
+}
+
+// setPayload stores a rewritten value for later listeners; nil means nothing was rewritten.
+func (st *hookRunState) setPayload(value any, keys ...string) {
+	if value == nil {
+		return
+	}
+	// Direct callers may dispatch a phase without a payload.
+	if st.req.Payload == nil {
+		st.req.Payload = map[string]any{}
+	}
+	for _, key := range keys {
+		st.req.Payload[key] = value
+	}
 }
 
 // orderedListeners returns a snapshot of phase listeners sorted by ascending order and registration sequence.

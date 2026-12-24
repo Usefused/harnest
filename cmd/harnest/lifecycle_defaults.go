@@ -3,7 +3,6 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 
@@ -63,7 +62,7 @@ func lifecycleTemplateSuffix(language string) string {
 	switch language {
 	case "python":
 		return ".py.tmpl"
-	case "ts":
+	case "ts", "js":
 		return ".js.tmpl"
 	default:
 		return ".go.tmpl"
@@ -75,8 +74,8 @@ func lifecycleExtension(language string) string {
 	switch language {
 	case "python":
 		return ".py"
-	case "ts":
-		return ".ts"
+	case "ts", "js":
+		return "." + language
 	default:
 		return ".go"
 	}
@@ -99,15 +98,24 @@ func lifecycleDefaultNext(project, name, language string) string {
 	if name == "models" {
 		return "set SMALL_MODEL and DECISION_MODEL, each with its _BASE_URL and _API_KEY; a model stays off until it has a name and an address"
 	}
-	models := filepath.Join(project, "lifecycle", "models"+lifecycleExtension(language))
 	// Without the models file the project may connect its models elsewhere, so this is only a hint.
-	if _, err := os.Stat(models); err != nil {
+	if !hasLifecycleFile(project, "models") {
 		return "connect the background models with `harnest add lifecycle models`; the feature stays off without one"
 	}
 	if name == "memory" && !keepsMemory(project) {
 		return "set spec.storage.memory.kind to sqlite in config.yaml, or memory is lost on every restart"
 	}
 	return "edit the steps in lifecycle/" + name + lifecycleExtension(language) + " and run `harnest test .`"
+}
+
+// hasLifecycleFile reports whether lifecycle/<name> exists in any language, since a project may mix them.
+func hasLifecycleFile(project, name string) bool {
+	for _, extension := range []string{".go", ".py", ".ts", ".js"} {
+		if fileExists(filepath.Join(project, "lifecycle", name+extension)) {
+			return true
+		}
+	}
+	return false
 }
 
 // keepsMemory reports whether the project configures a memory store.
