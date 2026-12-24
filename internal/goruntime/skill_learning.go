@@ -204,7 +204,7 @@ func (w *wiredCallbacks) SkillRecordOutcome(ctx context.Context, successful bool
 }
 
 // SkillPropose asks for a skill draft from the current run. It reports false when the feature is off or idle, or
-// when nothing is learned from the run's user.
+// when nothing is learned from the run's user or from the run, because a schedule started it.
 func (w *wiredCallbacks) SkillPropose(ctx context.Context, name, reason string) (bool, error) {
 	if ext, ok := w.custom.(contract.SkillLearningCallbacks); ok {
 		return ext.SkillPropose(ctx, name, reason)
@@ -214,7 +214,7 @@ func (w *wiredCallbacks) SkillPropose(ctx context.Context, name, reason string) 
 		return false, err
 	}
 	running, on := rt.learning()
-	if !on || rt.skillReviewFor(contract.RunUserFromContext(ctx)) == nil {
+	if !on || contract.IsScheduledRun(ctx) || rt.skillReviewFor(contract.RunUserFromContext(ctx)) == nil {
 		return false, nil
 	}
 	runID, _ := contract.ActiveRunTrackerFromContext(ctx).Snapshot()

@@ -60,6 +60,7 @@ drafts after each run. Deleting the file turns it off. It uses the models in
   call it from yours: `harnest.CaptureWorkflow(ctx, run)` in Go,
   `await capture_workflow(ctx, run)` in Python and TypeScript (`captureWorkflow`).
 - A tool can call `ctx.skills.record_outcome(False)` so its run does not count.
+  Runs started by a schedule never count.
 - Drafts are stored in `spec.storage.skills` (`sqlite`, `postgres`, `redis`), or
   in the sessions' database. No agent or subagent sees a draft while its
   `withheld` flag is set. Clear the flag in `harnest_learned_skills`, or run

@@ -249,7 +249,7 @@ func contextLimit(cfg Config, maxTokens int) int {
 }
 
 // finishRun hands a saved run to background work, by reference only.
-func (a *Agent) finishRun(st *turnState) {
+func (a *Agent) finishRun(ctx context.Context, st *turnState) {
 	// Without a stored session there is nothing that a later job could read.
 	if a.cfg.Lifecycle.Finished == nil || a.cfg.Store == nil || st.sessionID == "" || st.savedMessages == 0 {
 		return
@@ -263,6 +263,7 @@ func (a *Agent) finishRun(st *turnState) {
 	}
 	a.cfg.Lifecycle.Finished(lifecycle.Job{
 		RunID: st.runID, SessionID: st.sessionID, Agent: a.cfg.Agent.Name, From: from, To: st.savedMessages,
+		Scheduled: contract.IsScheduledRun(ctx),
 	}, st.principal)
 }
 

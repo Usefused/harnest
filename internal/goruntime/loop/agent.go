@@ -737,7 +737,7 @@ func (a *Agent) commitAnswer(ctx context.Context, st *turnState, result contract
 		return newFailedResult("session_save_failed", err.Error(), st.stateDelta), err
 	}
 	result.SessionHandled = a.cfg.Store != nil && st.sessionID != ""
-	a.finishRun(st)
+	a.finishRun(ctx, st)
 	// Incremental clients already received their ungoverned text.
 	if holdsAnswer(a.cfg.Hooks) && result.Text != "" {
 		emitEvent(st.emit, "text.delta", map[string]any{"text": result.Text})

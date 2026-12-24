@@ -238,6 +238,10 @@ func (f *lifecycleFeatures) registerJobs() error {
 func (f *lifecycleFeatures) finished(job lifecycle.Job, _ contract.Principal) {
 	f.notes.attach(&job)
 	for _, background := range f.jobs {
+		// A schedule repeats the same work by design, so the repetition does not show that users need a skill.
+		if job.Scheduled && background.name == agentir.FeatureSkillsImprovement {
+			continue
+		}
 		f.enqueue(background.name, job)
 	}
 	if f.idle != nil {

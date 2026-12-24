@@ -13,6 +13,8 @@ type Job struct {
 	From      int
 	To        int
 	Idle      bool
+	// Scheduled is set when a schedule started the run. It decides which jobs are queued, so it is not queued itself.
+	Scheduled bool
 	// Outcome is what a tool reported about the run, or empty.
 	Outcome string
 	// SkillName and SkillReason are set when a tool asked for a skill during the run.

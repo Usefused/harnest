@@ -218,6 +218,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`decisions.go`](../../internal/goruntime/contract/decisions.go): File decisions.go defines typed decision request, result, capability, and provider contracts.
 - [`extensions.go`](../../internal/goruntime/contract/extensions.go): File extensions.go defines lifecycle and capability contracts for runtime extensions.
 - [`hook_rewrites.go`](../../internal/goruntime/contract/hook_rewrites.go): Lets hooks in one phase build on each other: a later hook sees and may replace what an earlier hook rewrote.
+- [`scheduled_run.go`](../../internal/goruntime/contract/scheduled_run.go): File scheduled_run.go marks runs that a schedule started, so features can tell them from a user's request.
 - [`session.go`](../../internal/goruntime/contract/session.go): Package contract coordinates revision-aware session updates across runtime and transport writers.
 - [`tokens.go`](../../internal/goruntime/contract/tokens.go): File tokens.go defines token budgeting policies, enforcement reports, and budget-exceeded errors.
 - [`types.go`](../../internal/goruntime/contract/types.go): Package contract defines the shared execution interfaces and canonical turn types for the Go native runtime.
