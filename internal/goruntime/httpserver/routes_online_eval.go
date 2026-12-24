@@ -370,6 +370,10 @@ func (s *Server) formatOnlineEvalRow(rec contract.EvalCaptureRecord) (map[string
 	if detail := firstString(rec.Metadata, "detail"); detail != "" {
 		row["detail"] = detail
 	}
+	// Only runs that a schedule started carry the label.
+	if scheduled, _ := rec.Metadata["scheduled"].(bool); scheduled {
+		row["scheduled"] = true
+	}
 	return row, len(scores) > 0 && !missing, hasErr
 }
 

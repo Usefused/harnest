@@ -18,6 +18,8 @@ none with `--minimal`).
   wrap it by calling Harnest's version inside your function with the same
   context. Python and TypeScript steps take `(ctx, value)`.
 - Memory stores nothing until `spec.auth` identifies each user.
+- Prompts sent by a schedule have the role `schedule` in every step's messages.
+  Memory takes no facts from them and does not count them as turns.
 
 ## Scheduled tasks
 
@@ -43,7 +45,9 @@ from `spec.units`. Packages named under `spec.evaluation` cannot be loaded.
 
 `DailyLimit` caps evaluator calls for live runs per agent and UTC day, across
 servers that share the scores database. Raise `Version` when your own evaluator
-changes; it is stored with every score. A selected run without scores is stored
+changes; it is stored with every score. Runs started by a schedule are scored
+too, with `scheduled` set in the step inputs, the stored score and the export;
+return false from `Select` to skip them. A selected run without scores is stored
 with `status` `error`, `timeout` or `budget` and a reason. Scores live in
 `spec.storage.evals`: `sqlite`, or `postgres` with `urlEnv` for compiled agents.
 

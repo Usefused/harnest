@@ -13,7 +13,7 @@ type Job struct {
 	From      int
 	To        int
 	Idle      bool
-	// Scheduled is set when a schedule started the run. It decides which jobs are queued, so it is not queued itself.
+	// Scheduled is set when a schedule started the run instead of a user.
 	Scheduled bool
 	// Outcome is what a tool reported about the run, or empty.
 	Outcome string
@@ -26,7 +26,7 @@ type Job struct {
 func (j Job) Input() map[string]any {
 	return map[string]any{
 		"run_id": j.RunID, "session_id": j.SessionID, "agent": j.Agent,
-		"from": j.From, "to": j.To, "idle": j.Idle,
+		"from": j.From, "to": j.To, "idle": j.Idle, "scheduled": j.Scheduled,
 		"outcome": j.Outcome, "skill_name": j.SkillName, "skill_reason": j.SkillReason,
 	}
 }
@@ -41,6 +41,7 @@ func JobFromInput(input map[string]any) Job {
 	job.SkillName, _ = input["skill_name"].(string)
 	job.SkillReason, _ = input["skill_reason"].(string)
 	job.Idle, _ = input["idle"].(bool)
+	job.Scheduled, _ = input["scheduled"].(bool)
 	from, _ := agentir.SettingNumber(input["from"])
 	to, _ := agentir.SettingNumber(input["to"])
 	job.From, job.To = int(from), int(to)

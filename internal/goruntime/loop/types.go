@@ -191,13 +191,14 @@ func (s *turnState) appendMessage(msg contract.Message) {
 }
 
 // markRequest labels the message that opened this run. Labels sent by the caller are dropped.
-func (s *turnState) markRequest() {
+func (s *turnState) markRequest(scheduled bool) {
 	for i := s.start; i < len(s.transcript); i++ {
-		s.transcript[i].RunID = ""
+		s.transcript[i].RunID, s.transcript[i].Scheduled = "", false
 	}
 	// Earlier input messages are history the caller supplied, not this run's request.
 	if len(s.transcript) > s.start {
-		s.transcript[len(s.transcript)-1].RunID = s.runID
+		request := &s.transcript[len(s.transcript)-1]
+		request.RunID, request.Scheduled = s.runID, scheduled
 	}
 }
 

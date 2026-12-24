@@ -68,6 +68,7 @@ func (r *Runtime) exportScores() lifecycle.ExportScores {
 			Payload: map[string]any{
 				"response_id": rec.ResponseID, "session_id": rec.SessionID, "user_id": rec.UserID, "scores": rec.Scores,
 				"versions": rec.Metadata["versions"], "pass_score": rec.Metadata["pass_score"],
+				"scheduled": rec.Metadata["scheduled"],
 			},
 		}, 3, 100*time.Millisecond)
 	}

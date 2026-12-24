@@ -221,6 +221,8 @@ type Message struct {
 	IsError bool `json:"is_error,omitempty"`
 	// RunID names the run that added the message, so background work can find one run in a session.
 	RunID string `json:"run_id,omitempty"`
+	// Scheduled marks a prompt that a schedule sent, so nothing mistakes it for the user's own words.
+	Scheduled bool `json:"scheduled,omitempty"`
 }
 
 // Budget specifies step and token safety caps for an invocation.

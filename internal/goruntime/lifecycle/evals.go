@@ -79,7 +79,7 @@ func (e *Evals) Score(ctx context.Context, job Job) error {
 	if err != nil || rec == nil {
 		return err
 	}
-	run := FinishedRun{RunID: job.RunID, SessionID: rec.ID, UserID: call.UserID(), Agent: job.Agent}
+	run := FinishedRun{RunID: job.RunID, SessionID: rec.ID, UserID: call.UserID(), Agent: job.Agent, Scheduled: job.Scheduled}
 	var chosen bool
 	if err := e.cfg.Steps.Run(ctx, "evals_improvement.select", call, run, &chosen); err != nil || !chosen {
 		return err
@@ -242,11 +242,11 @@ func (e *Evals) PassScore() float64 {
 	return number(e.settings, "passScore", defaultPassScore)
 }
 
-// firstAndLast returns the user's request and the agent's final answer.
+// firstAndLast returns the request, from the user or a schedule, and the agent's final answer.
 func firstAndLast(messages []Message) (request, answer string) {
 	for _, msg := range messages {
 		// Harnest can add a correction mid-run; only the opening message is the request.
-		if msg.Role == "user" && request == "" {
+		if (msg.Role == "user" || msg.Role == RoleSchedule) && request == "" {
 			request = msg.Text
 		}
 		if msg.Role == "assistant" && msg.Tool == "" {
@@ -303,6 +303,10 @@ func judgeRun(ctx context.Context, decider contract.DecisionProvider, raw json.R
 	if run.Expected != "" {
 		input["expected_answer"] = run.Expected
 	}
+	// The checks ask about a user, and this run has none.
+	if run.Scheduled {
+		input["note"] = "A schedule started this run. Judge the line with the role \"schedule\" as the user's request."
+	}
 	answers, err := decisions.DecideAll(ctx, decider, input, reqs)
 	if err != nil {
 		return Judgement{}, err
@@ -327,7 +331,7 @@ func evalRecord(call Call, run FinishedRun, status string) contract.EvalCaptureR
 	return contract.EvalCaptureRecord{
 		ID: evalRecordID(run.RunID), ResponseID: run.RunID, SessionID: call.SessionID, UserID: call.UserID(),
 		Outcome: "completed", CreatedAt: time.Now().UTC(),
-		Metadata: map[string]any{"source": agentir.FeatureEvalsImprovement, "agent": run.Agent, "status": status},
+		Metadata: map[string]any{"source": agentir.FeatureEvalsImprovement, "agent": run.Agent, "status": status, "scheduled": run.Scheduled},
 	}
 }
 

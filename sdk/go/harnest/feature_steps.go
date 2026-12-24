@@ -9,7 +9,8 @@ import (
 	"github.com/usefused/harnest/sdk/go/unit"
 )
 
-// Message is one line of a conversation. Tool calls and results are rendered as text.
+// Message is one line of a conversation. Tool calls and results are rendered as text. The role "schedule" marks a
+// prompt that a schedule sent instead of the user.
 type Message struct {
 	Role string `json:"role"`
 	Text string `json:"text"`
@@ -20,8 +21,9 @@ type Message struct {
 type MemoryProgress struct {
 	SessionID string `json:"session_id"`
 	UserID    string `json:"user_id"`
-	Turns     int    `json:"turns"`
-	Idle      bool   `json:"idle"`
+	// Turns counts what the user sent. Scheduled prompts are left out.
+	Turns int  `json:"turns"`
+	Idle  bool `json:"idle"`
 }
 
 // MemoryInput is the part of a conversation to extract details from.
@@ -83,6 +85,8 @@ type FinishedRun struct {
 	SessionID string `json:"session_id"`
 	UserID    string `json:"user_id"`
 	Agent     string `json:"agent"`
+	// Scheduled is true when a schedule started the run instead of a user.
+	Scheduled bool `json:"scheduled"`
 }
 
 // RunToJudge is a finished run with its messages and the questions about it.

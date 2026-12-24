@@ -7,6 +7,9 @@ import (
 	"harnest.dev/harnest/internal/goruntime/skills"
 )
 
+// RoleSchedule is the role of a prompt that a schedule sent. Steps that look for the user's words skip it.
+const RoleSchedule = "schedule"
+
 // Message is one line of a conversation as a step sees it. Tool calls and results are rendered as text.
 type Message struct {
 	Role string `json:"role"`
@@ -18,8 +21,9 @@ type Message struct {
 type MemoryProgress struct {
 	SessionID string `json:"session_id"`
 	UserID    string `json:"user_id"`
-	Turns     int    `json:"turns"`
-	Idle      bool   `json:"idle"`
+	// Turns counts what the user sent. Scheduled prompts are left out.
+	Turns int  `json:"turns"`
+	Idle  bool `json:"idle"`
 }
 
 // MemoryInput is the part of a conversation that memory.extract reads.
@@ -81,6 +85,8 @@ type FinishedRun struct {
 	SessionID string `json:"session_id"`
 	UserID    string `json:"user_id"`
 	Agent     string `json:"agent"`
+	// Scheduled is true when a schedule started the run instead of a user.
+	Scheduled bool `json:"scheduled"`
 }
 
 // RunToJudge is a finished run with its messages and the questions to answer about it.

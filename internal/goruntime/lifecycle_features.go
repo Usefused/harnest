@@ -246,7 +246,8 @@ func (f *lifecycleFeatures) finished(job lifecycle.Job, _ contract.Principal) {
 		}
 		f.enqueue(background.name, job)
 	}
-	if f.idle != nil {
+	// The timer waits for the user to go quiet. A frequent schedule would keep restarting it.
+	if f.idle != nil && !job.Scheduled {
 		f.idle.touch(job.SessionID, job)
 	}
 }

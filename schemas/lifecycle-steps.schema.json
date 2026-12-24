@@ -25,7 +25,8 @@
             },
             "turns": {
               "type": "integer",
-              "minimum": 0
+              "minimum": 0,
+              "description": "How often the user wrote. Scheduled prompts are left out."
             },
             "idle": {
               "type": "boolean"
@@ -241,7 +242,8 @@
             "run_id",
             "session_id",
             "user_id",
-            "agent"
+            "agent",
+            "scheduled"
           ],
           "properties": {
             "run_id": {
@@ -255,6 +257,10 @@
             },
             "agent": {
               "type": "string"
+            },
+            "scheduled": {
+              "type": "boolean",
+              "description": "True when a schedule started the run instead of a user."
             }
           }
         },
@@ -273,6 +279,7 @@
             "session_id",
             "user_id",
             "agent",
+            "scheduled",
             "checks",
             "messages",
             "source",
@@ -291,6 +298,10 @@
             },
             "agent": {
               "type": "string"
+            },
+            "scheduled": {
+              "type": "boolean",
+              "description": "True when a schedule started the run instead of a user."
             },
             "checks": {
               "type": "object",
@@ -359,6 +370,7 @@
             "session_id",
             "user_id",
             "agent",
+            "scheduled",
             "scores",
             "versions",
             "pass_score"
@@ -375,6 +387,10 @@
             },
             "agent": {
               "type": "string"
+            },
+            "scheduled": {
+              "type": "boolean",
+              "description": "True when a schedule started the run instead of a user."
             },
             "scores": {
               "type": "object",
@@ -570,7 +586,7 @@
   "$defs": {
     "message": {
       "type": "object",
-      "description": "One line of a conversation. Tool calls and results are rendered as text.",
+      "description": "One line of a conversation. Tool calls and results are rendered as text. The role \"schedule\" marks a prompt that a schedule sent instead of the user.",
       "required": [
         "role",
         "text"

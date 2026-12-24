@@ -545,7 +545,10 @@ export declare class Runtime {
   [Symbol.asyncDispose](): Promise<void>;
 }
 
-/** One line of a conversation. Tool calls and results are rendered as text. */
+/**
+ * One line of a conversation. Tool calls and results are rendered as text. The role "schedule" marks a prompt that a
+ * schedule sent instead of the user.
+ */
 export interface ConversationLine {
   role: string;
   text: string;
@@ -556,6 +559,7 @@ export interface ConversationLine {
 export interface MemoryProgress {
   session_id: string;
   user_id: string;
+  /** Counts what the user sent. Scheduled prompts are left out. */
   turns: number;
   idle: boolean;
 }
@@ -619,6 +623,8 @@ export interface FinishedRun {
   session_id: string;
   user_id: string;
   agent: string;
+  /** True when a schedule started the run instead of a user. */
+  scheduled: boolean;
 }
 
 /** A finished run with its messages and the questions about it. */

@@ -45,7 +45,11 @@ func transcriptLine(msg contract.Message, part contract.ContentPart, names map[s
 	if msg.Role == "tool" {
 		return Message{Role: "tool", Tool: names[msg.ToolCallID], Text: cut(part.Text, maxToolRunes)}, true
 	}
-	return Message{Role: msg.Role, Text: cut(part.Text, maxMessageRunes)}, true
+	role := msg.Role
+	if msg.Scheduled {
+		role = RoleSchedule
+	}
+	return Message{Role: role, Text: cut(part.Text, maxMessageRunes)}, true
 }
 
 // cut shortens text without splitting a character.
@@ -57,15 +61,25 @@ func cut(text string, limit int) string {
 	return string(runes[:limit]) + "…"
 }
 
-// userTurns counts how often the user spoke.
+// userTurns counts how often the user spoke. Scheduled prompts are saved in the user's place but are not theirs.
 func userTurns(messages []contract.Message) int {
 	turns := 0
 	for _, msg := range messages {
-		if msg.Role == "user" {
+		if msg.Role == "user" && !msg.Scheduled {
 			turns++
 		}
 	}
 	return turns
+}
+
+// lastScheduled returns the position of the newest scheduled prompt, or 0 when there is none.
+func lastScheduled(messages []contract.Message) int {
+	for i := len(messages) - 1; i > 0; i-- {
+		if messages[i].Scheduled {
+			return i
+		}
+	}
+	return 0
 }
 
 // messagesBetween returns a range of saved messages, within what is still stored.

@@ -268,7 +268,8 @@
           "run_id": "r-1",
           "session_id": "s-1",
           "user_id": "ana",
-          "agent": "demo"
+          "agent": "demo",
+          "scheduled": true
         },
         "ctx": {
           "invocation_id": "run-evals_improvement_select",
@@ -286,7 +287,8 @@
                 "run_id": "r-1",
                 "session_id": "s-1",
                 "user_id": "ana",
-                "agent": "demo"
+                "agent": "demo",
+                "scheduled": true
               },
               "with": {
                 "rate": 0.5
@@ -315,6 +317,7 @@
           "session_id": "s-1",
           "user_id": "ana",
           "agent": "demo",
+          "scheduled": false,
           "checks": {
             "resolved": "Solved?"
           },
