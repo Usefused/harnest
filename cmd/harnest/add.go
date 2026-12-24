@@ -76,7 +76,6 @@ dedicated extensions, agent-plugins, and skills commands for packaged resources.
 	command.AddCommand(a.newAddMCPCommand())
 	command.AddCommand(a.newAddEvalCommand())
 	command.AddCommand(a.newAddCronCommand())
-	command.AddCommand(a.newAddHookCommand())
 	return command
 }
 
@@ -200,8 +199,8 @@ func (a *application) newAddResourceCommand(
 	if supportsUnitLanguages(scaffold.Kind) {
 		command.Flags().StringVar(&language, "lang", "python", "unit language: python, go, ts, js, yaml, or wasm")
 	} else if scaffold.Kind == "lifecycle" {
-		// Lifecycle hooks support Python or Go (auto-detected on native Go bundles).
-		command.Flags().StringVar(&language, "lang", "python", "lifecycle language: python or go")
+		// An empty default means "use the project's language", which runAddLifecycleResource detects.
+		command.Flags().StringVar(&language, "lang", "", "lifecycle language: go, python, ts, or js (default: the project's language)")
 	}
 	return command
 }
@@ -223,7 +222,7 @@ func runAddResource(
 		fmt.Fprintf(command.OutOrStdout(), "Next: customize %s; the root agent discovers and attaches it automatically\n", created)
 		return nil
 	}
-	// Route lifecycle hooks through dedicated Python/Go auto-detection and validation.
+	// Route lifecycle hooks through their own language detection and templates.
 	if scaffold.Kind == "lifecycle" {
 		return runAddLifecycleResource(command, scaffold, project, language, requestedName)
 	}
@@ -404,7 +403,7 @@ func agentResourceScaffolds() []agentResourceScaffold {
 		},
 		{
 			Kind: "lifecycle", Directory: "lifecycle",
-			Description: "Add a Go application lifecycle hook",
+			Description: "Add an application lifecycle hook",
 			Source:      renderGoLifecycleSource,
 			Next: func(string) string {
 				return "customize the lifecycle phase in lifecycle/ and run `harnest test .`"

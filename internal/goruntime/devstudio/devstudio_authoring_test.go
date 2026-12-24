@@ -261,7 +261,7 @@ func verifyAllowedNativeWorkspacePaths(t *testing.T, mux http.Handler) {
 		"tools/lookup.yaml":                  "name: lookup\nruntime:\n  kind: http\n  url: https://api.example.com/lookup\n",
 		"tasks/notify.yaml":                  "name: notify\nruntime:\n  kind: http\n  url: https://api.example.com/notify\n",
 		"cron/nightly.yaml":                  "name: nightly\nschedule: \"0 0 * * *\"\n",
-		"hooks/audit.yaml":                   "name: audit\nruntime:\n  kind: http\n  url: https://api.example.com/audit\n",
+		"lifecycle/notify.yaml":              "name: audit\nruntime:\n  kind: http\n  url: https://api.example.com/audit\n",
 		"evals/regression.evalset.json":      `{"eval_set_id":"regression","eval_cases":[{"evalId":"r1"}]}`,
 		"tests/evals/test_config.json":       `{"criteria":{"response_match_score":0.9}}`,
 		"mcp/search.json":                    `{"transport":"streamable_http","url":"https://api.example.com/mcp"}`,

@@ -162,9 +162,9 @@ func (a *application) checkOptionalUnitRuntime(bundleDir string, writer io.Write
 	return 1
 }
 
-// hasUnitFilesWithSuffixes reports whether tools, tasks, cron, or hooks contain any file matching suffixes.
+// hasUnitFilesWithSuffixes reports whether tools, tasks, cron, or lifecycle contain any file matching suffixes.
 func hasUnitFilesWithSuffixes(bundleDir string, suffixes []string) bool {
-	for _, sub := range []string{"tools", "tasks", "cron", "hooks"} {
+	for _, sub := range []string{"tools", "tasks", "cron", "lifecycle"} {
 		dir := filepath.Join(bundleDir, sub)
 		if hasMatchingFiles(dir, func(name string) bool { return matchesAnySuffix(name, suffixes) }) {
 			return true

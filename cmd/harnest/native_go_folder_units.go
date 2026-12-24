@@ -21,10 +21,12 @@ import (
 const (
 	goUnitSDKModule     = "github.com/usefused/harnest/sdk/go"
 	goUnitPrivateModule = "harnest.local/agent"
+	goLifecycleFolder   = "lifecycle"
 )
 
 var (
 	goPackageLinePattern = regexp.MustCompile(`(?m)^package\s+(\w+)`)
+	goHookUnitPattern    = regexp.MustCompile(`(?m)^var\s+\w+\s*=\s*\w+\.NewHook(?:Func)?\b`)
 	goModuleLinePattern  = regexp.MustCompile(`(?m)^module\s+(\S+)`)
 	goFolderUnitSpecs    = []struct {
 		folder string
@@ -33,7 +35,7 @@ var (
 		{"tools", "tool"},
 		{"tasks", "task"},
 		{"cron", "cron"},
-		{"hooks", "hook"},
+		{goLifecycleFolder, "hook"},
 		{"sandbox", "sandbox"},
 		{"mcp", "mcp"},
 	}
@@ -55,7 +57,7 @@ type goModRequireEntry struct {
 	Path string `json:"Path"`
 }
 
-// scopedGoFolderUnit binds a discovered tools|tasks|cron|hooks/*.go file to root ("") or a subagent ID.
+// scopedGoFolderUnit binds a discovered tools|tasks|cron|lifecycle/*.go file to root ("") or a subagent ID.
 type scopedGoFolderUnit struct {
 	agentID   string
 	importRel string
@@ -89,7 +91,7 @@ func hasAnyGoFolderUnits(bundleDir string) bool {
 	return false
 }
 
-// hasDirGoUnitFiles reports whether dir/{tools,tasks,cron,hooks,sandbox,mcp} contains at least one public non-test .go file.
+// hasDirGoUnitFiles reports whether dir/{tools,tasks,cron,lifecycle,sandbox,mcp} contains at least one public non-test .go file.
 func hasDirGoUnitFiles(dir string) bool {
 	for _, spec := range goFolderUnitSpecs {
 		if hasPublicGoFilesInDir(filepath.Join(dir, spec.folder)) {
@@ -384,7 +386,7 @@ func renderInProcessAgentOverlay(
 	return b.String()
 }
 
-// discoverGoUnitFiles scans tools/, tasks/, cron/, hooks/, sandbox/, and mcp/ for public *.go unit files and validates declarations.
+// discoverGoUnitFiles scans tools/, tasks/, cron/, lifecycle/, sandbox/, and mcp/ for public *.go unit files and validates declarations.
 func discoverGoUnitFiles(agentDir string) ([]discoveredUnitFile, error) {
 	var found []discoveredUnitFile
 	for _, spec := range goFolderUnitSpecs {
@@ -398,7 +400,12 @@ func discoverGoUnitFiles(agentDir string) ([]discoveredUnitFile, error) {
 			if !isGoUnitEntry(entry) {
 				continue
 			}
-			unitFile, err := parseGoUnitFile(filepath.Join(agentDir, spec.folder, entry.Name()), spec.folder, spec.kind)
+			path := filepath.Join(agentDir, spec.folder, entry.Name())
+			// Most lifecycle files register listeners in init() and declare no named unit.
+			if spec.folder == goLifecycleFolder && !declaresGoHookUnit(path) {
+				continue
+			}
+			unitFile, err := parseGoUnitFile(path, spec.folder, spec.kind)
 			// Fail immediately on malformed filenames, package headers, or missing exported variables.
 			if err != nil {
 				return nil, err
@@ -408,6 +415,13 @@ func discoverGoUnitFiles(agentDir string) ([]discoveredUnitFile, error) {
 	}
 	sort.Slice(found, func(i, j int) bool { return found[i].relPath < found[j].relPath })
 	return found, nil
+}
+
+// declaresGoHookUnit reports whether a lifecycle file declares a private hook with harnest.NewHook or harnest.NewHookFunc.
+func declaresGoHookUnit(path string) bool {
+	raw, err := os.ReadFile(path)
+	// Leave unreadable files to the Go toolchain, which reports them with full context.
+	return err == nil && goHookUnitPattern.Match(raw)
 }
 
 // isGoUnitEntry reports whether entry is a non-test public .go source file.

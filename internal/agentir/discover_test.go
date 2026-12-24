@@ -50,7 +50,7 @@ func writeDiscoveryFixture(t *testing.T, dir string) {
 	writeFixtureFile(t, dir, "subagents/legacy_only/agent.yaml", "name: legacy_only\n")
 	writeFixtureFile(t, dir, "models/Order.schema.json", `{"type":"object","properties":{"id":{"type":"string"}}}`)
 	writeFixtureFile(t, dir, "sandbox/default.yaml", "provider: docker\ntimeoutSeconds: 30\n")
-	writeFixtureFile(t, dir, "hooks/audit.yaml", "runtime:\n  kind: native_go\n  symbol: audit_hook\n")
+	writeFixtureFile(t, dir, "lifecycle/audit.yaml", "runtime:\n  kind: native_go\n  symbol: audit_hook\n")
 	writeFixtureFile(t, dir, "lifecycle/guard.yaml", "runtime:\n  kind: native_go\n  symbol: guard_hook\n")
 	writeFixtureFile(t, dir, "tasks/reconcile.yaml", "runtime:\n  kind: native_go\n  symbol: reconcile_job\nqueue: billing\n")
 	writeFixtureFile(t, dir, "cron/nightly.yaml", "schedule: '0 3 * * *'\ntask: reconcile\n")
@@ -112,7 +112,7 @@ func assertDiscoveredMCPAndTools(t *testing.T, doc *Document, root AgentSpec) {
 	assertDiscoveredFolderEntities(t, doc, root)
 }
 
-// assertDiscoveredFolderEntities checks dataModels, sandboxes, hooks/lifecycle, tasks, crons, and Go extensions.
+// assertDiscoveredFolderEntities checks dataModels, sandboxes, lifecycle, tasks, crons, and Go extensions.
 func assertDiscoveredFolderEntities(t *testing.T, doc *Document, root AgentSpec) {
 	t.Helper()
 	// Confirm JSON Schema data model loaded from models/.
@@ -123,9 +123,9 @@ func assertDiscoveredFolderEntities(t *testing.T, doc *Document, root AgentSpec)
 	if _, ok := doc.Sandboxes["default"]; !ok || !slices.Contains(root.Sandboxes, "default") {
 		t.Fatalf("expected sandbox/default discovered and attached, got %+v / %v", doc.Sandboxes, root.Sandboxes)
 	}
-	// Confirm both hooks/*.yaml and lifecycle/*.yaml loaded into doc.Hooks.
+	// Confirm every lifecycle/*.yaml loaded into doc.Hooks.
 	if _, ok := doc.Hooks["audit"]; !ok || doc.Hooks["guard"].Name != "guard" {
-		t.Fatalf("expected hooks/audit and lifecycle/guard discovered, got %+v", doc.Hooks)
+		t.Fatalf("expected lifecycle/audit and lifecycle/guard discovered, got %+v", doc.Hooks)
 	}
 	// Confirm tasks/*.yaml and cron/*.yaml loaded.
 	if _, ok := doc.Tasks["reconcile"]; !ok || doc.Crons["nightly"].Schedule == "" {

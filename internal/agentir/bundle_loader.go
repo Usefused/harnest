@@ -17,6 +17,10 @@ func LoadDeclarativeBundle(bundleDir, fallbackName string) (*Document, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve bundle directory %s: %w", bundleDir, err)
 	}
+	// Stop before building an agent that silently lost its hooks.
+	if err := rejectRetiredHooksFolders(absBase); err != nil {
+		return nil, err
+	}
 	resolvedName := strings.TrimSpace(fallbackName)
 	// Default empty fallback names to the canonical directory basename.
 	if resolvedName == "" {

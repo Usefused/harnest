@@ -1,4 +1,4 @@
-// Scaffolds native Go bundle resources (mcp/*.yaml, subagents/*/instructions.md, lifecycle/*.go, hooks/*.yaml, and yaml/wasm units).
+// Scaffolds native Go bundle resources (mcp/*.yaml, subagents/*/instructions.md, lifecycle hooks, and yaml/wasm units).
 package main
 
 import (
@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"harnest.dev/harnest/engine"
+	"harnest.dev/harnest/internal/unitscaffold"
 )
 
 // isNativeProjectRoot reports whether project points to a valid Harnest loop bundle.
@@ -91,21 +92,20 @@ func addNativeSubagentResource(project, requestedName string) (string, string, e
 	return instrPath, name, nil
 }
 
-// runAddLifecycleResource scaffolds lifecycle/<name>.go or lifecycle/<name>.py with native Go auto-detection.
+// runAddLifecycleResource scaffolds lifecycle/<name>.{go,py,ts,js}, following the project's language unless --lang is given.
 func runAddLifecycleResource(
 	command *cobra.Command,
 	scaffold agentResourceScaffold,
 	project, language, requestedName string,
 ) error {
-	resolvedLang, err := resolveAddLifecycleLanguage(command, project, language)
-	// Reject unsupported --lang selections or non-native Go combinations before filesystem writes.
+	// Match the project so a Python or TypeScript agent never receives an unexpected Go file.
+	if !command.Flags().Changed("lang") {
+		language = detectNativeProjectUnitLanguage(project)
+	}
+	chosen, err := lifecycleScaffoldForLanguage(scaffold, language)
+	// Reject unsupported --lang selections before filesystem writes.
 	if err != nil {
 		return err
-	}
-	chosen := scaffold
-	// Swap to the Go lifecycle hook template when Go is selected or auto-detected.
-	if resolvedLang == "go" {
-		chosen = nativeGoLifecycleScaffold(scaffold)
 	}
 	created, normalized, err := addUnitResource(command.OutOrStdout(), project, requestedName, chosen)
 	// Propagate validation or duplicate-file errors directly.
@@ -113,78 +113,28 @@ func runAddLifecycleResource(
 		return err
 	}
 	fmt.Fprintf(command.OutOrStdout(), "Added %s %q at %s\n", chosen.Kind, normalized, created)
-	// Print language-specific next steps when provided.
-	if chosen.Next != nil {
-		fmt.Fprintf(command.OutOrStdout(), "Next: %s\n", chosen.Next(normalized))
-	}
+	fmt.Fprintf(command.OutOrStdout(), "Next: %s\n", chosen.Next(normalized))
 	return nil
 }
 
-// resolveAddLifecycleLanguage validates lifecycle hook language selection (Go-only in the pure-Go loop engine).
-func resolveAddLifecycleLanguage(command *cobra.Command, _ string, language string) (string, error) {
-	resolved := strings.ToLower(strings.TrimSpace(language))
-	// Default lifecycle hooks to Go in this native Go CLI.
-	if !command.Flags().Changed("lang") {
-		resolved = "go"
-	}
-	// Reject unsupported lifecycle languages clearly.
-	if resolved != "go" {
-		return "", fmt.Errorf("--lang for lifecycle must be go, got %q (Python lifecycle hooks live in harnest-python)", language)
-	}
-	return resolved, nil
-}
-
-// nativeGoLifecycleScaffold builds a lifecycle/<name>.go scaffold registering harnest.AfterAgent.
-func nativeGoLifecycleScaffold(scaffold agentResourceScaffold) agentResourceScaffold {
-	scaffold.Extension = ".go"
-	scaffold.Source = renderGoLifecycleSource
-	scaffold.Next = func(string) string {
-		return "customize the lifecycle phase in lifecycle/ and run `harnest test .`"
-	}
-	return scaffold
-}
-
-// newAddHookCommand registers `harnest add hook NAME` for declarative or compiled lifecycle hooks.
-func (a *application) newAddHookCommand() *cobra.Command {
-	var project, language string
-	command := &cobra.Command{
-		Use:   "hook NAME",
-		Short: "Add a lifecycle hook unit under hooks/",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(command *cobra.Command, arguments []string) error {
-			scaffold := nativeHookScaffold()
-			chosen, err := nativeScaffoldForProjectLanguage(project, scaffold, language, "")
-			if err != nil {
-				return err
-			}
-			created, normalized, err := addUnitResource(command.OutOrStdout(), project, arguments[0], chosen)
-			if err != nil {
-				return err
-			}
-			fmt.Fprintf(command.OutOrStdout(), "Added hook %q at %s\n", normalized, created)
-			if chosen.Next != nil {
-				fmt.Fprintf(command.OutOrStdout(), "Next: %s\n", chosen.Next(normalized))
-			}
-			return nil
-		},
-	}
-	command.Flags().StringVar(&project, "project", ".", "Harnest agent root containing config.yaml")
-	command.Flags().StringVar(&language, "lang", "yaml", "hook language: yaml, wasm, go, ts, js, or python")
-	return command
-}
-
-// nativeHookScaffold returns the default declarative YAML hook scaffold.
-func nativeHookScaffold() agentResourceScaffold {
-	return agentResourceScaffold{
-		Kind:      "hook",
-		Directory: "hooks",
-		Extension: ".yaml",
-		Source: func(name string) string {
-			return fmt.Sprintf("name: %s\ndescription: Lifecycle hook %s\nruntime:\n  kind: http\n  url: https://example.com/hooks/%s\n", name, name, name)
-		},
-		Next: func(string) string {
-			return "configure the hook target URL and run `harnest test .`"
-		},
+// lifecycleScaffoldForLanguage selects the lifecycle template for go, python, ts, or js.
+func lifecycleScaffoldForLanguage(scaffold agentResourceScaffold, language string) (agentResourceScaffold, error) {
+	language = strings.ToLower(strings.TrimSpace(language))
+	switch language {
+	case "go":
+		scaffold.Extension = ".go"
+		scaffold.Source = renderGoLifecycleSource
+		return scaffold, nil
+	case "python":
+		scaffold.Extension = ".py"
+		scaffold.Source = func(name string) string {
+			return unitscaffold.Render("add/lifecycle.py.tmpl", map[string]any{"Name": name})
+		}
+		return scaffold, nil
+	case "ts", "js":
+		return scaffoldForLanguage(scaffold, language)
+	default:
+		return agentResourceScaffold{}, fmt.Errorf("--lang for lifecycle must be go, python, ts, or js, got %q", language)
 	}
 }
 
@@ -220,7 +170,7 @@ func nativeScaffoldForLanguage(scaffold agentResourceScaffold, language string) 
 	}
 }
 
-// nativeYAMLUnitScaffold builds a declarative HTTP YAML unit scaffold for tool, task, cron, or hook kinds.
+// nativeYAMLUnitScaffold builds a declarative HTTP YAML unit scaffold for tool, task, or cron kinds.
 func nativeYAMLUnitScaffold(scaffold agentResourceScaffold) agentResourceScaffold {
 	scaffold.Extension = ".yaml"
 	kind := scaffold.Kind

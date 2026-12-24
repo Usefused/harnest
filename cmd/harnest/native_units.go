@@ -37,13 +37,12 @@ var (
 		{"tools", "tool"},
 		{"tasks", "task"},
 		{"cron", "cron"},
-		{"hooks", "hook"},
 		{"lifecycle", "hook"},
 	}
 	unitNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 )
 
-// discoveredUnitFile represents one single-file Go or Node unit in tools/, tasks/, cron/, or hooks/.
+// discoveredUnitFile represents one single-file Go or Node unit in tools/, tasks/, cron/, or lifecycle/.
 type discoveredUnitFile struct {
 	name             string
 	kind             string
@@ -233,7 +232,7 @@ func customUnitSuffixes(lang string, settings engine.CompiledUnitProcess) []stri
 	}
 }
 
-// hasCandidateUnitFiles reports whether tools/, tasks/, cron/, or hooks/ contains any public file matching suffixes.
+// hasCandidateUnitFiles reports whether tools/, tasks/, cron/, or lifecycle/ contains any public file matching suffixes.
 func hasCandidateUnitFiles(root string, suffixes []string) bool {
 	for _, spec := range unitFolders {
 		entries, err := os.ReadDir(filepath.Join(root, spec.folder))

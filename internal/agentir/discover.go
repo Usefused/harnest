@@ -386,23 +386,21 @@ func registerSandboxFile(doc *Document, rootID, path, stem, filename string) err
 	return nil
 }
 
-// discoverYAMLHooks scans hooks/*.{yaml,yml} and lifecycle/*.{yaml,yml} into doc.Hooks.
+// discoverYAMLHooks scans lifecycle/*.{yaml,yml} into doc.Hooks.
 func discoverYAMLHooks(doc *Document, absBase string) error {
-	for _, folder := range []string{"hooks", "lifecycle"} {
-		entries, dir, ok := readContainedSubdir(absBase, folder)
-		// Skip absent hook directories quietly.
-		if !ok {
+	entries, dir, ok := readContainedSubdir(absBase, "lifecycle")
+	// Skip an absent lifecycle directory quietly.
+	if !ok {
+		return nil
+	}
+	for _, entry := range entries {
+		stem, valid := yamlFileStem(entry)
+		// Ignore subdirectories and non-YAML files.
+		if !valid {
 			continue
 		}
-		for _, entry := range entries {
-			stem, valid := yamlFileStem(entry)
-			// Ignore subdirectories and non-YAML files.
-			if !valid {
-				continue
-			}
-			if err := registerYAMLHookFile(doc, absBase, filepath.Join(dir, entry.Name()), stem, entry.Name()); err != nil {
-				return err
-			}
+		if err := registerYAMLHookFile(doc, absBase, filepath.Join(dir, entry.Name()), stem, entry.Name()); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -1044,7 +1042,7 @@ func maybeRegisterYAMLTool(doc *Document, rootID, absBase, dir string, entry os.
 	return nil
 }
 
-// discoverPythonUnits inspects tools/*.py, tasks/*.py, cron/*.py, and hooks/*.py via host Python only when present.
+// discoverPythonUnits inspects tools/*.py, tasks/*.py, cron/*.py, and lifecycle/*.py via host Python only when present.
 func discoverPythonUnits(doc *Document, rootID, absBase string) error {
 	// Never invoke Python for pure declarative Go/YAML/Node bundles.
 	if !hasPublicPythonUnits(absBase) {
@@ -1058,9 +1056,9 @@ func discoverPythonUnits(doc *Document, rootID, absBase string) error {
 	return nil
 }
 
-// hasPublicPythonUnits reports whether any public .py unit file exists under tools/, tasks/, cron/, or hooks/.
+// hasPublicPythonUnits reports whether any public .py unit file exists under tools/, tasks/, cron/, or lifecycle/.
 func hasPublicPythonUnits(absBase string) bool {
-	for _, subdir := range []string{"tools", "tasks", "cron", "hooks"} {
+	for _, subdir := range []string{"tools", "tasks", "cron", "lifecycle"} {
 		entries, _, ok := readContainedSubdir(absBase, subdir)
 		if !ok {
 			continue

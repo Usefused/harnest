@@ -181,7 +181,7 @@ export class Canvas {
   /** Open the discovered subagent, tool, task, cron, hook, MCP, or skill source file for a graph node. */
   nodeSource(project,node) {
     const candidates=[];
-    for(const folder of ["subagents","tools","tasks","cron","hooks","mcp","skills"]) {
+    for(const folder of ["subagents","tools","tasks","cron","lifecycle","mcp","skills"]) {
       for(const ext of [".go",".ts",".js",".py",".yaml",".md"]) candidates.push(`${folder}/${node.reference}${ext}`);
       candidates.push(`${folder}/${node.reference}/instructions.md`,`${folder}/${node.reference}/SKILL.md`,`${folder}/${node.reference}/config.yaml`);
     }
