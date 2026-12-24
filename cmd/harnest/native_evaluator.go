@@ -48,7 +48,7 @@ func projectEvaluator(evaluator *lifecycle.Evals, agent string) evals.TurnEvalua
 		if err != nil {
 			return nil, err
 		}
-		return caseScores(verdict, evaluator.PassScore()), nil
+		return caseScores(verdict, evaluator.Versions(verdict.Scores), evaluator.PassScore()), nil
 	}
 }
 
@@ -100,7 +100,7 @@ func textMessage(role, text string) contract.Message {
 }
 
 // caseScores turns a verdict into metrics in a stable order.
-func caseScores(verdict lifecycle.Judgement, passScore float64) []evals.MetricScore {
+func caseScores(verdict lifecycle.Judgement, versions map[string]string, passScore float64) []evals.MetricScore {
 	names := make([]string, 0, len(verdict.Scores))
 	for name := range verdict.Scores {
 		names = append(names, name)
@@ -109,7 +109,7 @@ func caseScores(verdict lifecycle.Judgement, passScore float64) []evals.MetricSc
 	out := make([]evals.MetricScore, 0, len(names))
 	for _, name := range names {
 		score, threshold := verdict.Scores[name], passScore
-		metric := evals.MetricScore{MetricName: name, EvalStatus: evals.MetricFailed, Score: &score, Threshold: &threshold, Details: map[string]any{}}
+		metric := evals.MetricScore{MetricName: name, EvalStatus: evals.MetricFailed, Score: &score, Threshold: &threshold, Details: map[string]any{"version": versions[name]}}
 		if score >= threshold {
 			metric.EvalStatus = evals.MetricPassed
 		}

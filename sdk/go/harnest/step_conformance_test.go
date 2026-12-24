@@ -52,7 +52,7 @@ func registerFixture(r *Registry) {
 		return Summary{Summary: h.PreviousSummary + " 2 more."}, nil
 	}})
 	r.RegisterEvalsImprovement(EvalsImprovementConfig{
-		Checks: map[string]string{"resolved": "Solved?"}, PassScore: 0.7,
+		Checks: map[string]string{"resolved": "Solved?"}, PassScore: 0.7, DailyLimit: 100, Version: "3",
 		Select: func(ctx context.Context, run FinishedRun) (bool, error) { return SampleRuns(0.5)(ctx, run) },
 		Judge: func(_ context.Context, run RunToJudge) (Judgement, error) {
 			reasons := map[string]string{}

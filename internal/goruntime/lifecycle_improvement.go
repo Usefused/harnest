@@ -4,6 +4,7 @@ package goruntime
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"harnest.dev/harnest/internal/agentir"
@@ -20,7 +21,16 @@ func (f *lifecycleFeatures) addEvals() {
 	if !features.EvalsImprovement || !f.start(agentir.FeatureEvalsImprovement) {
 		return
 	}
-	scorer := lifecycle.NewEvals(f.steps, f.sessions, f.rt.DecisionProvider, f.rt.Evals, f.rt.exportScores())
+	// A store of the host application may not count calls. The limit then holds for this process only.
+	budget, counts := f.rt.Evals.(contract.EvalBudgetStore)
+	if !counts {
+		budget = evals.NewMemoryStore()
+	}
+	model, _ := f.rt.roleModel(agentir.RoleDecision)
+	scorer := lifecycle.NewEvals(lifecycle.EvalsConfig{
+		Steps: f.steps, Sessions: f.sessions, Decider: f.rt.DecisionProvider, Records: f.rt.Evals, Budget: budget,
+		Export: f.rt.exportScores(), Model: strings.TrimSpace(model.Provider + " " + model.Model),
+	})
 	f.evaluator = scorer
 	f.jobs = append(f.jobs, backgroundJob{name: agentir.FeatureEvalsImprovement, run: scorer.Score})
 }
@@ -57,6 +67,7 @@ func (r *Runtime) exportScores() lifecycle.ExportScores {
 			EventID: rec.ID, Kind: agentir.FeatureEvalsImprovement, OccurredAt: rec.CreatedAt,
 			Payload: map[string]any{
 				"response_id": rec.ResponseID, "session_id": rec.SessionID, "user_id": rec.UserID, "scores": rec.Scores,
+				"versions": rec.Metadata["versions"], "pass_score": rec.Metadata["pass_score"],
 			},
 		}, 3, 100*time.Millisecond)
 	}
@@ -66,6 +77,14 @@ func (r *Runtime) exportScores() lifecycle.ExportScores {
 func (r *Runtime) recordsScores() bool {
 	_, declared := r.Document.Feature(agentir.FeatureEvalsImprovement)
 	return features.EvalsImprovement && declared
+}
+
+// scoreStorageNote warns when scores would be lost with the process.
+func (r *Runtime) scoreStorageNote() string {
+	if _, memory := r.Evals.(*evals.MemoryStore); memory && features.EvalsImprovement {
+		return ", but scores are lost on restart until spec.storage.evals names a database"
+	}
+	return ""
 }
 
 // roleRequestTimeout bounds one request to a dedicated decision service.

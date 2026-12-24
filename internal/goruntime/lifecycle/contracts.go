@@ -113,6 +113,10 @@ type Judgement struct {
 type EvalResult struct {
 	FinishedRun
 	Scores map[string]float64 `json:"scores"`
+	// Versions says which version of the evaluator produced each score.
+	Versions map[string]string `json:"versions"`
+	// PassScore is the project's lowest passing score.
+	PassScore float64 `json:"pass_score"`
 }
 
 // Outcomes a tool can record for the run it belongs to.

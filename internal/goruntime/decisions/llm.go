@@ -3,6 +3,8 @@ package decisions
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -25,6 +27,12 @@ Answer every question exactly once, using its name. The answer's type depends on
 - score: a number from min to max
 Return exactly: {"answers": [{"name": "<name>", "answer": <answer>, "confidence": <number from 0 to 1>}]}
 Return only the JSON.`
+
+// PromptID changes when Harnest changes its instructions to the decision model.
+func PromptID() string {
+	sum := sha256.Sum256([]byte(modelDecisionPrompt))
+	return hex.EncodeToString(sum[:4])
+}
 
 // BatchDecider answers several questions about one input in a single call.
 type BatchDecider interface {

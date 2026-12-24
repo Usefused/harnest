@@ -307,8 +307,9 @@ func TestUselessModelAnswersChangeNothing(t *testing.T) {
 		if saved, _ := rt.LongTermMemory.List(context.Background(), store.MemoryScope{UserID: "ana", Namespace: "lifecycle.memory"}, store.MemoryListOptions{}); len(saved.Items) != 0 {
 			t.Fatalf("model answer %q was stored: %+v", answer, saved.Items)
 		}
-		if scores, _ := rt.Evals.List(context.Background(), 10); len(scores) != 0 {
-			t.Fatalf("model answer %q was scored: %+v", answer, scores)
+		// The record may only say why there is no score.
+		if records, _ := rt.Evals.List(context.Background(), 10); len(records) > 0 && (len(records[0].Scores) != 0 || records[0].Metadata["status"] != "error") {
+			t.Fatalf("model answer %q was scored: %+v", answer, records)
 		}
 	}
 }

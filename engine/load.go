@@ -551,9 +551,9 @@ func validateEvalsStorageConfig(directory string, cfg *StorageBackendConfig) err
 	if kind == "" {
 		return fmt.Errorf("%s/config.yaml: spec.storage.evals.kind is required", directory)
 	}
-	// Restrict declarative eval capture storage to none, memory, or sqlite.
+	// Accept only the databases that can hold scores.
 	switch kind {
-	case "none", "memory", "sqlite":
+	case "none", "memory", "sqlite", "postgres":
 		return nil
 	default:
 		return fmt.Errorf("%s/config.yaml: unsupported spec.storage.evals.kind %q", directory, cfg.Kind)

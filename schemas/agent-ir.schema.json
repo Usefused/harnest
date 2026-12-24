@@ -1855,6 +1855,14 @@
                   "type": "number",
                   "exclusiveMinimum": 0,
                   "maximum": 1
+                },
+                "dailyLimit": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "version": {
+                  "type": "string",
+                  "minLength": 1
                 }
               }
             },

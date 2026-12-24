@@ -41,6 +41,12 @@ or `test`; tests also have `expected`. `PassScore` decides what fails a case. Fo
 a language without an SDK, set `Units: {"judge": "hook_name"}` and serve the hook
 from `spec.units`. Packages named under `spec.evaluation` cannot be loaded.
 
+`DailyLimit` caps evaluator calls for live runs per agent and UTC day, across
+servers that share the scores database. Raise `Version` when your own evaluator
+changes; it is stored with every score. A selected run without scores is stored
+with `status` `error`, `timeout` or `budget` and a reason. Scores live in
+`spec.storage.evals`: `sqlite`, or `postgres` with `urlEnv` for compiled agents.
+
 ## AG-UI clients
 
 The serving runtime exposes `POST /agui` as an SSE bridge to the same

@@ -1311,7 +1311,7 @@ func validateAllStorageBackends(s *StorageRuntimeSpec) error {
 	return nil
 }
 
-// validateEvalsStorageBackend ensures runtime.storage.evals uses only supported capture kinds ("none", "memory", "sqlite").
+// validateEvalsStorageBackend ensures runtime.storage.evals uses only supported capture kinds ("none", "memory", "sqlite", "postgres").
 func validateEvalsStorageBackend(backend *StorageBackendSpec) error {
 	// Allow omitted evals storage to default to in-memory capture at runtime.
 	if backend == nil {
@@ -1319,7 +1319,7 @@ func validateEvalsStorageBackend(backend *StorageBackendSpec) error {
 	}
 	// Restrict eval capture storage to backends implemented by internal/goruntime/evals.
 	switch backend.Kind {
-	case "none", "memory", "sqlite":
+	case "none", "memory", "sqlite", "postgres":
 		return nil
 	default:
 		return fmt.Errorf("runtime.storage.evals: unsupported kind %q", backend.Kind)

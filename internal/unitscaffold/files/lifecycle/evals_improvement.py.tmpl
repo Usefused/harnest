@@ -7,6 +7,9 @@ register_evals_improvement(
         "resolved": "Did the agent solve what the user asked for?",
         "grounded": "Is every claim in the answer backed by the conversation or a tool result?",
     },
+    # The most evaluator calls in one day, so a busy day cannot cost more than planned. Runs beyond it are
+    # stored without scores, with the reason.
+    daily_limit=1000,
     # Swap any step for your own function.
     select=sample_runs(0.1),  # one run in ten
     judge=judge_run,  # decision model

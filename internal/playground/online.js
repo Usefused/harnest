@@ -142,6 +142,7 @@ const harnestOnline = (() => {
     facts.push(row.tool_count + (row.tool_count === 1 ? " tool call" : " tool calls"));
     if (row.total_tokens != null) facts.push(row.total_tokens + " tokens");
     if (row.tool_error) facts.push("Tool error");
+    if (row.detail) facts.push(row.detail);
     item.append(header, node("p", facts.join(" · ")));
     if (row.assignment || row.scores.length) item.append(metricList(row));
     const footer = node("footer", "");

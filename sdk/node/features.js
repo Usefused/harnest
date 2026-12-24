@@ -91,7 +91,12 @@ export function registerCompaction(options = {}) {
 export function registerEvalsImprovement(options = {}) {
   registerFeature(
     "evals_improvement",
-    { checks: options.checks, passScore: options.passScore },
+    {
+      checks: options.checks,
+      passScore: options.passScore,
+      dailyLimit: options.dailyLimit,
+      version: options.version,
+    },
     {
       select: options.select ?? sampleRuns(0.1),
       judge: options.judge ?? judgeRun,

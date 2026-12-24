@@ -809,6 +809,12 @@ type EvalCaptureStore interface {
 	List(ctx context.Context, limit int) ([]EvalCaptureRecord, error)
 }
 
+// EvalBudgetStore counts evaluator calls, so that every process that shares the database shares one daily limit.
+type EvalBudgetStore interface {
+	// ReserveEvalCall counts one call of agent on day (YYYY-MM-DD, UTC) and reports false once limit is reached.
+	ReserveEvalCall(ctx context.Context, agent, day string, limit int) (bool, error)
+}
+
 // HookExecutor runs ordered lifecycle hooks for a given phase.
 type HookExecutor interface {
 	RunPhase(ctx context.Context, req HookRequest) (HookResponse, error)

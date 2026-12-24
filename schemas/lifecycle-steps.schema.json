@@ -359,7 +359,9 @@
             "session_id",
             "user_id",
             "agent",
-            "scores"
+            "scores",
+            "versions",
+            "pass_score"
           ],
           "properties": {
             "run_id": {
@@ -381,6 +383,18 @@
                 "minimum": 0,
                 "maximum": 1
               }
+            },
+            "versions": {
+              "type": "object",
+              "description": "Which version of the evaluator produced each score.",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "pass_score": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
             }
           }
         },

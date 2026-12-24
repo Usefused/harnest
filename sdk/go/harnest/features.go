@@ -86,6 +86,12 @@ type EvalsImprovementConfig struct {
 	Checks map[string]string
 	// PassScore is the lowest score that passes in `harnest test --evals`. The default is 0.5.
 	PassScore float64
+	// DailyLimit is the most evaluator calls for live runs in one day (UTC), shared by every server that uses the
+	// same database. Runs beyond it are stored without scores, with the reason. Zero means no limit.
+	DailyLimit int
+	// Version is stored with every score, so a jump can be traced to a change of evaluator. Raise it when your own
+	// evaluator changes. Without it, the version follows the question, the model and Harnest's instructions.
+	Version string
 
 	Select   func(ctx context.Context, run FinishedRun) (bool, error)
 	Judge    func(ctx context.Context, run RunToJudge) (Judgement, error)
@@ -171,7 +177,10 @@ func (r *Registry) RegisterCompaction(cfg CompactionFeature) {
 
 // RegisterEvalsImprovement turns on scoring on this registry.
 func (r *Registry) RegisterEvalsImprovement(cfg EvalsImprovementConfig) {
-	r.registerFeature("evals_improvement", settings{"checks": textMap(cfg.Checks), "passScore": positive(cfg.PassScore)}, cfg.Units,
+	r.registerFeature("evals_improvement", settings{
+		"checks": textMap(cfg.Checks), "passScore": positive(cfg.PassScore),
+		"dailyLimit": positive(cfg.DailyLimit), "version": text(cfg.Version),
+	}, cfg.Units,
 		optionStep("select", cfg.Select, option("sample_runs", SampleRuns(0.1))),
 		resultStep("judge", "judge_run", cfg.Judge, JudgeRun),
 		actionStep("on_result", "record_scores", cfg.OnResult, RecordScores),
@@ -361,6 +370,14 @@ func textMap(values map[string]string) any {
 		out[strings.TrimSpace(name)] = strings.TrimSpace(text)
 	}
 	return out
+}
+
+// text keeps nil for empty text.
+func text(value string) any {
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
+	return strings.TrimSpace(value)
 }
 
 // positive keeps nil for zero. Other values reach the compiler, which reports invalid ones.

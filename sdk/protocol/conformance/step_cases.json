@@ -41,7 +41,9 @@
         "checks": {
           "resolved": "Solved?"
         },
-        "passScore": 0.7
+        "passScore": 0.7,
+        "dailyLimit": 100,
+        "version": "3"
       },
       "steps": {
         "select": {

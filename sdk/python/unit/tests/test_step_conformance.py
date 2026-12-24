@@ -85,7 +85,7 @@ def register_fixture() -> None:
     )
     register_compaction(summarize=lambda ctx, history: {"summary": f"{history['previous_summary']} 2 more."})
     register_evals_improvement(
-        checks={"resolved": "Solved?"}, pass_score=0.7, select=select, judge=judge
+        checks={"resolved": "Solved?"}, pass_score=0.7, daily_limit=100, version="3", select=select, judge=judge
     )
     register_skills_improvement(
         capture=capture,

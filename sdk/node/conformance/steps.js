@@ -31,6 +31,8 @@ registerCompaction({ summarize: (_ctx, history) => ({ summary: `${history.previo
 registerEvalsImprovement({
   checks: { resolved: "Solved?" },
   passScore: 0.7,
+  dailyLimit: 100,
+  version: "3",
   select: (ctx, finished) => sampleRuns(0.5)(ctx, finished),
   judge: (_ctx, finished) => ({
     scores: { resolved: Object.keys(finished.checks).length },

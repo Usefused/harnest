@@ -30,6 +30,9 @@ func init() {
 	harnest.RegisterEvalsImprovement(harnest.EvalsImprovementConfig{
 		Select:    harnest.SampleRuns(1.0),
 		PassScore: 0.9,
+		// Test cases must not use up the limit of live runs.
+		DailyLimit: 1,
+		Version:    "house-7",
 		Judge: func(_ context.Context, run harnest.RunToJudge) (harnest.Judgement, error) {
 			score, reason := company.Score(run.Source, run.Answer, run.Expected)
 			return harnest.Judgement{Scores: map[string]float64{"house_style": score}, Reasons: map[string]string{"house_style": reason}}, nil
@@ -59,7 +62,7 @@ def judge(run):
     return {"scores": {"house_style": value}, "reasons": {"house_style": reason}}
 
 
-register_evals_improvement(select=sample_runs(1.0), pass_score=0.9, judge=judge)
+register_evals_improvement(select=sample_runs(1.0), pass_score=0.9, daily_limit=1, version="house-7", judge=judge)
 `,
 		"company_evals.py": `"""This team's evaluation package."""
 
@@ -78,6 +81,8 @@ import { score } from "../company/evals.js";
 registerEvalsImprovement({
   select: sampleRuns(1.0),
   passScore: 0.9,
+  dailyLimit: 1,
+  version: "house-7",
   judge: (_ctx, run) => {
     const [value, reason] = score(run.source, run.answer, run.expected);
     return { scores: { house_style: value }, reasons: { house_style: reason } };
@@ -106,6 +111,7 @@ func TestOneEvaluatorE2E(t *testing.T) {
 			assertCaseScores(t, project, models.environment(false), "ANSWER", true, "house_style", "")
 			assertCaseScores(t, project, models.environment(false), "SOMETHING ELSE", false, "house_style", "company says no: ANSWER")
 			assertLiveScore(t, project, models, "house_style")
+			assertDailyLimit(t, project, models)
 		})
 	}
 	t.Run("Harnest's own", func(t *testing.T) {
@@ -170,6 +176,31 @@ func assertLiveScore(t *testing.T, project e2eProject, models *e2eModels, check 
 	// The test cases of the command must not appear between the scores of real users.
 	if len(records) != 1 || records[0].Scores[check] != 1.0 || strings.Contains(string(raw), "company says") {
 		t.Fatalf("unexpected live scores: %s", raw)
+	}
+}
+
+// assertDailyLimit asks once more after assertLiveScore used the only call of the day, on a server that was restarted.
+func assertDailyLimit(t *testing.T, project e2eProject, models *e2eModels) {
+	t.Helper()
+	server := project.serve(t, models.environment(false))
+	server.ask(t, "ada", "over", "hello again")
+	var records []contract.EvalCaptureRecord
+	waitForE2E(t, "the reason for the missing score", func() bool {
+		store, err := evals.NewSQLiteStore(filepath.Join(project.dir, ".harnest", "evals.db"))
+		if err != nil {
+			return false
+		}
+		defer store.Close()
+		records, _ = store.List(context.Background(), 10)
+		return len(records) > 1
+	}, server.output.String)
+	over, scored := records[0], records[1]
+	if over.Metadata["status"] != "budget" || len(over.Scores) != 0 {
+		t.Fatalf("the limit did not hold: %+v", records)
+	}
+	versions, _ := scored.Metadata["versions"].(map[string]any)
+	if scored.Metadata["status"] != "scored" || versions["house_style"] != "house-7" || scored.Metadata["pass_score"] != 0.9 {
+		t.Fatalf("the score does not name its evaluator: %+v", scored)
 	}
 }
 

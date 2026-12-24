@@ -152,7 +152,7 @@ var featureDefinitions = []FeatureDefinition{
 	},
 	{
 		Name:     FeatureEvalsImprovement,
-		Settings: map[string]settingCheck{"checks": checkDescriptions, "passScore": checkFraction},
+		Settings: map[string]settingCheck{"checks": checkDescriptions, "passScore": checkFraction, "dailyLimit": checkWhole, "version": checkText},
 		Steps: []StepDefinition{
 			{Name: "select", Builtin: "sample_runs", With: map[string]settingCheck{"rate": checkFraction}},
 			{Name: "judge", Builtin: "judge_run", Role: RoleDecision},
@@ -409,6 +409,14 @@ func checkApproval(value any) error {
 func checkScope(value any) error {
 	if value != ScopeAgent && value != ScopeUser {
 		return fmt.Errorf("must be %s or %s", ScopeAgent, ScopeUser)
+	}
+	return nil
+}
+
+// checkText requires text that says something.
+func checkText(value any) error {
+	if text, ok := value.(string); !ok || strings.TrimSpace(text) == "" {
+		return fmt.Errorf("must be text")
 	}
 	return nil
 }

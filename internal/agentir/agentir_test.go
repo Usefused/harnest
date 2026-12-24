@@ -598,9 +598,9 @@ func testSQLiteTLSAndAuthValidation(t *testing.T) {
 	}
 }
 
-// TestValidateDeepStorageEvalsKinds verifies runtime.storage.evals accepts none/memory/sqlite and rejects unsupported kinds.
+// TestValidateDeepStorageEvalsKinds verifies runtime.storage.evals accepts none/memory/sqlite/postgres and rejects unsupported kinds.
 func TestValidateDeepStorageEvalsKinds(t *testing.T) {
-	for _, validKind := range []string{"none", "memory", "sqlite"} {
+	for _, validKind := range []string{"none", "memory", "sqlite", "postgres"} {
 		doc := minimalValidDocument()
 		doc.Runtime.Storage.Evals = &StorageBackendSpec{Kind: validKind}
 		// Confirm each supported eval capture backend kind passes deep validation.
@@ -608,7 +608,7 @@ func TestValidateDeepStorageEvalsKinds(t *testing.T) {
 			t.Fatalf("expected storage.evals kind %q to pass ValidateDeep, got %v", validKind, err)
 		}
 	}
-	for _, invalidKind := range []string{"postgres", "redis", "filesystem", "s3", "invalid"} {
+	for _, invalidKind := range []string{"redis", "filesystem", "s3", "invalid"} {
 		doc := minimalValidDocument()
 		doc.Runtime.Storage.Evals = &StorageBackendSpec{Kind: invalidKind}
 		err := ValidateDeep(doc)

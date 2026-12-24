@@ -19,7 +19,7 @@ import (
 	"harnest.dev/harnest/internal/goruntime/store"
 )
 
-// sqliteEvalCaptureSchema creates the eval_captures table idempotently.
+// sqliteEvalCaptureSchema creates the tables for scores and for the daily count of evaluator calls.
 const sqliteEvalCaptureSchema = `
 CREATE TABLE IF NOT EXISTS eval_captures (
 	id TEXT PRIMARY KEY,
@@ -32,18 +32,26 @@ CREATE TABLE IF NOT EXISTS eval_captures (
 	created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_eval_captures_created_at ON eval_captures(created_at);
+CREATE TABLE IF NOT EXISTS eval_daily_calls (
+	agent TEXT NOT NULL,
+	day TEXT NOT NULL,
+	calls INTEGER NOT NULL,
+	PRIMARY KEY (agent, day)
+);
 `
 
 // MemoryStore is a concurrency-safe in-memory implementation of contract.EvalCaptureStore.
 type MemoryStore struct {
 	mu      sync.RWMutex
 	records map[string]contract.EvalCaptureRecord
+	calls   map[string]int
 }
 
 // NewMemoryStore initializes an empty in-memory eval capture store.
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
 		records: make(map[string]contract.EvalCaptureRecord),
+		calls:   make(map[string]int),
 	}
 }
 
@@ -54,6 +62,18 @@ func (m *MemoryStore) Save(_ context.Context, rec contract.EvalCaptureRecord) er
 	defer m.mu.Unlock()
 	m.records[prepared.ID] = prepared
 	return nil
+}
+
+// ReserveEvalCall counts one evaluator call for this process.
+func (m *MemoryStore) ReserveEvalCall(_ context.Context, agent, day string, limit int) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := agent + "\x00" + day
+	if m.calls[key] >= limit {
+		return false, nil
+	}
+	m.calls[key]++
+	return true, nil
 }
 
 // Get retrieves a stored eval capture by ID, returning nil, nil when absent.
@@ -194,6 +214,17 @@ func (s *SQLiteStore) Save(ctx context.Context, rec contract.EvalCaptureRecord) 
 		prepared.CreatedAt.UTC().Format(time.RFC3339Nano),
 	)
 	return err
+}
+
+// ReserveEvalCall counts one evaluator call. The single statement keeps processes from passing the limit together.
+func (s *SQLiteStore) ReserveEvalCall(ctx context.Context, agent, day string, limit int) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `INSERT INTO eval_daily_calls (agent, day, calls) VALUES (?, ?, 1)
+		 ON CONFLICT(agent, day) DO UPDATE SET calls = calls + 1 WHERE calls < ?`, agent, day, limit)
+	if err != nil {
+		return false, err
+	}
+	count, err := res.RowsAffected()
+	return count > 0, err
 }
 
 // Get retrieves an eval capture by ID, returning nil, nil when absent.

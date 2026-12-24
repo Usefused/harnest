@@ -119,7 +119,7 @@ func TestLoadNativeBundleRejectsInvalidAuthAndTarget(t *testing.T) {
 		{"invalid unit target", "  units:\n    rust:\n      artifact: bin/a.wasm\n      target: invalid\n"},
 		{"missing storage kind", "  storage:\n    sessions:\n      path: sessions.db\n"},
 		{"missing evals storage kind", "  storage:\n    evals:\n      path: evals.db\n"},
-		{"unsupported evals storage kind", "  storage:\n    evals:\n      kind: postgres\n"},
+		{"unsupported evals storage kind", "  storage:\n    evals:\n      kind: redis\n"},
 		{"invalid telemetry env", "  telemetry:\n    enabled: true\n    endpointEnv: bad-env\n"},
 	}
 	for _, tc := range cases {

@@ -340,9 +340,9 @@ func (s *Server) formatOnlineEvalRow(rec contract.EvalCaptureRecord) (map[string
 	if completedAt.IsZero() {
 		completedAt = time.Now().UTC()
 	}
-	scores := projectCaptureScores(rec.Scores)
+	scores, missing := projectRecordScores(rec)
 	outcome := firstNonEmptyStr(rec.Outcome, "completed")
-	hasErr := outcome == "failed" || outcome == "error"
+	hasErr := outcome == "failed" || outcome == "error" || missing
 	mode := firstNonEmptyStr(firstString(rec.Metadata, "mode"), "rule")
 	reason := firstNonEmptyStr(firstString(rec.Metadata, "reason"), "selected")
 	revision := firstNonEmptyStr(firstString(rec.Metadata, "revision"), "1")
@@ -366,7 +366,40 @@ func (s *Server) formatOnlineEvalRow(rec contract.EvalCaptureRecord) (map[string
 		"policy_version": policyVersion,
 		"scores":         scores,
 	}
-	return row, len(scores) > 0, hasErr
+	// Says in words why a run has no scores.
+	if detail := firstString(rec.Metadata, "detail"); detail != "" {
+		row["detail"] = detail
+	}
+	return row, len(scores) > 0 && !missing, hasErr
+}
+
+// projectRecordScores adds what evals_improvement knows about each score: the evaluator's version, the pass mark,
+// and why a score is missing. Records from other sources keep the plain form.
+func projectRecordScores(rec contract.EvalCaptureRecord) (scores []map[string]any, missing bool) {
+	scores = projectCaptureScores(rec.Scores)
+	status := firstString(rec.Metadata, "status")
+	versions, _ := rec.Metadata["versions"].(map[string]any)
+	missing = status != "" && status != "scored"
+	if missing {
+		names := sortedMapKeys(versions)
+		// An evaluator of the project names its scores only when it answers.
+		if len(names) == 0 {
+			names = []string{"evaluator"}
+		}
+		scores = make([]map[string]any, 0, len(names))
+		for _, name := range names {
+			scores = append(scores, map[string]any{"metric": name, "version": "1", "threshold": nil, "status": status, "score": nil})
+		}
+	}
+	for _, score := range scores {
+		if version, ok := versions[score["metric"].(string)].(string); ok {
+			score["version"] = version
+		}
+		if pass, ok := toFloat64Score(rec.Metadata["pass_score"]); ok {
+			score["threshold"] = pass
+		}
+	}
+	return scores, missing
 }
 
 // projectCaptureScores converts a map[string]any of metric scores into sorted v0.5.1 Score objects.

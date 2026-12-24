@@ -144,6 +144,8 @@ def register_evals_improvement(
     *,
     checks: Mapping[str, str] | None = None,
     pass_score: float | None = None,
+    daily_limit: int | None = None,
+    version: str | None = None,
     select: Step | None = None,
     judge: Step | None = None,
     on_result: Step | None = None,
@@ -152,10 +154,14 @@ def register_evals_improvement(
 
     judge is the project's evaluator. It also scores every case of `harnest test --evals`, where a
     score below pass_score (0.5 by default) fails the case.
+
+    daily_limit is the most evaluator calls for live runs in one day (UTC). Runs beyond it are stored
+    without scores, with the reason. version is stored with every score: raise it when your own
+    evaluator changes. Without it, the version follows the question, the model and Harnest's instructions.
     """
     _register_feature(
         "evals_improvement",
-        {"checks": checks, "passScore": pass_score},
+        {"checks": checks, "passScore": pass_score, "dailyLimit": daily_limit, "version": version},
         {"select": select or sample_runs(0.1), "judge": judge or judge_run, "on_result": on_result or record_scores},
     )
 

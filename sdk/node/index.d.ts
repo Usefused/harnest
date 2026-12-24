@@ -643,6 +643,10 @@ export interface Judgement {
 /** The scores of a run. They never contain conversation text. */
 export interface EvalResult extends FinishedRun {
   scores: Record<string, number>;
+  /** Which version of the evaluator produced each score. */
+  versions: Record<string, string>;
+  /** The lowest passing score. */
+  pass_score: number;
 }
 
 /** One completed run, as the capture step sees it. */
@@ -752,6 +756,10 @@ export function registerEvalsImprovement(options?: {
   checks?: Record<string, string>;
   /** The lowest score that passes in `harnest test --evals`. The default is 0.5. */
   passScore?: number;
+  /** The most evaluator calls for live runs in one day (UTC). Runs beyond it are stored without scores, with the reason. */
+  dailyLimit?: number;
+  /** Stored with every score. Raise it when your own evaluator changes. */
+  version?: string;
   select?: LifecycleStep<FinishedRun, boolean> | string;
   /** The project's evaluator. It scores live runs and every case of `harnest test --evals`. */
   judge?: LifecycleStep<RunToJudge, Judgement> | string;
