@@ -51,9 +51,11 @@ func (e SkillEvaluation) Passed() bool {
 
 // SkillCandidate captures one immutable-identity version of a learned workflow skill.
 type SkillCandidate struct {
-	Name         string   `json:"name"`
-	Description  string   `json:"description,omitempty"`
-	Version      string   `json:"version"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Version     string `json:"version"`
+	// UserID names the only user who gets the skill. Empty means everyone who uses the agent.
+	UserID       string   `json:"user_id,omitempty"`
 	Tools        []string `json:"tools"`
 	Evidence     []string `json:"evidence"`
 	Nominated    bool     `json:"nominated"`
@@ -108,16 +110,23 @@ func (c *learnedCatalog) put(item SkillCandidate) {
 // EvalRunner executes one held-out scenario with optional candidate skill document injected.
 type EvalRunner func(ctx context.Context, caseID string, doc *contract.SkillDocument) (bool, error)
 
-// SkillReview manages one agent's learned skill catalog without exposing mutation rights to model tools.
+// SkillReview manages one learned skill catalog, of an agent or of one of its users, without exposing mutation rights
+// to model tools.
 type SkillReview struct {
 	store *LearningStore
+	owner LearningOwner
 }
 
 var candidateSeq atomic.Uint64
 
-// Review opens the agent's catalog of learned skills.
+// Review opens the catalog of learned skills that everyone who uses the agent shares.
 func (s *LearningStore) Review() *SkillReview {
-	return &SkillReview{store: s}
+	return &SkillReview{store: s, owner: LearningOwner{Agent: s.agentName}}
+}
+
+// Owner returns whose skills the catalog holds.
+func (r *SkillReview) Owner() LearningOwner {
+	return r.owner
 }
 
 // ProposeDraft stores a proposal for review. Proposing the same version again returns the stored one.
@@ -128,7 +137,7 @@ func (r *SkillReview) ProposeDraft(ctx context.Context, cand SkillCandidate) (Sk
 	if strings.TrimSpace(cand.Version) == "" {
 		cand.Version = truncateString(digestParts(cand.Name, fmt.Sprint(time.Now().UnixNano()), fmt.Sprint(candidateSeq.Add(1))), 24)
 	}
-	cand.Status, cand.Evaluation = CandidateDraft, nil
+	cand.Status, cand.Evaluation, cand.UserID = CandidateDraft, nil, r.owner.User
 	cand.Tools = append([]string{}, cand.Tools...)
 	cand.Evidence = append([]string{}, cand.Evidence...)
 	err := r.update(ctx, func(cat *learnedCatalog) (bool, error) {
@@ -331,9 +340,28 @@ func (r *SkillReview) Get(ctx context.Context, version string) (SkillCandidate, 
 	return item, ok, nil
 }
 
+// FindVersion returns the catalog that holds a version, or nil when none does. It refuses to guess between several,
+// because the wrong one would release a skill to somebody else.
+func FindVersion(ctx context.Context, catalogs []*SkillReview, version string) (*SkillReview, error) {
+	var found *SkillReview
+	for _, review := range catalogs {
+		_, ok, err := review.Get(ctx, version)
+		if err != nil {
+			return nil, err
+		}
+		if ok && found != nil {
+			return nil, fmt.Errorf("version %q exists for users %q and %q; choose one user, where an empty name means everyone", version, found.owner.User, review.owner.User)
+		}
+		if ok {
+			found = review
+		}
+	}
+	return found, nil
+}
+
 // ActiveSource returns a live contract.SkillSource exposing only active learned skills with source="learned".
 func (r *SkillReview) ActiveSource() *LearnedSkillSource {
-	return &LearnedSkillSource{review: r}
+	return &LearnedSkillSource{reviews: func(context.Context) []*SkillReview { return []*SkillReview{r} }}
 }
 
 // activateLocked validates eligibility, supersedes prior active versions of the same name, and activates version.
@@ -355,7 +383,7 @@ func (r *SkillReview) activateLocked(cat *learnedCatalog, version string) error 
 
 // read decodes a detached catalog snapshot and its CAS version from persistence.
 func (r *SkillReview) read(ctx context.Context) (learnedCatalog, int64, bool, error) {
-	record, found, err := r.store.persistence.Load(ctx, r.store.agentName)
+	record, found, err := r.store.persistence.Load(ctx, r.owner)
 	if err != nil {
 		return learnedCatalog{}, 0, false, fmt.Errorf("load learned skills: %w", err)
 	}
@@ -415,7 +443,7 @@ func (r *SkillReview) update(ctx context.Context, change func(*learnedCatalog) (
 		if err != nil {
 			return err
 		}
-		written, err := r.store.persistence.Save(ctx, r.store.agentName, LearningChange{
+		written, err := r.store.persistence.Save(ctx, r.owner, LearningChange{
 			Catalog: encoded, Version: ver, Create: !found, Skills: slices.Collect(maps.Values(cat.Versions)),
 		})
 		if err != nil {
@@ -428,24 +456,40 @@ func (r *SkillReview) update(ctx context.Context, change func(*learnedCatalog) (
 	return errors.New("concurrent skill catalog updates exceeded retry limit")
 }
 
-// LearnedSkillSource adapts a SkillReview's active versions into a live contract.SkillSource.
+// LearnedSkillSource adapts the active versions of one or more catalogs into a live contract.SkillSource.
 type LearnedSkillSource struct {
-	review *SkillReview
+	// reviews returns the catalogs that a call may read. A name in an earlier one hides the same name in a later one.
+	reviews func(ctx context.Context) []*SkillReview
+}
+
+// active lists the released skills that a call may read, in the order of their catalogs.
+func (l *LearnedSkillSource) active(ctx context.Context) ([]SkillCandidate, error) {
+	var out []SkillCandidate
+	for _, review := range l.reviews(ctx) {
+		items, err := review.List(ctx)
+		if err != nil {
+			return nil, err
+		}
+		// Retired and superseded versions stay hidden.
+		out = append(out, slices.DeleteFunc(items, func(item SkillCandidate) bool { return item.Status != CandidateActive })...)
+	}
+	return out, nil
 }
 
 // ListSkills exposes active learned skills tagged with source="learned".
 func (l *LearnedSkillSource) ListSkills(ctx context.Context, query, _ string, limit int) (contract.SkillPage, error) {
-	items, err := l.review.List(ctx)
+	items, err := l.active(ctx)
 	if err != nil {
 		return contract.SkillPage{}, err
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
 	var out []contract.SkillDescriptor
+	seen := map[string]bool{}
 	for _, item := range items {
-		// Expose only active learned skills; retired or superseded versions are hidden.
-		if item.Status != CandidateActive {
+		if seen[item.Name] {
 			continue
 		}
+		seen[item.Name] = true
 		desc := item.Document().Descriptor
 		if q != "" && !strings.Contains(strings.ToLower(desc.Name+" "+desc.Description), q) {
 			continue
@@ -460,15 +504,12 @@ func (l *LearnedSkillSource) ListSkills(ctx context.Context, query, _ string, li
 
 // LoadSkill loads the active (or pinned non-retired) learned skill document by ID and optional version.
 func (l *LearnedSkillSource) LoadSkill(ctx context.Context, id, version string) (contract.SkillDocument, error) {
-	items, err := l.review.List(ctx)
+	items, err := l.active(ctx)
 	if err != nil {
 		return contract.SkillDocument{}, err
 	}
 	for _, item := range items {
-		if version != "" && item.Version == version && item.Name == id && item.Status == CandidateActive {
-			return item.Document(), nil
-		}
-		if version == "" && item.Name == id && item.Status == CandidateActive {
+		if item.Name == id && (version == "" || item.Version == version) {
 			return item.Document(), nil
 		}
 	}

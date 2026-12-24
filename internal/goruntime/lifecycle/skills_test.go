@@ -4,6 +4,7 @@ package lifecycle
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -216,6 +217,12 @@ type skillsFixture struct {
 // newSkillsFixture replaces steps with the given units.
 func newSkillsFixture(t *testing.T, units map[string]contract.ToolExecutor) skillsFixture {
 	t.Helper()
+	return newScopedFixture(t, units, "")
+}
+
+// newScopedFixture also chooses who shares the skills.
+func newScopedFixture(t *testing.T, units map[string]contract.ToolExecutor, scope string) skillsFixture {
+	t.Helper()
 	spec := agentir.FeatureSpec{Steps: map[string]agentir.StepSpec{"decide": {Builtin: agentir.BuiltinSameToolSequence, With: map[string]any{"runs": 2}}}}
 	for step := range units {
 		spec.Steps[step] = agentir.StepSpec{Unit: step}
@@ -228,7 +235,7 @@ func newSkillsFixture(t *testing.T, units map[string]contract.ToolExecutor) skil
 	f := skillsFixture{store: store.NewMemoryStore(), small: &scriptedSmall{reply: `{"name":"Refund It!","description":"d","instructions":"i"}`}}
 	f.Skills = NewSkills(SkillsConfig{
 		Agent: "agent", Steps: steps, Sessions: NewSessions(f.store), Small: &Model{Client: f.small},
-		Review: skills.NewLearningStore(skills.LearningOptions{Approval: agentir.ApprovalPerson}).Review(),
+		Review: skills.NewLearningStore(skills.LearningOptions{Approval: agentir.ApprovalPerson, Scope: scope}).ReviewFor,
 		Known:  func(context.Context) []ExistingSkill { return nil },
 	})
 	return f
@@ -237,9 +244,15 @@ func newSkillsFixture(t *testing.T, units map[string]contract.ToolExecutor) skil
 // learn stores a finished conversation and hands its run to the feature.
 func (f skillsFixture) learn(t *testing.T, job Job) error {
 	t.Helper()
+	return f.learnFrom(t, "ana", job)
+}
+
+// learnFrom does the same for a conversation of the given user.
+func (f skillsFixture) learnFrom(t *testing.T, user string, job Job) error {
+	t.Helper()
 	ctx := context.Background()
 	job.SessionID = "s-" + job.RunID
-	err := f.store.PutSession(ctx, &contract.SessionRecord{ID: job.SessionID, UserID: "ana", Messages: []contract.Message{
+	err := f.store.PutSession(ctx, &contract.SessionRecord{ID: job.SessionID, UserID: user, Messages: []contract.Message{
 		text("user", job.RunID, "refund"), calls(job.RunID, "find"), result(job.RunID, "find", false),
 		calls(job.RunID, "refund"), result(job.RunID, "refund", false), text("assistant", job.RunID, "done"),
 	}})
@@ -252,7 +265,7 @@ func (f skillsFixture) learn(t *testing.T, job Job) error {
 // drafts returns the stored proposals.
 func (f skillsFixture) drafts(t *testing.T) []skills.SkillCandidate {
 	t.Helper()
-	items, err := f.cfg.Review.List(context.Background())
+	items, err := f.cfg.Review("").List(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,5 +330,54 @@ func TestFailedProposalIsRetriedWithTheSameID(t *testing.T) {
 	}
 	if len(save.ids) != 2 || save.ids[0] != save.ids[1] {
 		t.Errorf("expected one retry with the same id: %v", save.ids)
+	}
+}
+
+// recordedProposals keeps what a project's own on_proposal step receives.
+type recordedProposals struct{ inputs []map[string]any }
+
+// Execute records the proposal.
+func (r *recordedProposals) Execute(_ context.Context, call contract.ToolCallRequest) (contract.ToolCallResult, error) {
+	r.inputs = append(r.inputs, call.Input)
+	return contract.ToolCallResult{}, nil
+}
+
+// TestProposalsNameTheirUser covers the scope user, and that a shared proposal names nobody.
+func TestProposalsNameTheirUser(t *testing.T) {
+	for scope, want := range map[string][]any{agentir.ScopeUser: {"ana", "ben"}, agentir.ScopeAgent: {nil}} {
+		save := &recordedProposals{}
+		f := newScopedFixture(t, map[string]contract.ToolExecutor{"on_proposal": save}, scope)
+		for _, run := range []string{"ana 1", "ben 1", "ana 2", "ben 2"} {
+			if err := f.learnFrom(t, run[:3], Job{RunID: run}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var users []any
+		ids := map[any]bool{}
+		for _, input := range save.inputs {
+			users, ids[input["id"]] = append(users, input["user_id"]), true
+		}
+		if !reflect.DeepEqual(users, want) || len(ids) != len(want) {
+			t.Errorf("%s: proposals for %v with ids %v, want %v", scope, users, ids, want)
+		}
+	}
+}
+
+// TestDraftSkipsSessionsOfOthers leaves out a run whose session ID now belongs to somebody else.
+func TestDraftSkipsSessionsOfOthers(t *testing.T) {
+	f := newScopedFixture(t, nil, agentir.ScopeUser)
+	if err := f.learn(t, Job{RunID: "r1"}); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := f.store.GetSession(context.Background(), "s-r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.UserID, rec.Messages[0] = "ben", text("user", "r1", "ben's request")
+	if err := errors.Join(f.store.DeleteSession(context.Background(), "s-r1"), f.store.PutSession(context.Background(), rec), f.learn(t, Job{RunID: "r2"})); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.small.sent) != 1 || strings.Contains(f.small.sent[0], "ben") {
+		t.Errorf("ana's draft read ben's session: %v", f.small.sent)
 	}
 }

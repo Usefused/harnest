@@ -66,7 +66,7 @@ func (l *Loader) AgentSummaries(ctx context.Context, agentSkills []string) []Sum
 	seen := make(map[string]struct{})
 	// Include static filesystem skills only when explicitly attached to this agent in IR.
 	if len(agentSkills) > 0 {
-		for _, s := range l.Summaries(agentSkills) {
+		for _, s := range l.Summaries(ctx, agentSkills) {
 			seen[s.Name] = struct{}{}
 			out = append(out, s)
 		}
@@ -197,7 +197,7 @@ func (l *Loader) LoadSkill(ctx context.Context, id, version string) (contract.Sk
 	}
 	// Prefer static filesystem skills when id matches a registered bundle skill.
 	if _, ok := l.skills[id]; ok {
-		loaded, err := l.Load(id)
+		loaded, err := l.Load(ctx, id)
 		if err != nil {
 			return contract.SkillDocument{}, err
 		}

@@ -13,6 +13,12 @@ import {
 } from "@harnest/sdk";
 
 registerSkillsImprovement({
+{{- if eq .Scope "user"}}
+  // Skills are separate for each signed-in user. "agent" shares them with everyone.
+{{- else}}
+  // Everyone who uses the agent shares its skills. "user" keeps them separate for each signed-in user.
+{{- end}}
+  scope: {{quote .Scope}},
   // Which finished runs count: every tool worked, and there were at least two.
 {{- if .RequireOutcome}}
   // This project also needs a tool to mark the run as successful with ctx.skills.recordOutcome(true).

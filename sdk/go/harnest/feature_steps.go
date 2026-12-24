@@ -198,6 +198,8 @@ type SkillDraft struct {
 // SkillProposal is a draft with the runs behind it. OnProposal may run twice, so write by ID.
 type SkillProposal struct {
 	ID string `json:"id"`
+	// UserID names the only user the skill is for. It is empty when everyone shares the agent's skills.
+	UserID string `json:"user_id,omitempty"`
 	SkillDraft
 	Group  string   `json:"group"`
 	Reason string   `json:"reason,omitempty"`

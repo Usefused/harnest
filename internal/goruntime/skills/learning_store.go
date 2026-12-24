@@ -2,11 +2,12 @@
 package skills
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 
@@ -15,7 +16,13 @@ import (
 	features "harnest.dev/harnest/internal/nativefeatures"
 )
 
-// LearningRecord is what a store holds for one agent.
+// LearningOwner says whose skills a record holds. An empty User means everyone who uses the agent.
+type LearningOwner struct {
+	Agent string
+	User  string
+}
+
+// LearningRecord is what a store holds for one owner.
 type LearningRecord struct {
 	Catalog []byte
 	Version int64
@@ -23,7 +30,7 @@ type LearningRecord struct {
 	Withheld map[string]bool
 }
 
-// LearningChange replaces an agent's catalog.
+// LearningChange replaces an owner's catalog.
 type LearningChange struct {
 	Catalog []byte
 	// Version is the one that was read. Create is set when there was none.
@@ -32,12 +39,12 @@ type LearningChange struct {
 	Skills  []SkillCandidate
 }
 
-// LearningPersistence stores learned skills by agent name.
+// LearningPersistence stores learned skills by owner.
 type LearningPersistence interface {
-	Load(ctx context.Context, agent string) (record LearningRecord, found bool, err error)
+	Load(ctx context.Context, owner LearningOwner) (record LearningRecord, found bool, err error)
 	// Save reports false when another process changed the catalog first.
-	Save(ctx context.Context, agent string, change LearningChange) (written bool, err error)
-	Agents(ctx context.Context) ([]string, error)
+	Save(ctx context.Context, owner LearningOwner, change LearningChange) (written bool, err error)
+	Owners(ctx context.Context) ([]LearningOwner, error)
 }
 
 // OpenLearningBackend connects to a remote database.
@@ -111,29 +118,35 @@ const DefaultSkillsPath = ".harnest/skills.db"
 // MemoryLearningPersistence keeps learned skills until the process ends.
 type MemoryLearningPersistence struct {
 	mu      sync.Mutex
-	records map[string]LearningRecord
-	status  map[string]string
+	records map[LearningOwner]LearningRecord
+	status  map[memorySkill]string
+}
+
+// memorySkill identifies one skill of one owner.
+type memorySkill struct {
+	owner   LearningOwner
+	version string
 }
 
 // NewMemoryLearningPersistence creates an empty store.
 func NewMemoryLearningPersistence() *MemoryLearningPersistence {
-	return &MemoryLearningPersistence{records: map[string]LearningRecord{}, status: map[string]string{}}
+	return &MemoryLearningPersistence{records: map[LearningOwner]LearningRecord{}, status: map[memorySkill]string{}}
 }
 
-// Load returns a copy of the agent's record.
-func (m *MemoryLearningPersistence) Load(_ context.Context, agent string) (LearningRecord, bool, error) {
+// Load returns a copy of the owner's record.
+func (m *MemoryLearningPersistence) Load(_ context.Context, owner LearningOwner) (LearningRecord, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	record, ok := m.records[agent]
+	record, ok := m.records[owner]
 	record.Withheld = maps.Clone(record.Withheld)
 	return record, ok, nil
 }
 
 // Save replaces the record when nobody changed it since it was read.
-func (m *MemoryLearningPersistence) Save(_ context.Context, agent string, change LearningChange) (bool, error) {
+func (m *MemoryLearningPersistence) Save(_ context.Context, owner LearningOwner, change LearningChange) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	record, exists := m.records[agent]
+	record, exists := m.records[owner]
 	if exists == change.Create || record.Version != change.Version {
 		return false, nil
 	}
@@ -141,25 +154,28 @@ func (m *MemoryLearningPersistence) Save(_ context.Context, agent string, change
 		record.Withheld = map[string]bool{}
 	}
 	for _, item := range change.Skills {
-		key := agent + "\x00" + item.Version
+		key := memorySkill{owner, item.Version}
 		// The same rule as in the databases: the flag follows the status and otherwise stays as it is.
 		if m.status[key] != item.Status {
 			m.status[key], record.Withheld[item.Version] = item.Status, item.Withheld
 		}
 	}
 	record.Catalog, record.Version = json.RawMessage(append([]byte(nil), change.Catalog...)), record.Version+1
-	m.records[agent] = record
+	m.records[owner] = record
 	return true, nil
 }
 
-// Agents lists the agents that have learned skills.
-func (m *MemoryLearningPersistence) Agents(context.Context) ([]string, error) {
+// Owners lists the agents and users that have learned skills.
+func (m *MemoryLearningPersistence) Owners(context.Context) ([]LearningOwner, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	agents := make([]string, 0, len(m.records))
-	for agent := range m.records {
-		agents = append(agents, agent)
-	}
-	sort.Strings(agents)
-	return agents, nil
+	return sortOwners(slices.Collect(maps.Keys(m.records))), nil
+}
+
+// sortOwners orders owners by agent and user, and drops repeated ones.
+func sortOwners(owners []LearningOwner) []LearningOwner {
+	slices.SortFunc(owners, func(a, b LearningOwner) int {
+		return cmp.Or(strings.Compare(a.Agent, b.Agent), strings.Compare(a.User, b.User))
+	})
+	return slices.Compact(owners)
 }

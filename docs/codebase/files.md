@@ -390,11 +390,11 @@ Start with [README.md](README.md) for how the pieces fit together.
 ### internal/goruntime/skills/
 
 - [`cache_and_remote.go`](../../internal/goruntime/skills/cache_and_remote.go): File cache_and_remote.go implements a TTL SkillCache and HTTP/file contract.SkillSource loaders.
-- [`learning.go`](../../internal/goruntime/skills/learning.go): File learning.go owns the settings shared by every view of an agent's learned skills.
+- [`learning.go`](../../internal/goruntime/skills/learning.go): File learning.go owns the settings shared by every view of an agent's learned skills, and whose skills a run may load.
 - [`learning_catalog.go`](../../internal/goruntime/skills/learning_catalog.go): File learning_catalog.go owns learned skill proposals: review, publishing, persistence, and loading approved skills.
 - [`learning_db.go`](../../internal/goruntime/skills/learning_db.go): Stores learned skills in the project's own SQL database: one row for each skill, with a flag that withholds it.
 - [`learning_postgres.go`](../../internal/goruntime/skills/learning_postgres.go): Connects learned skills to PostgreSQL.
-- [`learning_redis.go`](../../internal/goruntime/skills/learning_redis.go): Connects learned skills to Redis: one hash for each agent, with a withheld:<id> field for every skill.
+- [`learning_redis.go`](../../internal/goruntime/skills/learning_redis.go): Connects learned skills to Redis: one hash for each agent or user, with a withheld:<id> field for every skill.
 - [`learning_sqlite.go`](../../internal/goruntime/skills/learning_sqlite.go): Connects learned skills to SQLite.
 - [`learning_store.go`](../../internal/goruntime/skills/learning_store.go): Defines how learned skills are stored and opens the store that a project configured.
 - [`loader.go`](../../internal/goruntime/skills/loader.go): Package skills implements progressive-disclosure loading and path-safe resource access for SKILL.md bundles.

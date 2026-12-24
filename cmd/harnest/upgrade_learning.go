@@ -28,6 +28,11 @@ type retiredLearning struct {
 	Evaluation        string `yaml:"evaluation"`
 }
 
+// separate reports whether skills were kept apart for a user, team or organization instead of being shared.
+func (r retiredLearning) separate() bool {
+	return r.Scope != "" && r.Scope != agentir.ScopeAgent
+}
+
 // upgradeLearningConfig replaces spec.learning with lifecycle files and reports whether the block was there.
 func upgradeLearningConfig(command *cobra.Command, agentDir string, dryRun bool) (bool, error) {
 	path := filepath.Join(agentDir, "config.yaml")
@@ -141,6 +146,10 @@ func learningReplacementFiles(agentDir string, policy retiredLearning) (map[stri
 			opts.Runs = runs
 		}
 	}
+	// Skills of one user or team must not reach everyone, so the narrower scope replaces both.
+	if policy.separate() {
+		opts.Scope = agentir.ScopeUser
+	}
 	switch {
 	case policy.Approval == "automatic" || policy.Mode == "automatic":
 		opts.Approval = agentir.ApprovalAutomatic
@@ -210,8 +219,8 @@ func reportLearningUpgrade(command *cobra.Command, policy retiredLearning, files
 	}
 	fmt.Fprintln(out, "REVIEW set SMALL_MODEL, SMALL_MODEL_BASE_URL and SMALL_MODEL_API_KEY; a model now writes the skill drafts")
 	fmt.Fprintln(out, "REVIEW set spec.storage.skills (or sessions) to a database in config.yaml, or drafts are lost on every restart")
-	if policy.Scope != "" && policy.Scope != "agent" {
-		fmt.Fprintf(out, "REVIEW learning was separate for each %s; skills are now shared by everyone who uses the agent, and the earlier separate skills are no longer loaded\n", policy.Scope)
+	if policy.separate() && policy.Scope != agentir.ScopeUser {
+		fmt.Fprintf(out, "REVIEW learning was separate for each %s, which no longer exists; skills are now separate for each signed-in user, and the earlier ones are no longer loaded. Set the scope to agent to share new skills with everyone\n", policy.Scope)
 	}
 }
 

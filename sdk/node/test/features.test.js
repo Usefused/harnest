@@ -12,6 +12,7 @@ import {
   registerDecisionModel,
   registerEvalsImprovement,
   registerMemory,
+  registerSkillsImprovement,
   registerSmallModel,
   resetAppRegistry,
   sampleRuns,
@@ -49,6 +50,14 @@ test("replaced steps become units named after the step", () => {
     ["memory_save", "hook"],
     ["evals_improvement_on_result", "hook"],
   ]);
+});
+
+test("only a scope that differs from the default is written", () => {
+  for (const [scope, settings] of [["agent", undefined], ["user", { scope: "user" }]]) {
+    resetAppRegistry();
+    registerSkillsImprovement({ scope });
+    assert.deepEqual(buildNodeAppWorker([]).appDescription().runtime.features.skills_improvement.settings, settings);
+  }
 });
 
 test("a feature cannot be registered twice", () => {

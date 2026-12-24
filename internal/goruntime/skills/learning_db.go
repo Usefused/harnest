@@ -8,31 +8,35 @@ import (
 )
 
 // Learned skills are ordinary rows, so a team can review them with its own tools. Clearing withheld releases one.
+// An empty user_id means everyone who uses the agent.
 const (
 	createSkillTables = `CREATE TABLE IF NOT EXISTS harnest_learned_skills (
 	agent TEXT NOT NULL,
+	user_id TEXT NOT NULL,
 	id TEXT NOT NULL,
 	name TEXT NOT NULL,
 	description TEXT NOT NULL,
 	instructions TEXT NOT NULL,
 	status TEXT NOT NULL,
 	withheld BOOLEAN NOT NULL DEFAULT TRUE,
-	PRIMARY KEY (agent, id)
+	PRIMARY KEY (agent, user_id, id)
 )`
 	createSkillState = `CREATE TABLE IF NOT EXISTS harnest_learned_skills_state (
-	agent TEXT PRIMARY KEY,
+	agent TEXT NOT NULL,
+	user_id TEXT NOT NULL,
 	version BIGINT NOT NULL,
-	catalog TEXT NOT NULL
+	catalog TEXT NOT NULL,
+	PRIMARY KEY (agent, user_id)
 )`
-	selectSkillState  = `SELECT version, catalog FROM harnest_learned_skills_state WHERE agent = ?`
-	selectSkillFlags  = `SELECT id, withheld FROM harnest_learned_skills WHERE agent = ?`
-	selectSkillAgents = `SELECT agent FROM harnest_learned_skills_state ORDER BY agent`
-	insertSkillState  = `INSERT INTO harnest_learned_skills_state (agent, version, catalog) VALUES (?, 1, ?) ON CONFLICT (agent) DO NOTHING`
-	updateSkillState  = `UPDATE harnest_learned_skills_state SET version = version + 1, catalog = ? WHERE agent = ? AND version = ?`
+	selectSkillState  = `SELECT version, catalog FROM harnest_learned_skills_state WHERE agent = ? AND user_id = ?`
+	selectSkillFlags  = `SELECT id, withheld FROM harnest_learned_skills WHERE agent = ? AND user_id = ?`
+	selectSkillOwners = `SELECT agent, user_id FROM harnest_learned_skills_state`
+	insertSkillState  = `INSERT INTO harnest_learned_skills_state (agent, user_id, version, catalog) VALUES (?, ?, 1, ?) ON CONFLICT (agent, user_id) DO NOTHING`
+	updateSkillState  = `UPDATE harnest_learned_skills_state SET version = version + 1, catalog = ? WHERE agent = ? AND user_id = ? AND version = ?`
 	// A person may clear the flag at any moment, so a write only changes it together with the skill's status.
-	upsertSkill = `INSERT INTO harnest_learned_skills (agent, id, name, description, instructions, status, withheld)
-VALUES (?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT (agent, id) DO UPDATE SET
+	upsertSkill = `INSERT INTO harnest_learned_skills (agent, user_id, id, name, description, instructions, status, withheld)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (agent, user_id, id) DO UPDATE SET
 	name = excluded.name, description = excluded.description, instructions = excluded.instructions,
 	withheld = CASE WHEN harnest_learned_skills.status = excluded.status THEN harnest_learned_skills.withheld ELSE excluded.withheld END,
 	status = excluded.status`
@@ -77,15 +81,15 @@ func (s *SQLLearningPersistence) Close() error {
 	return s.db.Close()
 }
 
-// Load reads an agent's catalog together with the current flag of every skill.
-func (s *SQLLearningPersistence) Load(ctx context.Context, agent string) (LearningRecord, bool, error) {
+// Load reads an owner's catalog together with the current flag of every skill.
+func (s *SQLLearningPersistence) Load(ctx context.Context, owner LearningOwner) (LearningRecord, bool, error) {
 	record, found := LearningRecord{Withheld: map[string]bool{}}, false
 	err := s.db.transaction(ctx, func(tx skillTx) error {
 		var catalog string
 		err := tx.query(ctx, selectSkillState, func(read func(...any) error) error {
 			found = true
 			return read(&record.Version, &catalog)
-		}, agent)
+		}, owner.Agent, owner.User)
 		record.Catalog = []byte(catalog)
 		if err != nil || !found {
 			return err
@@ -96,28 +100,28 @@ func (s *SQLLearningPersistence) Load(ctx context.Context, agent string) (Learni
 			err := read(&id, &withheld)
 			record.Withheld[id] = withheld
 			return err
-		}, agent)
+		}, owner.Agent, owner.User)
 	})
 	return record, found, err
 }
 
 // Save writes the catalog and its rows unless another process changed the catalog in the meantime.
-func (s *SQLLearningPersistence) Save(ctx context.Context, agent string, change LearningChange) (bool, error) {
+func (s *SQLLearningPersistence) Save(ctx context.Context, owner LearningOwner, change LearningChange) (bool, error) {
 	written := false
 	err := s.db.transaction(ctx, func(tx skillTx) error {
 		var count int64
 		var err error
 		if change.Create {
-			count, err = tx.exec(ctx, insertSkillState, agent, string(change.Catalog))
+			count, err = tx.exec(ctx, insertSkillState, owner.Agent, owner.User, string(change.Catalog))
 		} else {
-			count, err = tx.exec(ctx, updateSkillState, string(change.Catalog), agent, change.Version)
+			count, err = tx.exec(ctx, updateSkillState, string(change.Catalog), owner.Agent, owner.User, change.Version)
 		}
 		// Another process won the race. The caller reads again and repeats its change.
 		if err != nil || count == 0 {
 			return err
 		}
 		for _, item := range change.Skills {
-			if _, err := tx.exec(ctx, upsertSkill, agent, item.Version, item.Name, item.Description, item.Instructions, item.Status, item.Withheld); err != nil {
+			if _, err := tx.exec(ctx, upsertSkill, owner.Agent, owner.User, item.Version, item.Name, item.Description, item.Instructions, item.Status, item.Withheld); err != nil {
 				return err
 			}
 		}
@@ -127,18 +131,18 @@ func (s *SQLLearningPersistence) Save(ctx context.Context, agent string, change 
 	return written && err == nil, err
 }
 
-// Agents lists the agents that have learned skills in this database.
-func (s *SQLLearningPersistence) Agents(ctx context.Context) ([]string, error) {
-	var agents []string
+// Owners lists the agents and users that have learned skills in this database.
+func (s *SQLLearningPersistence) Owners(ctx context.Context) ([]LearningOwner, error) {
+	var owners []LearningOwner
 	err := s.db.transaction(ctx, func(tx skillTx) error {
-		return tx.query(ctx, selectSkillAgents, func(read func(...any) error) error {
-			var agent string
-			err := read(&agent)
-			agents = append(agents, agent)
+		return tx.query(ctx, selectSkillOwners, func(read func(...any) error) error {
+			var owner LearningOwner
+			err := read(&owner.Agent, &owner.User)
+			owners = append(owners, owner)
 			return err
 		})
 	})
-	return agents, err
+	return sortOwners(owners), err
 }
 
 // numbered rewrites question marks to the $1 form that PostgreSQL expects.

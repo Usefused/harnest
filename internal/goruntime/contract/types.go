@@ -837,6 +837,24 @@ func SessionIDFromContext(ctx context.Context) string {
 	return id
 }
 
+// runUserContextKey is the unexported context key carrying the user of the current run.
+type runUserContextKey struct{}
+
+// WithRunUser returns a derived context that says whose run this is, so skills of one user are never loaded for another.
+func WithRunUser(ctx context.Context, userID string) context.Context {
+	return context.WithValue(ctx, runUserContextKey{}, strings.TrimSpace(userID))
+}
+
+// RunUserFromContext returns the user of the current run, or "" when absent.
+func RunUserFromContext(ctx context.Context) string {
+	// Return empty safely when callers pass a nil context.
+	if ctx == nil {
+		return ""
+	}
+	id, _ := ctx.Value(runUserContextKey{}).(string)
+	return id
+}
+
 // CredentialRevoker optionally revokes ephemeral credentials bound to a session when a turn or task ends.
 type CredentialRevoker interface {
 	RevokeSessionCredentials(ctx context.Context, sessionID string) error

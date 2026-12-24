@@ -23,7 +23,7 @@ func TestSkillSourceAndSelectors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewFilesystemSource: %v", err)
 	}
-	cands := src.Summaries(nil)
+	cands := src.Summaries(context.Background(), nil)
 	if len(cands) != 2 {
 		t.Fatalf("expected 2 summaries, got %+v", cands)
 	}

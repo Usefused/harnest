@@ -141,6 +141,10 @@ that replaces a step can still run the built-in through the `step.run` host call
 `skills_improvement` runs its steps in `internal/goruntime/improvement` after a
 run of the entry agent completes, so they never delay or fail an answer. It
 stores tool names and run references; drafts read the text from the session.
+Each row in `harnest_learned_skills` belongs to an `agent` and a `user_id`,
+which is empty for skills that everyone shares. With the scope `user`, a run
+loads the shared skills and those of its own user, taken from
+`contract.RunUserFromContext`.
 
 Declarative YAML folders, Go apps, and `loop.init` payloads from embedded
 Node/Python `Runtime` instances all lower to this same `agentir.Document` and

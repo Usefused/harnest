@@ -104,8 +104,11 @@ export function registerEvalsImprovement(options = {}) {
 export function registerSkillsImprovement(options = {}) {
   registerFeature(
     "skills_improvement",
-    // The default stays implicit so every SDK compiles the same project to the same document.
-    { approval: options.approval === "person" ? undefined : options.approval },
+    // The defaults stay implicit so every SDK compiles the same project to the same document.
+    {
+      approval: options.approval === "person" ? undefined : options.approval,
+      scope: options.scope === "agent" ? undefined : options.scope,
+    },
     {
       capture: options.capture ?? captureWorkflow,
       decide: options.decide ?? decideSkill(),

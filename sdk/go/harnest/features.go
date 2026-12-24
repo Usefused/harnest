@@ -41,6 +41,14 @@ const (
 	ApprovalAutomatic = "automatic"
 )
 
+// Who shares learned skills.
+const (
+	// ScopeAgent gives every learned skill to everyone who uses the agent. This is the default.
+	ScopeAgent = "agent"
+	// ScopeUser keeps the learned skills of each signed-in user separate.
+	ScopeUser = "user"
+)
+
 // MemoryConfig chooses what memory looks for and which functions do the work.
 type MemoryConfig struct {
 	// Capture names each kind of detail and describes it for the model.
@@ -91,6 +99,8 @@ type EvalsImprovementConfig struct {
 type SkillsImprovementConfig struct {
 	// Approval is ApprovalPerson, ApprovalEvaluated or ApprovalAutomatic.
 	Approval string
+	// Scope is ScopeAgent or ScopeUser.
+	Scope string
 
 	// Capture picks which finished runs count. It returns nil to skip a run.
 	Capture func(ctx context.Context, run WorkflowRun) (*Workflow, error)
@@ -170,12 +180,15 @@ func (r *Registry) RegisterEvalsImprovement(cfg EvalsImprovementConfig) {
 
 // RegisterSkillsImprovement turns on learning skills on this registry.
 func (r *Registry) RegisterSkillsImprovement(cfg SkillsImprovementConfig) {
-	approval := settings{}
-	// The default stays implicit so every SDK compiles the same project to the same document.
+	chosen := settings{}
+	// The defaults stay implicit so every SDK compiles the same project to the same document.
 	if cfg.Approval != "" && cfg.Approval != ApprovalPerson {
-		approval["approval"] = cfg.Approval
+		chosen["approval"] = cfg.Approval
 	}
-	r.registerFeature("skills_improvement", approval, cfg.Units,
+	if cfg.Scope != "" && cfg.Scope != ScopeAgent {
+		chosen["scope"] = cfg.Scope
+	}
+	r.registerFeature("skills_improvement", chosen, cfg.Units,
 		resultStep("capture", "capture_workflow", cfg.Capture, CaptureWorkflow),
 		optionStep("decide", cfg.Decide, option("decide_skill", DecideSkill(5)), option("same_tool_sequence", SameToolSequence(5))),
 		resultStep("draft", "draft_skill", cfg.Draft, DraftSkill),

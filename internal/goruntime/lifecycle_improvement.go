@@ -32,7 +32,7 @@ func (f *lifecycleFeatures) addSkills() {
 	}
 	learner := lifecycle.NewSkills(lifecycle.SkillsConfig{
 		Agent: f.rt.entryAgentName(), Steps: f.steps, Sessions: f.sessions, Small: f.small,
-		Decider: f.rt.DecisionProvider, Review: f.rt.SkillReview(), Known: f.rt.entryAgentSkills,
+		Decider: f.rt.DecisionProvider, Review: f.rt.skillReviewFor, Known: f.rt.entryAgentSkills,
 	})
 	f.learnsSkills = true
 	// One run at a time, so two runs never race to propose the same skill.

@@ -80,6 +80,13 @@ class FeatureRegistrationTests(unittest.TestCase):
         self.assertEqual(sorted(units), ["evals_improvement_on_result", "memory_save"])
         self.assertEqual(units["memory_save"].kind, "hook")
 
+    def test_only_a_scope_that_differs_is_written(self) -> None:
+        """The default must compile to the same document as leaving it out."""
+        for scope, settings in (("agent", None), ("user", {"scope": "user"})):
+            reset_app_registry()
+            register_skills_improvement(scope=scope)
+            self.assertEqual(self.features()["skills_improvement"].get("settings"), settings)
+
     def test_a_feature_cannot_be_registered_twice(self) -> None:
         """The second file would silently win."""
         register_memory()

@@ -160,6 +160,9 @@ func (f *lifecycleFeatures) note(name string) string {
 	// Callers that cannot be told apart would share one memory.
 	case name == agentir.FeatureMemory && !f.signIn:
 		return ", but nothing is remembered until users sign in (see spec.auth)"
+	// Skills of callers that cannot be told apart would not be separate.
+	case name == agentir.FeatureSkillsImprovement && !f.signIn && f.rt.skillReviewFor("") == nil:
+		return ", but nothing is learned until users sign in (see spec.auth)"
 	case name == agentir.FeatureSkillsImprovement:
 		return f.rt.skillStorageNote()
 	default:

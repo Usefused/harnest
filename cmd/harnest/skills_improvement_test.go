@@ -284,6 +284,26 @@ func TestSkillsImprovementCompilesTheSame(t *testing.T) {
 	}
 }
 
+// TestSkillScopeCompilesTheSame edits the generated scope in each language, and stops a scope that does not exist.
+func TestSkillScopeCompilesTheSame(t *testing.T) {
+	for _, lang := range improvementLanguages {
+		t.Run(lang, func(t *testing.T) {
+			project := newImprovementProject(t, lang, "http://127.0.0.1:1")
+			path := project.lifecyclePath("skills_improvement")
+			writeE2EFile(t, path, renderSkillsImprovement(lang, skillsImprovementOptions{Runs: 2, Scope: agentir.ScopeUser}), 0o644)
+			doc, _ := project.start(t)
+			if got := doc.Runtime.Features[agentir.FeatureSkillsImprovement].Settings; !reflect.DeepEqual(got, map[string]any{"scope": "user"}) {
+				t.Errorf("settings: %v", got)
+			}
+			source := strings.NewReplacer("harnest.ScopeUser,", `"team",`, `"user",`, `"team",`).Replace(string(mustReadTestFile(t, path)))
+			writeE2EFile(t, path, source, 0o644)
+			if err := compileProjectForError(t, project.dir); err == nil || !strings.Contains(err.Error(), "scope: must be agent or user") {
+				t.Errorf("expected the unknown scope to be named, got %v", err)
+			}
+		})
+	}
+}
+
 // TestRepeatedWorkflowBecomesASkill follows the default steps from the first run to a skill the agent can load.
 func TestRepeatedWorkflowBecomesASkill(t *testing.T) {
 	for _, lang := range improvementLanguages {

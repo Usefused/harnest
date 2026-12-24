@@ -167,12 +167,19 @@ def register_skills_improvement(
     draft: Step | None = None,
     on_proposal: Step | None = None,
     approval: str = "person",
+    scope: str = "agent",
 ) -> None:
-    """Turn workflows that the agent repeats into skill drafts. approval is "person", "evaluated" or "automatic"."""
+    """Turn workflows that the agent repeats into skill drafts. approval is "person", "evaluated" or "automatic".
+
+    scope is "agent" to share skills with everyone, or "user" to keep those of each signed-in user separate.
+    """
     _register_feature(
         "skills_improvement",
-        # The default stays implicit so every SDK compiles the same project to the same document.
-        {"approval": approval if approval != "person" else None},
+        # The defaults stay implicit so every SDK compiles the same project to the same document.
+        {
+            "approval": approval if approval != "person" else None,
+            "scope": scope if scope != "agent" else None,
+        },
         {
             "capture": capture or capture_workflow,
             "decide": decide or decide_skill(),

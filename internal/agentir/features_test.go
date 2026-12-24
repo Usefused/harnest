@@ -69,6 +69,9 @@ func TestFeatureValidationNamesTheMistake(t *testing.T) {
 		"role":      {func(d *Document) { d.Runtime.ModelRoles.Small = "tiny" }, `unknown model "tiny"`},
 		"jev small": {func(d *Document) { d.Runtime.ModelRoles.Small = "decision" }, "only answers decisions"},
 		"jev agent": {func(d *Document) { d.Agents["demo"] = AgentSpec{Name: "demo", Model: "decision"} }, "must name a model"},
+		"scope": {func(d *Document) {
+			d.Runtime.Features[FeatureSkillsImprovement] = FeatureSpec{Settings: map[string]any{"scope": "team"}}
+		}, "settings.scope: must be agent or user"},
 		"tls": {func(d *Document) {
 			m := d.Models["small"]
 			m.TLS = &ModelTLSSpec{CertFile: "client.pem"}

@@ -139,13 +139,47 @@ func resolveDynamicCronManager(holder *nativeRuntimeHolder) dynamicCronManager {
 	return mgr
 }
 
-// liveSkillReview returns the running agent's learned skills, or nil when the feature is off.
-func liveSkillReview(holder *nativeRuntimeHolder) *skills.SkillReview {
+// liveSkillLearning returns the running agent's learned skills. It answers with 503 when the feature is off.
+func liveSkillLearning(holder *nativeRuntimeHolder, w http.ResponseWriter) (*skills.LearningStore, bool) {
 	rt := holder.get()
-	if rt == nil {
-		return nil
+	if rt == nil || rt.Runtime == nil || rt.SkillLearning == nil {
+		writeJSONDetail(w, http.StatusServiceUnavailable, "skill learning review unavailable")
+		return nil, false
 	}
-	return rt.Runtime.SkillReview()
+	return rt.SkillLearning, true
+}
+
+// liveSkillReviews opens the catalogs of every user, or only of those that the query names. It answers failures itself.
+func liveSkillReviews(holder *nativeRuntimeHolder, w http.ResponseWriter, r *http.Request) ([]*skills.SkillReview, bool) {
+	learning, ok := liveSkillLearning(holder, w)
+	if !ok {
+		return nil, false
+	}
+	catalogs, err := learning.Catalogs(r.Context(), r.URL.Query()["user"]...)
+	if err != nil {
+		writeJSONDetail(w, http.StatusBadRequest, err.Error())
+		return nil, false
+	}
+	return catalogs, true
+}
+
+// liveSkillVersion opens the catalog that holds the version in the path. It answers failures itself.
+func liveSkillVersion(holder *nativeRuntimeHolder, w http.ResponseWriter, r *http.Request) (*skills.SkillReview, bool) {
+	catalogs, ok := liveSkillReviews(holder, w, r)
+	if !ok {
+		return nil, false
+	}
+	review, err := skills.FindVersion(r.Context(), catalogs, r.PathValue("id"))
+	if err != nil {
+		writeJSONDetail(w, http.StatusBadRequest, err.Error())
+		return nil, false
+	}
+	// Signal unknown candidate version IDs explicitly with HTTP 404.
+	if review == nil {
+		writeJSONDetail(w, http.StatusNotFound, "skill candidate not found")
+		return nil, false
+	}
+	return review, true
 }
 
 // buildDynamicCronRoutes mounts live dynamic-cron administration endpoints backed by work.Scheduler.
@@ -293,13 +327,11 @@ func buildSkillLearningRoutes(holder *nativeRuntimeHolder) []httpserver.CustomRo
 // handleListSkillCandidates lists skill candidates filtered by optional status query.
 func handleListSkillCandidates(holder *nativeRuntimeHolder) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		review := liveSkillReview(holder)
-		// Return 503 when the runtime or skill review store is unavailable.
-		if review == nil {
-			writeJSONDetail(w, http.StatusServiceUnavailable, "skill learning review unavailable")
+		catalogs, ok := liveSkillReviews(holder, w, r)
+		if !ok {
 			return
 		}
-		items, err := review.List(r.Context())
+		items, err := listLearnedSkills(r.Context(), catalogs)
 		if err != nil {
 			writeJSONDetail(w, http.StatusBadRequest, err.Error())
 			return
@@ -325,32 +357,34 @@ func filterSkillCandidatesByStatus(items []skills.SkillCandidate, status string)
 // handleGetSkillCandidate fetches a single skill candidate version by ID.
 func handleGetSkillCandidate(holder *nativeRuntimeHolder) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		review := liveSkillReview(holder)
-		if review == nil {
-			writeJSONDetail(w, http.StatusServiceUnavailable, "skill learning review unavailable")
+		review, ok := liveSkillVersion(holder, w, r)
+		if !ok {
 			return
 		}
-		cand, found, err := review.Get(r.Context(), r.PathValue("id"))
+		cand, _, err := review.Get(r.Context(), r.PathValue("id"))
 		if err != nil {
 			writeJSONDetail(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		// Signal unknown candidate version IDs explicitly with HTTP 404.
-		if !found {
-			writeJSONDetail(w, http.StatusNotFound, "skill candidate not found")
 			return
 		}
 		writeJSONResponse(w, http.StatusOK, cand)
 	}
 }
 
-// handleProposeSkillCandidate drafts a new learned skill candidate for review.
+// handleProposeSkillCandidate drafts a new learned skill candidate for review, for everyone or for the user in the query.
 func handleProposeSkillCandidate(holder *nativeRuntimeHolder) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		review := liveSkillReview(holder)
-		if review == nil {
-			writeJSONDetail(w, http.StatusServiceUnavailable, "skill learning review unavailable")
+		learning, ok := liveSkillLearning(holder, w)
+		if !ok {
 			return
+		}
+		review := learning.Review()
+		if user := r.URL.Query().Get("user"); user != "" {
+			review = learning.ReviewFor(user)
+			// Storing it for everyone instead would release it to the wrong people.
+			if review == nil || review.Owner().User == "" {
+				writeJSONDetail(w, http.StatusBadRequest, "this agent keeps no separate skills for that user")
+				return
+			}
 		}
 		var body skills.SkillCandidate
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -369,9 +403,8 @@ func handleProposeSkillCandidate(holder *nativeRuntimeHolder) http.HandlerFunc {
 // handleEvaluateSkillCandidate runs paired baseline-vs-assisted evaluation on one candidate version.
 func handleEvaluateSkillCandidate(holder *nativeRuntimeHolder) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		review := liveSkillReview(holder)
-		if review == nil {
-			writeJSONDetail(w, http.StatusServiceUnavailable, "skill learning review unavailable")
+		review, ok := liveSkillVersion(holder, w, r)
+		if !ok {
 			return
 		}
 		var body skillEvaluateBody
@@ -402,12 +435,11 @@ func handleEvaluateSkillCandidate(holder *nativeRuntimeHolder) http.HandlerFunc 
 // handleSkillCandidateAction executes approve, reject, rollback, or retire transitions on one candidate version.
 func handleSkillCandidateAction(holder *nativeRuntimeHolder, action skillAction) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		review := liveSkillReview(holder)
-		if review == nil {
-			writeJSONDetail(w, http.StatusServiceUnavailable, "skill learning review unavailable")
+		catalogs, ok := liveSkillReviews(holder, w, r)
+		if !ok {
 			return
 		}
-		cand, err := applySkillLearningAction(r.Context(), review, string(action), r.PathValue("id"))
+		cand, err := applySkillLearningAction(r.Context(), catalogs, string(action), r.PathValue("id"))
 		if err != nil {
 			writeJSONDetail(w, http.StatusBadRequest, err.Error())
 			return

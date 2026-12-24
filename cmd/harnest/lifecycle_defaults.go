@@ -71,12 +71,17 @@ type skillsImprovementOptions struct {
 	RequireOutcome bool
 	// Approval is empty for the default, a person's approval.
 	Approval string
+	// Scope is empty for the default, sharing skills with everyone.
+	Scope string
 }
 
 // renderSkillsImprovement returns the source of lifecycle/skills_improvement.
 func renderSkillsImprovement(language string, opts skillsImprovementOptions) string {
+	if opts.Scope == "" {
+		opts.Scope = agentir.ScopeAgent
+	}
 	return unitscaffold.Render("lifecycle/skills_improvement"+lifecycleTemplateSuffix(language), map[string]any{
-		"Runs": opts.Runs, "SameTools": opts.SameTools, "RequireOutcome": opts.RequireOutcome, "Approval": opts.Approval,
+		"Runs": opts.Runs, "SameTools": opts.SameTools, "RequireOutcome": opts.RequireOutcome, "Approval": opts.Approval, "Scope": opts.Scope,
 	})
 }
 

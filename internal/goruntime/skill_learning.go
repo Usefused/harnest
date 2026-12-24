@@ -36,6 +36,7 @@ func (r *Runtime) initSkillLearning(ctx context.Context, opts BuildOptions) erro
 	if mode, ok := spec.Settings["approval"].(string); ok {
 		learning.Approval = mode
 	}
+	learning.Scope, _ = spec.Settings["scope"].(string)
 	r.SkillLearning = skills.NewLearningStore(learning)
 	return nil
 }
@@ -83,12 +84,20 @@ func (r *Runtime) skillToolPermitted(tool string) bool {
 	return len(agent.MCP)+len(agent.Subagents)+len(agent.Sandboxes) > 0
 }
 
-// SkillReview opens the learned skills for review, or returns nil when the feature is off.
+// SkillReview opens the learned skills that everyone shares for review, or returns nil when the feature is off.
 func (r *Runtime) SkillReview() *skills.SkillReview {
 	if r == nil || !features.Skills || r.SkillLearning == nil {
 		return nil
 	}
 	return r.SkillLearning.Review()
+}
+
+// skillReviewFor opens the catalog that learns from a user's runs, or returns nil when there is none.
+func (r *Runtime) skillReviewFor(userID string) *skills.SkillReview {
+	if !features.Skills || r.SkillLearning == nil {
+		return nil
+	}
+	return r.SkillLearning.ReviewFor(userID)
 }
 
 // entryAgentSkills lists what the agent already has, so a covered workflow is not proposed again.
@@ -194,7 +203,8 @@ func (w *wiredCallbacks) SkillRecordOutcome(ctx context.Context, successful bool
 	return nil
 }
 
-// SkillPropose asks for a skill draft from the current run. It reports false when the feature is off or idle.
+// SkillPropose asks for a skill draft from the current run. It reports false when the feature is off or idle, or
+// when nothing is learned from the run's user.
 func (w *wiredCallbacks) SkillPropose(ctx context.Context, name, reason string) (bool, error) {
 	if ext, ok := w.custom.(contract.SkillLearningCallbacks); ok {
 		return ext.SkillPropose(ctx, name, reason)
@@ -204,7 +214,7 @@ func (w *wiredCallbacks) SkillPropose(ctx context.Context, name, reason string) 
 		return false, err
 	}
 	running, on := rt.learning()
-	if !on {
+	if !on || rt.skillReviewFor(contract.RunUserFromContext(ctx)) == nil {
 		return false, nil
 	}
 	runID, _ := contract.ActiveRunTrackerFromContext(ctx).Snapshot()

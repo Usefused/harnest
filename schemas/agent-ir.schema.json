@@ -1952,6 +1952,13 @@
                     "evaluated",
                     "automatic"
                   ]
+                },
+                "scope": {
+                  "type": "string",
+                  "enum": [
+                    "agent",
+                    "user"
+                  ]
                 }
               }
             },

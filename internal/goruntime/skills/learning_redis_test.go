@@ -23,9 +23,9 @@ func TestRedisHoldsLearnedSkills(t *testing.T) {
 			t.Fatal(err)
 		}
 		return db
-	}, func(db LearningPersistence, agent, id string, withheld bool) {
+	}, func(db LearningPersistence, owner LearningOwner, id string, withheld bool) {
 		client := db.(*RedisLearningPersistence).client
-		if err := client.HSet(context.Background(), redisSkillsKey+agent, redisFlagPrefix+id, strconv.FormatBool(withheld)).Err(); err != nil {
+		if err := client.HSet(context.Background(), redisOwnerKey(owner), redisFlagPrefix+id, strconv.FormatBool(withheld)).Err(); err != nil {
 			t.Fatal(err)
 		}
 	})

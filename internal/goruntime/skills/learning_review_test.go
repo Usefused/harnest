@@ -109,11 +109,11 @@ func TestSharedDatabase(t *testing.T) {
 	}
 	defer file.Close()
 	propose(t, NewLearningStore(LearningOptions{AgentName: "a", Approval: agentir.ApprovalEvaluated, Persistence: file}).Review(), "v1")
-	agents, err := file.Agents(ctx)
-	if err != nil || len(agents) != 1 {
-		t.Fatalf("agents=%v err=%v", agents, err)
+	owners, err := file.Owners(ctx)
+	if err != nil || len(owners) != 1 {
+		t.Fatalf("owners=%v err=%v", owners, err)
 	}
-	cli := NewLearningStore(LearningOptions{AgentName: agents[0], Persistence: file}).Review()
+	cli := NewLearningStore(LearningOptions{AgentName: owners[0].Agent, Persistence: file}).Review()
 	if _, err := cli.Approve(ctx, "v1"); err == nil {
 		t.Error("the project asks for an evaluation, so the CLI must too")
 	}

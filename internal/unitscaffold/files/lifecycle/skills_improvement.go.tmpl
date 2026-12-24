@@ -16,6 +16,13 @@ package lifecycle
 
 func init() {
 	harnest.RegisterSkillsImprovement(harnest.SkillsImprovementConfig{
+{{- if eq .Scope "user"}}
+		// Skills are separate for each signed-in user. ScopeAgent shares them with everyone.
+		Scope: harnest.ScopeUser,
+{{- else}}
+		// Everyone who uses the agent shares its skills. ScopeUser keeps them separate for each signed-in user.
+		Scope: harnest.ScopeAgent,
+{{- end}}
 		// Which finished runs count: every tool worked, and there were at least two.
 {{- if .RequireOutcome}}
 		// This project also needs a tool to mark the run as successful with ctx.Skills().RecordOutcome(true).

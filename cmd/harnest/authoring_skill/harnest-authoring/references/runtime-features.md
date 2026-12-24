@@ -64,6 +64,9 @@ drafts after each run. Deleting the file turns it off. It uses the models in
   in the sessions' database. No agent or subagent sees a draft while its
   `withheld` flag is set. Clear the flag in `harnest_learned_skills`, or run
   `harnest skills learning list`, then `approve VERSION`.
+- `Scope` is `agent` (everyone shares the skills) or `user` (each signed-in user
+  has their own, with their `user_id` in the row; needs `spec.auth`). Add
+  `--user` to the CLI when several users have the same version.
 
 ## Hooks and TLS
 

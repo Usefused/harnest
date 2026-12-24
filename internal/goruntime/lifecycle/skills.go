@@ -30,7 +30,8 @@ type SkillsConfig struct {
 	Sessions *Sessions
 	Small    *Model
 	Decider  contract.DecisionProvider
-	Review   *skills.SkillReview
+	// Review opens the catalog that learns from a user's runs. It returns nil when nothing is learned from them.
+	Review func(userID string) *skills.SkillReview
 	// Known lists what the agent can already do.
 	Known func(ctx context.Context) []ExistingSkill
 }
@@ -53,9 +54,13 @@ func NewSkills(cfg SkillsConfig) *Skills {
 	cfg.Steps.AddBuiltin("skills_improvement.draft", withInput(func(ctx context.Context, _ map[string]any, in DraftInput) (any, error) {
 		return draftSkill(ctx, cfg.Small, in)
 	}))
-	cfg.Steps.AddBuiltin("skills_improvement.on_proposal", withInput(func(ctx context.Context, _ map[string]any, p SkillProposal) (any, error) {
-		return nil, saveProposal(ctx, cfg.Review, p)
-	}))
+	cfg.Steps.AddBuiltin("skills_improvement.on_proposal", func(ctx context.Context, call Call, _ map[string]any, raw json.RawMessage) (any, error) {
+		var p SkillProposal
+		if err := decodeInput(raw, &p); err != nil {
+			return nil, err
+		}
+		return nil, saveProposal(ctx, cfg.Review(call.UserID()), p)
+	})
 	return &Skills{cfg: cfg}
 }
 
@@ -82,21 +87,26 @@ func (s *Skills) Learn(ctx context.Context, job Job) error {
 	if err != nil || run == nil {
 		return err
 	}
+	review := s.cfg.Review(call.UserID())
+	if review == nil {
+		return nil
+	}
+	ctx = contract.WithRunUser(ctx, call.UserID())
 	run.Outcome = job.Outcome
 	// The tool already decided, so capture and decide are skipped.
 	if job.SkillName != "" {
-		return s.draftRequested(ctx, call, *run, job)
+		return s.draftRequested(ctx, call, review, *run, job)
 	}
 	var flow *Workflow
 	if err := s.cfg.Steps.Run(ctx, "skills_improvement.capture", call, run, &flow); err != nil || flow == nil {
 		return err
 	}
-	return s.decide(ctx, call, ref, *flow)
+	return s.decide(ctx, call, review, ref, *flow)
 }
 
 // decide counts the workflow in its group and proposes a skill once the group is ready.
-func (s *Skills) decide(ctx context.Context, call Call, ref skills.WorkflowRun, flow Workflow) error {
-	groups, err := s.cfg.Review.Groups(ctx)
+func (s *Skills) decide(ctx context.Context, call Call, review *skills.SkillReview, ref skills.WorkflowRun, flow Workflow) error {
+	groups, err := review.Groups(ctx)
 	if err != nil {
 		return err
 	}
@@ -105,12 +115,12 @@ func (s *Skills) decide(ctx context.Context, call Call, ref skills.WorkflowRun, 
 	if err := s.cfg.Steps.Run(ctx, "skills_improvement.decide", call, in, &decision); err != nil || strings.TrimSpace(decision.Group) == "" {
 		return err
 	}
-	group, err := s.cfg.Review.AddRun(ctx, decision.Group, flow.Steps, ref)
+	group, err := review.AddRun(ctx, decision.Group, flow.Steps, ref)
 	// A group that already has a proposal is never drafted twice, whatever the step says.
 	if err != nil || !decision.Create || group.Status != skills.GroupOpen {
 		return err
 	}
-	return s.propose(ctx, call, group, decision.Reason, proposalID(s.cfg.Agent, group.Name, ""), false)
+	return s.propose(ctx, call, review, group, decision.Reason, proposalID(s.cfg.Agent, review.Owner().User, group.Name, ""), false)
 }
 
 // withoutRun hides the run itself from its group. The scheduler repeats failed jobs, and a run must not count as its own repetition.
@@ -124,22 +134,22 @@ func withoutRun(groups []skills.WorkflowGroup, runID string) []skills.WorkflowGr
 }
 
 // draftRequested handles a skill that a tool asked for by name.
-func (s *Skills) draftRequested(ctx context.Context, call Call, run WorkflowRun, job Job) error {
+func (s *Skills) draftRequested(ctx context.Context, call Call, review *skills.SkillReview, run WorkflowRun, job Job) error {
 	// The tool also reported that this run did not work.
 	if run.Outcome == OutcomeFailed {
 		return nil
 	}
 	ref := skills.WorkflowRun{RunID: run.RunID, SessionID: run.SessionID}
-	group, err := s.cfg.Review.AddRun(ctx, job.SkillName, workflowOf(run).Steps, ref)
+	group, err := review.AddRun(ctx, job.SkillName, workflowOf(run).Steps, ref)
 	if err != nil {
 		return err
 	}
-	return s.propose(ctx, call, group, job.SkillReason, proposalID(s.cfg.Agent, group.Name, run.RunID), true)
+	return s.propose(ctx, call, review, group, job.SkillReason, proposalID(s.cfg.Agent, review.Owner().User, group.Name, run.RunID), true)
 }
 
 // propose drafts the skill and hands it to the last step. The group is closed only after both steps worked.
-func (s *Skills) propose(ctx context.Context, call Call, group skills.WorkflowGroup, reason, id string, requested bool) error {
-	runs, err := s.recentRuns(ctx, group)
+func (s *Skills) propose(ctx context.Context, call Call, review *skills.SkillReview, group skills.WorkflowGroup, reason, id string, requested bool) error {
+	runs, err := s.recentRuns(ctx, review.Owner().User, group)
 	if err != nil {
 		return err
 	}
@@ -150,7 +160,7 @@ func (s *Skills) propose(ctx context.Context, call Call, group skills.WorkflowGr
 	if strings.TrimSpace(draft.Name) == "" || strings.TrimSpace(draft.Instructions) == "" {
 		return errors.New("the draft step returned a skill without a name or instructions")
 	}
-	proposal := SkillProposal{ID: id, SkillDraft: *draft, Group: group.Name, Reason: reason, Tools: []string{}, Runs: []string{}, Requested: requested}
+	proposal := SkillProposal{ID: id, UserID: review.Owner().User, SkillDraft: *draft, Group: group.Name, Reason: reason, Tools: []string{}, Runs: []string{}, Requested: requested}
 	for _, step := range group.Steps {
 		proposal.Tools = append(proposal.Tools, step...)
 	}
@@ -160,18 +170,19 @@ func (s *Skills) propose(ctx context.Context, call Call, group skills.WorkflowGr
 	if err := s.cfg.Steps.Run(ctx, "skills_improvement.on_proposal", call, proposal, nil); err != nil {
 		return err
 	}
-	return s.cfg.Review.MarkProposed(ctx, group.Name, id)
+	return review.MarkProposed(ctx, group.Name, id)
 }
 
-// recentRuns loads the group's latest runs. Runs whose session was deleted are left out.
-func (s *Skills) recentRuns(ctx context.Context, group skills.WorkflowGroup) ([]WorkflowRun, error) {
+// recentRuns loads the group's latest runs. Runs whose session was deleted are left out, and so are runs of other
+// people when the group belongs to one user.
+func (s *Skills) recentRuns(ctx context.Context, user string, group skills.WorkflowGroup) ([]WorkflowRun, error) {
 	runs := []WorkflowRun{}
 	for _, member := range group.Runs[max(0, len(group.Runs)-maxDraftRuns):] {
 		run, _, err := s.load(ctx, member)
 		if err != nil {
 			return nil, err
 		}
-		if run != nil {
+		if run != nil && (user == "" || run.UserID == user) {
 			runs = append(runs, *run)
 		}
 	}
@@ -401,6 +412,9 @@ func trimForDraft(in DraftInput) map[string]any {
 
 // saveProposal stores the draft for `harnest skills learning approve`.
 func saveProposal(ctx context.Context, review *skills.SkillReview, p SkillProposal) error {
+	if review == nil {
+		return errors.New("skills are separate for each user, and this caller is not signed in")
+	}
 	_, err := review.ProposeDraft(ctx, skills.SkillCandidate{
 		Version:      p.ID,
 		Name:         p.Name,

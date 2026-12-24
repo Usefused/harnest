@@ -27,15 +27,15 @@ func TestSQLiteHoldsLearnedSkills(t *testing.T) {
 }
 
 // setFlag changes a skill's withheld flag the way a person would, without Harnest.
-type setFlag func(db LearningPersistence, agent, id string, withheld bool)
+type setFlag func(db LearningPersistence, owner LearningOwner, id string, withheld bool)
 
 // sqlFlag writes the column directly.
 func sqlFlag(t *testing.T) setFlag {
-	return func(db LearningPersistence, agent, id string, withheld bool) {
+	return func(db LearningPersistence, owner LearningOwner, id string, withheld bool) {
 		t.Helper()
 		ctx := context.Background()
 		err := db.(*SQLLearningPersistence).db.transaction(ctx, func(tx skillTx) error {
-			count, err := tx.exec(ctx, "UPDATE harnest_learned_skills SET withheld = ? WHERE agent = ? AND id = ?", withheld, agent, id)
+			count, err := tx.exec(ctx, "UPDATE harnest_learned_skills SET withheld = ? WHERE agent = ? AND user_id = ? AND id = ?", withheld, owner.Agent, owner.User, id)
 			if err == nil && count != 1 {
 				return fmt.Errorf("%d rows for %s", count, id)
 			}
@@ -68,6 +68,7 @@ func checkLearningDatabase(t *testing.T, open func() LearningPersistence, set se
 	// New names let the test run again on a server that keeps its data.
 	run := fmt.Sprint(time.Now().UnixNano())
 	shop, busy := "shop-"+run, "busy-"+run
+	everyone := LearningOwner{Agent: shop}
 	server := NewLearningStore(LearningOptions{AgentName: shop, Approval: agentir.ApprovalPerson, Persistence: db}).Review()
 	other := NewLearningStore(LearningOptions{AgentName: "other-" + run, Persistence: open()}).Review()
 	propose(t, server, "v1")
@@ -79,28 +80,64 @@ func checkLearningDatabase(t *testing.T, open func() LearningPersistence, set se
 		}
 	}
 	expect("after drafting")
-	set(db, shop, "v1", false)
+	set(db, everyone, "v1", false)
 	expect("after clearing the flag", "refund@v1")
 	// Later work must keep what the person decided.
 	if _, err := server.AddRun(ctx, "refunds", [][]string{{"find"}}, WorkflowRun{RunID: "r1", SessionID: "s"}); err != nil {
 		t.Fatal(err)
 	}
 	expect("after another write", "refund@v1")
-	set(db, shop, "v1", true)
+	set(db, everyone, "v1", true)
 	expect("after setting the flag again")
 	if _, err := NewLearningStore(LearningOptions{AgentName: shop, Persistence: open()}).Review().Approve(ctx, "v2"); err != nil {
 		t.Fatal(err)
 	}
 	expect("after approving from another process", "refund@v2")
-	set(db, shop, "v1", false)
+	set(db, everyone, "v1", false)
 	expect("after releasing the other version", "refund@v1")
 	if items, err := other.List(ctx); err != nil || len(items) != 0 {
 		t.Fatalf("another agent sees %v %v", items, err)
 	}
-	if agents, err := db.Agents(ctx); err != nil || !slices.Contains(agents, shop) {
-		t.Fatalf("agents: %v %v", agents, err)
+	if owners, err := db.Owners(ctx); err != nil || !slices.Contains(owners, everyone) {
+		t.Fatalf("owners: %v %v", owners, err)
 	}
+	checkUserCatalogs(t, open, set, run)
 	checkConcurrentRuns(t, open, busy)
+}
+
+// checkUserCatalogs keeps the same version for owners whose names could be confused, and releases it to one of them.
+func checkUserCatalogs(t *testing.T, open func() LearningPersistence, set setFlag, run string) {
+	t.Helper()
+	ctx, db := context.Background(), open()
+	owners := []LearningOwner{
+		{Agent: "x-" + run}, {Agent: "x-" + run, User: "ana"}, {Agent: "x-" + run, User: "Ana"}, {Agent: "x-" + run, User: "ana%3A*"},
+		{Agent: "x-" + run, User: "b:ana"}, {Agent: "x-" + run + ":b", User: "ana"}, {Agent: "x-" + run + ":ana"},
+	}
+	review := func(owner LearningOwner) *SkillReview {
+		store := NewLearningStore(LearningOptions{AgentName: owner.Agent, Scope: agentir.ScopeUser, Persistence: open()})
+		if owner.User == "" {
+			return store.Review()
+		}
+		return store.ReviewFor(owner.User)
+	}
+	for _, owner := range owners {
+		propose(t, review(owner), "v1")
+	}
+	for released, owner := range owners {
+		set(db, owner, "v1", false)
+		seeing := slices.DeleteFunc(slices.Clone(owners), func(other LearningOwner) bool { return len(offered(t, review(other))) == 0 })
+		if !slices.Equal(seeing, owners[:released+1]) {
+			t.Fatalf("after releasing %+v, these see a skill: %+v", owner, seeing)
+		}
+	}
+	stored, err := db.Owners(ctx)
+	if missing := slices.DeleteFunc(slices.Clone(owners), func(owner LearningOwner) bool { return slices.Contains(stored, owner) }); err != nil || len(missing) != 0 {
+		t.Fatalf("not listed: %+v %v", missing, err)
+	}
+	catalogs, err := NewLearningStore(LearningOptions{AgentName: "x-" + run, Persistence: db}).Catalogs(ctx)
+	if err != nil || len(catalogs) != 5 {
+		t.Fatalf("a reviewer must see every user of the agent and no other agent: %d %v", len(catalogs), err)
+	}
 }
 
 // checkConcurrentRuns lets two processes count runs at once. Neither may lose the other's.
@@ -130,10 +167,10 @@ func checkConcurrentRuns(t *testing.T, open func() LearningPersistence, agent st
 // TestMemoryFollowsTheSameRules keeps projects without a database consistent with the others.
 func TestMemoryFollowsTheSameRules(t *testing.T) {
 	memory := NewMemoryLearningPersistence()
-	checkLearningDatabase(t, func() LearningPersistence { return memory }, func(_ LearningPersistence, agent, id string, withheld bool) {
+	checkLearningDatabase(t, func() LearningPersistence { return memory }, func(_ LearningPersistence, owner LearningOwner, id string, withheld bool) {
 		memory.mu.Lock()
 		defer memory.mu.Unlock()
-		memory.records[agent].Withheld[id] = withheld
+		memory.records[owner].Withheld[id] = withheld
 	})
 }
 
@@ -147,7 +184,7 @@ func TestReleasedSkillsFollowTheProjectsRules(t *testing.T) {
 		opts.Persistence = memory
 		review := NewLearningStore(opts).Review()
 		propose(t, review, "v1")
-		memory.records[opts.AgentName].Withheld["v1"] = false
+		memory.records[LearningOwner{Agent: opts.AgentName}].Withheld["v1"] = false
 		if got := offered(t, review); len(got) != 0 {
 			t.Errorf("%s: the agent sees %v", name, got)
 		}

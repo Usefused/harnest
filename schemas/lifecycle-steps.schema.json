@@ -511,6 +511,10 @@
               "type": "string",
               "description": "A retry repeats the same ID."
             },
+            "user_id": {
+              "type": "string",
+              "description": "The only user the skill is for. Missing when everyone shares the agent's skills."
+            },
             "name": {
               "type": "string"
             },

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/skills"
 )
 
@@ -297,6 +298,35 @@ func TestSkillsLearningCLIReviewLifecycle(t *testing.T) {
 	writeE2EFile(t, config, strings.Replace(string(mustReadTestFile(t, config)), "    skills:\n      kind: sqlite\n", "", 1), 0o644)
 	if _, _, err := executeForTest(t, defaultSystem(), "skills", "learning", "list", "--project", project); err == nil || !strings.Contains(err.Error(), "spec.storage.skills") {
 		t.Fatalf("expected advice about the missing database, got %v", err)
+	}
+}
+
+// TestSkillsLearningCLIChoosesUsers covers a version that two users have, and skills of one user alone.
+func TestSkillsLearningCLIChoosesUsers(t *testing.T) {
+	project := initProjectForTest(t, "demo")
+	persist, err := skills.NewSQLiteLearningPersistence(context.Background(), filepath.Join(project, skills.DefaultSkillsPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer persist.Close()
+	store := skills.NewLearningStore(skills.LearningOptions{AgentName: "demo", Scope: agentir.ScopeUser, Persistence: persist})
+	seedLearningCandidatesForCLI(t, store.Review())
+	seedLearningCandidatesForCLI(t, store.ReviewFor("ana"))
+	for _, tc := range []struct {
+		flags       []string
+		all, forAna int
+	}{{nil, 6, 3}, {[]string{"--user", "ana"}, 3, 3}, {[]string{"--user", ""}, 3, 0}, {[]string{"--user", "ben"}, 0, 0}} {
+		out, _, err := executeForTest(t, defaultSystem(), append([]string{"skills", "learning", "list", "--project", project}, tc.flags...)...)
+		if err != nil || strings.Count(out, `"version"`) != tc.all || strings.Count(out, `"user_id": "ana"`) != tc.forAna {
+			t.Errorf("%v: %v\n%s", tc.flags, err, out)
+		}
+	}
+	if _, _, err := executeForTest(t, defaultSystem(), "skills", "learning", "approve", "v1", "--project", project); err == nil || !strings.Contains(err.Error(), "choose one user") {
+		t.Errorf("approving for an unnamed user must be refused, got %v", err)
+	}
+	assertCLILearningTransition(t, []string{"--project", project, "--user", "ana"}, "approve", "v1", skills.CandidateActive)
+	if item, _, err := store.Review().Get(context.Background(), "v1"); err != nil || item.Status != skills.CandidateDraft {
+		t.Errorf("the shared skill was released too: %+v %v", item, err)
 	}
 }
 

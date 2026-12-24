@@ -28,6 +28,7 @@ const (
 	e2eFact    = "prefers green buttons"
 	e2eSummary = "SUMMARY-OF-OLDER-MESSAGES"
 	e2eTask    = "please refund the order"
+	e2eLoad    = "please load the skill "
 )
 
 // e2eModels is one server that plays the agent's, the small and the decision model.
@@ -113,6 +114,13 @@ func writeAgentAnswer(w http.ResponseWriter, messages []map[string]any, declared
 		case "tool":
 			results++
 		}
+	}
+	// The user names a skill and a version, the way a model would after seeing or guessing them.
+	if _, wanted, found := strings.Cut(last, e2eLoad); found && results == 0 {
+		words := strings.Fields(strings.Trim(wanted, `"`))
+		raw, _ := json.Marshal(map[string]string{"skill_name": words[0], "version": strings.Join(words[1:], "")})
+		writeOpenAIToolCallReply(w, "load_skill", string(raw), stream)
+		return
 	}
 	tools := []string{"lookup_order", "issue_refund"}
 	if strings.Contains(last, e2eTask) && results < len(tools) {
@@ -407,6 +415,7 @@ func TestLifecycleFeaturesE2E(t *testing.T) {
 			t.Run("default steps", func(t *testing.T) { runDefaultStepsE2E(t, harnest, language) })
 			t.Run("own steps", func(t *testing.T) { runOwnStepsE2E(t, harnest, language) })
 			t.Run("off and idle", func(t *testing.T) { runOffAndIdleE2E(t, harnest, language) })
+			t.Run("skills of one user", func(t *testing.T) { runSkillScopeE2E(t, harnest, language) })
 		})
 	}
 	t.Run("compiled agent", func(t *testing.T) { runCompiledAgentE2E(t, harnest) })

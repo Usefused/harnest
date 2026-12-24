@@ -73,6 +73,14 @@ const (
 	ApprovalAutomatic = "automatic"
 )
 
+// Who shares learned skills.
+const (
+	// ScopeAgent gives every learned skill to everyone who uses the agent.
+	ScopeAgent = "agent"
+	// ScopeUser keeps the learned skills of each signed-in user separate.
+	ScopeUser = "user"
+)
+
 // BuiltinSameToolSequence groups runs by the order of their tools, which needs no model.
 const BuiltinSameToolSequence = "same_tool_sequence"
 
@@ -153,7 +161,7 @@ var featureDefinitions = []FeatureDefinition{
 	},
 	{
 		Name:     FeatureSkillsImprovement,
-		Settings: map[string]settingCheck{"approval": checkApproval},
+		Settings: map[string]settingCheck{"approval": checkApproval, "scope": checkScope},
 		Steps: []StepDefinition{
 			{Name: "capture", Builtin: "capture_workflow"},
 			{Name: "decide", Builtin: "decide_skill", Role: RoleDecision, With: map[string]settingCheck{"runs": checkWhole},
@@ -395,6 +403,14 @@ func checkApproval(value any) error {
 	default:
 		return fmt.Errorf("must be %s, %s or %s", ApprovalPerson, ApprovalEvaluated, ApprovalAutomatic)
 	}
+}
+
+// checkScope requires one of the known scopes.
+func checkScope(value any) error {
+	if value != ScopeAgent && value != ScopeUser {
+		return fmt.Errorf("must be %s or %s", ScopeAgent, ScopeUser)
+	}
+	return nil
 }
 
 // checkPositive requires a number above zero.

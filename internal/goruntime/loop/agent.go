@@ -36,6 +36,7 @@ func (a *Agent) Run(ctx context.Context, req contract.RunRequest, emit contract.
 	// Attach a turn-scoped ActiveRunTracker and session ID so callbacks enforce scoping and auditing.
 	spanCtx = contract.WithActiveRunTracker(spanCtx, &contract.ActiveRunTracker{InvocationID: req.RunID})
 	spanCtx = contract.WithSessionID(spanCtx, req.SessionID)
+	spanCtx = contract.WithRunUser(spanCtx, req.Principal.UserID)
 	defer a.revokeSessionCredentialsOnDone(spanCtx, req.SessionID)
 
 	// Enforce permissions and input schema before loading session state or invoking hooks.
@@ -189,6 +190,7 @@ func (a *Agent) Resume(ctx context.Context, req contract.ResumeRequest, emit con
 	if err != nil {
 		return newFailedResult("resume_invalid", err.Error(), nil), err
 	}
+	ctx = contract.WithRunUser(ctx, firstNonEmpty(req.Principal.UserID, cp.UserID))
 	st, err := a.restoreTurnState(ctx, cp, req, emit)
 	// Abort resume cleanly if strict skill selection fails while rebuilding instructions.
 	if err != nil {
@@ -900,9 +902,11 @@ func (a *Agent) loadCheckpoint(ctx context.Context, req contract.ResumeRequest) 
 	if cp.CSVAsset != "" && (cp.CSVAsset != authorizedCSV || cp.UserID != req.Principal.UserID) {
 		return checkpointState{}, fmt.Errorf("CSV approval does not match the stored request")
 	}
-	cp.base = base
+	// Only the server's own checkpoint says whose run this is. A caller could write any user into its copy.
+	cp.base, cp.UserID = base, ""
 	// Keep session changes made while the original call was waiting for approval.
 	if stored {
+		cp.UserID, _ = base.Checkpoint.State["user_id"].(string)
 		cp.Transcript, cp.State, cp.ServerState, cp.Metadata = base.Messages, base.State, base.ServerState, base.Metadata
 	}
 	return cp, nil

@@ -710,6 +710,8 @@ export interface SkillDraft {
 /** A draft with the runs behind it. onProposal may run twice, so write by id. */
 export interface SkillProposal extends SkillDraft {
   id: string;
+  /** The only user the skill is for. Missing when everyone shares the agent's skills. */
+  user_id?: string;
   group: string;
   reason?: string;
   tools: string[];
@@ -760,6 +762,8 @@ export function registerEvalsImprovement(options?: {
 export function registerSkillsImprovement(options?: {
   /** "person" is the default. */
   approval?: "person" | "evaluated" | "automatic";
+  /** "agent" is the default and shares skills with everyone. "user" keeps those of each signed-in user separate. */
+  scope?: "agent" | "user";
   capture?: LifecycleStep<WorkflowRun, Workflow | null | undefined> | string;
   decide?: LifecycleStep<DecideInput, SkillDecision> | string;
   draft?: LifecycleStep<DraftInput, SkillDraft | null | undefined> | string;
