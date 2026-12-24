@@ -1,0 +1,22 @@
+// Connections for background work. They are separate from the agent's own model and never fall back to it.
+import { model, registerDecisionModel, registerSmallModel } from "@harnest/unit";
+
+// Small model: writes text, such as skill drafts. Set SMALL_MODEL to switch it on.
+registerSmallModel(
+  model({
+    name: "small",
+    modelEnv: "SMALL_MODEL",
+    baseUrlEnv: "SMALL_MODEL_BASE_URL",
+    apiKeyEnv: "SMALL_MODEL_API_KEY",
+  }),
+);
+
+// Decision model: compares and judges. Set DECISION_MODEL to switch it on.
+registerDecisionModel(
+  model({
+    name: "decision",
+    modelEnv: "DECISION_MODEL",
+    baseUrlEnv: "DECISION_MODEL_BASE_URL",
+    apiKeyEnv: "DECISION_MODEL_API_KEY",
+  }),
+);

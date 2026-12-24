@@ -525,23 +525,18 @@ func assertAssetLeaseLifecycleOnTurn(t *testing.T, rt *Runtime) {
 	}
 }
 
-// TestWave5BSkillLearningPersistenceOverlapAndSelector verifies durable JSON persistence, overlap tracking, and MaxCandidates=30.
-func TestWave5BSkillLearningPersistenceOverlapAndSelector(t *testing.T) {
+// TestSkillLearningPersistenceAndSelector verifies durable JSON persistence and MaxCandidates=30.
+func TestSkillLearningPersistenceAndSelector(t *testing.T) {
 	dir := t.TempDir()
-	minCount := 1
 	maxSkills := 2
 	doc := newExtensionTestDoc(nil)
-	doc.Runtime.Learning = &agentir.LearningRuntimeSpec{
-		SkillsEnabled:   true,
-		Scope:           skills.ScopeAgent,
-		MinPatternCount: &minCount,
-	}
+	doc.Runtime.Features = map[string]agentir.FeatureSpec{agentir.FeatureSkillsImprovement: {}}
 	agentSpec := doc.Agents["main"]
 	agentSpec.SkillSelection = &agentir.SkillSelectionSpec{Mode: "decision", MaxSkills: &maxSkills}
 	doc.Agents["main"] = agentSpec
 
 	rt, err := Build(context.Background(), doc, dir, BuildOptions{
-		SkillLearningStorageDir:         dir,
+		SkillLearningPersistencePath:    filepath.Join(dir, "learning_skills.json"),
 		SkillSelectionInstructions:      "rank carefully",
 		SkillSelectionTimeout:           3 * time.Second,
 		SkillSelectionFallbackToKeyword: true,
@@ -552,7 +547,6 @@ func TestWave5BSkillLearningPersistenceOverlapAndSelector(t *testing.T) {
 	}
 	defer rt.Close()
 	assertSkillSelectorAndPersistence(t, rt, dir)
-	assertObservationTrackerOverlap(t)
 }
 
 // assertSkillSelectorAndPersistence verifies DecisionSkillSelector defaults and JSONFileLearningPersistence writes.
@@ -562,26 +556,13 @@ func assertSkillSelectorAndPersistence(t *testing.T, rt *Runtime, dir string) {
 	if !ok || ds.MaxCandidates != 30 || ds.Instructions != "rank carefully" || ds.Timeout != 3*time.Second || !ds.FallbackToKeyword {
 		t.Fatalf("unexpected DecisionSkillSelector config: %+v (ok=%v)", ds, ok)
 	}
-	if _, err := rt.SkillReviewPropose(context.Background(), "", skills.SkillCandidate{
+	if _, err := rt.SkillReview().ProposeDraft(context.Background(), skills.SkillCandidate{
 		Name: "persisted-skill", Tools: []string{"search"}, Instructions: "do x",
 	}); err != nil {
-		t.Fatalf("SkillReviewPropose failed: %v", err)
+		t.Fatalf("ProposeDraft failed: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "learning_skills.json")); err != nil {
 		t.Fatalf("expected durable learning_skills.json on disk: %v", err)
-	}
-}
-
-// assertObservationTrackerOverlap verifies overlapping tool calls and is_error flags are captured.
-func assertObservationTrackerOverlap(t *testing.T) {
-	t.Helper()
-	tr := newObservationTracker()
-	tr.record(contract.StreamEvent{Type: "tool.call", Data: map[string]any{"call_id": "c1", "name": "a"}})
-	tr.record(contract.StreamEvent{Type: "tool.call", Data: map[string]any{"call_id": "c2", "name": "b"}})
-	tr.record(contract.StreamEvent{Type: "tool.result", Data: map[string]any{"call_id": "c1", "is_error": true}})
-	tools, toolErr, overlap := tr.snapshot()
-	if len(tools) != 2 || !toolErr || !overlap {
-		t.Fatalf("unexpected tracker snapshot: tools=%v toolErr=%v overlap=%v", tools, toolErr, overlap)
 	}
 }
 

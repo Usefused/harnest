@@ -26,6 +26,7 @@ import (
 	"harnest.dev/harnest/internal/goruntime/feedback"
 	"harnest.dev/harnest/internal/goruntime/graph"
 	"harnest.dev/harnest/internal/goruntime/httpserver"
+	"harnest.dev/harnest/internal/goruntime/improvement"
 	"harnest.dev/harnest/internal/goruntime/llm"
 	"harnest.dev/harnest/internal/goruntime/loop"
 	"harnest.dev/harnest/internal/goruntime/remotea2a"
@@ -102,7 +103,6 @@ type BuildOptions struct {
 	SkillSources                    map[string]contract.SkillSource
 	SkillRanker                     skills.LLMRanker
 	SkillLearningPersistencePath    string
-	SkillLearningStorageDir         string
 	SkillSelectionInstructions      string
 	SkillSelectionMaxCandidates     int
 	SkillSelectionTimeout           time.Duration
@@ -156,6 +156,8 @@ type Runtime struct {
 	SkillSelector        skills.Selector
 	SkillRanker          skills.LLMRanker
 	SkillLearning        *skills.LearningStore
+	improvement          *improvement.Worker
+	backgroundLLM        llm.Client
 	Extensions           *ExtensionManager
 	MCPClients           map[string]mcpClient
 	Tools                map[string]contract.ToolExecutor
@@ -248,6 +250,7 @@ func (r *Runtime) assemble(ctx context.Context, opts BuildOptions) error {
 	if err := r.selectEntrypoint(); err != nil {
 		return err
 	}
+	r.startSkillsImprovement(opts, r.backgroundLLM)
 	return r.initServer(opts)
 }
 
@@ -271,11 +274,9 @@ func (r *Runtime) initCoreSubsystems(opts BuildOptions) error {
 	if !features.Skills {
 		return nil
 	}
-	ls, err := r.initLearningStore(opts)
-	if err != nil {
-		return fmt.Errorf("init learning store: %w", err)
+	if err := r.initSkillLearning(opts); err != nil {
+		return err
 	}
-	r.SkillLearning = ls
 	return r.initSkills(opts)
 }
 
@@ -596,6 +597,8 @@ func (r *Runtime) Close() error {
 		return nil
 	}
 	var firstErr error
+	// Finish background steps first, while the stores and units they use are still open.
+	firstErr = r.closeSkillsImprovement(firstErr)
 	firstErr = closeAny(r.Work, firstErr)
 	firstErr = closeAny(r.Telemetry, firstErr)
 	for _, client := range r.MCPClients {
@@ -676,7 +679,7 @@ func closeClosableTools(tools map[string]contract.ToolExecutor, firstErr error) 
 // initSkills loads progressive-disclosure skill metadata when static, dynamic, or learned skills are enabled.
 func (r *Runtime) initSkills(opts BuildOptions) error {
 	// Skip loader initialization when neither static bundle skills, dynamic sources, nor learning are active.
-	if len(r.Document.Skills) == 0 && len(opts.SkillSources) == 0 && !learningSkillsEnabled(r.Document.Runtime.Learning) {
+	if len(r.Document.Skills) == 0 && len(opts.SkillSources) == 0 && r.SkillLearning == nil {
 		return nil
 	}
 	// Enforce PermissionPolicy.AllowRead on local skill paths before loading SKILL.md files.
@@ -689,9 +692,9 @@ func (r *Runtime) initSkills(opts BuildOptions) error {
 	}
 	r.Skills = loader
 	r.registerOptionSkillSources(opts.SkillSources)
-	// Mount live learned skill catalogs when agent-wide skill learning is enabled.
-	if learningSkillsEnabled(r.Document.Runtime.Learning) && r.SkillLearning != nil && r.learningScope() == skills.ScopeAgent {
-		_, _ = r.SkillLearning.ActivateOnLoader(r.Skills, r.defaultLearningSubject())
+	// Approved skills are read live, so an approval takes effect on the next turn.
+	if r.SkillLearning != nil {
+		r.SkillLearning.ActivateOnLoader(r.Skills)
 	}
 	r.SkillSelector = r.resolveDefaultSkillSelector()
 	return nil
@@ -1032,6 +1035,7 @@ func (r *Runtime) initAgents(opts BuildOptions) error {
 	if llmClient == nil {
 		llmClient = llm.NewHTTPClient(wrapHTTPClientWithURLPolicy(opts.HTTPClient, r.outboundURLChecker()))
 	}
+	r.backgroundLLM = llmClient
 	building := make(map[string]bool)
 	for id := range r.Document.Agents {
 		if _, err := r.buildAgentRecursive(id, llmClient, opts, building); err != nil {
@@ -1116,9 +1120,8 @@ func (r *Runtime) buildAgentRecursive(id string, llmClient llm.Client, opts Buil
 	if err != nil {
 		return nil, err
 	}
-	runnable := r.wrapWithLearningObserver(id, spec, agent)
-	// Always wrap with agentContextRunnable so WithAgentName enforces per-agent sandbox grants even when learning is off.
-	runnable = wrapWithAgentContext(firstNonEmptyStr(spec.Name, id), runnable)
+	// Always wrap with agentContextRunnable so WithAgentName enforces per-agent sandbox grants.
+	runnable := wrapWithAgentContext(firstNonEmptyStr(spec.Name, id), agent)
 	r.Agents[id] = runnable
 	return runnable, nil
 }
@@ -1484,6 +1487,12 @@ func (t *toolHookExecutor) RunPhase(ctx context.Context, req contract.HookReques
 		return contract.HookResponse{Error: res.Error}, nil
 	}
 	return decodeFullHookResponse(res.Output), nil
+}
+
+// ExecuteStep runs the hook as one step of a feature, without the lifecycle hook envelope.
+func (t *toolHookExecutor) ExecuteStep(ctx context.Context, call contract.ToolCallRequest) (contract.ToolCallResult, error) {
+	call.Name = t.name
+	return t.exec.Execute(ctx, call)
 }
 
 // derefStr returns the dereferenced string or empty string when ptr is nil.

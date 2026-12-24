@@ -1,0 +1,39 @@
+// Turns workflows the agent keeps repeating into skills. Delete this file to turn it off, including skills it already learned.
+//
+// The steps run after the user has their answer. Drafts wait in .harnest/learning until someone runs
+// `harnest skills learning approve`. Swap any step for your own function, or name another file in lifecycle/,
+// in any language, with harnest.HookUnit("file_name").
+package lifecycle
+
+import "github.com/usefused/harnest/sdk/go/harnest"
+
+func init() {
+	harnest.RegisterSkillsImprovement(harnest.SkillsImprovementConfig{
+		// Which finished runs count: every tool worked, and there were at least two.
+{{- if .RequireOutcome}}
+		// This project also needs a tool to mark the run as successful with ctx.Skills().RecordOutcome(true).
+		Capture: harnest.CaptureFunc(func(ctx *harnest.Ctx, run harnest.FinishedRun) (*harnest.Workflow, error) {
+			if run.Outcome != "succeeded" {
+				return nil, nil
+			}
+			return harnest.CaptureWorkflow.Run(ctx, run)
+		}),
+{{- else}}
+		Capture: harnest.CaptureWorkflow,
+{{- end}}
+{{- if .SameTools}}
+		// {{.Runs}} runs with the same tools in the same order. DecideSkill({{.Runs}}) also spots similar work, using the decision model.
+		Decide: harnest.SameToolSequence({{.Runs}}),
+{{- else}}
+		// The decision model groups similar runs and says if they deserve a skill after {{.Runs}} of them.
+		Decide: harnest.DecideSkill({{.Runs}}),
+{{- end}}
+		// The small model writes the skill and leaves out details of individual users.
+		Draft: harnest.DraftSkill,
+		// The draft waits for a person to approve it.
+		OnProposal: harnest.SaveProposal,
+{{- if .Approval}}
+		Approval:   {{quote .Approval}},
+{{- end}}
+	})
+}

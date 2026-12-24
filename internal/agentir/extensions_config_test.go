@@ -116,63 +116,6 @@ func assertStructuredSandboxNetwork(t *testing.T) {
 	}
 }
 
-// TestLearningSkillsParsedFromConfigYAML verifies spec.learning.skills structured and boolean config.yaml forms.
-func TestLearningSkillsParsedFromConfigYAML(t *testing.T) {
-	dir := t.TempDir()
-	writeFixtureFile(t, dir, "config.yaml", `apiVersion: harnest.dev/v1alpha1
-kind: Agent
-metadata:
-  name: learner
-spec:
-  learning:
-    skills:
-      mode: review
-      minPatternCount: 3
-      evalPassThreshold: 0.85
-      maxVersions: 5
-      maxStepsPerRun: 25
-      scope: team
-`)
-	writeFixtureFile(t, dir, "instructions.md", "Learn carefully.\n")
-	doc, err := LoadDeclarativeBundle(dir, "")
-	if err != nil {
-		t.Fatalf("LoadDeclarativeBundle failed: %v", err)
-	}
-	assertStructuredLearningSpec(t, doc.Runtime.Learning)
-	assertLearningBooleanAndInvalid(t)
-}
-
-// assertStructuredLearningSpec checks all parsed spec.learning.skills fields on LearningRuntimeSpec.
-func assertStructuredLearningSpec(t *testing.T, l *LearningRuntimeSpec) {
-	t.Helper()
-	if l == nil || !l.SkillsEnabled || l.Mode != "review" || l.Scope != "team" {
-		t.Fatalf("unexpected learning metadata: %+v", l)
-	}
-	assertIntPtr(t, "minPatternCount", l.MinPatternCount, 3)
-	assertIntPtr(t, "maxVersions", l.MaxVersions, 5)
-	assertIntPtr(t, "maxStepsPerRun", l.MaxStepsPerRun, 25)
-	if l.EvalPassThreshold == nil || *l.EvalPassThreshold != 0.85 {
-		t.Fatalf("unexpected evalPassThreshold: %v", l.EvalPassThreshold)
-	}
-}
-
-// assertLearningBooleanAndInvalid verifies boolean shortcuts and invalid mode/threshold rejection.
-func assertLearningBooleanAndInvalid(t *testing.T) {
-	t.Helper()
-	off := parseLearningSkillsConfig(false)
-	// Confirm false shortcut disables learning with explicit off mode.
-	if off == nil || off.SkillsEnabled || off.Mode != "off" {
-		t.Fatalf("unexpected learning false shortcut: %+v", off)
-	}
-	if err := validateLearningRuntime(&LearningRuntimeSpec{Mode: "invalid"}); err == nil {
-		t.Fatal("expected unsupported learning mode error")
-	}
-	badThreshold := 1.5
-	if err := validateLearningRuntime(&LearningRuntimeSpec{EvalPassThreshold: &badThreshold}); err == nil {
-		t.Fatal("expected out-of-range evalPassThreshold error")
-	}
-}
-
 // TestPluginMCPStreamableHTTPAndSkipInvalid verifies Agent Plugins 1.0 transport mapping and resilient skipping.
 func TestPluginMCPStreamableHTTPAndSkipInvalid(t *testing.T) {
 	dir := t.TempDir()

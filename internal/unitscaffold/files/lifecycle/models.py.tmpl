@@ -1,0 +1,23 @@
+"""Connections for background work. They are separate from the agent's own model and never fall back to it."""
+
+from harnest import Model, register_decision_model, register_small_model
+
+# Small model: writes text, such as skill drafts. Set SMALL_MODEL to switch it on.
+register_small_model(
+    Model(
+        "small",
+        model_env="SMALL_MODEL",
+        base_url_env="SMALL_MODEL_BASE_URL",
+        api_key_env="SMALL_MODEL_API_KEY",
+    )
+)
+
+# Decision model: compares and judges. Set DECISION_MODEL to switch it on.
+register_decision_model(
+    Model(
+        "decision",
+        model_env="DECISION_MODEL",
+        base_url_env="DECISION_MODEL_BASE_URL",
+        api_key_env="DECISION_MODEL_API_KEY",
+    )
+)

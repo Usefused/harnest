@@ -2,6 +2,7 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -46,11 +47,38 @@ func mergeGoResourcesIntoDeclarativeDoc(declDoc, appDoc *agentir.Document) *agen
 	copyAbsentMapEntries(&declDoc.Hooks, appDoc.Hooks)
 	copyAbsentMapEntries(&declDoc.Sandboxes, appDoc.Sandboxes)
 	copyAbsentMapEntries(&declDoc.MCPServers, appDoc.MCPServers)
+	mergeBackgroundWork(declDoc, appDoc)
 	mergeRuntimeHooksMap(&declDoc.Runtime.Hooks, appDoc.Runtime.Hooks)
 	mergeGoExtensionsMap(declDoc, appDoc.Extensions)
 	rootID := resolveNativeRootAgentID(declDoc)
 	attachGoExtensionContributions(declDoc, rootID, appDoc.Extensions)
 	return declDoc
+}
+
+// mergeBackgroundWork carries model roles, their models, and features between the parts of a project written in different languages.
+func mergeBackgroundWork(dst, src *agentir.Document) {
+	copyAbsentMapEntries(&dst.Runtime.ModelRoles, src.Runtime.ModelRoles)
+	copyAbsentMapEntries(&dst.Runtime.Features, src.Runtime.Features)
+	for _, id := range src.Runtime.ModelRoles {
+		if _, exists := dst.Models[id]; !exists {
+			copyModelIfPresent(dst, src, id)
+		}
+	}
+}
+
+// rejectDuplicateFeatures stops a project in which two lifecycle files, in different languages, own the same feature or model role.
+func rejectDuplicateFeatures(a, b *agentir.Document) error {
+	for name := range a.Runtime.Features {
+		if _, both := b.Runtime.Features[name]; both {
+			return fmt.Errorf("%s is registered by two files in lifecycle/; keep one", name)
+		}
+	}
+	for role := range a.Runtime.ModelRoles {
+		if _, both := b.Runtime.ModelRoles[role]; both {
+			return fmt.Errorf("the %s model is registered by two files in lifecycle/; keep one", role)
+		}
+	}
+	return nil
 }
 
 // mergeDeclarativeResourcesIntoGoDoc merges config.yaml metadata, agent-card.yaml, instructions.md, and folder assets onto appDoc.
@@ -75,6 +103,7 @@ func mergeDeclarativeResourcesIntoGoDoc(
 	copyAbsentMapEntries(&appDoc.Crons, declDoc.Crons)
 	copyAbsentMapEntries(&appDoc.MCPServers, declDoc.MCPServers)
 	copyAbsentMapEntries(&appDoc.Tools, declDoc.Tools)
+	mergeBackgroundWork(appDoc, declDoc)
 	mergeRuntimeHooksMap(&appDoc.Runtime.Hooks, declDoc.Runtime.Hooks)
 	mergeDiscoveredSkillsIntoGoDoc(appDoc, declDoc.Skills)
 	mergeGoExtensionsMap(appDoc, declDoc.Extensions)

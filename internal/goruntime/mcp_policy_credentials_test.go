@@ -17,7 +17,6 @@ import (
 	"harnest.dev/harnest/internal/goruntime/llm"
 	"harnest.dev/harnest/internal/goruntime/mcp"
 	"harnest.dev/harnest/internal/goruntime/remotea2a"
-	"harnest.dev/harnest/internal/goruntime/skills"
 	"harnest.dev/harnest/internal/goruntime/telemetry"
 )
 
@@ -187,51 +186,6 @@ func assertFilteredSchemasAndResults(t *testing.T, schema []string, results []co
 	}
 	if byName["secret_bad"].Data["is_error"] != true {
 		t.Fatalf("expected secret_bad rejected fail-closed, got %+v", byName["secret_bad"].Data)
-	}
-}
-
-// TestWave9BSkillLearningDefaultPersistenceAndTracker checks default JSON persistence and tracker-backed outcome recording.
-func TestWave9BSkillLearningDefaultPersistenceAndTracker(t *testing.T) {
-	baseDir := t.TempDir()
-	minRuns := 1
-	doc := minimalRuntimeTestDoc()
-	doc.Tools = map[string]agentir.ToolSpec{
-		"search": {Name: "search", Runtime: agentir.ToolRuntimeSpec{Kind: "native_go"}},
-	}
-	ag := doc.Agents["main"]
-	ag.Tools = []string{"search"}
-	doc.Agents["main"] = ag
-	doc.Runtime.Learning = &agentir.LearningRuntimeSpec{
-		SkillsEnabled:     true,
-		Scope:             skills.ScopeAgent,
-		MinSuccessfulRuns: minRuns,
-	}
-	rt, err := Build(context.Background(), doc, baseDir, BuildOptions{
-		NativeGoTools: map[string]contract.ToolExecutor{"search": stubToolExec{}},
-	})
-	if err != nil {
-		t.Fatalf("Build failed: %v", err)
-	}
-	defer func() { _ = rt.Close() }()
-
-	tracker := &contract.ActiveRunTracker{InvocationID: "inv-real-99"}
-	tracker.RecordTool("search")
-	ctx := contract.WithActiveRunTracker(context.Background(), tracker)
-	cb := rt.Callbacks.(*wiredCallbacks)
-	if err := cb.SkillRecordOutcome(ctx, true); err != nil {
-		t.Fatalf("SkillRecordOutcome failed: %v", err)
-	}
-	defaultPath := filepath.Join(baseDir, ".harnest", "learning", "skills.json")
-	if _, err := os.Stat(defaultPath); err != nil {
-		t.Fatalf("expected default durable learning store at %s: %v", defaultPath, err)
-	}
-	proposed, err := cb.SkillPropose(ctx, "incident-triage", "draft from tracker")
-	if err != nil || !proposed {
-		t.Fatalf("SkillPropose failed: proposed=%v err=%v", proposed, err)
-	}
-	cands, err := rt.SkillReviewList(ctx, "")
-	if err != nil || len(cands) < 2 {
-		t.Fatalf("expected outcome draft + proposed candidate in SkillReview.List, got len=%d err=%v", len(cands), err)
 	}
 }
 

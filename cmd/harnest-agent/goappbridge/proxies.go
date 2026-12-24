@@ -142,6 +142,11 @@ func (h *hookUnitProxy) RunPhase(ctx context.Context, req contract.HookRequest) 
 	return resp, nil
 }
 
+// ExecuteStep runs the hook as one step of a feature, without the lifecycle hook envelope.
+func (h *hookUnitProxy) ExecuteStep(ctx context.Context, call contract.ToolCallRequest) (contract.ToolCallResult, error) {
+	return h.tool.Execute(ctx, call)
+}
+
 // registerUnitProxy binds a toolProxy under both its IR map ID and authored Name in dst.
 func (b *Bridge) registerUnitProxy(dst map[string]contract.ToolExecutor, id, name string, sym *string) {
 	proxy := &toolProxy{bridge: b, symbol: resolveNativeSymbol(id, name, sym)}

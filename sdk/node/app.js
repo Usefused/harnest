@@ -49,6 +49,8 @@ function createEmptyState() {
     inlineUnits: new Map(),
     pendingHookBindings: [],
     runtimeHooks: new Map(),
+    modelRoles: new Map(),
+    features: new Map(),
   };
 }
 
@@ -117,7 +119,7 @@ export function model(options = {}) {
   const spec = Object.freeze({
     [APP_ENTITY]: "model",
     name,
-    toIR() {
+    toIR(background = false) {
       const out = {
         provider: options.provider ?? "openai_compatible",
         model: options.model || "gpt-4o",
@@ -126,6 +128,8 @@ export function model(options = {}) {
         apiKeyEnv: options.apiKeyEnv ?? "OPENAI_API_KEY",
         modelEnv: options.modelEnv ?? "OPENAI_MODEL",
       };
+      // A background model without a name stays idle instead of using the fallback above.
+      if (background && !options.model) out.model = `$${out.modelEnv}`;
       if (options.temperature !== undefined) out.temperature = options.temperature;
       if (options.maxOutputTokens !== undefined) out.maxOutputTokens = options.maxOutputTokens;
       return out;
@@ -307,6 +311,89 @@ function bindNamedFolderHooks(folderUnits) {
   state.pendingHookBindings.length = 0;
 }
 
+const SKILLS_IMPROVEMENT = "skills_improvement";
+
+/** Create Harnest's version of a step. Pass it to a register function, or await it inside your own step. */
+function builtinStep(step, builtin, options) {
+  const run = (ctx, value) => ctx.runStep(`${SKILLS_IMPROVEMENT}.${step}`, value, { builtin, with: options });
+  return Object.freeze(Object.assign(run, { [APP_ENTITY]: "step", step, builtin, with: options }));
+}
+
+/** Keep completed runs that used at least two tools, all of which worked. */
+export const captureWorkflow = builtinStep("capture", "capture_workflow");
+/** Ask the small model to write the skill, without details of individual users. */
+export const draftSkill = builtinStep("draft", "draft_skill");
+/** Store the draft for `harnest skills learning approve`. */
+export const saveProposal = builtinStep("on_proposal", "save_proposal");
+/** Ask the decision model which runs are alike and whether they are worth a skill after this many of them. */
+export const decideSkill = (runs = 5) => builtinStep("decide", "decide_skill", { runs });
+/** Group runs that used the same tools in the same order. This needs no decision model. */
+export const sameToolSequence = (runs = 5) => builtinStep("decide", "same_tool_sequence", { runs });
+
+/** Link a role to a model that has its own name, so it never replaces the agent's model. */
+function registerModelRole(role, spec) {
+  if (spec?.[APP_ENTITY] !== "model") throw new TypeError(`the ${role} model must be created with model()`);
+  if (spec.name === "default") throw new Error(`give the ${role} model its own name, such as model({ name: "${role}" })`);
+  state.modelRoles.set(role, spec.name);
+}
+
+/** Set the connection used to write text in the background, such as skill drafts. */
+export function registerSmallModel(spec) {
+  registerModelRole("small", spec);
+}
+
+/** Set the connection used to judge and choose in the background. */
+export function registerDecisionModel(spec) {
+  registerModelRole("decision", spec);
+}
+
+/** Turn repeated workflows into skill proposals. An omitted step uses Harnest's version. */
+export function registerSkillsImprovement(config = {}) {
+  // Two owners for one step would make the result depend on file order.
+  if (state.features.has(SKILLS_IMPROVEMENT)) {
+    throw new Error(`${SKILLS_IMPROVEMENT} is registered more than once in lifecycle/; keep one file`);
+  }
+  const spec = {
+    steps: {
+      capture: stepToIR("capture", config.capture ?? captureWorkflow),
+      decide: stepToIR("decide", config.decide ?? decideSkill()),
+      draft: stepToIR("draft", config.draft ?? draftSkill),
+      on_proposal: stepToIR("on_proposal", config.onProposal ?? saveProposal),
+    },
+  };
+  // The default stays implicit so every SDK compiles the same project to the same document.
+  if (config.approval && config.approval !== "person") spec.settings = { approval: config.approval };
+  state.features.set(SKILLS_IMPROVEMENT, spec);
+}
+
+/** Resolve one step, registering a function under the step's own name. */
+function stepToIR(step, choice) {
+  if (choice?.[APP_ENTITY] === "step") {
+    // A built-in in the wrong slot would fail much later, with a less helpful message.
+    if (choice.step !== step) throw new Error(`${choice.builtin} does the ${choice.step} step, not ${step}`);
+    return choice.with ? { builtin: choice.builtin, with: choice.with } : { builtin: choice.builtin };
+  }
+  if (typeof choice === "string") return { unit: choice.trim() };
+  if (typeof choice !== "function") throw new TypeError(`${step} must be a built-in, a function, or a hook name`);
+  const name = `${SKILLS_IMPROVEMENT}_${step}`;
+  state.inlineUnits.set(name, hook({ name, description: `Does the ${name.replaceAll("_", " ")} step.`, run: choice }));
+  return { unit: name };
+}
+
+/** Collect app-wide hooks, background models, and features. */
+function runtimeToIR() {
+  const out = {};
+  if (state.runtimeHooks.size > 0) out.hooks = Object.fromEntries(state.runtimeHooks.entries());
+  if (state.modelRoles.size > 0) out.modelRoles = Object.fromEntries(state.modelRoles.entries());
+  if (state.features.size > 0) out.features = Object.fromEntries(state.features.entries());
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** Report whether any app-wide setting was registered. */
+function hasRuntimeSettings() {
+  return state.runtimeHooks.size + state.modelRoles.size + state.features.size > 0;
+}
+
 /** Combine discovered folder units with inline app units and produce the describe.app provider. */
 export function buildNodeAppWorker(folderUnits = [], explicitRoot = undefined) {
   bindNamedFolderHooks(folderUnits);
@@ -320,7 +407,7 @@ export function buildNodeAppWorker(folderUnits = [], explicitRoot = undefined) {
     state.models.size > 0 ||
     state.agents.size > 0 ||
     state.graphs.size > 0 ||
-    state.runtimeHooks.size > 0;
+    hasRuntimeSettings();
   if (!hasApp) {
     return { units: Array.from(merged.entries()), appDescription: undefined };
   }
@@ -344,7 +431,7 @@ export function buildAppDescription(explicitRoot = undefined) {
       root = topAgents.at(-1) ?? Array.from(state.agents.values()).at(-1) ?? null;
     }
   }
-  if (!root && state.models.size === 0 && state.agents.size === 0 && state.graphs.size === 0 && state.runtimeHooks.size === 0) {
+  if (!root && state.models.size === 0 && state.agents.size === 0 && state.graphs.size === 0 && !hasRuntimeSettings()) {
     return null;
   }
   const doc = {
@@ -357,7 +444,10 @@ export function buildAppDescription(explicitRoot = undefined) {
     doc.entrypoint = { kind: root[APP_ENTITY], id: root.name };
   }
   if (state.models.size > 0) {
-    doc.models = Object.fromEntries(Array.from(state.models.entries(), ([k, v]) => [k, v.toIR()]));
+    const agentModels = new Set(Array.from(state.agents.values(), (a) => a.toIR().model));
+    const roles = new Set(state.modelRoles.values());
+    const isBackground = (name) => roles.has(name) && !agentModels.has(name);
+    doc.models = Object.fromEntries(Array.from(state.models.entries(), ([k, v]) => [k, v.toIR(isBackground(k))]));
   }
   if (state.agents.size > 0) {
     doc.agents = Object.fromEntries(Array.from(state.agents.entries(), ([k, v]) => [k, v.toIR()]));
@@ -365,8 +455,7 @@ export function buildAppDescription(explicitRoot = undefined) {
   if (state.graphs.size > 0) {
     doc.graphs = Object.fromEntries(Array.from(state.graphs.entries(), ([k, v]) => [k, v.toIR()]));
   }
-  if (state.runtimeHooks.size > 0) {
-    doc.runtime = { hooks: Object.fromEntries(state.runtimeHooks.entries()) };
-  }
+  const runtime = runtimeToIR();
+  if (runtime) doc.runtime = runtime;
   return doc;
 }

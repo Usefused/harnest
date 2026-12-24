@@ -153,10 +153,16 @@ only valid until the unit sends its final response.
 | `skill.load_resource` | `id`, `path` | Skill resource content string (or `{"content": "..."}`) |
 | `skill.record_outcome` | `successful` (boolean) | `{"recorded": true}` |
 | `skill.propose` | `name`, optional `reason` | `{"proposed": boolean}` or `{"accepted": boolean}` |
+| `step.run` | `step` (`feature.step`), `input`, optional `builtin` and `with` (object) | The result of Harnest's version of the step, or `null` |
 | `mcp.call` | `server`, `tool`, `args` (object) | MCP tool result |
 | `mcp.read_resource` | `server`, `uri` | MCP resource contents |
 | `mcp.get_prompt` | `server`, `name`, `args` (object) | MCP prompt messages/result |
 | `resource.get` | `name` (or `uri`) | Invocation-scoped dependency or resource |
+
+A hook unit can also do one step of a feature in the IR's `runtime.features`.
+It then receives the step's input as `input` and returns the step's plain
+result, or `null` for nothing. `step.run` always runs the built-in, never the
+unit that replaced it.
 
 Error `kind` is `not_found`, `denied` (a human denied a nested approval),
 `error`, `unavailable`, or `cancelled`.

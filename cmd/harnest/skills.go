@@ -17,7 +17,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"harnest.dev/harnest/internal/agentir"
+	"harnest.dev/harnest/internal/goruntime"
 	"harnest.dev/harnest/internal/goruntime/skills"
 	"harnest.dev/harnest/internal/governance"
 	"harnest.dev/harnest/internal/packengine"
@@ -140,13 +140,9 @@ They are separate from the runtime skills/ directory compiled into an agent.`,
 
 // skillLearningOptions carries shared CLI flags for `harnest skills learning` subcommands.
 type skillLearningOptions struct {
-	storePath  string
-	agentName  string
-	scope      string
-	subject    string
-	url        string
-	minRuns    int
-	evaluation string
+	storePath string
+	agentName string
+	url       string
 }
 
 // newSkillsLearningCommand registers `harnest skills learning` (list, approve, reject, rollback, retire).
@@ -157,13 +153,9 @@ func newSkillsLearningCommand() *cobra.Command {
 		Short: "Inspect and review learned skill candidates",
 	}
 	flags := cmd.PersistentFlags()
-	flags.StringVar(&opts.storePath, "store", filepath.Join(".harnest", "learning", "skills.json"), "path to the learned skills JSON store")
-	flags.StringVar(&opts.agentName, "agent", "", "agent name owning the learned skill catalog")
-	flags.StringVar(&opts.scope, "scope", skills.ScopeAgent, "learning scope (agent, user, team, organization)")
-	flags.StringVar(&opts.subject, "subject", "", "tenant subject for non-agent learning scopes")
+	flags.StringVar(&opts.storePath, "store", goruntime.LearnedSkillsPath(""), "path to the learned skills JSON store")
+	flags.StringVar(&opts.agentName, "agent", "", "agent whose learned skills to review; needed only when the store holds several")
 	flags.StringVar(&opts.url, "url", "", "optional base URL of a running Harnest server")
-	flags.IntVar(&opts.minRuns, "min-runs", 0, "optional override for minimum successful runs required to approve (0 uses default 5)")
-	flags.StringVar(&opts.evaluation, "evaluation", "", "evaluation gate mode: required or optional")
 	cmd.AddCommand(
 		newSkillLearningListCmd(opts),
 		newSkillLearningActionCmd(opts, "approve", "Approve a draft learned skill candidate"),
@@ -229,15 +221,22 @@ func openLocalSkillReview(opts *skillLearningOptions) (*skills.SkillReview, erro
 	if err != nil {
 		return nil, err
 	}
-	ls := skills.NewLearningStore(&agentir.LearningRuntimeSpec{
-		SkillsEnabled:     true,
-		Scope:             opts.scope,
-		MinSuccessfulRuns: opts.minRuns,
-		Evaluation:        opts.evaluation,
-	})
-	ls.SetAgentName(opts.agentName)
-	ls.SetPersistence(persist)
-	return ls.Review(opts.subject)
+	store := skills.NewLearningStore(skills.LearningOptions{AgentName: opts.agentName, Persistence: persist})
+	if opts.agentName != "" {
+		return store.Review(), nil
+	}
+	keys, err := persist.Keys()
+	if err != nil {
+		return nil, err
+	}
+	switch len(keys) {
+	case 0:
+		return store.Review(), nil
+	case 1:
+		return store.ReviewKey(keys[0]), nil
+	default:
+		return nil, fmt.Errorf("%s holds the skills of %d agents; choose one with --agent", opts.storePath, len(keys))
+	}
 }
 
 // applySkillLearningAction executes one lifecycle transition on rev for version.

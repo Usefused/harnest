@@ -42,6 +42,7 @@ func (d *Document) validateEntitiesDeep() error {
 		func() error { return validateMCPServersDeep(d.MCPServers) },
 		func() error { return validateSkillsDeep(d.Skills) },
 		func() error { return validateRuntimeDeep(d) },
+		func() error { return validateFeaturesDeep(d) },
 		func() error { return validateGovernanceRuntime(d) },
 	}
 	for _, fn := range validators {
@@ -1062,9 +1063,6 @@ func validateRuntimeDeep(d *Document) error {
 	if err := validateAuthRuntime(d.Runtime.Auth); err != nil {
 		return err
 	}
-	if err := validateLearningRuntime(d.Runtime.Learning); err != nil {
-		return err
-	}
 	// Validate runtime.agentCard structurally whenever provided directly or loaded from agent-card.yaml.
 	if d.Runtime.AgentCard != nil {
 		if err := validateAgentCard(d.Runtime.AgentCard); err != nil {
@@ -1268,33 +1266,6 @@ func validateCardModeStringSlice(key string, modes []string) error {
 		if strings.TrimSpace(s) == "" {
 			return fmt.Errorf("agent-card.yaml: %s[%d] must be a non-empty string", key, i)
 		}
-	}
-	return nil
-}
-
-// validateLearningRuntime checks skill-learning mode and numeric thresholds when configured.
-func validateLearningRuntime(l *LearningRuntimeSpec) error {
-	if l == nil {
-		return nil
-	}
-	// Restrict learning mode to supported lifecycle states.
-	switch strings.TrimSpace(l.Mode) {
-	case "", "automatic", "review", "off":
-	default:
-		return fmt.Errorf("runtime.learning.mode: unsupported mode %q", l.Mode)
-	}
-	if err := validateOptionalPositiveInt("runtime.learning.minPatternCount", l.MinPatternCount); err != nil {
-		return err
-	}
-	if err := validateOptionalPositiveInt("runtime.learning.maxVersions", l.MaxVersions); err != nil {
-		return err
-	}
-	if err := validateOptionalPositiveInt("runtime.learning.maxStepsPerRun", l.MaxStepsPerRun); err != nil {
-		return err
-	}
-	// Keep evaluation pass thresholds strictly inside [0, 1].
-	if l.EvalPassThreshold != nil && (*l.EvalPassThreshold < 0 || *l.EvalPassThreshold > 1) {
-		return fmt.Errorf("runtime.learning.evalPassThreshold must be in [0, 1]")
 	}
 	return nil
 }

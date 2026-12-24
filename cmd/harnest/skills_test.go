@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/skills"
 )
 
@@ -278,21 +277,10 @@ func TestSkillsLearningCLIReviewLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewJSONFileLearningPersistence: %v", err)
 	}
-	ls := skills.NewLearningStore(&agentir.LearningRuntimeSpec{
-		SkillsEnabled:     true,
-		Scope:             skills.ScopeAgent,
-		MinSuccessfulRuns: 1,
-		Evaluation:        skills.EvalOptional,
-	})
-	ls.SetAgentName("demo")
-	ls.SetPersistence(persist)
-	rev, err := ls.Review("")
-	if err != nil {
-		t.Fatalf("Review: %v", err)
-	}
-	seedLearningCandidatesForCLI(t, rev)
+	seedLearningCandidatesForCLI(t, skills.NewLearningStore(skills.LearningOptions{AgentName: "demo", Persistence: persist}).Review())
 
-	baseArgs := []string{"--store", storePath, "--agent", "demo", "--min-runs", "1", "--evaluation", "optional"}
+	// The store holds one agent, so its name is not needed.
+	baseArgs := []string{"--store", storePath}
 	stdout, _, err := executeForTest(t, defaultSystem(), append([]string{"skills", "learning", "list"}, baseArgs...)...)
 	if err != nil || !strings.Contains(stdout, "v1") || !strings.Contains(stdout, "v2") {
 		t.Fatalf("unexpected list output: err=%v out=%s", err, stdout)
@@ -309,9 +297,9 @@ func seedLearningCandidatesForCLI(t *testing.T, rev *skills.SkillReview) {
 	t.Helper()
 	ctx := context.Background()
 	for _, cand := range []skills.SkillCandidate{
-		{Name: "triage", Version: "v1", Tools: []string{"search"}, Evidence: []string{"e1"}},
-		{Name: "triage", Version: "v2", Tools: []string{"search"}, Evidence: []string{"e2"}},
-		{Name: "draft3", Version: "v3", Tools: []string{"search"}, Evidence: []string{"e3"}},
+		{Name: "triage", Version: "v1", Tools: []string{"search"}, Evidence: []string{"e1"}, Instructions: "Search."},
+		{Name: "triage", Version: "v2", Tools: []string{"search"}, Evidence: []string{"e2"}, Instructions: "Search."},
+		{Name: "draft3", Version: "v3", Tools: []string{"search"}, Evidence: []string{"e3"}, Instructions: "Search."},
 	} {
 		if _, err := rev.ProposeDraft(ctx, cand); err != nil {
 			t.Fatalf("ProposeDraft %s: %v", cand.Version, err)

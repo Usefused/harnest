@@ -1568,45 +1568,6 @@
         }
       }
     },
-    "learningRuntimeSpec": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "skillsEnabled": {
-          "type": "boolean"
-        },
-        "requireOutcome": {
-          "type": "boolean"
-        },
-        "minSuccessfulRuns": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "scope": {
-          "type": "string",
-          "enum": [
-            "agent",
-            "user",
-            "team",
-            "organization"
-          ]
-        },
-        "approval": {
-          "type": "string",
-          "enum": [
-            "required",
-            "automatic"
-          ]
-        },
-        "evaluation": {
-          "type": "string",
-          "enum": [
-            "required",
-            "optional"
-          ]
-        }
-      }
-    },
     "runtimeSpec": {
       "type": "object",
       "additionalProperties": false,
@@ -1767,16 +1728,6 @@
             }
           ]
         },
-        "learning": {
-          "oneOf": [
-            {
-              "type": "null"
-            },
-            {
-              "$ref": "#/$defs/learningRuntimeSpec"
-            }
-          ]
-        },
         "agentCard": {
           "type": [
             "object",
@@ -1798,6 +1749,31 @@
                 }
               }
             ]
+          }
+        },
+        "modelRoles": {
+          "type": "object",
+          "description": "Connections for background work. A role never falls back to the agent's own model.",
+          "additionalProperties": false,
+          "properties": {
+            "small": {
+              "type": "string",
+              "minLength": 1
+            },
+            "decision": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "features": {
+          "type": "object",
+          "description": "Optional features built from replaceable steps. A missing feature is off.",
+          "additionalProperties": false,
+          "properties": {
+            "skills_improvement": {
+              "$ref": "#/$defs/skillsImprovementSpec"
+            }
           }
         }
       }
@@ -2015,6 +1991,142 @@
           }
         }
       ]
+    },
+    "unitStepSpec": {
+      "type": "object",
+      "description": "A step done by a private hook unit from lifecycle/.",
+      "additionalProperties": false,
+      "required": [
+        "unit"
+      ],
+      "properties": {
+        "unit": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "skillsImprovementSpec": {
+      "type": "object",
+      "description": "Turns repeated workflows into skill proposals. An omitted step uses the Harnest built-in.",
+      "additionalProperties": false,
+      "properties": {
+        "settings": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "approval": {
+              "enum": [
+                "person",
+                "evaluated",
+                "automatic"
+              ]
+            }
+          }
+        },
+        "steps": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "capture": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "builtin"
+                  ],
+                  "properties": {
+                    "builtin": {
+                      "enum": [
+                        "capture_workflow"
+                      ]
+                    }
+                  }
+                },
+                {
+                  "$ref": "#/$defs/unitStepSpec"
+                }
+              ]
+            },
+            "decide": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "builtin"
+                  ],
+                  "properties": {
+                    "builtin": {
+                      "enum": [
+                        "decide_skill",
+                        "same_tool_sequence"
+                      ]
+                    },
+                    "with": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "runs": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 100
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "$ref": "#/$defs/unitStepSpec"
+                }
+              ]
+            },
+            "draft": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "builtin"
+                  ],
+                  "properties": {
+                    "builtin": {
+                      "enum": [
+                        "draft_skill"
+                      ]
+                    }
+                  }
+                },
+                {
+                  "$ref": "#/$defs/unitStepSpec"
+                }
+              ]
+            },
+            "on_proposal": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "builtin"
+                  ],
+                  "properties": {
+                    "builtin": {
+                      "enum": [
+                        "save_proposal"
+                      ]
+                    }
+                  }
+                },
+                {
+                  "$ref": "#/$defs/unitStepSpec"
+                }
+              ]
+            }
+          }
+        }
+      }
     }
   }
 }

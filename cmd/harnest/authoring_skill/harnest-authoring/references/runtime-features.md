@@ -25,6 +25,19 @@ invocation coordinator used by `/responses`. Send `threadId`, `runId`,
 in `config.yaml` to control the transport. Rebuild and restart after changing
 server configuration.
 
+## Learned skills
+
+`lifecycle/skills_improvement.{go,py,ts}` turns repeated workflows into skill
+drafts after each run. Deleting the file turns it off. It uses the models in
+`lifecycle/models`, never the agent's own, and is idle until they are set.
+
+- Replace a step (`Capture`, `Decide`, `Draft`, `OnProposal`) with a function,
+  or name a hook in another lifecycle file. To add to Harnest's version instead,
+  call it from yours: `harnest.CaptureWorkflow.Run(ctx, run)` in Go,
+  `await capture_workflow(ctx, run)` in Python and TypeScript (`captureWorkflow`).
+- A tool can call `ctx.skills.record_outcome(False)` so its run does not count.
+- Publish a draft with `harnest skills learning list`, then `approve VERSION`.
+
 ## Hooks and TLS
 
 - Declare private non-model-visible callbacks in `lifecycle/` (`kind: "hook"` via

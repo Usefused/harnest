@@ -1,0 +1,25 @@
+// Connections for background work. They are separate from the agent's own model and never fall back to it.
+package lifecycle
+
+import "github.com/usefused/harnest/sdk/go/harnest"
+
+func init() {
+	// Small model: writes text, such as skill drafts. Set SMALL_MODEL to switch it on.
+	harnest.RegisterSmallModel(harnest.NewModel(harnest.ModelConfig{
+		ID:         "small",
+		Provider:   "openai_compatible",
+		ModelEnv:   "SMALL_MODEL",
+		BaseURLEnv: "SMALL_MODEL_BASE_URL",
+		APIKeyEnv:  "SMALL_MODEL_API_KEY",
+		APIStyle:   harnest.APIStyleChatCompletions,
+	}))
+	// Decision model: compares and judges. Set DECISION_MODEL to switch it on.
+	harnest.RegisterDecisionModel(harnest.NewModel(harnest.ModelConfig{
+		ID:         "decision",
+		Provider:   "openai_compatible",
+		ModelEnv:   "DECISION_MODEL",
+		BaseURLEnv: "DECISION_MODEL_BASE_URL",
+		APIKeyEnv:  "DECISION_MODEL_API_KEY",
+		APIStyle:   harnest.APIStyleChatCompletions,
+	}))
+}

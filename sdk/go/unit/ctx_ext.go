@@ -484,6 +484,23 @@ func (s Skills) Propose(name, reason string) (bool, error) {
 	return true, nil
 }
 
+// StepCall names a step of a Harnest feature and the input for its built-in version.
+type StepCall struct {
+	Step    string
+	Builtin string
+	With    map[string]any
+	Input   any
+}
+
+// RunStep runs Harnest's version of a step. Code that replaces a step uses it to add to the built-in instead of rewriting it.
+func (c *Ctx) RunStep(call StepCall, out any) error {
+	args := map[string]any{"step": call.Step, "input": call.Input}
+	if call.Builtin != "" {
+		args["builtin"], args["with"] = call.Builtin, call.With
+	}
+	return c.call("step.run", args, out)
+}
+
 // MCP returns a handle for calling tools on a named MCP server via the host.
 func (c *Ctx) MCP(server string) MCPClient {
 	return MCPClient{ctx: c, server: server}

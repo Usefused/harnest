@@ -244,6 +244,8 @@ func (a *application) assembleNativeGeneration(
 		PlaygroundFS:     playgroundFS,
 		CustomRoutes:     a.buildNativePlaygroundRoutes(bundle, doc, true, rtHolder),
 		ReloadGeneration: nextNativeReloadGeneration(),
+		// Each generation has its own artifact; learned skills belong to the project.
+		SkillLearningPersistencePath: goruntime.LearnedSkillsPath(bundle.Directory),
 	})
 	// Release staged files if runtime wiring fails.
 	if err != nil {

@@ -77,6 +77,34 @@ func requireNodeToolchain(t *testing.T) {
 // compileMixedBundle compiles dir and starts the runtime together with its Go app worker.
 func compileMixedBundle(t *testing.T, dir string) (*agentir.Document, *goruntime.WiredRuntime) {
 	t.Helper()
+	return compileMixedBundleWith(t, dir, goruntime.BuildOptions{})
+}
+
+// compileProjectForError compiles dir and returns the error a user would see.
+func compileProjectForError(t *testing.T, dir string) error {
+	t.Helper()
+	_, _, err := compileProject(t, dir)
+	return err
+}
+
+// compileMixedBundleWith compiles dir and starts the runtime with extra options.
+func compileMixedBundleWith(t *testing.T, dir string, opts goruntime.BuildOptions) (*agentir.Document, *goruntime.WiredRuntime) {
+	t.Helper()
+	doc, stage, err := compileProject(t, dir)
+	if err != nil {
+		t.Fatalf("compile: %v", err)
+	}
+	rt, err := buildNativeRuntimeWithGoApp(context.Background(), doc, stage, opts)
+	if err != nil {
+		t.Fatalf("start runtime: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.Close() })
+	return doc, rt
+}
+
+// compileProject compiles dir into a temporary artifact.
+func compileProject(t *testing.T, dir string) (*agentir.Document, string, error) {
+	t.Helper()
 	bundle, err := engine.LoadBundle(dir)
 	if err != nil {
 		t.Fatalf("LoadBundle: %v", err)
@@ -89,15 +117,7 @@ func compileMixedBundle(t *testing.T, dir string) (*agentir.Document, *goruntime
 	command.SetOut(&out)
 	command.SetErr(&out)
 	doc, err := app.compileNativeBundleDirectoryWithPacks(command, bundle, stage, "", nil)
-	if err != nil {
-		t.Fatalf("compile: %v", err)
-	}
-	rt, err := buildNativeRuntimeWithGoApp(context.Background(), doc, stage, goruntime.BuildOptions{})
-	if err != nil {
-		t.Fatalf("start runtime: %v", err)
-	}
-	t.Cleanup(func() { _ = rt.Close() })
-	return doc, rt
+	return doc, stage, err
 }
 
 // TestLifecycleFolderRunsEveryLanguageTogether proves hooks run whatever language the root agent uses.

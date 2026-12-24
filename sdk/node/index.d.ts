@@ -144,6 +144,12 @@ export interface Ctx {
   readonly ui: { emit(event: Record<string, unknown>): Promise<unknown> };
   /** Progressive-disclosure skill listing, loading, and learning helpers. */
   readonly skills: SkillsHelper;
+  /** Run Harnest's version of a step, so code that replaces it can add to it instead of rewriting it. */
+  runStep<Result = unknown>(
+    step: string,
+    input: unknown,
+    options?: { builtin?: string; with?: Record<string, unknown> },
+  ): Promise<Result>;
   /** Scoped long-term memory search and write helpers. */
   readonly memory: MemoryHelper;
   /** Invoke tools, resources, and prompts on a named MCP server. */
@@ -466,6 +472,109 @@ export interface LifecycleNamespace {
   sessionCreated: LifecycleRegistrar;
   onlineEval: LifecycleRegistrar;
 }
+
+/** One completed run, as the capture step sees it. */
+export interface FinishedRun {
+  run_id: string;
+  session_id: string;
+  user_id?: string;
+  agent: string;
+  status: string;
+  /** Set only when a tool called ctx.skills.recordOutcome. */
+  outcome?: "succeeded" | "failed";
+  request: string;
+  answer: string;
+  tool_calls: ReadonlyArray<{
+    /** Calls with the same step number ran in parallel. */
+    step: number;
+    name: string;
+    arguments?: Record<string, unknown>;
+    output?: string;
+    ok: boolean;
+  }>;
+}
+
+/** The shape of a run: the request and the tools, in order. Tools in the same step ran in parallel. */
+export interface Workflow {
+  run_id: string;
+  session_id: string;
+  request: string;
+  steps: ReadonlyArray<ReadonlyArray<string>>;
+}
+
+/** Runs that did the same kind of work. */
+export interface WorkflowGroup {
+  name: string;
+  steps: ReadonlyArray<ReadonlyArray<string>>;
+  runs: ReadonlyArray<{ run_id: string; session_id: string }>;
+  count: number;
+  status: "open" | "proposed" | "published" | "rejected" | "retired";
+  proposal_id?: string;
+}
+
+export interface DecideInput {
+  workflow: Workflow;
+  groups: ReadonlyArray<WorkflowGroup>;
+  skills: ReadonlyArray<{ name: string; description: string }>;
+}
+
+/** Places a workflow in a group. An empty group ignores the workflow. */
+export interface SkillDecision {
+  group: string;
+  create: boolean;
+  reason?: string;
+}
+
+/** Runs whose session was deleted are missing. */
+export interface DraftInput {
+  group: WorkflowGroup;
+  reason?: string;
+  runs: ReadonlyArray<FinishedRun>;
+}
+
+export interface SkillDraft {
+  name: string;
+  description: string;
+  instructions: string;
+}
+
+/** The step that receives this can run twice, so write by id. */
+export interface SkillProposal extends SkillDraft {
+  id: string;
+  group: string;
+  reason?: string;
+  tools: ReadonlyArray<string>;
+  runs: ReadonlyArray<string>;
+  requested?: boolean;
+}
+
+export type StepFunction<Input, Output> = (ctx: Ctx, input: Input) => Output | Promise<Output>;
+
+/** Harnest's version of a step. Call it inside your own step to add to it. */
+export interface BuiltinStep<Input, Output> {
+  (ctx: Ctx, input: Input): Promise<Output>;
+  readonly step: string;
+  readonly builtin: string;
+}
+
+/** Each step is a built-in, a function, or the name of a hook in another lifecycle file. */
+export interface SkillsImprovementConfig {
+  capture?: StepFunction<FinishedRun, Workflow | null | undefined> | string;
+  decide?: StepFunction<DecideInput, SkillDecision> | string;
+  draft?: StepFunction<DraftInput, SkillDraft | null | undefined> | string;
+  onProposal?: StepFunction<SkillProposal, unknown> | string;
+  /** "person" is the default. */
+  approval?: "person" | "evaluated" | "automatic";
+}
+
+export const captureWorkflow: BuiltinStep<FinishedRun, Workflow | null>;
+export const draftSkill: BuiltinStep<DraftInput, SkillDraft>;
+export const saveProposal: BuiltinStep<SkillProposal, null>;
+export function decideSkill(runs?: number): BuiltinStep<DecideInput, SkillDecision>;
+export function sameToolSequence(runs?: number): BuiltinStep<DecideInput, SkillDecision>;
+export function registerSmallModel(model: ModelDefinition): void;
+export function registerDecisionModel(model: ModelDefinition): void;
+export function registerSkillsImprovement(config?: SkillsImprovementConfig): void;
 
 export function model(options?: ModelOptions): ModelDefinition;
 export function agent(options: AgentOptions): AgentDefinition;

@@ -55,10 +55,12 @@ class _AppRegistry:
         self.graphs: dict[str, Graph] = {}
         self.units: dict[str, UnitDefinition] = {}
         self.runtime_hooks: dict[str, list[dict[str, Any]]] = {}
+        self.model_roles: dict[str, str] = {}
+        self.features: dict[str, dict[str, Any]] = {}
 
     def has_declarations(self) -> bool:
         """Report whether any code-first app object or lifecycle hook was registered."""
-        return bool(self.models or self.agents or self.graphs or self.runtime_hooks)
+        return bool(self.models or self.agents or self.graphs or self.runtime_hooks or self.features)
 
 
 _REGISTRY = _AppRegistry()
@@ -111,7 +113,7 @@ class Model:
         name: str = "default",
         *,
         provider: str = "openai_compatible",
-        model: str = "gpt-4o",
+        model: str | None = None,
         api_style: str = "chat_completions",
         base_url_env: str = "OPENAI_BASE_URL",
         api_key_env: str = "OPENAI_API_KEY",
@@ -124,7 +126,9 @@ class Model:
             raise ValueError("Model name must be non-empty")
         self.name = clean
         self.provider = provider
-        self.model = model
+        self.model = model or "gpt-4o"
+        # Remembered so a background model without a name stays idle instead of using this fallback.
+        self.named = bool(model)
         self.api_style = api_style
         self.base_url_env = base_url_env
         self.api_key_env = api_key_env
@@ -142,8 +146,7 @@ class Model:
             "apiKeyEnv": self.api_key_env,
             "modelEnv": self.model_env,
         }
-        if self.model:
-            out["model"] = self.model
+        out["model"] = self.model
         if self.temperature is not None:
             out["temperature"] = self.temperature
         if self.max_output_tokens is not None:
@@ -422,6 +425,23 @@ def build_app_description(root: Any = None) -> dict[str, Any] | None:
         doc["agents"] = {name: a.to_ir() for name, a in _REGISTRY.agents.items()}
     if _REGISTRY.graphs:
         doc["graphs"] = {name: g.to_ir() for name, g in _REGISTRY.graphs.items()}
-    if _REGISTRY.runtime_hooks:
-        doc["runtime"] = {"hooks": {phase: list(refs) for phase, refs in _REGISTRY.runtime_hooks.items()}}
+    runtime = _runtime_to_ir(doc.get("models", {}))
+    if runtime:
+        doc["runtime"] = runtime
     return doc
+
+
+def _runtime_to_ir(models: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Collect app-wide hooks, background models, and features, marking unnamed background models as unset."""
+    runtime: dict[str, Any] = {}
+    if _REGISTRY.runtime_hooks:
+        runtime["hooks"] = {phase: list(refs) for phase, refs in _REGISTRY.runtime_hooks.items()}
+    if _REGISTRY.model_roles:
+        runtime["modelRoles"] = dict(_REGISTRY.model_roles)
+    if _REGISTRY.features:
+        runtime["features"] = dict(_REGISTRY.features)
+    used_by_agents = {agent.model_id for agent in _REGISTRY.agents.values()}
+    for name in set(_REGISTRY.model_roles.values()) - used_by_agents:
+        if not _REGISTRY.models[name].named:
+            models[name]["model"] = "$" + _REGISTRY.models[name].model_env
+    return runtime

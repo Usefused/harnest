@@ -10,7 +10,7 @@ import (
 	"harnest.dev/harnest/internal/goruntime/contract"
 )
 
-// dispatchAdditiveOp routes ExtendedUnitCallbacks, SkillLearningCallbacks, and DecisionCallbacks operations.
+// dispatchAdditiveOp routes ExtendedUnitCallbacks, SkillLearningCallbacks, StepCallbacks, and DecisionCallbacks operations.
 func dispatchAdditiveOp(
 	ctx context.Context,
 	cb contract.HarnessCallbacks,
@@ -33,6 +33,8 @@ func dispatchAdditiveOp(
 		return dispatchExtSkillLearningOp(ctx, cb, op, args)
 	case "decision.evaluate":
 		return dispatchDecisionEvaluateOp(ctx, cb, args)
+	case "step.run":
+		return dispatchStepRunOp(ctx, cb, args)
 	default:
 		return nil, "unavailable", fmt.Sprintf("unsupported host op %q", op)
 	}
@@ -207,6 +209,25 @@ func dispatchExtSkillLearningOp(
 	}
 	proposed, err := cb.SkillPropose(ctx, name, StringArg(args, "reason"))
 	return okOrErr(map[string]any{"proposed": proposed}, err)
+}
+
+// dispatchStepRunOp runs the built-in version of a feature step for the unit that replaced it.
+func dispatchStepRunOp(ctx context.Context, rawCB contract.HarnessCallbacks, args map[string]any) (any, string, string) {
+	cb, ok := rawCB.(contract.StepCallbacks)
+	if !ok {
+		return nil, "unavailable", "built-in steps are unavailable"
+	}
+	req := contract.StepRunRequest{
+		Step:    strings.TrimSpace(StringArg(args, "step")),
+		Builtin: strings.TrimSpace(StringArg(args, "builtin")),
+		With:    optMapArg(args, "with"),
+		Input:   args["input"],
+	}
+	if req.Step == "" {
+		return nil, "error", "step.run requires args.step"
+	}
+	out, err := cb.StepRun(ctx, req)
+	return okOrErr(out, err)
 }
 
 // dispatchDecisionEvaluateOp executes decision.evaluate on DecisionCallbacks when supported by the host.

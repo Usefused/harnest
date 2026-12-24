@@ -114,6 +114,7 @@ func (a *Agent) newTurnState(ctx context.Context, req contract.RunRequest, initi
 		tools:        buildActiveTools(a.cfg, req.Tools),
 		extraTools:   append([]contract.ToolSchema(nil), req.Tools...),
 	}
+	st.markRequest()
 	st.emit = wrapEventEmitter(ctx, a.cfg, st, emit)
 	return st, nil
 }
@@ -685,6 +686,7 @@ func (st *turnState) appendToolResult(out toolOutcome) {
 		Name:       out.Call.Name,
 		ToolCallID: out.Call.ID,
 		Content:    []contract.ContentPart{{Type: "text", Text: formatToolOutput(out.Result)}},
+		Failed:     out.Result.IsErr,
 	})
 }
 

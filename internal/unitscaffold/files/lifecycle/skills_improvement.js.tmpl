@@ -1,0 +1,36 @@
+// Turns workflows the agent keeps repeating into skills. Delete this file to turn it off, including skills it already learned.
+//
+// The steps run after the user has their answer. Drafts wait in .harnest/learning until someone runs
+// `harnest skills learning approve`. Swap any step for your own function, or for the name of another file in
+// lifecycle/, in any language.
+import {
+  captureWorkflow,
+  {{if .SameTools}}sameToolSequence{{else}}decideSkill{{end}},
+  draftSkill,
+  registerSkillsImprovement,
+  saveProposal,
+} from "@harnest/unit";
+
+registerSkillsImprovement({
+  // Which finished runs count: every tool worked, and there were at least two.
+{{- if .RequireOutcome}}
+  // This project also needs a tool to mark the run as successful with ctx.skills.recordOutcome(true).
+  capture: (ctx, run) => (run.outcome === "succeeded" ? captureWorkflow(ctx, run) : null),
+{{- else}}
+  capture: captureWorkflow,
+{{- end}}
+{{- if .SameTools}}
+  // Runs with the same tools in the same order. decideSkill also spots similar work, using the decision model.
+  decide: sameToolSequence({{.Runs}}),
+{{- else}}
+  // The decision model groups similar runs and says if they deserve a skill after {{.Runs}} of them.
+  decide: decideSkill({{.Runs}}),
+{{- end}}
+  // The small model writes the skill and leaves out details of individual users.
+  draft: draftSkill,
+  // The draft waits for a person to approve it.
+  onProposal: saveProposal,
+{{- if .Approval}}
+  approval: {{quote .Approval}},
+{{- end}}
+});

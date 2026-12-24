@@ -83,7 +83,7 @@ func assertCloudModelsAndAgents(t *testing.T) {
 	}
 }
 
-// assertPoliciesAndDecisions checks OutputPolicy, TokenPolicy, AgentRuntimePrincipal, Judge, SkillLearningConfig, and SandboxNetworkPolicy.
+// assertPoliciesAndDecisions checks OutputPolicy, TokenPolicy, AgentRuntimePrincipal, Judge, and SandboxNetworkPolicy.
 func assertPoliciesAndDecisions(t *testing.T, reg *harnest.Registry) {
 	t.Helper()
 	assertOutputPolicyAndPrincipal(t, reg)
@@ -131,7 +131,7 @@ func assertJudgeDecisions(t *testing.T) {
 	}
 }
 
-// assertSandboxAndConfigs validates SandboxNetworkPolicy, TokenPolicy, and SkillLearningConfig construction.
+// assertSandboxAndConfigs validates SandboxNetworkPolicy and TokenPolicy construction.
 func assertSandboxAndConfigs(t *testing.T) {
 	t.Helper()
 	allowPolicy := harnest.SandboxNetworkPolicy{Mode: harnest.SandboxNetworkAllowlist, AllowedHosts: []string{"api.example.com"}, AllowedPorts: []int{443}}
@@ -143,7 +143,6 @@ func assertSandboxAndConfigs(t *testing.T) {
 		t.Fatalf("expected error for hosts under mode=none")
 	}
 	_ = harnest.TokenPolicy{MaxInputTokens: 1000, MaxOutputTokens: 256, DryRun: true}
-	_ = harnest.SkillLearningConfig{Enabled: true, Mode: "review", Scope: "agent"}
 }
 
 type memSessionStore struct {

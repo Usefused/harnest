@@ -6,6 +6,12 @@
 - Go, Python, TypeScript and JavaScript hooks can be mixed in `lifecycle/`, whatever language the root agent uses. Before, a Python hook in a Go project was skipped without a warning, and a Go hook broke Python and TypeScript agents.
 - `harnest add lifecycle` follows the project's language and accepts `--lang go|python|ts|js`. The Go template no longer registers an empty `AfterAgent` hook, which stopped answers from streaming.
 - `harnest upgrade` updates the project layout without a pack.
+- Agents can turn workflows they keep repeating into skills. `harnest init` writes `lifecycle/models` and `lifecycle/skills_improvement` in Go by default, or in Python or TypeScript with `--lang`. They stay idle until `SMALL_MODEL` and `DECISION_MODEL` are set. Each step (`Capture`, `Decide`, `Draft`, `OnProposal`) can be replaced by your own function in any language, and your function can still call Harnest's version. `harnest add lifecycle skills_improvement` adds it to an existing project.
+- **Breaking change.** `spec.learning` in `config.yaml` and Go's `RegisterSkillLearning` are replaced by `lifecycle/skills_improvement`. `harnest upgrade` moves the setting. Learned skills belong to the whole agent: separate user, team and organization scopes are gone, because a skill approved for one user was also given to others. `harnest skills learning` no longer takes `--scope`, `--subject`, `--min-runs` or `--evaluation`, and needs `--agent` only when the store holds several agents.
+- A person's approval now publishes a learned skill. Set `Approval` to `evaluated` to also require a passing evaluation, or `automatic` to publish when one passes.
+- Learned skills are saved in the project's `.harnest/learning`. Before, `harnest serve` and compiled agents kept them in a temporary folder and lost them on exit.
+- Learning now ignores runs with a failed tool, honors `record_outcome(false)`, counts the whole run, and includes MCP tools.
+- Session messages carry the `run_id` that added them, and failed tool results are marked `failed`.
 - Hooks in the same phase now build on each other. Before, every hook received the original answer, tool result or input and the last one won, so a hook that removed private data was undone by a later hook.
 - A Python agent without tools, such as a new `harnest init --lang py` project, now compiles.
 - Built-in `load_skill` and `load_skill_resource` now run tool hooks. Go `AfterTool` receives the executed arguments and result, so policies can unlock tools on the next model step.

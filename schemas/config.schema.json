@@ -200,34 +200,6 @@
             }
           }
         },
-        "learning": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["skills"],
-          "properties": {
-            "skills": {
-              "oneOf": [
-                {"type": "boolean"},
-                {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "enabled": {"type": "boolean", "default": true},
-                    "requireOutcome": {"type": "boolean", "default": false},
-                    "minSuccessfulRuns": {"type": "integer", "minimum": 2, "maximum": 100, "default": 5},
-                    "scope": {"enum": ["agent", "user", "team", "organization"], "default": "agent"},
-                    "approval": {"enum": ["required", "automatic"], "default": "required"},
-                    "evaluation": {"enum": ["required", "optional"], "default": "required"}
-                  },
-                  "not": {
-                    "required": ["approval", "evaluation"],
-                    "properties": {"approval": {"const": "automatic"}, "evaluation": {"const": "optional"}}
-                  }
-                }
-              ]
-            }
-          }
-        },
         "units": {
           "type": "object",
           "description": "Built-in process settings and user-supplied compiled-unit programs.",

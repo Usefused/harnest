@@ -177,6 +177,8 @@ type Model struct {
 	cfg    ModelConfig
 	mu     sync.Mutex
 	client *http.Client
+	// named is true when the author gave a model name instead of relying on the environment.
+	named bool
 }
 
 // IsCompiling reports whether offline IR compilation is active (HARNEST_COMPILING=1).
@@ -258,7 +260,7 @@ func (d *DeferredModel) PlaceholderConfig() ModelConfig {
 // NewModel constructs a Model with normalized defaults and registers it with DefaultRegistry.
 func NewModel(cfg ModelConfig) *Model {
 	normalized := normalizeModelConfig(cfg)
-	m := &Model{cfg: normalized}
+	m := &Model{cfg: normalized, named: strings.TrimSpace(cfg.Model) != ""}
 	DefaultRegistry().RegisterModel(m)
 	return m
 }

@@ -469,6 +469,15 @@ class UnitContext:
         self.tasks = TasksProxy(self._call_host)
         self.ui = UIProxy(self._call_host)
 
+    async def run_step(
+        self, step: str, value: Any, *, builtin: str = "", options: Mapping[str, Any] | None = None
+    ) -> Any:
+        """Run Harnest's version of a step, so code that replaces it can add to it instead of rewriting it."""
+        args: dict[str, Any] = {"step": step, "input": value}
+        if builtin:
+            args.update({"builtin": builtin, "with": dict(options or {})})
+        return await self._call_host("step.run", args)
+
     async def _call_host(self, op: str, args: dict[str, Any]) -> Any:
         # Reject host calls when running standalone without an active protocol host.
         if self._host is None:
@@ -907,6 +916,17 @@ def serve_protocol(
 
 
 from .app import END, LIFECYCLE_PHASES, START, Agent, Graph, Model, build_app_description, lifecycle, reset_app_registry
+from .improvement import (
+    BuiltinStep,
+    capture_workflow,
+    decide_skill,
+    draft_skill,
+    register_decision_model,
+    register_skills_improvement,
+    register_small_model,
+    same_tool_sequence,
+    save_proposal,
+)
 
 # Alias legacy package names so `from unit import ...` and `from sdk.python.unit import ...` share one identity.
 sys.modules.setdefault("unit", sys.modules[__name__])
@@ -916,6 +936,7 @@ sys.modules.setdefault("sdk.python.unit", sys.modules[__name__])
 __all__ = [
     "Agent",
     "AssetsProxy",
+    "BuiltinStep",
     "Credential",
     "CredentialsProxy",
     "END",
@@ -938,11 +959,19 @@ __all__ = [
     "UnitContext",
     "UnitDefinition",
     "build_app_description",
+    "capture_workflow",
     "cron",
+    "decide_skill",
+    "draft_skill",
     "hook",
     "lifecycle",
+    "register_decision_model",
+    "register_skills_improvement",
+    "register_small_model",
     "reset_app_registry",
     "retryable",
+    "same_tool_sequence",
+    "save_proposal",
     "serve_protocol",
     "task",
     "tool",

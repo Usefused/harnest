@@ -217,6 +217,10 @@ type Message struct {
 	Name       string        `json:"name,omitempty"`
 	ToolCallID string        `json:"tool_call_id,omitempty"`
 	Content    []ContentPart `json:"content"`
+	// RunID names the run that added this message, so one run can be found inside a session.
+	RunID string `json:"run_id,omitempty"`
+	// Failed marks a tool message whose call returned an error.
+	Failed bool `json:"failed,omitempty"`
 }
 
 // Budget specifies step and token safety caps for an invocation.

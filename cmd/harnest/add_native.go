@@ -107,6 +107,11 @@ func runAddLifecycleResource(
 	if err != nil {
 		return err
 	}
+	// Two names stand for files Harnest generates, so an older project can add them.
+	if source, ok := builtinLifecycleSource(requestedName, language); ok {
+		chosen.Source = func(string) string { return source }
+		chosen.Next = func(string) string { return "set the models it names, then run `harnest test .`" }
+	}
 	created, normalized, err := addUnitResource(command.OutOrStdout(), project, requestedName, chosen)
 	// Propagate validation or duplicate-file errors directly.
 	if err != nil {

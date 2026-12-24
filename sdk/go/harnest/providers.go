@@ -530,18 +530,6 @@ func (r *Registry) RegisterSandbox(cfg SandboxConfig) {
 	r.sandboxConfigs[trimmed] = cp
 }
 
-// RegisterSkillLearning configures skill-learning policy emitted into runtime.learning IR.
-func (r *Registry) RegisterSkillLearning(cfg SkillLearningConfig) {
-	// Guard against nil registries.
-	if r == nil {
-		return
-	}
-	cp := cfg
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.skillLearningCfg = &cp
-}
-
 // RegisterServerConfig configures HTTP runtime server surfaces, limits, TLS, and CORS emitted into runtime.server IR.
 func (r *Registry) RegisterServerConfig(cfg ServerConfig) {
 	// Guard against nil registries.
@@ -695,11 +683,6 @@ func RegisterScopedCredentialProvider(fn ScopedCredentialProviderFunc) {
 // RegisterSandbox registers a SandboxConfig profile on DefaultRegistry.
 func RegisterSandbox(cfg SandboxConfig) {
 	DefaultRegistry().RegisterSandbox(cfg)
-}
-
-// RegisterSkillLearning configures SkillLearningConfig on DefaultRegistry.
-func RegisterSkillLearning(cfg SkillLearningConfig) {
-	DefaultRegistry().RegisterSkillLearning(cfg)
 }
 
 // RegisterServerConfig configures ServerConfig on DefaultRegistry.

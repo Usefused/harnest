@@ -35,6 +35,14 @@ export {
   buildAppDescription,
   buildNodeAppWorker,
   resetAppRegistry,
+  captureWorkflow,
+  decideSkill,
+  sameToolSequence,
+  draftSkill,
+  saveProposal,
+  registerSmallModel,
+  registerDecisionModel,
+  registerSkillsImprovement,
 } from "./app.js";
 export { Runtime } from "./runtime.js";
 export { PROTOCOL_VERSION, SidecarClient, SidecarError, resolveSidecarBinary } from "./sidecar.js";

@@ -265,12 +265,16 @@ func createNativeStarterScaffoldWithLanguage(directory, name, lang string, profi
 	// Populate every standard Harnest resource folder and guide outside --minimal mode.
 	if includeOptional {
 		addNativeFolderGuidesForLanguage(files, name, lang, profile == scaffoldExampleProfile)
+		addBackgroundFiles(files, name, lang)
 	}
 	// Write all scaffold files atomically before extracting any IDE SDK caches.
 	if err := writeNewScaffold(directory, files, includeOptional); err != nil {
 		return err
 	}
 	// Extract the embedded language SDK right during `init` so editors have instant offline autocomplete.
+	if _, hasGo := files["go.mod"]; hasGo {
+		lang = "go"
+	}
 	return extractStarterSDKForInit(directory, lang)
 }
 
@@ -367,6 +371,14 @@ a language. Files in different languages can sit side by side, whatever language
 - **Python** (` + "`lifecycle/audit.py`" + `): decorate a function with ` + "`@lifecycle.before_model`" + ` from ` + "`harnest`" + `.
 - **TypeScript / JavaScript** (` + "`lifecycle/audit.ts`" + `): ` + "`export default lifecycle.beforeModel(...)`" + ` from ` + "`@harnest/unit`" + `.
 - **Go** (` + "`lifecycle/audit.go`" + `, ` + "`package lifecycle`" + `): see below.
+
+` + "`harnest init`" + ` writes two files here. They do nothing until you set the models they name:
+
+- ` + "`models`" + ` connects a small model and a decision model for background work.
+- ` + "`skills_improvement`" + ` turns workflows the agent keeps repeating into skills, for a person to approve.
+
+Delete a file to turn it off. ` + "`harnest add lifecycle models`" + ` and
+` + "`harnest add lifecycle skills_improvement`" + ` write them again.
 
 An after-agent or after-model hook can change the answer, so Harnest sends the
 answer only when it is complete instead of streaming it.

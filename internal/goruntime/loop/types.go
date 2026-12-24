@@ -176,8 +176,20 @@ type turnState struct {
 
 // appendMessage appends a message to both the active LLM prompt window and the full persisted transcript.
 func (s *turnState) appendMessage(msg contract.Message) {
+	msg.RunID = s.runID
 	s.messages = append(s.messages, msg)
 	s.transcript = append(s.transcript, msg)
+}
+
+// markRequest labels the message that opened this run. Labels sent by the caller are dropped.
+func (s *turnState) markRequest() {
+	for i := s.start; i < len(s.transcript); i++ {
+		s.transcript[i].RunID = ""
+	}
+	// Earlier input messages are history the caller supplied, not this run's request.
+	if len(s.transcript) > s.start {
+		s.transcript[len(s.transcript)-1].RunID = s.runID
+	}
 }
 
 // doomTracker counts consecutive identical failing tool calls to prevent infinite retry loops.

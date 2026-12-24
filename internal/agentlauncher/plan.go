@@ -13,18 +13,28 @@ import (
 // Plan keys are compiler-owned identifiers, never author-supplied strings.
 type Plan map[string]bool
 
+// modelStyles returns the model protocols the agents and their background work speak.
+func modelStyles(doc *agentir.Document) map[string]bool {
+	styles := make(map[string]bool)
+	for _, agent := range doc.Agents {
+		styles[doc.Models[agent.Model].APIStyle] = true
+	}
+	for _, id := range doc.Runtime.ModelRoles {
+		styles[doc.Models[id].APIStyle] = true
+	}
+	return styles
+}
+
 // ForDocument includes the transitive requirements of every server-side unit and storage slot.
 func ForDocument(doc *agentir.Document) Plan {
 	server, storage := doc.Runtime.Server, doc.Runtime.Storage
 	kinds := doc.UnitKinds()
 	stores := storageKinds(storage)
-	models := make(map[string]bool)
-	for _, agent := range doc.Agents {
-		models[doc.Models[agent.Model].APIStyle] = true
-	}
+	models := modelStyles(doc)
+	_, improvesSkills := doc.Runtime.Features[agentir.FeatureSkillsImprovement]
 	return Plan{
 		"Graphs":          len(doc.Graphs) > 0,
-		"Skills":          len(doc.Skills) > 0 || doc.Runtime.Learning != nil || anyAgentUsesSkills(doc),
+		"Skills":          len(doc.Skills) > 0 || improvesSkills || anyAgentUsesSkills(doc),
 		"Sandboxes":       len(doc.Sandboxes) > 0,
 		"RemoteAgents":    len(doc.RemoteAgents) > 0,
 		"Work":            len(doc.Tasks)+len(doc.Crons) > 0,

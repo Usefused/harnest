@@ -530,17 +530,6 @@ type IRPythonRuntimeSpec struct {
 	Packaging string `json:"packaging"`
 }
 
-// IRLearningRuntimeSpec carries skill-learning policy emitted from RegisterSkillLearning into IR.
-type IRLearningRuntimeSpec struct {
-	SkillsEnabled     bool   `json:"skillsEnabled,omitempty"`
-	Mode              string `json:"mode,omitempty"`
-	MinSuccessfulRuns int    `json:"minSuccessfulRuns,omitempty"`
-	MaxVersions       *int   `json:"maxVersions,omitempty"`
-	Scope             string `json:"scope,omitempty"`
-	Approval          string `json:"approval,omitempty"`
-	Evaluation        string `json:"evaluation,omitempty"`
-}
-
 // IRServerRuntimeSpec carries HTTP server TLS, limits, and CORS configuration emitted from RegisterServerConfig.
 type IRServerRuntimeSpec struct {
 	A2A                    bool              `json:"a2a,omitempty"`
@@ -562,11 +551,25 @@ type IRServerRuntimeSpec struct {
 	CORS                   *ServerCORSConfig `json:"cors,omitempty"`
 }
 
-// IRRuntimeSpec holds runtime packaging defaults, optional learning policy, and server settings.
+// IRFeatureSpec configures one optional feature. A feature that is missing from the document is off.
+type IRFeatureSpec struct {
+	Settings map[string]any        `json:"settings,omitempty"`
+	Steps    map[string]IRStepSpec `json:"steps,omitempty"`
+}
+
+// IRStepSpec names the one function that does a step: a Harnest built-in or a private hook unit.
+type IRStepSpec struct {
+	Builtin string         `json:"builtin,omitempty"`
+	With    map[string]any `json:"with,omitempty"`
+	Unit    string         `json:"unit,omitempty"`
+}
+
+// IRRuntimeSpec holds runtime packaging defaults, server settings, background models, and optional features.
 type IRRuntimeSpec struct {
-	Python   IRPythonRuntimeSpec    `json:"python"`
-	Server   *IRServerRuntimeSpec   `json:"server,omitempty"`
-	Learning *IRLearningRuntimeSpec `json:"learning,omitempty"`
+	Python     IRPythonRuntimeSpec      `json:"python"`
+	Server     *IRServerRuntimeSpec     `json:"server,omitempty"`
+	ModelRoles map[string]string        `json:"modelRoles,omitempty"`
+	Features   map[string]IRFeatureSpec `json:"features,omitempty"`
 }
 
 // BuildManifest compiles root (*Agent, *Graph, or nil) and all registered capabilities into an AppManifest.
@@ -639,7 +642,9 @@ func (r *Registry) buildIRDocument(root any) (IRDocument, error) {
 		doc.Runtime = &IRRuntimeSpec{Python: IRPythonRuntimeSpec{Required: false, Packaging: "none"}}
 	}
 	r.populateRegisteredIR(&doc, root != nil)
-	return doc, nil
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return doc, r.populateFeaturesLocked(&doc, root)
 }
 
 // lowerEntrypoint lowers a non-nil *Agent or *Graph root into doc.
@@ -959,7 +964,7 @@ func (r *Registry) attachFolderToolsLocked(doc *IRDocument) {
 	}
 }
 
-// populateRuntimeAndSandboxesLocked lowers registered SandboxConfigs, SkillLearningConfig, and ServerConfig into doc.
+// populateRuntimeAndSandboxesLocked lowers registered SandboxConfigs and ServerConfig into doc.
 func (r *Registry) populateRuntimeAndSandboxesLocked(doc *IRDocument) {
 	if len(r.sandboxConfigs) > 0 {
 		// Initialize doc.Sandboxes lazily when explicit sandbox profiles were registered.
@@ -970,19 +975,14 @@ func (r *Registry) populateRuntimeAndSandboxesLocked(doc *IRDocument) {
 			doc.Sandboxes[name] = buildIRSandboxSpec(sb)
 		}
 	}
-	if r.skillLearningCfg == nil && r.serverCfg == nil {
+	if r.serverCfg == nil {
 		return
 	}
-	// Ensure doc.Runtime exists before attaching learning or server specs.
+	// Ensure doc.Runtime exists before attaching server specs.
 	if doc.Runtime == nil {
 		doc.Runtime = &IRRuntimeSpec{Python: IRPythonRuntimeSpec{Required: false, Packaging: "none"}}
 	}
-	if r.skillLearningCfg != nil {
-		doc.Runtime.Learning = buildIRLearningSpec(*r.skillLearningCfg)
-	}
-	if r.serverCfg != nil {
-		doc.Runtime.Server = buildIRServerSpec(*r.serverCfg)
-	}
+	doc.Runtime.Server = buildIRServerSpec(*r.serverCfg)
 }
 
 // buildIRSandboxSpec converts a SandboxConfig into IRSandboxSpec including language, network rules, and budget.
@@ -1007,23 +1007,6 @@ func buildIRSandboxSpec(cfg SandboxConfig) IRSandboxSpec {
 		}
 	}
 	return spec
-}
-
-// buildIRLearningSpec converts a SkillLearningConfig into IRLearningRuntimeSpec.
-func buildIRLearningSpec(cfg SkillLearningConfig) *IRLearningRuntimeSpec {
-	eval := ""
-	// Map RequireEval boolean onto canonical evaluation enum string.
-	if cfg.RequireEval {
-		eval = "required"
-	}
-	return &IRLearningRuntimeSpec{
-		SkillsEnabled:     cfg.Enabled,
-		Mode:              cfg.Mode,
-		MinSuccessfulRuns: cfg.MinSuccesses,
-		MaxVersions:       optPosIntPtr(cfg.MaxVersions),
-		Scope:             cfg.Scope,
-		Evaluation:        eval,
-	}
 }
 
 // buildIRServerSpec converts a ServerConfig into IRServerRuntimeSpec.

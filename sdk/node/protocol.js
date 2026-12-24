@@ -196,6 +196,8 @@ export class Ctx {
     this.assets = createAssetsHelper(call);
     this.ui = createUIHelper(call);
     this.skills = createSkillsHelper(call);
+    this.runStep = (step, input, { builtin, with: options } = {}) =>
+      call("step.run", builtin ? { step, input, builtin, with: options ?? {} } : { step, input });
     this.memory = createMemoryHelper(call);
     this.mcp = (server) => createMCPHelper(call, server);
     this.resource = (name) => call("resource.get", { name });

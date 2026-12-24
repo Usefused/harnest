@@ -53,6 +53,24 @@ type SkillLearningCallbacks interface {
 	SkillPropose(ctx context.Context, name, reason string) (bool, error)
 }
 
+// StepRunRequest asks for Harnest's version of a feature step, written as "feature.step".
+type StepRunRequest struct {
+	Step    string
+	Builtin string
+	With    map[string]any
+	Input   any
+}
+
+// StepExecutor is a hook unit that can also do one step of a feature. It gets the step's input and returns its plain result.
+type StepExecutor interface {
+	ExecuteStep(ctx context.Context, call ToolCallRequest) (ToolCallResult, error)
+}
+
+// StepCallbacks lets lifecycle code that replaces a step still call the built-in one.
+type StepCallbacks interface {
+	StepRun(ctx context.Context, req StepRunRequest) (any, error)
+}
+
 // UICallbacks emits bounded UI events whose JSON representation must not exceed MaxUIEventBytes.
 type UICallbacks interface {
 	EmitUI(ctx context.Context, event map[string]any) error

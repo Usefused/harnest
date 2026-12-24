@@ -454,6 +454,8 @@ func serveNative(ctx context.Context, doc *agentir.Document, artifact, serverCon
 		AllowRemote:    cfg.allowRemote,
 		PlaygroundFS:   playgroundFS,
 		CustomRoutes:   buildLauncherPlaygroundRoutes(doc, artifact),
+		// The unpacked agent is temporary; learned skills stay in the directory it was started from.
+		SkillLearningPersistencePath: goruntime.LearnedSkillsPath("."),
 	})
 	if err != nil {
 		return 1, err
@@ -752,7 +754,9 @@ func runNative(ctx context.Context, doc *agentir.Document, artifact string, args
 	if err != nil {
 		return 1, err
 	}
-	rt, err := goappbridge.BuildRuntime(ctx, doc, artifact, goruntime.BuildOptions{})
+	rt, err := goappbridge.BuildRuntime(ctx, doc, artifact, goruntime.BuildOptions{
+		SkillLearningPersistencePath: goruntime.LearnedSkillsPath("."),
+	})
 	if err != nil {
 		return 1, err
 	}

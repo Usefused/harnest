@@ -115,6 +115,7 @@ func (a *application) runInitWithPacks(
 		"Initialized native agent %s in %s\nBefore the first model call, set OPENAI_BASE_URL and OPENAI_MODEL in your shell or config.yaml.\n",
 		name, absolute,
 	)
+	fmt.Fprint(command.OutOrStdout(), missingGoNotice(lang, profile))
 	return nil
 }
 

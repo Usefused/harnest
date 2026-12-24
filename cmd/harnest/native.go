@@ -800,6 +800,8 @@ func (a *application) serveCompiledNativeDocument(
 		PlaygroundFS:     playgroundFS,
 		CustomRoutes:     a.buildNativePlaygroundRoutes(bundle, doc, false, rtHolder),
 		ReloadGeneration: nextNativeReloadGeneration(),
+		// The compiled artifact is temporary; learned skills belong to the project.
+		SkillLearningPersistencePath: goruntime.LearnedSkillsPath(bundle.Directory),
 	}
 	rt, err := buildNativeRuntimeWithGoApp(command.Context(), doc, artifact, buildOpts)
 	// Abort before opening the TCP listener if runtime wiring fails.
@@ -909,7 +911,9 @@ func (a *application) runNativeBundle(command *cobra.Command, bundle engine.Bund
 		return err
 	}
 	applyBundleEnvDefaults(bundle.Config.Spec.Environment)
-	rt, err := buildNativeRuntimeWithGoApp(command.Context(), doc, artifact, goruntime.BuildOptions{})
+	rt, err := buildNativeRuntimeWithGoApp(command.Context(), doc, artifact, goruntime.BuildOptions{
+		SkillLearningPersistencePath: goruntime.LearnedSkillsPath(bundle.Directory),
+	})
 	if err != nil {
 		return err
 	}
