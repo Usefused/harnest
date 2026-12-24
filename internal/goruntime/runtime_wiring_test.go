@@ -671,3 +671,26 @@ func keysOfToolBindings(m map[string]loop.ToolBinding) []string {
 	}
 	return out
 }
+
+// TestMemorySearchAfterRestartKeepsOlderEntries verifies units see entries from before and after a restart.
+func TestMemorySearchAfterRestartKeepsOlderEntries(t *testing.T) {
+	ctx, dir := context.Background(), t.TempDir()
+	doc := newExtensionTestDoc(nil)
+	path := filepath.Join(dir, "memory.db")
+	doc.Runtime.Storage.Memory = &agentir.StorageBackendSpec{Kind: "sqlite", Path: &path}
+	for _, key := range []string{"before", "after"} {
+		rt, err := Build(ctx, doc, dir, BuildOptions{})
+		if err != nil {
+			t.Fatalf("Build failed: %v", err)
+		}
+		cb := rt.Callbacks.(*wiredCallbacks)
+		if err := cb.MemoryStore(ctx, "user-1", key, "value"); err != nil {
+			t.Fatal(err)
+		}
+		hits, err := cb.MemorySearch(ctx, "user-1", "", 10)
+		if err != nil || hits["before"] != "value" || (key == "after" && hits["after"] != "value") {
+			t.Fatalf("after saving %q: hits=%v err=%v", key, hits, err)
+		}
+		_ = rt.Close()
+	}
+}

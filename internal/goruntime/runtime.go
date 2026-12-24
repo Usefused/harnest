@@ -350,11 +350,11 @@ func (r *Runtime) initAuxiliaryStores(ctx context.Context, storage agentir.Stora
 		}
 		r.Memory = memStore
 	}
-	// Provide a revision-checked FullMemoryStore alongside the legacy KV MemoryStore.
+	// Add revisions and search on top of the configured store so both views share one set of values.
 	if opts.LongTermMemory != nil {
 		r.LongTermMemory = opts.LongTermMemory
 	} else {
-		r.LongTermMemory = store.NewInMemoryLongTermStore(0)
+		r.LongTermMemory = store.NewBackedLongTermStore(r.Memory, 0)
 	}
 	r.RunCoordinator = durability.NewRunCoordinator()
 	return r.initReviewStores(ctx, storage, opts)

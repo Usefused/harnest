@@ -1,4 +1,4 @@
-// Scaffolds native Go bundle resources (mcp/*.yaml, subagents/*/instructions.md, lifecycle/*.go, hooks/*.yaml, and yaml/wasm units).
+// Scaffolds native Go bundle resources (mcp/*.yaml, subagents/*/instructions.md, hooks/*.yaml, and yaml/wasm units).
 package main
 
 import (
@@ -89,59 +89,6 @@ func addNativeSubagentResource(project, requestedName string) (string, string, e
 		return "", "", err
 	}
 	return instrPath, name, nil
-}
-
-// runAddLifecycleResource scaffolds lifecycle/<name>.go or lifecycle/<name>.py with native Go auto-detection.
-func runAddLifecycleResource(
-	command *cobra.Command,
-	scaffold agentResourceScaffold,
-	project, language, requestedName string,
-) error {
-	resolvedLang, err := resolveAddLifecycleLanguage(command, project, language)
-	// Reject unsupported --lang selections or non-native Go combinations before filesystem writes.
-	if err != nil {
-		return err
-	}
-	chosen := scaffold
-	// Swap to the Go lifecycle hook template when Go is selected or auto-detected.
-	if resolvedLang == "go" {
-		chosen = nativeGoLifecycleScaffold(scaffold)
-	}
-	created, normalized, err := addUnitResource(command.OutOrStdout(), project, requestedName, chosen)
-	// Propagate validation or duplicate-file errors directly.
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(command.OutOrStdout(), "Added %s %q at %s\n", chosen.Kind, normalized, created)
-	// Print language-specific next steps when provided.
-	if chosen.Next != nil {
-		fmt.Fprintf(command.OutOrStdout(), "Next: %s\n", chosen.Next(normalized))
-	}
-	return nil
-}
-
-// resolveAddLifecycleLanguage validates lifecycle hook language selection (Go-only in the pure-Go loop engine).
-func resolveAddLifecycleLanguage(command *cobra.Command, _ string, language string) (string, error) {
-	resolved := strings.ToLower(strings.TrimSpace(language))
-	// Default lifecycle hooks to Go in this native Go CLI.
-	if !command.Flags().Changed("lang") {
-		resolved = "go"
-	}
-	// Reject unsupported lifecycle languages clearly.
-	if resolved != "go" {
-		return "", fmt.Errorf("--lang for lifecycle must be go, got %q (Python lifecycle hooks live in harnest-python)", language)
-	}
-	return resolved, nil
-}
-
-// nativeGoLifecycleScaffold builds a lifecycle/<name>.go scaffold registering harnest.AfterAgent.
-func nativeGoLifecycleScaffold(scaffold agentResourceScaffold) agentResourceScaffold {
-	scaffold.Extension = ".go"
-	scaffold.Source = renderGoLifecycleSource
-	scaffold.Next = func(string) string {
-		return "customize the lifecycle phase in lifecycle/ and run `harnest test .`"
-	}
-	return scaffold
 }
 
 // newAddHookCommand registers `harnest add hook NAME` for declarative or compiled lifecycle hooks.

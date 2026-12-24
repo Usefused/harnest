@@ -296,9 +296,9 @@ func applyDescribedAppOverlay(doc *agentir.Document, appRaw json.RawMessage) (bo
 	if err != nil {
 		return false, err
 	}
-	var appDoc agentir.Document
-	if err := json.Unmarshal(cleanBytes, &appDoc); err != nil {
-		return false, fmt.Errorf("decode app IR fields: %w", err)
+	appDoc, err := decodeAppIR(cleanBytes)
+	if err != nil {
+		return false, err
 	}
 	// Strip placeholder unit maps from appDoc so the sibling `describe.units` array registers them with their actual worker runtime.
 	appDoc.Tools = nil
@@ -309,10 +309,10 @@ func applyDescribedAppOverlay(doc *agentir.Document, appRaw json.RawMessage) (bo
 	// Overlay root Agent/Graph apps onto folder assets, or overlay hook-only lifecycle modules onto declarative roots.
 	if hasRoot {
 		syntheticBundle := engine.Bundle{Config: engine.AgentConfig{Metadata: engine.AgentMetadata{Name: doc.Metadata.Name}}}
-		merged := mergeDeclarativeResourcesIntoGoDoc(syntheticBundle, &appDoc, doc)
+		merged := mergeDeclarativeResourcesIntoGoDoc(syntheticBundle, appDoc, doc)
 		*doc = *merged
 	} else {
-		merged := mergeGoResourcesIntoDeclarativeDoc(doc, &appDoc)
+		merged := mergeGoResourcesIntoDeclarativeDoc(doc, appDoc)
 		*doc = *merged
 	}
 	applyGoAppCapabilityRuntimeFlags(doc, caps)

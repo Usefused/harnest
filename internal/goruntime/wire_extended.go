@@ -4,6 +4,8 @@ package goruntime
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"harnest.dev/harnest/internal/goruntime/assets"
@@ -271,7 +273,7 @@ func (w *wiredCallbacks) AssetURL(ctx context.Context, assetID string, ttlSecond
 	return "", fmt.Errorf("asset store does not support URL lookup")
 }
 
-// MemorySearch queries LongTermMemory first when configured, falling back to legacy MemoryKVStore.
+// MemorySearch returns every matching entry of LongTermMemory and the configured MemoryStore.
 func (w *wiredCallbacks) MemorySearch(ctx context.Context, scope, prefix string, limit int) (map[string]any, error) {
 	if ext, ok := w.custom.(contract.MemoryCallbacks); ok {
 		return ext.MemorySearch(ctx, scope, prefix, limit)
@@ -280,21 +282,53 @@ func (w *wiredCallbacks) MemorySearch(ctx context.Context, scope, prefix string,
 	if err != nil {
 		return nil, err
 	}
-	// Prefer the revision-checked FullMemoryStore so legacy KV defaults never shadow it.
-	if rt.LongTermMemory != nil {
-		out, err := searchLongTermMemory(ctx, rt.LongTermMemory, scope, prefix, limit)
-		if err != nil {
-			return nil, err
-		}
-		// Fall back to legacy KV store only when LongTermMemory returned no entries for this query.
-		if len(out) > 0 || rt.Memory == nil {
-			return out, nil
+	return rt.searchMemory(ctx, scope, prefix, limit)
+}
+
+// searchMemory reads the long-term view and adds entries that only a separate MemoryStore holds.
+func (r *Runtime) searchMemory(ctx context.Context, scope, prefix string, limit int) (map[string]any, error) {
+	// Fail clearly when a host disabled both stores.
+	if r.Memory == nil && r.LongTermMemory == nil {
+		return nil, fmt.Errorf("memory store unavailable")
+	}
+	if r.LongTermMemory == nil {
+		return r.Memory.Search(ctx, scope, prefix, limit)
+	}
+	out, err := searchLongTermMemory(ctx, r.LongTermMemory, scope, prefix, limit)
+	// The built-in long-term view already reads the configured store.
+	if err != nil || r.Memory == nil || r.memoryIsShared() {
+		return out, err
+	}
+	extra, err := r.Memory.Search(ctx, scope, prefix, limit)
+	if err != nil {
+		return nil, err
+	}
+	return mergeMemoryHits(out, extra, limit), nil
+}
+
+// memoryIsShared reports whether LongTermMemory writes through to the configured MemoryStore.
+func (r *Runtime) memoryIsShared() bool {
+	backed, ok := r.LongTermMemory.(*store.BackedLongTermStore)
+	return ok && backed.Backs(r.Memory)
+}
+
+// mergeMemoryHits adds missing keys to primary and keeps the first limit keys in order.
+func mergeMemoryHits(primary, extra map[string]any, limit int) map[string]any {
+	for key, value := range extra {
+		// The long-term store has the authoritative value for a shared key.
+		if _, ok := primary[key]; !ok {
+			primary[key] = value
 		}
 	}
-	if rt.Memory != nil {
-		return rt.Memory.Search(ctx, scope, prefix, limit)
+	// A non-positive limit means no cap was requested.
+	if limit <= 0 || len(primary) <= limit {
+		return primary
 	}
-	return nil, fmt.Errorf("memory store unavailable")
+	keys := slices.Sorted(maps.Keys(primary))
+	for _, key := range keys[limit:] {
+		delete(primary, key)
+	}
+	return primary
 }
 
 // searchLongTermMemory executes a scoped search against FullMemoryStore and flattens records into a key-value map.
@@ -310,7 +344,7 @@ func searchLongTermMemory(ctx context.Context, ltm store.FullMemoryStore, scope,
 	return out, nil
 }
 
-// MemoryStore persists a scoped memory entry into LongTermMemory when configured and mirrors to MemoryKVStore.
+// MemoryStore persists a scoped memory entry in LongTermMemory and in any separate MemoryStore.
 func (w *wiredCallbacks) MemoryStore(ctx context.Context, scope, key string, value any) error {
 	if ext, ok := w.custom.(contract.MemoryCallbacks); ok {
 		return ext.MemoryStore(ctx, scope, key, value)
@@ -322,7 +356,7 @@ func (w *wiredCallbacks) MemoryStore(ctx context.Context, scope, key string, val
 	if rt.Memory == nil && rt.LongTermMemory == nil {
 		return fmt.Errorf("memory store unavailable")
 	}
-	// Write to LongTermMemory first so reads preferring FullMemoryStore observe updates immediately.
+	// Long-term memory comes first because reads prefer it.
 	if rt.LongTermMemory != nil {
 		if _, err := rt.LongTermMemory.Put(ctx, store.MemoryRecord{
 			Scope: store.MemoryScope{Namespace: scope},
@@ -332,8 +366,8 @@ func (w *wiredCallbacks) MemoryStore(ctx context.Context, scope, key string, val
 			return err
 		}
 	}
-	// Mirror writes to legacy MemoryKVStore when configured for backward compatibility.
-	if rt.Memory != nil {
+	// The built-in long-term view has already written the configured store.
+	if rt.Memory != nil && !rt.memoryIsShared() {
 		return rt.Memory.Put(ctx, scope, key, value)
 	}
 	return nil

@@ -213,7 +213,7 @@ class Agent:
         if self.subagents:
             out["subagents"] = list(self.subagents)
         if self.mcp_servers:
-            out["mcpServers"] = list(self.mcp_servers)
+            out["mcp"] = list(self.mcp_servers)
         if self.skills:
             out["skills"] = list(self.skills)
         if self.sandboxes:

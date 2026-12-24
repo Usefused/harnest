@@ -200,8 +200,8 @@ func (a *application) newAddResourceCommand(
 	if supportsUnitLanguages(scaffold.Kind) {
 		command.Flags().StringVar(&language, "lang", "python", "unit language: python, go, ts, js, yaml, or wasm")
 	} else if scaffold.Kind == "lifecycle" {
-		// Lifecycle hooks support Python or Go (auto-detected on native Go bundles).
-		command.Flags().StringVar(&language, "lang", "python", "lifecycle language: python or go")
+		// Lifecycle hooks follow the project's language unless one is requested.
+		command.Flags().StringVar(&language, "lang", "", "lifecycle language: go, python, or ts (default: the project's language)")
 	}
 	return command
 }
@@ -404,7 +404,7 @@ func agentResourceScaffolds() []agentResourceScaffold {
 		},
 		{
 			Kind: "lifecycle", Directory: "lifecycle",
-			Description: "Add a Go application lifecycle hook",
+			Description: "Add an application lifecycle hook",
 			Source:      renderGoLifecycleSource,
 			Next: func(string) string {
 				return "customize the lifecycle phase in lifecycle/ and run `harnest test .`"

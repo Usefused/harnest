@@ -260,8 +260,8 @@ func finalizeDeclarativeDocument(doc *Document, baseDir string) (*Document, erro
 	if err := discoverBundleResources(doc, baseDir); err != nil {
 		return nil, err
 	}
-	// Mark Python required when a Python code-first root module exists even before describe.app runs.
-	if baseDir != "" && hasPythonBundleRoot(baseDir, filepath.Join(baseDir, "config.yaml")) {
+	// Mark Python required when Python agent or lifecycle code exists, even before describe.app runs.
+	if baseDir != "" && (hasPythonBundleRoot(baseDir, filepath.Join(baseDir, "config.yaml")) || hasPythonLifecycle(baseDir)) {
 		doc.Runtime.Python.Required = true
 	}
 	applyPythonDefaults(doc)
@@ -291,6 +291,22 @@ func hasPythonBundleRoot(baseDir, cfgPath string) bool {
 	}
 	relPy := filepath.FromSlash(strings.ReplaceAll(strings.TrimSpace(mod), ".", "/")) + ".py"
 	return isRegularFile(filepath.Join(baseDir, relPy))
+}
+
+// hasPythonLifecycle reports whether lifecycle/ contains a public Python file.
+func hasPythonLifecycle(baseDir string) bool {
+	entries, dir, ok := readContainedSubdir(baseDir, "lifecycle")
+	// A missing folder declares nothing.
+	if !ok {
+		return false
+	}
+	for _, entry := range entries {
+		// Match the public files that the Python lifecycle compiler loads.
+		if filepath.Ext(entry.Name()) == ".py" && isPublicEntryName(entry.Name()) && isRegularFile(filepath.Join(dir, entry.Name())) {
+			return true
+		}
+	}
+	return false
 }
 
 // finalizeDecodedDocument loads optional sibling agent-card.yaml, populates digest, and runs ValidateDeep.

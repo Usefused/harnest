@@ -1,0 +1,7 @@
+from harnest import lifecycle
+
+
+@lifecycle.after_invoke
+def {{.Name}}(ctx, event):
+    """Observe a finished response. Return changes to apply, or nothing."""
+    return None

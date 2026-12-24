@@ -23,6 +23,11 @@
 - Declarative agents compile from `config.yaml` and `instructions.md`. Python agents and units use the host interpreter.
 - Added pure-Go `wazero` WebAssembly tool execution (`internal/goruntime/wasm`) supporting WASI stdin/stdout and `harnest.host_call` callbacks, plus the stdlib-only `sdk/python/unit` worker and `internal/goruntime/pyunit` supervisor.
 - Added `SidecarProtocol v1` for embedded Python and Node runtimes and in-app governance for ADK and LangGraph.
+- A new `harnest init --lang py` project compiles without any tool, and a project with only `config.yaml` accepts Python files in `lifecycle/`.
+- `harnest add lifecycle` writes Go, Python or TypeScript to match the project, and refuses a language that the project would not compile.
+- Memory search returns entries saved before a restart together with new ones. Replaced and deleted entries stay consistent for units and long-term memory.
+- `RegisterSkillLearning`, `RegisterServerConfig` and other runtime settings in `lifecycle/` now take effect in projects without `agent.go`. A setting that the CLI does not know fails the build.
+- Python and TypeScript agents keep the MCP servers they name in `mcp_servers` and `mcpServers`.
 
 ## [0.5.1](https://github.com/Usefused/harnest/compare/v0.5.0...v0.5.1) (2026-12-18)
 

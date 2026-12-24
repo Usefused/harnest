@@ -17,7 +17,8 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`add_eval.go`](../../cmd/harnest/add_eval.go): `harnest add eval NAME`: chooses an eval scaffold, by flag or prompt, and writes it.
 - [`add_eval_files.go`](../../cmd/harnest/add_eval_files.go): Writes the files behind `harnest add eval`: eval sets, custom criteria, and test_config.json updates.
 - [`add_language.go`](../../cmd/harnest/add_language.go): `harnest add tool|task|cron --lang go|ts|js`: scaffolds compiled units and the agent's go.mod or package.json on first use.
-- [`add_native.go`](../../cmd/harnest/add_native.go): Scaffolds native Go bundle resources (mcp/*.yaml, subagents/*/instructions.md, lifecycle/*.go, hooks/*.yaml, and yaml/wasm units).
+- [`add_lifecycle.go`](../../cmd/harnest/add_lifecycle.go): Scaffolds lifecycle/<name> in the one language that the project's lifecycle compiler reads.
+- [`add_native.go`](../../cmd/harnest/add_native.go): Scaffolds native Go bundle resources (mcp/*.yaml, subagents/*/instructions.md, hooks/*.yaml, and yaml/wasm units).
 - [`agent_plugins.go`](../../cmd/harnest/agent_plugins.go): Installs standard Agent Plugins into an agent and validates their manifests.
 - [`commands.go`](../../cmd/harnest/commands.go): Implements `harnest compile`, `harnest test`, and `harnest serve` on the native Go Harnest loop engine.
 - [`compile_executable.go`](../../cmd/harnest/compile_executable.go): `harnest compile --format executable`: packages a native Harnest agent into one self-contained executable.
@@ -40,6 +41,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`native_go_scaffold.go`](../../cmd/harnest/native_go_scaffold.go): Renders native Harnest starter scaffolds, folder guides, and Go root/unit/lifecycle/extension templates.
 - [`native_playground_routes.go`](../../cmd/harnest/native_playground_routes.go): Wires Playground Builder, Studio, MCP, Connectors, dynamic crons, and skill-learning review routes into native `harnest serve`.
 - [`native_reload.go`](../../cmd/harnest/native_reload.go): Polls authored files and gracefully compiles, builds, and swaps an in-process native Go HTTP server on changes.
+- [`native_runtime_merge.go`](../../cmd/harnest/native_runtime_merge.go): Carries runtime settings declared by lifecycle code into agents that are otherwise defined by config.yaml.
 - [`native_test_runner.go`](../../cmd/harnest/native_test_runner.go): Runs native Go bundle unit tests, in-process smoke probes, and evalset executions for `harnest test`.
 - [`native_units.go`](../../cmd/harnest/native_units.go): Compiles built-in Node units and config.yaml spec.units.<lang> programs, runs protocol describe, and registers them into agent-ir.json.
 - [`native_units_node.go`](../../cmd/harnest/native_units_node.go): Bundles single-file TypeScript and JavaScript units (tools|tasks|cron|hooks/*.{ts,js}) into one ESM module matching v0.5.1.
@@ -372,6 +374,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`expiry.go`](../../internal/goruntime/store/expiry.go): Package store connects lazy session expiry to native asset reclamation.
 - [`factory.go`](../../internal/goruntime/store/factory.go): Package store constructs contract.SessionStore backends with fail-closed validation.
 - [`memory.go`](../../internal/goruntime/store/memory.go): Package store implements contract.SessionStore backends for memory, PostgreSQL, and Redis.
+- [`memory_backed.go`](../../internal/goruntime/store/memory_backed.go): Package store layers revisions, expiry and substring search over any persistent contract.MemoryStore.
 - [`memory_full.go`](../../internal/goruntime/store/memory_full.go): Package store implements the full long-term MemoryStore contract with scopes, revisions, expiry, substring search, and pagination.
 - [`memory_kv.go`](../../internal/goruntime/store/memory_kv.go): Package store implements contract.MemoryStore KV backends for in-memory and SQLite storage.
 - [`policy.go`](../../internal/goruntime/store/policy.go): Package store provides session policy helpers for idle TTL expiry, timestamp stamping, and protected state key stripping.

@@ -664,7 +664,10 @@ func runGoAppEmitIR(ctx context.Context, a *application, bundle engine.Bundle, b
 	}
 	var manifest emittedGoAppManifest
 	// Fail closed if --emit-ir produced malformed JSON output.
-	if err := json.Unmarshal(stdout.Bytes(), &manifest); err != nil {
+	decoder := json.NewDecoder(&stdout)
+	// A setting this CLI does not know must stop the build instead of silently having no effect.
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&manifest); err != nil {
 		return nil, fmt.Errorf("decode agent-app --emit-ir output: %w", err)
 	}
 	return &manifest, nil
