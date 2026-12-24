@@ -6,6 +6,7 @@
 - Go, Python, TypeScript and JavaScript hooks can be mixed in `lifecycle/`, whatever language the root agent uses. Before, a Python hook in a Go project was skipped without a warning, and a Go hook broke Python and TypeScript agents.
 - `harnest add lifecycle` follows the project's language and accepts `--lang go|python|ts|js`. The Go template no longer registers an empty `AfterAgent` hook, which stopped answers from streaming.
 - `harnest upgrade` updates the project layout without a pack.
+- Hooks in the same phase now build on each other. Before, every hook received the original answer, tool result or input and the last one won, so a hook that removed private data was undone by a later hook.
 - A Python agent without tools, such as a new `harnest init --lang py` project, now compiles.
 - Built-in `load_skill` and `load_skill_resource` now run tool hooks. Go `AfterTool` receives the executed arguments and result, so policies can unlock tools on the next model step.
 - Native chat now applies pack approvals to CSV reads, checks every pack's allowlist, and publishes only the final governed answer. CSV paging reuses a validated file within the invocation.

@@ -304,3 +304,28 @@ func TestUpgradeRefusesHookNameConflict(t *testing.T) {
 		t.Fatal("a refused upgrade must not move any file")
 	}
 }
+
+// TestAnswerHooksChainAcrossLanguages proves a Go redaction survives Python and TypeScript hooks that extend the answer.
+func TestAnswerHooksChainAcrossLanguages(t *testing.T) {
+	requireNodeToolchain(t)
+	server := startScriptedOpenAIServer(t, "calc_total", map[string]any{"amount": 21}, nil, "")
+	dir := t.TempDir()
+	writePolyglotAgentCardAndConfig(t, dir, "mixed-agent", server.URL, "")
+	for path, source := range map[string]string{
+		"instructions.md":     "Calculate totals.",
+		"tools/calc_total.py": "from unit import tool\n\n@tool\ndef calc_total(amount: int) -> dict:\n    \"\"\"Calculate total.\"\"\"\n    return {\"total\": amount * 2}\n",
+		"lifecycle/redact.go": "package lifecycle\n\nimport (\n\t\"context\"\n\t\"strings\"\n\n\t\"github.com/usefused/harnest/sdk/go/harnest\"\n)\n\nfunc init() {\n\tharnest.AfterAgent(func(_ context.Context, ac *harnest.AgentContext) error {\n\t\tac.RewriteOutput(strings.ReplaceAll(ac.Payload[\"text\"].(string), \"42\", \"[hidden]\"))\n\t\treturn nil\n\t})\n}\n",
+		"lifecycle/stamp.py":  mixedPythonHook,
+		"lifecycle/sign.ts":   "import { lifecycle } from \"@harnest/unit\";\nexport default lifecycle.afterInvoke(async (_ctx, req) => ({ rewritten_output: (req.payload as { text: string }).text + \"|TS\" }));\n",
+	} {
+		writeE2EFile(t, filepath.Join(dir, filepath.FromSlash(path)), source, 0o644)
+	}
+	_, rt := compileMixedBundle(t, dir)
+	res, err := rt.Entrypoint.Run(context.Background(), contract.RunRequest{RunID: "r1", SessionID: "s1", Input: "double 21"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(res.Text, "42") || !strings.Contains(res.Text, "[hidden]") || !strings.Contains(res.Text, "|PY") || !strings.Contains(res.Text, "|TS") {
+		t.Fatalf("hooks did not build on each other: %q", res.Text)
+	}
+}

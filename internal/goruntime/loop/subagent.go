@@ -219,6 +219,7 @@ func (m mergedHookExecutor) RunPhase(ctx context.Context, req contract.HookReque
 	if err != nil || cResp.Error != "" || cResp.DropEvent {
 		return cResp, err
 	}
+	contract.SupersedeHookRewrites(req.Phase, &pResp, cResp)
 	return mergeHookResponses(pResp, cResp), nil
 }
 
@@ -227,8 +228,13 @@ func hookHaltsChain(resp contract.HookResponse) bool {
 	return resp.Error != "" || resp.DropEvent || resp.ShortCircuitText != nil || resp.FinishResult != nil
 }
 
-// applyParentHookDeltaToRequest copies parent StateDelta and ServerState mutations into a child HookRequest clone.
+// applyParentHookDeltaToRequest copies parent state mutations, payload edits, and rewrites into a child HookRequest clone.
 func applyParentHookDeltaToRequest(req contract.HookRequest, parentResp contract.HookResponse) contract.HookRequest {
+	// Preserve the caller's payload map; parallel hooks may still read it.
+	if len(parentResp.Payload) > 0 {
+		req.Payload = mergeMaps(req.Payload, parentResp.Payload)
+	}
+	req.Payload = contract.ThreadHookRewrites(req.Phase, req.Payload, parentResp)
 	// Skip copying when the parent hook emitted no state mutations.
 	if len(parentResp.StateDelta) == 0 && len(parentResp.ServerState) == 0 {
 		return req
