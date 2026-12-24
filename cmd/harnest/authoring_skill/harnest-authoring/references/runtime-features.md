@@ -1,6 +1,24 @@
-# Scheduling, evaluations, and AG-UI
+# Lifecycle features, scheduling, evaluations, and AG-UI
 
 These runtime contracts apply to all Harnest Loop agents.
+
+## Memory, compaction, online evals, and learned skills
+
+`harnest init` writes `models`, `memory`, `compaction`, `evals_improvement`, and
+`skills_improvement` into `lifecycle/` (Go, or Python/TypeScript with `--lang`;
+none with `--minimal`).
+
+- A file is the switch: delete it to turn the feature off. `harnest add
+  lifecycle NAME` restores the default. `harnest upgrade` never adds one.
+- Each feature stays idle until its model has a name and an address: set
+  `SMALL_MODEL` or `DECISION_MODEL` with its own `_BASE_URL` and `_API_KEY`.
+  Never point these at the agent's variables. Only providers with a public
+  address of their own, such as `openai` or `anthropic`, work without a URL. `harnest serve` prints what is on and what is idle.
+- Each step (`When`, `Extract`, `Save`, ...) names one function. Replace it, or
+  wrap it by calling Harnest's version inside your function with the same
+  context. Python and TypeScript steps take `(ctx, value)`.
+- Memory stores nothing until `spec.auth` identifies each user.
+- Learned skills wait for `harnest skills learning approve`.
 
 ## Scheduled tasks
 

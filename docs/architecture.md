@@ -49,10 +49,23 @@ and `agent run`, supporting `--server-config` and `--watch-stdin`).
 - `config.yaml` (`apiVersion: harnest.dev/v1alpha1`, `kind: Agent`)
 - `instructions.md` (system prompt)
 - `agent-card.yaml` (public metadata / A2A card)
+- `lifecycle/{models,memory,compaction,evals_improvement,skills_improvement}.go`
+  with `go.mod` (`.py` or `.ts` with `--lang`; none with `--minimal`)
 - `harnest.lock`
 - `.gitignore`
 
 `agentir.LoadDeclarativeBundle` compiles the folder directly to `agent-ir.json`.
+
+### Lifecycle features
+
+Each `lifecycle/` feature file fills `runtime.features.<name>` in the IR. Every
+step of a feature is either a Harnest `builtin` or a `unit` that the project
+wrote. `internal/agentir/features.go` lists the features, steps and model roles;
+`internal/goruntime/lifecycle` runs them after the answer on the work scheduler.
+A unit can call the builtin it replaces through the `step.run` host op.
+`runtime.modelRoles` names the small and decision models, which never fall back
+to the agent's model. Hooks observe a phase and any number may run. A step does
+the work, so exactly one function runs.
 
 ### Go-authored root
 
@@ -98,6 +111,8 @@ var RootAgent = harnest.NewAgent(harnest.AgentConfig{
   `RegisterDurabilityStore`, `RegisterDurabilityCodec`, `RegisterCustomStore`,
   `RegisterCredentialProvider`, `RegisterScopedCredentialProvider`,
   `RegisterSkillSource`, `RegisterSandbox`, `RegisterSandboxProvider`,
+  `RegisterSmallModel`, `RegisterDecisionModel`, `RegisterMemory`,
+  `RegisterCompaction`, `RegisterEvalsImprovement`, `RegisterSkillsImprovement`,
   `RegisterSkillLearning`, `RegisterServerConfig`, `RegisterHTTPRoute`,
   `ConfigureFeedback`, `RegisterOutputPolicy`, `RegisterTelemetryExporter`,
   `RegisterResource`.

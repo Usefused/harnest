@@ -1,0 +1,138 @@
+// Writes the default lifecycle files: background models, memory, compaction, online evals and learned skills.
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+
+	"github.com/spf13/cobra"
+	"harnest.dev/harnest/engine"
+	"harnest.dev/harnest/internal/unitscaffold"
+)
+
+// lifecycleDefaults names the lifecycle files that `harnest init` writes. Each file switches one feature on.
+var lifecycleDefaults = []string{"models", "memory", "compaction", "evals_improvement", "skills_improvement"}
+
+// lifecycleDefaultEnvironment connects the background models. An empty name keeps a model off.
+const lifecycleDefaultEnvironment = `    # Optional: writes memory, summaries and skill drafts. Off until both values are set.
+    SMALL_MODEL: ""
+    SMALL_MODEL_BASE_URL: ""
+    # Optional: scores finished runs and compares workflows. Off until both values are set.
+    # Harnest never guesses an address, so conversations go only where you point them.
+    DECISION_MODEL: ""
+    DECISION_MODEL_BASE_URL: ""
+    # Set the keys in your shell or secret store, never in this file.
+    SMALL_MODEL_API_KEY: ""
+    DECISION_MODEL_API_KEY: ""
+`
+
+// starterGitignore keeps user data and secrets out of version control. Teammates get the SDK in
+// .harnest/ back with `harnest units sync`, and compiling does not need it.
+const starterGitignore = `# Local data, such as conversations and memory, and the generated SDK
+.harnest/
+.env
+node_modules/
+__pycache__/
+`
+
+// lifecycleDefaultStorage keeps memory across restarts.
+const lifecycleDefaultStorage = `  storage:
+    memory:
+      kind: sqlite
+`
+
+// lifecycleDefaultLanguage returns the language of the default files. Go is the standard.
+func lifecycleDefaultLanguage(lang string) string {
+	if lang == "" {
+		return "go"
+	}
+	return lang
+}
+
+// renderLifecycleDefault returns the source of one default file.
+func renderLifecycleDefault(name, language string) string {
+	return unitscaffold.Render("lifecycle/"+name+lifecycleTemplateSuffix(language), map[string]any{})
+}
+
+// lifecycleTemplateSuffix maps a language to the ending of its templates.
+func lifecycleTemplateSuffix(language string) string {
+	switch language {
+	case "python":
+		return ".py.tmpl"
+	case "ts":
+		return ".js.tmpl"
+	default:
+		return ".go.tmpl"
+	}
+}
+
+// lifecycleExtension maps a language to the extension of its lifecycle files.
+func lifecycleExtension(language string) string {
+	switch language {
+	case "python":
+		return ".py"
+	case "ts":
+		return ".ts"
+	default:
+		return ".go"
+	}
+}
+
+// addLifecycleDefaults adds every default file, and the Go module that Go files need.
+func addLifecycleDefaults(files map[string]string, name, lang string) {
+	language := lifecycleDefaultLanguage(lang)
+	for _, feature := range lifecycleDefaults {
+		files["lifecycle/"+feature+lifecycleExtension(language)] = renderLifecycleDefault(feature, language)
+	}
+	// A project without agent.go has no module yet.
+	if _, exists := files["go.mod"]; language == "go" && !exists {
+		files["go.mod"] = unitscaffold.Render("add/go.mod.tmpl", map[string]any{"Module": packageName(name)})
+	}
+}
+
+// lifecycleDefaultNext explains how to switch on a default file that was added again.
+func lifecycleDefaultNext(project, name, language string) string {
+	if name == "models" {
+		return "set SMALL_MODEL and DECISION_MODEL, each with its _BASE_URL and _API_KEY; a model stays off until it has a name and an address"
+	}
+	models := filepath.Join(project, "lifecycle", "models"+lifecycleExtension(language))
+	// Without the models file the project may connect its models elsewhere, so this is only a hint.
+	if _, err := os.Stat(models); err != nil {
+		return "connect the background models with `harnest add lifecycle models`; the feature stays off without one"
+	}
+	if name == "memory" && !keepsMemory(project) {
+		return "set spec.storage.memory.kind to sqlite in config.yaml, or memory is lost on every restart"
+	}
+	return "edit the steps in lifecycle/" + name + lifecycleExtension(language) + " and run `harnest test .`"
+}
+
+// keepsMemory reports whether the project configures a memory store.
+func keepsMemory(project string) bool {
+	bundle, err := engine.LoadBundle(project)
+	// The file was just added to a valid project, so a failure here only costs the hint.
+	if err != nil {
+		return true
+	}
+	return bundle.Config.Spec.Storage != nil && bundle.Config.Spec.Storage.Memory != nil
+}
+
+// isLifecycleDefault reports whether name is one of the files that init writes.
+func isLifecycleDefault(name string) bool {
+	return slices.Contains(lifecycleDefaults, name)
+}
+
+// warnWithoutGo explains before the first build that Go files need the Go toolchain.
+func (a *application) warnWithoutGo(command *cobra.Command, lang string, profile scaffoldProfile) {
+	// Only a config-only project without lifecycle files, or another language, works without Go.
+	if lang != "go" && (lang != "" || profile == scaffoldMinimalProfile) {
+		return
+	}
+	if _, err := a.system.lookPath("go"); err == nil {
+		return
+	}
+	fmt.Fprintln(command.ErrOrStderr(),
+		"Warning: this project contains Go code, and Go was not found on PATH. Install Go 1.22 or newer, "+
+			"or start again with --lang py for Python files, or with --minimal for a project without code.")
+}

@@ -19,6 +19,7 @@ This guide is for contributors and teams modifying Harnest itself. For end-user 
 | `internal/goruntime/` | The pure-Go loop runtime, streaming LLM clients, graph runner, MCP client, eval runner, sandbox, telemetry, storage, and HTTP/SSE/WebSocket server |
 | `internal/goruntime/assets/` | Owner-scoped upload storage and cleanup, media inspection, attachment resolution, invocation-local CSV indexes and exact sums, and safe history |
 | `internal/goruntime/loop/` | Governed answer publication, model and tool steps, invocation-only files, token policies, approval checkpoints and transcript merging |
+| `internal/goruntime/lifecycle/` | Steps behind memory, compaction, online evals and learned skills |
 | `internal/goruntime/contract/session.go` | Shared conditional commit and retry logic for native turns and HTTP fallback writers |
 | `internal/goruntime/store/` | Session revisions, journal storage, idle expiry and storage adapters |
 | `internal/studio/` | Go-native Harnest Studio server and embedded Loop-native UI assets (`assets/`) |
@@ -26,7 +27,7 @@ This guide is for contributors and teams modifying Harnest itself. For end-user 
 | `internal/agentir/` | Canonical `agent-ir.json` IR model, declarative loader, and deep validation |
 | `internal/agentpack/` & `internal/agentlauncher/` | Self-contained executable packing, Mach-O signing, and launcher planning |
 | `internal/packbinary/` | Branded pack binary stamping and extraction |
-| `internal/unitscaffold/` | Templates for Go, TypeScript/JavaScript, and stdlib-only Python unit scaffolds |
+| `internal/unitscaffold/` | Templates for unit scaffolds and the default `lifecycle/` files in Go, TypeScript/JavaScript, and Python |
 | `sdk/` | Polyglot unit SDKs (`sdk/go`, `sdk/node`, stdlib-only `sdk/python/unit`, `sdk/protocol`) |
 | `studio/` | Studio frontend tests (`studio/tests/*.test.mjs`), TypeScript SDK contract (`studio/typing/`), and editor build scripts |
 | `contracts/` | Black-box wire conformance suite against the Go `loop` engine or an external `url` |

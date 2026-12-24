@@ -1,0 +1,10 @@
+// Keeps long conversations within the model's context. Delete this file to turn summaries off.
+import { nearContextLimit, registerCompaction, summarizeHistory } from "@harnest/sdk";
+
+registerCompaction({
+  keepMessages: 4, // the newest messages always stay word for word
+
+  // Swap any step for your own function.
+  when: nearContextLimit(0.8), // part of the context that is full
+  summarize: summarizeHistory, // small model
+});

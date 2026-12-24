@@ -32,6 +32,7 @@ Prefer `harnest add tool|subagent|task|cron|eval|mcp NAME` from the agent root
 | Add queued background work | `tasks/<name>.{go,ts,js,py}` | Python units import `from unit import task`. |
 | Add a scheduled job | `cron/<name>.{go,ts,js,py}` | Five-field UTC schedule; Python units import `from unit import cron`. |
 | Add a private hook unit | `hooks/<name>.{go,ts,js,py}` | Non-model-visible; Python units import `from unit import hook`. |
+| Change memory, compaction, online evals, or learned skills | `lifecycle/<feature>.{go,py,ts}` | One file per feature; deleting it turns the feature off. |
 | Add model-facing guidance | `skills/<skill>/SKILL.md` | Distinct frontmatter `name` and `description`. |
 | Connect an MCP server | `mcp/<name>.yaml` | Filename supplies local identity; use `${NAME}` for secrets. |
 | Reuse portable MCP/skills | `agent-plugins/<name>/plugin.json` | Agent Plugins 1.0 with optional `mcp.json` and `skills/`. |

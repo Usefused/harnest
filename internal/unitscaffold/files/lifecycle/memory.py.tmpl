@@ -1,0 +1,16 @@
+"""Remembers useful details about each signed-in user. Delete this file to turn memory off."""
+
+from harnest import every_turns, extract_memory, load_memory, register_memory, save_memory
+
+register_memory(
+    capture={
+        "preferences": "Lasting preferences the user stated",
+        "decisions": "Choices the user made",
+        "open_issues": "Problems the user still needs solved",
+    },
+    # Swap any step for your own function.
+    when=every_turns(10),  # also when a conversation goes idle
+    extract=extract_memory,  # small model
+    save=save_memory,  # Harnest memory store
+    load=load_memory,  # added next to the user's message
+)

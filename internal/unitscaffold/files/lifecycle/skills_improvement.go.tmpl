@@ -1,0 +1,16 @@
+// Turns workflows that the agent repeats into skill drafts. Delete this file to turn it off.
+// A draft does nothing until a person approves it.
+package lifecycle
+
+import "github.com/usefused/harnest/sdk/go/harnest"
+
+func init() {
+	harnest.RegisterSkillsImprovement(harnest.SkillsImprovementConfig{
+		SimilarRuns: 5, // successful runs of the same job before a draft is written
+
+		// Swap any step for your own function.
+		Match:      harnest.MatchWorkflow, // decision model
+		Draft:      harnest.DraftSkill,    // small model
+		OnProposal: harnest.SaveProposal,  // waits for approval
+	})
+}

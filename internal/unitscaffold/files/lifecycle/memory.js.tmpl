@@ -1,0 +1,16 @@
+// Remembers useful details about each signed-in user. Delete this file to turn memory off.
+import { everyTurns, extractMemory, loadMemory, registerMemory, saveMemory } from "@harnest/sdk";
+
+registerMemory({
+  capture: {
+    preferences: "Lasting preferences the user stated",
+    decisions: "Choices the user made",
+    open_issues: "Problems the user still needs solved",
+  },
+
+  // Swap any step for your own function.
+  when: everyTurns(10), // also when a conversation goes idle
+  extract: extractMemory, // small model
+  save: saveMemory, // Harnest memory store
+  load: loadMemory, // added next to the user's message
+});

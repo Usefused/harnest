@@ -1,0 +1,27 @@
+// Connects the two models that work in the background. A model stays off until it has a name and an address.
+// Both have their own address and key, so nothing is sent to your agent's model by accident.
+package lifecycle
+
+import "github.com/usefused/harnest/sdk/go/harnest"
+
+func init() {
+	// Writes memory, summaries and skill drafts. A small, cheap model is enough.
+	harnest.RegisterSmallModel(harnest.NewModel(harnest.ModelConfig{
+		ID:         "small",
+		Provider:   "openai_compatible",
+		ModelEnv:   "SMALL_MODEL",
+		BaseURLEnv: "SMALL_MODEL_BASE_URL",
+		APIKeyEnv:  "SMALL_MODEL_API_KEY",
+		APIStyle:   harnest.APIStyleChatCompletions,
+	}))
+
+	// Answers yes/no and choice questions about finished runs.
+	harnest.RegisterDecisionModel(harnest.NewModel(harnest.ModelConfig{
+		ID:         "decision",
+		Provider:   "openai_compatible",
+		ModelEnv:   "DECISION_MODEL",
+		BaseURLEnv: "DECISION_MODEL_BASE_URL",
+		APIKeyEnv:  "DECISION_MODEL_API_KEY",
+		APIStyle:   harnest.APIStyleChatCompletions,
+	}))
+}

@@ -1,0 +1,14 @@
+"""Turns workflows that the agent repeats into skill drafts. Delete this file to turn it off.
+
+A draft does nothing until a person approves it.
+"""
+
+from harnest import draft_skill, match_workflow, register_skills_improvement, save_proposal
+
+register_skills_improvement(
+    similar_runs=5,  # successful runs of the same job before a draft is written
+    # Swap any step for your own function.
+    match=match_workflow,  # decision model
+    draft=draft_skill,  # small model
+    on_proposal=save_proposal,  # waits for approval
+)

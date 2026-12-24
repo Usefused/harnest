@@ -31,7 +31,11 @@ func runAddLifecycleResource(
 		return err
 	}
 	fmt.Fprintf(command.OutOrStdout(), "Added %s %q at %s\n", chosen.Kind, normalized, created)
-	fmt.Fprintf(command.OutOrStdout(), "Next: %s\n", chosen.Next(normalized))
+	next := chosen.Next(normalized)
+	if isLifecycleDefault(normalized) {
+		next = lifecycleDefaultNext(project, normalized, resolved)
+	}
+	fmt.Fprintf(command.OutOrStdout(), "Next: %s\n", next)
 	return nil
 }
 
@@ -104,6 +108,14 @@ func lifecycleScaffoldFor(scaffold agentResourceScaffold, language string) agent
 	default:
 		scaffold.Extension = ".go"
 		scaffold.Source = renderGoLifecycleSource
+	}
+	starter := scaffold.Source
+	scaffold.Source = func(name string) string {
+		// The name of a default file brings that file back instead of an empty hook.
+		if isLifecycleDefault(name) {
+			return renderLifecycleDefault(name, language)
+		}
+		return starter(name)
 	}
 	return scaffold
 }

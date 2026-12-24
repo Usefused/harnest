@@ -28,6 +28,14 @@
 - Memory search returns entries saved before a restart together with new ones. Replaced and deleted entries stay consistent for units and long-term memory.
 - `RegisterSkillLearning`, `RegisterServerConfig` and other runtime settings in `lifecycle/` now take effect in projects without `agent.go`. A setting that the CLI does not know fails the build.
 - Python and TypeScript agents keep the MCP servers they name in `mcp_servers` and `mcpServers`.
+- Every new agent can now remember its users, summarise long conversations, score finished runs and draft skills from repeated workflows. `harnest init` writes these features as short files in `lifecycle/`: delete a file to turn its feature off, or put your own function in place of any step. `harnest add lifecycle memory` brings a default file back.
+- Connect a small model with `SMALL_MODEL` and a decision model with `DECISION_MODEL`, each with its own address, key and certificates. A feature without its model stays idle, and `harnest serve` says so at startup. The agent's own model and key are never used for this work, and Harnest never guesses an address for a model without one.
+- **Changed default.** `harnest init` writes Go files into `lifecycle/` and a `go.mod`, so a new project needs Go to compile. Use `--lang py` or `--lang ts` for another language, or `--minimal` for a project without code. Existing projects do not change.
+- Go, Python and TypeScript projects describe these features in the same IR (`runtime.features` and `runtime.modelRoles`). A replaced step can call Harnest's version through the new `step.run` host operation.
+- `harnest init` writes a `.gitignore` that keeps `.harnest/`, with its conversations and memory, out of version control.
+- Learned skills, and scores in `spec.storage.evals` with `kind: sqlite`, survive a restart of `harnest serve` and of compiled agents. Both were written to a temporary copy of the project before. They are now stored in `.harnest/` in the working directory, like sessions and memory.
+- A Python project with files in `tools/` accepts helper functions of any name in `lifecycle/*.py`.
+- Memory is kept only for callers that sign in with an identity of their own. A shared token or an open server stores nothing about its users.
 
 ## [0.5.1](https://github.com/Usefused/harnest/compare/v0.5.0...v0.5.1) (2026-12-18)
 

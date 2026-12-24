@@ -28,6 +28,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`extensions_local.go`](../../cmd/harnest/extensions_local.go): Creates and installs local Go and Python extensions for Harnest agents.
 - [`fs_helpers.go`](../../cmd/harnest/fs_helpers.go): Shared pure-Go filesystem, naming, and temporary artifact helpers for the Harnest CLI.
 - [`init.go`](../../cmd/harnest/init.go): `harnest init`: creates a native Harnest loop agent (zero-code YAML/Markdown or --lang go).
+- [`lifecycle_defaults.go`](../../cmd/harnest/lifecycle_defaults.go): Writes the default lifecycle files: background models, memory, compaction, online evals and learned skills.
 - [`local_package.go`](../../cmd/harnest/local_package.go): Copies local plugin and extension packages into an agent while enforcing directory boundaries.
 - [`main.go`](../../cmd/harnest/main.go): Entry point of the `harnest` CLI.
 - [`mcp.go`](../../cmd/harnest/mcp.go): `harnest mcp`: inspects MCP tools, resources, and prompts natively in Go or via the Python runtime.
