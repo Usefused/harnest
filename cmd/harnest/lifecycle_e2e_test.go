@@ -238,7 +238,7 @@ func newE2EProject(t *testing.T, harnest, language string, edits map[string]stri
 	}
 	config := filepath.Join(p.dir, "config.yaml")
 	source := string(mustReadTestFile(t, config))
-	writeE2EFile(t, config, source+"    evals:\n      kind: sqlite\n  auth:\n    mode: header\n    headerName: X-User\n", 0o644)
+	writeE2EFile(t, config, source+"  auth:\n    mode: header\n    headerName: X-User\n", 0o644)
 	for name, body := range edits {
 		writeE2EFile(t, filepath.Join(p.dir, "lifecycle", name+lifecycleExtension(language)), body, 0o644)
 	}

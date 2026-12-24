@@ -37,9 +37,11 @@ node_modules/
 __pycache__/
 `
 
-// lifecycleDefaultStorage keeps memory across restarts.
+// lifecycleDefaultStorage keeps memory and scores across restarts.
 const lifecycleDefaultStorage = `  storage:
     memory:
+      kind: sqlite
+    evals:
       kind: sqlite
 `
 
