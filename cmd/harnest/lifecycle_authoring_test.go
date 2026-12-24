@@ -132,6 +132,20 @@ func init() {
 	}
 }
 
+// TestExplicitZeroSettingsAreKept checks that a zero written in lifecycle code is reported instead of replaced by a default.
+func TestExplicitZeroSettingsAreKept(t *testing.T) {
+	doc := &agentir.Document{}
+	app := `{"apiVersion":"harnest.dev/ir/v1","runtime":{"features":{"memory":{
+		"settings":{"idleMinutes":0},"steps":{"when":{"builtin":"every_turns","with":{"turns":0}}}}}}}`
+	if _, err := applyDescribedAppOverlay(doc, []byte(app)); err != nil {
+		t.Fatal(err)
+	}
+	memory := doc.Runtime.Features[agentir.FeatureMemory]
+	if memory.Settings["idleMinutes"] != 0.0 || memory.Steps["when"].With["turns"] != 0.0 {
+		t.Fatalf("zero values were dropped: %+v", memory)
+	}
+}
+
 // TestDescribedAppRejectsUnknownFields verifies a setting from a newer SDK fails instead of disappearing.
 func TestDescribedAppRejectsUnknownFields(t *testing.T) {
 	doc := &agentir.Document{}

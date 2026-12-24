@@ -21,14 +21,13 @@ type Call struct {
 	Principal    contract.Principal
 }
 
-// UserID returns the signed-in user, or an empty string when nobody signed in.
+// UserID returns the signed-in user, or an empty string when the caller is not one known person.
 func (c Call) UserID() string {
-	id := strings.TrimSpace(c.Principal.UserID)
-	// Every visitor without a sign-in shares this name, so it identifies nobody.
-	if id == security.AnonymousUserID {
+	// A name that several people share would mix their data.
+	if !security.IdentifiesPerson(c.Principal.UserID) {
 		return ""
 	}
-	return id
+	return strings.TrimSpace(c.Principal.UserID)
 }
 
 // Builtin is Harnest's own version of a step. Its input and output are JSON values.

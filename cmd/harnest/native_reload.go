@@ -178,6 +178,7 @@ func (a *application) reloadNativeGeneration(
 		}
 		baseURL := fmt.Sprintf("%s://%s", urlScheme(built.tlsCfg != nil), current.addr)
 		writeNativeServeBanner(command.ErrOrStderr(), built.agentName, baseURL, true, built.pgEnabled)
+		built.runtime.WriteFeatureStatus(command.ErrOrStderr())
 		return current
 	}
 	// Gracefully drain the old listener only after the replacement generation has already built cleanly.
@@ -237,6 +238,7 @@ func (a *application) assembleNativeGeneration(
 	playgroundFS := applyNativeServePlayground(doc, bundle, options)
 	rtHolder := &nativeRuntimeHolder{}
 	rt, err := buildNativeRuntimeWithGoApp(command.Context(), doc, artifact, goruntime.BuildOptions{
+		Logger:           serverLogger(command.ErrOrStderr()),
 		MaxConcurrency:   cfg.maxConcurrency,
 		MaxBodyBytes:     cfg.maxRequestBytes,
 		RequestTimeout:   cfg.requestTimeout,
@@ -280,6 +282,7 @@ func bindNativeGeneration(command *cobra.Command, built *builtNativeGeneration) 
 	go serveGenerationListener(srv, ln, built.tlsCfg != nil)
 	baseURL := fmt.Sprintf("%s://%s", urlScheme(built.tlsCfg != nil), ln.Addr().String())
 	writeNativeServeBanner(command.ErrOrStderr(), built.agentName, baseURL, true, built.pgEnabled)
+	built.runtime.WriteFeatureStatus(command.ErrOrStderr())
 	return gen, nil
 }
 

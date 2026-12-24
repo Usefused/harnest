@@ -72,6 +72,7 @@ func (e SkillEvaluation) Passed() bool {
 // SkillCandidate captures one immutable-identity version of a learned workflow skill.
 type SkillCandidate struct {
 	Name         string           `json:"name"`
+	Description  string           `json:"description,omitempty"`
 	Version      string           `json:"version"`
 	Tools        []string         `json:"tools"`
 	Evidence     []string         `json:"evidence"`
@@ -90,6 +91,10 @@ func (c SkillCandidate) Document() contract.SkillDocument {
 		limit = 4
 	}
 	desc := "Workflow for " + strings.Join(c.Tools[:limit], " then ") + "."
+	// A drafted description says when to use the skill, which tool names cannot.
+	if c.Description != "" {
+		desc = c.Description
+	}
 	return contract.SkillDocument{
 		Descriptor: contract.SkillDescriptor{
 			ID:          c.Name,

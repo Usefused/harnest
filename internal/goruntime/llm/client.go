@@ -56,7 +56,7 @@ func (c *HTTPClient) Stream(ctx context.Context, req StreamRequest, emit contrac
 func (c *HTTPClient) resolveHTTPClient(ctx context.Context, model ModelConfig) (*http.Client, error) {
 	// Use the shared client directly when no custom lifecycle transport hook is attached.
 	if model.Lifecycle == nil {
-		return c.httpClient, nil
+		return CertifiedClient(c.httpClient, model)
 	}
 	customHC, err := model.Lifecycle.CreateTransport(ctx, model)
 	// Propagate transport setup errors such as invalid mTLS certificates.
@@ -67,7 +67,16 @@ func (c *HTTPClient) resolveHTTPClient(ctx context.Context, model ModelConfig) (
 	if customHC != nil {
 		return customHC, nil
 	}
-	return c.httpClient, nil
+	return CertifiedClient(c.httpClient, model)
+}
+
+// CertifiedClient applies the model's certificate files to a shared client.
+func CertifiedClient(shared *http.Client, model ModelConfig) (*http.Client, error) {
+	// Most models use public certificates.
+	if model.TLS == nil {
+		return shared, nil
+	}
+	return tlsClient(shared, *model.TLS)
 }
 
 // applyAfterResponse protects private model inputs when reporting response transformation failures.

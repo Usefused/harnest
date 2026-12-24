@@ -7,6 +7,7 @@ import (
 
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/contract"
+	"harnest.dev/harnest/internal/goruntime/lifecycle"
 	"harnest.dev/harnest/internal/goruntime/llm"
 	"harnest.dev/harnest/internal/goruntime/skills"
 )
@@ -52,6 +53,7 @@ type Config struct {
 	Subagents           map[string]SubagentBinding
 	CompactionChars     int
 	ResolveModelClient  func(provider, model string) (llm.Client, llm.ModelConfig, bool)
+	Lifecycle           Lifecycle
 }
 
 // defaultOutputRepairRetries bounds structured-output repair attempts when unset on Config.
@@ -172,6 +174,13 @@ type turnState struct {
 	pendingFinish    *contract.RunResult
 	pendingOutput    any
 	hasPendingOutput bool
+	// Notes and summaries are rebuilt for each run and never checkpointed.
+	memoryNotes   string
+	summary       lifecycle.SavedSummary
+	summaryLoaded bool
+	summaryFailed bool
+	savedMessages int
+	resumed       bool
 }
 
 // appendMessage appends a message to both the active LLM prompt window and the full persisted transcript.

@@ -71,9 +71,14 @@ func compareSchema(t *testing.T, root, schema stepSchema, typ reflect.Type, labe
 		t.Errorf("%s: schema says %q, the runtime uses a boolean", label, schema.Type)
 	}
 	// Times and maps have no fields of their own.
-	if typ.Kind() != reflect.Struct || typ.String() == "time.Time" {
-		return
+	if typ.Kind() == reflect.Struct && typ.String() != "time.Time" {
+		compareFields(t, root, schema, typ, label)
 	}
+}
+
+// compareFields checks a struct's fields and which of them are required.
+func compareFields(t *testing.T, root, schema stepSchema, typ reflect.Type, label string) {
+	t.Helper()
 	fields, required := jsonFields(typ)
 	if !reflect.DeepEqual(sortedStrings(schema.Required), sortedStrings(required)) || len(schema.Properties) != len(fields) {
 		t.Errorf("%s: schema requires %v of %d fields, the runtime %v of %d", label, schema.Required, len(schema.Properties), required, len(fields))

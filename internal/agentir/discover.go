@@ -1209,6 +1209,10 @@ func mapDescribedPythonUnits(units []pythonUnitDescriptor) (*InspectedPythonUnit
 		// Enforce filename-stem == symbol for undecorated Python units so auto-discovery matches v0.5.1 rules.
 		if len(u.Decorators) == 0 {
 			stem := strings.TrimSuffix(filepath.Base(u.File), ".py")
+			// Lifecycle files register their functions as steps and hooks, so other names are helpers.
+			if strings.HasPrefix(filepath.ToSlash(u.File), "lifecycle/") && stem != u.Name {
+				continue
+			}
 			if stem != "__init__" && stem != u.Name {
 				return nil, fmt.Errorf("Python unit %s exports %q but filename stem is %q", u.File, u.Name, stem)
 			}

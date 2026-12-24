@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -718,6 +719,11 @@ func writeNativeServeBanner(errOut io.Writer, agentName, baseURL string, reload,
 	fmt.Fprintf(errOut, "Serving %s %s at %s\n", agentName, modeLabel, baseURL)
 }
 
+// serverLogger writes background failures to the terminal, because no response ever reports them.
+func serverLogger(out io.Writer) *slog.Logger {
+	return slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{Level: slog.LevelWarn}))
+}
+
 // serveNativeBundle compiles the native IR bundle and runs goruntime's HTTP/SSE server directly in-process.
 func (a *application) serveNativeBundle(command *cobra.Command, bundle engine.Bundle, options serveOptions) error {
 	cfg := resolveNativeServeSettings(bundle, options)
@@ -758,6 +764,7 @@ func (a *application) serveCompiledNativeDocument(
 	playgroundFS := applyNativeServePlayground(doc, bundle, options)
 	rtHolder := &nativeRuntimeHolder{}
 	buildOpts := goruntime.BuildOptions{
+		Logger:           serverLogger(command.ErrOrStderr()),
 		MaxConcurrency:   cfg.maxConcurrency,
 		MaxBodyBytes:     cfg.maxRequestBytes,
 		RequestTimeout:   cfg.requestTimeout,
@@ -782,6 +789,7 @@ func (a *application) serveCompiledNativeDocument(
 	defer ln.Close()
 	baseURL := fmt.Sprintf("%s://%s", urlScheme(tlsCfg != nil), ln.Addr().String())
 	writeNativeServeBanner(command.ErrOrStderr(), doc.Metadata.Name, baseURL, false, doc.Runtime.Server.Playground)
+	rt.WriteFeatureStatus(command.ErrOrStderr())
 	handler := wrapNativeServeMiddleware(rt.Handler, cfg.requestTimeout, cfg.maxRequestBytes)
 	return serveNativeHTTP(command, ln, handler, tlsCfg)
 }

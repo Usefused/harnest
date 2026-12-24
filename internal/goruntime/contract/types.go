@@ -217,6 +217,8 @@ type Message struct {
 	Name       string        `json:"name,omitempty"`
 	ToolCallID string        `json:"tool_call_id,omitempty"`
 	Content    []ContentPart `json:"content"`
+	// IsError marks the result of a tool call that failed.
+	IsError bool `json:"is_error,omitempty"`
 }
 
 // Budget specifies step and token safety caps for an invocation.

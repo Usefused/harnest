@@ -74,6 +74,7 @@ func (a *Agent) Run(ctx context.Context, req contract.RunRequest, emit contract.
 		span.SetAttribute("status", string(st.pendingFinish.Status))
 		return *st.pendingFinish, nil
 	}
+	a.loadMemory(spanCtx, st, req.Input)
 	res, err := a.executeLoop(spanCtx, st)
 	span.SetAttribute("status", string(res.Status))
 	if res.Status == contract.StatusFailed {
@@ -219,6 +220,7 @@ func (a *Agent) Resume(ctx context.Context, req contract.ResumeRequest, emit con
 		_ = a.saveSession(ctx, st, nil)
 		return newFailedResult("doom_loop", err.Error(), st.stateDelta), nil
 	}
+	a.loadMemory(ctx, st, nil)
 	return a.executeLoop(ctx, st)
 }
 
@@ -346,7 +348,7 @@ func (a *Agent) invokeLLM(ctx context.Context, st *turnState) (llm.StreamResult,
 		return llm.StreamResult{Text: st.pendingFinish.Text}, nil
 	}
 	// Count selected CSV values in the prompt budget without storing them in the conversation.
-	msgs := st.modelMessages(a.cfg)
+	msgs := a.modelMessages(ctx, st)
 	msgs, tools, tokReport, err := applyTokenPolicy(ctx, a.cfg.TokenPolicy, msgs, tools, st.sessionID)
 	clampModelMaxOutputTokens(&modelCfg, a.cfg.TokenPolicy)
 	if a.cfg.TokenPolicy != nil {
@@ -518,12 +520,12 @@ func (a *Agent) prepareModelCall(ctx context.Context, st *turnState) (llm.Client
 	modelCfg := a.cfg.Model
 	// Compute permission-filtered tools before invoking before_model so hooks inspect the exact candidate list.
 	initialTools := filterToolsByPermission(ctx, st.tools, a.cfg, st)
-	resp, err := runTurnHook(ctx, a.cfg, st, contract.PhaseBeforeModel, "", map[string]any{
+	resp, err := runTurnHook(ctx, a.cfg, st, contract.PhaseBeforeModel, "", a.addMessages(ctx, st, map[string]any{
 		"step":     st.step,
 		"model":    modelCfg.Model,
 		"provider": modelCfg.Provider,
 		"tools":    toolNamesFromSchemas(initialTools),
-	})
+	}))
 	if err != nil || resp.Error != "" {
 		return nil, llm.ModelConfig{}, nil, "", nil, fmt.Errorf("%s", hookErrorMessage(resp, err))
 	}
@@ -685,6 +687,7 @@ func (st *turnState) appendToolResult(out toolOutcome) {
 		Name:       out.Call.Name,
 		ToolCallID: out.Call.ID,
 		Content:    []contract.ContentPart{{Type: "text", Text: formatToolOutput(out.Result)}},
+		IsError:    out.Result.IsErr,
 	})
 }
 
@@ -731,6 +734,7 @@ func (a *Agent) commitAnswer(ctx context.Context, st *turnState, result contract
 		return newFailedResult("session_save_failed", err.Error(), st.stateDelta), err
 	}
 	result.SessionHandled = a.cfg.Store != nil && st.sessionID != ""
+	a.finishRun(st)
 	// Incremental clients already received their ungoverned text.
 	if holdsAnswer(a.cfg.Hooks) && result.Text != "" {
 		emitEvent(st.emit, "text.delta", map[string]any{"text": result.Text})
@@ -965,6 +969,7 @@ func (a *Agent) restoreTurnState(ctx context.Context, cp checkpointState, req co
 	principal.UserID = firstNonEmpty(req.Principal.UserID, cp.UserID)
 	sessionID := firstNonEmpty(req.SessionID, cp.SessionID)
 	st := &turnState{
+		resumed:     true,
 		runID:       firstNonEmpty(req.RunID, cp.RunID),
 		sessionID:   sessionID,
 		base:        cp.base,

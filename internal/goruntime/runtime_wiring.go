@@ -160,7 +160,7 @@ func (r *Runtime) initLearningStore(opts BuildOptions) (*skills.LearningStore, e
 	if !features.Skills {
 		return nil, nil
 	}
-	ls := skills.NewLearningStore(r.Document.Runtime.Learning)
+	ls := skills.NewLearningStore(r.learningPolicy())
 	if err := r.attachLearningPersistence(ls, opts); err != nil {
 		return nil, err
 	}
@@ -182,7 +182,7 @@ func (r *Runtime) initLearningStore(opts BuildOptions) (*skills.LearningStore, e
 
 // attachLearningPersistence configures JSON file persistence for learned skill catalogs when learning is enabled.
 func (r *Runtime) attachLearningPersistence(ls *skills.LearningStore, opts BuildOptions) error {
-	if !learningSkillsEnabled(r.Document.Runtime.Learning) {
+	if !learningSkillsEnabled(r.learningPolicy()) {
 		return nil
 	}
 	path := strings.TrimSpace(opts.SkillLearningPersistencePath)
@@ -190,7 +190,7 @@ func (r *Runtime) attachLearningPersistence(ls *skills.LearningStore, opts Build
 		path = filepath.Join(strings.TrimSpace(opts.SkillLearningStorageDir), "learning_skills.json")
 	}
 	if path == "" && strings.TrimSpace(r.BaseDir) != "" {
-		path = filepath.Join(r.BaseDir, ".harnest", "learning", "skills.json")
+		path = filepath.Join(firstNonEmptyStr(opts.StateDir, r.BaseDir), ".harnest", "learning", "skills.json")
 	}
 	if path == "" {
 		return nil
@@ -754,6 +754,11 @@ func (rt urlPolicyRoundTripper) RoundTrip(req *http.Request) (*http.Response, er
 		base = http.DefaultTransport
 	}
 	return base.RoundTrip(req)
+}
+
+// WithBase keeps the URL check when a model needs its own certificates.
+func (rt urlPolicyRoundTripper) WithBase(base http.RoundTripper) http.RoundTripper {
+	return urlPolicyRoundTripper{base: base, checker: rt.checker}
 }
 
 // wrapHTTPClientWithURLPolicy clones hc and wraps its Transport with urlPolicyRoundTripper when checker is non-nil.

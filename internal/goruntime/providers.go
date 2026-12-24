@@ -151,6 +151,7 @@ func (r *Runtime) resolveLifecycleCloseModel(key string) llm.ModelConfig {
 // resolveAgentModelConfig resolves an agent's ModelConfig and attaches any matching or wildcard ModelLifecycle.
 func (r *Runtime) resolveAgentModelConfig(modelID string, lifecycles map[string]llm.ModelLifecycle) llm.ModelConfig {
 	cfg := llm.ResolveModelConfig(r.Document.Models[modelID])
+	r.resolveModelFiles(&cfg)
 	// Fast-path return when no custom ModelLifecycles were provided.
 	if len(lifecycles) == 0 {
 		return cfg

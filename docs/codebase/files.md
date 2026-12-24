@@ -132,6 +132,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`bundle_loader.go`](../../internal/agentir/bundle_loader.go): Package agentir provides zero-YAML native bundle synthesis from config.yaml and standard folders.
 - [`discover.go`](../../internal/agentir/discover.go): Package agentir provides standard folder auto-discovery for Harnest by Fused native bundles.
 - [`extensions.go`](../../internal/agentir/extensions.go): Package agentir discovers, validates, topologically orders, and merges extensions/<name>/extension.yaml packages.
+- [`features.go`](../../internal/agentir/features.go): Defines the IR shape of lifecycle features: the steps they run and the models they use.
 - [`governance_types.go`](../../internal/agentir/governance_types.go): Package agentir defines compiled pack governance IR types shared across compilation and runtime.
 - [`models_gen.go`](../../internal/agentir/models_gen.go): Package agentir generates Go structs and TypeScript interfaces from IR JSON Schema dataModels.
 - [`types.go`](../../internal/agentir/types.go): Package agentir defines the canonical Harnest agent-ir schema types, loader, and validator.
@@ -142,6 +143,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 
 - [`development.go`](../../internal/agentlauncher/development.go): Package agentlauncher builds specialized native harnest-agent executables on demand using the local Go toolchain.
 - [`inproc_types.go`](../../internal/agentlauncher/inproc_types.go): Types for linking authored Go packages directly into a single in-process Harnest launcher executable.
+- [`lifecycle.go`](../../internal/agentlauncher/lifecycle.go): Selects the lifecycle features that a project's code turns on, with everything they need.
 - [`plan.go`](../../internal/agentlauncher/plan.go): Package agentlauncher selects the optional Go code linked into one executable from its final IR.
 
 ### internal/agentpack/
@@ -168,6 +170,9 @@ Start with [README.md](README.md) for how the pieces fit together.
 ### internal/goruntime/
 
 - [`extensions.go`](../../internal/goruntime/extensions.go): Package goruntime manages extension dependency ordering, lifecycle hooks, and capability enforcement for Harnest by Fused.
+- [`lifecycle_features.go`](../../internal/goruntime/lifecycle_features.go): Attaches the lifecycle features that the project declares to its agent and to the background scheduler.
+- [`lifecycle_improvement.go`](../../internal/goruntime/lifecycle_improvement.go): Connects the decision model and the features that learn from finished runs.
+- [`lifecycle_models.go`](../../internal/goruntime/lifecycle_models.go): Connects the small and decision models, which never share an address or a key with the agent's model.
 - [`providers.go`](../../internal/goruntime/providers.go): Package goruntime wires pluggable provider factories, managed resources, model lifecycles, and lifecycle hook chains.
 - [`runtime.go`](../../internal/goruntime/runtime.go): Package goruntime assembles the native Go runtime (store, MCP, skills, tools, loops, graphs, and HTTP server) from agent-ir.
 - [`runtime_wiring.go`](../../internal/goruntime/runtime_wiring.go): Package goruntime wires policy converters, skill learning observers, sandbox registries, asset leases, and context sinks for Harnest by Fused.
@@ -213,6 +218,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 ### internal/goruntime/decisions/
 
 - [`judges.go`](../../internal/goruntime/decisions/judges.go): File judges.go implements reusable Judge, BoundJudge, DecisionJudge, and UTC daily call budget reservation.
+- [`llm.go`](../../internal/goruntime/decisions/llm.go): Answers typed decisions with an ordinary chat model, many questions in one call.
 - [`providers.go`](../../internal/goruntime/decisions/providers.go): File providers.go implements FixtureDecisionProvider, HTTPDecisionProvider, and the JEV wire-format adapter.
 - [`types.go`](../../internal/goruntime/decisions/types.go): Package decisions implements typed decisions, routing policies, fixture/HTTP/JEV providers, and budgeted judges.
 
@@ -290,6 +296,19 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`types.go`](../../internal/goruntime/httpserver/types.go): Package httpserver exposes the native Go HTTP, SSE, A2A, AG-UI, and live runtime endpoints.
 - [`wire.go`](../../internal/goruntime/httpserver/wire.go): Package httpserver wire helpers keep error bodies, strict JSON body parsing, FastAPI-style validation errors, identifiers, and timestamps identical to the Harnest v0.5.1 HTTP contract.
 
+### internal/goruntime/lifecycle/
+
+- [`compaction.go`](../../internal/goruntime/lifecycle/compaction.go): Shortens long conversations with a saved summary while the full transcript stays stored.
+- [`contracts.go`](../../internal/goruntime/lifecycle/contracts.go): Defines what each lifecycle step receives and returns. The JSON names are a public contract for every SDK.
+- [`evals.go`](../../internal/goruntime/lifecycle/evals.go): Scores a sample of finished runs with the decision model.
+- [`job.go`](../../internal/goruntime/lifecycle/job.go): Describes background work with references only, so no conversation text enters the job queue.
+- [`memory.go`](../../internal/goruntime/lifecycle/memory.go): Remembers useful details about each signed-in user across conversations.
+- [`model.go`](../../internal/goruntime/lifecycle/model.go): Calls the small model and reads its JSON answers.
+- [`sessions.go`](../../internal/goruntime/lifecycle/sessions.go): Keeps each feature's progress next to the conversation it belongs to.
+- [`skills.go`](../../internal/goruntime/lifecycle/skills.go): Turns workflows that the agent keeps repeating into skill drafts for a person to approve.
+- [`steps.go`](../../internal/goruntime/lifecycle/steps.go): Package lifecycle runs memory, compaction and improvement features, whose steps the project can replace.
+- [`transcript.go`](../../internal/goruntime/lifecycle/transcript.go): Turns saved messages into the plain form that lifecycle steps receive.
+
 ### internal/goruntime/llm/
 
 - [`anthropic.go`](../../internal/goruntime/llm/anthropic.go): Package llm implements native streaming HTTP clients for OpenAI, Anthropic, and Gemini model APIs.
@@ -303,6 +322,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`registry.go`](../../internal/goruntime/llm/registry.go): Package llm provides a pluggable model provider registry for custom and built-in Go providers.
 - [`retry.go`](../../internal/goruntime/llm/retry.go): Package llm implements native streaming HTTP clients for OpenAI, Anthropic, and Gemini model APIs.
 - [`sse.go`](../../internal/goruntime/llm/sse.go): Package llm implements native streaming HTTP clients for OpenAI, Anthropic, and Gemini model APIs.
+- [`tls.go`](../../internal/goruntime/llm/tls.go): Connects models that sit behind a private certificate authority or require a client certificate.
 - [`types.go`](../../internal/goruntime/llm/types.go): Package llm implements native streaming HTTP clients for OpenAI, Anthropic, and Gemini model APIs.
 - [`vertex.go`](../../internal/goruntime/llm/vertex.go): Package llm implements a native Google Vertex AI Gemini client with bearer/ADC/service-account authentication.
 
@@ -312,6 +332,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`context.go`](../../internal/goruntime/loop/context.go): Package loop implements the event-sourced native Harnest turn loop and guardrails.
 - [`csv.go`](../../internal/goruntime/loop/csv.go): Package loop binds the built-in CSV reader to one chat invocation and keeps its results private.
 - [`hooks.go`](../../internal/goruntime/loop/hooks.go): Package loop provides lifecycle hook dispatch, telemetry spans, permission/input guards, and effect application.
+- [`lifecycle.go`](../../internal/goruntime/loop/lifecycle.go): Connects memory, saved summaries and background work to the turn loop.
 - [`schema.go`](../../internal/goruntime/loop/schema.go): Package loop implements the event-sourced native Harnest turn loop and guardrails.
 - [`session.go`](../../internal/goruntime/loop/session.go): Package loop commits a completed turn against the latest session without replaying inference.
 - [`subagent.go`](../../internal/goruntime/loop/subagent.go): Package loop provides the imperative SubAgentRunner handle with depth limiting and isolated sessions.
@@ -367,6 +388,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`selector.go`](../../internal/goruntime/skills/selector.go): Package skills defines pluggable skill sources, dynamic skill selectors, and an in-memory learning proposal store.
 - [`selector_decision.go`](../../internal/goruntime/skills/selector_decision.go): File selector_decision.go implements DecisionSkillSelector backed by contract.DecisionProvider or an LLM ranker.
 - [`sources.go`](../../internal/goruntime/skills/sources.go): Package skills provides pluggable contract.SkillSource registration and unified skill/resource resolution.
+- [`workflow_groups.go`](../../internal/goruntime/skills/workflow_groups.go): Stores groups of similar runs and the skill drafts that a person still has to approve.
 
 ### internal/goruntime/store/
 
@@ -399,6 +421,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 
 - [`cron.go`](../../internal/goruntime/work/cron.go): Package work parses 5-field UTC cron expressions for scheduled background execution.
 - [`dynamic_cron.go`](../../internal/goruntime/work/dynamic_cron.go): Package work implements live dynamic cron management with max_runs and max_consecutive_failures enforcement.
+- [`prune.go`](../../internal/goruntime/work/prune.go): Keeps results of frequent internal jobs from filling the scheduler's memory.
 - [`scheduler.go`](../../internal/goruntime/work/scheduler.go): Package work implements a bounded worker pool, named task queues, retries, and UTC cron scheduling.
 - [`store.go`](../../internal/goruntime/work/store.go): File store.go defines TaskStore and a JSON-file persistent backend so queued tasks, results, delayed timers, and dynamic crons survive restarts.
 
@@ -478,6 +501,8 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`bridge.go`](../../sdk/go/harnest/bridge.go): Local HTTP runtime bridge handlers (--serve-app) for tools, hooks, model streaming, skills, telemetry, sandboxes, and custom routes.
 - [`bridge_stores.go`](../../sdk/go/harnest/bridge_stores.go): HTTP bridge endpoints for CustomStore, SessionStore, AssetStore, MemoryStore, and DurabilityStore in --serve-app.
 - [`extension.go`](../../sdk/go/harnest/extension.go): Extension authoring builders and capability contribution registries for Harnest by Fused.
+- [`feature_steps.go`](../../sdk/go/harnest/feature_steps.go): Harnest's own version of every lifecycle step, and the data that steps receive and return.
+- [`features.go`](../../sdk/go/harnest/features.go): Turns on Harnest's lifecycle features: memory, compaction, online evals and learning skills from workflows.
 - [`folder_units.go`](../../sdk/go/harnest/folder_units.go): Native Go folder authoring builders (tools/*.go, tasks/*.go, cron/*.go, hooks/*.go) and Ctx type aliases for Harnest by Fused.
 - [`graph.go`](../../sdk/go/harnest/graph.go): Deterministic directed workflow graph definitions (Agent, Tool unit, and Join nodes) for Harnest by Fused.
 - [`ir.go`](../../sdk/go/harnest/ir.go): Canonical harnest.dev/ir/v1 manifest generation (--emit-ir) for Harnest by Fused.
@@ -485,6 +510,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`lifecycle_dispatch.go`](../../sdk/go/harnest/lifecycle_dispatch.go): Ordered lifecycle hook execution and HookRequest-to-HookResponse state merging for Harnest by Fused.
 - [`model.go`](../../sdk/go/harnest/model.go): Model connectors, environment defaults, and per-model HTTP lifecycle interfaces for Harnest by Fused.
 - [`model_stream.go`](../../sdk/go/harnest/model_stream.go): Standard-library SSE streaming client for OpenAI Chat Completions and Responses with ModelLifecycle hooks.
+- [`model_tls.go`](../../sdk/go/harnest/model_tls.go): Connects models that sit behind a private certificate authority or require a client certificate.
 - [`parity.go`](../../sdk/go/harnest/parity.go): Authoring parity constructors and types mirroring Python v0.5.1 (model providers, cloud model connectors, token policies, runtime principals, remote/subagents, typed decisions, skill learning, sandbox network policies, custom HTTP routes, and private one-shot client inputs) for Harnest by Fused.
 - [`providers.go`](../../sdk/go/harnest/providers.go): Runtime provider interfaces and registration functions (stores, credentials, skills, routes, telemetry, sandboxes) for Harnest by Fused.
 - [`remote_a2a.go`](../../sdk/go/harnest/remote_a2a.go): Pure-stdlib A2A client, result/update projections, and RemoteAgent tool/graph-node helpers for Harnest by Fused.
@@ -518,6 +544,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`protocol.go`](../../sdk/go/unit/protocol.go): Protocol messages and request dispatch (version 1, see sdk/protocol).
 - [`run.go`](../../sdk/go/unit/run.go): The newline-delimited JSON loop used in both exec and serve mode.
 - [`schema.go`](../../sdk/go/unit/schema.go): JSON Schema generation from Go input types.
+- [`step.go`](../../sdk/go/unit/step.go): Lets a unit that replaces a lifecycle step still run Harnest's own version.
 - [`unit.go`](../../sdk/go/unit/unit.go): Package unit declares Harnest tools, tasks, cron jobs, and private hooks written in Go.
 
 ### sdk/node/
@@ -550,5 +577,6 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`__main__.py`](../../sdk/python/unit/__main__.py): CLI entrypoint for running Fused Python unit workers in exec or serve mode.
 - [`app.py`](../../sdk/python/unit/app.py): Zero-dependency Python Agent, Graph, Model, and lifecycle IR authoring built on sdk/python/unit.
 - [`describe.py`](../../sdk/python/unit/describe.py): Static AST inspector describing Fused Python units under tools/, tasks/, cron/, and hooks/.
+- [`features.py`](../../sdk/python/unit/features.py): Lifecycle features for Python projects: memory, compaction, online evals and learning skills from workflows.
 - [`loader.py`](../../sdk/python/unit/loader.py): Load Fused Python units from module:symbol targets, unit modules, or tools/*.py directories.
 - [`protocol.py`](../../sdk/python/unit/protocol.py): Fused compiled-unit protocol v1 NDJSON loop, schema validation, deadlines, and reverse calls.

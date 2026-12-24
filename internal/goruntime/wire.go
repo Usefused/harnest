@@ -26,7 +26,8 @@ func (w *WiredRuntime) Close() error {
 	if w == nil {
 		return nil
 	}
-	var firstErr error
+	// Finish background work while the units that it calls still run.
+	firstErr := w.Runtime.closeBackground(nil)
 	for _, closer := range w.closers {
 		if closer == nil {
 			continue
