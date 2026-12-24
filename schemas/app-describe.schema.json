@@ -243,14 +243,17 @@
         "model",
         "apiStyle"
       ],
+      "anyOf": [
+        {"properties": {"model": {"minLength": 1}}},
+        {"required": ["modelEnv"], "properties": {"modelEnv": {"type": "string", "minLength": 1}}}
+      ],
       "properties": {
         "provider": {
           "type": "string",
           "minLength": 1
         },
         "model": {
-          "type": "string",
-          "minLength": 1
+          "type": "string"
         },
         "modelEnv": {
           "type": [
@@ -282,7 +285,8 @@
             "responses",
             "chat_completions",
             "anthropic_messages",
-            "gemini"
+            "gemini",
+            "jev"
           ]
         },
         "thinking": {
@@ -408,6 +412,24 @@
             "string",
             "null"
           ]
+        },
+        "tls": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "caFile": {
+              "type": "string"
+            },
+            "certFile": {
+              "type": "string"
+            },
+            "keyFile": {
+              "type": "string"
+            }
+          }
         },
         "credentialsFile": {
           "type": [
@@ -1563,6 +1585,415 @@
         }
       }
     },
+    "modelRolesSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "small": {
+          "type": "string",
+          "minLength": 1
+        },
+        "decision": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "unitStepSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "unit"
+      ],
+      "properties": {
+        "unit": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "featuresSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "memory": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "settings": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "capture": {
+                  "type": "object",
+                  "minProperties": 1,
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "idleMinutes": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                "maxBytes": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "steps": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "when": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "builtin"
+                      ],
+                      "properties": {
+                        "builtin": {
+                          "type": "string",
+                          "const": "every_turns"
+                        },
+                        "with": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "turns": {
+                              "type": "integer",
+                              "minimum": 1
+                            }
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/$defs/unitStepSpec"
+                    }
+                  ]
+                },
+                "extract": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "builtin"
+                      ],
+                      "properties": {
+                        "builtin": {
+                          "type": "string",
+                          "const": "extract_memory"
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/$defs/unitStepSpec"
+                    }
+                  ]
+                },
+                "save": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "builtin"
+                      ],
+                      "properties": {
+                        "builtin": {
+                          "type": "string",
+                          "const": "save_memory"
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/$defs/unitStepSpec"
+                    }
+                  ]
+                },
+                "load": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "builtin"
+                      ],
+                      "properties": {
+                        "builtin": {
+                          "type": "string",
+                          "const": "load_memory"
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/$defs/unitStepSpec"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "compaction": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "settings": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "keepMessages": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "steps": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "when": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "builtin"
+                      ],
+                      "properties": {
+                        "builtin": {
+                          "type": "string",
+                          "const": "near_context_limit"
+                        },
+                        "with": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "ratio": {
+                              "type": "number",
+                              "exclusiveMinimum": 0,
+                              "maximum": 1
+                            }
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/$defs/unitStepSpec"
+                    }
+                  ]
+                },
+                "summarize": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "builtin"
+                      ],
+                      "properties": {
+                        "builtin": {
+                          "type": "string",
+                          "const": "summarize_history"
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/$defs/unitStepSpec"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "evals_improvement": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "settings": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "checks": {
+                  "type": "object",
+                  "minProperties": 1,
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            },
+            "steps": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "select": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "builtin"
+                      ],
+                      "properties": {
+                        "builtin": {
+                          "type": "string",
+                          "const": "sample_runs"
+                        },
+                        "with": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "rate": {
+                              "type": "number",
+                              "exclusiveMinimum": 0,
+                              "maximum": 1
+                            }
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/$defs/unitStepSpec"
+                    }
+                  ]
+                },
+                "judge": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "builtin"
+                      ],
+                      "properties": {
+                        "builtin": {
+                          "type": "string",
+                          "const": "judge_run"
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/$defs/unitStepSpec"
+                    }
+                  ]
+                },
+                "on_result": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "builtin"
+                      ],
+                      "properties": {
+                        "builtin": {
+                          "type": "string",
+                          "const": "record_scores"
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/$defs/unitStepSpec"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "skills_improvement": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "settings": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "similarRuns": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "steps": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "match": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "builtin"
+                      ],
+                      "properties": {
+                        "builtin": {
+                          "type": "string",
+                          "const": "match_workflow"
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/$defs/unitStepSpec"
+                    }
+                  ]
+                },
+                "draft": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "builtin"
+                      ],
+                      "properties": {
+                        "builtin": {
+                          "type": "string",
+                          "const": "draft_skill"
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/$defs/unitStepSpec"
+                    }
+                  ]
+                },
+                "on_proposal": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "builtin"
+                      ],
+                      "properties": {
+                        "builtin": {
+                          "type": "string",
+                          "const": "save_proposal"
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/$defs/unitStepSpec"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "learningRuntimeSpec": {
       "type": "object",
       "additionalProperties": false,
@@ -1572,6 +2003,24 @@
         },
         "requireOutcome": {
           "type": "boolean"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "minPatternCount": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "evalPassThreshold": {
+          "type": "number"
+        },
+        "maxVersions": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "maxStepsPerRun": {
+          "type": "integer",
+          "minimum": 1
         },
         "minSuccessfulRuns": {
           "type": "integer",
@@ -1805,6 +2254,8 @@
             }
           ]
         },
+        "modelRoles": {"$ref": "#/$defs/modelRolesSpec"},
+        "features": {"$ref": "#/$defs/featuresSpec"},
         "agentCard": {
           "type": [
             "object",

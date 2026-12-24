@@ -305,6 +305,9 @@ func applyDescribedAppOverlay(doc *agentir.Document, appRaw json.RawMessage) (bo
 	appDoc.Tasks = nil
 	appDoc.Crons = nil
 	appDoc.Hooks = nil
+	if err := checkAuthoredConflicts(doc, appDoc); err != nil {
+		return false, err
+	}
 	hasRoot := appDoc.Entrypoint.Kind != "" && appDoc.Entrypoint.ID != ""
 	// Overlay root Agent/Graph apps onto folder assets, or overlay hook-only lifecycle modules onto declarative roots.
 	if hasRoot {

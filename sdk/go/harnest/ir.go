@@ -207,6 +207,7 @@ type IRModelSpec struct {
 	HeadersEnv      map[string]string `json:"headersEnv,omitempty"`
 	Generation      *IRGenerationSpec `json:"generation,omitempty"`
 	Retry           *IRRetrySpec      `json:"retry,omitempty"`
+	TLS             *ModelTLS         `json:"tls,omitempty"`
 }
 
 // IRGenerationSpec holds optional sampling parameters on an IRModelSpec.
@@ -564,13 +565,18 @@ type IRServerRuntimeSpec struct {
 
 // IRRuntimeSpec holds runtime packaging defaults, optional learning policy, and server settings.
 type IRRuntimeSpec struct {
-	Python   IRPythonRuntimeSpec    `json:"python"`
-	Server   *IRServerRuntimeSpec   `json:"server,omitempty"`
-	Learning *IRLearningRuntimeSpec `json:"learning,omitempty"`
+	Python     IRPythonRuntimeSpec      `json:"python"`
+	Server     *IRServerRuntimeSpec     `json:"server,omitempty"`
+	Learning   *IRLearningRuntimeSpec   `json:"learning,omitempty"`
+	ModelRoles *IRModelRoles            `json:"modelRoles,omitempty"`
+	Features   map[string]IRFeatureSpec `json:"features,omitempty"`
 }
 
 // BuildManifest compiles root (*Agent, *Graph, or nil) and all registered capabilities into an AppManifest.
 func (r *Registry) BuildManifest(root any) (*AppManifest, error) {
+	if err := r.lifecycleError(); err != nil {
+		return nil, err
+	}
 	// Ensure root-owned resources are registered before snapshotting registry maps.
 	if err := r.registerRootResources(root); err != nil {
 		return nil, err
@@ -937,6 +943,7 @@ func (r *Registry) populateRegisteredIR(doc *IRDocument, hasRoot bool) {
 	r.populateUnitsAndExtensionsLocked(doc)
 	r.attachFolderToolsLocked(doc)
 	r.populateRuntimeAndSandboxesLocked(doc)
+	r.populateLifecycleLocked(doc)
 }
 
 // attachFolderToolsLocked attaches folder-discovered Go tools, sandboxes, and MCP servers onto root or subagent specs.
@@ -1138,6 +1145,7 @@ func buildIRModelSpec(cfg ModelConfig) IRModelSpec {
 		VertexLocation:  optStringPtr(cfg.VertexLocation),
 		CredentialsFile: optStringPtr(cfg.CredentialsFile),
 		HeadersEnv:      cloneStringMap(cfg.HeadersEnv),
+		TLS:             cfg.TLS,
 	}
 	// Emit generation block only when at least one sampling override is configured.
 	if cfg.Temperature != nil || cfg.MaxOutputTokens != nil || cfg.TopP != nil {

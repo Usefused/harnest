@@ -141,6 +141,9 @@ export class Suspension {
 }
 
 /** Ctx carries one call's identity, deadline, and requested effects. */
+/** Key of the host call behind Harnest's lifecycle steps. */
+export const RUN_STEP = Symbol.for("harnest.step.run");
+
 export class Ctx {
   #host;
   #id;
@@ -200,6 +203,8 @@ export class Ctx {
     this.mcp = (server) => createMCPHelper(call, server);
     this.resource = (name) => call("resource.get", { name });
     this.clientTool = (name, input = {}) => invokeClientTool(call, name, input);
+    // Harnest's lifecycle steps use this. It is not part of the public context.
+    Object.defineProperty(this, RUN_STEP, { value: (args) => call("step.run", args) });
   }
 
   /** Write one log line; Harnest collects it with the call. */

@@ -651,6 +651,7 @@ type Registry struct {
 	skillLearningCfg         *SkillLearningConfig
 	serverCfg                *ServerConfig
 	modelProviders           map[string]ModelProvider
+	lifecycle                lifecycleRegistry
 }
 
 var (

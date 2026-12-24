@@ -280,6 +280,15 @@ type ModelSpec struct {
 	HeadersEnv      map[string]string `json:"headersEnv,omitempty" yaml:"headersEnv,omitempty"`
 	Generation      *GenerationSpec   `json:"generation,omitempty" yaml:"generation,omitempty"`
 	Retry           *RetrySpec        `json:"retry,omitempty" yaml:"retry,omitempty"`
+	TLS             *ModelTLSSpec     `json:"tls,omitempty" yaml:"tls,omitempty"`
+}
+
+// ModelTLSSpec names the certificate files for a model behind a private network.
+// Relative paths start at the project directory.
+type ModelTLSSpec struct {
+	CAFile   string `json:"caFile,omitempty" yaml:"caFile,omitempty"`
+	CertFile string `json:"certFile,omitempty" yaml:"certFile,omitempty"`
+	KeyFile  string `json:"keyFile,omitempty" yaml:"keyFile,omitempty"`
 }
 
 // EffectiveThinking returns the explicit tri-state thinking setting, preferring ThinkingEnabled over legacy Thinking.
@@ -941,6 +950,8 @@ type RuntimeSpec struct {
 	Governance  *GovernanceRuntimeSpec `json:"governance,omitempty" yaml:"governance,omitempty"`
 	Hooks       map[string]HookList    `json:"hooks,omitempty" yaml:"hooks,omitempty"`
 	AgentCard   map[string]any         `json:"agentCard,omitempty" yaml:"agentCard,omitempty"`
+	ModelRoles  *ModelRolesSpec        `json:"modelRoles,omitempty" yaml:"modelRoles,omitempty"`
+	Features    map[string]FeatureSpec `json:"features,omitempty" yaml:"features,omitempty"`
 }
 
 // Decode parses raw JSON bytes strictly into a validated IR Document.

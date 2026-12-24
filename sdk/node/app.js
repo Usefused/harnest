@@ -49,6 +49,8 @@ function createEmptyState() {
     inlineUnits: new Map(),
     pendingHookBindings: [],
     runtimeHooks: new Map(),
+    features: new Map(),
+    modelRoles: new Map(),
   };
 }
 
@@ -114,9 +116,35 @@ function normalizeToolCollection(tools) {
 export function model(options = {}) {
   const name = String(options.name ?? "default").trim();
   if (!name) throw new Error("model() requires a non-empty name");
+  // These settings mean the same for agents and background models.
+  const connection = () => {
+    const out = {};
+    const generation = {};
+    if (options.temperature !== undefined) generation.temperature = options.temperature;
+    if (options.maxOutputTokens !== undefined) generation.maxOutputTokens = options.maxOutputTokens;
+    const tls = { caFile: options.caFile, certFile: options.certFile, keyFile: options.keyFile };
+    if (options.baseUrl) out.baseUrl = options.baseUrl;
+    // Header values are environment variable names or ${NAME} templates, never literal secrets.
+    if (Object.keys(options.headersEnv ?? {}).length > 0) out.headersEnv = { ...options.headersEnv };
+    if (Object.keys(generation).length > 0) out.generation = generation;
+    if (Object.values(tls).some(Boolean)) out.tls = tls;
+    return out;
+  };
   const spec = Object.freeze({
     [APP_ENTITY]: "model",
     name,
+    /** Serialize a background model without the agent's defaults, so its requests never carry the agent's key. */
+    toRoleIR() {
+      const out = {
+        provider: options.provider ?? "openai_compatible",
+        model: options.model ?? "",
+        apiStyle: options.apiStyle ?? "chat_completions",
+      };
+      for (const key of ["baseUrlEnv", "apiKeyEnv", "modelEnv"]) {
+        if (options[key]) out[key] = options[key];
+      }
+      return { ...out, ...connection() };
+    },
     toIR() {
       const out = {
         provider: options.provider ?? "openai_compatible",
@@ -126,9 +154,7 @@ export function model(options = {}) {
         apiKeyEnv: options.apiKeyEnv ?? "OPENAI_API_KEY",
         modelEnv: options.modelEnv ?? "OPENAI_MODEL",
       };
-      if (options.temperature !== undefined) out.temperature = options.temperature;
-      if (options.maxOutputTokens !== undefined) out.maxOutputTokens = options.maxOutputTokens;
-      return out;
+      return { ...out, ...connection() };
     },
   });
   state.models.set(name, spec);
@@ -320,7 +346,8 @@ export function buildNodeAppWorker(folderUnits = [], explicitRoot = undefined) {
     state.models.size > 0 ||
     state.agents.size > 0 ||
     state.graphs.size > 0 ||
-    state.runtimeHooks.size > 0;
+    state.runtimeHooks.size > 0 ||
+    state.features.size > 0;
   if (!hasApp) {
     return { units: Array.from(merged.entries()), appDescription: undefined };
   }
@@ -344,7 +371,7 @@ export function buildAppDescription(explicitRoot = undefined) {
       root = topAgents.at(-1) ?? Array.from(state.agents.values()).at(-1) ?? null;
     }
   }
-  if (!root && state.models.size === 0 && state.agents.size === 0 && state.graphs.size === 0 && state.runtimeHooks.size === 0) {
+  if (!root && state.models.size === 0 && state.agents.size === 0 && state.graphs.size === 0 && state.runtimeHooks.size === 0 && state.features.size === 0) {
     return null;
   }
   const doc = {
@@ -368,5 +395,53 @@ export function buildAppDescription(explicitRoot = undefined) {
   if (state.runtimeHooks.size > 0) {
     doc.runtime = { hooks: Object.fromEntries(state.runtimeHooks.entries()) };
   }
+  addLifecycle(doc);
   return doc;
+}
+
+/** Add background models and lifecycle features to the describe.app payload. */
+function addLifecycle(doc) {
+  const runtime = {};
+  for (const [role, item] of state.modelRoles) {
+    doc.models[item.name] = item.toRoleIR();
+    runtime.modelRoles = { ...runtime.modelRoles, [role]: item.name };
+  }
+  if (state.features.size > 0) runtime.features = Object.fromEntries(state.features);
+  // Files without features keep their previous output.
+  if (Object.keys(runtime).length > 0) doc.runtime = { ...doc.runtime, ...runtime };
+}
+
+/** Remember a background model, which must name its own connection. */
+export function registerModelRole(role, item) {
+  if (!item || item[APP_ENTITY] !== "model") throw new TypeError(`the ${role} model must be created with model()`);
+  if (state.modelRoles.has(role)) throw new Error(`the ${role} model is registered more than once`);
+  const { model: name, modelEnv } = item.toRoleIR();
+  // Falling back to the agent's variables would send background work to the agent's model.
+  if (!name && !modelEnv) throw new Error(`the ${role} model needs model or modelEnv`);
+  state.modelRoles.set(role, item);
+}
+
+/** Describe a feature for the compiler and register a unit for every replaced step. */
+export function registerFeature(name, settings, steps) {
+  // Two files that both turn on a feature would silently replace each other.
+  if (state.features.has(name)) throw new Error(`${name} is registered more than once`);
+  const spec = { steps: {} };
+  for (const [step, fn] of Object.entries(steps)) spec.steps[step] = describeStep(name, step, fn);
+  const chosen = Object.entries(settings).filter(([, value]) => value !== undefined);
+  if (chosen.length > 0) spec.settings = Object.fromEntries(chosen);
+  state.features.set(name, spec);
+}
+
+/** Property that marks Harnest's version of a step. */
+export const STEP = Symbol.for("harnest.step");
+
+/** Return the builtin behind fn, or register fn as the unit that runs the step. */
+function describeStep(feature, step, fn) {
+  if (typeof fn !== "function") throw new TypeError(`${feature}.${step} must be a function`);
+  if (fn[STEP]) return { ...fn[STEP] };
+  // The name comes from the step, so files may reuse function names.
+  const unit = `${feature}_${step}`;
+  if (state.inlineUnits.has(unit)) throw new Error(`hook "${unit}" has the name of a lifecycle step`);
+  state.inlineUnits.set(unit, hook({ name: unit, description: `Runs ${feature}.${step}.`, run: fn }));
+  return { unit };
 }

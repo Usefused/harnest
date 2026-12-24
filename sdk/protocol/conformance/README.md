@@ -32,3 +32,13 @@ answer each `call` message in order: they check it against the step's `call`
 with the rules above, then send `{"v": 1, "id": <request id>, "reply": {"seq":
 <call seq>, ...step.reply}}`. Runners keep stdin open until every case has its
 final response, in both modes.
+
+## Lifecycle steps
+
+`step_cases.json` covers the `register` functions of the Go, Python and
+JavaScript libraries. Each library's test registers the same project: every
+step listed as a unit in `features` is replaced by a function with the behaviour
+that the cases show, and the others are left out. The compiled `features` and
+`modelRoles` must equal the file in every language, and the cases must pass
+with the same matching rules. Inputs and results follow
+`schemas/lifecycle-steps.schema.json`.

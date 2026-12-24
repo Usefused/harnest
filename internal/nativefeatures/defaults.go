@@ -25,4 +25,12 @@ const (
 	ChatCompletions = true
 	Anthropic       = true
 	Gemini          = true
+
+	// Lifecycle features that a project's code turns on.
+	Lifecycle         = true
+	Memory            = true
+	Compaction        = true
+	EvalsImprovement  = true
+	SkillsImprovement = true
+	DecisionModel     = true
 )

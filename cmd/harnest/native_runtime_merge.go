@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"reflect"
 
 	"harnest.dev/harnest/internal/agentir"
 )
@@ -13,7 +14,9 @@ import (
 // Hooks from both sides are kept, and the compiler alone decides the Python runtime.
 func mergeAuthoredRuntime(dst *agentir.RuntimeSpec, src agentir.RuntimeSpec) {
 	mergeRuntimeHooksMap(&dst.Hooks, src.Hooks)
+	mergeLifecycleFeatures(dst, src)
 	src.Hooks, src.Python = nil, agentir.PythonRuntimeSpec{}
+	src.Features, src.ModelRoles = nil, nil
 	base, overlay := runtimeFields(*dst), runtimeFields(src)
 	mergeSetFields(base, overlay)
 	raw, err := json.Marshal(base)
@@ -25,6 +28,45 @@ func mergeAuthoredRuntime(dst *agentir.RuntimeSpec, src agentir.RuntimeSpec) {
 	if json.Unmarshal(raw, &merged) == nil {
 		*dst = merged
 	}
+}
+
+// mergeLifecycleFeatures copies whole features, because a setting left out of code must not come back from elsewhere.
+func mergeLifecycleFeatures(dst *agentir.RuntimeSpec, src agentir.RuntimeSpec) {
+	copyAbsentMapEntries(&dst.Features, src.Features)
+	// Most projects declare no background models.
+	if src.ModelRoles == nil {
+		return
+	}
+	roles := agentir.ModelRolesSpec{}
+	if dst.ModelRoles != nil {
+		roles = *dst.ModelRoles
+	}
+	// Each connection is registered on its own, so files may declare one each.
+	if src.ModelRoles.Small != "" {
+		roles.Small = src.ModelRoles.Small
+	}
+	if src.ModelRoles.Decision != "" {
+		roles.Decision = src.ModelRoles.Decision
+	}
+	dst.ModelRoles = &roles
+}
+
+// checkAuthoredConflicts reports lifecycle declarations that would silently replace each other.
+func checkAuthoredConflicts(dst, src *agentir.Document) error {
+	for name := range src.Runtime.Features {
+		if _, exists := dst.Runtime.Features[name]; exists {
+			return fmt.Errorf("runtime.features.%s is registered more than once", name)
+		}
+	}
+	for _, role := range []string{agentir.RoleSmall, agentir.RoleDecision} {
+		id := src.Runtime.ModelRoles.ID(role)
+		existing, taken := dst.Models[id]
+		// Sharing an ID would send background work, with its key, to another model's address.
+		if id != "" && taken && !reflect.DeepEqual(existing, src.Models[id]) {
+			return fmt.Errorf("the %s model uses ID %q, which another model already has", role, id)
+		}
+	}
+	return nil
 }
 
 // runtimeFields projects a RuntimeSpec onto its IR fields so new sections merge without extra code.

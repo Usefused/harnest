@@ -1,0 +1,604 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://harnest.dev/schemas/lifecycle-steps.schema.json",
+  "title": "Harnest lifecycle steps v1",
+  "description": "What each lifecycle step receives and returns, whether a Harnest builtin or a project's unit runs it. Fields may be added, so units must ignore names they do not know.",
+  "type": "object",
+  "properties": {
+    "memory.when": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "session_id",
+            "user_id",
+            "turns",
+            "idle"
+          ],
+          "properties": {
+            "session_id": {
+              "type": "string"
+            },
+            "user_id": {
+              "type": "string"
+            },
+            "turns": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "idle": {
+              "type": "boolean"
+            }
+          }
+        },
+        "output": {
+          "type": "boolean"
+        }
+      }
+    },
+    "memory.extract": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "session_id",
+            "user_id",
+            "capture",
+            "messages"
+          ],
+          "properties": {
+            "session_id": {
+              "type": "string"
+            },
+            "user_id": {
+              "type": "string"
+            },
+            "capture": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "messages": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/message"
+              }
+            },
+            "known": {},
+            "previous_summary": {
+              "type": "string"
+            }
+          }
+        },
+        "output": {
+          "type": "object",
+          "required": [
+            "fields"
+          ],
+          "properties": {
+            "fields": {
+              "type": "object",
+              "additionalProperties": {}
+            },
+            "summary": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "memory.save": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "id",
+            "session_id",
+            "user_id",
+            "fields",
+            "created_at"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "A retry repeats the same ID."
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "user_id": {
+              "type": "string"
+            },
+            "fields": {
+              "type": "object",
+              "additionalProperties": {}
+            },
+            "created_at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        },
+        "output": {
+          "description": "Ignored. Only success or failure counts."
+        }
+      }
+    },
+    "memory.load": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "session_id",
+            "user_id",
+            "text",
+            "max_bytes"
+          ],
+          "properties": {
+            "session_id": {
+              "type": "string"
+            },
+            "user_id": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "max_bytes": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "output": {
+          "description": "Any JSON value. It is cut to max_bytes and given to the model as data. null adds nothing."
+        }
+      }
+    },
+    "compaction.when": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "session_id",
+            "messages",
+            "characters",
+            "limit"
+          ],
+          "properties": {
+            "session_id": {
+              "type": "string"
+            },
+            "messages": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "characters": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "output": {
+          "type": "boolean"
+        }
+      }
+    },
+    "compaction.summarize": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "session_id",
+            "messages"
+          ],
+          "properties": {
+            "session_id": {
+              "type": "string"
+            },
+            "messages": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/message"
+              }
+            },
+            "previous_summary": {
+              "type": "string"
+            }
+          }
+        },
+        "output": {
+          "type": "object",
+          "required": [
+            "summary"
+          ],
+          "properties": {
+            "summary": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "evals_improvement.select": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "run_id",
+            "session_id",
+            "user_id",
+            "agent"
+          ],
+          "properties": {
+            "run_id": {
+              "type": "string"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "user_id": {
+              "type": "string"
+            },
+            "agent": {
+              "type": "string"
+            }
+          }
+        },
+        "output": {
+          "type": "boolean"
+        }
+      }
+    },
+    "evals_improvement.judge": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "run_id",
+            "session_id",
+            "user_id",
+            "agent",
+            "checks",
+            "messages"
+          ],
+          "properties": {
+            "run_id": {
+              "type": "string"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "user_id": {
+              "type": "string"
+            },
+            "agent": {
+              "type": "string"
+            },
+            "checks": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "messages": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/message"
+              }
+            }
+          }
+        },
+        "output": {
+          "type": "object",
+          "required": [
+            "scores"
+          ],
+          "properties": {
+            "scores": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "evals_improvement.on_result": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "run_id",
+            "session_id",
+            "user_id",
+            "agent",
+            "scores"
+          ],
+          "properties": {
+            "run_id": {
+              "type": "string"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "user_id": {
+              "type": "string"
+            },
+            "agent": {
+              "type": "string"
+            },
+            "scores": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              }
+            }
+          }
+        },
+        "output": {
+          "description": "Ignored. Only success or failure counts."
+        }
+      }
+    },
+    "skills_improvement.match": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "agent",
+            "workflow",
+            "groups"
+          ],
+          "properties": {
+            "agent": {
+              "type": "string"
+            },
+            "workflow": {
+              "$ref": "#/$defs/workflow"
+            },
+            "groups": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/workflowGroup"
+              }
+            }
+          }
+        },
+        "output": {
+          "type": "object",
+          "required": [
+            "group"
+          ],
+          "properties": {
+            "group": {
+              "type": "string",
+              "description": "The ID of a group, or empty for a new workflow."
+            }
+          }
+        }
+      }
+    },
+    "skills_improvement.draft": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "agent",
+            "group",
+            "tools"
+          ],
+          "properties": {
+            "agent": {
+              "type": "string"
+            },
+            "group": {
+              "$ref": "#/$defs/workflowGroup"
+            },
+            "tools": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "output": {
+          "$ref": "#/$defs/skillDraft"
+        }
+      }
+    },
+    "skills_improvement.on_proposal": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "name",
+            "description",
+            "instructions",
+            "id",
+            "agent",
+            "tools",
+            "runs"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+              "maxLength": 64
+            },
+            "description": {
+              "type": "string",
+              "minLength": 1
+            },
+            "instructions": {
+              "type": "string",
+              "minLength": 1
+            },
+            "id": {
+              "type": "string",
+              "description": "A retry repeats the same ID."
+            },
+            "agent": {
+              "type": "string"
+            },
+            "tools": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "runs": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "output": {
+          "description": "Ignored. Only success or failure counts."
+        }
+      }
+    }
+  },
+  "$defs": {
+    "message": {
+      "type": "object",
+      "description": "One line of a conversation. Tool calls and results are rendered as text.",
+      "required": [
+        "role",
+        "text"
+      ],
+      "properties": {
+        "role": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        }
+      }
+    },
+    "workflowStep": {
+      "type": "object",
+      "description": "One tool call. Arguments are listed by name only.",
+      "required": [
+        "tool"
+      ],
+      "properties": {
+        "tool": {
+          "type": "string"
+        },
+        "arguments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "workflow": {
+      "type": "object",
+      "required": [
+        "tools",
+        "steps"
+      ],
+      "properties": {
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/workflowStep"
+          }
+        }
+      }
+    },
+    "workflowGroup": {
+      "type": "object",
+      "description": "Runs that did the same job.",
+      "required": [
+        "id",
+        "tools",
+        "steps",
+        "runs",
+        "proposed"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/workflowStep"
+          }
+        },
+        "runs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "proposed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "skillDraft": {
+      "type": "object",
+      "required": [
+        "name",
+        "description",
+        "instructions"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "maxLength": 64
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "instructions": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

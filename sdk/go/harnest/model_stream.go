@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"strings"
 	"sync/atomic"
-	"time"
 )
 
 // Stream executes one streaming model call through the model's custom ModelLifecycle and HTTP transport.
@@ -77,7 +76,11 @@ func (m *Model) transportClient(ctx context.Context, resolved ModelConfig) (*htt
 			return m.client, nil
 		}
 	}
-	m.client = &http.Client{Timeout: 5 * time.Minute}
+	client, err := certifiedClient(resolved.TLS)
+	if err != nil {
+		return nil, err
+	}
+	m.client = client
 	return m.client, nil
 }
 

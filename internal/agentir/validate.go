@@ -43,6 +43,7 @@ func (d *Document) validateEntitiesDeep() error {
 		func() error { return validateSkillsDeep(d.Skills) },
 		func() error { return validateRuntimeDeep(d) },
 		func() error { return validateGovernanceRuntime(d) },
+		d.validateFeatures,
 	}
 	for _, fn := range validators {
 		if err := fn(); err != nil {
@@ -68,17 +69,28 @@ func validateModelSpec(id string, spec ModelSpec) error {
 	if strings.TrimSpace(spec.Provider) == "" {
 		return fmt.Errorf("model %q: provider must be non-empty", id)
 	}
-	// Reject blank model names because runtime defaults require an explicit ID.
-	if strings.TrimSpace(spec.Model) == "" {
+	// A blank name is valid only for a model that its environment variable names.
+	if strings.TrimSpace(spec.Model) == "" && strings.TrimSpace(derefString(spec.ModelEnv)) == "" {
 		return fmt.Errorf("model %q: model must be non-empty", id)
 	}
-	// Restrict apiStyle to protocols implemented by the Go LLM clients.
+	if err := validateModelTLS(id, spec.TLS); err != nil {
+		return err
+	}
+	// Restrict apiStyle to protocols implemented by the Go clients.
 	switch spec.APIStyle {
-	case "responses", "chat_completions", "anthropic_messages", "gemini":
+	case "responses", "chat_completions", "anthropic_messages", "gemini", APIStyleJEV:
 	default:
 		return fmt.Errorf("model %q: unsupported apiStyle %q", id, spec.APIStyle)
 	}
 	return validateModelLimits(id, spec)
+}
+
+// validateModelTLS rejects half a client certificate, which would fail only at the first request.
+func validateModelTLS(id string, spec *ModelTLSSpec) error {
+	if spec != nil && (spec.CertFile == "") != (spec.KeyFile == "") {
+		return fmt.Errorf("model %q: tls.certFile and tls.keyFile must be set together", id)
+	}
+	return nil
 }
 
 // validateModelLimits validates optional thinking budget, generation, and retry bounds for a model.

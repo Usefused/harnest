@@ -53,6 +53,11 @@ type SkillLearningCallbacks interface {
 	SkillPropose(ctx context.Context, name, reason string) (bool, error)
 }
 
+// StepCallbacks runs Harnest's own version of a lifecycle step for a unit that wraps it.
+type StepCallbacks interface {
+	RunBuiltinStep(ctx context.Context, active ToolCallRequest, step string, with map[string]any, input json.RawMessage) (any, error)
+}
+
 // UICallbacks emits bounded UI events whose JSON representation must not exceed MaxUIEventBytes.
 type UICallbacks interface {
 	EmitUI(ctx context.Context, event map[string]any) error

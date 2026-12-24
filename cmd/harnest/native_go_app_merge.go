@@ -24,6 +24,9 @@ func mergeEmittedGoAppManifest(
 	if err != nil {
 		return nil, err
 	}
+	if err := checkAuthoredConflicts(declDoc, &manifest.IR); err != nil {
+		return nil, err
+	}
 	var doc *agentir.Document
 	// Keep declarative root synthesis for hook/extension-only Go apps; use Go root IR when agent.go exists.
 	if !hasRoot {
@@ -76,6 +79,11 @@ func mergeDeclarativeResourcesIntoGoDoc(
 	copyAbsentMapEntries(&appDoc.MCPServers, declDoc.MCPServers)
 	copyAbsentMapEntries(&appDoc.Tools, declDoc.Tools)
 	mergeRuntimeHooksMap(&appDoc.Runtime.Hooks, declDoc.Runtime.Hooks)
+	mergeLifecycleFeatures(&appDoc.Runtime, declDoc.Runtime)
+	for _, role := range []string{agentir.RoleSmall, agentir.RoleDecision} {
+		// A connection declared before the root app must keep its model.
+		copyModelIfPresent(appDoc, declDoc, declDoc.Runtime.ModelRoles.ID(role))
+	}
 	mergeDiscoveredSkillsIntoGoDoc(appDoc, declDoc.Skills)
 	mergeGoExtensionsMap(appDoc, declDoc.Extensions)
 

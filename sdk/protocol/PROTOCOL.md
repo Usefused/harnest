@@ -153,6 +153,7 @@ only valid until the unit sends its final response.
 | `skill.load_resource` | `id`, `path` | Skill resource content string (or `{"content": "..."}`) |
 | `skill.record_outcome` | `successful` (boolean) | `{"recorded": true}` |
 | `skill.propose` | `name`, optional `reason` | `{"proposed": boolean}` or `{"accepted": boolean}` |
+| `step.run` | `step` (such as `memory.save`), `input` (object), optional `with` (object) | The result of Harnest's own version of the step. See [Lifecycle steps](#lifecycle-steps) |
 | `mcp.call` | `server`, `tool`, `args` (object) | MCP tool result |
 | `mcp.read_resource` | `server`, `uri` | MCP resource contents |
 | `mcp.get_prompt` | `server`, `name`, `args` (object) | MCP prompt messages/result |
@@ -169,6 +170,43 @@ enforce from `deadline_ms`. In serve mode a waiting call does not hold one of
 the `maxConcurrency` slots. Only framework control flow that unwinds the
 outer tool (a durable framework interrupt) abandons the call: Harnest replies
 `cancelled`, and the framework runs the tool again when it resumes.
+
+## Lifecycle steps
+
+Features such as memory run in named steps. The IR names one function for each
+step: a Harnest builtin, or a private hook unit that replaces it.
+
+```json
+"runtime": {
+  "features": {
+    "memory": {
+      "settings": { "capture": { "decisions": "Choices the user made" } },
+      "steps": {
+        "when": { "builtin": "every_turns", "with": { "turns": 10 } },
+        "save": { "unit": "memory_save" }
+      }
+    }
+  }
+}
+```
+
+A step that is left out uses the builtin. A feature that is left out is off.
+Libraries name a step's unit after the feature and the step, so two files can
+both define a function called `save`.
+
+Harnest calls the unit with an ordinary `invoke`. `done` holds the step's own
+result, not a hook response. A step cannot suspend, because nobody waits for
+it. [lifecycle-steps.schema.json](../../schemas/lifecycle-steps.schema.json)
+defines the input and result of every step. Ignore input fields you do not
+know. `memory.save` and `skills_improvement.on_proposal` can run again after a
+failure with the same `id`, so write by that `id`.
+
+`step.run` lets a unit wrap Harnest's version of a step. It always runs the
+builtin, so a unit never calls itself. The user and session come from the call
+in progress, never from `input`. `with` sets the builtin's options. Without it,
+Harnest uses the options in the IR when the step is a builtin there, and the
+defaults otherwise. The call fails with kind `error` when the feature is off or
+its model is not set.
 
 ## Process modes
 

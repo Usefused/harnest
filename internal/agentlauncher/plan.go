@@ -13,8 +13,8 @@ import (
 // Plan keys are compiler-owned identifiers, never author-supplied strings.
 type Plan map[string]bool
 
-// ForDocument includes the transitive requirements of every server-side unit and storage slot.
-func ForDocument(doc *agentir.Document) Plan {
+// planUnits includes the transitive requirements of every server-side unit and storage slot.
+func planUnits(doc *agentir.Document) Plan {
 	server, storage := doc.Runtime.Server, doc.Runtime.Storage
 	kinds := doc.UnitKinds()
 	stores := storageKinds(storage)

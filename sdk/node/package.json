@@ -16,7 +16,7 @@
       "default": "./models.js"
     }
   },
-  "files": ["index.js", "index.d.ts", "app.js", "fields.js", "models.js", "models.d.ts", "protocol.js", "runtime.js", "schema.js", "sidecar.js"],
+  "files": ["index.js", "index.d.ts", "app.js", "features.js", "fields.js", "models.js", "models.d.ts", "protocol.js", "runtime.js", "schema.js", "sidecar.js"],
   "engines": {
     "node": ">=18"
   },
