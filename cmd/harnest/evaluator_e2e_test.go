@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"harnest.dev/harnest/engine"
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/evals"
 )
@@ -211,8 +212,7 @@ func TestEvaluationPackagesInConfigAreRefused(t *testing.T) {
 		args   []string
 		advice string
 	}{
-		"exporter": {"    exporters:\n      - name: company\n        entrypoint: company.export:send\n        sources: [offline]\n", nil, "--eval-output"},
-		"runner":   {"    runners:\n      - name: company\n        entrypoint: company.suite:run\n", nil, "lifecycle/evals_improvement"},
+		"runner": {"    runners:\n      - name: company\n        entrypoint: company.suite:run\n", nil, "lifecycle/evals_improvement"},
 		"judge": {"    judges:\n      quality:\n        default: company\n        implementations:\n          company:\n            entrypoint: company.judge:build\n",
 			[]string{"--eval-judge", "quality=company"}, "lifecycle/evals_improvement"},
 	} {
@@ -234,8 +234,30 @@ func TestExporterPackagesForLiveRunsAreReported(t *testing.T) {
 	config := filepath.Join(project, "config.yaml")
 	writeE2EFile(t, config, string(mustReadTestFile(t, config))+"  evaluation:\n    exporters:\n      - name: company\n        entrypoint: company.export:send\n        sources: [online]\n", 0o644)
 	_, stderr, err := executeForTest(t, defaultSystem(), "compile", project, "--output", filepath.Join(t.TempDir(), "out"))
-	if err != nil || !strings.Contains(stderr, `exporter "company" is not used`) {
+	if err != nil || !strings.Contains(stderr, `exporter "company" is not used for live runs`) {
 		t.Fatalf("expected a warning, got %q %v", stderr, err)
+	}
+}
+
+// TestResultsWithoutADestinationGoToAFile keeps an exporter without options working, and says where the results are.
+func TestResultsWithoutADestinationGoToAFile(t *testing.T) {
+	cfg := &engine.AgentEvaluation{Exporters: []engine.EvaluationExporter{
+		{Name: "file", Sources: []string{"offline"}, EvaluationFactory: engine.EvaluationFactory{Entrypoint: "company.export:send"}},
+		{Name: "http", Sources: []string{"offline"}, EvaluationFactory: engine.EvaluationFactory{Entrypoint: "company.export:post", Options: map[string]any{"url": "https://scores"}}},
+	}}
+	project := t.TempDir()
+	bundle := engine.Bundle{Directory: project, Config: engine.AgentConfig{Spec: engine.AgentConfigSpec{Evaluation: cfg}}}
+	selection := evaluationSelection{Exporters: []string{"file"}}
+	if _, err := exportNativeEvalResult(t.Context(), bundle, evals.EvalRunResult{}, evals.EvalRunnerSummary{}, nativeTestOptions{evaluation: selection}); err != nil {
+		t.Fatal(err)
+	}
+	if raw := mustReadTestFile(t, filepath.Join(project, ".harnest", "eval-exports", "file.jsonl")); len(raw) == 0 {
+		t.Fatal("no results were written")
+	}
+	var out strings.Builder
+	warnExportFiles(&out, cfg, evaluationSelection{})
+	if !strings.Contains(out.String(), "eval-exports/file.jsonl") || strings.Contains(out.String(), "http") {
+		t.Fatalf("warnings: %s", out.String())
 	}
 }
 

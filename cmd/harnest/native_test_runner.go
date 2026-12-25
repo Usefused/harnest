@@ -577,6 +577,9 @@ func finalizeNativeEvalResult(
 	}
 	exported, exportErr := exportNativeEvalResult(command.Context(), bundle, result, summary, opts)
 	writeNativeEvalSummary(command.OutOrStdout(), result, summary, judgeNames, exported, opts)
+	if exportErr == nil {
+		warnExportFiles(command.ErrOrStderr(), bundle.Config.Spec.Evaluation, opts.evaluation)
+	}
 	return resolveNativeEvalExitError(result, exportErr)
 }
 

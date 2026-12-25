@@ -63,6 +63,21 @@
 - Scores in `spec.storage.evals` with `kind: sqlite` survive a restart of `harnest serve` and of compiled agents. Before, they were written to a temporary copy of the project. `harnest serve` stores them in the project's `.harnest/`, compiled agents in the directory they run in.
 - A Python project with files in `tools/` accepts helper functions of any name in `lifecycle/*.py`.
 - Memory is kept only for callers that sign in with an identity of their own. A shared token or an open server stores nothing about its users.
+- **Changed paths.** Every SQLite file and uploaded file whose path is relative now goes into the project's folder. Before, some went to the folder in which you ran `harnest serve`. If you serve a project from another folder, move its `.harnest/` files into the project to keep them.
+- Tables of learned skills from earlier builds get the column for the skill's owner by themselves, also when several servers start together. Skills keep their state.
+- Learned skills in PostgreSQL reuse their connections, so looking them up no longer opens a new one on every turn.
+- The text of a scheduled prompt no longer reaches the small model that looks for things to remember.
+- A slow skill draft no longer delays memory, summaries or scores. Time that a background job spends waiting does not count towards its limit.
+- An agent whose `history` hides earlier turns no longer pays for summaries that it cannot use.
+- Certificate files of a model are found in the project's folder, wherever you run the command.
+- Checkpoints: parallel writers of one run no longer overwrite each other. Before, writes that were reported as saved could be lost, and two servers could both believe that they had ended a run.
+- TypeScript agents get the tools in `tools/`, as Go and Python agents do.
+- `harnest add lifecycle` creates a missing `.gitignore` for `.harnest/`, or says what to add to the one you have. It also points out a missing `storage.evals`.
+- Harnest says when an exporter in `config.yaml` names a package that it cannot load: scores of live runs are not sent, and test results without `options.url` or `options.path` go to a file.
+- The daily evaluator count keeps only the last two days.
+- `harnest serve` says when it finishes background work before stopping. Press Ctrl+C again to stop at once.
+- Reloading notices an edit of the same length made within one tick of the file system's clock.
+- The TypeScript SDK's types compile without the `esnext.disposable` library.
 
 ## [0.5.1](https://github.com/Usefused/harnest/compare/v0.5.0...v0.5.1) (2026-12-18)
 

@@ -27,13 +27,6 @@ func checkEvaluationPackages(cfg *engine.AgentEvaluation, selection evaluationSe
 			return fmt.Errorf("evaluation runner %q names the package %s, which config.yaml cannot load: %s", runner.Name, runner.Entrypoint, evaluatorAdvice)
 		}
 	}
-	for _, exporter := range unloadedExporters(cfg, "offline") {
-		// Without a selection, every exporter for tests would run.
-		if !selection.NoExport && (len(selection.Exporters) == 0 || slices.Contains(selection.Exporters, exporter.Name)) {
-			return fmt.Errorf("evaluation exporter %q names the package %s, which config.yaml cannot load: write the report "+
-				"with --eval-output FILE and send it from there, or pass --no-eval-export", exporter.Name, exporter.Entrypoint)
-		}
-	}
 	for name, implementation := range selection.Judges {
 		factory := cfg.Judges[name].Implementations[implementation]
 		// Harnest's rubric judge only needs a model. Its entrypoint is a label.
@@ -44,21 +37,30 @@ func checkEvaluationPackages(cfg *engine.AgentEvaluation, selection evaluationSe
 	return nil
 }
 
-// unloadedExporters lists the exporter packages that config.yaml names for a source. Harnest cannot load them.
-func unloadedExporters(cfg *engine.AgentEvaluation, source string) []engine.EvaluationExporter {
+// warnUnusedExporters says that scores of live runs go nowhere through packages that only config.yaml names.
+func warnUnusedExporters(out io.Writer, cfg *engine.AgentEvaluation) {
 	if cfg == nil {
-		return nil
+		return
 	}
-	return slices.DeleteFunc(slices.Clone(cfg.Exporters), func(exporter engine.EvaluationExporter) bool {
-		return !slices.Contains(exporter.Sources, source)
-	})
+	for _, exporter := range cfg.Exporters {
+		if slices.Contains(exporter.Sources, "online") {
+			fmt.Fprintf(out, "Warning: evaluation exporter %q is not used for live runs, because config.yaml cannot load the package %s. "+
+				"Send scores from OnResult in lifecycle/evals_improvement instead.\n", exporter.Name, exporter.Entrypoint)
+		}
+	}
 }
 
-// warnUnloadedExporters says that scores of live runs go nowhere through these packages.
-func warnUnloadedExporters(out io.Writer, cfg *engine.AgentEvaluation) {
-	for _, exporter := range unloadedExporters(cfg, "online") {
-		fmt.Fprintf(out, "Warning: evaluation exporter %q is not used, because config.yaml cannot load the package %s. "+
-			"Send scores from OnResult in lifecycle/evals_improvement instead.\n", exporter.Name, exporter.Entrypoint)
+// warnExportFiles says where test results went when the author may expect a package to have received them.
+func warnExportFiles(out io.Writer, cfg *engine.AgentEvaluation, selection evaluationSelection) {
+	if selection.NoExport {
+		return
+	}
+	for _, exporter := range selectOfflineExporters(cfg, selection.Exporters) {
+		// With one of these options Harnest delivers the results itself, as asked.
+		if firstOptionString(exporter.Options, "url", "endpoint", "path", "output") == "" {
+			fmt.Fprintf(out, "Warning: config.yaml cannot load the package %s, so exporter %q wrote the results to .harnest/eval-exports/%s.jsonl. "+
+				"Set options.url or options.path to choose where they go.\n", exporter.Entrypoint, exporter.Name, exporter.Name)
+		}
 	}
 }
 
