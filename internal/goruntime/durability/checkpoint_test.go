@@ -21,26 +21,43 @@ func TestCheckpointStoreLifecycle(t *testing.T) {
 	store := NewRecordCheckpoints(NewMemoryDurabilityStore(nil))
 	scope := ckptScope("run-1")
 
-	run, err := store.BeginRun(ctx, "app", "user", "sess", "run-1", "native")
-	if err != nil {
-		t.Fatalf("BeginRun: %v", err)
-	}
-	if run.Status != RunStatusRunning || run.Revision != 0 || run.Framework != "native" {
-		t.Fatalf("unexpected run: %+v", run)
-	}
-	// Idempotent BeginRun returns the existing execution.
-	if again, err := store.BeginRun(ctx, "app", "user", "sess", "run-1", "native"); err != nil || again.Status != RunStatusRunning {
-		t.Fatalf("idempotent BeginRun = (%+v, %v)", again, err)
-	}
-	got, err := store.GetRun(ctx, scope)
-	if err != nil || got == nil || got.RunID != "run-1" {
-		t.Fatalf("GetRun = (%+v, %v)", got, err)
-	}
-	// A foreign run id is invisible.
-	if foreign, err := store.GetRun(ctx, ckptScope("run-x")); err != nil || foreign != nil {
-		t.Fatalf("foreign GetRun = (%+v, %v), want nil", foreign, err)
-	}
+	checkRunIdentity(t, ctx, store, scope)
 
+	putTwoCheckpoints(t, ctx, store, scope)
+
+	checkCheckpointReads(t, ctx, store, scope)
+}
+
+// checkCheckpointReads reads checkpoints by ID, the newest one and the history.
+func checkCheckpointReads(t *testing.T, ctx context.Context, store *RecordCheckpoints, scope RunScope) {
+	t.Helper()
+	id := "c1"
+	byID, err := store.GetCheckpoint(ctx, scope, &id, "steps")
+	if err != nil || byID == nil || string(byID.Payload) != `{"n":2}` {
+		t.Fatalf("GetCheckpoint by id = (%+v, %v)", byID, err)
+	}
+	latest, err := store.GetCheckpoint(ctx, scope, nil, "steps")
+	if err != nil || latest == nil || latest.Revision < byID.Revision {
+		t.Fatalf("GetCheckpoint latest = (%+v, %v)", latest, err)
+	}
+	checkHistory(t, ctx, store, scope)
+}
+
+// checkHistory lists the checkpoints, newest first.
+func checkHistory(t *testing.T, ctx context.Context, store *RecordCheckpoints, scope RunScope) {
+	t.Helper()
+	history, err := store.ListCheckpoints(ctx, scope, nil, "", 10)
+	if err != nil || len(history) != 2 || history[0].Revision < history[1].Revision {
+		t.Fatalf("ListCheckpoints = (%+v, %v)", history, err)
+	}
+	if _, err := store.ListCheckpoints(ctx, scope, nil, "", 0); err == nil {
+		t.Fatalf("expected non-positive limit rejection")
+	}
+}
+
+// putTwoCheckpoints saves and replaces c1 and adds c2.
+func putTwoCheckpoints(t *testing.T, ctx context.Context, store *RecordCheckpoints, scope RunScope) {
+	t.Helper()
 	ckpt := CheckpointRecord{RunID: "run-1", CheckpointID: "c1", Namespace: "steps", TypeName: "json", Payload: []byte(`{"n":1}`)}
 	first, err := store.Put(ctx, ckpt, scope, nil)
 	if err != nil || first.Revision != 0 {
@@ -59,22 +76,35 @@ func TestCheckpointStoreLifecycle(t *testing.T) {
 	if _, err := store.Put(ctx, CheckpointRecord{RunID: "run-1", CheckpointID: "c2", Namespace: "steps", TypeName: "json", Payload: []byte(`{}`)}, scope, nil); err != nil {
 		t.Fatalf("Put c2: %v", err)
 	}
+}
 
-	id := "c1"
-	byID, err := store.GetCheckpoint(ctx, scope, &id, "steps")
-	if err != nil || byID == nil || string(byID.Payload) != `{"n":2}` {
-		t.Fatalf("GetCheckpoint by id = (%+v, %v)", byID, err)
+// checkRunIdentity begins a run twice and looks for a foreign one.
+func checkRunIdentity(t *testing.T, ctx context.Context, store *RecordCheckpoints, scope RunScope) {
+	t.Helper()
+	run, err := store.BeginRun(ctx, "app", "user", "sess", "run-1", "native")
+	if err != nil {
+		t.Fatalf("BeginRun: %v", err)
 	}
-	latest, err := store.GetCheckpoint(ctx, scope, nil, "steps")
-	if err != nil || latest == nil || latest.Revision < byID.Revision {
-		t.Fatalf("GetCheckpoint latest = (%+v, %v)", latest, err)
+	if run.Status != RunStatusRunning || run.Revision != 0 || run.Framework != "native" {
+		t.Fatalf("unexpected run: %+v", run)
 	}
-	history, err := store.ListCheckpoints(ctx, scope, nil, "", 10)
-	if err != nil || len(history) != 2 || history[0].Revision < history[1].Revision {
-		t.Fatalf("ListCheckpoints = (%+v, %v)", history, err)
+	// Idempotent BeginRun returns the existing execution.
+	if again, err := store.BeginRun(ctx, "app", "user", "sess", "run-1", "native"); err != nil || again.Status != RunStatusRunning {
+		t.Fatalf("idempotent BeginRun = (%+v, %v)", again, err)
 	}
-	if _, err := store.ListCheckpoints(ctx, scope, nil, "", 0); err == nil {
-		t.Fatalf("expected non-positive limit rejection")
+	checkRunLookup(t, ctx, store, scope)
+}
+
+// checkRunLookup finds the run, but not one of another ID.
+func checkRunLookup(t *testing.T, ctx context.Context, store *RecordCheckpoints, scope RunScope) {
+	t.Helper()
+	got, err := store.GetRun(ctx, scope)
+	if err != nil || got == nil || got.RunID != "run-1" {
+		t.Fatalf("GetRun = (%+v, %v)", got, err)
+	}
+	// A foreign run id is invisible.
+	if foreign, err := store.GetRun(ctx, ckptScope("run-x")); err != nil || foreign != nil {
+		t.Fatalf("foreign GetRun = (%+v, %v), want nil", foreign, err)
 	}
 }
 
@@ -92,22 +122,34 @@ func TestCheckpointStoreWritesAndTransitions(t *testing.T) {
 		{TaskID: "t1", Channel: "a", TypeName: "json", Payload: []byte("one")},
 		{TaskID: "t2", Channel: "a", TypeName: "json", Payload: []byte("two")},
 	}
-	if err := store.PutWrites(ctx, scope, "c1", writes); err != nil {
-		t.Fatalf("PutWrites: %v", err)
-	}
-	// Re-publishing an existing task/channel pair is a no-op (no duplicate).
-	if err := store.PutWrites(ctx, scope, "c1", writes[:1]); err != nil {
-		t.Fatalf("duplicate PutWrites: %v", err)
-	}
-	gotWrites, err := store.GetWrites(ctx, scope, "c1")
-	if err != nil || len(gotWrites) != 2 {
-		t.Fatalf("GetWrites = (%+v, %v)", gotWrites, err)
-	}
-	batch, err := store.GetWritesBatch(ctx, scope, []string{"c1", "missing"})
-	if err != nil || len(batch["c1"]) != 2 || len(batch["missing"]) != 0 {
-		t.Fatalf("GetWritesBatch = (%+v, %v)", batch, err)
-	}
+	checkDuplicateWrites(t, ctx, store, scope, writes)
 
+	checkTransitions(t, ctx, store, scope)
+	checkEndedRun(t, ctx, store, scope, writes)
+}
+
+// checkEndedRun checks that a finished run refuses changes.
+func checkEndedRun(t *testing.T, ctx context.Context, store *RecordCheckpoints, scope RunScope, writes []CheckpointWrite) {
+	t.Helper()
+	// Terminal runs reject further checkpoints and writes.
+	if _, err := store.Put(ctx, CheckpointRecord{RunID: "run-2", CheckpointID: "late", Namespace: "steps", TypeName: "json"}, scope, nil); !errors.Is(err, ErrCheckpointConflict) {
+		t.Fatalf("expected terminal put conflict, got %v", err)
+	}
+	if err := store.PutWrites(ctx, scope, "c1", writes); !errors.Is(err, ErrCheckpointConflict) {
+		t.Fatalf("expected terminal writes conflict, got %v", err)
+	}
+	// Invalid transitions are rejected before mutation.
+	if _, err := store.Transition(ctx, scope, RunStatusCompleted, RunStatusRunning, nil); err == nil {
+		t.Fatalf("expected invalid transition rejection")
+	}
+	if _, err := store.Transition(ctx, scope, RunStatusRunning, RunStatusWaiting, nil); err == nil {
+		t.Fatalf("expected pending_action requirement error")
+	}
+}
+
+// checkTransitions walks a run through its states.
+func checkTransitions(t *testing.T, ctx context.Context, store *RecordCheckpoints, scope RunScope) {
+	t.Helper()
 	// Transition requires the exact expected status.
 	if _, err := store.Transition(ctx, scope, RunStatusWaiting, RunStatusRunning, nil); !errors.Is(err, ErrCheckpointConflict) {
 		t.Fatalf("expected status conflict, got %v", err)
@@ -127,19 +169,25 @@ func TestCheckpointStoreWritesAndTransitions(t *testing.T) {
 	if err != nil || completed.Status != RunStatusCompleted {
 		t.Fatalf("Transition to completed = (%+v, %v)", completed, err)
 	}
-	// Terminal runs reject further checkpoints and writes.
-	if _, err := store.Put(ctx, CheckpointRecord{RunID: "run-2", CheckpointID: "late", Namespace: "steps", TypeName: "json"}, scope, nil); !errors.Is(err, ErrCheckpointConflict) {
-		t.Fatalf("expected terminal put conflict, got %v", err)
+}
+
+// checkDuplicateWrites saves the same writes twice and reads them once.
+func checkDuplicateWrites(t *testing.T, ctx context.Context, store *RecordCheckpoints, scope RunScope, writes []CheckpointWrite) {
+	t.Helper()
+	if err := store.PutWrites(ctx, scope, "c1", writes); err != nil {
+		t.Fatalf("PutWrites: %v", err)
 	}
-	if err := store.PutWrites(ctx, scope, "c1", writes); !errors.Is(err, ErrCheckpointConflict) {
-		t.Fatalf("expected terminal writes conflict, got %v", err)
+	// Re-publishing an existing task/channel pair is a no-op (no duplicate).
+	if err := store.PutWrites(ctx, scope, "c1", writes[:1]); err != nil {
+		t.Fatalf("duplicate PutWrites: %v", err)
 	}
-	// Invalid transitions are rejected before mutation.
-	if _, err := store.Transition(ctx, scope, RunStatusCompleted, RunStatusRunning, nil); err == nil {
-		t.Fatalf("expected invalid transition rejection")
+	gotWrites, err := store.GetWrites(ctx, scope, "c1")
+	if err != nil || len(gotWrites) != 2 {
+		t.Fatalf("GetWrites = (%+v, %v)", gotWrites, err)
 	}
-	if _, err := store.Transition(ctx, scope, RunStatusRunning, RunStatusWaiting, nil); err == nil {
-		t.Fatalf("expected pending_action requirement error")
+	batch, err := store.GetWritesBatch(ctx, scope, []string{"c1", "missing"})
+	if err != nil || len(batch["c1"]) != 2 || len(batch["missing"]) != 0 {
+		t.Fatalf("GetWritesBatch = (%+v, %v)", batch, err)
 	}
 }
 
@@ -163,23 +211,17 @@ func TestCheckpointStoreDurableRunResult(t *testing.T) {
 	if _, err := PutDurableRunResult(ctx, store, scope, result); err != nil {
 		t.Fatalf("PutDurableRunResult: %v", err)
 	}
-	got, err := GetDurableRunResult(ctx, store, scope)
-	if err != nil || got == nil || got.Text != "final answer" {
-		t.Fatalf("GetDurableRunResult = (%+v, %v)", got, err)
-	}
-	// The reserved checkpoint is retrievable through the normal checkpoint API too.
-	id := DurableRunResultCheckpointID
-	ckpt, err := store.GetCheckpoint(ctx, scope, &id, DurableRunResultNamespace)
-	if err != nil || ckpt == nil || ckpt.TypeName != "json" {
-		t.Fatalf("reserved checkpoint = (%+v, %v)", ckpt, err)
-	}
-	if !strings.Contains(string(ckpt.Metadata), "harnest.invocation-result/v1") {
-		t.Fatalf("expected schema metadata, got %s", ckpt.Metadata)
-	}
+	checkStoredResult(t, ctx, store, scope)
 	// Writing to a missing run fails closed.
 	if _, err := PutDurableRunResult(ctx, store, ckptScope("missing"), result); err == nil {
 		t.Fatalf("expected missing-run error")
 	}
+	checkResultLimits(t)
+}
+
+// checkResultLimits checks that malformed and oversized results are refused.
+func checkResultLimits(t *testing.T) {
+	t.Helper()
 	// Malformed and oversized payloads are rejected.
 	if _, err := DecodeDurableRunResult([]byte("not json")); err == nil {
 		t.Fatalf("expected invalid JSON rejection")
@@ -193,6 +235,24 @@ func TestCheckpointStoreDurableRunResult(t *testing.T) {
 	}
 	if _, err := EncodeDurableRunResult(DurableRunResult{Text: strings.Repeat("x", MaxDurableRunResultBytes)}); err == nil {
 		t.Fatalf("expected encoded size cap error")
+	}
+}
+
+// checkStoredResult reads the result through both APIs.
+func checkStoredResult(t *testing.T, ctx context.Context, store *RecordCheckpoints, scope RunScope) {
+	t.Helper()
+	got, err := GetDurableRunResult(ctx, store, scope)
+	if err != nil || got == nil || got.Text != "final answer" {
+		t.Fatalf("GetDurableRunResult = (%+v, %v)", got, err)
+	}
+	// The reserved checkpoint is retrievable through the normal checkpoint API too.
+	id := DurableRunResultCheckpointID
+	ckpt, err := store.GetCheckpoint(ctx, scope, &id, DurableRunResultNamespace)
+	if err != nil || ckpt == nil || ckpt.TypeName != "json" {
+		t.Fatalf("reserved checkpoint = (%+v, %v)", ckpt, err)
+	}
+	if !strings.Contains(string(ckpt.Metadata), "harnest.invocation-result/v1") {
+		t.Fatalf("expected schema metadata, got %s", ckpt.Metadata)
 	}
 }
 
@@ -215,6 +275,18 @@ func TestCheckpointStoreDeleteAndArchive(t *testing.T) {
 	if _, err := store.BeginRun(ctx, "app", "user", "sess", "run-5", "native"); err != nil {
 		t.Fatalf("BeginRun after delete: %v", err)
 	}
+	checkArchivedRun(t, ctx, store)
+	if _, err := store.BeginRun(ctx, "app", "user", "sess", "run-7", "native"); !errors.Is(err, ErrCheckpointConflict) {
+		t.Fatalf("expected active-run conflict, got %v", err)
+	}
+	if err := store.DeleteRun(ctx, ckptScope("never-existed")); err != nil {
+		t.Fatalf("DeleteRun missing should be nil error, got %v", err)
+	}
+}
+
+// checkArchivedRun ends run-5 and checks that it stays readable next to run-6.
+func checkArchivedRun(t *testing.T, ctx context.Context, store *RecordCheckpoints) {
+	t.Helper()
 	// Completing run-5 archives it; a new run in the same session replaces the slot.
 	scope5 := ckptScope("run-5")
 	if _, err := store.Transition(ctx, scope5, RunStatusRunning, RunStatusCompleted, nil); err != nil {
@@ -228,11 +300,5 @@ func TestCheckpointStoreDeleteAndArchive(t *testing.T) {
 	}
 	if run5, err := store.GetRun(ctx, scope5); err != nil || run5 == nil || run5.Status != RunStatusCompleted {
 		t.Fatalf("archived GetRun run-5 = (%+v, %v)", run5, err)
-	}
-	if _, err := store.BeginRun(ctx, "app", "user", "sess", "run-7", "native"); !errors.Is(err, ErrCheckpointConflict) {
-		t.Fatalf("expected active-run conflict, got %v", err)
-	}
-	if err := store.DeleteRun(ctx, ckptScope("never-existed")); err != nil {
-		t.Fatalf("DeleteRun missing should be nil error, got %v", err)
 	}
 }

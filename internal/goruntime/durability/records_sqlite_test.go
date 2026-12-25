@@ -3,6 +3,7 @@ package durability
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"path/filepath"
 	"reflect"
@@ -55,6 +56,12 @@ func TestSQLiteDurabilityStorePersistsAcrossReopen(t *testing.T) {
 	if err := records.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
+	checkReopenedStore(t, ctx, path, value, due, expires, written)
+}
+
+// checkReopenedStore opens the file again and updates the record.
+func checkReopenedStore(t *testing.T, ctx context.Context, path string, value map[string]any, due float64, expires float64, written *Record) {
+	t.Helper()
 	reopened, err := NewSQLiteDurabilityStore(path, base64JSONCodec{})
 	if err != nil {
 		t.Fatalf("reopen NewSQLiteDurabilityStore: %v", err)
@@ -70,6 +77,12 @@ func TestSQLiteDurabilityStorePersistsAcrossReopen(t *testing.T) {
 	if !reflect.DeepEqual(read.Value, value) {
 		t.Fatalf("reopened value = %#v, want %#v", read.Value, value)
 	}
+	checkReopenedUpdate(t, ctx, written, reopened)
+}
+
+// checkReopenedUpdate replaces the record in the reopened file.
+func checkReopenedUpdate(t *testing.T, ctx context.Context, written *Record, reopened *SQLiteDurabilityStore) {
+	t.Helper()
 	version := written.Version
 	updated, err := reopened.PutRecord(ctx, "run", "a", "v2", PutRecordOptions{ExpectedVersion: &version})
 	if err != nil || updated == nil || updated.Version != 2 || updated.DueAt != nil || updated.ExpiresAt != nil {
@@ -188,6 +201,15 @@ func TestSQLiteDurabilityStoreWithDB(t *testing.T) {
 		_ = db.Close()
 		t.Fatalf("borrowed DB was closed: %v", err)
 	}
+	checkSecondHandle(t, ctx, db)
+	if err := db.Close(); err != nil {
+		t.Fatalf("close shared db: %v", err)
+	}
+}
+
+// checkSecondHandle reads the record through another store on the same database.
+func checkSecondHandle(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
 	second, err := NewSQLiteDurabilityStoreWithDB(db, nil)
 	if err != nil {
 		_ = db.Close()
@@ -197,8 +219,5 @@ func TestSQLiteDurabilityStoreWithDB(t *testing.T) {
 	if err != nil || read == nil || read.Value != "v" {
 		_ = db.Close()
 		t.Fatalf("GetRecord through second handle = %+v err=%v", read, err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatalf("close shared db: %v", err)
 	}
 }
