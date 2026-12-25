@@ -104,11 +104,6 @@ func resolveURLEnv(urlEnv *string) string {
 	return strings.TrimSpace(os.Getenv(strings.TrimSpace(*urlEnv)))
 }
 
-// SessionsPath returns the file of a SQLite session store, for data that shares its database.
-func SessionsPath(spec *agentir.StorageBackendSpec) string {
-	return resolveSQLitePath(spec, DefaultSQLitePath)
-}
-
 // PathIn returns a SQLite path. Relative files start at dir, and in-memory databases and URIs stay as they are.
 func PathIn(dir string, spec *agentir.StorageBackendSpec, fallback string) string {
 	path := resolveSQLitePath(spec, fallback)
@@ -116,6 +111,43 @@ func PathIn(dir string, spec *agentir.StorageBackendSpec, fallback string) strin
 		return path
 	}
 	return filepath.Join(dir, path)
+}
+
+// PlaceStorage returns the settings with every relative file and folder below dir. Without it they would start at the
+// folder that the command happened to run in. An empty dir changes nothing.
+func PlaceStorage(storage agentir.StorageRuntimeSpec, dir string) agentir.StorageRuntimeSpec {
+	if strings.TrimSpace(dir) == "" {
+		return storage
+	}
+	for spec, fallback := range map[**agentir.StorageBackendSpec]string{
+		&storage.Sessions: DefaultSQLitePath, &storage.Memory: DefaultMemorySQLitePath,
+		&storage.Durability: DefaultDurabilitySQLitePath, &storage.Feedback: DefaultFeedbackSQLitePath,
+		&storage.Evals: DefaultEvalsSQLitePath, &storage.Skills: DefaultSkillsSQLitePath,
+		&storage.Assets: DefaultAssetsPath,
+	} {
+		*spec = placeBackend(*spec, dir, fallback)
+	}
+	custom := make(map[string]agentir.StorageBackendSpec, len(storage.Custom))
+	for name, spec := range storage.Custom {
+		custom[name] = *placeBackend(&spec, dir, filepath.Join(".harnest", "custom_"+name+".db"))
+	}
+	storage.Custom = custom
+	return storage
+}
+
+// placeBackend returns a copy of a file-backed setting with its full path. Other kinds stay as they are.
+func placeBackend(spec *agentir.StorageBackendSpec, dir, fallback string) *agentir.StorageBackendSpec {
+	if spec == nil {
+		return nil
+	}
+	switch strings.ToLower(strings.TrimSpace(spec.Kind)) {
+	case "sqlite", "filesystem", "fs":
+	default:
+		return spec
+	}
+	placed, path := *spec, PathIn(dir, spec, fallback)
+	placed.Path = &path
+	return &placed
 }
 
 // RequiredURL reads a database address from its environment variable.

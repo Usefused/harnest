@@ -203,4 +203,20 @@ func TestReloadSnapshotSkipsInternalDirectories(t *testing.T) {
 	if snapshotsEqual(snap1, snap2) {
 		t.Fatal("expected snapshot change after editing instructions.md")
 	}
+	// A file system with whole seconds gives both edits the same time, and both texts have the same length.
+	info, err := os.Stat(instPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := snapshotNativeSourceFiles(dir)
+	_ = os.WriteFile(instPath, []byte("Changed instructions.\n"), 0o644)
+	_ = os.Chtimes(instPath, info.ModTime(), info.ModTime())
+	if snapshotsEqual(before, snapshotNativeSourceFiles(dir)) {
+		t.Fatal("expected snapshot change after an edit within the same file time")
+	}
+	// An old file is compared by time and size alone, and must not look changed once it gets old.
+	recent := fileStamp{modTime: 1, size: 2, sum: 3}
+	if !recent.same(fileStamp{modTime: 1, size: 2}) {
+		t.Fatal("a file that nobody touched looks changed")
+	}
 }

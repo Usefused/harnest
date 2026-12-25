@@ -34,6 +34,9 @@ func runAddLifecycleResource(
 	next := chosen.Next(normalized)
 	if isLifecycleDefault(normalized) {
 		next = lifecycleDefaultNext(project, normalized, language)
+		if err := keepUserDataOutOfGit(command.OutOrStdout(), project); err != nil {
+			return err
+		}
 	}
 	fmt.Fprintf(command.OutOrStdout(), "Next: %s\n", next)
 	return nil

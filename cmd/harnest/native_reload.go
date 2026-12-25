@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"hash/fnv"
 	"net"
 	"net/http"
 	"os"
@@ -42,6 +43,33 @@ var nativeReloadExtensions = map[string]bool{
 type fileStamp struct {
 	modTime int64
 	size    int64
+	// sum covers the content of a file that changed moments ago. Some file systems, such as shared folders of virtual
+	// machines, keep whole seconds only, so a second edit of the same length would otherwise go unnoticed.
+	sum uint64
+}
+
+// recentEdit is longer than the coarsest file time and two polls together.
+const recentEdit = 5 * time.Second
+
+// same reports whether two stamps describe the same content. Without a sum on both sides, time and size decide.
+func (s fileStamp) same(other fileStamp) bool {
+	if s.sum != 0 && other.sum != 0 && s.sum != other.sum {
+		return false
+	}
+	return s.modTime == other.modTime && s.size == other.size
+}
+
+// stampFile describes a source file's current state.
+func stampFile(path string, info os.FileInfo) fileStamp {
+	stamp := fileStamp{modTime: info.ModTime().UnixNano(), size: info.Size()}
+	if time.Since(info.ModTime()) < recentEdit {
+		if content, err := os.ReadFile(path); err == nil {
+			hash := fnv.New64a()
+			_, _ = hash.Write(content)
+			stamp.sum = hash.Sum64()
+		}
+	}
+	return stamp
 }
 
 type builtNativeGeneration struct {
@@ -336,7 +364,7 @@ func snapshotNativeSourceFiles(root string) map[string]fileStamp {
 		if statErr != nil || !info.Mode().IsRegular() {
 			return nil
 		}
-		stamps[path] = fileStamp{modTime: info.ModTime().UnixNano(), size: info.Size()}
+		stamps[path] = stampFile(path, info)
 		return nil
 	})
 	return stamps
@@ -358,7 +386,7 @@ func snapshotsEqual(a, b map[string]fileStamp) bool {
 		return false
 	}
 	for k, v := range a {
-		if other, ok := b[k]; !ok || other != v {
+		if other, ok := b[k]; !ok || !v.same(other) {
 			return false
 		}
 	}

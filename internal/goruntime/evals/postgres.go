@@ -42,6 +42,7 @@ type postgresEvalQueries struct {
 	get       string
 	list      string
 	reserve   string
+	forget    string
 }
 
 // PostgresEvalStore implements contract.EvalCaptureStore backed by PostgreSQL (pgx/v5).
@@ -99,7 +100,8 @@ ON CONFLICT (id) DO UPDATE SET
 		get:  fmt.Sprintf(`SELECT id, response_id, session_id, user_id, outcome, scores, metadata, created_at FROM %s WHERE id=$1`, tbl),
 		list: fmt.Sprintf(`SELECT id, response_id, session_id, user_id, outcome, scores, metadata, created_at FROM %s ORDER BY created_at DESC, id ASC LIMIT $1`, tbl),
 		reserve: fmt.Sprintf(`INSERT INTO %s (agent, day, calls) VALUES ($1, $2, 1)
-ON CONFLICT (agent, day) DO UPDATE SET calls = %s.calls + 1 WHERE %s.calls < $3`, calls, calls, calls),
+ON CONFLICT (agent, day) DO UPDATE SET calls = %s.calls + 1 WHERE %s.calls < $3 RETURNING calls`, calls, calls, calls),
+		forget: fmt.Sprintf(`DELETE FROM %s WHERE day < $1`, calls),
 	}, nil
 }
 
@@ -167,8 +169,19 @@ func (s *PostgresEvalStore) ReserveEvalCall(ctx context.Context, agent, day stri
 		return false, err
 	}
 	defer conn.Close(ctx)
-	tag, err := conn.Exec(ctx, s.queries.reserve, agent, day, limit)
-	return tag.RowsAffected() > 0, err
+	var calls int
+	err = conn.QueryRow(ctx, s.queries.reserve, agent, day, limit).Scan(&calls)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if calls == 1 {
+		// A leftover row costs nothing, so failing to remove it must not stop the call.
+		_, _ = conn.Exec(ctx, s.queries.forget, dayBefore(day))
+	}
+	return true, nil
 }
 
 // Get retrieves an eval capture record by ID, returning nil, nil when absent.

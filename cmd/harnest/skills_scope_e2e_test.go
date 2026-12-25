@@ -118,7 +118,7 @@ func (p e2eProject) learned(t *testing.T) []skills.SkillCandidate {
 // release clears the flag of an owner's skill in the project's database, without Harnest.
 func (p e2eProject) release(t *testing.T, owner string) {
 	t.Helper()
-	db, err := store.OpenSQLiteDB(filepath.Join(p.dir, skills.DefaultSkillsPath))
+	db, err := store.OpenSQLiteDB(filepath.Join(p.dir, store.DefaultSkillsSQLitePath))
 	if err != nil {
 		t.Fatal(err)
 	}

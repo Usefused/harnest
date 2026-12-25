@@ -86,9 +86,9 @@ func OpenLearningPersistence(ctx context.Context, storage agentir.StorageRuntime
 		}
 		// Sharing the sessions' setting must also mean sharing their file.
 		if shared {
-			return NewSQLiteLearningPersistence(ctx, store.SessionsPath(spec))
+			return NewSQLiteLearningPersistence(ctx, store.PathIn(dir, spec, store.DefaultSQLitePath))
 		}
-		return NewSQLiteLearningPersistence(ctx, store.PathIn(dir, spec, DefaultSkillsPath))
+		return NewSQLiteLearningPersistence(ctx, store.PathIn(dir, spec, store.DefaultSkillsSQLitePath))
 	}
 	open, ok := learningBackends[kind]
 	if !ok {
@@ -111,9 +111,6 @@ func unavailableBackend(kind string) error {
 		return fmt.Errorf("learned skills cannot be kept in %q; set spec.storage.skills to sqlite, postgres or redis", kind)
 	}
 }
-
-// DefaultSkillsPath is where SQLite keeps learned skills when the project names no path.
-const DefaultSkillsPath = ".harnest/skills.db"
 
 // MemoryLearningPersistence keeps learned skills until the process ends.
 type MemoryLearningPersistence struct {

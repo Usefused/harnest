@@ -13,6 +13,7 @@ import (
 
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/skills"
+	"harnest.dev/harnest/internal/goruntime/store"
 )
 
 var markdownReferencePattern = regexp.MustCompile(`\]\(([^)#]+\.md)(?:#[^)]*)?\)`)
@@ -274,7 +275,7 @@ func assertOneEmbeddedSkillInstalled(
 // TestSkillsLearningCLIReviewLifecycle verifies `harnest skills learning` list, approve, reject, rollback, and retire.
 func TestSkillsLearningCLIReviewLifecycle(t *testing.T) {
 	project := initProjectForTest(t, "demo")
-	persist, err := skills.NewSQLiteLearningPersistence(context.Background(), filepath.Join(project, skills.DefaultSkillsPath))
+	persist, err := skills.NewSQLiteLearningPersistence(context.Background(), filepath.Join(project, store.DefaultSkillsSQLitePath))
 	if err != nil {
 		t.Fatalf("open the project's database: %v", err)
 	}
@@ -304,7 +305,7 @@ func TestSkillsLearningCLIReviewLifecycle(t *testing.T) {
 // TestSkillsLearningCLIChoosesUsers covers a version that two users have, and skills of one user alone.
 func TestSkillsLearningCLIChoosesUsers(t *testing.T) {
 	project := initProjectForTest(t, "demo")
-	persist, err := skills.NewSQLiteLearningPersistence(context.Background(), filepath.Join(project, skills.DefaultSkillsPath))
+	persist, err := skills.NewSQLiteLearningPersistence(context.Background(), filepath.Join(project, store.DefaultSkillsSQLitePath))
 	if err != nil {
 		t.Fatal(err)
 	}

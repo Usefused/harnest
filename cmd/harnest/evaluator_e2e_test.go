@@ -209,20 +209,33 @@ func TestEvaluationPackagesInConfigAreRefused(t *testing.T) {
 	for name, tc := range map[string]struct {
 		config string
 		args   []string
+		advice string
 	}{
-		"runner": {"    runners:\n      - name: company\n        entrypoint: company.suite:run\n", nil},
+		"exporter": {"    exporters:\n      - name: company\n        entrypoint: company.export:send\n        sources: [offline]\n", nil, "--eval-output"},
+		"runner":   {"    runners:\n      - name: company\n        entrypoint: company.suite:run\n", nil, "lifecycle/evals_improvement"},
 		"judge": {"    judges:\n      quality:\n        default: company\n        implementations:\n          company:\n            entrypoint: company.judge:build\n",
-			[]string{"--eval-judge", "quality=company"}},
+			[]string{"--eval-judge", "quality=company"}, "lifecycle/evals_improvement"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			project := initProjectForTest(t, "agent", "--minimal")
 			config := filepath.Join(project, "config.yaml")
 			writeE2EFile(t, config, string(mustReadTestFile(t, config))+"  evaluation:\n"+tc.config, 0o644)
 			_, _, err := executeForTest(t, defaultSystem(), append([]string{"test", project, "--evals"}, tc.args...)...)
-			if err == nil || !strings.Contains(err.Error(), "lifecycle/evals_improvement") {
+			if err == nil || !strings.Contains(err.Error(), tc.advice) {
 				t.Fatalf("expected advice on where to call the package, got %v", err)
 			}
 		})
+	}
+}
+
+// TestExporterPackagesForLiveRunsAreReported covers a setting that would otherwise do nothing without a word.
+func TestExporterPackagesForLiveRunsAreReported(t *testing.T) {
+	project := initProjectForTest(t, "agent", "--minimal")
+	config := filepath.Join(project, "config.yaml")
+	writeE2EFile(t, config, string(mustReadTestFile(t, config))+"  evaluation:\n    exporters:\n      - name: company\n        entrypoint: company.export:send\n        sources: [online]\n", 0o644)
+	_, stderr, err := executeForTest(t, defaultSystem(), "compile", project, "--output", filepath.Join(t.TempDir(), "out"))
+	if err != nil || !strings.Contains(stderr, `exporter "company" is not used`) {
+		t.Fatalf("expected a warning, got %q %v", stderr, err)
 	}
 }
 

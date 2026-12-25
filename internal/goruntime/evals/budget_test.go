@@ -21,6 +21,10 @@ func assertSharedLimit(t *testing.T, first, second contract.EvalBudgetStore) {
 			t.Fatalf("%v shares a count: %v %v", other, ok, err)
 		}
 	}
+	// Yesterday's count stays for servers whose clocks are behind.
+	if ok, _ := second.ReserveEvalCall(ctx, "shop", "2026-12-24", 7); ok {
+		t.Fatal("a new day reset the count of the day before")
+	}
 	// A higher limit takes effect on the same day.
 	if ok, err := first.ReserveEvalCall(ctx, "shop", "2026-12-24", 8); !ok || err != nil {
 		t.Fatalf("a raised limit: %v %v", ok, err)
@@ -51,6 +55,24 @@ func raceForCalls(t *testing.T, first, second contract.EvalBudgetStore) {
 	wg.Wait()
 	if got := allowed.Load(); got != 7 {
 		t.Fatalf("%d calls allowed with a limit of 7", got)
+	}
+}
+
+// TestOldDailyCountsAreRemoved keeps the table from growing by a row for each agent and day.
+func TestOldDailyCountsAreRemoved(t *testing.T) {
+	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "evals.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	for _, day := range []string{"2026-12-30", "2026-12-31", "2027-01-01"} {
+		if ok, err := store.ReserveEvalCall(context.Background(), "shop", day, 5); !ok || err != nil {
+			t.Fatalf("%s: %v %v", day, ok, err)
+		}
+	}
+	var days int
+	if err := store.db.QueryRow("SELECT COUNT(*) FROM eval_daily_calls").Scan(&days); err != nil || days != 2 {
+		t.Errorf("%d days are stored, want today and yesterday (%v)", days, err)
 	}
 }
 

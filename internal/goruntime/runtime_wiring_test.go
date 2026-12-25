@@ -561,7 +561,7 @@ func assertSkillSelectorAndPersistence(t *testing.T, rt *Runtime, dir string) {
 	}); err != nil {
 		t.Fatalf("ProposeDraft failed: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, skills.DefaultSkillsPath)); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, store.DefaultSkillsSQLitePath)); err != nil {
 		t.Fatalf("expected the draft in the configured database: %v", err)
 	}
 }

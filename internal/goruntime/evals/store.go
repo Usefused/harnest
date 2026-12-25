@@ -218,13 +218,30 @@ func (s *SQLiteStore) Save(ctx context.Context, rec contract.EvalCaptureRecord) 
 
 // ReserveEvalCall counts one evaluator call. The single statement keeps processes from passing the limit together.
 func (s *SQLiteStore) ReserveEvalCall(ctx context.Context, agent, day string, limit int) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `INSERT INTO eval_daily_calls (agent, day, calls) VALUES (?, ?, 1)
-		 ON CONFLICT(agent, day) DO UPDATE SET calls = calls + 1 WHERE calls < ?`, agent, day, limit)
+	var calls int
+	err := s.db.QueryRowContext(ctx, `INSERT INTO eval_daily_calls (agent, day, calls) VALUES (?, ?, 1)
+		 ON CONFLICT(agent, day) DO UPDATE SET calls = calls + 1 WHERE calls < ? RETURNING calls`, agent, day, limit).Scan(&calls)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
-	count, err := res.RowsAffected()
-	return count > 0, err
+	if calls == 1 {
+		// A leftover row costs nothing, so failing to remove it must not stop the call.
+		_, _ = s.db.ExecContext(ctx, `DELETE FROM eval_daily_calls WHERE day < ?`, dayBefore(day))
+	}
+	return true, nil
+}
+
+// dayBefore returns the day before a YYYY-MM-DD day. Counts older than that are removed when a new day starts.
+// Servers whose clocks differ may still be counting yesterday.
+func dayBefore(day string) string {
+	parsed, err := time.Parse(time.DateOnly, day)
+	if err != nil {
+		return ""
+	}
+	return parsed.AddDate(0, 0, -1).Format(time.DateOnly)
 }
 
 // Get retrieves an eval capture by ID, returning nil, nil when absent.

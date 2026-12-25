@@ -257,7 +257,7 @@ func TestOpenLearningPersistence(t *testing.T) {
 	for path, storage := range map[string]agentir.StorageRuntimeSpec{
 		"project/.harnest/skills.db": {Skills: sessions},
 		// Without a setting of their own, skills share the database of the sessions.
-		".harnest/sessions.db": {Sessions: sessions},
+		"project/.harnest/sessions.db": {Sessions: sessions},
 	} {
 		db, err := OpenLearningPersistence(ctx, storage, filepath.Join(dir, "project"))
 		if err != nil {

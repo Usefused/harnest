@@ -18,6 +18,15 @@ import (
 // DefaultSQLitePath is the default filesystem location for SQLite-backed session storage.
 const DefaultSQLitePath = ".harnest/sessions.db"
 
+// Where the other kinds of data go when a project names no path.
+const (
+	DefaultDurabilitySQLitePath = ".harnest/durability.db"
+	DefaultFeedbackSQLitePath   = ".harnest/feedback.db"
+	DefaultEvalsSQLitePath      = ".harnest/evals.db"
+	DefaultSkillsSQLitePath     = ".harnest/skills.db"
+	DefaultAssetsPath           = ".harnest/assets"
+)
+
 // sqliteSessionSchema creates the sessions and journal tables idempotently.
 const sqliteSessionSchema = `
 CREATE TABLE IF NOT EXISTS sessions (

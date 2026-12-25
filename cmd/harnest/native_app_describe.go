@@ -246,8 +246,20 @@ func overlayNodeApp(
 	if err := describeAndRegisterUnitProgram(ctx, output, doc, rootID, "Node app", []string{"node", bundleRel}, mode, timeout); err != nil {
 		return err
 	}
+	attachNodeFolderTools(doc, files)
 	applyBundleMetadataOntoGoDoc(doc, bundle)
 	return nil
+}
+
+// attachNodeFolderTools gives the root agent every file in tools/, as in Go and Python projects. Tools that are defined
+// elsewhere, such as for a single subagent, stay with the agents that name them.
+func attachNodeFolderTools(doc *agentir.Document, files []discoveredUnitFile) {
+	rootID := resolveNativeRootAgentID(doc)
+	for _, file := range files {
+		if _, exists := doc.Tools[file.name]; exists && file.kind == "tool" {
+			attachCompiledToolToAgent(doc, rootID, file.name)
+		}
+	}
 }
 
 // compileCustomSpecApp builds custom spec.units.<lang> (e.g. Java) programs declaring root apps via describe.app.

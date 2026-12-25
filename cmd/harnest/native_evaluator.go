@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 
@@ -26,6 +27,13 @@ func checkEvaluationPackages(cfg *engine.AgentEvaluation, selection evaluationSe
 			return fmt.Errorf("evaluation runner %q names the package %s, which config.yaml cannot load: %s", runner.Name, runner.Entrypoint, evaluatorAdvice)
 		}
 	}
+	for _, exporter := range unloadedExporters(cfg, "offline") {
+		// Without a selection, every exporter for tests would run.
+		if !selection.NoExport && (len(selection.Exporters) == 0 || slices.Contains(selection.Exporters, exporter.Name)) {
+			return fmt.Errorf("evaluation exporter %q names the package %s, which config.yaml cannot load: write the report "+
+				"with --eval-output FILE and send it from there, or pass --no-eval-export", exporter.Name, exporter.Entrypoint)
+		}
+	}
 	for name, implementation := range selection.Judges {
 		factory := cfg.Judges[name].Implementations[implementation]
 		// Harnest's rubric judge only needs a model. Its entrypoint is a label.
@@ -34,6 +42,24 @@ func checkEvaluationPackages(cfg *engine.AgentEvaluation, selection evaluationSe
 		}
 	}
 	return nil
+}
+
+// unloadedExporters lists the exporter packages that config.yaml names for a source. Harnest cannot load them.
+func unloadedExporters(cfg *engine.AgentEvaluation, source string) []engine.EvaluationExporter {
+	if cfg == nil {
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(cfg.Exporters), func(exporter engine.EvaluationExporter) bool {
+		return !slices.Contains(exporter.Sources, source)
+	})
+}
+
+// warnUnloadedExporters says that scores of live runs go nowhere through these packages.
+func warnUnloadedExporters(out io.Writer, cfg *engine.AgentEvaluation) {
+	for _, exporter := range unloadedExporters(cfg, "online") {
+		fmt.Fprintf(out, "Warning: evaluation exporter %q is not used, because config.yaml cannot load the package %s. "+
+			"Send scores from OnResult in lifecycle/evals_improvement instead.\n", exporter.Name, exporter.Entrypoint)
+	}
 }
 
 // projectEvaluator adds the project's scores to each test case, or nothing when evals_improvement is off or idle.

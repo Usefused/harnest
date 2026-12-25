@@ -67,7 +67,8 @@ type ToolFactory func(ctx context.Context, id string, spec agentir.ToolSpec, bas
 
 // BuildOptions configures optional host extensions, custom clients, and server hooks for Runtime assembly.
 type BuildOptions struct {
-	// StateDir holds the databases of learned skills and evaluations that have a relative path. The default is the project directory.
+	// StateDir holds every database and uploaded file whose path is relative. Without it, evaluations, learned skills
+	// and uploads start at the project directory, and the others at the working directory.
 	StateDir string
 	// TestRun keeps background features from learning from this runtime's runs.
 	TestRun                         bool
@@ -329,7 +330,7 @@ func (r *Runtime) initExecutionSubsystems(ctx context.Context, opts BuildOptions
 
 // initStores constructs session, durability, asset, memory, feedback, eval capture, and custom stores, honoring BuildOptions overrides.
 func (r *Runtime) initStores(ctx context.Context, opts BuildOptions) error {
-	storage := r.Document.Runtime.Storage
+	storage := store.PlaceStorage(r.Document.Runtime.Storage, opts.StateDir)
 	// Prefer an explicit programmatic SessionStore provider when injected via BuildOptions.
 	if opts.SessionStore != nil {
 		r.Store = opts.SessionStore
@@ -432,7 +433,7 @@ func (r *Runtime) initOnlineEvalStores(ctx context.Context, storage agentir.Stor
 	// Honor an explicit EvalCaptureStore override injected via BuildOptions.
 	if opts.EvalStore != nil {
 		r.Evals = opts.EvalStore
-		return r.ensureDefaultOnlineEvalHooks()
+		return r.ensureDefaultOnlineEvalHooks(firstNonEmptyStr(opts.StateDir, r.BaseDir))
 	}
 	// Leave r.Evals nil when neither storage.evals nor eval env flags opt in, so /evaluations/online returns 404.
 	if storage.Evals == nil && !evalEnvEnabled() && !r.recordsScores() {
@@ -447,11 +448,11 @@ func (r *Runtime) initOnlineEvalStores(ctx context.Context, storage agentir.Stor
 	if r.Evals == nil {
 		return nil
 	}
-	return r.ensureDefaultOnlineEvalHooks()
+	return r.ensureDefaultOnlineEvalHooks(firstNonEmptyStr(opts.StateDir, r.BaseDir))
 }
 
 // ensureDefaultOnlineEvalHooks populates default PolicyRegistry, DeferredQueue, and opted-in LocalCaptureStore instances.
-func (r *Runtime) ensureDefaultOnlineEvalHooks() error {
+func (r *Runtime) ensureDefaultOnlineEvalHooks(stateDir string) error {
 	envCfg := evalEnvConfig()
 	if r.EvalPolicyRegistry == nil {
 		r.EvalPolicyRegistry = evals.NewPolicyRegistry(&envCfg)
@@ -460,8 +461,8 @@ func (r *Runtime) ensureDefaultOnlineEvalHooks() error {
 		r.EvalDeferredQueue = evals.NewDeferredQueue()
 	}
 	// Create a local JSONL capture store only when env capture is explicitly enabled with positive sample rate.
-	if r.LocalCaptureStore == nil && envCfg.CaptureEnabled && envCfg.CaptureSampleRate > 0 && isEnvExplicitlyEnabled(os.Getenv("HARNEST_EVAL_CAPTURE")) && strings.TrimSpace(r.BaseDir) != "" {
-		cs, err := evals.NewLocalCaptureStore(filepath.Join(r.BaseDir, ".harnest", "eval_captures"))
+	if r.LocalCaptureStore == nil && envCfg.CaptureEnabled && envCfg.CaptureSampleRate > 0 && isEnvExplicitlyEnabled(os.Getenv("HARNEST_EVAL_CAPTURE")) && strings.TrimSpace(stateDir) != "" {
+		cs, err := evals.NewLocalCaptureStore(filepath.Join(stateDir, ".harnest", "eval_captures"))
 		if err != nil {
 			return fmt.Errorf("init local capture store: %w", err)
 		}
@@ -507,7 +508,7 @@ func newDurabilityStore(spec *agentir.StorageBackendSpec, codec contract.Durabil
 		if !features.SQLite {
 			return nil, fmt.Errorf("SQLite driver not linked")
 		}
-		return durability.NewSQLiteStore(resolveStoragePath(spec, ".harnest/durability.db"), codec)
+		return durability.NewSQLiteStore(resolveStoragePath(spec, store.DefaultDurabilitySQLitePath), codec)
 	default:
 		return nil, fmt.Errorf("unsupported durability backend kind %q", spec.Kind)
 	}
@@ -542,7 +543,7 @@ func newFeedbackStore(ctx context.Context, spec *agentir.StorageBackendSpec) (co
 		if !features.SQLite {
 			return nil, fmt.Errorf("SQLite driver not linked")
 		}
-		return feedback.NewSQLiteStore(resolveStoragePath(spec, ".harnest/feedback.db"))
+		return feedback.NewSQLiteStore(resolveStoragePath(spec, store.DefaultFeedbackSQLitePath))
 	case "postgres", "postgresql":
 		return newPostgresFeedbackStore(ctx, spec)
 	default:
@@ -566,7 +567,7 @@ func newEvalCaptureStore(ctx context.Context, spec *agentir.StorageBackendSpec, 
 		if !features.SQLite {
 			return nil, fmt.Errorf("SQLite driver not linked")
 		}
-		return evals.NewSQLiteStore(resolveSQLiteStoragePath(spec, baseDir, ".harnest/evals.db"))
+		return evals.NewSQLiteStore(resolveSQLiteStoragePath(spec, baseDir, store.DefaultEvalsSQLitePath))
 	case "postgres", "postgresql":
 		return newPostgresEvalCaptureStore(ctx, spec)
 	default:
@@ -599,7 +600,7 @@ func resolveStoragePath(spec *agentir.StorageBackendSpec, fallbackPath string) s
 
 // resolveAssetRoot resolves a filesystem asset directory anchored under baseDir when relative.
 func resolveAssetRoot(spec *agentir.StorageBackendSpec, baseDir string) string {
-	raw := resolveStoragePath(spec, ".harnest/assets")
+	raw := resolveStoragePath(spec, store.DefaultAssetsPath)
 	if !filepath.IsAbs(raw) && strings.TrimSpace(baseDir) != "" {
 		return filepath.Join(baseDir, raw)
 	}
@@ -661,6 +662,11 @@ func (r *Runtime) closeBackground(firstErr error) error {
 	if r == nil {
 		return firstErr
 	}
+	// Usually there is nothing to wait for. Otherwise say why the process is still there.
+	notice := time.AfterFunc(time.Second, func() {
+		r.logger.Warn("finishing background work before stopping; interrupt again to stop now", "at_most", shutdownGrace.String())
+	})
+	defer notice.Stop()
 	// Queue the last finished runs before the scheduler stops accepting work.
 	r.features.close()
 	return closeAny(r.Work, firstErr)
@@ -810,7 +816,8 @@ func (r *Runtime) initTasksAndCrons(ctx context.Context, opts BuildOptions) erro
 	wcfg := work.Config{Handler: r.dispatchTask}
 	// Wire a JSON-file TaskStore when a durability storage path is configured so tasks/crons survive restarts.
 	if durSpec := r.Document.Runtime.Storage.Durability; durSpec != nil && durSpec.Path != nil && strings.TrimSpace(*durSpec.Path) != "" {
-		storePath := filepath.Join(filepath.Dir(resolveStoragePath(durSpec, ".harnest/durability.db")), "work_tasks.json")
+		durSpec = store.PlaceStorage(r.Document.Runtime.Storage, opts.StateDir).Durability
+		storePath := filepath.Join(filepath.Dir(resolveStoragePath(durSpec, store.DefaultDurabilitySQLitePath)), "work_tasks.json")
 		if ts, err := work.NewJSONFileTaskStore(storePath); err == nil {
 			wcfg.Store = ts
 		}

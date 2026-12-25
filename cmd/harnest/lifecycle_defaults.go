@@ -2,9 +2,13 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"harnest.dev/harnest/engine"
@@ -134,10 +138,37 @@ func lifecycleDefaultNext(project, name, language string) string {
 	if name == "memory" && storage.Memory == nil {
 		return "set spec.storage.memory.kind to sqlite in config.yaml, or memory is lost on every restart"
 	}
+	if name == agentir.FeatureEvalsImprovement && storage.Evals == nil {
+		return "set spec.storage.evals.kind to sqlite in config.yaml, or scores are lost on every restart"
+	}
 	if name == agentir.FeatureSkillsImprovement && storage.Skills == nil && storage.Sessions == nil {
 		return "set spec.storage.skills.kind to sqlite in config.yaml, or skill drafts are lost on every restart"
 	}
 	return "edit the steps in lifecycle/" + name + lifecycleExtension(language) + " and run `harnest test .`"
+}
+
+// keepUserDataOutOfGit adds a .gitignore to a project without one, because the default files store what users said in
+// .harnest/. A file that exists is the team's own, so Harnest only says what is missing.
+func keepUserDataOutOfGit(out io.Writer, project string) error {
+	path := filepath.Join(project, ".gitignore")
+	current, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if err := os.WriteFile(path, []byte(starterGitignore), 0o644); err != nil {
+			return fmt.Errorf("write .gitignore: %w", err)
+		}
+		fmt.Fprintln(out, "Added .gitignore, so that stored conversations stay out of version control")
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read .gitignore: %w", err)
+	}
+	for _, line := range strings.Split(string(current), "\n") {
+		if strings.Trim(strings.TrimSpace(line), "/*") == ".harnest" {
+			return nil
+		}
+	}
+	fmt.Fprintln(out, "Add .harnest/ to .gitignore: conversations and memory are stored there")
+	return nil
 }
 
 // hasLifecycleFile reports whether lifecycle/<name> exists in any language, since a project may mix them.

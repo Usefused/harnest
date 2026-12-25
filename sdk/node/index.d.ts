@@ -574,6 +574,13 @@ export declare class SidecarClient {
   hello(): Promise<Record<string, unknown>>;
   close(): Promise<void>;
 }
+declare global {
+  /** Known only to newer TypeScript library settings. Declaring it again is allowed. */
+  interface SymbolConstructor {
+    readonly asyncDispose: unique symbol;
+  }
+}
+
 export declare class Runtime {
   readonly client: SidecarClient;
   constructor(appRoot: unknown, options?: SidecarOptions);

@@ -79,6 +79,8 @@ func applyNativeEnvironment(defaults map[string]string) {
 // nativeContext wires OS signals and optional parent-stdin EOF watchdog into one cancellable context.
 func nativeContext(watch bool) (context.Context, context.CancelFunc) {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// The first signal ends the work in progress. From then on, a second one stops the process at once.
+	context.AfterFunc(ctx, cancel)
 	// Cancel execution promptly when a parent supervisor closes stdin under --watch-stdin.
 	if !watch {
 		return ctx, cancel

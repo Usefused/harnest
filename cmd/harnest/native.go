@@ -70,6 +70,7 @@ func (a *application) compileNativeBundleDirectoryWithPacks(
 	if err != nil {
 		return nil, err
 	}
+	warnUnloadedExporters(command.ErrOrStderr(), bundle.Config.Spec.Evaluation)
 	// Compile any polyglot tools/**/build.toml or spec.units binaries and register them into agent-ir.json.
 	if err := a.compileNativeBuildUnits(command.Context(), bundle, output, doc, irPath); err != nil {
 		return nil, err

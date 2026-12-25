@@ -246,3 +246,30 @@ func TestInitWarnsWithoutGo(t *testing.T) {
 		}
 	}
 }
+
+// TestAddLifecycleProtectsUserData adds the ignore rule to a project without one, and never edits a team's own file.
+func TestAddLifecycleProtectsUserData(t *testing.T) {
+	project := initProjectForTest(t, "agent", "--minimal")
+	ignore := filepath.Join(project, ".gitignore")
+	if err := os.RemoveAll(ignore); err != nil {
+		t.Fatal(err)
+	}
+	add := func(name string) string {
+		t.Helper()
+		out, _, err := executeForTest(t, defaultSystem(), "add", "lifecycle", name, "--project", project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if out := add("memory"); !strings.Contains(out, "Added .gitignore") || string(mustReadTestFile(t, ignore)) != starterGitignore {
+		t.Errorf("memory without .gitignore: %s", out)
+	}
+	if out := add("compaction"); strings.Contains(out, ".gitignore") {
+		t.Errorf("nothing was left to say: %s", out)
+	}
+	writeE2EFile(t, ignore, "mine\n", 0o644)
+	if out := add("evals_improvement"); !strings.Contains(out, "Add .harnest/ to .gitignore") || string(mustReadTestFile(t, ignore)) != "mine\n" {
+		t.Errorf("a team's own .gitignore: %s", out)
+	}
+}

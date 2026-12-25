@@ -239,11 +239,6 @@ func newE2EProject(t *testing.T, harnest, language string, edits map[string]stri
 	for _, tool := range []string{"lookup-order", "issue-refund"} {
 		p.run(t, "add", "tool", tool, "--lang", language, "--project", p.dir)
 	}
-	// An agent.ts names its tools itself, unlike the other languages.
-	if agent := filepath.Join(p.dir, "agent.ts"); language == "ts" {
-		source := string(mustReadTestFile(t, agent))
-		writeE2EFile(t, agent, strings.Replace(source, "\n});", "\n  tools: [\"lookup_order\", \"issue_refund\"],\n});", 1), 0o644)
-	}
 	config := filepath.Join(p.dir, "config.yaml")
 	source := string(mustReadTestFile(t, config))
 	writeE2EFile(t, config, source+"  auth:\n    mode: header\n    headerName: X-User\n", 0o644)
