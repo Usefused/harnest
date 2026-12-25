@@ -255,3 +255,52 @@ func TestDecisionServiceAnswersChecks(t *testing.T) {
 		t.Fatalf("headers: %v", got)
 	}
 }
+
+// A slow skill draft must not delay memory, and the drafts behind it must still run afterwards.
+func TestSlowSkillDraftsDoNotBlockOtherFeatures(t *testing.T) {
+	models := newScriptedModels()
+	models.set("main", callTools)
+	hang := make(chan struct{})
+	release := sync.OnceFunc(func() { close(hang) })
+	var mu sync.Mutex
+	drafted := map[string]bool{}
+	drafts := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(drafted)
+	}
+	models.set("small-1", func(req llm.StreamRequest) (llm.StreamResult, error) {
+		if !strings.Contains(req.Instructions, "You write a skill") {
+			return llm.StreamResult{Text: `{"fields":{"decisions":["x"]}}`}, nil
+		}
+		var input struct{ Group string }
+		_ = json.Unmarshal([]byte(prompt(req)), &input)
+		// A retried draft counts once.
+		mu.Lock()
+		drafted[input.Group] = true
+		mu.Unlock()
+		<-hang
+		return llm.StreamResult{Text: `{"name":"a","description":"b","instructions":"c"}`}, nil
+	})
+	declared := everyTurn()
+	declared[agentir.FeatureSkillsImprovement] = agentir.FeatureSpec{Steps: map[string]agentir.StepSpec{
+		"decide": {Builtin: agentir.BuiltinSameToolSequence, With: map[string]any{"runs": 1.0}},
+	}}
+	rt := featureRuntime(t, models, declared, func(doc *agentir.Document, opts *BuildOptions) {
+		orderTools(doc, opts)
+		path := filepath.Join(t.TempDir(), "skills.db")
+		doc.Runtime.Storage.Skills = &agentir.StorageBackendSpec{Kind: "sqlite", Path: &path}
+	})
+	// A failing test must not leave the runtime waiting for the draft.
+	t.Cleanup(release)
+	// More jobs than a queue has workers, each with a workflow of its own.
+	plans := []string{"find_order,refund", "refund,find_order", "find_order,check_policy", "check_policy,refund", "check_policy,find_order", "refund,check_policy"}
+	for i, plan := range plans {
+		turn(t, rt, fmt.Sprintf("s%d", i), "ana", plan+" A1")
+	}
+	eventually(t, "a draft that hangs", func() bool { return drafts() > 0 })
+	turn(t, rt, "other", "ana", "find_order A1")
+	eventually(t, "memory while a draft hangs", func() bool { return position(rt, "other") > 0 })
+	release()
+	eventually(t, "every waiting draft", func() bool { return drafts() == len(plans) })
+}

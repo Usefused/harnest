@@ -19,16 +19,20 @@ import (
 	features "harnest.dev/harnest/internal/nativefeatures"
 )
 
-// Background jobs share one queue, so they never delay the project's own tasks.
+// Background jobs have queues of their own, so they never delay the project's own tasks.
 const (
-	backgroundQueue   = "harnest-background"
 	backgroundPrefix  = "harnest.lifecycle."
-	backgroundTimeout = 5 * 60
 	backgroundRetries = 2
 	keptJobResults    = 100
 	idleScope         = "harnest.lifecycle.idle"
 	shutdownWait      = 2 * time.Second
 )
+
+// backgroundTimeout is how long one job may run, without the time it waits for others.
+const backgroundTimeout = 5 * time.Minute
+
+// maxJobSeconds also covers waiting behind the jobs that the queue's other workers hold.
+const maxJobSeconds = 30 * 60
 
 // shutdownGrace is how long background jobs may still run once the server stops.
 var shutdownGrace = 10 * time.Second
@@ -65,6 +69,16 @@ type backgroundJob struct {
 	run  func(ctx context.Context, job lifecycle.Job) error
 	// serial jobs run one at a time for the whole agent, not only for each conversation.
 	serial bool
+}
+
+// queue gives every feature its own workers, so slow skill drafts cannot hold up memory or scores.
+func (b backgroundJob) queue() string {
+	return backgroundQueue(b.name)
+}
+
+// backgroundQueue names the queue of a feature's jobs.
+func backgroundQueue(feature string) string {
+	return "harnest-background-" + feature
 }
 
 // newLifecycleFeatures connects models and steps. Features without a model stay idle, which is not an error.
@@ -221,11 +235,11 @@ func (f *lifecycleFeatures) registerJobs() error {
 	if !ok || len(f.jobs) == 0 {
 		return nil
 	}
-	timeout, retries := backgroundTimeout, backgroundRetries
+	timeout, retries := maxJobSeconds, backgroundRetries
 	for _, job := range f.jobs {
 		name := backgroundPrefix + job.name
 		f.rt.Tasks[name] = &backgroundExecutor{features: f, job: job}
-		if err := sched.RegisterTask(agentir.TaskSpec{Name: name, Queue: backgroundQueue, MaxRetries: &retries, TimeoutSeconds: &timeout}); err != nil {
+		if err := sched.RegisterTask(agentir.TaskSpec{Name: name, Queue: job.queue(), MaxRetries: &retries, TimeoutSeconds: &timeout}); err != nil {
 			return err
 		}
 	}
@@ -264,7 +278,7 @@ func (f *lifecycleFeatures) enqueue(feature string, job lifecycle.Job) {
 	go func() {
 		defer f.sending.Done()
 		_, err := f.rt.Work.Enqueue(f.ctx, contract.DeferTaskEffect{
-			Task: backgroundPrefix + feature, Queue: backgroundQueue, Input: job.Input(), RunID: job.RunID,
+			Task: backgroundPrefix + feature, Queue: backgroundQueue(feature), Input: job.Input(), RunID: job.RunID,
 		})
 		f.report(feature, err)
 		// Finished jobs would otherwise fill the scheduler's result list over time.
@@ -372,6 +386,9 @@ func (e *backgroundExecutor) Execute(ctx context.Context, call contract.ToolCall
 		}
 	}
 	defer e.features.release(key)
+	// The limit starts here. Otherwise a job could use it up while waiting and fail without having run.
+	ctx, stop := context.WithTimeout(ctx, backgroundTimeout)
+	defer stop()
 	err := e.job.run(ctx, job)
 	e.features.report(e.job.name, err)
 	return contract.ToolCallResult{}, err
