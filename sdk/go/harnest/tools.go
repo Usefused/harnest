@@ -284,6 +284,21 @@ func (t *TaskDef) Name() string {
 	return t.name
 }
 
+// Run invokes a declared task directly from a tool with typed or JSON-compatible input.
+func (t *TaskDef) Run(ctx *Ctx, input any) (any, error) {
+	_, fn := t.CronTask()
+	return fn.Run(ctx, input)
+}
+
+// CronTask identifies a registered task or supplies an unregistered handler for a live callback.
+func (t *TaskDef) CronTask() (string, *unit.Definition) {
+	// A typed nil must never create an empty job.
+	if t == nil {
+		return "", nil
+	}
+	return t.name, t.unitDef
+}
+
 // Queue assigns the named work queue for this background task.
 func (t *TaskDef) Queue(q string) *TaskDef {
 	// Guard against nil receivers or blank queue names.
@@ -351,15 +366,19 @@ func (t *TaskDef) unitRegistration() (unit.Registration, bool) {
 
 // CronDef declares a UTC five-field cron schedule targeting an inline handler or named Task.
 type CronDef struct {
-	name        string
-	description string
-	schedule    string
-	taskName    string
-	queue       string
-	maxRetries  int
-	durable     bool
-	timeout     time.Duration
-	unitDef     *unit.Definition
+	name         string
+	description  string
+	schedule     string
+	dynamic      bool
+	agentManaged bool
+	retriesSet   bool
+	agentTurn    bool
+	taskName     string
+	queue        string
+	maxRetries   int
+	durable      bool
+	timeout      time.Duration
+	unitDef      *unit.Definition
 }
 
 // Cron declares an inline scheduled job executed on a five-column UTC cron expression.
@@ -381,6 +400,28 @@ func CronTask(name, schedule, taskName string) *CronDef {
 	def.name = strings.TrimSpace(name)
 	DefaultRegistry().RegisterCron(def)
 	return def
+}
+
+// DynamicCronTask registers a tool-only schedule target for a named task.
+func DynamicCronTask(name, taskName string) *CronDef {
+	def := NewDynamicCronTask(taskName)
+	def.name = strings.TrimSpace(name)
+	DefaultRegistry().RegisterCron(def)
+	return def
+}
+
+// AgentTurnCron registers a tool-only target for future Loop turns.
+func AgentTurnCron(name string) *CronDef {
+	def := NewAgentTurnCron()
+	def.name = strings.TrimSpace(name)
+	DefaultRegistry().RegisterCron(def)
+	return def
+}
+
+// AgentManaged explicitly opts a dynamic target into the root Loop scheduling tool.
+func (c *CronDef) AgentManaged(enabled bool) *CronDef {
+	c.agentManaged = enabled
+	return c
 }
 
 // Name returns the cron schedule's identifier.
@@ -426,6 +467,8 @@ func (c *CronDef) MaxRetries(n int) *CronDef {
 	if c == nil {
 		return nil
 	}
+	// Distinguish an explicit zero from inheriting the referenced task's retries.
+	c.retriesSet = true
 	c.maxRetries = n
 	// Sync valid retry bounds onto inline unit definition when present.
 	if c.unitDef != nil && n >= 0 && n <= 100 {

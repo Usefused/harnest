@@ -45,6 +45,13 @@ type DecisionResult struct {
 	Confidence *float64       `json:"confidence,omitempty"`
 	Rationale  string         `json:"rationale,omitempty"`
 	Metadata   map[string]any `json:"metadata,omitempty"`
+	// Probability is the calibrated probability that a predicate proposition is true.
+	// It is distinct from Confidence, which is a provider's self-reported reliability.
+	Probability *float64 `json:"probability,omitempty"`
+	// Probabilities carries an option -> probability distribution for choice decisions.
+	Probabilities map[string]float64 `json:"probabilities,omitempty"`
+	// ScoreProbabilities carries an ordered level distribution for score decisions.
+	ScoreProbabilities []float64 `json:"score_probabilities,omitempty"`
 }
 
 // DecisionProvider evaluates typed decisions independently of any specific model backend.

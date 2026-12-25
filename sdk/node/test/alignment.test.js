@@ -7,10 +7,93 @@ import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { Credential, REDACTED_CREDENTIAL_VALUE, hook, isUnit, s, tool } from "../index.js";
-import { handle } from "../protocol.js";
+import { Credential, REDACTED_CREDENTIAL_VALUE, hook, isUnit, s, task, tool } from "../index.js";
+import { Ctx, handle } from "../protocol.js";
 
 const SDK_INDEX_URL = new URL("../index.js", import.meta.url).href;
+
+// Verify custom tools forward just the approved job parameters to their active call.
+test("ctx.cron.create uses the invocation host", async () => {
+  const options = { name: "daily", target: "digest", schedule: "0 9 * * *", max_runs: 1 };
+  const host = {
+    // Check routing and leave authorization to the real runtime.
+    async call(id, op, args) {
+      assert.deepEqual([id, op, args], ["call", "cron.create", options]);
+      return { id: "job", status: "active" };
+    },
+  };
+  const ctx = new Ctx({ id: "call" }, {}, "set_digest", host);
+  assert.equal((await ctx.cron.create(options)).id, "job");
+});
+
+// Verify reusable task handles keep arguments private and dispatch only on an explicit run.
+test("created tasks can run and attach to independent cron schedules", async () => {
+  const calls = [];
+  const host = {
+    // Supply the same metadata and result envelopes as Unit protocol v1.
+    async call(id, op, args) {
+      calls.push([op, args]);
+      return { "task.create": { task_id: "one", name: "send", durable: true },
+        "task.run": { output: 42 }, "cron.create": { id: "scheduled" } }[op];
+    },
+  };
+  const ctx = new Ctx({ id: "call" }, {}, "set_digest", host);
+  const options = { name: "send", target: "digest", durable: true, arguments: { subject: "private" } };
+  const target = await ctx.tasks.create(options);
+  assert.deepEqual(calls, [["task.create", options]]);
+  assert.equal(JSON.stringify(target).includes("private"), false);
+  await ctx.cron.create({ name: "morning", target, schedule: "0 9 * * *" });
+  assert.equal(await target.run(), 42);
+  assert.deepEqual(calls.slice(1), [
+    ["cron.create", { name: "morning", task_id: "one", schedule: "0 9 * * *" }],
+    ["task.run", { task_id: "one" }],
+  ]);
+});
+
+// Exercise task identity, callback routing and cleanup through real Unit messages.
+test("cron targets accept task objects and worker-local closures", async () => {
+  const requests = [];
+  const ticks = [];
+  const host = {
+    // Collect the actual reverse operation payloads.
+    async call(id, op, args) {
+      assert.equal(op, "cron.create");
+      requests.push(args);
+      return { id };
+    },
+  };
+  const report = task({ description: "Report.", run: () => null });
+  const setup = tool({
+    description: "Schedule.",
+    // The inline closure must retain local state but receive a new invocation.
+    async run(ctx) {
+      const local = "captured";
+      await ctx.cron.create({ name: "first", target: report, schedule: "* * * * *" });
+      return ctx.cron.create({
+        name: "second", schedule: "* * * * *",
+        target: (tick, args) => ticks.push([local, tick.invocationId, args.value]),
+      });
+    },
+  });
+  const registry = new Map([["report", report], ["setup", setup]]);
+  const req = { v: 1, op: "invoke", id: "a", unit: "setup", ctx: { session_id: "s", principal: "alice" } };
+  const result = await handle(registry, JSON.stringify(req), host);
+  assert.deepEqual(result.done, { id: "a" });
+  assert.equal(requests[0].target, "report");
+  assert.equal(requests[1].target, undefined);
+  const callback_id = requests[1].callback_id;
+  assert.match(callback_id, /^[a-f0-9]{32}$/);
+  req.unit = "__harnest_cron_callback__";
+  req.ctx.invocation_id = "cron_task_tick";
+  req.input = { callback_id, arguments: { value: 5 } };
+  // A replacement worker cannot execute an old handle.
+  assert.equal((await handle(new Map(registry), JSON.stringify(req), host)).done, false);
+  assert.equal((await handle(registry, JSON.stringify(req), host)).done, true);
+  req.input.release = true;
+  await handle(registry, JSON.stringify(req), host);
+  assert.equal((await handle(registry, JSON.stringify(req), host)).done, false);
+  assert.deepEqual(ticks, [["captured", "cron_task_tick", 5]]);
+});
 
 // Verifies hook() creates a valid unit and describe emits only durable/timeout_seconds.
 test("hook() unit builder and describe options", async () => {

@@ -234,9 +234,11 @@ type ToolSchema struct {
 
 // RunRequest carries inputs and context for starting an execution turn.
 type RunRequest struct {
-	RunID     string `json:"run_id"`
-	SessionID string `json:"session_id"`
-	Input     any    `json:"input"`
+	// Scheduled turns must still belong to the original session when history is read.
+	CronOwner *CronOwner `json:"-"`
+	RunID     string     `json:"run_id"`
+	SessionID string     `json:"session_id"`
+	Input     any        `json:"input"`
 	// ModelInput is private to model steps in the current invocation. Input is the safe projection.
 	ModelInput []ContentPart  `json:"-"`
 	Messages   []Message      `json:"messages,omitempty"`
@@ -299,14 +301,59 @@ type Runnable interface {
 	Resume(ctx context.Context, req ResumeRequest, emit EmitFunc) (RunResult, error)
 }
 
+// CronToolName is the reserved opt-in Loop schedule manager.
+const CronToolName = "manage_cron"
+
+// CronCallbackUnit is a private Unit invocation handled only by SDK callback registries.
+const CronCallbackUnit = "__harnest_cron_callback__"
+
+// CronWorker routes a private invocation back to the same serving Unit executor.
+type CronWorker func(context.Context, ToolCallRequest) (ToolCallResult, error)
+
+// CronCallback is an in-memory handle. No executable code crosses the wire.
+type CronCallback struct {
+	ID     string
+	Worker CronWorker
+}
+
+// CronOwner binds a private schedule to one agent and one session lifetime without storing credentials.
+type CronOwner struct {
+	// A graph unit keeps its isolated worker identity while the graph session owns the job.
+	UnitSessionID string    `json:"unit_session_id,omitempty"`
+	Managed       bool      `json:"managed,omitempty"`
+	UserID        string    `json:"user_id"`
+	SessionID     string    `json:"session_id"`
+	CreatedAt     time.Time `json:"created_at"`
+	AgentID       string    `json:"agent_id"`
+}
+
+// WorkerSession returns the original unit scope for handler dispatch and callback cleanup.
+func (o CronOwner) WorkerSession() string {
+	// Ordinary tools execute directly in their owning session.
+	if o.UnitSessionID == "" {
+		return o.SessionID
+	}
+	return o.UnitSessionID
+}
+
+// Matches verifies the immutable owner and creation time before executing a saved job.
+func (o CronOwner) Matches(rec *SessionRecord) bool {
+	return rec != nil && o.SessionID == rec.ID && o.UserID == rec.UserID && o.CreatedAt.Equal(rec.CreatedAt)
+}
+
 // DeferTaskEffect captures a background task enqueue requested by a unit or tool.
 type DeferTaskEffect struct {
-	Task   string         `json:"task"`
-	Queue  string         `json:"queue,omitempty"`
-	Input  map[string]any `json:"input,omitempty"`
-	Delay  time.Duration  `json:"delay,omitempty"`
-	RunID  string         `json:"run_id,omitempty"`
-	CallID string         `json:"call_id,omitempty"`
+	ReturnOutput bool          `json:"-"`
+	TaskRetries  *int          `json:"-"`
+	CronCallback *CronCallback `json:"-"`
+	// Only the scheduler can supply an owner. Never accept this from wire effects.
+	CronOwner *CronOwner     `json:"-"`
+	Task      string         `json:"task"`
+	Queue     string         `json:"queue,omitempty"`
+	Input     map[string]any `json:"input,omitempty"`
+	Delay     time.Duration  `json:"delay,omitempty"`
+	RunID     string         `json:"run_id,omitempty"`
+	CallID    string         `json:"call_id,omitempty"`
 }
 
 // ToolEffects bundles deferred side effects emitted by a tool or unit upon completion.
@@ -317,6 +364,8 @@ type ToolEffects struct {
 
 // ToolCallRequest describes an invocation of a named tool runtime (Go, WASM, Python unit, MCP, or subagent).
 type ToolCallRequest struct {
+	// Bound by the receiving adapter only when the Unit worker can retain callbacks.
+	CronWorker   CronWorker     `json:"-"`
 	InvocationID string         `json:"invocation_id"`
 	CallID       string         `json:"call_id"`
 	SessionID    string         `json:"session_id,omitempty"`
@@ -1044,11 +1093,42 @@ func DefaultOutputPolicy() OutputPolicy {
 	}
 }
 
-// FeedbackConfig configures user feedback eligibility, expiry, and form metadata.
+// FeedbackConfig configures user feedback eligibility, expiry, retention, and form metadata.
 type FeedbackConfig struct {
-	Enabled    bool           `json:"enabled"`
-	TTLSeconds float64        `json:"ttl_seconds,omitempty"`
-	Form       map[string]any `json:"form,omitempty"`
+	Enabled       bool           `json:"enabled"`
+	TTLSeconds    float64        `json:"ttl_seconds,omitempty"`
+	Playground    *bool          `json:"playground,omitempty"`
+	Store         string         `json:"store,omitempty"`
+	RetentionDays int            `json:"retention_days,omitempty"`
+	Prompt        string         `json:"prompt,omitempty"`
+	Form          map[string]any `json:"form,omitempty"`
+}
+
+// DefaultFeedbackRetentionDays is the Python default retention window for stored votes.
+const DefaultFeedbackRetentionDays = 30
+
+// PlaygroundEnabled reports whether votes are collectable from Playground, defaulting to true.
+func (c *FeedbackConfig) PlaygroundEnabled() bool {
+	if c == nil || c.Playground == nil {
+		return true
+	}
+	return *c.Playground
+}
+
+// EffectiveRetentionDays returns the configured retention window or the 30-day default.
+func (c *FeedbackConfig) EffectiveRetentionDays() int {
+	if c == nil || c.RetentionDays <= 0 {
+		return DefaultFeedbackRetentionDays
+	}
+	return c.RetentionDays
+}
+
+// EffectivePrompt returns the configured feedback prompt or the default question.
+func (c *FeedbackConfig) EffectivePrompt() string {
+	if c == nil || c.Prompt == "" {
+		return "Was this helpful?"
+	}
+	return c.Prompt
 }
 
 // ManagedResource participates in deterministic runtime startup and graceful shutdown.

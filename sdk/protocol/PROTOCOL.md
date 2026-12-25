@@ -142,6 +142,9 @@ only valid until the unit sends its final response.
 | `asset.delete` | `asset_id` (or `id`) | `{"deleted": true}` |
 | `asset.url` | `asset_id` (or `id`), `ttl_seconds` | `{"url": "<signed url>"}` |
 | `credential.get` | `name` (or `key`), optional `scopes` (string array) | `{"name": "...", "value": "..."}` (hosts implementing scoped credentials honor `scopes`) |
+| `task.create` | `name`, `target` (registered task ID) or `callback_id`, optional `arguments`, `durable`, `max_retries`, `idempotency_key` | `{task_id, name, durable}` without executing the task |
+| `task.run` | `task_id` from a previous `task.create` in this session | `{output}` after one explicit invocation |
+| `cron.create` | `name`, `target` (deployed task ID or declared alias) or `task_id` (bound task), `schedule` (five numeric UTC fields), optional `arguments`, `prompt`, `max_runs`, `max_consecutive_failures` | Session-scoped job metadata including `id`, `status` |
 | `task.defer` | `task`, `input` (object), optional `queue`, `delay_ms` / `delay_seconds` | `{"task_id": "..."}` |
 | `ui.emit` | `event` (object, max 64 KiB JSON) | `{"emitted": true}` |
 | `approval.request` | `message`, optional `tool_name`, `input`, `state` | `{"approved": boolean, "reason": "..."}` (or error `kind: "suspend"`) |
@@ -157,6 +160,29 @@ only valid until the unit sends its final response.
 | `mcp.read_resource` | `server`, `uri` | MCP resource contents |
 | `mcp.get_prompt` | `server`, `name`, `args` (object) | MCP prompt messages/result |
 | `resource.get` | `name` (or `uri`) | Invocation-scoped dependency or resource |
+
+A bound task owns its arguments. A cron referencing `task_id` cannot replace
+those arguments or supply a second target. The host checks the session,
+principal and session creation time before reuse. Multiple schedules can use
+one handle. A manual invocation does not advance any schedule's run count.
+
+Durable task creation requires persistent session and work storage and a
+registered handler. The host records each admitted execution ID before
+dispatch. An interrupted execution can replay with that ID, so handlers
+should deduplicate external effects. The optional creation idempotency key
+deduplicates binding requests within the session. Each explicit run has
+its own invocation ID.
+
+For an inline function a persistent worker retains the closure locally and
+sends `callback_id` (16 random bytes in hex) in place of `target`. The host
+acknowledges with `ephemeral: true` and omits this job from snapshots. At each
+tick it invokes the private unit `__harnest_cron_callback__` on that worker
+with `{callback_id, arguments}`, the session and principal, and a fresh
+`cron_task_` invocation ID. The worker returns true on success, false for a
+missing or foreign handle, or a normal failure. For an explicit run,
+`return_output: true` requests `{output}` on success. A `{callback_id, release: true}`
+invocation drops the handle without executing it. The dispatcher keeps this
+unit out of `describe`. No executable source crosses the protocol.
 
 Error `kind` is `not_found`, `denied` (a human denied a nested approval),
 `error`, `unavailable`, or `cancelled`.
@@ -308,7 +334,7 @@ credential contents). Reference secrets exclusively by environment variable name
 ### Governance: host-mediated ops vs direct egress
 
 - **Host-mediated operations** (every reverse `call` such as `tool.call`,
-  `sandbox.run`, `storage.call`, `asset.*`, `credential.get`, `task.defer`,
+  `sandbox.run`, `storage.call`, `asset.*`, `credential.get`, `task.defer`, `task.create`, `task.run`, `cron.create`,
   `ui.emit`, and `approval.request`) traverse the Harnest host boundary. The
   host enforces pack policy, allow/deny rules, redaction, human approvals,
   principal scoping, and audit logging before executing them.

@@ -1,3 +1,4 @@
+// Package main tests cron scaffolds for fixed schedules and opt-in dynamic targets.
 package main
 
 import (
@@ -14,6 +15,7 @@ func TestAddCronRejectsInvalidSchedulesBeforeWriting(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, flags := range [][]string{
+		{"--agent-managed"}, {"--agent-turn"}, {"--task", "send"}, {"--dynamic", "--agent-turn", "--task", "send"},
 		{"--schedule", "60 9 * * *"}, {"--schedule", "0 9 * *"},
 		{"--schedule", "0 9 * * MON"}, {"--schedule", "0 9 * * *", "--dynamic"},
 	} {
@@ -42,6 +44,34 @@ func TestAddCronRejectsInvalidSchedulesBeforeWriting(t *testing.T) {
 	assertDynamicPythonCronScaffold(t)
 }
 
+// TestAddCronTargets scaffolds private handler aliases and opt-in agent turns without executable stubs.
+func TestAddCronTargets(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "agent")
+	// Create a real CLI project to verify the generated extension and access flags.
+	if _, _, err := executeForTest(t, defaultSystem(), "init", root, "--minimal"); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name     string
+		flags    []string
+		expected string
+	}{
+		{"reminder", []string{"--agent-turn", "--agent-managed"}, "agentManaged: true\nagentTurn: true"},
+		{"daily", []string{"--task", "send"}, "agentManaged: false\ntask: \"send\""},
+	} {
+		args := append([]string{"add", "cron", test.name, "--project", root, "--dynamic"}, test.flags...)
+		// Test the public command, including resource naming and duplicate detection.
+		if _, _, err := executeForTest(t, defaultSystem(), args...); err != nil {
+			t.Fatal(err)
+		}
+		data := string(mustReadTestFile(t, filepath.Join(root, "cron", test.name+".yaml")))
+		// A dynamic alias must contain no static expression.
+		if !strings.Contains(data, "dynamic: true\n"+test.expected) || strings.Contains(data, "schedule:") {
+			t.Fatalf("unexpected target: %s", data)
+		}
+	}
+}
+
 // assertDynamicPythonCronScaffold verifies --dynamic creates a schedule-less Python cron template.
 func assertDynamicPythonCronScaffold(t *testing.T) {
 	t.Helper()
@@ -53,7 +83,8 @@ func assertDynamicPythonCronScaffold(t *testing.T) {
 		t.Fatal(err)
 	}
 	dynSource := string(mustReadTestFile(t, filepath.Join(dynamicRoot, "cron", "reminder.py")))
-	if !strings.Contains(dynSource, "from unit import cron") || strings.Contains(dynSource, "schedule=") {
+	// Explicitly opt into runtime creation without enabling generic model access.
+	if !strings.Contains(dynSource, "dynamic=True") || strings.Contains(dynSource, "agent_managed=True") || strings.Contains(dynSource, "schedule=") {
 		t.Fatalf("unexpected dynamic cron template:\n%s", dynSource)
 	}
 }

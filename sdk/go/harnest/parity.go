@@ -121,17 +121,62 @@ type ToolSelectorFunc func(ctx context.Context, messages []ModelMessage, tools [
 // RequestTransformFunc rewrites outbound messages and tools prior to model execution under a TokenPolicy.
 type RequestTransformFunc func(ctx context.Context, messages []ModelMessage, tools []ModelToolSchema) ([]ModelMessage, []ModelToolSchema, error)
 
-// TokenPolicy configures input/output token limits, turn compaction, tool selection, and dry-run reporting.
+// TokenCount pairs a token count with explicit provenance; estimates are never provider usage.
+type TokenCount struct {
+	Tokens    int  `json:"tokens"`
+	Estimated bool `json:"estimated"`
+}
+
+// CountTokensFunc estimates token usage for outbound prompt messages and tool schemas.
+type CountTokensFunc func(ctx context.Context, messages []ModelMessage, tools []ModelToolSchema) (TokenCount, error)
+
+// TokenObserverFunc receives content-free TokenReport observations for policy checks and model calls.
+type TokenObserverFunc func(ctx context.Context, report TokenReport)
+
+// TokenReport records token budget estimates, call counts, usage, and violations for authoring parity.
+type TokenReport struct {
+	AgentName            string   `json:"agent_name,omitempty"`
+	Phase                string   `json:"phase,omitempty"`
+	ModelCalls           int      `json:"model_calls,omitempty"`
+	EstimatedInputTokens int      `json:"estimated_input_tokens"`
+	InputTokensEstimated bool     `json:"input_tokens_estimated,omitempty"`
+	MaxInputTokens       int      `json:"max_input_tokens,omitempty"`
+	MaxOutputTokens      int      `json:"max_output_tokens,omitempty"`
+	ContextWindow        int      `json:"context_window,omitempty"`
+	ReserveOutputTokens  int      `json:"reserve_output_tokens,omitempty"`
+	InputTokens          int      `json:"input_tokens,omitempty"`
+	OutputTokens         int      `json:"output_tokens,omitempty"`
+	TotalTokens          int      `json:"total_tokens,omitempty"`
+	CachedInputTokens    int      `json:"cached_input_tokens,omitempty"`
+	DroppedMessages      int      `json:"dropped_messages,omitempty"`
+	TruncatedToolResults int      `json:"truncated_tool_results,omitempty"`
+	SelectedTools        int      `json:"selected_tools,omitempty"`
+	RemovedTools         int      `json:"removed_tools,omitempty"`
+	DryRun               bool     `json:"dry_run,omitempty"`
+	Exceeded             bool     `json:"exceeded,omitempty"`
+	Actions              []string `json:"actions,omitempty"`
+}
+
+// TokenPolicy configures input/output token limits, turn compaction, tool selection, callbacks, and dry-run reporting.
 type TokenPolicy struct {
-	MaxInputTokens     int                  `json:"max_input_tokens,omitempty"`
-	MaxOutputTokens    int                  `json:"max_output_tokens,omitempty"`
-	MaxTotalTokens     int                  `json:"max_total_tokens,omitempty"`
-	KeepRecentTurns    int                  `json:"keep_recent_turns,omitempty"`
-	MaxToolResultChars int                  `json:"max_tool_result_chars,omitempty"`
-	OnExceed           string               `json:"on_exceed,omitempty"`
-	DryRun             bool                 `json:"dry_run,omitempty"`
-	ToolSelector       ToolSelectorFunc     `json:"-"`
-	RequestTransform   RequestTransformFunc `json:"-"`
+	Enabled              *bool                `json:"enabled,omitempty"`
+	Observe              *bool                `json:"observe,omitempty"`
+	Enforce              *bool                `json:"enforce,omitempty"`
+	MaxInputTokens       int                  `json:"max_input_tokens,omitempty"`
+	MaxOutputTokens      int                  `json:"max_output_tokens,omitempty"`
+	MaxTotalTokens       int                  `json:"max_total_tokens,omitempty"`
+	MaxModelCalls        int                  `json:"max_model_calls,omitempty"`
+	ContextWindow        int                  `json:"context_window,omitempty"`
+	ReserveOutputTokens  int                  `json:"reserve_output_tokens,omitempty"`
+	OutputTokenParameter string               `json:"output_token_parameter,omitempty"`
+	KeepRecentTurns      int                  `json:"keep_recent_turns,omitempty"`
+	MaxToolResultChars   int                  `json:"max_tool_result_chars,omitempty"`
+	OnExceed             string               `json:"on_exceed,omitempty"`
+	DryRun               bool                 `json:"dry_run,omitempty"`
+	ToolSelector         ToolSelectorFunc     `json:"-"`
+	RequestTransform     RequestTransformFunc `json:"-"`
+	CountTokens          CountTokensFunc      `json:"-"`
+	Observer             TokenObserverFunc    `json:"-"`
 }
 
 // AgentRuntimePrincipal identifies the runtime agent identity and granted permissions,

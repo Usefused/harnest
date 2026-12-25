@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/contract"
@@ -15,19 +16,22 @@ import (
 
 // Config configures a compiled DAG Engine from an IR GraphSpec and resolved node Runnables.
 type Config struct {
-	Spec  agentir.GraphSpec
-	Nodes map[string]contract.Runnable
-	Store contract.SessionStore
+	BindCronSession bool
+	Spec            agentir.GraphSpec
+	Nodes           map[string]contract.Runnable
+	Store           contract.SessionStore
 }
 
 // Engine executes a deterministic directed acyclic graph of agents, units, external loops, and join barriers.
 type Engine struct {
-	spec      agentir.GraphSpec
-	nodes     map[string]contract.Runnable
-	store     contract.SessionStore
-	edgesOut  map[string][]agentir.GraphEdgeSpec
-	edgesIn   map[string][]string
-	ancestors map[string]map[string]struct{}
+	bindCronSession bool
+	units           unitSessions
+	spec            agentir.GraphSpec
+	nodes           map[string]contract.Runnable
+	store           contract.SessionStore
+	edgesOut        map[string][]agentir.GraphEdgeSpec
+	edgesIn         map[string][]string
+	ancestors       map[string]map[string]struct{}
 }
 
 // pendingNodeSuspend stores one suspended child node waiting to be resumed in a parallel wave.
@@ -38,6 +42,7 @@ type pendingNodeSuspend struct {
 
 // graphCheckpoint captures active DAG execution state across one or more child suspensions.
 type graphCheckpoint struct {
+	SessionCreatedAt time.Time            `json:"session_created_at,omitzero"`
 	RunID            string               `json:"run_id"`
 	SessionID        string               `json:"session_id"`
 	UserID           string               `json:"user_id,omitempty"`
@@ -71,12 +76,13 @@ func NewEngine(cfg Config) (*Engine, error) {
 	edgesIn := buildIncoming(cfg.Spec.Edges)
 	ancestors := computeAncestors(cfg.Spec.Nodes, edgesOut)
 	return &Engine{
-		spec:      cfg.Spec,
-		nodes:     cfg.Nodes,
-		store:     cfg.Store,
-		edgesOut:  edgesOut,
-		edgesIn:   edgesIn,
-		ancestors: ancestors,
+		bindCronSession: cfg.BindCronSession,
+		spec:            cfg.Spec,
+		nodes:           cfg.Nodes,
+		store:           cfg.Store,
+		edgesOut:        edgesOut,
+		edgesIn:         edgesIn,
+		ancestors:       ancestors,
 	}, nil
 }
 
@@ -90,8 +96,14 @@ func (e *Engine) Run(ctx context.Context, req contract.RunRequest, emit contract
 			ErrorMessage: fmt.Sprintf("graph %q has no edges from START", e.spec.Name),
 		}, nil
 	}
-	initialState := e.loadInitialState(ctx, req.SessionID, req.State)
+	base, err := contract.LoadRunSession(ctx, e.store, req, e.bindCronSession)
+	// Never expose saved state to another principal or execute after a failed owner reservation.
+	if err != nil || (base != nil && base.UserID != req.Principal.UserID) {
+		return contract.RunResult{Status: contract.StatusFailed, ErrorCode: "session_load_failed", ErrorMessage: "graph session unavailable"}, err
+	}
+	initialState := loadInitialState(base, req.State)
 	st := &execState{
+		base:          base,
 		runID:         req.RunID,
 		sessionID:     req.SessionID,
 		principal:     req.Principal,
@@ -108,14 +120,12 @@ func (e *Engine) Run(ctx context.Context, req contract.RunRequest, emit contract
 }
 
 // loadInitialState merges persisted session state beneath caller-supplied RunRequest.State.
-func (e *Engine) loadInitialState(ctx context.Context, sessionID string, reqState map[string]any) map[string]any {
+func loadInitialState(rec *contract.SessionRecord, reqState map[string]any) map[string]any {
 	merged := map[string]any{}
-	// Load existing durable session state when store and sessionID are configured.
-	if e.store != nil && sessionID != "" {
-		if rec, err := e.store.GetSession(ctx, sessionID); err == nil && rec != nil {
-			for k, v := range rec.State {
-				merged[k] = v
-			}
+	// Use the same snapshot for state and job ownership.
+	if rec != nil {
+		for k, v := range rec.State {
+			merged[k] = v
 		}
 	}
 	// Overlay request-scoped state values on top of persisted state.
@@ -132,9 +142,14 @@ func (e *Engine) Resume(ctx context.Context, req contract.ResumeRequest, emit co
 		return contract.RunResult{Status: contract.StatusFailed, ErrorCode: "resume_invalid", ErrorMessage: err.Error()}, err
 	}
 	st := restoreExecState(cp, req, emit)
+	// A continuation must still belong to the original principal and a live session.
+	if err := e.resumeSession(ctx, st, cp); err != nil {
+		return contract.RunResult{Status: contract.StatusFailed, ErrorCode: "resume_invalid", ErrorMessage: err.Error()}, err
+	}
 	childRunnable, err := e.resolveNodeRunnable(cp.SuspendedNode)
+	// Retire a checkpoint whose child is no longer deployed.
 	if err != nil {
-		e.clearCheckpoint(ctx, st)
+		_ = e.saveCheckpoint(ctx, st, nil)
 		return contract.RunResult{Status: contract.StatusFailed, ErrorCode: "resume_invalid", ErrorMessage: err.Error(), StateDelta: st.stateDelta}, err
 	}
 	childReq := contract.ResumeRequest{
@@ -146,16 +161,18 @@ func (e *Engine) Resume(ctx context.Context, req contract.ResumeRequest, emit co
 		Payload:        req.Payload,
 		Principal:      st.principal,
 	}
-	res, err := childRunnable.Resume(ctx, childReq, emit)
+	res, err := e.resumeNode(ctx, st, cp.SuspendedNode, childRunnable, childReq)
+	// Preserve the node error if cleanup races deletion.
 	if err != nil {
-		e.clearCheckpoint(ctx, st)
+		_ = e.saveCheckpoint(ctx, st, nil)
 		return contract.RunResult{Status: contract.StatusFailed, ErrorCode: "node_failed", ErrorMessage: err.Error(), StateDelta: st.stateDelta}, err
 	}
 	if res.Status == contract.StatusSuspended && res.Suspend != nil {
 		return e.suspendGraph(ctx, st, cp.SuspendedNode, *res.Suspend, cp.PendingSuspended)
 	}
+	// A failed node cannot be resumed again from its old checkpoint.
 	if res.Status == contract.StatusFailed {
-		e.clearCheckpoint(ctx, st)
+		_ = e.saveCheckpoint(ctx, st, nil)
 		if len(res.StateDelta) == 0 {
 			res.StateDelta = st.stateDelta
 		}
@@ -181,6 +198,7 @@ func childSessionID(parentSessionID, nodeID string) string {
 
 // execState tracks active frontier queues and accumulated state during a graph run.
 type execState struct {
+	base          *contract.SessionRecord
 	runID         string
 	sessionID     string
 	principal     contract.Principal
@@ -303,14 +321,18 @@ func (e *Engine) runSingleNode(ctx context.Context, st *execState, nodeID string
 		meta["event"] = map[string]any{"type": "graph.node.run", "node": nodeID, "run_id": st.runID}
 		nodeEmit = wrapUnitEmitter(st.emit, nodeID)
 	}
-	res, err := runnable.Run(ctx, contract.RunRequest{
+	req := contract.RunRequest{
 		RunID:     fmt.Sprintf("%s_%s", st.runID, nodeID),
 		SessionID: childSessionID(st.sessionID, nodeID),
 		Input:     inputVal,
 		State:     cloneMap(st.state),
 		Metadata:  meta,
 		Principal: st.principal,
-	}, nodeEmit)
+	}
+	// Scope scheduling callbacks to the current unit invocation.
+	defer e.bindUnit(st, nodeID, req.SessionID, req.RunID)()
+	res, err := runnable.Run(ctx, req, nodeEmit)
+	// Only completed invocations produce a terminal node event.
 	if err == nil {
 		emitGraphEvent(st.emit, "graph.node.completed", map[string]any{"node": nodeID, "status": res.Status})
 	}
@@ -459,6 +481,10 @@ func (e *Engine) suspendGraph(ctx context.Context, st *execState, nodeID string,
 		WaitingJoins:     sortedKeys(st.waitingJoins),
 		OriginalInput:    st.originalInput,
 	}
+	// Bind external continuation state to the same session lifetime as its jobs.
+	if st.base != nil {
+		cp.SessionCreatedAt = st.base.CreatedAt
+	}
 	raw, _ := json.Marshal(cp)
 	var cpMap map[string]any
 	_ = json.Unmarshal(raw, &cpMap)
@@ -470,16 +496,9 @@ func (e *Engine) suspendGraph(ctx context.Context, st *execState, nodeID string,
 		Payload:        child.Payload,
 		State:          cpMap,
 	}
-	if e.store != nil && st.sessionID != "" {
-		rec, _ := e.store.GetSession(ctx, st.sessionID)
-		if rec == nil {
-			rec = &contract.SessionRecord{ID: st.sessionID, UserID: st.principal.UserID}
-		}
-		rec.State = st.state
-		rec.Checkpoint = info
-		if err := e.store.PutSession(ctx, rec); err != nil {
-			return contract.RunResult{Status: contract.StatusFailed, ErrorCode: "session_save_failed", ErrorMessage: err.Error()}, err
-		}
+	// Report stale or failed writes before advertising a resumable checkpoint.
+	if err := e.saveCheckpoint(ctx, st, info); err != nil {
+		return contract.RunResult{Status: contract.StatusFailed, ErrorCode: "session_save_failed", ErrorMessage: err.Error()}, err
 	}
 	return contract.RunResult{
 		Status:     contract.StatusSuspended,
@@ -488,25 +507,13 @@ func (e *Engine) suspendGraph(ctx context.Context, st *execState, nodeID string,
 	}, nil
 }
 
-// clearCheckpoint removes any pending graph checkpoint and persists accumulated state after terminal failure.
-func (e *Engine) clearCheckpoint(ctx context.Context, st *execState) {
-	// Skip persistence when no store or sessionID is active.
-	if e.store == nil || st.sessionID == "" {
-		return
-	}
-	rec, _ := e.store.GetSession(ctx, st.sessionID)
-	if rec == nil {
-		rec = &contract.SessionRecord{ID: st.sessionID, UserID: st.principal.UserID}
-	}
-	rec.State = st.state
-	rec.Checkpoint = nil
-	_ = e.store.PutSession(ctx, rec)
-}
-
 // finishGraph validates optional GraphSpec.OutputSchema, clears checkpoints, and returns the final RunResult.
 func (e *Engine) finishGraph(ctx context.Context, st *execState) (contract.RunResult, error) {
 	validatedOut, err := validateGraphOutput(e.spec.OutputSchema, st.lastOutput, st.lastText)
-	e.clearCheckpoint(ctx, st)
+	// Surface a lost owner instead of reporting a successful commit.
+	if saveErr := e.saveCheckpoint(ctx, st, nil); saveErr != nil {
+		return contract.RunResult{Status: contract.StatusFailed, ErrorCode: "session_save_failed", ErrorMessage: saveErr.Error()}, saveErr
+	}
 	// Fail cleanly when final graph output violates the declared outputSchema.
 	if err != nil {
 		return contract.RunResult{

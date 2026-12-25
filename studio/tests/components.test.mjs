@@ -11,6 +11,7 @@ class Element extends EventTarget {
 globalThis.document={createElement:tag=>new Element(tag)};
 const controls=form=>form.children.filter(node=>node.tag==='label').map(node=>node.children[1]);
 
+// Confirm the help text and submitted values reflect the selected scheduling mode.
 test('cron modes expose and submit only their own policy with or without existing tasks',()=>{
   const form=new Element('form'),read=cronFields(form,['tasks/report.py','tasks/_private.py','tools/lookup.py']);
   const [mode,schedule,task,args,queue,retries]=controls(form);
@@ -23,6 +24,7 @@ test('cron modes expose and submit only their own policy with or without existin
   assert.equal(schedule.disabled,true);assert.equal(args.disabled,true);
   assert.equal(schedule.parentElement.hidden,true);
   assert.deepEqual(read(),{mode:'dynamic',queue:'default',max_retries:'3'});
+  assert.match(form.children.at(-1).textContent,/ctx\.cron\.create\(name=\.\.\., target=\.\.\., schedule=/);
   retries.value='101';mode.value='existing';mode.dispatchEvent(new Event('change'));
   assert.equal(task.required,true);assert.equal(queue.required,false);assert.equal(retries.required,false);
   assert.equal(task.disabled,false);assert.equal(retries.disabled,true);

@@ -18,8 +18,12 @@ This guide is for contributors and teams modifying Harnest itself. For end-user 
 | `engine/` | Shared Go library for loading bundles, validating cron schedules, and managing evaluation metadata |
 | `internal/goruntime/` | The pure-Go loop runtime, streaming LLM clients, graph runner, MCP client, eval runner, sandbox, telemetry, storage, and HTTP/SSE/WebSocket server |
 | `internal/goruntime/assets/` | Owner-scoped upload storage and cleanup, media inspection, attachment resolution, invocation-local CSV indexes and exact sums, and safe history |
+| `internal/goruntime/cron.go` and `cron_dispatch.go` | Bind the opt-in Loop tool, authorize Unit requests and dispatch future turns, direct tasks and worker-local callbacks |
+| `internal/goruntime/dynamic_task.go` | Authorize Unit task creation and explicit runs in the originating session |
+| `internal/goruntime/work/` | UTC cron evaluation, private job ownership, task bindings, explicit and scheduled runs, worker queues and recovery snapshots |
 | `internal/goruntime/loop/` | Governed answer publication, model and tool steps, invocation-only files, token policies, approval checkpoints and transcript merging |
-| `internal/goruntime/contract/session.go` | Shared conditional commit and retry logic for native turns and HTTP fallback writers |
+| `internal/goruntime/graph/session.go` | Graph checkpoint commits and the mapping from active unit calls to their owning graph session |
+| `internal/goruntime/contract/session.go` | Session reservation for agents and graphs, conditional commits and retries for native turns and HTTP fallback writers |
 | `internal/goruntime/store/` | Session revisions, journal storage, idle expiry and storage adapters |
 | `internal/studio/` | Go-native Harnest Studio server and embedded Loop-native UI assets (`assets/`) |
 | `internal/playground/` | Embedded Playground web UI assets served by `harnest serve` and reused by Studio (`selects.{js,css}`) |

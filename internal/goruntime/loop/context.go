@@ -263,9 +263,14 @@ func loadInitialHistory(ctx context.Context, cfg Config, req contract.RunRequest
 		serverState: map[string]any{},
 		metadata:    cloneMap(req.Metadata),
 	}
-	rec, err := loadSessionRecord(ctx, cfg.Store, req.SessionID)
+	// Bind new scheduling sessions before inference so late tools cannot recreate deleted owners.
+	rec, err := contract.LoadRunSession(ctx, cfg.Store, req, cfg.BindCronSession)
 	if err != nil {
 		return initialSessionHistory{}, err
+	}
+	// Recheck after loading to close the gap between scheduler dispatch and session hydration.
+	if req.CronOwner != nil && (!req.CronOwner.Matches(rec) || rec.Checkpoint != nil) {
+		return initialSessionHistory{}, fmt.Errorf("scheduled session is unavailable")
 	}
 	// Strip dangling unanswered assistant(tool_call) turns from abandoned suspensions before starting a fresh turn.
 	if rec != nil {

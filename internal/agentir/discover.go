@@ -1252,9 +1252,10 @@ func insertDescribedPythonUnit(out *InspectedPythonUnits, u pythonUnitDescriptor
 		}
 	case "cron":
 		out.Crons[u.Name] = CronSpec{
-			Name:           u.Name,
-			Description:    desc,
-			Schedule:       optString(u.Options, "schedule"),
+			Name:        u.Name,
+			Description: desc,
+			Schedule:    optString(u.Options, "schedule"),
+			Dynamic:     optBool(u.Options, "dynamic"), AgentManaged: optBool(u.Options, "agent_managed"),
 			Runtime:        &rt,
 			Queue:          optString(u.Options, "queue"),
 			MaxRetries:     optInt(u.Options, "max_retries"),

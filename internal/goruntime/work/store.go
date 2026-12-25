@@ -27,6 +27,7 @@ type SchedulerSnapshot struct {
 	Order        []string                       `json:"order,omitempty"`
 	Results      map[string]contract.TaskResult `json:"results,omitempty"`
 	Delayed      []PersistedDelayedJob          `json:"delayed,omitempty"`
+	DynamicTasks []DynamicTask                  `json:"dynamic_tasks,omitempty"`
 	DynamicCrons []DynamicCronState             `json:"dynamic_crons,omitempty"`
 }
 

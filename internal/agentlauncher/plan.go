@@ -23,11 +23,12 @@ func ForDocument(doc *agentir.Document) Plan {
 		models[doc.Models[agent.Model].APIStyle] = true
 	}
 	return Plan{
-		"Graphs":          len(doc.Graphs) > 0,
-		"Skills":          len(doc.Skills) > 0 || doc.Runtime.Learning != nil || anyAgentUsesSkills(doc),
-		"Sandboxes":       len(doc.Sandboxes) > 0,
-		"RemoteAgents":    len(doc.RemoteAgents) > 0,
-		"Work":            len(doc.Tasks)+len(doc.Crons) > 0,
+		"Graphs":       len(doc.Graphs) > 0,
+		"Skills":       len(doc.Skills) > 0 || doc.Runtime.Learning != nil || anyAgentUsesSkills(doc),
+		"Sandboxes":    len(doc.Sandboxes) > 0,
+		"RemoteAgents": len(doc.RemoteAgents) > 0,
+		// Persistent tools can create inline jobs without declaring a task.
+		"Work":            doc.NeedsScheduler(),
 		"MCP":             len(doc.MCPServers) > 0 || server.Playground,
 		"SQLite":          stores["sqlite"],
 		"Postgres":        stores["postgres"] || stores["postgresql"],

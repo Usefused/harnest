@@ -239,13 +239,20 @@ type IRLoopSpec struct {
 
 // IRTokenPolicySpec constrains per-agent token budgets and overflow handling in IR.
 type IRTokenPolicySpec struct {
-	MaxInputTokens     *int    `json:"maxInputTokens,omitempty"`
-	MaxOutputTokens    *int    `json:"maxOutputTokens,omitempty"`
-	MaxTotalTokens     *int    `json:"maxTotalTokens,omitempty"`
-	KeepRecentTurns    *int    `json:"keepRecentTurns,omitempty"`
-	MaxToolResultChars *int    `json:"maxToolResultChars,omitempty"`
-	OnExceed           *string `json:"onExceed,omitempty"`
-	DryRun             *bool   `json:"dryRun,omitempty"`
+	MaxInputTokens       *int    `json:"maxInputTokens,omitempty"`
+	MaxOutputTokens      *int    `json:"maxOutputTokens,omitempty"`
+	MaxTotalTokens       *int    `json:"maxTotalTokens,omitempty"`
+	MaxModelCalls        *int    `json:"maxModelCalls,omitempty"`
+	ContextWindow        *int    `json:"contextWindow,omitempty"`
+	ReserveOutputTokens  *int    `json:"reserveOutputTokens,omitempty"`
+	OutputTokenParameter *string `json:"outputTokenParameter,omitempty"`
+	KeepRecentTurns      *int    `json:"keepRecentTurns,omitempty"`
+	MaxToolResultChars   *int    `json:"maxToolResultChars,omitempty"`
+	OnExceed             *string `json:"onExceed,omitempty"`
+	DryRun               *bool   `json:"dryRun,omitempty"`
+	Enabled              *bool   `json:"enabled,omitempty"`
+	Observe              *bool   `json:"observe,omitempty"`
+	Enforce              *bool   `json:"enforce,omitempty"`
 }
 
 // IROutputPolicySpec controls per-agent visibility and persistence of execution trace outputs in IR.
@@ -443,7 +450,10 @@ type IRTaskSpec struct {
 type IRCronSpec struct {
 	Name           string             `json:"name"`
 	Description    *string            `json:"description,omitempty"`
-	Schedule       string             `json:"schedule"`
+	Schedule       string             `json:"schedule,omitempty"`
+	Dynamic        bool               `json:"dynamic,omitempty"`
+	AgentManaged   bool               `json:"agentManaged,omitempty"`
+	AgentTurn      bool               `json:"agentTurn,omitempty"`
 	Task           *string            `json:"task,omitempty"`
 	Runtime        *IRUnitRuntimeSpec `json:"runtime,omitempty"`
 	Queue          string             `json:"queue,omitempty"`
@@ -727,12 +737,26 @@ func buildIRTokenPolicy(p *TokenPolicy) *IRTokenPolicySpec {
 		return nil
 	}
 	spec := &IRTokenPolicySpec{
-		MaxInputTokens:     optPosIntPtr(p.MaxInputTokens),
-		MaxOutputTokens:    optPosIntPtr(p.MaxOutputTokens),
-		MaxTotalTokens:     optPosIntPtr(p.MaxTotalTokens),
-		KeepRecentTurns:    optPosIntPtr(p.KeepRecentTurns),
-		MaxToolResultChars: optPosIntPtr(p.MaxToolResultChars),
-		OnExceed:           optStringPtr(p.OnExceed),
+		MaxInputTokens:       optPosIntPtr(p.MaxInputTokens),
+		MaxOutputTokens:      optPosIntPtr(p.MaxOutputTokens),
+		MaxTotalTokens:       optPosIntPtr(p.MaxTotalTokens),
+		MaxModelCalls:        optPosIntPtr(p.MaxModelCalls),
+		ContextWindow:        optPosIntPtr(p.ContextWindow),
+		ReserveOutputTokens:  optPosIntPtr(p.ReserveOutputTokens),
+		OutputTokenParameter: optStringPtr(p.OutputTokenParameter),
+		KeepRecentTurns:      optPosIntPtr(p.KeepRecentTurns),
+		MaxToolResultChars:   optPosIntPtr(p.MaxToolResultChars),
+		OnExceed:             optStringPtr(p.OnExceed),
+	}
+	// Emit optional boolean controls only when explicitly set so IR output stays minimal.
+	if p.Enabled != nil {
+		spec.Enabled = Bool(*p.Enabled)
+	}
+	if p.Observe != nil {
+		spec.Observe = Bool(*p.Observe)
+	}
+	if p.Enforce != nil {
+		spec.Enforce = Bool(*p.Enforce)
 	}
 	// Emit dryRun only when explicitly enabled to keep IR output minimal.
 	if p.DryRun {
@@ -1236,10 +1260,21 @@ func buildIRCronSpec(c *CronDef) IRCronSpec {
 		Name:           c.name,
 		Description:    optStringPtr(c.description),
 		Schedule:       c.schedule,
+		Dynamic:        c.dynamic,
+		AgentManaged:   c.agentManaged,
+		AgentTurn:      c.agentTurn,
 		Queue:          c.queue,
 		MaxRetries:     &retries,
 		Durable:        c.durable,
 		TimeoutSeconds: durationToSecondsPtr(c.timeout),
+	}
+	// Turn targets do not export a native symbol or task. A task alias inherits retry settings.
+	if c.dynamic && !c.retriesSet {
+		spec.MaxRetries = nil
+	}
+	// A prompt or missing task declaration cannot fall back to an implicit native symbol.
+	if c.agentTurn || (c.dynamic && c.taskName == "") {
+		return spec
 	}
 	// Emit either task reference (for CronTask) or native_go runtime (for inline Cron).
 	if strings.TrimSpace(c.taskName) != "" {

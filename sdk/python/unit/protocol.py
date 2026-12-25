@@ -328,6 +328,7 @@ class Dispatcher:
         app_description: Callable[[], Any] | None = None,
     ) -> None:
         self._units = dict(units)
+        self._cron_callbacks: dict[str, tuple[str, str | None, Callable[..., Any]]] = {}
         self._order = sorted(self._units.keys())
         self._app_description = app_description
 
@@ -399,6 +400,25 @@ class Dispatcher:
             return failed_response(req_id, f"invalid unit declarations: {'; '.join(problems)}", retryable=False)
         return {"v": PROTOCOL_VERSION, "id": req_id, "describe": {"units": descriptors}}
 
+    async def _cron_callback(self, ctx: UnitContext, data: dict[str, Any]) -> bool | dict[str, Any]:
+        """Dispatch an opaque handle only within the original worker and session."""
+        key = data.get("callback_id")
+        entry = self._cron_callbacks.get(key)
+        # Unknown handles after restart must never fall through to an ordinary unit.
+        if not entry or not ctx.invocation_id.startswith("cron_task_"):
+            return False
+        session, user, fn = entry
+        # A handle alone grants no access to a different session.
+        if (ctx.session_id, ctx.principal) != (session, user):
+            return False
+        # Reclaim captures without invoking the callback when a job stops.
+        if data.get("release"):
+            self._cron_callbacks.pop(key, None)
+            return True
+        output = await _call_maybe_async(fn, ctx, data.get("arguments", {}))
+        # Scheduled runs acknowledge liveness without returning callback data.
+        return {"output": output} if data.get("return_output") else True
+
     async def _execute(
         self,
         req: dict[str, Any],
@@ -409,6 +429,9 @@ class Dispatcher:
         """Run invoke or resume for a named unit with validation, deadline, and error capture."""
         unit_name = req.get("unit")
         unit = self._units.get(unit_name) if isinstance(unit_name, str) else None
+        # Private dispatch avoids adding callbacks to the public unit catalogue.
+        if unit_name == "__harnest_cron_callback__" and op == "invoke":
+            unit = UnitDefinition(name=unit_name, kind="task", description="Cron callback", run=self._cron_callback)
         # Fail clearly when the requested unit is not registered.
         if unit is None or unit.run is None:
             return failed_response(req_id, f"no unit named {unit_name!r} in this program", retryable=False)
@@ -466,6 +489,7 @@ class Dispatcher:
             on_resume=lambda: deadline.resume() if deadline is not None else None,
             loop=loop,
         )
+        ctx.cron._callbacks = self._cron_callbacks
         deadline = Deadline(loop, ctx_raw.get("deadline_ms"), _on_timeout)
         try:
             result = await _invoke_handler(unit, op, ctx, req)
@@ -563,6 +587,11 @@ def _unit_options(unit: UnitDefinition) -> dict[str, Any]:
         return values
     values["queue"] = unit.queue
     values["max_retries"] = unit.max_retries
+    # Include scheduling capabilities only on explicitly dynamic declarations.
+    if unit.kind == "cron" and unit.dynamic:
+        values["dynamic"] = True
+        values["agent_managed"] = unit.agent_managed
+    # Keep fixed schedules unchanged.
     if unit.kind == "cron" and unit.schedule is not None:
         values["schedule"] = unit.schedule
     return values

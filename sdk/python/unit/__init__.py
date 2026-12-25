@@ -366,11 +366,136 @@ class MCPHandle:
         return await self._call_fn("mcp.get_prompt", {"server": self._server, "name": name, "args": payload})
 
 
-class TasksProxy:
-    """Expose immediate background task deferral over reverse callbacks."""
+def _adapt_cron_callback(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Bind (), (ctx) or (ctx, arguments) once without depending on parameter names."""
+    import inspect
 
-    def __init__(self, call_fn: Callable[[str, dict[str, Any]], Any]) -> None:
+    sig = inspect.signature(fn)
+    for count in (2, 1, 0):
+        try:
+            sig.bind(*([None] * count))
+        except TypeError:
+            # Check arity before scheduling so a TypeError inside the job never causes a retry.
+            continue
+        # Preserve coroutine detection for the normal two-parameter form.
+        if count == 2:
+            return fn
+
+        def invoke(ctx: UnitContext, arguments: dict[str, Any]) -> Any:
+            """Pass the leading arguments accepted by this callback."""
+            return fn(*(ctx, arguments)[:count])
+
+        return invoke
+    raise TypeError("inline cron callback must accept (), (ctx) or (ctx, arguments)")
+
+
+@dataclass(frozen=True)
+class TaskHandle:
+    """Reference a reusable task without returning its private arguments to the caller."""
+
+    task_id: str
+    name: str
+    durable: bool
+    _call_fn: Callable[..., Any] = field(repr=False, compare=False)
+
+    async def run(self) -> Any:
+        """Execute once now and return the result without consuming a scheduled occurrence."""
+        reply = await self._call_fn("task.run", {"task_id": self.task_id})
+        return reply["output"]
+
+
+class CronProxy:
+    """Schedule a task reference or keep an inline callable in the serving worker."""
+
+    def __init__(self, ctx: UnitContext) -> None:
+        """Use the active invocation for both reverse calls and callback identity."""
+        self._ctx = ctx
+        self._callbacks: dict[str, tuple[str, str | None, Callable[..., Any]]] | None = None
+
+    async def create(
+        self, *, name: str, target: str | UnitDefinition | TaskHandle | Callable[..., Any], schedule: str,
+        arguments: dict[str, Any] | None = None, prompt: str | None = None,
+        max_runs: int = 0, max_consecutive_failures: int = 0,
+    ) -> Any:
+        """Schedule by task ID, @task definition or worker-local function in UTC."""
+        payload: dict[str, Any] = {
+            "name": name, "schedule": schedule, "max_runs": max_runs,
+            "max_consecutive_failures": max_consecutive_failures,
+        }
+        # Omit absent fields so prompt and handler jobs stay mutually exclusive.
+        if arguments is not None:
+            payload["arguments"] = dict(arguments)
+        if prompt is not None:
+            payload["prompt"] = prompt
+        # Keep the handle separate from deployed task IDs and opaque callback IDs.
+        if isinstance(target, TaskHandle):
+            payload["task_id"] = target.task_id
+            return await self._ctx._call_host("cron.create", payload)
+        return await self._register("cron.create", target, payload)
+
+    async def _register(self, op: str, target: Any, payload: dict[str, Any]) -> Any:
+        """Bind task and cron targets through one worker-local callback registry."""
+        key = self._bind_target(target, payload)
+        try:
+            return await self._ctx._call_host(op, payload)
+        except BaseException:
+            # A rejected or canceled registration no longer owns a live callable.
+            if key and self._callbacks is not None:
+                self._callbacks.pop(key, None)
+            raise
+
+    def _bind_target(self, target: Any, payload: dict[str, Any]) -> str | None:
+        """Keep executable values inside the worker and send only stable names or handles."""
+        # A registered task already has a deployment ID.
+        if isinstance(target, UnitDefinition):
+            if target.kind != "task":
+                raise TypeError("cron target must be a task")
+            target = target.name
+        # Names can refer to tasks written in any supported language.
+        if isinstance(target, str):
+            payload["target"] = target
+            return None
+        # Raw functions require a persistent dispatcher to retain their captures.
+        if not callable(target) or self._callbacks is None:
+            raise TypeError("inline cron target requires a callable in a serving worker")
+        import secrets
+
+        key = secrets.token_hex(16)
+        fn = _adapt_cron_callback(target)
+        self._callbacks[key] = (self._ctx.session_id, self._ctx.principal, fn)
+        payload["callback_id"] = key
+        return key
+
+
+class TasksProxy:
+    """Create reusable task bindings or defer a background invocation."""
+
+    def __init__(self, call_fn: Callable[..., Any], cron_proxy: CronProxy | None = None) -> None:
+        """Share the active worker registry with cron creation."""
         self._call_fn = call_fn
+        self._cron = cron_proxy
+
+    async def create(
+        self, *, name: str, target: str | UnitDefinition | Callable[..., Any],
+        arguments: dict[str, Any] | None = None, durable: bool = False,
+        max_retries: int | None = None, idempotency_key: str = "",
+    ) -> TaskHandle:
+        """Bind arguments without executing the task. Pass the result to ctx.cron.create."""
+        payload = {"name": name, "arguments": dict(arguments or {}), "durable": durable}
+        # Omitted limits inherit the registered handler's policy.
+        if max_retries is not None:
+            payload["max_retries"] = max_retries
+        # Idempotency is explicit and scoped to the current conversation.
+        if idempotency_key:
+            payload["idempotency_key"] = idempotency_key
+        # Standalone proxies have no callback registry but can still bind a task ID.
+        if self._cron is None:
+            if not isinstance(target, str):
+                raise TypeError("standalone task creation needs a task ID")
+            result = await self._call_fn("task.create", {**payload, "target": target})
+        else:
+            result = await self._cron._register("task.create", target, payload)
+        return TaskHandle(**result, _call_fn=self._call_fn)
 
     async def defer(
         self,
@@ -466,7 +591,8 @@ class UnitContext:
         self.journal = JournalProxy(self._call_host)
         self.memory = MemoryProxy(self._call_host)
         self.skills = SkillsProxy(self._call_host)
-        self.tasks = TasksProxy(self._call_host)
+        self.cron = CronProxy(self)
+        self.tasks = TasksProxy(self._call_host, self.cron)
         self.ui = UIProxy(self._call_host)
 
     async def _call_host(self, op: str, args: dict[str, Any]) -> Any:
@@ -581,6 +707,8 @@ class UnitDefinition:
     queue: str = "default"
     max_retries: int = 3
     schedule: str | None = None
+    dynamic: bool = False
+    agent_managed: bool = False
     problems: list[str] = field(default_factory=list)
     explicit_name: bool = field(default=False, repr=False)
 
@@ -631,7 +759,8 @@ def _check_runtime_limits(
     """Validate retry bounds, cron schedules, and timeout values."""
     if not isinstance(max_retries, int) or max_retries < 0 or max_retries > 100:
         problems.append("max_retries must be an integer between 0 and 100")
-    if kind == "cron" and (not isinstance(schedule, str) or not schedule.strip()):
+    # Dynamic targets omit their schedule until the host receives a creation request.
+    if kind == "cron" and schedule is not None and (not isinstance(schedule, str) or not schedule.strip()):
         problems.append("cron() requires a schedule")
     if timeout_seconds is not None and (not isinstance(timeout_seconds, int) or timeout_seconds <= 0):
         problems.append("timeout_seconds must be a positive integer")
@@ -702,6 +831,8 @@ def _build_unit(
     queue: str,
     max_retries: int,
     schedule: str | None,
+    dynamic: bool = False,
+    agent_managed: bool = False,
 ) -> UnitDefinition:
     """Construct a validated UnitDefinition from explicit arguments or a decorated callable."""
     resolved_name = name or (getattr(fn, "__name__", "") if fn is not None else "")
@@ -718,6 +849,12 @@ def _build_unit(
         schedule=schedule,
         timeout_seconds=timeout_seconds,
     )
+    # A missing expression never opts a handler into dynamic scheduling by accident.
+    if kind == "cron" and dynamic == (schedule is not None):
+        problems.append("cron() requires a schedule or dynamic=True, exclusively")
+    # Only dynamic targets may be delegated to Loop.
+    if agent_managed and not dynamic:
+        problems.append("agent_managed requires dynamic=True")
     _check_extended_tool_options(
         kind,
         client_tool=client_tool,
@@ -746,6 +883,8 @@ def _build_unit(
         queue=queue,
         max_retries=max_retries,
         schedule=schedule,
+        dynamic=dynamic,
+        agent_managed=agent_managed,
         problems=problems,
         explicit_name=bool(name),
     )
@@ -836,30 +975,28 @@ def cron(
     description: str | None = None,
     run: Callable[..., Any] | None = None,
     schedule: str | None = None,
+    dynamic: bool = False,
+    agent_managed: bool = False,
     queue: str = "default",
     max_retries: int = 3,
     durable: bool = False,
     timeout_seconds: int | None = None,
 ) -> Any:
-    """Declare a scheduled cron unit directly or via `@cron` decorator."""
+    """Declare a fixed cron or a dynamic target optionally managed by Loop."""
     target = run if run is not None else fn
-    # Support `@cron(...)` decorator factory usage when no function is supplied immediately.
-    if target is None:
-        def _decorate(func: Callable[..., Any]) -> UnitDefinition:
-            return _build_unit(
-                "cron", func, name=name, description=description, input=None,
-                on_resume=None, approval=None, on_deny=None,
-                durable=durable, timeout_seconds=timeout_seconds,
-                queue=queue, max_retries=max_retries, schedule=schedule,
-            )
 
-        return _decorate
-    return _build_unit(
-        "cron", target, name=name, description=description, input=None,
-        on_resume=None, approval=None, on_deny=None,
-        durable=durable, timeout_seconds=timeout_seconds,
-        queue=queue, max_retries=max_retries, schedule=schedule,
-    )
+    def _decorate(func: Callable[..., Any]) -> UnitDefinition:
+        """Apply the same scheduling options to direct and decorator forms."""
+        return _build_unit(
+            "cron", func, name=name, description=description, input=None,
+            on_resume=None, approval=None, on_deny=None,
+            durable=durable, timeout_seconds=timeout_seconds,
+            queue=queue, max_retries=max_retries, schedule=schedule,
+            dynamic=dynamic, agent_managed=agent_managed,
+        )
+
+    # Delay registration when used as a decorator factory.
+    return _decorate if target is None else _decorate(target)
 
 
 def hook(
@@ -918,6 +1055,7 @@ __all__ = [
     "AssetsProxy",
     "Credential",
     "CredentialsProxy",
+    "CronProxy",
     "END",
     "Graph",
     "HostError",
@@ -933,6 +1071,7 @@ __all__ = [
     "SkillsProxy",
     "StateProxy",
     "Suspension",
+    "TaskHandle",
     "TasksProxy",
     "UIProxy",
     "UnitContext",

@@ -37,6 +37,7 @@ type Config struct {
 	Instruction         string
 	LLM                 llm.Client
 	Store               contract.SessionStore
+	BindCronSession     bool
 	Assets              contract.AssetStore
 	Callbacks           contract.HarnessCallbacks
 	Hooks               contract.HookExecutor
@@ -95,6 +96,7 @@ type checkpointState struct {
 	UserID           string                `json:"user_id,omitempty"`
 	SuspendReason    string                `json:"suspend_reason,omitempty"`
 	Step             int                   `json:"step"`
+	ModelCalls       int                   `json:"model_calls,omitempty"`
 	MaxSteps         int                   `json:"max_steps,omitempty"`
 	MaxTokens        int                   `json:"max_tokens,omitempty"`
 	InputTokens      int                   `json:"input_tokens,omitempty"`
@@ -137,6 +139,7 @@ type toolOutcome struct {
 
 // turnState holds mutable execution state across steps of one Run or Resume invocation.
 type turnState struct {
+	scheduled            bool
 	base                 *contract.SessionRecord
 	start                int
 	runID                string
@@ -148,6 +151,7 @@ type turnState struct {
 	maxTokens            int
 	inputTokens          int
 	totalTokens          int
+	tokenState           *contract.TokenBudgetState
 	lastModel            string
 	lastProvider         string
 	lastFinishReason     string

@@ -332,6 +332,127 @@ func isMemoryExpired(rec MemoryRecord, now time.Time) bool {
 	return rec.ExpiresAt != nil && !now.Before(*rec.ExpiresAt)
 }
 
+// MemoryCleanupPage reports the physical removals performed by one bounded PurgeExpired sweep.
+// Callers continue sweeping while NextCursor is non-empty, even when Deleted is zero.
+type MemoryCleanupPage struct {
+	Deleted    int    `json:"deleted"`
+	NextCursor string `json:"next_cursor,omitempty"`
+}
+
+// MemoryCleanupStore is the optional maintenance contract for physical erasure:
+// delete one namespace, delete one application user across namespaces, and sweep
+// expired records in bounded key-ordered pages. It mirrors Python's MemoryStore
+// maintenance methods and is intentionally not model- or HTTP-facing.
+type MemoryCleanupStore interface {
+	// DeleteAll physically removes every record in scope, including expired ones.
+	DeleteAll(ctx context.Context, scope MemoryScope) (int, error)
+	// DeleteUser physically removes every namespace for one application user.
+	DeleteUser(ctx context.Context, applicationID, userID string) (int, error)
+	// PurgeExpired sweeps at most limit keys after the cursor and removes expired ones.
+	PurgeExpired(ctx context.Context, scope MemoryScope, limit int, after string) (MemoryCleanupPage, error)
+}
+
+// DeleteAll physically erases every record in scope, including expired records, and returns the removed count.
+func (s *InMemoryLongTermStore) DeleteAll(_ context.Context, scope MemoryScope) (int, error) {
+	scopeKey := scope.String()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	bucket, ok := s.buckets[scopeKey]
+	// Missing namespace has nothing to erase.
+	if !ok {
+		return 0, nil
+	}
+	removed := len(bucket)
+	delete(s.buckets, scopeKey)
+	return removed, nil
+}
+
+// DeleteUser physically erases every namespace belonging to one application user and returns the removed count.
+func (s *InMemoryLongTermStore) DeleteUser(_ context.Context, applicationID, userID string) (int, error) {
+	app := strings.TrimSpace(applicationID)
+	user := strings.TrimSpace(userID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	removed := 0
+	for scopeKey, bucket := range s.buckets {
+		for key, rec := range bucket {
+			// Match on the stored scope identity so namespaces never leak across users or apps.
+			if strings.TrimSpace(rec.Scope.ApplicationID) == app && strings.TrimSpace(rec.Scope.UserID) == user {
+				delete(bucket, key)
+				removed++
+			}
+		}
+		if len(bucket) == 0 {
+			delete(s.buckets, scopeKey)
+		}
+	}
+	return removed, nil
+}
+
+// PurgeExpired physically removes expired records from one bounded key page and returns the next cursor.
+func (s *InMemoryLongTermStore) PurgeExpired(_ context.Context, scope MemoryScope, limit int, after string) (MemoryCleanupPage, error) {
+	limit, err := normalizePurgeLimit(limit, after)
+	if err != nil {
+		return MemoryCleanupPage{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	bucket := s.buckets[scope.String()]
+	if bucket == nil {
+		return MemoryCleanupPage{}, nil
+	}
+	keys := sortedCleanupKeys(bucket, after)
+	pageKeys := keys
+	if len(pageKeys) > limit {
+		pageKeys = pageKeys[:limit]
+	}
+	page := MemoryCleanupPage{Deleted: purgeExpiredKeys(bucket, pageKeys, s.now())}
+	// Only signal continuation when unscanned keys remain beyond this page.
+	if len(keys) > limit {
+		page.NextCursor = keys[limit-1]
+	}
+	return page, nil
+}
+
+// normalizePurgeLimit applies the default bound and validates the limit and cursor length.
+func normalizePurgeLimit(limit int, after string) (int, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 100 {
+		return 0, fmt.Errorf("limit must be an integer from 1 to 100")
+	}
+	if len(after) > 256 {
+		return 0, fmt.Errorf("after exceeds its byte limit")
+	}
+	return limit, nil
+}
+
+// sortedCleanupKeys returns sorted keys strictly after cursor (all keys when cursor is empty).
+func sortedCleanupKeys(bucket map[string]MemoryRecord, cursor string) []string {
+	keys := make([]string, 0, len(bucket))
+	for key := range bucket {
+		if cursor == "" || key > cursor {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// purgeExpiredKeys deletes expired records among keys and returns how many were removed.
+func purgeExpiredKeys(bucket map[string]MemoryRecord, keys []string, now time.Time) int {
+	deleted := 0
+	for _, key := range keys {
+		rec, exists := bucket[key]
+		if exists && isMemoryExpired(rec, now) {
+			delete(bucket, key)
+			deleted++
+		}
+	}
+	return deleted
+}
+
 // cloneMemoryRecord deep-copies value, metadata, and expiry pointer to isolate caller mutations.
 func cloneMemoryRecord(rec MemoryRecord) MemoryRecord {
 	rec.Value = cloneValue(rec.Value)

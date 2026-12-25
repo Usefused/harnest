@@ -254,9 +254,14 @@ func validateTasksDeep(tasks map[string]TaskSpec) error {
 	return nil
 }
 
-// validateCronsDeep verifies every UTC cron schedule targets either a declared task or inline runtime.
+// validateCronsDeep ensures ID-based scheduling cannot silently select an unrelated executor.
 func validateCronsDeep(d *Document) error {
 	for id, cron := range d.Crons {
+		// A dynamic alias can share a task's ID only when it actually invokes that task.
+		if _, exists := d.Tasks[id]; cron.Dynamic && exists && strings.TrimSpace(derefString(cron.Task)) != id {
+			return fmt.Errorf("dynamic cron %q conflicts with a different task of the same ID", id)
+		}
+		// Validate each target before exposing it to tools or a model.
 		if err := validateCronSpec(d, id, cron); err != nil {
 			return err
 		}
@@ -264,17 +269,44 @@ func validateCronsDeep(d *Document) error {
 	return nil
 }
 
-// validateCronSpec checks identity, 5-field schedule syntax, target binding, and limits on one CronSpec.
+// validateCronSpec keeps dynamic targets out of the static ticker and checks the execution policy.
 func validateCronSpec(d *Document, id string, cron CronSpec) error {
-	// Require non-empty cron name and strict 5-column cron schedule expression.
+	// Require a stable name for dispatch and for model-visible targets.
 	if strings.TrimSpace(cron.Name) == "" {
 		return fmt.Errorf("cron %q: name must be non-empty", id)
 	}
-	if len(strings.Fields(cron.Schedule)) != 5 {
+	// Model control always requires a separate opt-in dynamic declaration.
+	if cron.AgentManaged && !cron.Dynamic {
+		return fmt.Errorf("cron %q: agentManaged requires dynamic", id)
+	}
+	// Dynamic declarations authorize scheduling without creating any job at startup.
+	if cron.Dynamic && cron.Schedule != "" {
+		return fmt.Errorf("cron %q: dynamic and schedule are mutually exclusive", id)
+	}
+	// Omitted or malformed fixed schedules must never opt a handler into agent access.
+	if !cron.Dynamic && len(strings.Fields(cron.Schedule)) != 5 {
 		return fmt.Errorf("cron %q: schedule %q must contain 5 whitespace-separated fields", id, cron.Schedule)
 	}
+	// An agent turn has no task executor and can only target the native root agent.
+	if cron.AgentTurn {
+		return validateAgentTurnCron(d, id, cron)
+	}
+	// Runtime handlers and named tasks use the same checks for both scheduling modes.
 	if err := validateCronTarget(d, id, cron); err != nil {
 		return err
+	}
+	return validateRetryBounds("cron "+id, cron.MaxRetries, cron.TimeoutSeconds)
+}
+
+// validateAgentTurnCron rejects ambiguous targets and automatic retries of a conversational turn.
+func validateAgentTurnCron(d *Document, id string, cron CronSpec) error {
+	// A future prompt must never be mistaken for an ordinary task or an unattended fixed schedule.
+	if !cron.Dynamic || cron.Runtime != nil || cron.Task != nil || d.Entrypoint.Kind != "agent" {
+		return fmt.Errorf("cron %q: agentTurn requires a dynamic agent target without task or runtime", id)
+	}
+	// Retrying a whole model turn could duplicate tool effects.
+	if cron.MaxRetries != nil && *cron.MaxRetries != 0 {
+		return fmt.Errorf("cron %q: agentTurn cannot retry a turn", id)
 	}
 	return validateRetryBounds("cron "+id, cron.MaxRetries, cron.TimeoutSeconds)
 }
@@ -284,6 +316,10 @@ func validateCronTarget(d *Document, id string, cron CronSpec) error {
 	taskRef := strings.TrimSpace(derefString(cron.Task))
 	hasTask := taskRef != ""
 	hasRuntime := cron.Runtime != nil
+	// A dynamic alias must identify one unambiguous executor.
+	if cron.Dynamic && hasTask && hasRuntime {
+		return fmt.Errorf("cron %q: choose one of task or runtime", id)
+	}
 	// Require at least one execution target so scheduled ticks can dispatch work.
 	if !hasTask && !hasRuntime {
 		return fmt.Errorf("cron %q: must specify task or runtime", id)
@@ -357,24 +393,57 @@ func validateSingleAgent(d *Document, id string, agent AgentSpec) error {
 	return validateOutputPolicy(id, agent.OutputPolicy)
 }
 
-// validateTokenPolicy ensures optional per-agent token budgets and truncation limits are strictly positive.
+// validateTokenPolicy checks per-agent token policy bounds: positive caps, a non-negative
+// output reserve, and an exact output-token parameter name.
 func validateTokenPolicy(id string, pol *TokenPolicySpec) error {
 	if pol == nil {
 		return nil
 	}
-	if err := validateOptionalPositiveInt("agent "+id+".tokenPolicy.maxInputTokens", pol.MaxInputTokens); err != nil {
+	if err := validateTokenPolicyCaps(id, pol); err != nil {
 		return err
 	}
-	if err := validateOptionalPositiveInt("agent "+id+".tokenPolicy.maxOutputTokens", pol.MaxOutputTokens); err != nil {
-		return err
+	return validateTokenPolicyControls(id, pol)
+}
+
+// validateTokenPolicyCaps validates the positive integer caps and the non-negative output reserve.
+func validateTokenPolicyCaps(id string, pol *TokenPolicySpec) error {
+	caps := []struct {
+		field string
+		value *int
+	}{
+		{"maxInputTokens", pol.MaxInputTokens},
+		{"maxOutputTokens", pol.MaxOutputTokens},
+		{"maxTotalTokens", pol.MaxTotalTokens},
+		{"maxModelCalls", pol.MaxModelCalls},
+		{"contextWindow", pol.ContextWindow},
+		{"keepRecentTurns", pol.KeepRecentTurns},
+		{"maxToolResultChars", pol.MaxToolResultChars},
 	}
-	if err := validateOptionalPositiveInt("agent "+id+".tokenPolicy.maxTotalTokens", pol.MaxTotalTokens); err != nil {
-		return err
+	for _, cap := range caps {
+		// Every cap is optional; a supplied value must still be >= 1.
+		if err := validateOptionalPositiveInt("agent "+id+".tokenPolicy."+cap.field, cap.value); err != nil {
+			return err
+		}
 	}
-	if err := validateOptionalPositiveInt("agent "+id+".tokenPolicy.keepRecentTurns", pol.KeepRecentTurns); err != nil {
-		return err
+	// A zero reserve is meaningful (no reservation), so only negatives are rejected.
+	if pol.ReserveOutputTokens != nil && *pol.ReserveOutputTokens < 0 {
+		return fmt.Errorf("agent %s.tokenPolicy.reserveOutputTokens must be >= 0", id)
 	}
-	return validateOptionalPositiveInt("agent "+id+".tokenPolicy.maxToolResultChars", pol.MaxToolResultChars)
+	return nil
+}
+
+// validateTokenPolicyControls validates the output-token parameter name exactly as the schema enumerates it.
+func validateTokenPolicyControls(id string, pol *TokenPolicySpec) error {
+	if pol.OutputTokenParameter == nil {
+		return nil
+	}
+	// Match the JSON Schema enum exactly: no empty string and no surrounding whitespace.
+	switch *pol.OutputTokenParameter {
+	case "max_tokens", "max_completion_tokens", "max_output_tokens":
+		return nil
+	default:
+		return fmt.Errorf("agent %q: unsupported tokenPolicy.outputTokenParameter %q", id, *pol.OutputTokenParameter)
+	}
 }
 
 // validateSkillSelection checks optional positive bounds on dynamic skill selection settings.
@@ -1444,6 +1513,32 @@ func (d *Document) UnitKinds() map[string]bool {
 		kinds[unit.Kind] = true
 	}
 	return kinds
+}
+
+// NeedsScheduler includes fixed jobs, registered tasks and tools able to retain an inline callback.
+func (d *Document) NeedsScheduler() bool {
+	return len(d.Tasks)+len(d.Crons) > 0 || d.HasCronWorkers()
+}
+
+// HasCronWorkers reports whether a tool can create a worker-local schedule with no static task.
+func (d *Document) HasCronWorkers() bool {
+	for _, tool := range d.Tools {
+		// A client-only tool has no server dispatcher to hold a closure.
+		if tool.Options != nil && tool.Options.ClientTool {
+			continue
+		}
+		// Include only Unit runtimes that can service another invocation after a tool returns.
+		switch tool.Runtime.Kind {
+		case "native_go", "python_unit":
+			return true
+		case "process_unit":
+			// Per-call workers cannot retain a closure after the tool returns.
+			if strings.EqualFold(strings.TrimSpace(derefString(tool.Runtime.Entrypoint)), "serve") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // hasPythonHookRefs reports whether any runtime or agent hook binding invokes a Python hook unit or legacy module:symbol.

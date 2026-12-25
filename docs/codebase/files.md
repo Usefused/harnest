@@ -10,10 +10,21 @@ Start with [README.md](README.md) for how the pieces fit together.
 
 ## Go: the `harnest` CLI, engine, Studio, and internal packages
 
+### .venv/lib/python3.12/site-packages/harnest/_unit_sdk/go/unit/
+
+- [`ctx.go`](../../.venv/lib/python3.12/site-packages/harnest/_unit_sdk/go/unit/ctx.go): Ctx carries one call's identity, deadline, and requested effects.
+- [`deadline.go`](../../.venv/lib/python3.12/site-packages/harnest/_unit_sdk/go/unit/deadline.go): A per-call deadline that pauses while the unit waits on Harnest.
+- [`errors.go`](../../.venv/lib/python3.12/site-packages/harnest/_unit_sdk/go/unit/errors.go): Errors that units return and how they map to protocol failures.
+- [`host.go`](../../.venv/lib/python3.12/site-packages/harnest/_unit_sdk/go/unit/host.go): Calls back into Harnest during a unit call: other tools, sandboxes, and custom stores, matched to replies by request id and sequence number.
+- [`protocol.go`](../../.venv/lib/python3.12/site-packages/harnest/_unit_sdk/go/unit/protocol.go): Protocol messages and request dispatch (version 1, see sdk/protocol).
+- [`run.go`](../../.venv/lib/python3.12/site-packages/harnest/_unit_sdk/go/unit/run.go): The newline-delimited JSON loop used in both exec and serve mode.
+- [`schema.go`](../../.venv/lib/python3.12/site-packages/harnest/_unit_sdk/go/unit/schema.go): JSON Schema generation from Go input types.
+- [`unit.go`](../../.venv/lib/python3.12/site-packages/harnest/_unit_sdk/go/unit/unit.go): Package unit declares Harnest tools, tasks, and cron jobs written in Go.
+
 ### cmd/harnest/
 
 - [`add.go`](../../cmd/harnest/add.go): `harnest add`: the parent command, `add mcp`, and the shared scaffolds behind each `harnest add <kind> NAME`.
-- [`add_cron.go`](../../cmd/harnest/add_cron.go): `harnest add cron NAME`: scaffolds a scheduled task in the agent's cron/ folder.
+- [`add_cron.go`](../../cmd/harnest/add_cron.go): Package main scaffolds fixed cron handlers and dynamic targets in the agent's cron folder.
 - [`add_eval.go`](../../cmd/harnest/add_eval.go): `harnest add eval NAME`: chooses an eval scaffold, by flag or prompt, and writes it.
 - [`add_eval_files.go`](../../cmd/harnest/add_eval_files.go): Writes the files behind `harnest add eval`: eval sets, custom criteria, and test_config.json updates.
 - [`add_language.go`](../../cmd/harnest/add_language.go): `harnest add tool|task|cron --lang go|ts|js`: scaffolds compiled units and the agent's go.mod or package.json on first use.
@@ -53,6 +64,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`sdk.go`](../../cmd/harnest/sdk.go): Implements `harnest sdk install|export` for 100% offline installation of pure-source Python and Node SDKs.
 - [`sidecar.go`](../../cmd/harnest/sidecar.go): Implements `harnest sidecar`: headless bidirectional SidecarProtocol v1 NDJSON server for governance and embedded loops.
 - [`skills.go`](../../cmd/harnest/skills.go): `harnest skills`: shows or installs the embedded Harnest guidance for coding agents and manages learned skills.
+- [`studio.go`](../../cmd/harnest/studio.go): **(undescribed)**
 - [`studio_launcher.go`](../../cmd/harnest/studio_launcher.go): `harnest studio`: starts the native Go Harnest Studio server on loopback.
 - [`units.go`](../../cmd/harnest/units.go): `harnest units`: extracts embedded Go, Node, and Python unit SDKs into .harnest/sdk.
 - [`upgrade.go`](../../cmd/harnest/upgrade.go): `harnest upgrade`: runs Go-authored pack.go schema migrations safely using harnest-packs.lock ownership checks.
@@ -165,6 +177,9 @@ Start with [README.md](README.md) for how the pieces fit together.
 
 ### internal/goruntime/
 
+- [`cron.go`](../../internal/goruntime/cron.go): Package goruntime binds approved schedule targets to Loop and unit callbacks.
+- [`cron_dispatch.go`](../../internal/goruntime/cron_dispatch.go): Package goruntime dispatches owned cron jobs to declared handlers or future agent turns.
+- [`dynamic_task.go`](../../internal/goruntime/dynamic_task.go): Package goruntime binds dynamic task handles to validated Unit handlers and live sessions.
 - [`extensions.go`](../../internal/goruntime/extensions.go): Package goruntime manages extension dependency ordering, lifecycle hooks, and capability enforcement for Harnest by Fused.
 - [`providers.go`](../../internal/goruntime/providers.go): Package goruntime wires pluggable provider factories, managed resources, model lifecycles, and lifecycle hook chains.
 - [`runtime.go`](../../internal/goruntime/runtime.go): Package goruntime assembles the native Go runtime (store, MCP, skills, tools, loops, graphs, and HTTP server) from agent-ir.
@@ -205,14 +220,22 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`decisions.go`](../../internal/goruntime/contract/decisions.go): File decisions.go defines typed decision request, result, capability, and provider contracts.
 - [`extensions.go`](../../internal/goruntime/contract/extensions.go): File extensions.go defines lifecycle and capability contracts for runtime extensions.
 - [`session.go`](../../internal/goruntime/contract/session.go): Package contract coordinates revision-aware session updates across runtime and transport writers.
+- [`session_lease.go`](../../internal/goruntime/contract/session_lease.go): File session_lease.go implements the exclusive session lease protocol and the server-state / application-data mutation surfaces Python exposes on SessionLease.
 - [`tokens.go`](../../internal/goruntime/contract/tokens.go): File tokens.go defines token budgeting policies, enforcement reports, and budget-exceeded errors.
 - [`types.go`](../../internal/goruntime/contract/types.go): Package contract defines the shared execution interfaces and canonical turn types for the Go native runtime.
 
 ### internal/goruntime/decisions/
 
+- [`answers.go`](../../internal/goruntime/decisions/answers.go): File answers.go defines keyed, typed decision answers and the batched provider path.
+- [`binding.go`](../../internal/goruntime/decisions/binding.go): File binding.go implements named decision bindings, provenance, scope-checked facades, and the recording output stream for the typed decisions subsystem.
+- [`errors.go`](../../internal/goruntime/decisions/errors.go): File errors.go defines the closed error vocabulary for typed decision evaluations.
 - [`judges.go`](../../internal/goruntime/decisions/judges.go): File judges.go implements reusable Judge, BoundJudge, DecisionJudge, and UTC daily call budget reservation.
+- [`judges_builders.go`](../../internal/goruntime/decisions/judges_builders.go): File judges_builders.go implements choice/levels/predicate scoring judges over contract.DecisionProvider and the configured judge factory registry.
+- [`judges_error.go`](../../internal/goruntime/decisions/judges_error.go): File judges_error.go defines the typed JudgeError and judge failure classification helpers.
+- [`judges_llm.go`](../../internal/goruntime/decisions/judges_llm.go): File judges_llm.go implements the reusable LLM rubric judge authoring surface and shared judge options/metadata accessors.
 - [`providers.go`](../../internal/goruntime/decisions/providers.go): File providers.go implements FixtureDecisionProvider, HTTPDecisionProvider, and the JEV wire-format adapter.
 - [`types.go`](../../internal/goruntime/decisions/types.go): Package decisions implements typed decisions, routing policies, fixture/HTTP/JEV providers, and budgeted judges.
+- [`validation.go`](../../internal/goruntime/decisions/validation.go): File validation.go implements probability/distribution validation, capability and response cross-checks, and a JSON state-freeze helper for the typed decisions subsystem.
 
 ### internal/goruntime/devstudio/
 
@@ -226,16 +249,27 @@ Start with [README.md](README.md) for how the pieces fit together.
 
 ### internal/goruntime/durability/
 
+- [`checkpoint.go`](../../internal/goruntime/durability/checkpoint.go): Package durability defines portable checkpoint ownership and in-progress execution storage.
+- [`checkpoint_result.go`](../../internal/goruntime/durability/checkpoint_result.go): File checkpoint_result.go implements the reserved final-result checkpoint used to persist a bounded DurableRunResult beside a completed run, matching Python's put_durable_run_result / get_durable_run_result contract.
 - [`codec.go`](../../internal/goruntime/durability/codec.go): Package durability provides pluggable payload codecs for persisted run, wait, and A2A task records.
 - [`coordinator.go`](../../internal/goruntime/durability/coordinator.go): Package durability manages detached background runs that outlive caller HTTP request contexts.
 - [`memory.go`](../../internal/goruntime/durability/memory.go): Package durability implements an in-memory contract.DurabilityStore for tests and local runs.
+- [`records.go`](../../internal/goruntime/durability/records.go): Package durability defines the generic versioned JSON-record store tiers that durable execution is built on.
+- [`records_common.go`](../../internal/goruntime/durability/records_common.go): File records_common.go shares validation, permit, and controlled-claim helpers for the durability record stores.
+- [`records_memory.go`](../../internal/goruntime/durability/records_memory.go): File records_memory.go implements the in-memory tier-3 durability record store.
+- [`records_sqlite.go`](../../internal/goruntime/durability/records_sqlite.go): File records_sqlite.go implements the SQLite tier-3 durability record store.
 - [`signals_checkpoints.go`](../../internal/goruntime/durability/signals_checkpoints.go): Package durability adds signal wait/deliver coordination and checkpoint rewind/fork support to RunCoordinator.
 - [`sqlite.go`](../../internal/goruntime/durability/sqlite.go): Package durability implements a pure-Go SQLite contract.DurabilityStore preserving runs, waits, leases, and A2A tasks.
 
 ### internal/goruntime/evals/
 
+- [`decision.go`](../../internal/goruntime/evals/decision.go): Package evals implements Python-parity evaluation decisions carrying mode, metrics, reason, rate, versions, and evidence-retention policy alongside the legacy policy modes.
+- [`deferred_sql.go`](../../internal/goruntime/evals/deferred_sql.go): Package evals implements a SQL-backed deferred evaluation lease store analogous to Python's _eval_jobs.py, alongside the existing in-memory DeferredQueue.
 - [`evalset.go`](../../internal/goruntime/evals/evalset.go): Package evals parses EvalSet JSON fixtures and resolves directory and per-set test_config.json scoping.
+- [`evaluation.go`](../../internal/goruntime/evals/evaluation.go): Package evals defines the online evaluation store surface (save_evaluation/reserve_call), the versioned Score and EvaluationResult contracts, and evaluate_capture for re-scoring stored captures without re-executing the agent.
+- [`evaluation_store.go`](../../internal/goruntime/evals/evaluation_store.go): File evaluation_store.go implements the EvaluationStore persistence surfaces (SaveEvaluation / ReserveCall) for in-memory and SQLite backends.
 - [`metrics.go`](../../internal/goruntime/evals/metrics.go): Package evals implements built-in deterministic metrics, LLM rubric judging, judge interfaces, and custom metric registration.
+- [`observations.go`](../../internal/goruntime/evals/observations.go): File observations.go implements the worker-local evaluation registry that resolves authoritative MCP identities for observed tool calls, mirroring Python's EvaluationRegistry / RegistryEntry / resolve_calls contract.
 - [`online.go`](../../internal/goruntime/evals/online.go): Package evals implements the online evaluation runtime: env controls, policy registry, wired Selector, deferred lease queue, LocalCaptureStore with daily JSONL rotation, and EvaluationExporter retry delivery.
 - [`postgres.go`](../../internal/goruntime/evals/postgres.go): Package evals implements PostgresEvalStore with SQL-side filtering and cursor pagination for online evaluation captures.
 - [`redact.go`](../../internal/goruntime/evals/redact.go): Package evals provides privacy redaction and sampling policy selection for online eval captures.
@@ -249,11 +283,13 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`outbox.go`](../../internal/goruntime/feedback/outbox.go): Package feedback implements a durable FeedbackOutbox retry queue supporting up to 5 ordered delivery attempts.
 - [`postgres.go`](../../internal/goruntime/feedback/postgres.go): Package feedback implements PostgresFeedbackStore supporting durable votes, revisions, expiry, review, and inbox pagination.
 - [`sqlite_durable.go`](../../internal/goruntime/feedback/sqlite_durable.go): Package feedback implements DurableFeedbackStore persistence (revision, reviewed, expiry, and inbox) on SQLiteStore.
+- [`types.go`](../../internal/goruntime/feedback/types.go): File types.go defines the typed feedback forms shared by hooks, outbox deliveries, and error observers.
 
 ### internal/goruntime/graph/
 
 - [`engine.go`](../../internal/goruntime/graph/engine.go): Package graph implements a deterministic DAG execution engine implementing contract.Runnable.
 - [`schema.go`](../../internal/goruntime/graph/schema.go): Package graph validates final graph output payloads against declared IR JSON Schemas.
+- [`session.go`](../../internal/goruntime/graph/session.go): Package graph owns session lifetimes and active unit scopes for graph jobs.
 
 ### internal/goruntime/hostops/
 
@@ -396,8 +432,11 @@ Start with [README.md](README.md) for how the pieces fit together.
 
 - [`cron.go`](../../internal/goruntime/work/cron.go): Package work parses 5-field UTC cron expressions for scheduled background execution.
 - [`dynamic_cron.go`](../../internal/goruntime/work/dynamic_cron.go): Package work implements live dynamic cron management with max_runs and max_consecutive_failures enforcement.
+- [`dynamic_task.go`](../../internal/goruntime/work/dynamic_task.go): Package work owns reusable session-scoped tasks and the durable executions of their schedules.
+- [`managed.go`](../../internal/goruntime/work/managed.go): Package work applies owner-scoped schedule mutations from tools and the Loop agent.
 - [`scheduler.go`](../../internal/goruntime/work/scheduler.go): Package work implements a bounded worker pool, named task queues, retries, and UTC cron scheduling.
 - [`store.go`](../../internal/goruntime/work/store.go): File store.go defines TaskStore and a JSON-file persistent backend so queued tasks, results, delayed timers, and dynamic crons survive restarts.
+- [`task_run.go`](../../internal/goruntime/work/task_run.go): Package work dispatches bound tasks for manual runs and scheduled ticks through the same workers.
 
 ### internal/governance/
 
@@ -475,6 +514,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`bridge.go`](../../sdk/go/harnest/bridge.go): Local HTTP runtime bridge handlers (--serve-app) for tools, hooks, model streaming, skills, telemetry, sandboxes, and custom routes.
 - [`bridge_stores.go`](../../sdk/go/harnest/bridge_stores.go): HTTP bridge endpoints for CustomStore, SessionStore, AssetStore, MemoryStore, and DurabilityStore in --serve-app.
 - [`extension.go`](../../sdk/go/harnest/extension.go): Extension authoring builders and capability contribution registries for Harnest by Fused.
+- [`factory_phases.go`](../../sdk/go/harnest/factory_phases.go): File factory_phases.go implements the compile/serve-time resource factory phases that Python exposes through @lifecycle.<factory_phase> decorators. Go callers register a FactoryFunc per phase; RunFactoryPhase executes factories in order and wires their typed results into the matching Registry resource slot.
 - [`folder_units.go`](../../sdk/go/harnest/folder_units.go): Native Go folder authoring builders (tools/*.go, tasks/*.go, cron/*.go, hooks/*.go) and Ctx type aliases for Harnest by Fused.
 - [`graph.go`](../../sdk/go/harnest/graph.go): Deterministic directed workflow graph definitions (Agent, Tool unit, and Join nodes) for Harnest by Fused.
 - [`ir.go`](../../sdk/go/harnest/ir.go): Canonical harnest.dev/ir/v1 manifest generation (--emit-ir) for Harnest by Fused.
@@ -506,6 +546,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 
 ### sdk/go/unit/
 
+- [`cron.go`](../../sdk/go/unit/cron.go): Package unit schedules registered task references and worker-local functions through cron.create.
 - [`ctx.go`](../../sdk/go/unit/ctx.go): Ctx carries one call's identity, deadline, and requested effects.
 - [`ctx_ext.go`](../../sdk/go/unit/ctx_ext.go): Extended host context accessors (session state, credentials, assets, UI events, client tools, journals, memory, skills, MCP, and invocation resources) for Harnest units.
 - [`deadline.go`](../../sdk/go/unit/deadline.go): A per-call deadline that pauses while the unit waits on Harnest.

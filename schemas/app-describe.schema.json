@@ -2093,6 +2093,39 @@
           ],
           "minimum": 1
         },
+        "maxModelCalls": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "contextWindow": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "reserveOutputTokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "outputTokenParameter": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "max_tokens",
+            "max_completion_tokens",
+            "max_output_tokens",
+            null
+          ]
+        },
         "onExceed": {
           "type": [
             "string",
@@ -2121,6 +2154,15 @@
           "minimum": 1
         },
         "dryRun": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "observe": {
+          "type": "boolean"
+        },
+        "enforce": {
           "type": "boolean"
         }
       }

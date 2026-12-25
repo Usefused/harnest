@@ -45,7 +45,9 @@ type PredicateResult struct {
 	Value      bool
 	Confidence *float64
 	Rationale  string
-	Raw        contract.DecisionResult
+	// Probability is the calibrated probability of true (0..1), when the provider supplies one.
+	Probability *float64
+	Raw         contract.DecisionResult
 }
 
 // Evaluate invokes provider with a predicate DecisionRequest and validates the returned verdict.
@@ -65,7 +67,16 @@ func (p Predicate) Evaluate(ctx context.Context, provider contract.DecisionProvi
 	if res.Predicate == nil {
 		return PredicateResult{}, fmt.Errorf("predicate %q returned empty verdict", p.Name)
 	}
-	return PredicateResult{Value: *res.Predicate, Confidence: res.Confidence, Rationale: res.Rationale, Raw: res}, nil
+	if err := validateProbability(res.Probability); err != nil {
+		return PredicateResult{}, fmt.Errorf("predicate %q returned invalid probability: %w", p.Name, err)
+	}
+	return PredicateResult{
+		Value:       *res.Predicate,
+		Confidence:  res.Confidence,
+		Rationale:   res.Rationale,
+		Probability: res.Probability,
+		Raw:         res,
+	}, nil
 }
 
 // Choice defines a bounded single-select typed decision question.
@@ -80,7 +91,9 @@ type ChoiceResult struct {
 	Selected   string
 	Confidence *float64
 	Rationale  string
-	Raw        contract.DecisionResult
+	// Probabilities is an option -> probability distribution (sums to 1), when present.
+	Probabilities map[string]float64
+	Raw           contract.DecisionResult
 }
 
 // Evaluate invokes provider with a choice DecisionRequest and ensures the returned option is bounded.
@@ -104,7 +117,19 @@ func (c Choice) Evaluate(ctx context.Context, provider contract.DecisionProvider
 	if !containsOption(c.Options, res.Choice) {
 		return ChoiceResult{}, fmt.Errorf("choice %q returned invalid option %q", c.Name, res.Choice)
 	}
-	return ChoiceResult{Selected: res.Choice, Confidence: res.Confidence, Rationale: res.Rationale, Raw: res}, nil
+	probs := cloneProbabilities(res.Probabilities)
+	if probs != nil {
+		if err := validateDistribution(mapValues(probs)); err != nil {
+			return ChoiceResult{}, fmt.Errorf("choice %q returned invalid probabilities: %w", c.Name, err)
+		}
+	}
+	return ChoiceResult{
+		Selected:      res.Choice,
+		Confidence:    res.Confidence,
+		Rationale:     res.Rationale,
+		Probabilities: probs,
+		Raw:           res,
+	}, nil
 }
 
 // Score defines a bounded numeric typed decision question.
@@ -120,7 +145,9 @@ type ScoreResult struct {
 	Value      float64
 	Confidence *float64
 	Rationale  string
-	Raw        contract.DecisionResult
+	// Probabilities is an ordered level distribution (sums to 1), when present.
+	Probabilities []float64
+	Raw           contract.DecisionResult
 }
 
 // Evaluate invokes provider with a score DecisionRequest and verifies bounds.
@@ -146,7 +173,19 @@ func (s Score) Evaluate(ctx context.Context, provider contract.DecisionProvider,
 	if *res.Score < minVal || *res.Score > maxVal {
 		return ScoreResult{}, fmt.Errorf("score %q value %v out of bounds [%v,%v]", s.Name, *res.Score, minVal, maxVal)
 	}
-	return ScoreResult{Value: *res.Score, Confidence: res.Confidence, Rationale: res.Rationale, Raw: res}, nil
+	probs := append([]float64(nil), res.ScoreProbabilities...)
+	if probs != nil {
+		if err := validateDistribution(probs); err != nil {
+			return ScoreResult{}, fmt.Errorf("score %q returned invalid probabilities: %w", s.Name, err)
+		}
+	}
+	return ScoreResult{
+		Value:         *res.Score,
+		Confidence:    res.Confidence,
+		Rationale:     res.Rationale,
+		Probabilities: probs,
+		Raw:           res,
+	}, nil
 }
 
 // bounds returns [Min, Max], defaulting to [0, 1] when both are zero.
@@ -204,20 +243,33 @@ func (p ThresholdPolicy) Apply(res ScoreResult, err error) DecisionOutcome {
 
 // Decisions registers named decision definitions and evaluates them with timeout and telemetry hooks.
 type Decisions struct {
-	provider  contract.DecisionProvider
-	telemetry contract.TelemetryRecorder
-	timeout   time.Duration
-	mu        sync.RWMutex
-	bindings  map[string]contract.DecisionRequest
+	provider        contract.DecisionProvider
+	providerName    string
+	providerVersion string
+	telemetry       contract.TelemetryRecorder
+	timeout         time.Duration
+	mu              sync.RWMutex
+	bindings        map[string]DecisionBinding
 }
 
 // NewDecisions creates a Decisions registry backed by provider and optional telemetry recorder.
 func NewDecisions(provider contract.DecisionProvider, telemetry contract.TelemetryRecorder) *Decisions {
-	return &Decisions{
-		provider:  provider,
-		telemetry: telemetry,
-		bindings:  make(map[string]contract.DecisionRequest),
+	d := &Decisions{
+		provider:        provider,
+		telemetry:       telemetry,
+		providerName:    "default",
+		providerVersion: "1",
+		bindings:        make(map[string]DecisionBinding),
 	}
+	if info, ok := provider.(ProviderInfo); ok {
+		if n := info.ProviderName(); n != "" {
+			d.providerName = n
+		}
+		if v := info.ProviderVersion(); v != "" {
+			d.providerVersion = v
+		}
+	}
+	return d
 }
 
 // WithTimeout configures a default per-evaluation timeout on the Decisions registry.
@@ -228,47 +280,31 @@ func (d *Decisions) WithTimeout(timeout time.Duration) *Decisions {
 	return d
 }
 
-// Register stores a named reusable DecisionRequest template.
+// Register stores a named reusable DecisionRequest template using the registry's default provider.
 func (d *Decisions) Register(name string, req contract.DecisionRequest) error {
+	return d.RegisterBinding(name, DecisionBinding{Request: req})
+}
+
+// RegisterBinding stores a named binding that carries its own provider and on_error handler.
+func (d *Decisions) RegisterBinding(name string, binding DecisionBinding) error {
 	trimmed := strings.TrimSpace(name)
 	if trimmed == "" {
 		return errors.New("decision name must be non-empty")
 	}
-	req.Name = trimmed
+	binding.Name = trimmed
+	if binding.Request.Name == "" {
+		binding.Request.Name = trimmed
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.bindings[trimmed] = req
+	d.bindings[trimmed] = binding
 	return nil
 }
 
 // Evaluate looks up a registered decision by name, injects input, and emits a harnest.decision.evaluate span.
 func (d *Decisions) Evaluate(ctx context.Context, name string, input any) (contract.DecisionResult, error) {
-	if d == nil || d.provider == nil {
-		return contract.DecisionResult{}, errors.New("decisions provider is nil")
-	}
-	d.mu.RLock()
-	req, ok := d.bindings[strings.TrimSpace(name)]
-	timeout := d.timeout
-	d.mu.RUnlock()
-	if !ok {
-		return contract.DecisionResult{}, fmt.Errorf("unknown decision %q", name)
-	}
-	req.Input = input
-	callCtx, cancel := withOptionalDeadline(ctx, timeout)
-	defer cancel()
-	var span contract.TelemetrySpan
-	if d.telemetry != nil {
-		callCtx, span = d.telemetry.StartSpan(callCtx, "harnest.decision.evaluate", map[string]any{
-			"decision.name": req.Name,
-			"decision.kind": string(req.Kind),
-		})
-		defer span.End()
-	}
-	res, err := d.provider.Decide(callCtx, req)
-	if err != nil && span != nil {
-		span.RecordError(err)
-	}
-	return res, err
+	eval, err := d.EvaluateDetailed(ctx, name, input)
+	return eval.Result, err
 }
 
 // containsOption checks exact option membership.

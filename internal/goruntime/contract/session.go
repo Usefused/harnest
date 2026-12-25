@@ -61,3 +61,38 @@ func UpdateSession(ctx context.Context, store SessionStore, id string, edit func
 	}
 	return fmt.Errorf("session was concurrently updated too many times")
 }
+
+// LoadRunSession reserves a live owner before a scheduling-enabled graph or agent starts work.
+func LoadRunSession(ctx context.Context, store SessionStore, req RunRequest, bindOwner bool) (*SessionRecord, error) {
+	// Stateless runs have no persistent identity for a job to inherit.
+	if store == nil || req.SessionID == "" {
+		return nil, nil
+	}
+	rec, err := store.GetSession(ctx, req.SessionID)
+	// Read-only hydration remains sufficient for existing, stateless or scheduled turns.
+	if err != nil || rec != nil || !bindOwner || req.CronOwner != nil {
+		return rec, err
+	}
+	// Never run tools without a committed owner when storage fails.
+	if err := reserveRunSession(ctx, store, req); err != nil {
+		return nil, err
+	}
+	rec, err = store.GetSession(ctx, req.SessionID)
+	// Concurrent deletion must stop this run before a tool can create a job.
+	if err == nil && rec == nil {
+		return nil, fmt.Errorf("session unavailable after reservation")
+	}
+	return rec, err
+}
+
+// reserveRunSession inserts an owner only if another turn has not already claimed the ID.
+func reserveRunSession(ctx context.Context, store SessionStore, req RunRequest) error {
+	// Commit the owner before the first tool can schedule any work.
+	return UpdateSession(ctx, store, req.SessionID, func(current *SessionRecord) (*SessionRecord, error) {
+		// A simultaneous first turn may already have acquired the session.
+		if current != nil {
+			return nil, nil
+		}
+		return &SessionRecord{ID: req.SessionID, UserID: req.Principal.UserID}, nil
+	})
+}

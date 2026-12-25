@@ -9,10 +9,10 @@ import (
 )
 
 //go:embed go.mod
-//go:embed unit/ctx.go unit/ctx_ext.go unit/deadline.go unit/describe_app.go unit/errors.go unit/host.go unit/protocol.go unit/run.go unit/schema.go unit/unit.go
+//go:embed unit/cron.go unit/ctx.go unit/ctx_ext.go unit/deadline.go unit/describe_app.go unit/errors.go unit/host.go unit/protocol.go unit/run.go unit/schema.go unit/unit.go
 //go:embed harnest/agent.go harnest/app.go harnest/app_description.go harnest/bridge.go harnest/bridge_stores.go harnest/extension.go harnest/folder_units.go
 //go:embed harnest/graph.go harnest/ir.go harnest/lifecycle.go harnest/lifecycle_dispatch.go harnest/model.go
-//go:embed harnest/model_stream.go harnest/parity.go harnest/providers.go harnest/remote_a2a.go harnest/schema.go harnest/tools.go harnest/unit_runner.go harnest/unit_runner_callbacks.go
+//go:embed harnest/model_stream.go harnest/parity.go harnest/providers.go harnest/remote_a2a.go harnest/schema.go harnest/tools.go harnest/unit_runner.go harnest/unit_runner_callbacks.go harnest/factory_phases.go
 //go:embed pack/pack.go pack/plan.go pack/runner.go
 var files embed.FS
 

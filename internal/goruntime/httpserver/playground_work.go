@@ -100,6 +100,10 @@ func (wt *playgroundWorkTracker) seedCompiledCrons() {
 	now := time.Now().UTC()
 	for _, name := range sortedMapKeys(wt.doc.Crons) {
 		spec := wt.doc.Crons[name]
+		// Dynamic declarations grant scheduling authority without starting a fixed job.
+		if spec.Dynamic {
+			continue
+		}
 		id := "static:" + name
 		wt.cronsByID[id] = &workCronRecord{
 			ScheduleID: id,
@@ -342,6 +346,10 @@ func (s *Server) workTargets() []string {
 		seen[name] = true
 	}
 	for name, spec := range s.doc.Crons {
+		// Private aliases belong to session-scoped Loop dispatch, not global work commands.
+		if spec.Dynamic {
+			continue
+		}
 		seen[name] = true
 		seen[resolveCronTargetName(name, spec)] = true
 	}
@@ -362,6 +370,10 @@ func (s *Server) fixedCronCapabilities() []map[string]any {
 	out := make([]map[string]any, 0, len(names))
 	for _, name := range names {
 		spec := s.doc.Crons[name]
+		// Only a fixed schedule has an expression to advertise here.
+		if spec.Dynamic {
+			continue
+		}
 		out = append(out, map[string]any{
 			"name":       name,
 			"expression": spec.Schedule,

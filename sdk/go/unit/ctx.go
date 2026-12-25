@@ -28,6 +28,7 @@ type Ctx struct {
 	principal       string
 	requestID       string
 	host            *hostClient
+	dispatcher      *dispatcher
 	deadline        *deadline
 	logs            io.Writer
 	logMu           *sync.Mutex

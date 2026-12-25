@@ -38,6 +38,28 @@ func TestNativePlanUsesFinalIR(t *testing.T) {
 	}
 }
 
+// TestInlineCronPlan covers compiled agents with tools but no tasks or cron declarations.
+func TestInlineCronPlan(t *testing.T) {
+	serve := "serve"
+	for _, runtime := range []agentir.ToolRuntimeSpec{
+		{Kind: "native_go"}, {Kind: "python_unit"}, {Kind: "process_unit", Entrypoint: &serve},
+	} {
+		doc := &agentir.Document{Tools: map[string]agentir.ToolSpec{"timer": {Runtime: runtime}}}
+		// Persistent Unit workers can accept a live function from a custom tool.
+		if !ForDocument(doc)["Work"] {
+			t.Errorf("scheduler missing for %s", runtime.Kind)
+		}
+	}
+	doc := &agentir.Document{Tools: map[string]agentir.ToolSpec{
+		"single": {Runtime: agentir.ToolRuntimeSpec{Kind: "process_unit"}},
+		"client": {Runtime: agentir.ToolRuntimeSpec{Kind: "native_go"}, Options: &agentir.ToolOptionsSpec{ClientTool: true}},
+	}}
+	// Stateless executors and browser tools cannot keep callback handles alive.
+	if ForDocument(doc)["Work"] {
+		t.Fatal("linked a scheduler without a persistent worker")
+	}
+}
+
 // TestNativePlanAgentSkillSelection verifies agent-level SkillSelection enables the Skills capability without static doc.Skills entries.
 func TestNativePlanAgentSkillSelection(t *testing.T) {
 	doc := &agentir.Document{

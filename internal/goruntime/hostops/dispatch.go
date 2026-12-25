@@ -45,6 +45,9 @@ func routeCoreOp(
 ) (any, string, string) {
 	// Route core host operations directly to their typed HarnessCallbacks methods.
 	switch op {
+	case "task.run":
+		// Run a previously bound task without accepting any replacement arguments.
+		return dispatchTaskRun(ctx, cb, active, args)
 	case "tool.call":
 		return dispatchToolCallOp(ctx, cb, active, args)
 	case "sandbox.run":
@@ -83,6 +86,12 @@ func routeExtendedOp(
 		return dispatchApprovalOp(ctx, cb, active, args)
 	case "client_tool.request":
 		return dispatchClientToolOp(ctx, cb, active, args)
+	case "task.create":
+		// Only application workers can bind task references to their own session.
+		return dispatchTaskCreate(ctx, cb, active, args)
+	case "cron.create":
+		// Only the host may assign the owner and authorize the declared target.
+		return dispatchCronCreate(ctx, cb, active, args)
 	case "task.defer":
 		return dispatchTaskDeferOp(ctx, cb, active, args)
 	case "ui.emit":
@@ -90,6 +99,62 @@ func routeExtendedOp(
 	default:
 		return dispatchAdditiveOp(ctx, cb, active, op, args)
 	}
+}
+
+// dispatchTaskRun admits only a single opaque task ID on the current invocation.
+func dispatchTaskRun(ctx context.Context, cb contract.HarnessCallbacks, active contract.ToolCallRequest, args map[string]any) (any, string, string) {
+	runner, ok := cb.(interface {
+		RunTask(context.Context, contract.ToolCallRequest, string) (any, error)
+	})
+	// Do not fall back to task.defer, which has separate execution semantics.
+	if !ok {
+		return nil, "unavailable", "task.run unavailable"
+	}
+	id, _ := args["task_id"].(string)
+	// New fields cannot override a bound payload or an owner.
+	if id == "" || len(args) != 1 {
+		return nil, "error", "task.run requires only task_id"
+	}
+	output, err := runner.RunTask(ctx, active, id)
+	// Never return partial handler results on failure.
+	if err != nil {
+		return nil, "error", err.Error()
+	}
+	return map[string]any{"output": output}, "", ""
+}
+
+// dispatchTaskCreate allows a host to support reusable tasks separately from immediate deferral.
+func dispatchTaskCreate(ctx context.Context, cb contract.HarnessCallbacks, active contract.ToolCallRequest, args map[string]any) (any, string, string) {
+	creator, ok := cb.(interface {
+		CreateTask(context.Context, contract.ToolCallRequest, map[string]any) (any, error)
+	})
+	// Older hosts cannot safely emulate a definition by immediately enqueueing it.
+	if !ok {
+		return nil, "unavailable", "task creation unavailable"
+	}
+	task, err := creator.CreateTask(ctx, active, args)
+	// A rejected registration must never return a usable handle.
+	if err != nil {
+		return nil, "error", err.Error()
+	}
+	return task, "", ""
+}
+
+// dispatchCronCreate keeps cron support optional for third-party callback implementations.
+func dispatchCronCreate(ctx context.Context, cb contract.HarnessCallbacks, active contract.ToolCallRequest, args map[string]any) (any, string, string) {
+	creator, ok := cb.(interface {
+		CreateCron(context.Context, contract.ToolCallRequest, map[string]any) (any, error)
+	})
+	// A host without a scheduler cannot accept work for later.
+	if !ok {
+		return nil, "unavailable", "cron creation unavailable"
+	}
+	out, err := creator.CreateCron(ctx, active, args)
+	// Report a rejected or unsaved job as an operation failure.
+	if err != nil {
+		return nil, "error", err.Error()
+	}
+	return out, "", ""
 }
 
 // dispatchToolCallOp invokes a nested tool via CallTool while propagating caller correlation and principal metadata.

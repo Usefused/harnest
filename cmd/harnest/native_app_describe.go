@@ -195,6 +195,7 @@ func registerPythonDescribedUnit(doc *agentir.Document, modulePath string, desc 
 		rtCopy := rt
 		doc.Crons[desc.Name] = agentir.CronSpec{
 			Name: desc.Name, Description: descPtr, Schedule: desc.OptionString("schedule"),
+			Dynamic: desc.OptionBool("dynamic"), AgentManaged: desc.OptionBool("agent_managed"),
 			Queue: desc.OptionString("queue"), Durable: desc.OptionBool("durable"),
 			TimeoutSeconds: positiveIntPtr(resolveUnitTimeout(desc, 0)), Runtime: &rtCopy,
 		}

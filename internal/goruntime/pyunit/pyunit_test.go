@@ -127,6 +127,18 @@ func writeDummyExec(t *testing.T, path string) string {
 	return path
 }
 
+// TestResolvePythonOutsideBundle keeps the CLI's virtualenv usable after the worker changes directory.
+func TestResolvePythonOutsideBundle(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("HARNEST_PYTHON", "")
+	relative := writeDummyExec(t, filepath.Join(".venv", "bin", "python"))
+	got, err := ResolvePython(agentir.PythonRuntimeSpec{Packaging: "host"}, t.TempDir())
+	// A relative executable would be resolved under the temporary compiled artifact instead.
+	if err != nil || !filepath.IsAbs(got) || !strings.HasSuffix(got, relative) {
+		t.Fatalf("interpreter %q: %v", got, err)
+	}
+}
+
 // TestResolvePython verifies interpreter resolution across host, embedded, container, and none modes.
 func TestResolvePython(t *testing.T) {
 	t.Run("host env override", func(t *testing.T) {

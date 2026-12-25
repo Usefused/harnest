@@ -1,6 +1,7 @@
 // Protocol version 1 (see sdk/protocol/PROTOCOL.md): request dispatch, calls
 // back into Harnest, and the newline-delimited JSON loop used in both modes.
 
+import { randomBytes } from "node:crypto";
 import { createInterface } from "node:readline";
 import { validate } from "./schema.js";
 
@@ -146,7 +147,8 @@ export class Ctx {
   #id;
   #deadline;
 
-  constructor(request, definition, unit, host = NO_HOST) {
+  /** Bind host helpers and worker-local scheduling to this invocation. */
+  constructor(request, definition, unit, host = NO_HOST, registry = new Map()) {
     const context = request.ctx ?? {};
     this.#host = host;
     this.#id = request.id ?? "";
@@ -198,6 +200,13 @@ export class Ctx {
     this.skills = createSkillsHelper(call);
     this.memory = createMemoryHelper(call);
     this.mcp = (server) => createMCPHelper(call, server);
+    // Keep callback registrations scoped to this worker and session.
+    this.tasks = Object.freeze({
+      ...createWorkHelper(call, registry, this, "task.create"),
+      /** Enqueue a named task without waiting for its result. */
+      defer: (task, input = {}, options = {}) => call("task.defer", { ...options, task, input }),
+    });
+    this.cron = createWorkHelper(call, registry, this, "cron.create");
     this.resource = (name) => call("resource.get", { name });
     this.clientTool = (name, input = {}) => invokeClientTool(call, name, input);
   }
@@ -312,12 +321,84 @@ function toolOptions(definition, values) {
   return values;
 }
 
+// Keep inline functions in their serving registry, isolated from all other workers.
+const callbacksByWorker = new WeakMap();
+
+/** Bind a live callback store to a single Unit dispatcher. */
+function cronCallbacks(registry) {
+  // Create the store only for workers that use the scheduling API.
+  if (!callbacksByWorker.has(registry)) callbacksByWorker.set(registry, new Map());
+  return callbacksByWorker.get(registry);
+}
+
+/** Bind or schedule a task using the current worker and session. */
+function createWorkHelper(call, registry, ctx, op) {
+  /** Attach explicit execution to the handle, keeping runtime state out of JSON. */
+  async function register(payload) {
+    const result = await call(op, payload);
+    // A schedule already has its own lifecycle. Only a task handle can run directly.
+    if (op !== "task.create") return result;
+    return Object.freeze({
+      ...result,
+      /** Invoke once without altering any attached schedules. */
+      async run() {
+        return (await call("task.run", { task_id: result.task_id })).output;
+      },
+    });
+  }
+  return Object.freeze({
+    /** Normalize the target before passing the payload to the JSON protocol. */
+    async create({ target, ...options }) {
+      // The host checks ownership and rejects any attempt to overwrite bound arguments.
+      if (op === "cron.create" && typeof target?.task_id === "string") {
+        return register({ ...options, task_id: target.task_id });
+      }
+      // Resolve registered definitions by identity, including anonymous default exports.
+      if (target?.kind === "task" && target[Symbol.for("harnest.unit.definition")]) {
+        target = [...registry].find(([, value]) => value === target)?.[0] ?? target.name;
+      }
+      // Stable names can refer to tasks implemented by any Unit worker.
+      if (typeof target === "string") return register({ ...options, target });
+      // An arbitrary object or ordinary tool definition cannot become an executable target.
+      if (typeof target !== "function") throw new TypeError("expected a task name, registered task or callback");
+      const key = randomBytes(16).toString("hex");
+      const callbacks = cronCallbacks(registry);
+      callbacks.set(key, { fn: target, session: ctx.sessionId, principal: ctx.principal });
+      try {
+        return await register({ ...options, callback_id: key });
+      } catch (error) {
+        callbacks.delete(key);
+        throw error;
+      }
+    },
+  });
+}
+
+/** Invoke or release a private callback with a fresh context scoped to its creator. */
+async function invokeCronCallback(registry, ctx, data) {
+  const callbacks = cronCallbacks(registry);
+  const entry = callbacks.get(data.callback_id);
+  // A worker restart or a different session invalidates the handle.
+  if (!entry || !ctx.invocationId.startsWith("cron_task_") ||
+      ctx.sessionId !== entry.session || ctx.principal !== entry.principal) return false;
+  // Release captured data without executing the function on cancellation.
+  if (data.release) return callbacks.delete(data.callback_id);
+  const output = await entry.fn(ctx, data.arguments ?? {});
+  // Return the callback's value exclusively to the explicit caller.
+  return data.return_output ? { output: output ?? null } : true;
+}
+
+/** Resolve a public unit or the private, scheduler-only callback entrypoint. */
 async function call(registry, request, host) {
-  const definition = registry.get(request.unit);
+  let definition = registry.get(request.unit);
+  // Never publish the private dispatch handler through describe.
+  if (request.unit === "__harnest_cron_callback__" && request.op === "invoke") {
+    definition = { input: { type: "object" }, run: (ctx, data) => invokeCronCallback(registry, ctx, data) };
+  }
   if (!definition || typeof definition.run !== "function") {
     return failed(request.id, `no unit named ${JSON.stringify(request.unit)} in this program`);
   }
-  const ctx = new Ctx(request, definition, request.unit, host);
+  const ctx = new Ctx(request, definition, request.unit, host, registry);
   try {
     const result = await invoke(definition, ctx, request);
     return outcome(request.id, ctx, result);

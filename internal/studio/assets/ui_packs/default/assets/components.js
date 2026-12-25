@@ -19,12 +19,14 @@ export function cronFields(form, files) {
   const queue=field(form,"Queue","default",{required:true});
   const retries=field(form,"Maximum retries","3",{type:"number",min:0,max:100,required:true});
   const note=el("p","","empty-note");form.append(note);
+  /** Explain when a separate target is useful and show the tool-side API. */
   const update=()=>{
     const dynamic=mode.value==="dynamic", existing=mode.value==="existing";
     activeField(schedule,!dynamic,true);activeField(args,!dynamic,true);
     activeField(task,existing,true);
     activeField(queue,!existing,true);activeField(retries,!existing,true);
-    note.textContent=dynamic?"Creates @cron() without a schedule. Use harnest.cron.create(key=..., expression=..., task=..., arguments=...) from runtime code. Configure task and cron storage before serving.":"Configure task and cron storage before serving. Existing tasks retain their own queue and retry policy. Compile to validate arguments against the target task.";
+    // Custom tools can also schedule tasks directly without creating a separate target.
+    note.textContent=dynamic?"Creates a target without a fixed schedule. From a Python tool, use await ctx.cron.create(name=..., target=..., schedule=..., arguments=...). Existing tasks and inline functions need no extra cron file.":"Configure task and cron storage before serving. Existing tasks retain their own queue and retry policy. Compile to validate arguments against the target task.";
   };
   mode.addEventListener("change",update);update();
   return ()=>({mode:mode.value,...(mode.value==="dynamic"?{}:{schedule:schedule.value,arguments:args.value}),...(mode.value==="existing"?{task:task.value}:{queue:queue.value,max_retries:retries.value})});

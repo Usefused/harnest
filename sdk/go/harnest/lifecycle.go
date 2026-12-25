@@ -613,10 +613,18 @@ type namedResource struct {
 	res  ManagedResource
 }
 
+// registeredFactory is one ordered resource factory registered for a factory phase.
+type registeredFactory struct {
+	order int
+	seq   int
+	fn    FactoryFunc
+}
+
 // Registry stores authored tools, tasks, crons, models, extensions, lifecycle hooks, and runtime providers.
 type Registry struct {
 	mu                       sync.RWMutex
 	hooks                    map[string][]registeredHook
+	factories                map[string][]registeredFactory
 	nextSeq                  int
 	models                   map[string]*Model
 	tools                    map[string]*ToolDef
@@ -662,6 +670,7 @@ var (
 func NewRegistry() *Registry {
 	return &Registry{
 		hooks:            make(map[string][]registeredHook),
+		factories:        make(map[string][]registeredFactory),
 		models:           make(map[string]*Model),
 		tools:            make(map[string]*ToolDef),
 		tasks:            make(map[string]*TaskDef),

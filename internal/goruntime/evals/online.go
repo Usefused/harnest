@@ -91,6 +91,19 @@ type ToolObservation struct {
 	Success  bool           `json:"success"`
 	Duration time.Duration  `json:"duration,omitempty"`
 	Metadata map[string]any `json:"metadata,omitempty"`
+	// Execution identity and outcome facts mirroring Python's ToolObservation.
+	Outcome          string   `json:"outcome,omitempty"`
+	Error            bool     `json:"error,omitempty"`
+	Dispatched       bool     `json:"dispatched,omitempty"`
+	StartedAt        int64    `json:"started_at,omitempty"`
+	FrameworkID      string   `json:"framework_id,omitempty"`
+	Client           string   `json:"client,omitempty"`
+	CapabilityID     string   `json:"capability_id,omitempty"`
+	BindingID        string   `json:"binding_id,omitempty"`
+	ServerID         string   `json:"server_id,omitempty"`
+	ToolID           string   `json:"tool_id,omitempty"`
+	RegistryRevision string   `json:"registry_revision,omitempty"`
+	Labels           []string `json:"labels,omitempty"`
 }
 
 // OnlineEvent describes a completed invocation offered to registered online evaluation policies.

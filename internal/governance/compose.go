@@ -173,7 +173,9 @@ func combinePatterns(a, b []string, left, right [][]string) ([]string, [][]strin
 	return a, groups
 }
 
-// mergeTokenPolicyFloor selects the minimum positive token cap and strictest onExceed policy.
+// mergeTokenPolicyFloor selects the stricter token policy: minimum positive caps,
+// larger output reserve, strictest onExceed, and dst-else-src for optional controls.
+// Every returned pointer is cloned so the merged spec never aliases either input.
 func mergeTokenPolicyFloor(dst, src *agentir.TokenPolicySpec) *agentir.TokenPolicySpec {
 	if src == nil {
 		return dst
@@ -183,18 +185,76 @@ func mergeTokenPolicyFloor(dst, src *agentir.TokenPolicySpec) *agentir.TokenPoli
 		cp.MaxInputTokens = cloneIntPtr(src.MaxInputTokens)
 		cp.MaxOutputTokens = cloneIntPtr(src.MaxOutputTokens)
 		cp.MaxTotalTokens = cloneIntPtr(src.MaxTotalTokens)
+		cp.MaxModelCalls = cloneIntPtr(src.MaxModelCalls)
+		cp.ContextWindow = cloneIntPtr(src.ContextWindow)
+		cp.ReserveOutputTokens = cloneIntPtr(src.ReserveOutputTokens)
+		cp.KeepRecentTurns = cloneIntPtr(src.KeepRecentTurns)
+		cp.MaxToolResultChars = cloneIntPtr(src.MaxToolResultChars)
+		cp.OutputTokenParameter = cloneStrPtr(src.OutputTokenParameter)
 		cp.OnExceed = cloneStrPtr(src.OnExceed)
+		cp.Enabled = cloneTokenBoolPtr(src.Enabled)
+		cp.Observe = cloneTokenBoolPtr(src.Observe)
+		cp.Enforce = cloneTokenBoolPtr(src.Enforce)
 		return &cp
 	}
 	return &agentir.TokenPolicySpec{
-		MaxInputTokens:     minPositiveIntPtr(dst.MaxInputTokens, src.MaxInputTokens),
-		MaxOutputTokens:    minPositiveIntPtr(dst.MaxOutputTokens, src.MaxOutputTokens),
-		MaxTotalTokens:     minPositiveIntPtr(dst.MaxTotalTokens, src.MaxTotalTokens),
-		OnExceed:           stricterOnExceed(dst.OnExceed, src.OnExceed),
-		KeepRecentTurns:    minPositiveIntPtr(dst.KeepRecentTurns, src.KeepRecentTurns),
-		MaxToolResultChars: minPositiveIntPtr(dst.MaxToolResultChars, src.MaxToolResultChars),
-		DryRun:             dst.DryRun && src.DryRun,
+		MaxInputTokens:       minPositiveIntPtr(dst.MaxInputTokens, src.MaxInputTokens),
+		MaxOutputTokens:      minPositiveIntPtr(dst.MaxOutputTokens, src.MaxOutputTokens),
+		MaxTotalTokens:       minPositiveIntPtr(dst.MaxTotalTokens, src.MaxTotalTokens),
+		MaxModelCalls:        minPositiveIntPtr(dst.MaxModelCalls, src.MaxModelCalls),
+		ContextWindow:        minPositiveIntPtr(dst.ContextWindow, src.ContextWindow),
+		ReserveOutputTokens:  maxNonNilIntPtr(dst.ReserveOutputTokens, src.ReserveOutputTokens),
+		OutputTokenParameter: cloneStrPtr(firstNonNilString(dst.OutputTokenParameter, src.OutputTokenParameter)),
+		OnExceed:             stricterOnExceed(dst.OnExceed, src.OnExceed),
+		KeepRecentTurns:      minPositiveIntPtr(dst.KeepRecentTurns, src.KeepRecentTurns),
+		MaxToolResultChars:   minPositiveIntPtr(dst.MaxToolResultChars, src.MaxToolResultChars),
+		DryRun:               dst.DryRun && src.DryRun,
+		Enabled:              mergeTokenBoolPtr(dst.Enabled, src.Enabled),
+		Observe:              mergeTokenBoolPtr(dst.Observe, src.Observe),
+		Enforce:              mergeTokenBoolPtr(dst.Enforce, src.Enforce),
 	}
+}
+
+// mergeTokenBoolPtr keeps dst when set, otherwise falls back to src, cloning the result.
+func mergeTokenBoolPtr(dst, src *bool) *bool {
+	// An explicit agent value wins over the governance floor value.
+	if dst != nil {
+		return cloneTokenBoolPtr(dst)
+	}
+	// A floor-only control still applies when the agent left the field unset.
+	return cloneTokenBoolPtr(src)
+}
+
+// maxNonNilIntPtr returns the larger optional int so a merged reserve never becomes laxer.
+func maxNonNilIntPtr(a, b *int) *int {
+	if a == nil {
+		return cloneIntPtr(b)
+	}
+	if b == nil {
+		return cloneIntPtr(a)
+	}
+	// Reserve more output tokens when both sides set a value: the stricter bound wins.
+	if *b > *a {
+		return cloneIntPtr(b)
+	}
+	return cloneIntPtr(a)
+}
+
+// cloneTokenBoolPtr copies an optional boolean for governance-compressed token policies.
+func cloneTokenBoolPtr(v *bool) *bool {
+	if v == nil {
+		return nil
+	}
+	cp := *v
+	return &cp
+}
+
+// firstNonNilString returns a when non-nil, otherwise b.
+func firstNonNilString(a, b *string) *string {
+	if a != nil {
+		return a
+	}
+	return b
 }
 
 // stricterOnExceed picks the most restrictive token overflow action (error > truncate > compact > warn).

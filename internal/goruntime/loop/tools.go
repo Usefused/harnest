@@ -216,7 +216,7 @@ func validateBoundToolInput(binding ToolBinding, bound bool, args map[string]any
 	if !bound {
 		return ""
 	}
-	if err := validateToolInputSchema(binding.Schema.InputSchema, args); err != nil {
+	if err := ValidateToolInput(binding.Schema.InputSchema, args); err != nil {
 		return err.Error()
 	}
 	return ""
@@ -436,6 +436,10 @@ func checkStepToolVisibility(st *turnState, name string) string {
 	// Skip step visibility checks when no turnState is attached.
 	if st == nil {
 		return ""
+	}
+	// Never execute a recursive scheduling request, even if the model guessed the tool name.
+	if st.scheduled && name == contract.CronToolName {
+		return "scheduled turns cannot manage schedules"
 	}
 	// Reject explicitly hidden tools even if the model ignored schema filtering.
 	if st.stepHiddenTools[name] {

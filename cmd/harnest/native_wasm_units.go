@@ -157,9 +157,10 @@ func registerDescribedCron(doc *agentir.Document, cmd []string, mode string, def
 	spec := agentir.CronSpec{
 		Name:     desc.Name,
 		Schedule: desc.OptionString("schedule"),
-		Queue:    desc.OptionString("queue"),
-		Durable:  desc.OptionBool("durable"),
-		Runtime:  &rt,
+		Dynamic:  desc.OptionBool("dynamic"), AgentManaged: desc.OptionBool("agent_managed"),
+		Queue:   desc.OptionString("queue"),
+		Durable: desc.OptionBool("durable"),
+		Runtime: &rt,
 	}
 	if text := strings.TrimSpace(desc.Description); text != "" {
 		spec.Description = &text

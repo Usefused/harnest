@@ -248,7 +248,24 @@ func (r *Runtime) assemble(ctx context.Context, opts BuildOptions) error {
 	if err := r.selectEntrypoint(); err != nil {
 		return err
 	}
+	// Restored jobs may invoke the entrypoint, so start workers only after it exists.
+	if err := r.startScheduler(ctx); err != nil {
+		return err
+	}
 	return r.initServer(opts)
+}
+
+// startScheduler leaves builds without the work feature untouched.
+func (r *Runtime) startScheduler(ctx context.Context) error {
+	// Compile out the scheduler and its type references in minimal agents.
+	if !features.Work {
+		return nil
+	}
+	// Only a concrete live scheduler owns workers.
+	if scheduler, ok := r.Work.(*work.Scheduler); ok {
+		return scheduler.Start(ctx)
+	}
+	return nil
 }
 
 // initCoreSubsystems wires telemetry, security policies, skills, and sandboxes after storage and extensions are ready.
@@ -761,7 +778,7 @@ func (r *Runtime) initTools(ctx context.Context, opts BuildOptions) error {
 	return nil
 }
 
-// initTasksAndCrons resolves task/cron unit executors, registers specs on work.Scheduler, and starts workers.
+// initTasksAndCrons prepares the scheduler for startup after agent construction.
 func (r *Runtime) initTasksAndCrons(ctx context.Context, opts BuildOptions) error {
 	if !features.Work {
 		return nil
@@ -779,10 +796,7 @@ func (r *Runtime) initTasksAndCrons(ctx context.Context, opts BuildOptions) erro
 	if err := r.registerTasks(ctx, sched, opts); err != nil {
 		return err
 	}
-	if err := r.registerCrons(ctx, sched, opts); err != nil {
-		return err
-	}
-	return sched.Start(ctx)
+	return r.registerCrons(ctx, sched, opts)
 }
 
 // registerTasks resolves and registers every IR TaskSpec onto sched.
@@ -796,6 +810,8 @@ func (r *Runtime) registerTasks(ctx context.Context, sched *work.Scheduler, opts
 		if exec != nil {
 			r.Tasks[id] = exec
 		}
+		// Key direct schedules by the IR ID even when the display name differs.
+		sched.RegisterTarget(id, spec)
 		if err := sched.RegisterTask(spec); err != nil {
 			return fmt.Errorf("register task %q: %w", id, err)
 		}
@@ -816,6 +832,12 @@ func (r *Runtime) registerCrons(ctx context.Context, sched *work.Scheduler, opts
 				r.Crons[id] = exec
 			}
 		}
+		// Dynamic declarations are explicit targets, never fixed schedules.
+		if spec.Dynamic {
+			sched.RegisterTarget(id, r.cronTaskPolicy(spec))
+			continue
+		}
+		// Fixed schedules keep their original independent lifecycle.
 		if err := sched.RegisterCron(spec); err != nil {
 			return fmt.Errorf("register cron %q: %w", id, err)
 		}
@@ -825,6 +847,10 @@ func (r *Runtime) registerCrons(ctx context.Context, sched *work.Scheduler, opts
 
 // dispatchTask resolves a queued task or cron invocation to its backing ToolExecutor.
 func (r *Runtime) dispatchTask(ctx context.Context, effect contract.DeferTaskEffect) (any, error) {
+	// Private scheduled jobs recheck the deployed target and session before any work.
+	if effect.CronOwner != nil {
+		return r.runOwnedCron(ctx, effect)
+	}
 	exec := r.lookupTaskExecutor(effect.Task)
 	if exec == nil {
 		return nil, fmt.Errorf("no executor registered for task %q", effect.Task)
@@ -875,11 +901,13 @@ func lookupNamedExecutor(execs map[string]contract.ToolExecutor, specs map[strin
 
 // lookupCronExecutor matches a cron ID directly or falls back to matching CronSpec.Name.
 func lookupCronExecutor(execs map[string]contract.ToolExecutor, specs map[string]agentir.CronSpec, name string) contract.ToolExecutor {
-	if exec, ok := execs[name]; ok && exec != nil {
+	// Dynamic handlers require an authorized session and cannot be invoked as unscoped tasks.
+	if exec, ok := execs[name]; ok && exec != nil && !specs[name].Dynamic {
 		return exec
 	}
 	for id, spec := range specs {
-		if spec.Name == name && execs[id] != nil {
+		// Apply the same restriction to lookups by display name.
+		if !spec.Dynamic && spec.Name == name && execs[id] != nil {
 			return execs[id]
 		}
 	}
@@ -1108,7 +1136,8 @@ func (r *Runtime) buildAgentRecursive(id string, llmClient llm.Client, opts Buil
 		TokenPolicy:        convertTokenPolicy(spec.TokenPolicy),
 		Skills:             r.Skills,
 		SkillSelector:      r.agentSkillSelector(spec),
-		Tools:              r.collectAgentTools(spec, agentHooks),
+		Tools:              r.agentBindings(id, spec, agentHooks),
+		BindCronSession:    features.Work && r.hasDynamicCrons(),
 		GovernTools:        r.applyToolGovernanceToBindings,
 		Subagents:          subagents,
 		ResolveModelClient: r.buildModelClientResolver(baseModelCfg, opts.HTTPClient),
@@ -1271,9 +1300,10 @@ func (r *Runtime) initGraphs() error {
 			return fmt.Errorf("graph %q: %w", id, err)
 		}
 		eng, err := graph.NewEngine(graph.Config{
-			Spec:  spec,
-			Nodes: nodeRunnables,
-			Store: r.Store,
+			BindCronSession: features.Work && r.hasDynamicCrons(),
+			Spec:            spec,
+			Nodes:           nodeRunnables,
+			Store:           r.Store,
 		})
 		if err != nil {
 			return fmt.Errorf("graph %q: %w", id, err)

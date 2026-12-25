@@ -38,7 +38,8 @@ func (u *unitRunner) dispatchExtendedHostOp(pending *pendingUnitCall, op string,
 		return u.handleHostMemoryOp(pending, op, args)
 	case strings.HasPrefix(op, "skill."):
 		return u.handleHostSkillOp(pending, op, args)
-	case op == "mcp.call", op == "resource.get":
+	// Authorize task execution and schedule creation on the owning host.
+	case op == "mcp.call", op == "resource.get", op == "cron.create", op == "task.create", op == "task.run", op == "task.defer":
 		return u.handleHostForwardedOp(pending, op, args)
 	default:
 		return nil, "unavailable", fmt.Errorf("unsupported host operation %q", op)

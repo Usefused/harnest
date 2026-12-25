@@ -187,7 +187,7 @@ func (s *SQLiteStore) Inbox(ctx context.Context, q InboxQuery) (InboxPage, error
 	rows, err := s.db.QueryContext(
 		ctx,
 		`SELECT agent, audience, owner, response_id, vote_json, revision, reviewed, expires_at, updated_at
-		 FROM feedback_state WHERE vote_json IS NOT NULL`,
+		 FROM feedback_state`,
 	)
 	if err != nil {
 		return InboxPage{}, fmt.Errorf("sqlite inbox query: %w", err)
@@ -195,10 +195,15 @@ func (s *SQLiteStore) Inbox(ctx context.Context, q InboxQuery) (InboxPage, error
 	defer rows.Close()
 	now := s.nowUTC()
 	matched := make([]FeedbackState, 0)
+	eligible, positive, negative, pending := 0, 0, 0, 0
 	for rows.Next() {
 		st, err := scanFeedbackStateRows(rows)
 		if err != nil {
 			return InboxPage{}, err
+		}
+		// Cohort totals include vote-less registrations; page items still require a vote.
+		if matchesInboxCohort(st, q, now) {
+			eligible, positive, negative, pending = accumulateInboxCohort(eligible, positive, negative, pending, st)
 		}
 		if matchesInboxQuery(st, q, now, cursorTime, cursorID) {
 			matched = append(matched, st)
@@ -213,7 +218,9 @@ func (s *SQLiteStore) Inbox(ctx context.Context, q InboxQuery) (InboxPage, error
 		}
 		return matched[i].Key.ResponseID > matched[j].Key.ResponseID
 	})
-	return paginateInbox(matched, q.Limit), nil
+	page := paginateInbox(matched, q.Limit)
+	page.Eligible, page.Positive, page.Negative, page.Pending = eligible, positive, negative, pending
+	return page, nil
 }
 
 // Delete removes a feedback state entry explicitly from SQLite.

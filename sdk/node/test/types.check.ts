@@ -5,6 +5,21 @@ import { cron, HostError, s, task, tool, type Infer, type Resumption, type Sandb
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 const assert = <T extends true>(_: T) => {};
 
+// Registered definitions and inline functions are both valid scheduled targets.
+const scheduledTask = task({ description: "Scheduled.", run: () => null });
+tool({
+  description: "Create a job.",
+  async run(ctx) {
+    const created = await ctx.tasks.create({name: "report", target: scheduledTask, durable: true});
+    await ctx.cron.create({ name: "bound", schedule: "0 9 * * *", target: created });
+    await created.run();
+    await scheduledTask.run(ctx, {});
+    await ctx.cron.create({ name: "a", schedule: "0 9 * * *", target: scheduledTask });
+    await ctx.cron.create({ name: "b", schedule: "0 9 * * *", target: () => {} });
+    return null;
+  },
+});
+
 const shape = {
   ticket_id: s.string("Ticket"),
   amount_pence: s.integer("Pence").min(1),

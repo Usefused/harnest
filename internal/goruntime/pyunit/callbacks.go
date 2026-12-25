@@ -23,9 +23,16 @@ func WithCallMetadata(ctx context.Context, meta CallMetadata) context.Context {
 	return hostops.WithCallMetadata(ctx, meta)
 }
 
+// invokeCronCallback addresses the worker's private callback registry outside the tool catalogue.
+func (e *Executor) invokeCronCallback(ctx context.Context, call contract.ToolCallRequest) (contract.ToolCallResult, error) {
+	return e.InvokeRaw(ctx, contract.CronCallbackUnit, call.Input, call)
+}
+
 // dispatchReverseCall routes protocol v1 reverse ops to HarnessCallbacks via hostops.
 func (e *Executor) dispatchReverseCall(entry pendingCall, frame protocolFrame) map[string]any {
 	seq := frame.Call.Seq
+	// Python uses a persistent worker, so callbacks can return to this executor.
+	entry.call.CronWorker = e.invokeCronCallback
 	out, kind, msg := hostops.Dispatch(
 		entry.ctx,
 		e.cfg.Callbacks,

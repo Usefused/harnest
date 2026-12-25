@@ -237,7 +237,46 @@ func (s *PostgresFeedbackStore) Inbox(ctx context.Context, q InboxQuery) (InboxP
 	if err := rows.Err(); err != nil {
 		return InboxPage{}, err
 	}
-	return paginateInbox(items, limit), nil
+	rows.Close()
+	totalsSQL, totalsArgs := buildPostgresInboxTotalsSQL(s.queries.table, q)
+	var eligible, positive, negative, pending int
+	if err := conn.QueryRow(ctx, totalsSQL, totalsArgs...).Scan(&eligible, &positive, &negative, &pending); err != nil {
+		return InboxPage{}, fmt.Errorf("postgres inbox totals: %w", err)
+	}
+	page := paginateInbox(items, limit)
+	page.Eligible, page.Positive, page.Negative, page.Pending = eligible, positive, negative, pending
+	return page, nil
+}
+
+// buildPostgresInboxTotalsSQL constructs the cohort totals query: unexpired rows in
+// scope and window, counted regardless of vote presence or inbox metadata filters.
+func buildPostgresInboxTotalsSQL(table string, q InboxQuery) (string, []any) {
+	clauses := []string{"expires_at > NOW()"}
+	var args []any
+	if q.Agent != "" {
+		args = append(args, q.Agent)
+		clauses = append(clauses, fmt.Sprintf("agent = $%d", len(args)))
+	}
+	if q.Audience != "" {
+		args = append(args, q.Audience)
+		clauses = append(clauses, fmt.Sprintf("audience = $%d", len(args)))
+	}
+	if q.Since != nil {
+		args = append(args, q.Since.UTC())
+		clauses = append(clauses, fmt.Sprintf("updated_at >= $%d", len(args)))
+	}
+	if q.Until != nil {
+		args = append(args, q.Until.UTC())
+		clauses = append(clauses, fmt.Sprintf("updated_at <= $%d", len(args)))
+	}
+	return fmt.Sprintf(
+		`SELECT COUNT(*),
+			COUNT(*) FILTER (WHERE vote->>'rating' = 'positive'),
+			COUNT(*) FILTER (WHERE vote->>'rating' = 'negative'),
+			COUNT(*) FILTER (WHERE vote IS NOT NULL AND reviewed = false)
+		 FROM %s WHERE %s`,
+		table, strings.Join(clauses, " AND "),
+	), args
 }
 
 // Delete removes a feedback state row from PostgreSQL.

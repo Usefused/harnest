@@ -17,6 +17,7 @@ import (
 	"harnest.dev/harnest/internal/goruntime/llm"
 	"harnest.dev/harnest/internal/goruntime/loop"
 	"harnest.dev/harnest/internal/goruntime/store"
+	"harnest.dev/harnest/internal/goruntime/work"
 )
 
 type regressionModel struct{}
@@ -113,6 +114,42 @@ func regressionServer(t *testing.T, dir string) (*Server, *store.SQLiteStore, *a
 		t.Fatal(err)
 	}
 	return s, db, blobs
+}
+
+// TestDeleteSessionReclaimsPrivateCrons checks that paused schedules leave no stored prompts.
+func TestDeleteSessionReclaimsPrivateCrons(t *testing.T) {
+	dir := t.TempDir()
+	s, db, _ := regressionServer(t, dir)
+	defer db.Close()
+	ts, err := work.NewJSONFileTaskStore(filepath.Join(dir, "jobs.json"))
+	// Inspect a durable snapshot independently of the scheduler's public projection.
+	if err != nil {
+		t.Fatal(err)
+	}
+	scheduler := work.NewScheduler(work.Config{Store: ts})
+	defer scheduler.Close()
+	s.work = scheduler
+	regressionReq(t, s, "POST", "/sessions", `{"id":"private"}`, "application/json", 201)
+	rec, err := db.GetSession(context.Background(), "private")
+	// Require the same session lifetime seen by the server.
+	if err != nil || rec == nil {
+		t.Fatalf("missing session: %v", err)
+	}
+	owner := contract.CronOwner{UserID: rec.UserID, SessionID: rec.ID, CreatedAt: rec.CreatedAt, AgentID: "main"}
+	out, err := scheduler.ManageCron(owner, work.CronRequest{Action: "create", Target: "remind", Name: "private", Schedule: "* * * * *", Prompt: "sensitive"}, "")
+	// A dormant job cannot rely on a later execution to reclaim its input.
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scheduler.ManageCron(owner, work.CronRequest{Action: "pause", ID: out.(work.DynamicCronState).ID}, ""); err != nil {
+		t.Fatal(err)
+	}
+	regressionReq(t, s, "DELETE", "/sessions/private", "", "", 204)
+	snap, err := ts.Load()
+	// Check the on-disk snapshot, not just omission from a listing.
+	if err != nil || len(snap.DynamicCrons) != 0 {
+		t.Fatalf("session jobs survived deletion: %v", err)
+	}
 }
 
 // TestDeleteSessionReclaimsUploadsAcrossRestart compares deletion with and without a server restart.

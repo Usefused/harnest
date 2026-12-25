@@ -99,6 +99,7 @@ func (a *Agent) newTurnState(ctx context.Context, req contract.RunRequest, initi
 		principal:    req.Principal,
 		maxSteps:     effectiveMaxSteps(req, a.cfg.Agent),
 		maxTokens:    effectiveMaxTokens(req, a.cfg.Agent),
+		tokenState:   contract.NewTokenBudgetState(),
 		base:         initial.base,
 		start:        initial.start,
 		messages:     initial.promptHistory,
@@ -113,6 +114,11 @@ func (a *Agent) newTurnState(ctx context.Context, req contract.RunRequest, initi
 		baseInstr:    baseInstr,
 		tools:        buildActiveTools(a.cfg, req.Tools),
 		extraTools:   append([]contract.ToolSchema(nil), req.Tools...),
+	}
+	// Scheduled runs cannot recursively schedule work or wait for a live client.
+	if req.CronOwner != nil {
+		st.scheduled = true
+		st.tools = filterHiddenTools(st.tools, []string{contract.CronToolName})
 	}
 	st.emit = wrapEventEmitter(ctx, a.cfg, st, emit)
 	return st, nil
@@ -334,24 +340,17 @@ func (a *Agent) invokeLLM(ctx context.Context, st *turnState) (llm.StreamResult,
 	}
 	// Record effective model/provider identity for normalized RunResult.Metadata emission.
 	recordLastModelIdentity(st, modelCfg)
-	// Skip calling LLM.Stream when before_model supplied a ShortCircuitText or FinishResult completion.
-	if shortCircuit != nil {
-		// A governed short circuit must pass the same final hook as an ordinary answer.
-		if *shortCircuit != "" && !holdsAnswer(a.cfg.Hooks) {
-			emitEvent(st.emit, "text.delta", map[string]any{"text": *shortCircuit})
-		}
-		return llm.StreamResult{Text: *shortCircuit}, nil
+	if res, ok := a.shortCircuitResult(st, shortCircuit); ok {
+		return res, nil
 	}
 	if st.pendingFinish != nil {
 		return llm.StreamResult{Text: st.pendingFinish.Text}, nil
 	}
 	// Count selected CSV values in the prompt budget without storing them in the conversation.
+	policy := a.effectiveTokenPolicy(ctx)
+	callCtx := contract.WithTokenBudgetState(ctx, st.tokenState)
 	msgs := st.modelMessages(a.cfg)
-	msgs, tools, tokReport, err := applyTokenPolicy(ctx, a.cfg.TokenPolicy, msgs, tools, st.sessionID)
-	clampModelMaxOutputTokens(&modelCfg, a.cfg.TokenPolicy)
-	if a.cfg.TokenPolicy != nil {
-		emitEvent(st.emit, "token.report", tokenReportMap(tokReport))
-	}
+	msgs, tools, tokReport, err := a.preparePolicyCall(callCtx, st, policy, &modelCfg, msgs, tools)
 	if err != nil {
 		return llm.StreamResult{}, err
 	}
@@ -375,36 +374,82 @@ func (a *Agent) invokeLLM(ctx context.Context, st *turnState) (llm.StreamResult,
 	}, modelEvents(a.cfg.Hooks, st.emit))
 	// Custom clients can also echo request content. Sanitize before tracing or notifying hooks.
 	if err != nil {
-		err = llm.MediaSafeError(msgs, err)
-		span.RecordError(err)
-		_, _ = runTurnHook(spanCtx, a.cfg, st, contract.PhaseOnModelError, "", map[string]any{
-			"step":  st.step,
-			"model": modelCfg.Model,
-			"error": err.Error(),
-		})
-		return llm.StreamResult{}, err
+		return llm.StreamResult{}, a.handleStreamError(spanCtx, span, st, modelCfg, callCtx, policy, tokReport, msgs, err)
 	}
 	span.SetAttribute("input_tokens", res.Usage.InputTokens)
 	span.SetAttribute("output_tokens", res.Usage.OutputTokens)
 	span.SetAttribute("cached_tokens", res.Usage.CachedTokens)
 	// Report observed violations even when dry-run or warn mode permits completion.
-	if err := a.checkUsage(st, res.Usage, tokReport); err != nil {
+	if err := a.checkUsage(callCtx, st, res.Usage, tokReport, policy); err != nil {
 		return llm.StreamResult{}, err
 	}
 	return a.applyAfterModelHook(spanCtx, st, modelCfg.Model, res)
 }
 
+// shortCircuitResult returns a before_model short-circuit answer when one was supplied.
+func (a *Agent) shortCircuitResult(st *turnState, shortCircuit *string) (llm.StreamResult, bool) {
+	if shortCircuit == nil {
+		return llm.StreamResult{}, false
+	}
+	// A governed short circuit must pass the same final hook as an ordinary answer.
+	if *shortCircuit != "" && !holdsAnswer(a.cfg.Hooks) {
+		emitEvent(st.emit, "text.delta", map[string]any{"text": *shortCircuit})
+	}
+	return llm.StreamResult{Text: *shortCircuit}, true
+}
+
+// preparePolicyCall applies token policy reductions and emits token.report when observation is enabled.
+func (a *Agent) preparePolicyCall(callCtx context.Context, st *turnState, policy *contract.TokenPolicy, modelCfg *llm.ModelConfig, msgs []contract.Message, tools []contract.ToolSchema) ([]contract.Message, []contract.ToolSchema, contract.TokenReport, error) {
+	msgs, tools, report, err := applyTokenPolicyForAgent(callCtx, policy, msgs, tools, a.cfg.Agent.Name, st.sessionID)
+	clampModelMaxOutputTokens(modelCfg, policy)
+	if policy != nil && policy.ObservationEnabled() {
+		emitEvent(st.emit, "token.report", tokenReportMap(report))
+	}
+	return msgs, tools, report, err
+}
+
+// handleStreamError notifies token observers, sanitizes the stream error, and runs on_model_error.
+func (a *Agent) handleStreamError(spanCtx context.Context, span contract.TelemetrySpan, st *turnState, modelCfg llm.ModelConfig, callCtx context.Context, policy *contract.TokenPolicy, tokReport contract.TokenReport, msgs []contract.Message, err error) error {
+	errorReport := tokReport
+	errorReport.Phase = "error"
+	notifyTokenObserver(callCtx, policy, errorReport)
+	err = llm.MediaSafeError(msgs, err)
+	span.RecordError(err)
+	_, _ = runTurnHook(spanCtx, a.cfg, st, contract.PhaseOnModelError, "", map[string]any{
+		"step":  st.step,
+		"model": modelCfg.Model,
+		"error": err.Error(),
+	})
+	return err
+}
+
+// effectiveTokenPolicy resolves scoped overrides for this agent against its configured base policy.
+func (a *Agent) effectiveTokenPolicy(ctx context.Context) *contract.TokenPolicy {
+	// Native agents need a configured policy adapter before scoped overrides can activate one.
+	if a.cfg.TokenPolicy == nil {
+		return nil
+	}
+	return contract.ResolveTokenPolicy(ctx, a.cfg.TokenPolicy, a.cfg.Agent.Name)
+}
+
 // checkUsage evaluates actual model usage, including the cost of earlier steps and resumes.
-func (a *Agent) checkUsage(st *turnState, u llm.Usage, estimated contract.TokenReport) error {
-	report, err := checkTokenPolicyOutput(a.cfg.TokenPolicy, st.totalTokens+u.InputTokens, u.OutputTokens, st.sessionID, estimated)
+func (a *Agent) checkUsage(ctx context.Context, st *turnState, u llm.Usage, estimated contract.TokenReport, policy *contract.TokenPolicy) error {
+	report, err := checkTokenPolicyOutput(policy, st.totalTokens+u.InputTokens, u.OutputTokens, st.sessionID, estimated)
+	report.AgentName = firstNonEmpty(report.AgentName, a.cfg.Agent.Name)
+	report.Phase = "after"
+	report.InputTokens = u.InputTokens
+	report.OutputTokens = u.OutputTokens
+	report.TotalTokens = st.totalTokens + u.InputTokens + u.OutputTokens
+	report.CachedInputTokens = u.CachedTokens
 	// Only emit a second report if the provider's counts added a violation.
-	if len(report.Actions) > len(estimated.Actions) {
+	if policy != nil && policy.ObservationEnabled() && len(report.Actions) > len(estimated.Actions) {
 		data := tokenReportMap(report)
 		data["input_tokens"] = u.InputTokens
 		data["output_tokens"] = u.OutputTokens
 		data["total_tokens"] = st.totalTokens + u.InputTokens + u.OutputTokens
 		emitEvent(st.emit, "token.report", data)
 	}
+	notifyTokenObserver(ctx, policy, report)
 	return err
 }
 
@@ -800,10 +845,14 @@ func (a *Agent) revokeSessionCredentialsOnDone(ctx context.Context, sessionID st
 
 // suspendTurn checkpoints turn state and returns StatusSuspended with SuspendInfo.
 func (a *Agent) suspendTurn(ctx context.Context, st *turnState, info *contract.SuspendInfo, suspendReason string, midCallState map[string]any, subSuspend *subagentSuspendState, pendingCalls []llm.ToolCall, suspendIdx int, outs []toolOutcome) (contract.RunResult, error) {
+	// A background job must never replace a user's pending approval with an orphan checkpoint.
+	if st.scheduled {
+		return newFailedResult("scheduled_interaction", "scheduled turns cannot suspend", nil), nil
+	}
 	if suspendReason == "" {
 		suspendReason = info.Reason
 	}
-	cpMap := encodeCheckpointMap(st, suspendReason, info.Payload, midCallState, subSuspend, pendingCalls, suspendIdx, outs)
+	cpMap := encodeCheckpointMap(st, a.cfg.Agent.Name, suspendReason, info.Payload, midCallState, subSuspend, pendingCalls, suspendIdx, outs)
 	// Keep only the authorized ID. The original argument hash also binds the selection.
 	id, err := a.pendingCSV(ctx, pendingCalls, suspendIdx)
 	// A temporary file cannot survive asynchronous approval without persisting its bytes.
@@ -827,18 +876,23 @@ func (a *Agent) suspendTurn(ctx context.Context, st *turnState, info *contract.S
 }
 
 // encodeCheckpointMap serializes turn-loop continuation state into an opaque JSON map.
-func encodeCheckpointMap(st *turnState, suspendReason string, suspendPayload, midCallState map[string]any, subSuspend *subagentSuspendState, pendingCalls []llm.ToolCall, suspendIdx int, outs []toolOutcome) map[string]any {
+func encodeCheckpointMap(st *turnState, agentName, suspendReason string, suspendPayload, midCallState map[string]any, subSuspend *subagentSuspendState, pendingCalls []llm.ToolCall, suspendIdx int, outs []toolOutcome) map[string]any {
 	loaded := make([]string, 0, len(st.loadedSkills))
 	for name := range st.loadedSkills {
 		loaded = append(loaded, name)
 	}
 	argHash, _ := suspendPayload["argument_hash"].(string)
+	modelCalls := 0
+	if st.tokenState != nil {
+		modelCalls = st.tokenState.Calls(agentName)
+	}
 	cp := checkpointState{
 		RunID:            st.runID,
 		SessionID:        st.sessionID,
 		UserID:           st.principal.UserID,
 		SuspendReason:    suspendReason,
 		Step:             st.step,
+		ModelCalls:       modelCalls,
 		MaxSteps:         st.maxSteps,
 		MaxTokens:        st.maxTokens,
 		TotalTokens:      st.totalTokens,
@@ -964,6 +1018,8 @@ func (a *Agent) restoreTurnState(ctx context.Context, cp checkpointState, req co
 	principal := req.Principal
 	principal.UserID = firstNonEmpty(req.Principal.UserID, cp.UserID)
 	sessionID := firstNonEmpty(req.SessionID, cp.SessionID)
+	tokenState := contract.NewTokenBudgetState()
+	tokenState.SetCalls(a.cfg.Agent.Name, cp.ModelCalls)
 	st := &turnState{
 		runID:       firstNonEmpty(req.RunID, cp.RunID),
 		sessionID:   sessionID,
@@ -973,6 +1029,7 @@ func (a *Agent) restoreTurnState(ctx context.Context, cp checkpointState, req co
 		step:        cp.Step,
 		maxSteps:    maxSteps,
 		maxTokens:   maxTokens,
+		tokenState:  tokenState,
 		totalTokens: cp.TotalTokens,
 		inputTokens: cp.InputTokens,
 		// Checkpoints created by older versions may include media in either window.

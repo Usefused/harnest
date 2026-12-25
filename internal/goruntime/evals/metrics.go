@@ -75,6 +75,42 @@ type Judgment struct {
 	Details   map[string]any `json:"details,omitempty"`
 }
 
+// MetricKind discriminates a Metric's scorer implementation.
+type MetricKind string
+
+const (
+	// MetricKindFunc marks a Metric backed by a plain MetricFunc scorer.
+	MetricKindFunc MetricKind = "func"
+	// MetricKindJudge marks a Metric backed by a Judge with an optional pass threshold.
+	MetricKindJudge MetricKind = "judge"
+)
+
+// Metric is an authored, named evaluation metric. It reconciles the existing
+// MetricRegistry.Register (func) and RegisterJudge (judge) entry points into a
+// single declarative authoring type analogous to Python's Metric.
+type Metric struct {
+	Name      string
+	Kind      MetricKind
+	Func      MetricFunc
+	Judge     Judge
+	Threshold *float64
+	Version   string
+}
+
+// MetricFromJudge authors a Metric from a named bound Judge and optional pass
+// threshold, analogous to Python's Metric.from_judge. name supplies the judge's
+// authored metric name because Go's Judge interface carries no name or version
+// of its own.
+func MetricFromJudge(name string, judge Judge, threshold *float64) Metric {
+	return Metric{
+		Name:      name,
+		Kind:      MetricKindJudge,
+		Judge:     judge,
+		Threshold: threshold,
+		Version:   "1",
+	}
+}
+
 // MetricRegistry stores named custom metrics alongside built-in deterministic scorers.
 type MetricRegistry struct {
 	mu      sync.RWMutex
@@ -138,6 +174,33 @@ func (r *MetricRegistry) RegisterJudge(name string, judge Judge, threshold float
 		}
 		return MetricScore{MetricName: name, EvalStatus: status, Score: &score, Threshold: &thr, Details: details}, nil
 	})
+}
+
+// RegisterMetric registers an authored Metric, dispatching to func or judge scoring.
+// A nil judge threshold defaults to 0.8, matching the rubric metric convention.
+func (r *MetricRegistry) RegisterMetric(m Metric) error {
+	key := strings.TrimSpace(m.Name)
+	if key == "" {
+		return fmt.Errorf("metric name is required")
+	}
+	switch m.Kind {
+	case MetricKindFunc:
+		if m.Func == nil {
+			return fmt.Errorf("metric func must be non-nil")
+		}
+		return r.Register(key, m.Func)
+	case MetricKindJudge:
+		if m.Judge == nil {
+			return fmt.Errorf("metric judge must be non-nil")
+		}
+		thr := 0.8
+		if m.Threshold != nil {
+			thr = *m.Threshold
+		}
+		return r.RegisterJudge(key, m.Judge, thr)
+	default:
+		return fmt.Errorf("unknown metric kind %q", m.Kind)
+	}
 }
 
 // Get retrieves a registered metric function by name.

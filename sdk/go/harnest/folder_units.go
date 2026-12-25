@@ -13,6 +13,15 @@ import (
 // Ctx carries per-call identity, deadlines, sandboxes, task deferral, approvals, state, and UI events for Go tools, tasks, crons, and hooks.
 type Ctx = unit.Ctx
 
+// TaskRequest binds an invocation without enqueueing it.
+type TaskRequest = unit.TaskRequest
+
+// TaskHandle can be used directly as a CronRequest target.
+type TaskHandle = unit.TaskHandle
+
+// CronRequest describes a session-scoped schedule created from a tool via Ctx.CronCreate.
+type CronRequest = unit.CronRequest
+
 // ToolContext aliases Ctx to mirror Python's harnest.ToolContext naming.
 type ToolContext = unit.Ctx
 
@@ -144,6 +153,16 @@ func NewCronTask(schedule, taskName string) *CronDef {
 		queue:      "default",
 		maxRetries: 3,
 	}
+}
+
+// NewDynamicCronTask allows tools to schedule a registered task under this target.
+func NewDynamicCronTask(taskName string) *CronDef {
+	return &CronDef{dynamic: true, taskName: strings.TrimSpace(taskName)}
+}
+
+// NewAgentTurnCron allows tools to schedule a future prompt in the originating session.
+func NewAgentTurnCron() *CronDef {
+	return &CronDef{dynamic: true, agentTurn: true}
 }
 
 // HookUnitDef declares a private host-invoked hook unit (`hooks/<name>.go`).

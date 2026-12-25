@@ -295,7 +295,10 @@ func (b *Bridge) handleReverseCallbackRequest(w http.ResponseWriter, r *http.Req
 		writeJSONReply(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	// Bind live callbacks to the authenticated app bridge without accepting a worker address from the unit.
+	callback := &toolProxy{bridge: b, symbol: contract.CronCallbackUnit}
 	active := contract.ToolCallRequest{
+		CronWorker:   callback.Execute,
 		InvocationID: payload.InvocationID,
 		CallID:       payload.CallID,
 		SessionID:    payload.SessionID,

@@ -99,16 +99,16 @@ func (j *JudgeFunc) Name() string { return j.name }
 // Evaluate reserves a daily budget slot (when configured) and invokes the underlying function.
 func (j *JudgeFunc) Evaluate(ctx context.Context, input any) (JudgeVerdict, error) {
 	if j == nil || j.fn == nil {
-		return JudgeVerdict{}, errors.New("judge function is nil")
+		return JudgeVerdict{}, judgeConfigError("", "judge function is nil")
 	}
 	if err := j.budget.Reserve(); err != nil {
-		return JudgeVerdict{}, err
+		return JudgeVerdict{}, wrapJudgeError(j.name, err)
 	}
 	verdict, err := j.fn(ctx, input)
 	if verdict.Name == "" {
 		verdict.Name = j.name
 	}
-	return verdict, err
+	return verdict, wrapJudgeError(j.name, classifyDecisionError(ctx, j.name, err))
 }
 
 // BoundJudge binds a Judge to fixed input transformation and timeout policy.
@@ -134,7 +134,7 @@ func (b *BoundJudge) Name() string {
 // Evaluate applies input preparation and timeout before delegating to the wrapped Judge.
 func (b *BoundJudge) Evaluate(ctx context.Context, input any) (JudgeVerdict, error) {
 	if b == nil || b.judge == nil {
-		return JudgeVerdict{}, errors.New("bound judge is nil")
+		return JudgeVerdict{}, judgeConfigError("", "bound judge is nil")
 	}
 	callCtx, cancel := withOptionalDeadline(ctx, b.timeout)
 	defer cancel()
@@ -142,7 +142,12 @@ func (b *BoundJudge) Evaluate(ctx context.Context, input any) (JudgeVerdict, err
 	if b.prepare != nil {
 		payload = b.prepare(input)
 	}
-	return b.judge.Evaluate(callCtx, payload)
+	verdict, err := b.judge.Evaluate(callCtx, payload)
+	if err != nil {
+		name := b.Name()
+		return verdict, wrapJudgeError(name, classifyDecisionError(callCtx, name, err))
+	}
+	return verdict, nil
 }
 
 // DecisionJudge implements Judge on top of a contract.DecisionProvider and DailyBudget.
@@ -172,16 +177,16 @@ func (d *DecisionJudge) Name() string { return d.name }
 // Evaluate reserves a UTC daily call budget slot, invokes the provider, and normalizes the verdict.
 func (d *DecisionJudge) Evaluate(ctx context.Context, input any) (JudgeVerdict, error) {
 	if d == nil || d.provider == nil {
-		return JudgeVerdict{}, errors.New("decision judge provider is nil")
+		return JudgeVerdict{}, judgeConfigError("", "decision judge provider is nil")
 	}
 	if err := d.budget.Reserve(); err != nil {
-		return JudgeVerdict{}, err
+		return JudgeVerdict{}, wrapJudgeError(d.name, err)
 	}
 	req := d.request
 	req.Input = input
 	res, err := d.provider.Decide(ctx, req)
 	if err != nil {
-		return JudgeVerdict{}, err
+		return JudgeVerdict{}, judgeDecisionCallError(ctx, d.name, err)
 	}
 	return buildDecisionVerdict(d.name, res, d.threshold), nil
 }

@@ -176,6 +176,8 @@ def _extract_options(kind: str, meta: dict[str, Any]) -> dict[str, Any]:
         "queue",
         "max_retries",
         "schedule",
+        "dynamic",
+        "agent_managed",
         "approval",
         "on_deny",
         "client_tool",

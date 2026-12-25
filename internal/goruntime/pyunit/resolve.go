@@ -35,17 +35,19 @@ func ResolvePython(spec agentir.PythonRuntimeSpec, baseDir string) (string, erro
 
 // resolveHostPython checks HARNEST_PYTHON, local .venv interpreters, and PATH python binaries.
 func resolveHostPython(baseDir string) (string, error) {
-	// Honor explicit HARNEST_PYTHON override first when executable.
+	// Resolve before the subprocess changes into the compiled agent's directory.
 	if override := os.Getenv("HARNEST_PYTHON"); override != "" {
+		// Preserve the virtualenv symlink when locating an explicitly configured interpreter.
 		if isExecutable(override) {
-			return override, nil
+			return filepath.Abs(override)
 		}
 		return "", fmt.Errorf("HARNEST_PYTHON %q is not an executable file", override)
 	}
 	// Check local virtualenvs under baseDir and the current working directory.
 	for _, candidate := range venvCandidates(baseDir) {
+		// Pin the selected environment even when discovery used the caller's relative .venv path.
 		if isExecutable(candidate) {
-			return candidate, nil
+			return filepath.Abs(candidate)
 		}
 	}
 	return lookupSystemPython()

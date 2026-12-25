@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -36,6 +37,8 @@ type queuedJob struct {
 	maxRetries    int
 	timeout       time.Duration
 	dynamicCronID string
+	manualTaskID  string
+	done          chan taskCompletion
 }
 
 // registeredCron pairs an IR CronSpec with its parsed UTC CronSchedule and last fired minute bucket.
@@ -50,7 +53,10 @@ type Scheduler struct {
 	mu           sync.RWMutex
 	cfg          Config
 	tasks        map[string]agentir.TaskSpec
+	targets      map[string]agentir.TaskSpec
 	crons        map[string]*registeredCron
+	restoredRuns []DynamicTask
+	dynamicTasks map[string]DynamicTask
 	dynamicCrons map[string]*dynamicCronEntry
 	results      map[string]contract.TaskResult
 	jobCancels   map[string]context.CancelFunc
@@ -63,6 +69,7 @@ type Scheduler struct {
 	stopCron     context.CancelFunc
 	wg           sync.WaitGroup
 	drainWG      sync.WaitGroup
+	admissionWG  sync.WaitGroup
 	delayedWG    sync.WaitGroup
 	lifecycleMu  sync.Mutex
 }
@@ -73,7 +80,9 @@ func NewScheduler(cfg Config) *Scheduler {
 	return &Scheduler{
 		cfg:          cfg,
 		tasks:        make(map[string]agentir.TaskSpec),
+		targets:      make(map[string]agentir.TaskSpec),
 		crons:        make(map[string]*registeredCron),
+		dynamicTasks: make(map[string]DynamicTask),
 		dynamicCrons: make(map[string]*dynamicCronEntry),
 		results:      make(map[string]contract.TaskResult),
 		jobCancels:   make(map[string]context.CancelFunc),
@@ -118,6 +127,13 @@ func (s *Scheduler) RegisterTask(spec agentir.TaskSpec) error {
 	return nil
 }
 
+// RegisterTarget keeps dynamic retry and timeout policy separate from public task names.
+func (s *Scheduler) RegisterTarget(id string, policy agentir.TaskSpec) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.targets[id] = policy
+}
+
 // RegisterCron parses and registers an IR CronSpec for UTC scheduling.
 func (s *Scheduler) RegisterCron(spec agentir.CronSpec) error {
 	if strings.TrimSpace(spec.Name) == "" {
@@ -143,9 +159,11 @@ func (s *Scheduler) Start(ctx context.Context) error {
 	if s.started {
 		return nil
 	}
+	// A failed restore must not silently overwrite existing jobs with an empty snapshot.
+	if err := s.restoreFromStore(ctx); err != nil {
+		return err
+	}
 	s.started = true
-	// Restore persisted tasks, results, dynamic crons, and delayed jobs before starting the cron loop.
-	s.restoreFromStore(ctx)
 	// Seed uninitialized crons to the current minute bucket so live startup waits for the next cron boundary.
 	s.markStartupMinute(s.cfg.Now())
 	cronCtx, cancel := context.WithCancel(ctx)
@@ -190,6 +208,8 @@ func (s *Scheduler) Close() error {
 		cancel()
 	}
 	s.delayedWG.Wait()
+	// Wait for senders admitted before closure before closing their channels.
+	s.admissionWG.Wait()
 	s.mu.Lock()
 	for _, ch := range s.queues {
 		close(ch)
@@ -197,7 +217,25 @@ func (s *Scheduler) Close() error {
 	s.mu.Unlock()
 	s.drainWG.Wait()
 	s.wg.Wait()
+	// Drop any outstanding closures before shutting down the owning Unit executors.
+	s.releaseCallbacks()
 	return nil
+}
+
+// releaseCallbacks detaches live callbacks without changing any persisted schedules.
+func (s *Scheduler) releaseCallbacks() {
+	removed := make(map[string]*dynamicCronEntry)
+	s.mu.Lock()
+	for id, entry := range s.dynamicCrons {
+		// Only ephemeral jobs need worker cleanup.
+		if entry.state.Ephemeral {
+			removed[id] = entry
+			delete(s.dynamicCrons, id)
+		}
+	}
+	tasks, _ := s.detachTasksLocked(nil)
+	s.mu.Unlock()
+	releaseCronCallbacks(removed, tasks)
 }
 
 // CancelTask cancels a queued, delayed, or actively running job via context cancellation.
@@ -245,6 +283,10 @@ func (s *Scheduler) enqueueWithCron(ctx context.Context, effect contract.DeferTa
 
 	job := s.buildQueuedJob(effect)
 	job.dynamicCronID = dynamicCronID
+	// Private invocations have an independent correlation ID for hooks and session commits.
+	if effect.CronOwner != nil && effect.RunID == "" {
+		job.effect.RunID = "cron_" + job.id
+	}
 	s.recordInitialResult(job)
 	if effect.Delay > 0 {
 		s.scheduleDelayed(ctx, job, effect.Delay)
@@ -259,11 +301,20 @@ func (s *Scheduler) enqueueWithCron(ctx context.Context, effect contract.DeferTa
 // buildQueuedJob resolves queue name, retry count, and timeout from any matching TaskSpec.
 func (s *Scheduler) buildQueuedJob(effect contract.DeferTaskEffect) queuedJob {
 	s.mu.RLock()
-	spec, hasSpec := s.tasks[effect.Task]
+	spec := s.tasks[effect.Task]
+	// Dynamic aliases must never inherit an unrelated task's execution policy.
+	if effect.CronOwner != nil {
+		spec = s.targets[effect.Task]
+		// A bound task may explicitly override the handler's retry budget, including zero.
+		if effect.TaskRetries != nil {
+			spec.MaxRetries = effect.TaskRetries
+		}
+	}
 	s.mu.RUnlock()
 
 	queue := strings.TrimSpace(effect.Queue)
-	if queue == "" && hasSpec {
+	// Use the declared task queue when callers omit it.
+	if queue == "" {
 		queue = strings.TrimSpace(spec.Queue)
 	}
 	if queue == "" {
@@ -274,10 +325,12 @@ func (s *Scheduler) buildQueuedJob(effect contract.DeferTaskEffect) queuedJob {
 		id:     newTaskID(),
 		effect: effect,
 	}
-	if hasSpec && spec.MaxRetries != nil && *spec.MaxRetries > 0 {
+	// Missing registrations have the zero-value policy.
+	if spec.MaxRetries != nil && *spec.MaxRetries > 0 {
 		job.maxRetries = *spec.MaxRetries
 	}
-	if hasSpec && spec.TimeoutSeconds != nil && *spec.TimeoutSeconds > 0 {
+	// Apply a positive configured timeout only.
+	if spec.TimeoutSeconds != nil && *spec.TimeoutSeconds > 0 {
 		job.timeout = time.Duration(*spec.TimeoutSeconds) * time.Second
 	}
 	return job
@@ -330,12 +383,12 @@ func (s *Scheduler) clearDelayedJob(taskID string) {
 }
 
 // persistLocked writes a consistent SchedulerSnapshot when a TaskStore is configured. Caller must hold s.mu.
-func (s *Scheduler) persistLocked() {
+func (s *Scheduler) persistLocked() error {
+	// A scheduler without a store commits only in memory.
 	if s.cfg.Store == nil {
-		return
+		return nil
 	}
-	snap := s.snapshotLocked()
-	_ = s.cfg.Store.Save(snap)
+	return s.cfg.Store.Save(s.snapshotLocked())
 }
 
 // snapshotLocked clones order, results, delayed jobs, and dynamic crons for persistence. Caller must hold s.mu.
@@ -350,24 +403,31 @@ func (s *Scheduler) snapshotLocked() SchedulerSnapshot {
 	}
 	dyn := make([]DynamicCronState, 0, len(s.dynamicCrons))
 	for _, entry := range s.dynamicCrons {
+		// Never save a live closure or a reference to a memory-only task.
+		if entry.state.Ephemeral {
+			continue
+		}
 		dyn = append(dyn, cloneDynamicCronState(entry.state))
 	}
 	return SchedulerSnapshot{
 		Order:        append([]string(nil), s.order...),
 		Results:      results,
 		Delayed:      delayed,
+		DynamicTasks: s.taskSnapshotLocked(),
 		DynamicCrons: dyn,
 	}
 }
 
 // restoreFromStore reloads persisted results, dynamic crons, and pending delayed jobs on Start.
-func (s *Scheduler) restoreFromStore(ctx context.Context) {
+func (s *Scheduler) restoreFromStore(ctx context.Context) error {
+	// Memory-only schedulers have no state to restore.
 	if s.cfg.Store == nil {
-		return
+		return nil
 	}
 	snap, err := s.cfg.Store.Load()
+	// Leave the scheduler stopped so the store can be repaired before retry.
 	if err != nil {
-		return
+		return fmt.Errorf("restore work scheduler: %w", err)
 	}
 	var toReschedule []PersistedDelayedJob
 	s.mu.Lock()
@@ -378,6 +438,16 @@ func (s *Scheduler) restoreFromStore(ctx context.Context) {
 	}
 	for id, res := range snap.Results {
 		s.results[id] = res
+	}
+	// Restore immutable definitions before their schedules can be dispatched.
+	for _, task := range snap.DynamicTasks {
+		task.Owner.CreatedAt = task.Owner.CreatedAt.UTC()
+		s.dynamicTasks[task.ID] = task
+		// Newly created handles have no pending work and must not run at startup.
+		if len(task.Pending) > 0 {
+			task.Pending = append([]string(nil), task.Pending...)
+			s.restoredRuns = append(s.restoredRuns, task)
+		}
 	}
 	for _, ds := range snap.DynamicCrons {
 		if sched, parseErr := ParseCron(ds.Schedule); parseErr == nil {
@@ -391,6 +461,7 @@ func (s *Scheduler) restoreFromStore(ctx context.Context) {
 	toReschedule = append(toReschedule, snap.Delayed...)
 	s.mu.Unlock()
 	s.rescheduleRestoredDelayed(ctx, toReschedule)
+	return nil
 }
 
 // rescheduleRestoredDelayed re-arms persisted delayed timers using their remaining wall-clock duration.
@@ -452,6 +523,9 @@ func (s *Scheduler) pushToQueue(ctx context.Context, job queuedJob) error {
 	}
 	s.mu.Lock()
 	ch := s.ensureQueueLocked(job.effect.Queue)
+	// Reserve this send while the lifecycle lock still excludes shutdown.
+	s.admissionWG.Add(1)
+	defer s.admissionWG.Done()
 	s.mu.Unlock()
 	s.lifecycleMu.Unlock()
 
@@ -501,6 +575,7 @@ func (s *Scheduler) executeWithRetry(job queuedJob) {
 		if err == nil {
 			s.updateResult(job.id, "done", out, "", attempt)
 			s.recordDynamicCronOutcome(job.dynamicCronID, nil)
+			s.completeTask(job, out, nil)
 			return
 		}
 		if s.isJobCanceled(job.id) || jobCtx.Err() != nil {
@@ -508,6 +583,10 @@ func (s *Scheduler) executeWithRetry(job queuedJob) {
 			return
 		}
 		lastErr = err
+		// A retired session is permanent and cannot be fixed by retrying.
+		if errors.Is(err, ErrCronOwnerGone) {
+			break
+		}
 		if attempt < totalAttempts && !sleepWithCancel(jobCtx, s.cfg.BaseBackoff<<(attempt-1)) {
 			s.updateResult(job.id, "canceled", nil, context.Canceled.Error(), attempt)
 			return
@@ -520,10 +599,11 @@ func (s *Scheduler) executeWithRetry(job queuedJob) {
 func (s *Scheduler) markJobRunning(taskID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.canceledJobs[taskID] {
+	rec, visible := s.results[taskID]
+	// Private jobs publish counters on their owned schedule only.
+	if !visible || s.canceledJobs[taskID] {
 		return
 	}
-	rec := s.results[taskID]
 	rec.Status = "running"
 	s.results[taskID] = rec
 }
@@ -536,6 +616,7 @@ func (s *Scheduler) finishFailedJob(job queuedJob, lastErr error, attempts int) 
 	}
 	s.updateResult(job.id, "failed", nil, errMsg, attempts)
 	s.recordDynamicCronOutcome(job.dynamicCronID, lastErr)
+	s.completeTask(job, nil, lastErr)
 }
 
 // sleepWithCancel sleeps for delay unless ctx cancels first, returning true if the full delay elapsed.
@@ -567,6 +648,7 @@ func (s *Scheduler) invokeHandler(parent context.Context, job queuedJob) (any, e
 // runCronLoop ticks periodically and fires matching UTC cron entries at most once per minute.
 func (s *Scheduler) runCronLoop(ctx context.Context) {
 	defer s.wg.Done()
+	s.resumeTaskRuns(ctx)
 	ticker := time.NewTicker(s.cfg.CronTick)
 	defer ticker.Stop()
 	for {
@@ -626,20 +708,39 @@ func (s *Scheduler) fireStaticCron(ctx context.Context, spec agentir.CronSpec, u
 }
 
 // fireDynamicCron enqueues a single dynamic cron occurrence linked to its run/failure tracker.
-func (s *Scheduler) fireDynamicCron(ctx context.Context, spec DynamicCronSpec, utc time.Time) bool {
+func (s *Scheduler) fireDynamicCron(ctx context.Context, spec DynamicCronState, utc time.Time) bool {
 	taskName := spec.Task
 	if strings.TrimSpace(taskName) == "" {
 		taskName = spec.Name
 	}
 	input := cloneWorkMap(spec.Input)
-	input["cron"] = spec.ID
-	input["triggered_at"] = utc.Format(time.RFC3339)
-	_, err := s.enqueueWithCron(ctx, contract.DeferTaskEffect{
-		Task:  taskName,
-		Queue: spec.Queue,
-		Input: input,
-	}, spec.ID)
+	// Keep the administrative payload format separate from private job arguments.
+	if spec.Owner == nil {
+		input["cron"] = spec.ID
+		input["triggered_at"] = utc.Format(time.RFC3339)
+	}
+	// A bound task uses the exact same execution path as handle.run().
+	if spec.TaskID != "" {
+		return s.fireBoundTask(ctx, spec)
+	}
+	_, err := s.enqueueWithCron(ctx, contract.DeferTaskEffect{Task: taskName, Queue: spec.Queue, Input: input, CronOwner: spec.Owner, CronCallback: spec.callback, CallID: spec.ID}, spec.ID)
 	return err == nil
+}
+
+// fireBoundTask admits a cron occurrence only against its original task definition.
+func (s *Scheduler) fireBoundTask(ctx context.Context, spec DynamicCronState) bool {
+	task, err := s.resolveTask(spec.Owner, spec.TaskID)
+	// Stale bindings must never fall through to an unrelated deployed unit.
+	if err != nil || task.Target != spec.Task {
+		s.recordDynamicCronOutcome(spec.ID, ErrCronOwnerGone)
+		return false
+	}
+	// Preserve an unfinished durable occurrence when queue admission is interrupted.
+	if err := s.enqueueTask(ctx, task, spec.PendingRunID, spec.ID, nil); err != nil {
+		s.retryPending(spec.ID)
+		return false
+	}
+	return true
 }
 
 // ListTasks returns a snapshot of queued and completed TaskResults in enqueue order.
@@ -669,6 +770,14 @@ func (s *Scheduler) ListCrons(_ context.Context) []string {
 func (s *Scheduler) recordInitialResult(job queuedJob) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Never publish private task or conversation results through the global work listing.
+	if job.effect.CronOwner != nil {
+		// Only named jobs have run counters in the durable snapshot.
+		if job.effect.CronCallback == nil {
+			s.persistLocked()
+		}
+		return
+	}
 	s.order = append(s.order, job.id)
 	s.results[job.id] = contract.TaskResult{
 		TaskID: job.id,
@@ -683,7 +792,11 @@ func (s *Scheduler) recordInitialResult(job queuedJob) {
 func (s *Scheduler) updateResult(taskID, status string, output any, errMsg string, attempts int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rec := s.results[taskID]
+	rec, visible := s.results[taskID]
+	// An owner-scoped run has no public result record.
+	if !visible {
+		return
+	}
 	rec.Status = status
 	rec.Output = output
 	rec.Error = errMsg

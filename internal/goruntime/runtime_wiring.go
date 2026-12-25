@@ -356,12 +356,35 @@ func convertTokenPolicy(spec *agentir.TokenPolicySpec) *contract.TokenPolicy {
 	applyPositiveInt(&out.MaxOutputTokens, spec.MaxOutputTokens)
 	// Preserve MaxTotalTokens independently so input+output sum is enforced separately from MaxInputTokens.
 	applyPositiveInt(&out.MaxTotalTokens, spec.MaxTotalTokens)
+	applyPositiveInt(&out.MaxModelCalls, spec.MaxModelCalls)
+	applyPositiveInt(&out.ContextWindow, spec.ContextWindow)
+	// A zero reserve is valid (no reservation); IR validation already rejects negatives.
+	if spec.ReserveOutputTokens != nil && *spec.ReserveOutputTokens >= 0 {
+		out.ReserveOutputTokens = *spec.ReserveOutputTokens
+	}
+	// Normalize the parameter name so the loop matches provider wire options consistently.
+	if spec.OutputTokenParameter != nil {
+		out.OutputTokenParameter = strings.ToLower(strings.TrimSpace(*spec.OutputTokenParameter))
+	}
 	applyPositiveInt(&out.KeepRecentTurns, spec.KeepRecentTurns)
 	applyPositiveInt(&out.MaxToolResultChars, spec.MaxToolResultChars)
 	if spec.OnExceed != nil {
 		out.OnExceed = strings.ToLower(strings.TrimSpace(*spec.OnExceed))
 	}
+	out.Enabled = cloneBoolPtr(spec.Enabled)
+	out.Observe = cloneBoolPtr(spec.Observe)
+	out.Enforce = cloneBoolPtr(spec.Enforce)
 	return out
+}
+
+// cloneBoolPtr copies an optional boolean so IR snapshots and runtime policies never share pointers.
+func cloneBoolPtr(src *bool) *bool {
+	// Preserve nil so an unset control keeps its default semantics.
+	if src == nil {
+		return nil
+	}
+	v := *src
+	return &v
 }
 
 // applyPositiveInt copies src into dst when src points to a strictly positive integer.

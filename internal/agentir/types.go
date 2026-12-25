@@ -344,13 +344,20 @@ type SkillSelectionSpec struct {
 
 // TokenPolicySpec constrains per-agent token budgets and overflow handling.
 type TokenPolicySpec struct {
-	MaxInputTokens     *int    `json:"maxInputTokens,omitempty" yaml:"maxInputTokens,omitempty"`
-	MaxOutputTokens    *int    `json:"maxOutputTokens,omitempty" yaml:"maxOutputTokens,omitempty"`
-	MaxTotalTokens     *int    `json:"maxTotalTokens,omitempty" yaml:"maxTotalTokens,omitempty"`
-	OnExceed           *string `json:"onExceed,omitempty" yaml:"onExceed,omitempty"`
-	KeepRecentTurns    *int    `json:"keepRecentTurns,omitempty" yaml:"keepRecentTurns,omitempty"`
-	MaxToolResultChars *int    `json:"maxToolResultChars,omitempty" yaml:"maxToolResultChars,omitempty"`
-	DryRun             bool    `json:"dryRun,omitempty" yaml:"dryRun,omitempty"`
+	MaxInputTokens       *int    `json:"maxInputTokens,omitempty" yaml:"maxInputTokens,omitempty"`
+	MaxOutputTokens      *int    `json:"maxOutputTokens,omitempty" yaml:"maxOutputTokens,omitempty"`
+	MaxTotalTokens       *int    `json:"maxTotalTokens,omitempty" yaml:"maxTotalTokens,omitempty"`
+	MaxModelCalls        *int    `json:"maxModelCalls,omitempty" yaml:"maxModelCalls,omitempty"`
+	ContextWindow        *int    `json:"contextWindow,omitempty" yaml:"contextWindow,omitempty"`
+	ReserveOutputTokens  *int    `json:"reserveOutputTokens,omitempty" yaml:"reserveOutputTokens,omitempty"`
+	OutputTokenParameter *string `json:"outputTokenParameter,omitempty" yaml:"outputTokenParameter,omitempty"`
+	OnExceed             *string `json:"onExceed,omitempty" yaml:"onExceed,omitempty"`
+	KeepRecentTurns      *int    `json:"keepRecentTurns,omitempty" yaml:"keepRecentTurns,omitempty"`
+	MaxToolResultChars   *int    `json:"maxToolResultChars,omitempty" yaml:"maxToolResultChars,omitempty"`
+	DryRun               bool    `json:"dryRun,omitempty" yaml:"dryRun,omitempty"`
+	Enabled              *bool   `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	Observe              *bool   `json:"observe,omitempty" yaml:"observe,omitempty"`
+	Enforce              *bool   `json:"enforce,omitempty" yaml:"enforce,omitempty"`
 }
 
 // OutputPolicySpec controls visibility and persistence of agent execution trace outputs.
@@ -619,11 +626,14 @@ type TaskSpec struct {
 	TimeoutSeconds *int            `json:"timeoutSeconds,omitempty" yaml:"timeoutSeconds,omitempty"`
 }
 
-// CronSpec describes a scheduled UTC cron job targeting a task or inline unit runtime.
+// CronSpec declares a fixed UTC schedule or an explicit target for agent-created schedules.
 type CronSpec struct {
 	Name           string           `json:"name" yaml:"name"`
 	Description    *string          `json:"description,omitempty" yaml:"description,omitempty"`
-	Schedule       string           `json:"schedule" yaml:"schedule"`
+	Schedule       string           `json:"schedule,omitempty" yaml:"schedule,omitempty"`
+	Dynamic        bool             `json:"dynamic,omitempty" yaml:"dynamic,omitempty"`
+	AgentManaged   bool             `json:"agentManaged,omitempty" yaml:"agentManaged,omitempty"`
+	AgentTurn      bool             `json:"agentTurn,omitempty" yaml:"agentTurn,omitempty"`
 	Task           *string          `json:"task,omitempty" yaml:"task,omitempty"`
 	Runtime        *ToolRuntimeSpec `json:"runtime,omitempty" yaml:"runtime,omitempty"`
 	Queue          string           `json:"queue,omitempty" yaml:"queue,omitempty"`

@@ -418,8 +418,8 @@ func filterToolsByPermission(ctx context.Context, tools []contract.ToolSchema, c
 	return out
 }
 
-// validateToolInputSchema checks tool arguments against InputSchema and reports unknown keys when forbidden.
-func validateToolInputSchema(schema map[string]any, args map[string]any) error {
+// ValidateToolInput checks tool and scheduled task arguments against their declared schemas.
+func ValidateToolInput(schema map[string]any, args map[string]any) error {
 	// Skip validation when the tool declares no InputSchema.
 	if len(schema) == 0 {
 		return nil

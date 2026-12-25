@@ -148,11 +148,46 @@ export interface Ctx {
   readonly memory: MemoryHelper;
   /** Invoke tools, resources, and prompts on a named MCP server. */
   mcp(server: string): MCPHelper;
+  /** Bind a reusable task without dispatching it. */
+  readonly tasks: {
+    create(options: {
+      name: string;
+      target: TaskTarget;
+      arguments?: Record<string, unknown>;
+      durable?: boolean;
+      max_retries?: number;
+      idempotency_key?: string;
+    }): Promise<TaskHandle>;
+    defer(task: string, input?: Record<string, unknown>, options?: { queue?: string; delay_ms?: number }): Promise<{ task_id: string }>;
+  };
+  /** Schedule a task handle, task ID, task object or worker-local callback using five-field UTC cron. */
+  readonly cron: {
+    create(options: {
+      name: string;
+      target: TaskTarget | TaskHandle;
+      schedule: string;
+      arguments?: Record<string, unknown>;
+      prompt?: string;
+      max_runs?: number;
+      max_consecutive_failures?: number;
+    }): Promise<{ id: string; status: string; ephemeral?: boolean }>;
+  };
   /** Fetch an invocation-scoped resource by name. */
   resource<Result = unknown>(name: string): Promise<Result>;
   /** Invoke a client-hosted tool via client_tool.request. */
   clientTool<Result = unknown>(name: string, input?: Record<string, unknown>): Promise<Result>;
 }
+
+/** A reusable task's opaque, session-bound reference. */
+export interface TaskHandle {
+  readonly task_id: string;
+  run(): Promise<unknown>;
+  readonly name: string;
+  readonly durable: boolean;
+}
+
+/** A deployed task or a local callback in a serving worker. */
+export type TaskTarget = string | TaskDefinition | ((ctx: Ctx, args: Record<string, unknown>) => Awaitable<unknown>);
 
 /** Public and server-private session state operations. */
 export interface SessionStateHelper {
@@ -339,9 +374,15 @@ export function tool<Input = Record<string, unknown>, State = unknown>(
   options: ToolOptions<Input, State> & SchemaInput,
 ): UnitDefinition;
 /** Declare a queued task. With s.* fields the input type is inferred. */
-export function task<S extends Shape>(options: TaskOptions<Infer<S>> & FieldInput<S>): UnitDefinition;
-export function task<Input extends object>(options: TaskOptions<Input> & { input: Field<Input> }): UnitDefinition;
-export function task<Input = Record<string, unknown>>(options: TaskOptions<Input> & SchemaInput): UnitDefinition;
+export interface TaskDefinition<Input = Record<string, unknown>> extends UnitDefinition {
+  readonly kind: "task";
+  run(ctx: Ctx, input: Input): Awaitable<Result>;
+}
+export function task<S extends Shape>(options: TaskOptions<Infer<S>> & FieldInput<S>): TaskDefinition<Infer<S>>;
+export function task<Input extends object>(options: TaskOptions<Input> & { input: Field<Input> }): TaskDefinition<Input>;
+export function task<Input = Record<string, unknown>>(options: TaskOptions<Input> & SchemaInput): TaskDefinition<Input>;
+
+/** Declare a fixed UTC schedule. */
 export function cron(options: CronOptions): UnitDefinition;
 /** Declare a private host-invoked lifecycle hook (never exposed to the model). */
 export function hook<S extends Shape>(options: HookOptions<Infer<S>> & FieldInput<S>): UnitDefinition;

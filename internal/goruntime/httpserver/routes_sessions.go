@@ -501,13 +501,22 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// deleteSession excludes concurrent uploads while cleaning assets and the session journal.
+// deleteSession serializes upload and private schedule cleanup with session deletion.
 func (s *Server) deleteSession(ctx context.Context, rec *contract.SessionRecord) error {
 	defer contract.LockSession(rec.ID)()
 	current, err := s.store.GetSession(ctx, rec.ID)
 	// A second delete may have completed or the ID may have been reused.
 	if err != nil || !contract.SameSession(rec, current, rec.UserID) {
 		return err
+	}
+	// Remove private prompts and inputs even from jobs that will never fire again.
+	if cleaner, ok := s.work.(interface {
+		DeleteSessionCrons(*contract.SessionRecord) error
+	}); ok {
+		// Keep the session available when a durable removal needs to be retried.
+		if err := cleaner.DeleteSessionCrons(current); err != nil {
+			return err
+		}
 	}
 	// A cleanup failure must preserve the session and journal for retry.
 	if err := s.cleanupSessionAssets(ctx, rec.ID, rec.UserID); err != nil {

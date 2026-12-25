@@ -163,10 +163,20 @@ type InboxQuery struct {
 	Limit    int        `json:"limit,omitempty"`
 }
 
-// InboxPage holds a newest-first page of reviewable votes and an optional opaque continuation cursor.
+// InboxPage holds a newest-first page of reviewable votes, an optional opaque
+// continuation cursor, and cohort totals across the selected response cohort.
 type InboxPage struct {
 	Items      []FeedbackState `json:"items"`
 	NextCursor string          `json:"next_cursor,omitempty"`
+	// More reports whether additional items exist beyond this page.
+	More bool `json:"more"`
+	// Eligible counts every unexpired response in the selected cohort.
+	Eligible int `json:"eligible"`
+	// Positive and Negative count votes by rating across the cohort.
+	Positive int `json:"positive"`
+	Negative int `json:"negative"`
+	// Pending counts unexpired cohort votes that have not been reviewed.
+	Pending int `json:"pending"`
 }
 
 // EncodeInboxCursor encodes a (updatedAtUnixNano, responseID) keyset boundary into an opaque URL-safe token.
@@ -328,7 +338,12 @@ func (s *MemoryStateStore) Inbox(_ context.Context, q InboxQuery) (InboxPage, er
 	now := s.now()
 	s.mu.RLock()
 	matched := make([]FeedbackState, 0)
+	eligible, positive, negative, pending := 0, 0, 0, 0
 	for _, st := range s.entries {
+		// Cohort totals cover the scope + window regardless of vote and inbox filters.
+		if matchesInboxCohort(st, q, now) {
+			eligible, positive, negative, pending = accumulateInboxCohort(eligible, positive, negative, pending, st)
+		}
 		if matchesInboxQuery(st, q, now, cursorTime, cursorID) {
 			matched = append(matched, cloneFeedbackState(st))
 		}
@@ -340,7 +355,9 @@ func (s *MemoryStateStore) Inbox(_ context.Context, q InboxQuery) (InboxPage, er
 		}
 		return matched[i].Key.ResponseID > matched[j].Key.ResponseID
 	})
-	return paginateInbox(matched, q.Limit), nil
+	page := paginateInbox(matched, q.Limit)
+	page.Eligible, page.Positive, page.Negative, page.Pending = eligible, positive, negative, pending
+	return page, nil
 }
 
 // Delete removes a feedback state entry explicitly.
@@ -410,6 +427,40 @@ func matchesInboxWindowAndCursor(st FeedbackState, q InboxQuery, cursorTime time
 	return !st.UpdatedAt.Equal(cursorTime) || st.Key.ResponseID < cursorID
 }
 
+// matchesInboxCohort reports whether st belongs to the selected response cohort:
+// unexpired, scoped to agent/audience, and inside the since/until window.
+// It deliberately ignores vote presence, rating, reason, reviewed, and cursor filters.
+func matchesInboxCohort(st FeedbackState, q InboxQuery, now time.Time) bool {
+	if isFeedbackExpired(st, now) || !matchesInboxScope(st, q) {
+		return false
+	}
+	if q.Since != nil && st.UpdatedAt.Before(*q.Since) {
+		return false
+	}
+	if q.Until != nil && st.UpdatedAt.After(*q.Until) {
+		return false
+	}
+	return true
+}
+
+// accumulateInboxCohort adds one cohort member to the running eligible/positive/negative/pending totals.
+func accumulateInboxCohort(eligible, positive, negative, pending int, st FeedbackState) (int, int, int, int) {
+	eligible++
+	if st.Vote == nil {
+		return eligible, positive, negative, pending
+	}
+	switch st.Vote.Rating {
+	case "positive":
+		positive++
+	case "negative":
+		negative++
+	}
+	if !st.Reviewed {
+		pending++
+	}
+	return eligible, positive, negative, pending
+}
+
 // paginateInbox caps sorted inbox items to limit and populates NextCursor when additional items exist.
 func paginateInbox(items []FeedbackState, limit int) InboxPage {
 	if limit <= 0 {
@@ -426,6 +477,7 @@ func paginateInbox(items []FeedbackState, limit int) InboxPage {
 	return InboxPage{
 		Items:      page,
 		NextCursor: EncodeInboxCursor(last.UpdatedAt, last.Key.ResponseID),
+		More:       true,
 	}
 }
 

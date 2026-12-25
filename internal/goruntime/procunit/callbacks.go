@@ -23,8 +23,17 @@ func WithCallMetadata(ctx context.Context, meta CallMetadata) context.Context {
 	return hostops.WithCallMetadata(ctx, meta)
 }
 
+// invokeCronCallback delivers a live callback only to this serving Unit worker.
+func (e *Executor) invokeCronCallback(ctx context.Context, call contract.ToolCallRequest) (contract.ToolCallResult, error) {
+	return e.InvokeRaw(ctx, contract.CronCallbackUnit, call.Input, call)
+}
+
 // dispatchReverseOp routes protocol v1 reverse host operations to HarnessCallbacks via hostops.
 func (e *Executor) dispatchReverseOp(ctx context.Context, active contract.ToolCallRequest, op string, args map[string]any) (any, string, string) {
+	// An exec worker exits after one call and cannot retain a live closure.
+	if e.mode == "serve" {
+		active.CronWorker = e.invokeCronCallback
+	}
 	return hostops.Dispatch(ctx, e.cfg.Callbacks, active, e.cfg.Permissions.AllowedOpsSlice(), op, args)
 }
 

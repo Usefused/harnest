@@ -310,6 +310,32 @@ func assertPostReleaseAssets(t *testing.T, ctx context.Context, rt *Runtime, per
 	}
 }
 
+// TestIRTokenPolicyNewFieldsWired verifies the extended IR tokenPolicy fields lower into contract.TokenPolicy.
+func TestIRTokenPolicyNewFieldsWired(t *testing.T) {
+	maxCalls, ctxWin, reserve := 7, 8192, 1024
+	param := "max_completion_tokens"
+	enabled, observe, enforce := true, false, true
+	tp := convertTokenPolicy(&agentir.TokenPolicySpec{
+		MaxModelCalls:        &maxCalls,
+		ContextWindow:        &ctxWin,
+		ReserveOutputTokens:  &reserve,
+		OutputTokenParameter: &param,
+		Enabled:              &enabled,
+		Observe:              &observe,
+		Enforce:              &enforce,
+	})
+	if tp == nil || tp.MaxModelCalls != 7 || tp.ContextWindow != 8192 || tp.ReserveOutputTokens != 1024 ||
+		tp.OutputTokenParameter != "max_completion_tokens" ||
+		tp.Enabled == nil || !*tp.Enabled || tp.Observe == nil || *tp.Observe || tp.Enforce == nil || !*tp.Enforce {
+		t.Fatalf("unexpected converted TokenPolicy: %+v", tp)
+	}
+	// Optional boolean controls must be cloned so runtime policies never alias the IR snapshot.
+	enabled = false
+	if tp.Enabled == nil || !*tp.Enabled {
+		t.Fatalf("expected cloned Enabled pointer, got %+v", tp.Enabled)
+	}
+}
+
 // minimalRuntimeTestDoc builds a minimal valid agent-ir document for Wave 7B runtime closure tests.
 func minimalRuntimeTestDoc() *agentir.Document {
 	return &agentir.Document{

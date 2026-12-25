@@ -98,10 +98,11 @@ type descriptor struct {
 
 // dispatcher answers requests for one set of registered units.
 type dispatcher struct {
-	units map[string]Registration
-	order []string
-	logs  io.Writer
-	logMu sync.Mutex
+	units         map[string]Registration
+	cronCallbacks sync.Map
+	order         []string
+	logs          io.Writer
+	logMu         sync.Mutex
 	// host is set by the run loop; without it calls back into Harnest fail.
 	host *hostClient
 	// appDescription answers describe.app; nil means a unit-only worker.
@@ -169,6 +170,11 @@ func (d *dispatcher) describe(id string) response {
 // call runs invoke or resume for one unit with panic and deadline handling.
 func (d *dispatcher) call(req request) response {
 	registration, ok := d.units[req.Unit]
+	// Worker callbacks are deliberately absent from describe and ordinary tool discovery.
+	if req.Unit == cronCallbackUnit && req.Op == "invoke" {
+		registration = Named(req.Unit, &Definition{kind: KindTask, handler: d.invokeCronCallback})
+		ok = true
+	}
 	if !ok || registration.definition == nil {
 		return failedResponse(req.ID, fmt.Errorf("no unit named %q in this binary", req.Unit), false)
 	}
@@ -220,6 +226,7 @@ func (d *dispatcher) newCtx(req request, registration Registration) (*Ctx, conte
 		principal:       req.Ctx.Principal,
 		requestID:       req.ID,
 		host:            d.host,
+		dispatcher:      d,
 		deadline:        limit,
 		logs:            d.logs,
 		logMu:           &d.logMu,
