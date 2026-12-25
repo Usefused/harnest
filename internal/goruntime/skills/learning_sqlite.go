@@ -36,6 +36,25 @@ func (s sqliteSkills) transaction(ctx context.Context, work func(tx skillTx) err
 	return tx.Commit()
 }
 
+// lockTables starts writing at once, because a transaction that reads first can lose its place to another process.
+// The table that it writes is gone again before the transaction ends.
+func (sqliteSkills) lockTables(ctx context.Context, tx skillTx) error {
+	for _, statement := range []string{
+		"CREATE TABLE harnest_learned_skills_lock (id INTEGER PRIMARY KEY)",
+		"DROP TABLE harnest_learned_skills_lock",
+	} {
+		if _, err := tx.exec(ctx, statement); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// columnQuery reads SQLite's own list of columns.
+func (sqliteSkills) columnQuery() string {
+	return "SELECT name FROM pragma_table_info(?) WHERE name = ?"
+}
+
 // sqliteSkillTx runs statements in a database/sql transaction.
 type sqliteSkillTx struct {
 	tx *sql.Tx

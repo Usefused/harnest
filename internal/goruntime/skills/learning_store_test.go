@@ -24,6 +24,64 @@ func TestSQLiteHoldsLearnedSkills(t *testing.T) {
 		t.Cleanup(func() { _ = db.Close() })
 		return db
 	}, sqlFlag(t))
+	checkOldTables(t, func() (LearningPersistence, error) {
+		return NewSQLiteLearningPersistence(context.Background(), path)
+	})
+}
+
+// checkOldTables turns the tables back into their first form, which had no users, and lets several servers start on them.
+func checkOldTables(t *testing.T, open func() (LearningPersistence, error)) {
+	t.Helper()
+	ctx := context.Background()
+	db, err := open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := fmt.Sprintf("old-%d", time.Now().UnixNano())
+	propose(t, NewLearningStore(LearningOptions{AgentName: agent, Persistence: db}).Review(), "v1")
+	err = db.(*SQLLearningPersistence).db.transaction(ctx, func(tx skillTx) error {
+		for _, statement := range []string{
+			"CREATE TABLE a (agent TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL, instructions TEXT NOT NULL, " +
+				"status TEXT NOT NULL, withheld BOOLEAN NOT NULL DEFAULT TRUE, PRIMARY KEY (agent, id))",
+			"INSERT INTO a SELECT agent, id, name, description, instructions, status, withheld FROM harnest_learned_skills WHERE user_id = ''",
+			"DROP TABLE harnest_learned_skills",
+			"ALTER TABLE a RENAME TO harnest_learned_skills",
+			"CREATE TABLE a (agent TEXT PRIMARY KEY, version BIGINT NOT NULL, catalog TEXT NOT NULL)",
+			"INSERT INTO a SELECT agent, version, catalog FROM harnest_learned_skills_state WHERE user_id = ''",
+			"DROP TABLE harnest_learned_skills_state",
+			"ALTER TABLE a RENAME TO harnest_learned_skills_state",
+			"UPDATE harnest_learned_skills SET withheld = FALSE WHERE agent = '" + agent + "'",
+		} {
+			if _, err := tx.exec(ctx, statement); err != nil {
+				return fmt.Errorf("%s: %w", statement, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var servers sync.WaitGroup
+	for range 8 {
+		servers.Go(func() {
+			opened, err := open()
+			if err != nil {
+				t.Errorf("a server could not start on the old tables: %v", err)
+				return
+			}
+			defer func() { _ = opened.(*SQLLearningPersistence).Close() }()
+			review := NewLearningStore(LearningOptions{AgentName: agent, Persistence: opened}).Review()
+			if got := offered(t, review); fmt.Sprint(got) != "[refund@v1]" {
+				t.Errorf("after the update the agent sees %v, want the skill that was released", got)
+			}
+		})
+	}
+	servers.Wait()
+	ana := NewLearningStore(LearningOptions{AgentName: agent, Scope: agentir.ScopeUser, Persistence: db}).ReviewFor("ana")
+	propose(t, ana, "v1")
+	if items, err := ana.List(ctx); err != nil || len(items) != 1 {
+		t.Errorf("a user's own skills on updated tables: %v %v", items, err)
+	}
 }
 
 // setFlag changes a skill's withheld flag the way a person would, without Harnest.

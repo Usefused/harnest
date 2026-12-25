@@ -51,6 +51,10 @@ type skillTx interface {
 // skillDB opens transactions on one kind of database.
 type skillDB interface {
 	transaction(ctx context.Context, work func(tx skillTx) error) error
+	// lockTables lets one process at a time change the tables, until the transaction ends.
+	lockTables(ctx context.Context, tx skillTx) error
+	// columnQuery finds a column. It takes the table's name and the column's name, and returns a row when both exist.
+	columnQuery() string
 	Close() error
 }
 
@@ -59,21 +63,66 @@ type SQLLearningPersistence struct {
 	db skillDB
 }
 
-// newSQLLearningPersistence creates the tables when they are missing.
+// newSQLLearningPersistence creates the tables when they are missing and updates older ones.
 func newSQLLearningPersistence(ctx context.Context, db skillDB) (*SQLLearningPersistence, error) {
-	err := db.transaction(ctx, func(tx skillTx) error {
-		for _, statement := range []string{createSkillTables, createSkillState} {
+	err := db.transaction(ctx, func(tx skillTx) error { return prepareSkillTables(ctx, db, tx) })
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("prepare the tables for learned skills: %w", err)
+	}
+	return &SQLLearningPersistence{db: db}, nil
+}
+
+// skillTables lists each table with the columns that its first version had. That version had no user_id.
+var skillTables = []struct{ name, create, columns string }{
+	{"harnest_learned_skills", createSkillTables, "agent, id, name, description, instructions, status, withheld"},
+	{"harnest_learned_skills_state", createSkillState, "agent, version, catalog"},
+}
+
+// prepareSkillTables brings both tables to the current form. Several servers may do this at the same time.
+func prepareSkillTables(ctx context.Context, db skillDB, tx skillTx) error {
+	if err := db.lockTables(ctx, tx); err != nil {
+		return err
+	}
+	for _, table := range skillTables {
+		statements := []string{table.create}
+		old, err := lacksUserID(ctx, db, tx, table.name)
+		if err != nil {
+			return err
+		}
+		// user_id is part of the primary key, which SQLite cannot change. The rows move to a new table instead.
+		// They were shared by everyone, so their user_id is empty.
+		if old {
+			statements = []string{
+				"ALTER TABLE " + table.name + " RENAME TO " + table.name + "_old",
+				table.create,
+				"INSERT INTO " + table.name + " (user_id, " + table.columns + ") SELECT '', " + table.columns + " FROM " + table.name + "_old",
+				"DROP TABLE " + table.name + "_old",
+			}
+		}
+		for _, statement := range statements {
 			if _, err := tx.exec(ctx, statement); err != nil {
 				return err
 			}
 		}
-		return nil
-	})
-	if err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("create the tables for learned skills: %w", err)
 	}
-	return &SQLLearningPersistence{db: db}, nil
+	return nil
+}
+
+// lacksUserID reports whether a table exists in its first form.
+func lacksUserID(ctx context.Context, db skillDB, tx skillTx, table string) (bool, error) {
+	found := map[string]bool{}
+	for _, column := range []string{"agent", "user_id"} {
+		err := tx.query(ctx, db.columnQuery(), func(read func(...any) error) error {
+			var name string
+			found[column] = true
+			return read(&name)
+		}, table, column)
+		if err != nil {
+			return false, err
+		}
+	}
+	return found["agent"] && !found["user_id"], nil
 }
 
 // Close releases the database.

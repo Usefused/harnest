@@ -23,4 +23,22 @@ func TestPostgresHoldsLearnedSkills(t *testing.T) {
 		}
 		return db
 	}, sqlFlag(t))
+	checkOldTables(t, func() (LearningPersistence, error) { return NewPostgresLearningPersistence(context.Background(), dsn) })
+}
+
+// BenchmarkPostgresLookup measures what a model call pays for learned skills.
+func BenchmarkPostgresLookup(b *testing.B) {
+	dsn := os.Getenv("TEST_POSTGRES_URL")
+	if dsn == "" {
+		b.Skip("TEST_POSTGRES_URL is not set")
+	}
+	db, err := NewPostgresLearningPersistence(context.Background(), dsn)
+	if err != nil {
+		b.Fatal(err)
+	}
+	for b.Loop() {
+		if _, _, err := db.Load(context.Background(), LearningOwner{Agent: "bench"}); err != nil {
+			b.Fatal(err)
+		}
+	}
 }
