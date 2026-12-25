@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -339,28 +341,43 @@ func (c *RecordCheckpoints) Transition(ctx context.Context, scope RunScope, expe
 	if err := validateTransition(expectedStatus, status, pendingAction); err != nil {
 		return nil, err
 	}
-	for {
-		row, err := c.required(ctx, scope)
-		if err != nil {
-			return nil, err
-		}
-		state, err := loadRunState(row)
-		if err != nil {
-			return nil, err
-		}
+	var updated RunRecord
+	err := c.change(ctx, scope, func(row *Record, state *runState) (bool, error) {
 		if state.Run.Status != expectedStatus {
-			return nil, fmt.Errorf("%w: checkpoint run status changed", ErrCheckpointConflict)
+			return false, fmt.Errorf("%w: checkpoint run status changed", ErrCheckpointConflict)
 		}
-		updated := state.Run
+		updated = state.Run
 		updated.Status = status
 		updated.PendingAction = pendingAction
 		updated.Revision = state.Run.Revision + 1
 		updated.UpdatedAt = c.now()
 		state.Run = updated
-		if err := c.commit(ctx, row, state); err != nil {
-			return nil, err
+		return c.commit(ctx, row, state)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &updated, nil
+}
+
+// change edits the newest state of a run and starts again when another writer was faster. edit reports whether its
+// result was saved.
+func (c *RecordCheckpoints) change(ctx context.Context, scope RunScope, edit func(row *Record, state *runState) (bool, error)) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		return &updated, nil
+		row, err := c.required(ctx, scope)
+		if err != nil {
+			return err
+		}
+		state, err := loadRunState(row)
+		if err != nil {
+			return err
+		}
+		if saved, err := edit(row, state); saved || err != nil {
+			return err
+		}
 	}
 }
 
@@ -369,78 +386,87 @@ func (c *RecordCheckpoints) Put(ctx context.Context, checkpoint CheckpointRecord
 	if checkpoint.RunID != scope.RunID {
 		return nil, errors.New("checkpoint run_id does not match ownership scope")
 	}
-	for {
-		row, err := c.required(ctx, scope)
+	stored := checkpoint
+	err := c.change(ctx, scope, func(row *Record, state *runState) (bool, error) {
+		entry, err := state.addCheckpoint(checkpoint, expectedRevision)
 		if err != nil {
-			return nil, err
+			return false, err
 		}
-		state, err := loadRunState(row)
-		if err != nil {
-			return nil, err
-		}
-		if !isRunning(state.Run.Status) {
-			return nil, fmt.Errorf("%w: checkpoint run is already terminal", ErrCheckpointConflict)
-		}
-		if state.History == nil {
-			state.History = map[string]map[string]checkpointEntry{}
-		}
-		entries := state.History[checkpoint.Namespace]
-		if entries == nil {
-			entries = map[string]checkpointEntry{}
-			state.History[checkpoint.Namespace] = entries
-		}
-		current, exists := entries[checkpoint.CheckpointID]
-		var currentRevision *int64
-		if exists {
-			currentRevision = &current.Revision
-		}
-		if !int64PtrEqual(currentRevision, expectedRevision) {
-			return nil, fmt.Errorf("%w: checkpoint revision changed", ErrCheckpointConflict)
-		}
-		revision := state.Next
-		stored := checkpoint
-		stored.Revision = revision
-		key := state.Prefix + digest(checkpoint.Namespace) + fmt.Sprintf("/%020d/", reverseRevisionBase-revision) + randomToken()
-		entries[checkpoint.CheckpointID] = checkpointEntry{Revision: revision, Key: key}
-		state.Next = revision + 1
-		if err := c.publish(ctx, row, key, encodeCheckpointBytes(stored), state); err != nil {
-			return nil, err
-		}
-		return &stored, nil
+		stored.Revision = entry.Revision
+		return c.publish(ctx, row, entry.Key, encodeCheckpointBytes(stored), state)
+	})
+	if err != nil {
+		return nil, err
 	}
+	return &stored, nil
+}
+
+// addCheckpoint gives a checkpoint the run's next revision. The caller must know the revision that it replaces.
+func (s *runState) addCheckpoint(checkpoint CheckpointRecord, expectedRevision *int64) (checkpointEntry, error) {
+	if !isRunning(s.Run.Status) {
+		return checkpointEntry{}, fmt.Errorf("%w: checkpoint run is already terminal", ErrCheckpointConflict)
+	}
+	entries := s.History[checkpoint.Namespace]
+	if entries == nil {
+		entries = map[string]checkpointEntry{}
+		s.History[checkpoint.Namespace] = entries
+	}
+	var currentRevision *int64
+	if current, exists := entries[checkpoint.CheckpointID]; exists {
+		currentRevision = &current.Revision
+	}
+	if !int64PtrEqual(currentRevision, expectedRevision) {
+		return checkpointEntry{}, fmt.Errorf("%w: checkpoint revision changed", ErrCheckpointConflict)
+	}
+	revision := s.Next
+	entry := checkpointEntry{
+		Revision: revision,
+		Key:      s.Prefix + digest(checkpoint.Namespace) + fmt.Sprintf("/%020d/", reverseRevisionBase-revision) + randomToken(),
+	}
+	entries[checkpoint.CheckpointID] = entry
+	s.Next = revision + 1
+	return entry, nil
 }
 
 // GetCheckpoint reads a single committed entry even during concurrent publication.
 func (c *RecordCheckpoints) GetCheckpoint(ctx context.Context, scope RunScope, checkpointID *string, namespace string) (*CheckpointRecord, error) {
+	state, err := c.state(ctx, scope)
+	if err != nil || state == nil {
+		return nil, err
+	}
+	entry, found := findCheckpoint(state.History[namespace], checkpointID)
+	if !found {
+		return nil, nil
+	}
+	return c.checkpoint(ctx, entry)
+}
+
+// findCheckpoint returns the entry with the given ID, or the newest one without an ID.
+func findCheckpoint(entries map[string]checkpointEntry, checkpointID *string) (checkpointEntry, bool) {
+	if checkpointID != nil {
+		entry, ok := entries[*checkpointID]
+		return entry, ok
+	}
+	var newest checkpointEntry
+	for _, entry := range entries {
+		if entry.Revision >= newest.Revision {
+			newest = entry
+		}
+	}
+	return newest, len(entries) > 0
+}
+
+// state reads a run's state, or nil when the run does not exist.
+func (c *RecordCheckpoints) state(ctx context.Context, scope RunScope) (*runState, error) {
 	row, err := c.row(ctx, scope)
-	if err != nil {
+	if err != nil || row == nil {
 		return nil, err
 	}
-	if row == nil {
-		return nil, nil
-	}
-	state, err := loadRunState(row)
-	if err != nil {
-		return nil, err
-	}
-	entries := state.History[namespace]
-	if len(entries) == 0 {
-		return nil, nil
-	}
-	var entry checkpointEntry
-	if checkpointID == nil {
-		for _, e := range entries {
-			if e.Revision >= entry.Revision {
-				entry = e
-			}
-		}
-	} else {
-		e, ok := entries[*checkpointID]
-		if !ok {
-			return nil, nil
-		}
-		entry = e
-	}
+	return loadRunState(row)
+}
+
+// checkpoint reads the payload that an entry points at.
+func (c *RecordCheckpoints) checkpoint(ctx context.Context, entry checkpointEntry) (*CheckpointRecord, error) {
 	blob, err := c.records.GetRecord(ctx, "checkpoint", entry.Key)
 	if err != nil {
 		return nil, err
@@ -456,54 +482,19 @@ func (c *RecordCheckpoints) ListCheckpoints(ctx context.Context, scope RunScope,
 	if limit < 1 {
 		return nil, errors.New("checkpoint list limit must be positive")
 	}
-	row, err := c.row(ctx, scope)
-	if err != nil {
+	state, err := c.state(ctx, scope)
+	if err != nil || state == nil {
 		return nil, err
 	}
-	if row == nil {
-		return nil, nil
-	}
-	state, err := loadRunState(row)
-	if err != nil {
-		return nil, err
-	}
-	type indexed struct {
-		entry    checkpointEntry
-		identity string
-	}
-	var all []indexed
 	groups := state.History
 	if namespace != nil {
 		groups = map[string]map[string]checkpointEntry{*namespace: state.History[*namespace]}
 	}
-	for _, items := range groups {
-		for identity, entry := range items {
-			if before != "" && identity >= before {
-				continue
-			}
-			all = append(all, indexed{entry: entry, identity: identity})
-		}
-	}
-	// Sort by revision descending, then identity for determinism.
-	sort.SliceStable(all, func(i, j int) bool {
-		if all[i].entry.Revision != all[j].entry.Revision {
-			return all[i].entry.Revision > all[j].entry.Revision
-		}
-		return all[i].identity < all[j].identity
-	})
-	if len(all) > limit {
-		all = all[:limit]
-	}
-	out := make([]CheckpointRecord, 0, len(all))
-	for _, item := range all {
-		blob, err := c.records.GetRecord(ctx, "checkpoint", item.entry.Key)
-		if err != nil {
-			return nil, err
-		}
-		if blob == nil {
-			return nil, errors.New("missing checkpoint payload")
-		}
-		rec, err := decodeCheckpointBytes(blob.Value)
+	entries := checkpointsBefore(groups, before)
+	entries = entries[:min(limit, len(entries))]
+	out := make([]CheckpointRecord, 0, len(entries))
+	for _, entry := range entries {
+		rec, err := c.checkpoint(ctx, entry)
 		if err != nil {
 			return nil, err
 		}
@@ -512,46 +503,54 @@ func (c *RecordCheckpoints) ListCheckpoints(ctx context.Context, scope RunScope,
 	return out, nil
 }
 
+// checkpointsBefore lists entries whose ID sorts before the given one, newest first. An empty ID lists all.
+func checkpointsBefore(groups map[string]map[string]checkpointEntry, before string) []checkpointEntry {
+	var all []checkpointEntry
+	for _, items := range groups {
+		for identity, entry := range items {
+			if before == "" || identity < before {
+				all = append(all, entry)
+			}
+		}
+	}
+	// Every checkpoint of a run has its own revision, so the order never depends on the map.
+	sort.Slice(all, func(i, j int) bool { return all[i].Revision > all[j].Revision })
+	return all
+}
+
 // PutWrites merges parallel branches without repeating an existing task/channel pair.
 func (c *RecordCheckpoints) PutWrites(ctx context.Context, scope RunScope, checkpointID string, writes []CheckpointWrite) error {
-	for {
-		row, err := c.required(ctx, scope)
-		if err != nil {
-			return err
-		}
-		state, err := loadRunState(row)
-		if err != nil {
-			return err
-		}
+	return c.change(ctx, scope, func(row *Record, state *runState) (bool, error) {
 		if !isRunning(state.Run.Status) {
-			return fmt.Errorf("%w: checkpoint run is already terminal", ErrCheckpointConflict)
-		}
-		if state.Writes == nil {
-			state.Writes = map[string]map[string]string{}
-		}
-		entries := state.Writes[checkpointID]
-		if entries == nil {
-			entries = map[string]string{}
-			state.Writes[checkpointID] = entries
+			return false, fmt.Errorf("%w: checkpoint run is already terminal", ErrCheckpointConflict)
 		}
 		key := state.Prefix + "writes/" + randomToken()
-		batch := make([]any, 0, len(writes))
-		for _, item := range writes {
-			identity := digest(item.TaskID, item.Channel)
-			if _, exists := entries[identity]; exists {
-				continue
-			}
-			entries[identity] = key
-			batch = append(batch, encodeWrite(item))
-		}
+		batch := state.addWrites(checkpointID, key, writes)
+		// Every write is stored already.
 		if len(batch) == 0 {
-			return nil
+			return true, nil
 		}
-		if err := c.publish(ctx, row, key, batch, state); err != nil {
-			return err
-		}
-		return nil
+		return c.publish(ctx, row, key, batch, state)
+	})
+}
+
+// addWrites points new task and channel pairs at key and returns their encoded form.
+func (s *runState) addWrites(checkpointID, key string, writes []CheckpointWrite) []any {
+	entries := s.Writes[checkpointID]
+	if entries == nil {
+		entries = map[string]string{}
+		s.Writes[checkpointID] = entries
 	}
+	batch := make([]any, 0, len(writes))
+	for _, item := range writes {
+		identity := digest(item.TaskID, item.Channel)
+		if _, exists := entries[identity]; exists {
+			continue
+		}
+		entries[identity] = key
+		batch = append(batch, encodeWrite(item))
+	}
+	return batch
 }
 
 // GetWrites reads all published branches for one checkpoint.
@@ -565,44 +564,44 @@ func (c *RecordCheckpoints) GetWrites(ctx context.Context, scope RunScope, check
 
 // GetWritesBatch reads the requested checkpoint branches as one bounded set.
 func (c *RecordCheckpoints) GetWritesBatch(ctx context.Context, scope RunScope, checkpointIDs []string) (map[string][]CheckpointWrite, error) {
-	row, err := c.row(ctx, scope)
+	state, err := c.state(ctx, scope)
 	if err != nil {
 		return nil, err
-	}
-	if row == nil {
-		return map[string][]CheckpointWrite{}, nil
-	}
-	state, err := loadRunState(row)
-	if err != nil {
-		return nil, err
-	}
-	// Resolve the distinct blob keys per checkpoint, preserving order.
-	groups := make(map[string][]string, len(checkpointIDs))
-	for _, id := range checkpointIDs {
-		seen := map[string]bool{}
-		for _, key := range state.Writes[id] {
-			if !seen[key] {
-				seen[key] = true
-				groups[id] = append(groups[id], key)
-			}
-		}
 	}
 	out := make(map[string][]CheckpointWrite, len(checkpointIDs))
+	if state == nil {
+		return out, nil
+	}
 	for _, id := range checkpointIDs {
-		for _, key := range groups[id] {
-			blob, err := c.records.GetRecord(ctx, "checkpoint", key)
-			if err != nil {
-				return nil, err
-			}
-			if blob == nil {
-				continue
-			}
-			items, err := decodeWriteBatch(blob.Value)
-			if err != nil {
-				return nil, err
-			}
-			out[id] = append(out[id], items...)
+		writes, err := c.readWrites(ctx, state.Writes[id])
+		if err != nil {
+			return nil, err
 		}
+		if len(writes) > 0 {
+			out[id] = writes
+		}
+	}
+	return out, nil
+}
+
+// readWrites reads the batches that a checkpoint's writes were stored in, each one once.
+func (c *RecordCheckpoints) readWrites(ctx context.Context, entries map[string]string) ([]CheckpointWrite, error) {
+	// A map has no order, so sorting gives every read the same result.
+	keys := slices.Compact(slices.Sorted(maps.Values(entries)))
+	var out []CheckpointWrite
+	for _, key := range keys {
+		blob, err := c.records.GetRecord(ctx, "checkpoint", key)
+		if err != nil {
+			return nil, err
+		}
+		if blob == nil {
+			continue
+		}
+		items, err := decodeWriteBatch(blob.Value)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, items...)
 	}
 	return out, nil
 }
@@ -610,11 +609,8 @@ func (c *RecordCheckpoints) GetWritesBatch(ctx context.Context, scope RunScope, 
 // DeleteRun unpublishes the owned generation before reclaiming its private blobs.
 func (c *RecordCheckpoints) DeleteRun(ctx context.Context, scope RunScope) error {
 	row, err := c.row(ctx, scope)
-	if err != nil {
+	if err != nil || row == nil {
 		return err
-	}
-	if row == nil {
-		return nil
 	}
 	version := row.Version
 	removed, err := c.records.DeleteRecord(ctx, row.Kind, row.Key, &version)
@@ -628,10 +624,14 @@ func (c *RecordCheckpoints) DeleteRun(ctx context.Context, scope RunScope) error
 	if err != nil {
 		return err
 	}
-	// Reclaim all checkpoint blobs under this run's private prefix.
+	return c.deleteBlobs(ctx, state.Prefix)
+}
+
+// deleteBlobs removes every checkpoint blob under a run's private prefix.
+func (c *RecordCheckpoints) deleteBlobs(ctx context.Context, prefix string) error {
 	cursor := ""
 	for {
-		page, err := c.records.ListRecords(ctx, "checkpoint", state.Prefix, 100, cursor)
+		page, err := c.records.ListRecords(ctx, "checkpoint", prefix, 100, cursor)
 		if err != nil {
 			return err
 		}
@@ -641,11 +641,10 @@ func (c *RecordCheckpoints) DeleteRun(ctx context.Context, scope RunScope) error
 			}
 		}
 		if page.NextCursor == "" {
-			break
+			return nil
 		}
 		cursor = page.NextCursor
 	}
-	return nil
 }
 
 // row reads only records within the full ownership scope.
@@ -669,26 +668,28 @@ func (c *RecordCheckpoints) required(ctx context.Context, scope RunScope) (*Reco
 	return row, nil
 }
 
-// commit publishes a complete state change only against the revision just read.
-func (c *RecordCheckpoints) commit(ctx context.Context, row *Record, state *runState) error {
+// commit saves a complete state change against the revision just read. It reports false when another writer was faster.
+func (c *RecordCheckpoints) commit(ctx context.Context, row *Record, state *runState) (bool, error) {
 	if row.Kind != "run_state" {
-		return fmt.Errorf("%w: checkpoint run is already terminal", ErrCheckpointConflict)
+		return false, fmt.Errorf("%w: checkpoint run is already terminal", ErrCheckpointConflict)
 	}
 	version := row.Version
-	_, err := c.records.PutRecord(ctx, row.Kind, row.Key, state, PutRecordOptions{ExpectedVersion: &version})
-	return err
+	written, err := c.records.PutRecord(ctx, row.Kind, row.Key, state, PutRecordOptions{ExpectedVersion: &version})
+	return written != nil, err
 }
 
-// publish stages a blob and only commits the index when the owning run's CAS still matches.
-func (c *RecordCheckpoints) publish(ctx context.Context, row *Record, key string, value any, state *runState) error {
+// publish stages a blob and only commits the index when the owning run's CAS still matches. It reports false when
+// another writer was faster.
+func (c *RecordCheckpoints) publish(ctx context.Context, row *Record, key string, value any, state *runState) (bool, error) {
 	if _, err := c.records.PutRecord(ctx, "checkpoint", key, value, PutRecordOptions{IfAbsent: true}); err != nil {
-		return err
+		return false, err
 	}
-	if err := c.commit(ctx, row, state); err != nil {
+	saved, err := c.commit(ctx, row, state)
+	// After an error the index may have been saved anyway, so the blob stays until the run is deleted.
+	if !saved && err == nil {
 		_, _ = c.records.DeleteRecord(ctx, "checkpoint", key, nil)
-		return err
 	}
-	return nil
+	return saved, err
 }
 
 // loadRunState decodes a stored run_state value back into its typed form.

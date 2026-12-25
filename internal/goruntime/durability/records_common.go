@@ -86,22 +86,11 @@ func expiresAlive(expiresAt *float64, now float64) bool {
 
 // normalizeClaimControls applies Go zero-value defaults and validates admission controls.
 func normalizeClaimControls(controls ClaimControls) (ClaimControls, error) {
-	if controls.ConcurrencyKey != "" {
-		if strings.TrimSpace(controls.ConcurrencyKey) == "" {
-			return ClaimControls{}, errors.New("durability concurrency_key must be nonempty text")
-		}
-		if controls.ConcurrencyLimit == 0 {
-			controls.ConcurrencyLimit = 1
-		}
-		if err := requireLimit(controls.ConcurrencyLimit); err != nil {
-			return ClaimControls{}, err
-		}
-	} else {
-		if controls.ConcurrencyLimit != 0 && controls.ConcurrencyLimit != 1 {
-			return ClaimControls{}, errors.New("durability concurrency_limit requires concurrency_key")
-		}
-		controls.ConcurrencyLimit = 1
+	limit, err := concurrencyLimit(controls)
+	if err != nil {
+		return ClaimControls{}, err
 	}
+	controls.ConcurrencyLimit = limit
 	if controls.RateLimit != nil {
 		if err := requireLimit(*controls.RateLimit); err != nil {
 			return ClaimControls{}, err
@@ -109,10 +98,29 @@ func normalizeClaimControls(controls ClaimControls) (ClaimControls, error) {
 	}
 	if controls.PeriodSeconds == 0 {
 		controls.PeriodSeconds = 1
-	} else if math.IsNaN(controls.PeriodSeconds) || math.IsInf(controls.PeriodSeconds, 0) || controls.PeriodSeconds <= 0 {
+	}
+	if math.IsNaN(controls.PeriodSeconds) || math.IsInf(controls.PeriodSeconds, 0) || controls.PeriodSeconds < 0 {
 		return ClaimControls{}, errors.New("durability rate limit period must be positive")
 	}
 	return controls, nil
+}
+
+// concurrencyLimit returns the number of parallel leases, which only a key can raise above one.
+func concurrencyLimit(controls ClaimControls) (int, error) {
+	limit := controls.ConcurrencyLimit
+	if limit == 0 {
+		limit = 1
+	}
+	if controls.ConcurrencyKey == "" {
+		if limit != 1 {
+			return 0, errors.New("durability concurrency_limit requires concurrency_key")
+		}
+		return limit, nil
+	}
+	if strings.TrimSpace(controls.ConcurrencyKey) == "" {
+		return 0, errors.New("durability concurrency_key must be nonempty text")
+	}
+	return limit, requireLimit(limit)
 }
 
 // claimGroupKey derives the opaque permit key shared by lanes in one control group.
@@ -206,29 +214,39 @@ func commitPermit(ctx context.Context, store DurabilityStore, key string, row *R
 	return written != nil, nil
 }
 
-// reservePermits reserves capacity before any jobs are leased so replicas cannot exceed limits.
-func reservePermits(ctx context.Context, store DurabilityStore, key string, controls ClaimControls, limit int, now, leaseSeconds float64) ([]string, error) {
+// changePermits edits the newest permits and starts again when another server was faster.
+// It reports false when edit decides to leave the stored permits as they are.
+func changePermits(ctx context.Context, store DurabilityStore, key string, edit func(stored bool, state *permitState) bool) (bool, error) {
 	for {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return false, err
 		}
 		row, err := store.GetRecord(ctx, recordPermitsKind, key)
 		if err != nil {
-			return nil, err
+			return false, err
 		}
 		state := emptyPermitState()
 		if row != nil {
-			state, err = decodePermitState(row.Value)
-			if err != nil {
-				return nil, err
+			if state, err = decodePermitState(row.Value); err != nil {
+				return false, err
 			}
 		}
-		state = state.live(now)
-		count := permitCapacity(state, controls, limit)
-		if count == 0 {
-			return []string{}, nil
+		if !edit(row != nil, &state) {
+			return false, nil
 		}
-		tickets := make([]string, count)
+		if committed, err := commitPermit(ctx, store, key, row, state); committed || err != nil {
+			return committed, err
+		}
+	}
+}
+
+// reservePermits reserves capacity before any jobs are leased so replicas cannot exceed limits.
+func reservePermits(ctx context.Context, store DurabilityStore, key string, controls ClaimControls, limit int, now, leaseSeconds float64) ([]string, error) {
+	var tickets []string
+	reserved, err := changePermits(ctx, store, key, func(_ bool, state *permitState) bool {
+		*state = state.live(now)
+		// A repeated attempt must not keep the tickets of the attempt before.
+		tickets = make([]string, permitCapacity(*state, controls, limit))
 		for index := range tickets {
 			ticket := randomToken()
 			tickets[index] = ticket
@@ -237,37 +255,22 @@ func reservePermits(ctx context.Context, store DurabilityStore, key string, cont
 				state.Starts[ticket] = now + controls.PeriodSeconds
 			}
 		}
-		committed, err := commitPermit(ctx, store, key, row, state)
-		if err != nil {
-			return nil, err
-		}
-		if committed {
-			return tickets, nil
-		}
+		return len(tickets) > 0
+	})
+	if err != nil {
+		return nil, err
 	}
+	if !reserved {
+		return []string{}, nil
+	}
+	return tickets, nil
 }
 
 // assignPermits binds reserved tickets to actual job lease tokens and undoes unused capacity.
 func assignPermits(ctx context.Context, store DurabilityStore, key string, tickets []string, jobs []Record) (bool, error) {
-	for {
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
-		row, err := store.GetRecord(ctx, recordPermitsKind, key)
-		if err != nil {
-			return false, err
-		}
-		if row == nil {
-			return false, nil
-		}
-		state, err := decodePermitState(row.Value)
-		if err != nil {
-			return false, err
-		}
-		for _, ticket := range tickets {
-			if _, ok := state.Leases[ticket]; !ok {
-				return false, nil
-			}
+	return changePermits(ctx, store, key, func(stored bool, state *permitState) bool {
+		if !stored || !state.holds(tickets) {
+			return false
 		}
 		for index, ticket := range tickets {
 			expiry := state.Leases[ticket]
@@ -278,14 +281,18 @@ func assignPermits(ctx context.Context, store DurabilityStore, key string, ticke
 				delete(state.Starts, ticket)
 			}
 		}
-		committed, err := commitPermit(ctx, store, key, row, state)
-		if err != nil {
-			return false, err
-		}
-		if committed {
-			return true, nil
+		return true
+	})
+}
+
+// holds reports whether every ticket is still reserved.
+func (s permitState) holds(tickets []string) bool {
+	for _, ticket := range tickets {
+		if _, ok := s.Leases[ticket]; !ok {
+			return false
 		}
 	}
+	return true
 }
 
 // claimDueRecordsFunc claims due jobs for one kind; it lets both backends share tier-three logic.
@@ -293,23 +300,14 @@ type claimDueRecordsFunc func(ctx context.Context, kind string, now, leaseSecond
 
 // claimDueRecordsControlled implements tier-three admission control over a backend's own store.
 func claimDueRecordsControlled(ctx context.Context, store DurabilityStore, claim claimDueRecordsFunc, kind string, now, leaseSeconds float64, limit int, controls ClaimControls) ([]Record, error) {
-	if err := requireKind(kind); err != nil {
-		return nil, err
-	}
-	if err := requireLimit(limit); err != nil {
-		return nil, err
-	}
-	if err := requireTime(now, "now"); err != nil {
-		return nil, err
-	}
-	if err := requirePositive(leaseSeconds, "lease_seconds"); err != nil {
+	if err := requireClaimOptions(kind, now, leaseSeconds, limit); err != nil {
 		return nil, err
 	}
 	normalized, err := normalizeClaimControls(controls)
 	if err != nil {
 		return nil, err
 	}
-	if normalized.ConcurrencyKey == "" && normalized.RateLimit == nil {
+	if !normalized.limited() {
 		return claim(ctx, kind, now, leaseSeconds, limit)
 	}
 	key := claimGroupKey(kind, normalized)
@@ -334,57 +332,31 @@ func claimDueRecordsControlled(ctx context.Context, store DurabilityStore, claim
 	return jobs, nil
 }
 
+// limited reports whether claims need permits at all.
+func (c ClaimControls) limited() bool {
+	return c.ConcurrencyKey != "" || c.RateLimit != nil
+}
+
 // updateClaimPermitState extends or releases one live concurrency permit while keeping rate charges.
 func updateClaimPermitState(ctx context.Context, store DurabilityStore, kind string, controls ClaimControls, leaseToken string, now float64, expiresAt *float64) (bool, error) {
 	normalized, err := normalizeClaimControls(controls)
-	if err != nil {
+	if err := firstError(err, requireKind(kind), requireTime(now, "now"), requireOptionalTime(expiresAt, "expires_at")); err != nil {
 		return false, err
 	}
-	if err := requireKind(kind); err != nil {
-		return false, err
-	}
-	if err := requireTime(now, "now"); err != nil {
-		return false, err
-	}
-	if expiresAt != nil {
-		if err := requireTime(*expiresAt, "expires_at"); err != nil {
-			return false, err
-		}
-	}
-	if normalized.ConcurrencyKey == "" && normalized.RateLimit == nil {
+	if !normalized.limited() {
 		return true, nil
 	}
-	key := claimGroupKey(kind, normalized)
-	for {
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
-		row, err := store.GetRecord(ctx, recordPermitsKind, key)
-		if err != nil {
-			return false, err
-		}
-		if row == nil {
-			return false, nil
-		}
-		state, err := decodePermitState(row.Value)
-		if err != nil {
-			return false, err
-		}
-		state = state.live(now)
-		if _, ok := state.Leases[leaseToken]; !ok {
-			return false, nil
+	return changePermits(ctx, store, claimGroupKey(kind, normalized), func(_ bool, state *permitState) bool {
+		*state = state.live(now)
+		// An expired or unknown lease cannot be extended.
+		if !state.holds([]string{leaseToken}) {
+			return false
 		}
 		if expiresAt == nil {
 			delete(state.Leases, leaseToken)
 		} else {
 			state.Leases[leaseToken] = *expiresAt
 		}
-		committed, err := commitPermit(ctx, store, key, row, state)
-		if err != nil {
-			return false, err
-		}
-		if committed {
-			return true, nil
-		}
-	}
+		return true
+	})
 }

@@ -254,13 +254,7 @@ func (s *SQLiteDurabilityStore) GetRecord(ctx context.Context, kind, key string)
 
 // PutRecord conditionally writes the complete record inside one immediate transaction.
 func (s *SQLiteDurabilityStore) PutRecord(ctx context.Context, kind, key string, value any, opts PutRecordOptions) (*Record, error) {
-	if err := requireKind(kind); err != nil {
-		return nil, err
-	}
-	if err := requireKey(key); err != nil {
-		return nil, err
-	}
-	if err := validatePutOptions(opts); err != nil {
+	if err := firstError(requireKind(kind), requireKey(key), validatePutOptions(opts)); err != nil {
 		return nil, err
 	}
 	raw, err := encodeValue(s.codec, value)
@@ -269,58 +263,25 @@ func (s *SQLiteDurabilityStore) PutRecord(ctx context.Context, kind, key string,
 	}
 	now := s.now()
 	return withSQLiteImmediate(ctx, s.db, func(conn *sql.Conn) (*Record, error) {
-		var storedVersion int64
-		var storedExpiresAt sql.NullFloat64
-		err := conn.QueryRowContext(
-			ctx,
-			`SELECT version, expires_at FROM harnest_durable_records WHERE kind = ? AND key = ?`,
-			kind, key,
-		).Scan(&storedVersion, &storedExpiresAt)
-		exists := true
-		if errors.Is(err, sql.ErrNoRows) {
-			exists = false
-		} else if err != nil {
+		current, physical, err := querySQLiteVersion(ctx, conn, kind, key, now)
+		if err != nil {
 			return nil, err
-		}
-		var current *Record
-		if exists && (!storedExpiresAt.Valid || storedExpiresAt.Float64 > now) {
-			current = &Record{Version: storedVersion}
 		}
 		if !conditionHolds(current, opts.IfAbsent, opts.ExpectedVersion) {
 			return nil, nil
-		}
-		var physical *Record
-		if exists {
-			physical = &Record{Version: storedVersion}
-		}
-		newVersion := nextVersion(physical)
-		_, err = conn.ExecContext(
-			ctx,
-			`INSERT INTO harnest_durable_records (`+sqliteRecordColumns+`)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-			 ON CONFLICT (kind, key) DO UPDATE SET
-			   value = excluded.value,
-			   version = excluded.version,
-			   due_at = excluded.due_at,
-			   lease_token = excluded.lease_token,
-			   lease_expires_at = excluded.lease_expires_at,
-			   expires_at = excluded.expires_at`,
-			kind, key, raw, newVersion,
-			nullableFloat(opts.DueAt), nullableString(opts.LeaseToken),
-			nullableFloat(opts.LeaseExpiresAt), nullableFloat(opts.ExpiresAt),
-		)
-		if err != nil {
-			return nil, err
 		}
 		stored := sqliteStoredRecord{
 			kind:           kind,
 			key:            key,
 			value:          raw,
-			version:        newVersion,
+			version:        nextVersion(physical),
 			dueAt:          cloneFloatPtr(opts.DueAt),
 			leaseToken:     opts.LeaseToken,
 			leaseExpiresAt: cloneFloatPtr(opts.LeaseExpiresAt),
 			expiresAt:      cloneFloatPtr(opts.ExpiresAt),
+		}
+		if err := upsertSQLiteRecord(ctx, conn, stored); err != nil {
+			return nil, err
 		}
 		record, err := sqliteRecordToPublic(s.codec, stored)
 		if err != nil {
@@ -328,6 +289,49 @@ func (s *SQLiteDurabilityStore) PutRecord(ctx context.Context, kind, key string,
 		}
 		return &record, nil
 	})
+}
+
+// querySQLiteVersion reads a record's version. An expired record is only physical: it counts as absent, but its
+// version still moves on.
+func querySQLiteVersion(ctx context.Context, conn *sql.Conn, kind, key string, now float64) (current, physical *Record, err error) {
+	var version int64
+	var expiresAt sql.NullFloat64
+	err = conn.QueryRowContext(
+		ctx,
+		`SELECT version, expires_at FROM harnest_durable_records WHERE kind = ? AND key = ?`,
+		kind, key,
+	).Scan(&version, &expiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	physical = &Record{Version: version}
+	if !expiresAt.Valid || expiresAt.Float64 > now {
+		current = physical
+	}
+	return current, physical, nil
+}
+
+// upsertSQLiteRecord writes every column of a record.
+func upsertSQLiteRecord(ctx context.Context, conn *sql.Conn, stored sqliteStoredRecord) error {
+	_, err := conn.ExecContext(
+		ctx,
+		`INSERT INTO harnest_durable_records (`+sqliteRecordColumns+`)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT (kind, key) DO UPDATE SET
+		   value = excluded.value,
+		   version = excluded.version,
+		   due_at = excluded.due_at,
+		   lease_token = excluded.lease_token,
+		   lease_expires_at = excluded.lease_expires_at,
+		   expires_at = excluded.expires_at`,
+		stored.kind, stored.key, stored.value, stored.version,
+		nullableFloat(stored.dueAt), nullableString(stored.leaseToken),
+		nullableFloat(stored.leaseExpiresAt), nullableFloat(stored.expiresAt),
+	)
+	return err
 }
 
 // DeleteRecord deletes a live record, optionally only when its version still matches.
@@ -367,7 +371,28 @@ func (s *SQLiteDurabilityStore) ListRecords(ctx context.Context, kind, prefix st
 	if err := requireListOptions(kind, prefix, limit, cursor); err != nil {
 		return Page{}, err
 	}
-	now := s.now()
+	query, args := sqliteListQuery(kind, prefix, limit, cursor, s.now())
+	storedRows, err := s.queryRecords(ctx, query, args)
+	if err != nil {
+		return Page{}, err
+	}
+	page := Page{Records: make([]Record, 0, limit)}
+	if len(storedRows) > limit {
+		storedRows = storedRows[:limit]
+		page.NextCursor = storedRows[len(storedRows)-1].key
+	}
+	for _, stored := range storedRows {
+		record, err := sqliteRecordToPublic(s.codec, stored)
+		if err != nil {
+			return Page{}, err
+		}
+		page.Records = append(page.Records, record)
+	}
+	return page, nil
+}
+
+// sqliteListQuery builds the range scan for one page of live records.
+func sqliteListQuery(kind, prefix string, limit int, cursor string, now float64) (string, []any) {
 	lower := prefix
 	if cursor != "" && cursor >= prefix {
 		lower = cursor
@@ -385,36 +410,25 @@ func (s *SQLiteDurabilityStore) ListRecords(ctx context.Context, kind, prefix st
 		args = append(args, upper)
 	}
 	query.WriteString(` AND (expires_at IS NULL OR expires_at > ?) ORDER BY key LIMIT ?`)
-	args = append(args, now, limit+1)
-	rows, err := s.db.QueryContext(ctx, query.String(), args...)
+	return query.String(), append(args, now, limit+1)
+}
+
+// queryRecords reads every row of a record query.
+func (s *SQLiteDurabilityStore) queryRecords(ctx context.Context, query string, args []any) ([]sqliteStoredRecord, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return Page{}, err
+		return nil, err
 	}
 	defer rows.Close()
-	storedRows := make([]sqliteStoredRecord, 0, limit+1)
+	var out []sqliteStoredRecord
 	for rows.Next() {
 		stored, err := scanSQLiteRecord(rows)
 		if err != nil {
-			return Page{}, err
+			return nil, err
 		}
-		storedRows = append(storedRows, stored)
+		out = append(out, stored)
 	}
-	if err := rows.Err(); err != nil {
-		return Page{}, err
-	}
-	page := Page{Records: make([]Record, 0, limit)}
-	if len(storedRows) > limit {
-		storedRows = storedRows[:limit]
-		page.NextCursor = storedRows[len(storedRows)-1].key
-	}
-	for _, stored := range storedRows {
-		record, err := sqliteRecordToPublic(s.codec, stored)
-		if err != nil {
-			return Page{}, err
-		}
-		page.Records = append(page.Records, record)
-	}
-	return page, nil
+	return out, rows.Err()
 }
 
 // querySQLiteDueKeys selects due keys under the current immediate transaction.

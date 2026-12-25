@@ -130,63 +130,72 @@ func (m *MemoryDurabilityStore) GetRecord(ctx context.Context, kind, key string)
 
 // PutRecord conditionally writes the complete record state and returns the written record.
 func (m *MemoryDurabilityStore) PutRecord(ctx context.Context, kind, key string, value any, opts PutRecordOptions) (*Record, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if err := requireKind(kind); err != nil {
-		return nil, err
-	}
-	if err := requireKey(key); err != nil {
-		return nil, err
-	}
-	if err := validatePutOptions(opts); err != nil {
+	if err := firstError(ctx.Err(), requireKind(kind), requireKey(key), validatePutOptions(opts)); err != nil {
 		return nil, err
 	}
 	raw, err := encodeValue(m.codec, value)
 	if err != nil {
 		return nil, err
 	}
-	now := m.now()
-	m.mu.Lock()
-	rows := m.rows[kind]
-	var stored *memoryStoredRecord
-	if rows != nil {
-		stored = rows[key]
-	}
-	var current *Record
-	if stored != nil && stored.alive(now) {
-		current = &Record{Version: stored.version}
-	}
-	if !conditionHolds(current, opts.IfAbsent, opts.ExpectedVersion) {
-		m.mu.Unlock()
-		return nil, nil
-	}
-	var storedRecord *Record
-	if stored != nil {
-		storedRecord = &Record{Version: stored.version}
-	}
-	row := &memoryStoredRecord{
+	return m.publicOrNil(m.store(&memoryStoredRecord{
 		kind:           kind,
 		key:            key,
 		value:          raw,
-		version:        nextVersion(storedRecord),
 		dueAt:          cloneFloatPtr(opts.DueAt),
 		leaseToken:     opts.LeaseToken,
 		leaseExpiresAt: cloneFloatPtr(opts.LeaseExpiresAt),
 		expiresAt:      cloneFloatPtr(opts.ExpiresAt),
+	}, opts))
+}
+
+// store saves row as the next version and returns a copy, or nil when the caller's condition does not hold.
+func (m *MemoryDurabilityStore) store(row *memoryStoredRecord, opts PutRecordOptions) *memoryStoredRecord {
+	now := m.now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var current, physical *Record
+	if stored := m.rows[row.kind][row.key]; stored != nil {
+		physical = &Record{Version: stored.version}
+		// An expired record counts as absent, but its version still moves on.
+		if stored.alive(now) {
+			current = physical
+		}
 	}
-	if rows == nil {
-		rows = make(map[string]*memoryStoredRecord)
-		m.rows[kind] = rows
+	if !conditionHolds(current, opts.IfAbsent, opts.ExpectedVersion) {
+		return nil
 	}
-	rows[key] = row
+	row.version = nextVersion(physical)
+	if m.rows[row.kind] == nil {
+		m.rows[row.kind] = make(map[string]*memoryStoredRecord)
+	}
+	m.rows[row.kind][row.key] = row
 	snapshot := row.snapshot()
-	m.mu.Unlock()
-	record, err := m.publicRecord(snapshot)
+	return &snapshot
+}
+
+// publicOrNil converts a stored copy for callers. A missing one stays nil.
+func (m *MemoryDurabilityStore) publicOrNil(snapshot *memoryStoredRecord) (*Record, error) {
+	if snapshot == nil {
+		return nil, nil
+	}
+	record, err := m.publicRecord(*snapshot)
 	if err != nil {
 		return nil, err
 	}
 	return &record, nil
+}
+
+// publicRecords converts stored copies for callers.
+func (m *MemoryDurabilityStore) publicRecords(snapshots []memoryStoredRecord) ([]Record, error) {
+	records := make([]Record, 0, len(snapshots))
+	for _, snapshot := range snapshots {
+		record, err := m.publicRecord(snapshot)
+		if err != nil {
+			return nil, err
+		}
+		records = append(records, record)
+	}
+	return records, nil
 }
 
 // DeleteRecord deletes a live record, optionally only when its version still matches.
@@ -226,70 +235,54 @@ func (m *MemoryDurabilityStore) DeleteRecord(ctx context.Context, kind, key stri
 
 // ListRecords returns live records with the prefix in key order after the cursor.
 func (m *MemoryDurabilityStore) ListRecords(ctx context.Context, kind, prefix string, limit int, cursor string) (Page, error) {
-	if err := ctx.Err(); err != nil {
+	if err := firstError(ctx.Err(), requireListOptions(kind, prefix, limit, cursor)); err != nil {
 		return Page{}, err
 	}
-	if err := requireListOptions(kind, prefix, limit, cursor); err != nil {
+	snapshots, next := m.selectRecords(kind, prefix, limit, cursor)
+	records, err := m.publicRecords(snapshots)
+	if err != nil {
 		return Page{}, err
 	}
+	return Page{Records: records, NextCursor: next}, nil
+}
+
+// selectRecords copies one page of live records and returns the cursor of the next page, if there is one.
+func (m *MemoryDurabilityStore) selectRecords(kind, prefix string, limit int, cursor string) ([]memoryStoredRecord, string) {
 	now := m.now()
 	m.mu.RLock()
+	defer m.mu.RUnlock()
 	rows := m.rows[kind]
 	keys := make([]string, 0, len(rows))
 	for key, row := range rows {
-		if !strings.HasPrefix(key, prefix) {
-			continue
+		if strings.HasPrefix(key, prefix) && (cursor == "" || key > cursor) && row.alive(now) {
+			keys = append(keys, key)
 		}
-		if cursor != "" && key <= cursor {
-			continue
-		}
-		if !row.alive(now) {
-			continue
-		}
-		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	selected := keys
-	if len(selected) > limit {
-		selected = selected[:limit]
+	next := ""
+	if len(keys) > limit {
+		keys = keys[:limit]
+		next = keys[limit-1]
 	}
-	snapshots := make([]memoryStoredRecord, 0, len(selected))
-	for _, key := range selected {
+	snapshots := make([]memoryStoredRecord, 0, len(keys))
+	for _, key := range keys {
 		snapshots = append(snapshots, rows[key].snapshot())
 	}
-	m.mu.RUnlock()
-	page := Page{Records: make([]Record, 0, len(snapshots))}
-	for _, snapshot := range snapshots {
-		record, err := m.publicRecord(snapshot)
-		if err != nil {
-			return Page{}, err
-		}
-		page.Records = append(page.Records, record)
-	}
-	if len(keys) > limit {
-		page.NextCursor = selected[len(selected)-1]
-	}
-	return page, nil
+	return snapshots, next
 }
 
 // ClaimDueRecords atomically leases the earliest due unowned records inside one critical section.
 func (m *MemoryDurabilityStore) ClaimDueRecords(ctx context.Context, kind string, now, leaseSeconds float64, limit int) ([]Record, error) {
-	if err := ctx.Err(); err != nil {
+	if err := firstError(ctx.Err(), requireClaimOptions(kind, now, leaseSeconds, limit)); err != nil {
 		return nil, err
 	}
-	if err := requireKind(kind); err != nil {
-		return nil, err
-	}
-	if err := requireTime(now, "now"); err != nil {
-		return nil, err
-	}
-	if err := requirePositive(leaseSeconds, "lease_seconds"); err != nil {
-		return nil, err
-	}
-	if err := requireLimit(limit); err != nil {
-		return nil, err
-	}
+	return m.publicRecords(m.leaseDue(kind, now, now+leaseSeconds, limit))
+}
+
+// leaseDue leases the earliest due records and returns copies of them.
+func (m *MemoryDurabilityStore) leaseDue(kind string, now, leaseExpiresAt float64, limit int) []memoryStoredRecord {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	rows := m.rows[kind]
 	due := make([]*memoryStoredRecord, 0, len(rows))
 	for _, row := range rows {
@@ -304,100 +297,76 @@ func (m *MemoryDurabilityStore) ClaimDueRecords(ctx context.Context, kind string
 		}
 		return left.key < right.key
 	})
-	if len(due) > limit {
-		due = due[:limit]
-	}
-	snapshots := make([]memoryStoredRecord, 0, len(due))
-	leaseExpiresAt := now + leaseSeconds
-	for _, row := range due {
+	snapshots := make([]memoryStoredRecord, 0, min(limit, len(due)))
+	for _, row := range due[:min(limit, len(due))] {
 		leased := *row
 		leased.version = row.version + 1
 		leased.leaseToken = randomToken()
-		expiry := leaseExpiresAt
-		leased.leaseExpiresAt = &expiry
+		leased.leaseExpiresAt = cloneFloatPtr(&leaseExpiresAt)
 		rows[row.key] = &leased
 		snapshots = append(snapshots, leased.snapshot())
 	}
-	m.mu.Unlock()
-	claimed := make([]Record, 0, len(snapshots))
-	for _, snapshot := range snapshots {
-		record, err := m.publicRecord(snapshot)
-		if err != nil {
-			return nil, err
-		}
-		claimed = append(claimed, record)
-	}
-	return claimed, nil
+	return snapshots
 }
 
 // RenewRecordLease extends a matching, unexpired lease and bumps the record version.
 func (m *MemoryDurabilityStore) RenewRecordLease(ctx context.Context, kind, key, leaseToken string, now, leaseSeconds float64) (*Record, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if err := requireKind(kind); err != nil {
-		return nil, err
-	}
-	if err := requireKey(key); err != nil {
-		return nil, err
-	}
-	if err := requireLeaseToken(leaseToken); err != nil {
-		return nil, err
-	}
-	if err := requireTime(now, "now"); err != nil {
-		return nil, err
-	}
-	if err := requirePositive(leaseSeconds, "lease_seconds"); err != nil {
-		return nil, err
-	}
-	m.mu.Lock()
-	var snapshot *memoryStoredRecord
-	rows := m.rows[kind]
-	if rows != nil {
-		row := rows[key]
-		if row != nil && row.alive(now) && row.leaseToken == leaseToken && row.leaseExpiresAt != nil && *row.leaseExpiresAt > now {
-			renewed := *row
-			renewed.version = row.version + 1
-			expiry := now + leaseSeconds
-			renewed.leaseExpiresAt = &expiry
-			rows[key] = &renewed
-			copied := renewed.snapshot()
-			snapshot = &copied
-		}
-	}
-	m.mu.Unlock()
-	if snapshot == nil {
-		return nil, nil
-	}
-	record, err := m.publicRecord(*snapshot)
+	err := firstError(
+		ctx.Err(), requireKind(kind), requireKey(key), requireLeaseToken(leaseToken),
+		requireTime(now, "now"), requirePositive(leaseSeconds, "lease_seconds"),
+	)
 	if err != nil {
 		return nil, err
 	}
-	return &record, nil
+	return m.publicOrNil(m.extendLease(kind, key, leaseToken, now, now+leaseSeconds))
+}
+
+// extendLease moves a lease's expiry and returns a copy, or nil when the caller no longer holds the lease.
+func (m *MemoryDurabilityStore) extendLease(kind, key, leaseToken string, now, leaseExpiresAt float64) *memoryStoredRecord {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	row := m.rows[kind][key]
+	if row == nil || !row.alive(now) || !row.leasedBy(leaseToken, now) {
+		return nil
+	}
+	renewed := *row
+	renewed.version = row.version + 1
+	renewed.leaseExpiresAt = &leaseExpiresAt
+	m.rows[kind][key] = &renewed
+	snapshot := renewed.snapshot()
+	return &snapshot
+}
+
+// leasedBy reports whether token still holds the record's lease.
+func (r *memoryStoredRecord) leasedBy(token string, now float64) bool {
+	return r.leaseToken == token && r.leaseExpiresAt != nil && *r.leaseExpiresAt > now
 }
 
 // PurgeExpiredRecords deletes up to limit records whose retention has passed.
 func (m *MemoryDurabilityStore) PurgeExpiredRecords(ctx context.Context, now float64, limit int) (int, error) {
-	if err := ctx.Err(); err != nil {
+	if err := firstError(ctx.Err(), requireTime(now, "now"), requireLimit(limit)); err != nil {
 		return 0, err
-	}
-	if err := requireTime(now, "now"); err != nil {
-		return 0, err
-	}
-	if err := requireLimit(limit); err != nil {
-		return 0, err
-	}
-	type expiredKey struct {
-		kind string
-		key  string
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	expired := make([]expiredKey, 0)
-	for kind, rows := range m.rows {
-		for key, row := range rows {
+	expired := m.expiredLocked(now)
+	expired = expired[:min(limit, len(expired))]
+	for _, row := range expired {
+		delete(m.rows[row.kind], row.key)
+		if len(m.rows[row.kind]) == 0 {
+			delete(m.rows, row.kind)
+		}
+	}
+	return len(expired), nil
+}
+
+// expiredLocked lists the records whose retention has passed, ordered by kind and key.
+func (m *MemoryDurabilityStore) expiredLocked(now float64) []*memoryStoredRecord {
+	var expired []*memoryStoredRecord
+	for _, rows := range m.rows {
+		for _, row := range rows {
 			if row.expiresAt != nil && *row.expiresAt <= now {
-				expired = append(expired, expiredKey{kind: kind, key: key})
+				expired = append(expired, row)
 			}
 		}
 	}
@@ -407,25 +376,7 @@ func (m *MemoryDurabilityStore) PurgeExpiredRecords(ctx context.Context, now flo
 		}
 		return expired[i].key < expired[j].key
 	})
-	if len(expired) > limit {
-		expired = expired[:limit]
-	}
-	removed := 0
-	for _, item := range expired {
-		rows := m.rows[item.kind]
-		if rows == nil {
-			continue
-		}
-		if _, ok := rows[item.key]; !ok {
-			continue
-		}
-		delete(rows, item.key)
-		if len(rows) == 0 {
-			delete(m.rows, item.kind)
-		}
-		removed++
-	}
-	return removed, nil
+	return expired
 }
 
 // ClaimDueRecordsControlled reserves shared concurrency and rate capacity before leasing jobs.

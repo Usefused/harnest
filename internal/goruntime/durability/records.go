@@ -193,6 +193,29 @@ func requirePositive(v float64, name string) error {
 	return nil
 }
 
+// firstError returns the first problem of several independent checks.
+func firstError(problems ...error) error {
+	for _, err := range problems {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// requireOptionalTime validates a time that may be left out.
+func requireOptionalTime(v *float64, name string) error {
+	if v == nil {
+		return nil
+	}
+	return requireTime(*v, name)
+}
+
+// requireClaimOptions enforces the claim arguments shared by every backend.
+func requireClaimOptions(kind string, now, leaseSeconds float64, limit int) error {
+	return firstError(requireKind(kind), requireLimit(limit), requireTime(now, "now"), requirePositive(leaseSeconds, "lease_seconds"))
+}
+
 // validatePutOptions enforces the portable put preconditions shared by every backend.
 func validatePutOptions(opts PutRecordOptions) error {
 	if opts.IfAbsent && opts.ExpectedVersion != nil {
@@ -201,29 +224,21 @@ func validatePutOptions(opts PutRecordOptions) error {
 	if opts.ExpectedVersion != nil && *opts.ExpectedVersion < 1 {
 		return errors.New("durability expected_version must be a positive integer")
 	}
-	if opts.DueAt != nil {
-		if err := requireTime(*opts.DueAt, "due_at"); err != nil {
-			return err
-		}
-	}
-	if opts.ExpiresAt != nil {
-		if err := requireTime(*opts.ExpiresAt, "expires_at"); err != nil {
-			return err
-		}
-	}
-	if opts.LeaseExpiresAt != nil {
-		if err := requireTime(*opts.LeaseExpiresAt, "lease_expires_at"); err != nil {
-			return err
-		}
-	}
-	// The lease token and its expiry must be set together.
+	return firstError(
+		requireOptionalTime(opts.DueAt, "due_at"),
+		requireOptionalTime(opts.ExpiresAt, "expires_at"),
+		requireOptionalTime(opts.LeaseExpiresAt, "lease_expires_at"),
+		validateLeaseOptions(opts),
+	)
+}
+
+// validateLeaseOptions requires a lease token and its expiry to be set together.
+func validateLeaseOptions(opts PutRecordOptions) error {
 	if (opts.LeaseToken == "") != (opts.LeaseExpiresAt == nil) {
 		return errors.New("durability lease_token and lease_expires_at are set together")
 	}
-	if opts.LeaseToken != "" {
-		if err := requireKey(opts.LeaseToken); err != nil {
-			return errors.New("durability lease_token must be non-empty text")
-		}
+	if opts.LeaseToken != "" && requireKey(opts.LeaseToken) != nil {
+		return errors.New("durability lease_token must be non-empty text")
 	}
 	return nil
 }
