@@ -84,7 +84,7 @@ func TestMemoryIgnoresScheduledPrompts(t *testing.T) {
 	eventually(t, "the user's turn in memory", func() bool { return position(rt, "s1") == 12 })
 	read := prompt(models.requests("small-1")[0])
 	for text, want := range map[string]bool{
-		"send report 3": false, `"role":"schedule","text":"send report 4"`: true, `"role":"user","text":"keep them short"`: true,
+		"send report": false, `"role":"schedule"`: true, `"role":"user","text":"keep them short"`: true,
 	} {
 		if strings.Contains(read, text) != want {
 			t.Errorf("%q in what memory read: want %v\n%s", text, want, read)
