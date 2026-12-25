@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"harnest.dev/harnest/internal/agentir"
+	"harnest.dev/harnest/internal/goruntime/llm"
 )
 
 // TestEveryStoreUsesTheStateDirectory starts every file-backed store without a path of its own.
@@ -35,5 +36,21 @@ func TestEveryStoreUsesTheStateDirectory(t *testing.T) {
 	// The settings belong to the caller, who may build a second runtime from them.
 	if path := rt.Document.Runtime.Storage.Sessions.Path; path != nil {
 		t.Errorf("the project's settings changed to %s", *path)
+	}
+}
+
+// TestCertificatesAreFoundInTheProject serves a build from another folder, which has no copy of the certificates.
+func TestCertificatesAreFoundInTheProject(t *testing.T) {
+	t.Chdir(t.TempDir())
+	project := t.TempDir()
+	want := filepath.Join(project, "ca.pem")
+	if err := os.WriteFile(want, []byte("ca"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rt := &Runtime{BaseDir: t.TempDir(), stateDir: project}
+	cfg := llm.ModelConfig{TLS: &llm.TLSFiles{CAFile: "ca.pem", CertFile: "missing.pem"}}
+	rt.resolveModelFiles(&cfg)
+	if cfg.TLS.CAFile != want || cfg.TLS.CertFile != "missing.pem" {
+		t.Fatalf("resolved to %+v", *cfg.TLS)
 	}
 }

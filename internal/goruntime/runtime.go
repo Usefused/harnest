@@ -128,6 +128,7 @@ type BuildOptions struct {
 type Runtime struct {
 	Document             *agentir.Document
 	BaseDir              string
+	stateDir             string
 	Store                contract.SessionStore
 	Durability           contract.DurabilityStore
 	RunCoordinator       *durability.RunCoordinator
@@ -196,6 +197,7 @@ func Build(ctx context.Context, doc *agentir.Document, baseDir string, opts Buil
 	rt := &Runtime{
 		Document:           doc,
 		BaseDir:            baseDir,
+		stateDir:           opts.StateDir,
 		CredentialProvider: opts.CredentialProvider,
 		DecisionProvider:   opts.DecisionProvider,
 		SkillRanker:        opts.SkillRanker,

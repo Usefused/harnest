@@ -154,7 +154,7 @@ func (v summaryView) due(ctx context.Context, s HistorySummarizer, msgs []contra
 // saved returns the newest summary that fits this conversation.
 func (v summaryView) saved(ctx context.Context, s HistorySummarizer) lifecycle.SavedSummary {
 	// Agents that start each run without history must not see earlier turns through a summary.
-	if !v.st.summaryLoaded && !isolatedHistory(v.agent.cfg.Agent.History) {
+	if !v.st.summaryLoaded && !HidesHistory(v.agent.cfg.Agent.History) {
 		saved, err := s.Saved(ctx, v.st.sessionID)
 		v.agent.cfg.Lifecycle.report("compaction", err)
 		v.st.summary = saved
@@ -190,7 +190,7 @@ func (v summaryView) extend(ctx context.Context, s HistorySummarizer, saved life
 	}
 	v.st.summary = next
 	// Messages of this run are not stored yet. If it fails, a saved summary would describe turns that never happened.
-	if next.Messages <= v.st.start && !isolatedHistory(v.agent.cfg.Agent.History) {
+	if next.Messages <= v.st.start && !HidesHistory(v.agent.cfg.Agent.History) {
 		v.agent.cfg.Lifecycle.report("compaction", s.Keep(ctx, v.st.sessionID, next))
 	}
 	return v.apply(next)
@@ -222,8 +222,8 @@ func summaryMessage(text string) contract.Message {
 	}}}
 }
 
-// isolatedHistory reports history modes that hide earlier turns from the agent.
-func isolatedHistory(mode string) bool {
+// HidesHistory reports history modes that hide earlier turns from the agent.
+func HidesHistory(mode string) bool {
 	return mode == "none" || mode == "turn"
 }
 

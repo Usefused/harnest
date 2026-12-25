@@ -218,6 +218,10 @@ func (f *lifecycleFeatures) addCompaction() {
 	}
 	compaction := lifecycle.NewCompaction(f.steps, f.sessions, f.small, f.rt.contextLimit)
 	f.hooks.Summary = compaction
+	// Such an agent never sees earlier turns, so nobody would read a summary that is prepared for the next one.
+	if loop.HidesHistory(f.rt.Document.Agents[f.rt.Document.Entrypoint.ID].History) {
+		return
+	}
 	f.jobs = append(f.jobs, backgroundJob{name: agentir.FeatureCompaction, run: func(ctx context.Context, job lifecycle.Job) error {
 		return compaction.Prepare(ctx, job, loop.SplitHistory, loop.HistorySize)
 	}})

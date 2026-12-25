@@ -121,7 +121,7 @@ func (r *Runtime) modelClient(opts BuildOptions) llm.Client {
 	return llm.NewHTTPClient(wrapHTTPClientWithURLPolicy(opts.HTTPClient, r.outboundURLChecker()))
 }
 
-// resolveModelFiles finds certificate files next to the project, or relative to the working directory.
+// resolveModelFiles finds certificate files in the build or the project, or relative to the working directory.
 func (r *Runtime) resolveModelFiles(cfg *llm.ModelConfig) {
 	if cfg.TLS == nil {
 		return
@@ -130,11 +130,14 @@ func (r *Runtime) resolveModelFiles(cfg *llm.ModelConfig) {
 		if path == "" || filepath.IsAbs(path) {
 			return path
 		}
-		candidate := filepath.Join(r.BaseDir, path)
-		if _, err := os.Stat(candidate); err != nil {
-			return path
+		// The build is a copy that has no certificates when the project is served from its own folder.
+		for _, dir := range []string{r.BaseDir, r.stateDir} {
+			candidate := filepath.Join(dir, path)
+			if _, err := os.Stat(candidate); dir != "" && err == nil {
+				return candidate
+			}
 		}
-		return candidate
+		return path
 	}
 	cfg.TLS = &llm.TLSFiles{CAFile: resolve(cfg.TLS.CAFile), CertFile: resolve(cfg.TLS.CertFile), KeyFile: resolve(cfg.TLS.KeyFile)}
 }

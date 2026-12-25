@@ -477,6 +477,33 @@ func smallContext(doc *agentir.Document, _ *BuildOptions) {
 	doc.Agents["demo"] = spec
 }
 
+// TestCompactionSkipsAgentsWithoutHistory checks that nobody pays for a summary that no later answer can use.
+func TestCompactionSkipsAgentsWithoutHistory(t *testing.T) {
+	models := newScriptedModels()
+	models.set("main", say(strings.Repeat("long answer ", 40)))
+	models.set("small-1", say(`{"summary": "SUMMARY"}`))
+	declared := everyTurn()
+	declared[agentir.FeatureCompaction] = agentir.FeatureSpec{}
+	rt := featureRuntime(t, models, declared, func(doc *agentir.Document, opts *BuildOptions) {
+		smallContext(doc, opts)
+		spec := doc.Agents["demo"]
+		spec.History = "none"
+		doc.Agents["demo"] = spec
+	})
+	for i := range 6 {
+		turn(t, rt, "s1", "ana", fmt.Sprintf("question %d", i))
+	}
+	// Closing finishes the background work, so a late call cannot be missed.
+	if err := rt.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, req := range models.requests("small-1") {
+		if strings.Contains(req.Instructions, "shorten the older part") {
+			t.Fatal("the small model wrote a summary that no answer uses")
+		}
+	}
+}
+
 // TestCompactionFallsBackToCutting checks that a full context still gets an answer without the small model.
 func TestCompactionFallsBackToCutting(t *testing.T) {
 	models := newScriptedModels()
