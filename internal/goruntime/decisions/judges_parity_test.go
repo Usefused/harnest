@@ -145,6 +145,12 @@ func TestLLMJudgeRubricScoring(t *testing.T) {
 	if verdict.Name != "quality" || verdict.Score == nil || *verdict.Score != 0.75 || !verdict.Passed {
 		t.Fatalf("unexpected verdict: %+v", verdict)
 	}
+	checkJudgeRequest(t, client)
+}
+
+// checkJudgeRequest checks what the model was asked.
+func checkJudgeRequest(t *testing.T, client *recordingLLMClient) {
+	t.Helper()
 	req := client.lastRequest(t)
 	if req.Model.Model != "judge-model" || req.Model.Provider != "test" {
 		t.Fatalf("model config not propagated: %+v", req.Model)
@@ -157,6 +163,12 @@ func TestLLMJudgeRubricScoring(t *testing.T) {
 		!strings.Contains(req.Instructions, "JSON number") {
 		t.Fatalf("unexpected instructions: %q", req.Instructions)
 	}
+	checkJudgePayload(t, req)
+}
+
+// checkJudgePayload checks that the evidence was sent as JSON.
+func checkJudgePayload(t *testing.T, req llm.StreamRequest) {
+	t.Helper()
 	if len(req.Messages) != 1 || req.Messages[0].Role != "user" || len(req.Messages[0].Content) != 1 {
 		t.Fatalf("unexpected messages: %+v", req.Messages)
 	}
@@ -187,11 +199,17 @@ func TestLLMJudgeNullScoreAndDefaults(t *testing.T) {
 		t.Fatalf("expected default max tokens %d, got %+v", DefaultJudgeMaxTokens, req.Model.MaxOutputTokens)
 	}
 
+	checkFencedScore(t)
+}
+
+// checkFencedScore reads a score inside a code fence.
+func checkFencedScore(t *testing.T) {
+	t.Helper()
 	fenced, err := NewLLMJudge("fenced", "Score evidence.", fixedLLMClient("```json\n0.4\n```"))
 	if err != nil {
 		t.Fatalf("NewLLMJudge fenced: %v", err)
 	}
-	verdict, err = fenced.Evaluate(context.Background(), map[string]any{"answer": "unknown"})
+	verdict, err := fenced.Evaluate(context.Background(), map[string]any{"answer": "unknown"})
 	if err != nil || verdict.Score == nil || *verdict.Score != 0.4 || verdict.Passed {
 		t.Fatalf("unexpected fenced verdict: %+v err=%v", verdict, err)
 	}
@@ -315,6 +333,128 @@ func TestChoiceJudgeBuilder(t *testing.T) {
 	provider := newScriptedDecisionProvider(func(context.Context, contract.DecisionRequest) (contract.DecisionResult, error) {
 		return contract.DecisionResult{Kind: contract.DecisionKindChoice, Choice: "ready", Rationale: "clear"}, nil
 	})
+	checkChoiceArguments(t, provider)
+
+	options := []string{"ready", "incomplete"}
+	judge, err := ChoiceJudge("invoice_steps", provider, "Is the answer ready?", options, "ready",
+		WithJudgeVersion("4"), WithJudgeTimeout(3*time.Second))
+	if err != nil {
+		t.Fatalf("ChoiceJudge: %v", err)
+	}
+	options[0] = "mutated"
+	if judge.Name() != "invoice_steps" || judge.Version() != "4" || judge.Timeout() != 3*time.Second {
+		t.Fatalf("unexpected judge metadata: name=%q version=%q timeout=%v", judge.Name(), judge.Version(), judge.Timeout())
+	}
+	input := map[string]any{"answer": "yes"}
+	checkExpectedChoice(t, provider, judge, input)
+
+	checkUnexpectedChoice(t, input)
+
+	checkInvalidChoices(t, input)
+	checkInvalidConfidence(t, input)
+}
+
+// checkExpectedChoice scores the expected choice and checks the request.
+func checkExpectedChoice(t *testing.T, provider *scriptedDecisionProvider, judge *BoundJudge, input map[string]any) {
+	t.Helper()
+	verdict, err := judge.Evaluate(context.Background(), input)
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+	if verdict.Choice != "ready" || verdict.Score == nil || *verdict.Score != 1.0 || !verdict.Passed || verdict.Rationale != "clear" {
+		t.Fatalf("unexpected verdict: %+v", verdict)
+	}
+	checkChoiceRequest(t, provider)
+}
+
+// checkInvalidConfidence checks that a confidence above 1 is refused.
+func checkInvalidConfidence(t *testing.T, input map[string]any) {
+	t.Helper()
+	invalidConfidence := 1.2
+	confProvider := newScriptedDecisionProvider(func(context.Context, contract.DecisionRequest) (contract.DecisionResult, error) {
+		return contract.DecisionResult{Kind: contract.DecisionKindChoice, Choice: "ready", Confidence: &invalidConfidence}, nil
+	})
+	confJudge, _ := ChoiceJudge("route", confProvider, "pick", []string{"ready", "incomplete"}, "ready")
+	_, err := confJudge.Evaluate(context.Background(), input)
+	requireJudgeError(t, err)
+	requireDecisionValidationError(t, err)
+}
+
+// checkChoiceRequest checks what the provider was asked.
+func checkChoiceRequest(t *testing.T, provider *scriptedDecisionProvider) {
+	t.Helper()
+	req := provider.lastRequest(t)
+	if req.Kind != contract.DecisionKindChoice || req.Name != "invoice_steps" || req.Prompt != "Is the answer ready?" {
+		t.Fatalf("unexpected request: %+v", req)
+	}
+	if len(req.Choices) != 2 || req.Choices[0] != "ready" || req.Choices[1] != "incomplete" {
+		t.Fatalf("choices not snapshotted: %+v", req.Choices)
+	}
+	if req.Metadata["version"] != "4" {
+		t.Fatalf("expected version metadata, got %+v", req.Metadata)
+	}
+	if got, ok := req.Input.(map[string]any); !ok || got["answer"] != "yes" {
+		t.Fatalf("input not forwarded: %+v", req.Input)
+	}
+}
+
+// checkInvalidChoices checks that malformed answers are refused.
+func checkInvalidChoices(t *testing.T, input map[string]any) {
+	t.Helper()
+	badResults := []struct {
+		name   string
+		result contract.DecisionResult
+	}{
+		{"invalid choice", contract.DecisionResult{Kind: contract.DecisionKindChoice, Choice: "maybe"}},
+		{"probabilities sum", contract.DecisionResult{
+			Kind:          contract.DecisionKindChoice,
+			Choice:        "ready",
+			Probabilities: map[string]float64{"ready": 0.8, "incomplete": 0.5},
+		}},
+		{"probabilities coverage", contract.DecisionResult{
+			Kind:          contract.DecisionKindChoice,
+			Choice:        "ready",
+			Probabilities: map[string]float64{"ready": 1.0},
+		}},
+	}
+	for _, tc := range badResults {
+		t.Run(tc.name, func(t *testing.T) {
+			badProvider := newScriptedDecisionProvider(func(context.Context, contract.DecisionRequest) (contract.DecisionResult, error) {
+				return tc.result, nil
+			})
+			badJudge, err := ChoiceJudge("route", badProvider, "pick", []string{"ready", "incomplete"}, "ready")
+			if err != nil {
+				t.Fatalf("ChoiceJudge: %v", err)
+			}
+			_, err = badJudge.Evaluate(context.Background(), input)
+			requireJudgeError(t, err)
+			requireDecisionValidationError(t, err)
+		})
+	}
+}
+
+// checkUnexpectedChoice scores another choice, with and without an expected one.
+func checkUnexpectedChoice(t *testing.T, input map[string]any) {
+	t.Helper()
+	mismatch := newScriptedDecisionProvider(func(context.Context, contract.DecisionRequest) (contract.DecisionResult, error) {
+		return contract.DecisionResult{Kind: contract.DecisionKindChoice, Choice: "incomplete"}, nil
+	})
+	mismatchJudge, _ := ChoiceJudge("invoice_steps", mismatch, "Is it ready?", []string{"ready", "incomplete"}, "ready")
+	verdict, err := mismatchJudge.Evaluate(context.Background(), input)
+	if err != nil || verdict.Choice != "incomplete" || verdict.Score == nil || *verdict.Score != 0 || verdict.Passed {
+		t.Fatalf("unexpected mismatch verdict: %+v err=%v", verdict, err)
+	}
+
+	unscored, _ := ChoiceJudge("invoice_steps", mismatch, "Is it ready?", []string{"ready", "incomplete"}, "")
+	verdict, err = unscored.Evaluate(context.Background(), input)
+	if err != nil || verdict.Score != nil || verdict.Choice != "incomplete" {
+		t.Fatalf("expected unscored choice verdict, got %+v err=%v", verdict, err)
+	}
+}
+
+// checkChoiceArguments checks that bad settings are refused.
+func checkChoiceArguments(t *testing.T, provider *scriptedDecisionProvider) {
+	t.Helper()
 	cases := []struct {
 		name  string
 		build func() (*BoundJudge, error)
@@ -348,92 +488,6 @@ func TestChoiceJudgeBuilder(t *testing.T) {
 			}
 		})
 	}
-
-	options := []string{"ready", "incomplete"}
-	judge, err := ChoiceJudge("invoice_steps", provider, "Is the answer ready?", options, "ready",
-		WithJudgeVersion("4"), WithJudgeTimeout(3*time.Second))
-	if err != nil {
-		t.Fatalf("ChoiceJudge: %v", err)
-	}
-	options[0] = "mutated"
-	if judge.Name() != "invoice_steps" || judge.Version() != "4" || judge.Timeout() != 3*time.Second {
-		t.Fatalf("unexpected judge metadata: name=%q version=%q timeout=%v", judge.Name(), judge.Version(), judge.Timeout())
-	}
-	input := map[string]any{"answer": "yes"}
-	verdict, err := judge.Evaluate(context.Background(), input)
-	if err != nil {
-		t.Fatalf("Evaluate: %v", err)
-	}
-	if verdict.Choice != "ready" || verdict.Score == nil || *verdict.Score != 1.0 || !verdict.Passed || verdict.Rationale != "clear" {
-		t.Fatalf("unexpected verdict: %+v", verdict)
-	}
-	req := provider.lastRequest(t)
-	if req.Kind != contract.DecisionKindChoice || req.Name != "invoice_steps" || req.Prompt != "Is the answer ready?" {
-		t.Fatalf("unexpected request: %+v", req)
-	}
-	if len(req.Choices) != 2 || req.Choices[0] != "ready" || req.Choices[1] != "incomplete" {
-		t.Fatalf("choices not snapshotted: %+v", req.Choices)
-	}
-	if req.Metadata["version"] != "4" {
-		t.Fatalf("expected version metadata, got %+v", req.Metadata)
-	}
-	if got, ok := req.Input.(map[string]any); !ok || got["answer"] != "yes" {
-		t.Fatalf("input not forwarded: %+v", req.Input)
-	}
-
-	mismatch := newScriptedDecisionProvider(func(context.Context, contract.DecisionRequest) (contract.DecisionResult, error) {
-		return contract.DecisionResult{Kind: contract.DecisionKindChoice, Choice: "incomplete"}, nil
-	})
-	mismatchJudge, _ := ChoiceJudge("invoice_steps", mismatch, "Is it ready?", []string{"ready", "incomplete"}, "ready")
-	verdict, err = mismatchJudge.Evaluate(context.Background(), input)
-	if err != nil || verdict.Choice != "incomplete" || verdict.Score == nil || *verdict.Score != 0 || verdict.Passed {
-		t.Fatalf("unexpected mismatch verdict: %+v err=%v", verdict, err)
-	}
-
-	unscored, _ := ChoiceJudge("invoice_steps", mismatch, "Is it ready?", []string{"ready", "incomplete"}, "")
-	verdict, err = unscored.Evaluate(context.Background(), input)
-	if err != nil || verdict.Score != nil || verdict.Choice != "incomplete" {
-		t.Fatalf("expected unscored choice verdict, got %+v err=%v", verdict, err)
-	}
-
-	badResults := []struct {
-		name   string
-		result contract.DecisionResult
-	}{
-		{"invalid choice", contract.DecisionResult{Kind: contract.DecisionKindChoice, Choice: "maybe"}},
-		{"probabilities sum", contract.DecisionResult{
-			Kind:          contract.DecisionKindChoice,
-			Choice:        "ready",
-			Probabilities: map[string]float64{"ready": 0.8, "incomplete": 0.5},
-		}},
-		{"probabilities coverage", contract.DecisionResult{
-			Kind:          contract.DecisionKindChoice,
-			Choice:        "ready",
-			Probabilities: map[string]float64{"ready": 1.0},
-		}},
-	}
-	for _, tc := range badResults {
-		t.Run(tc.name, func(t *testing.T) {
-			badProvider := newScriptedDecisionProvider(func(context.Context, contract.DecisionRequest) (contract.DecisionResult, error) {
-				return tc.result, nil
-			})
-			badJudge, err := ChoiceJudge("route", badProvider, "pick", []string{"ready", "incomplete"}, "ready")
-			if err != nil {
-				t.Fatalf("ChoiceJudge: %v", err)
-			}
-			_, err = badJudge.Evaluate(context.Background(), input)
-			requireJudgeError(t, err)
-			requireDecisionValidationError(t, err)
-		})
-	}
-	invalidConfidence := 1.2
-	confProvider := newScriptedDecisionProvider(func(context.Context, contract.DecisionRequest) (contract.DecisionResult, error) {
-		return contract.DecisionResult{Kind: contract.DecisionKindChoice, Choice: "ready", Confidence: &invalidConfidence}, nil
-	})
-	confJudge, _ := ChoiceJudge("route", confProvider, "pick", []string{"ready", "incomplete"}, "ready")
-	_, err = confJudge.Evaluate(context.Background(), input)
-	requireJudgeError(t, err)
-	requireDecisionValidationError(t, err)
 }
 
 // TestLevelsJudgeBuilder verifies level validation, score bounds, and position normalization.
@@ -442,36 +496,7 @@ func TestLevelsJudgeBuilder(t *testing.T) {
 		score := 1.0
 		return contract.DecisionResult{Kind: contract.DecisionKindScore, Score: &score, Rationale: "middle"}, nil
 	})
-	cases := []struct {
-		name  string
-		build func() (*BoundJudge, error)
-		want  string
-	}{
-		{"nil provider", func() (*BoundJudge, error) {
-			return LevelsJudge("quality", nil, "rate", []string{"low", "high"})
-		}, "provider"},
-		{"one level", func() (*BoundJudge, error) {
-			return LevelsJudge("quality", provider, "rate", []string{"only"})
-		}, "at least two levels"},
-		{"blank level", func() (*BoundJudge, error) {
-			return LevelsJudge("quality", provider, "rate", []string{"low", " "})
-		}, "levels"},
-		{"duplicate levels", func() (*BoundJudge, error) {
-			return LevelsJudge("quality", provider, "rate", []string{"low", "low"})
-		}, "distinct"},
-		{"blank instructions", func() (*BoundJudge, error) {
-			return LevelsJudge("quality", provider, "", []string{"low", "high"})
-		}, "instructions"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := tc.build()
-			requireJudgeError(t, err)
-			if !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("error %q does not contain %q", err.Error(), tc.want)
-			}
-		})
-	}
+	checkLevelArguments(t, provider)
 
 	levels := []string{"poor", "fair", "good"}
 	judge, err := LevelsJudge("quality", provider, "Rate quality.", levels,
@@ -484,6 +509,24 @@ func TestLevelsJudgeBuilder(t *testing.T) {
 	if err != nil || verdict.Score == nil || *verdict.Score != 0.5 || !verdict.Passed || verdict.Rationale != "middle" {
 		t.Fatalf("unexpected middle verdict: %+v err=%v", verdict, err)
 	}
+	checkLevelsRequest(t, provider)
+
+	checkLevelScores(t)
+
+	checkInvalidLevels(t)
+	badConf := 1.5
+	confProvider := newScriptedDecisionProvider(func(context.Context, contract.DecisionRequest) (contract.DecisionResult, error) {
+		return contract.DecisionResult{Kind: contract.DecisionKindScore, Score: floatPointer(1), Confidence: &badConf}, nil
+	})
+	confJudge, _ := LevelsJudge("quality", confProvider, "rate", []string{"poor", "fair", "good"})
+	_, err = confJudge.Evaluate(context.Background(), map[string]any{})
+	requireJudgeError(t, err)
+	requireDecisionValidationError(t, err)
+}
+
+// checkLevelsRequest checks what the provider was asked.
+func checkLevelsRequest(t *testing.T, provider *scriptedDecisionProvider) {
+	t.Helper()
 	req := provider.lastRequest(t)
 	if req.Kind != contract.DecisionKindScore || req.Name != "quality" || req.Prompt != "Rate quality." {
 		t.Fatalf("unexpected request: %+v", req)
@@ -491,6 +534,12 @@ func TestLevelsJudgeBuilder(t *testing.T) {
 	if req.MinScore == nil || *req.MinScore != 0 || req.MaxScore == nil || *req.MaxScore != 2 {
 		t.Fatalf("unexpected score bounds: min=%v max=%v", req.MinScore, req.MaxScore)
 	}
+	checkLevelsMetadata(t, req)
+}
+
+// checkLevelsMetadata checks the version and the copied levels.
+func checkLevelsMetadata(t *testing.T, req contract.DecisionRequest) {
+	t.Helper()
 	if req.Metadata["version"] != "5" {
 		t.Fatalf("expected version metadata, got %+v", req.Metadata)
 	}
@@ -498,7 +547,40 @@ func TestLevelsJudgeBuilder(t *testing.T) {
 	if !ok || len(reqLevels) != 3 || reqLevels[0] != "poor" || reqLevels[1] != "fair" || reqLevels[2] != "good" {
 		t.Fatalf("levels metadata not snapshotted: %+v", req.Metadata["levels"])
 	}
+}
 
+// checkInvalidLevels checks that malformed answers are refused.
+func checkInvalidLevels(t *testing.T) {
+	t.Helper()
+	badResults := []struct {
+		name   string
+		result contract.DecisionResult
+	}{
+		{"missing score", contract.DecisionResult{Kind: contract.DecisionKindScore}},
+		{"score above max", scoreDecisionResult(3)},
+		{"score below min", scoreDecisionResult(-1)},
+		{"probabilities length", scoreResolutionProbabilities(1, []float64{0.5, 0.5})},
+		{"probabilities invalid", scoreResolutionProbabilities(1, []float64{0.5, 0.5, 0.5})},
+	}
+	for _, tc := range badResults {
+		t.Run(tc.name, func(t *testing.T) {
+			badProvider := newScriptedDecisionProvider(func(context.Context, contract.DecisionRequest) (contract.DecisionResult, error) {
+				return tc.result, nil
+			})
+			badJudge, err := LevelsJudge("quality", badProvider, "rate", []string{"poor", "fair", "good"})
+			if err != nil {
+				t.Fatalf("LevelsJudge: %v", err)
+			}
+			_, err = badJudge.Evaluate(context.Background(), map[string]any{})
+			requireJudgeError(t, err)
+			requireDecisionValidationError(t, err)
+		})
+	}
+}
+
+// checkLevelScores turns each level into a score from 0 to 1.
+func checkLevelScores(t *testing.T) {
+	t.Helper()
 	for _, tc := range []struct {
 		raw  float64
 		want float64
@@ -533,39 +615,41 @@ func TestLevelsJudgeBuilder(t *testing.T) {
 	if v, err := probJudge.Evaluate(context.Background(), map[string]any{}); err != nil || v.Score == nil || *v.Score != 0.5 {
 		t.Fatalf("expected valid probabilities accepted, got %+v err=%v", v, err)
 	}
+}
 
-	badResults := []struct {
-		name   string
-		result contract.DecisionResult
+// checkLevelArguments checks that bad settings are refused.
+func checkLevelArguments(t *testing.T, provider *scriptedDecisionProvider) {
+	t.Helper()
+	cases := []struct {
+		name  string
+		build func() (*BoundJudge, error)
+		want  string
 	}{
-		{"missing score", contract.DecisionResult{Kind: contract.DecisionKindScore}},
-		{"score above max", scoreDecisionResult(3)},
-		{"score below min", scoreDecisionResult(-1)},
-		{"probabilities length", scoreResolutionProbabilities(1, []float64{0.5, 0.5})},
-		{"probabilities invalid", scoreResolutionProbabilities(1, []float64{0.5, 0.5, 0.5})},
+		{"nil provider", func() (*BoundJudge, error) {
+			return LevelsJudge("quality", nil, "rate", []string{"low", "high"})
+		}, "provider"},
+		{"one level", func() (*BoundJudge, error) {
+			return LevelsJudge("quality", provider, "rate", []string{"only"})
+		}, "at least two levels"},
+		{"blank level", func() (*BoundJudge, error) {
+			return LevelsJudge("quality", provider, "rate", []string{"low", " "})
+		}, "levels"},
+		{"duplicate levels", func() (*BoundJudge, error) {
+			return LevelsJudge("quality", provider, "rate", []string{"low", "low"})
+		}, "distinct"},
+		{"blank instructions", func() (*BoundJudge, error) {
+			return LevelsJudge("quality", provider, "", []string{"low", "high"})
+		}, "instructions"},
 	}
-	for _, tc := range badResults {
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			badProvider := newScriptedDecisionProvider(func(context.Context, contract.DecisionRequest) (contract.DecisionResult, error) {
-				return tc.result, nil
-			})
-			badJudge, err := LevelsJudge("quality", badProvider, "rate", []string{"poor", "fair", "good"})
-			if err != nil {
-				t.Fatalf("LevelsJudge: %v", err)
-			}
-			_, err = badJudge.Evaluate(context.Background(), map[string]any{})
+			_, err := tc.build()
 			requireJudgeError(t, err)
-			requireDecisionValidationError(t, err)
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %q does not contain %q", err.Error(), tc.want)
+			}
 		})
 	}
-	badConf := 1.5
-	confProvider := newScriptedDecisionProvider(func(context.Context, contract.DecisionRequest) (contract.DecisionResult, error) {
-		return contract.DecisionResult{Kind: contract.DecisionKindScore, Score: floatPointer(1), Confidence: &badConf}, nil
-	})
-	confJudge, _ := LevelsJudge("quality", confProvider, "rate", []string{"poor", "fair", "good"})
-	_, err = confJudge.Evaluate(context.Background(), map[string]any{})
-	requireJudgeError(t, err)
-	requireDecisionValidationError(t, err)
 }
 
 // scoreDecisionResult builds a score result with value.
@@ -597,30 +681,7 @@ func TestPredicateJudgeBuilder(t *testing.T) {
 			Rationale:   "supported",
 		}, nil
 	})
-	cases := []struct {
-		name  string
-		build func() (*BoundJudge, error)
-		want  string
-	}{
-		{"nil provider", func() (*BoundJudge, error) {
-			return PredicateJudge("is_safe", nil, "safe?")
-		}, "provider"},
-		{"blank instructions", func() (*BoundJudge, error) {
-			return PredicateJudge("is_safe", provider, "  ")
-		}, "instructions"},
-		{"invalid timeout", func() (*BoundJudge, error) {
-			return PredicateJudge("is_safe", provider, "safe?", WithJudgeTimeout(0))
-		}, "timeout"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := tc.build()
-			requireJudgeError(t, err)
-			if !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("error %q does not contain %q", err.Error(), tc.want)
-			}
-		})
-	}
+	checkPredicateArguments(t, provider)
 
 	judge, err := PredicateJudge("is_safe", provider, "Is it safe?",
 		WithJudgeVersion("2"), WithJudgeTimeout(2*time.Second))
@@ -634,64 +695,11 @@ func TestPredicateJudgeBuilder(t *testing.T) {
 	if verdict.Score == nil || *verdict.Score != 0.8 || !verdict.Passed || verdict.Rationale != "supported" {
 		t.Fatalf("unexpected verdict: %+v", verdict)
 	}
-	req := provider.lastRequest(t)
-	if req.Kind != contract.DecisionKindPredicate || req.Name != "is_safe" || req.Prompt != "Is it safe?" {
-		t.Fatalf("unexpected request: %+v", req)
-	}
-	if req.Metadata["version"] != "2" {
-		t.Fatalf("expected version metadata, got %+v", req.Metadata)
-	}
+	checkPredicateRequest(t, provider)
 
-	low := newScriptedDecisionProvider(func(context.Context, contract.DecisionRequest) (contract.DecisionResult, error) {
-		return contract.DecisionResult{Kind: contract.DecisionKindPredicate, Probability: floatPointer(0.25)}, nil
-	})
-	lowJudge, _ := PredicateJudge("is_safe", low, "safe?")
-	verdict, err = lowJudge.Evaluate(context.Background(), map[string]any{})
-	if err != nil || verdict.Score == nil || *verdict.Score != 0.25 || verdict.Passed {
-		t.Fatalf("unexpected low-probability verdict: %+v err=%v", verdict, err)
-	}
+	checkPredicateScores(t)
 
-	for _, tc := range []struct {
-		truth bool
-		want  float64
-	}{
-		{true, 1},
-		{false, 0},
-	} {
-		truth := tc.truth
-		p := newScriptedDecisionProvider(func(context.Context, contract.DecisionRequest) (contract.DecisionResult, error) {
-			return contract.DecisionResult{Kind: contract.DecisionKindPredicate, Predicate: &truth}, nil
-		})
-		j, _ := PredicateJudge("is_safe", p, "safe?")
-		v, err := j.Evaluate(context.Background(), map[string]any{})
-		if err != nil || v.Score == nil || *v.Score != tc.want {
-			t.Fatalf("bool fallback truth=%v: got %+v err=%v", tc.truth, v, err)
-		}
-	}
-
-	nan := math.NaN()
-	badResults := []struct {
-		name   string
-		result contract.DecisionResult
-	}{
-		{"probability too high", contract.DecisionResult{Kind: contract.DecisionKindPredicate, Probability: floatPointer(1.2)}},
-		{"probability NaN", contract.DecisionResult{Kind: contract.DecisionKindPredicate, Probability: &nan}},
-		{"missing verdict", contract.DecisionResult{Kind: contract.DecisionKindPredicate}},
-	}
-	for _, tc := range badResults {
-		t.Run(tc.name, func(t *testing.T) {
-			badProvider := newScriptedDecisionProvider(func(context.Context, contract.DecisionRequest) (contract.DecisionResult, error) {
-				return tc.result, nil
-			})
-			badJudge, err := PredicateJudge("is_safe", badProvider, "safe?")
-			if err != nil {
-				t.Fatalf("PredicateJudge: %v", err)
-			}
-			_, err = badJudge.Evaluate(context.Background(), map[string]any{})
-			requireJudgeError(t, err)
-			requireDecisionValidationError(t, err)
-		})
-	}
+	checkInvalidPredicates(t)
 	badConf := 1.3
 	confProvider := newScriptedDecisionProvider(func(context.Context, contract.DecisionRequest) (contract.DecisionResult, error) {
 		return contract.DecisionResult{Kind: contract.DecisionKindPredicate, Probability: floatPointer(0.5), Confidence: &badConf}, nil
@@ -712,6 +720,24 @@ func TestPredicateJudgeBuilder(t *testing.T) {
 	requireJudgeError(t, err)
 	requireDecisionValidationError(t, err)
 
+	checkPredicateFailures(t)
+}
+
+// checkPredicateRequest checks what the provider was asked.
+func checkPredicateRequest(t *testing.T, provider *scriptedDecisionProvider) {
+	t.Helper()
+	req := provider.lastRequest(t)
+	if req.Kind != contract.DecisionKindPredicate || req.Name != "is_safe" || req.Prompt != "Is it safe?" {
+		t.Fatalf("unexpected request: %+v", req)
+	}
+	if req.Metadata["version"] != "2" {
+		t.Fatalf("expected version metadata, got %+v", req.Metadata)
+	}
+}
+
+// checkPredicateFailures lets the provider fail, time out and run out of budget.
+func checkPredicateFailures(t *testing.T) {
+	t.Helper()
 	t.Run("provider error", func(t *testing.T) {
 		cause := errors.New("provider exploded")
 		p := newScriptedDecisionProvider(func(context.Context, contract.DecisionRequest) (contract.DecisionResult, error) {
@@ -754,6 +780,94 @@ func TestPredicateJudgeBuilder(t *testing.T) {
 	})
 }
 
+// checkInvalidPredicates checks that malformed answers are refused.
+func checkInvalidPredicates(t *testing.T) {
+	t.Helper()
+	nan := math.NaN()
+	badResults := []struct {
+		name   string
+		result contract.DecisionResult
+	}{
+		{"probability too high", contract.DecisionResult{Kind: contract.DecisionKindPredicate, Probability: floatPointer(1.2)}},
+		{"probability NaN", contract.DecisionResult{Kind: contract.DecisionKindPredicate, Probability: &nan}},
+		{"missing verdict", contract.DecisionResult{Kind: contract.DecisionKindPredicate}},
+	}
+	for _, tc := range badResults {
+		t.Run(tc.name, func(t *testing.T) {
+			badProvider := newScriptedDecisionProvider(func(context.Context, contract.DecisionRequest) (contract.DecisionResult, error) {
+				return tc.result, nil
+			})
+			badJudge, err := PredicateJudge("is_safe", badProvider, "safe?")
+			if err != nil {
+				t.Fatalf("PredicateJudge: %v", err)
+			}
+			_, err = badJudge.Evaluate(context.Background(), map[string]any{})
+			requireJudgeError(t, err)
+			requireDecisionValidationError(t, err)
+		})
+	}
+}
+
+// checkPredicateScores scores a low probability and plain true or false.
+func checkPredicateScores(t *testing.T) {
+	t.Helper()
+	low := newScriptedDecisionProvider(func(context.Context, contract.DecisionRequest) (contract.DecisionResult, error) {
+		return contract.DecisionResult{Kind: contract.DecisionKindPredicate, Probability: floatPointer(0.25)}, nil
+	})
+	lowJudge, _ := PredicateJudge("is_safe", low, "safe?")
+	verdict, err := lowJudge.Evaluate(context.Background(), map[string]any{})
+	if err != nil || verdict.Score == nil || *verdict.Score != 0.25 || verdict.Passed {
+		t.Fatalf("unexpected low-probability verdict: %+v err=%v", verdict, err)
+	}
+
+	for _, tc := range []struct {
+		truth bool
+		want  float64
+	}{
+		{true, 1},
+		{false, 0},
+	} {
+		truth := tc.truth
+		p := newScriptedDecisionProvider(func(context.Context, contract.DecisionRequest) (contract.DecisionResult, error) {
+			return contract.DecisionResult{Kind: contract.DecisionKindPredicate, Predicate: &truth}, nil
+		})
+		j, _ := PredicateJudge("is_safe", p, "safe?")
+		v, err := j.Evaluate(context.Background(), map[string]any{})
+		if err != nil || v.Score == nil || *v.Score != tc.want {
+			t.Fatalf("bool fallback truth=%v: got %+v err=%v", tc.truth, v, err)
+		}
+	}
+}
+
+// checkPredicateArguments checks that bad settings are refused.
+func checkPredicateArguments(t *testing.T, provider *scriptedDecisionProvider) {
+	t.Helper()
+	cases := []struct {
+		name  string
+		build func() (*BoundJudge, error)
+		want  string
+	}{
+		{"nil provider", func() (*BoundJudge, error) {
+			return PredicateJudge("is_safe", nil, "safe?")
+		}, "provider"},
+		{"blank instructions", func() (*BoundJudge, error) {
+			return PredicateJudge("is_safe", provider, "  ")
+		}, "instructions"},
+		{"invalid timeout", func() (*BoundJudge, error) {
+			return PredicateJudge("is_safe", provider, "safe?", WithJudgeTimeout(0))
+		}, "timeout"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := tc.build()
+			requireJudgeError(t, err)
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %q does not contain %q", err.Error(), tc.want)
+			}
+		})
+	}
+}
+
 // TestConfiguredJudgeRegistry verifies factory registration, resolution, options, and failure modes.
 func TestConfiguredJudgeRegistry(t *testing.T) {
 	t.Run("unknown factory", func(t *testing.T) {
@@ -771,35 +885,40 @@ func TestConfiguredJudgeRegistry(t *testing.T) {
 			t.Fatal("expected nil factory error")
 		}
 	})
-	t.Run("factory resolves named judge with options", func(t *testing.T) {
-		name := "parity_configured_predicate"
+	checkFactoryResolution(t)
+	checkFactoryProblems(t)
+	checkPlainJudge(t)
+}
+
+// checkPlainJudge wraps a judge without metadata.
+func checkPlainJudge(t *testing.T) {
+	t.Helper()
+	t.Run("plain judge wrapped as bound", func(t *testing.T) {
+		name := "parity_configured_function"
 		t.Cleanup(func() { unregisterJudgeFactory(name) })
-		var gotOptions map[string]any
-		err := RegisterJudgeFactory(name, func(options map[string]any) (Judge, error) {
-			gotOptions = options
-			provider := newScriptedDecisionProvider(func(context.Context, contract.DecisionRequest) (contract.DecisionResult, error) {
-				return contract.DecisionResult{Kind: contract.DecisionKindPredicate, Probability: floatPointer(0.9)}, nil
-			})
-			return PredicateJudge(name, provider, "Is it fine?", WithJudgeVersion("3"), WithJudgeTimeout(2*time.Second))
-		})
-		if err != nil {
+		if err := RegisterJudgeFactory(name, func(map[string]any) (Judge, error) {
+			return NewFunctionJudge(name, nil, func(context.Context, any) (JudgeVerdict, error) {
+				return JudgeVerdict{Passed: true}, nil
+			}), nil
+		}); err != nil {
 			t.Fatalf("RegisterJudgeFactory: %v", err)
 		}
-		judge, err := ConfiguredJudge(name, map[string]any{"threshold": 0.8})
+		judge, err := ConfiguredJudge(name)
 		if err != nil {
 			t.Fatalf("ConfiguredJudge: %v", err)
 		}
-		if gotOptions["threshold"] != 0.8 {
-			t.Fatalf("factory options not forwarded: %+v", gotOptions)
+		if judge.Version() != DefaultJudgeVersion || judge.Timeout() != 0 {
+			t.Fatalf("unexpected wrapped metadata: version=%q timeout=%v", judge.Version(), judge.Timeout())
 		}
-		if judge.Name() != name || judge.Version() != "3" || judge.Timeout() != 2*time.Second {
-			t.Fatalf("unexpected configured judge metadata: name=%q version=%q timeout=%v", judge.Name(), judge.Version(), judge.Timeout())
-		}
-		verdict, err := judge.Evaluate(context.Background(), map[string]any{"answer": "yes"})
-		if err != nil || verdict.Score == nil || *verdict.Score != 0.9 {
-			t.Fatalf("unexpected configured judge verdict: %+v err=%v", verdict, err)
+		if verdict, err := judge.Evaluate(context.Background(), "x"); err != nil || !verdict.Passed {
+			t.Fatalf("unexpected wrapped verdict: %+v err=%v", verdict, err)
 		}
 	})
+}
+
+// checkFactoryProblems uses factories that do not return the right judge.
+func checkFactoryProblems(t *testing.T) {
+	t.Helper()
 	t.Run("factory error wrapped", func(t *testing.T) {
 		name := "parity_configured_error"
 		t.Cleanup(func() { unregisterJudgeFactory(name) })
@@ -842,25 +961,38 @@ func TestConfiguredJudgeRegistry(t *testing.T) {
 			t.Fatalf("expected nil judge error, got %v", err)
 		}
 	})
-	t.Run("plain judge wrapped as bound", func(t *testing.T) {
-		name := "parity_configured_function"
+}
+
+// checkFactoryResolution builds a judge by name, with options.
+func checkFactoryResolution(t *testing.T) {
+	t.Helper()
+	t.Run("factory resolves named judge with options", func(t *testing.T) {
+		name := "parity_configured_predicate"
 		t.Cleanup(func() { unregisterJudgeFactory(name) })
-		if err := RegisterJudgeFactory(name, func(map[string]any) (Judge, error) {
-			return NewFunctionJudge(name, nil, func(context.Context, any) (JudgeVerdict, error) {
-				return JudgeVerdict{Passed: true}, nil
-			}), nil
-		}); err != nil {
+		var gotOptions map[string]any
+		err := RegisterJudgeFactory(name, func(options map[string]any) (Judge, error) {
+			gotOptions = options
+			provider := newScriptedDecisionProvider(func(context.Context, contract.DecisionRequest) (contract.DecisionResult, error) {
+				return contract.DecisionResult{Kind: contract.DecisionKindPredicate, Probability: floatPointer(0.9)}, nil
+			})
+			return PredicateJudge(name, provider, "Is it fine?", WithJudgeVersion("3"), WithJudgeTimeout(2*time.Second))
+		})
+		if err != nil {
 			t.Fatalf("RegisterJudgeFactory: %v", err)
 		}
-		judge, err := ConfiguredJudge(name)
+		judge, err := ConfiguredJudge(name, map[string]any{"threshold": 0.8})
 		if err != nil {
 			t.Fatalf("ConfiguredJudge: %v", err)
 		}
-		if judge.Version() != DefaultJudgeVersion || judge.Timeout() != 0 {
-			t.Fatalf("unexpected wrapped metadata: version=%q timeout=%v", judge.Version(), judge.Timeout())
+		if gotOptions["threshold"] != 0.8 {
+			t.Fatalf("factory options not forwarded: %+v", gotOptions)
 		}
-		if verdict, err := judge.Evaluate(context.Background(), "x"); err != nil || !verdict.Passed {
-			t.Fatalf("unexpected wrapped verdict: %+v err=%v", verdict, err)
+		if judge.Name() != name || judge.Version() != "3" || judge.Timeout() != 2*time.Second {
+			t.Fatalf("unexpected configured judge metadata: name=%q version=%q timeout=%v", judge.Name(), judge.Version(), judge.Timeout())
+		}
+		verdict, err := judge.Evaluate(context.Background(), map[string]any{"answer": "yes"})
+		if err != nil || verdict.Score == nil || *verdict.Score != 0.9 {
+			t.Fatalf("unexpected configured judge verdict: %+v err=%v", verdict, err)
 		}
 	})
 }

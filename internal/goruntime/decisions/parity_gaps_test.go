@@ -61,16 +61,14 @@ func TestGapProbabilityAndDistributionValidation(t *testing.T) {
 		t.Fatalf("expected out-of-range probability error")
 	}
 
-	fix.RegisterName("c", contract.DecisionResult{Kind: contract.DecisionKindChoice, Choice: "a", Probabilities: map[string]float64{"a": 0.6, "b": 0.4}})
-	choiceRes, err := (Choice{Name: "c", Options: []string{"a", "b"}}).Evaluate(ctx, fix, "in")
-	if err != nil || choiceRes.Probabilities["a"] != 0.6 || choiceRes.Probabilities["b"] != 0.4 {
-		t.Fatalf("choice distribution = %+v, err=%v", choiceRes, err)
-	}
-	fix.RegisterName("c_bad", contract.DecisionResult{Kind: contract.DecisionKindChoice, Choice: "a", Probabilities: map[string]float64{"a": 0.2, "b": 0.2}})
-	if _, err := (Choice{Name: "c_bad", Options: []string{"a", "b"}}).Evaluate(ctx, fix, "in"); err == nil {
-		t.Fatalf("expected distribution sum error")
-	}
+	checkChoiceDistribution(t, ctx, fix)
 
+	checkScoreDistribution(t, ctx, fix)
+}
+
+// checkScoreDistribution checks the probabilities of a score.
+func checkScoreDistribution(t *testing.T, ctx context.Context, fix *FixtureDecisionProvider) {
+	t.Helper()
 	score := 0.5
 	fix.RegisterName("s", contract.DecisionResult{Kind: contract.DecisionKindScore, Score: &score, ScoreProbabilities: []float64{0.25, 0.75}})
 	scoreRes, err := (Score{Name: "s", Prompt: "quality"}).Evaluate(ctx, fix, "in")
@@ -80,6 +78,20 @@ func TestGapProbabilityAndDistributionValidation(t *testing.T) {
 	fix.RegisterName("s_bad", contract.DecisionResult{Kind: contract.DecisionKindScore, Score: &score, ScoreProbabilities: []float64{0.5}})
 	if _, err := (Score{Name: "s_bad"}).Evaluate(ctx, fix, "in"); err == nil {
 		t.Fatalf("expected score distribution error")
+	}
+}
+
+// checkChoiceDistribution checks the probabilities of a choice.
+func checkChoiceDistribution(t *testing.T, ctx context.Context, fix *FixtureDecisionProvider) {
+	t.Helper()
+	fix.RegisterName("c", contract.DecisionResult{Kind: contract.DecisionKindChoice, Choice: "a", Probabilities: map[string]float64{"a": 0.6, "b": 0.4}})
+	choiceRes, err := (Choice{Name: "c", Options: []string{"a", "b"}}).Evaluate(ctx, fix, "in")
+	if err != nil || choiceRes.Probabilities["a"] != 0.6 || choiceRes.Probabilities["b"] != 0.4 {
+		t.Fatalf("choice distribution = %+v, err=%v", choiceRes, err)
+	}
+	fix.RegisterName("c_bad", contract.DecisionResult{Kind: contract.DecisionKindChoice, Choice: "a", Probabilities: map[string]float64{"a": 0.2, "b": 0.2}})
+	if _, err := (Choice{Name: "c_bad", Options: []string{"a", "b"}}).Evaluate(ctx, fix, "in"); err == nil {
+		t.Fatalf("expected distribution sum error")
 	}
 }
 
@@ -99,6 +111,31 @@ func TestGapBindingProvenanceAndErrorCategories(t *testing.T) {
 	}}); err != nil {
 		t.Fatalf("register: %v", err)
 	}
+	checkProvenance(t, ctx, reg)
+
+	checkProviderFailures(t, ctx, prov, reg)
+
+	// Out-of-set choice maps to invalid_response.
+	prov.decide = func(_ context.Context, req contract.DecisionRequest) (contract.DecisionResult, error) {
+		return contract.DecisionResult{Kind: contract.DecisionKindChoice, Choice: "zzz"}, nil
+	}
+	reg.RegisterBinding("choice_bad", DecisionBinding{Request: contract.DecisionRequest{Kind: contract.DecisionKindChoice, Choices: []string{"a", "b"}}})
+	eval, err := reg.EvaluateDetailed(ctx, "choice_bad", nil)
+	if err == nil || eval.ErrorCategory != "invalid_response" {
+		t.Fatalf("invalid_response category = %q err=%v", eval.ErrorCategory, err)
+	}
+
+	// Unsupported kind is rejected before provider work.
+	prov.decide = func(context.Context, contract.DecisionRequest) (contract.DecisionResult, error) {
+		t.Fatalf("provider must not be called when capability is missing")
+		return contract.DecisionResult{}, nil
+	}
+	checkUnsupportedKind(t, ctx, prov)
+}
+
+// checkProvenance checks that an answer names its provider and versions.
+func checkProvenance(t *testing.T, ctx context.Context, reg *Decisions) {
+	t.Helper()
 	eval, err := reg.EvaluateDetailed(ctx, "ok", "input")
 	if err != nil {
 		t.Fatalf("evaluate: %v", err)
@@ -109,7 +146,22 @@ func TestGapBindingProvenanceAndErrorCategories(t *testing.T) {
 	if eval.Duration <= 0 || eval.ErrorCategory != "" || eval.Err != nil {
 		t.Fatalf("expected successful evaluation with duration, got %+v", eval)
 	}
+}
 
+// checkUnsupportedKind asks for a kind of decision that the provider lacks.
+func checkUnsupportedKind(t *testing.T, ctx context.Context, prov *gapProvider) {
+	t.Helper()
+	narrow := &gapProvider{name: "narrow", version: "1", caps: contract.DecisionCapabilities{Kinds: []contract.DecisionKind{contract.DecisionKindChoice}}, decide: prov.decide}
+	reg2 := NewDecisions(narrow, nil)
+	_ = reg2.RegisterBinding("score", DecisionBinding{Request: contract.DecisionRequest{Kind: contract.DecisionKindScore}})
+	if _, err := reg2.EvaluateDetailed(ctx, "score", nil); err == nil {
+		t.Fatalf("expected capability rejection")
+	}
+}
+
+// checkProviderFailures lets the provider fail and time out.
+func checkProviderFailures(t *testing.T, ctx context.Context, prov *gapProvider, reg *Decisions) {
+	t.Helper()
 	// Provider error maps to provider_error.
 	reg.RegisterBinding("boom", DecisionBinding{Request: contract.DecisionRequest{Kind: contract.DecisionKindPredicate}})
 	prov.decide = func(context.Context, contract.DecisionRequest) (contract.DecisionResult, error) {
@@ -125,35 +177,13 @@ func TestGapBindingProvenanceAndErrorCategories(t *testing.T) {
 	prov.decide = func(context.Context, contract.DecisionRequest) (contract.DecisionResult, error) {
 		return contract.DecisionResult{}, context.DeadlineExceeded
 	}
-	eval, err = reg.EvaluateDetailed(ctx, "boom", nil)
+	eval, err := reg.EvaluateDetailed(ctx, "boom", nil)
 	if err == nil || eval.ErrorCategory != "timeout" {
 		t.Fatalf("timeout category = %q err=%v", eval.ErrorCategory, err)
 	}
 	var dte *DecisionTimeoutError
 	if !errors.As(err, &dte) {
 		t.Fatalf("expected typed DecisionTimeoutError, got %T", err)
-	}
-
-	// Out-of-set choice maps to invalid_response.
-	prov.decide = func(_ context.Context, req contract.DecisionRequest) (contract.DecisionResult, error) {
-		return contract.DecisionResult{Kind: contract.DecisionKindChoice, Choice: "zzz"}, nil
-	}
-	reg.RegisterBinding("choice_bad", DecisionBinding{Request: contract.DecisionRequest{Kind: contract.DecisionKindChoice, Choices: []string{"a", "b"}}})
-	eval, err = reg.EvaluateDetailed(ctx, "choice_bad", nil)
-	if err == nil || eval.ErrorCategory != "invalid_response" {
-		t.Fatalf("invalid_response category = %q err=%v", eval.ErrorCategory, err)
-	}
-
-	// Unsupported kind is rejected before provider work.
-	prov.decide = func(context.Context, contract.DecisionRequest) (contract.DecisionResult, error) {
-		t.Fatalf("provider must not be called when capability is missing")
-		return contract.DecisionResult{}, nil
-	}
-	narrow := &gapProvider{name: "narrow", version: "1", caps: contract.DecisionCapabilities{Kinds: []contract.DecisionKind{contract.DecisionKindChoice}}, decide: prov.decide}
-	reg2 := NewDecisions(narrow, nil)
-	_ = reg2.RegisterBinding("score", DecisionBinding{Request: contract.DecisionRequest{Kind: contract.DecisionKindScore}})
-	if _, err := reg2.EvaluateDetailed(ctx, "score", nil); err == nil {
-		t.Fatalf("expected capability rejection")
 	}
 }
 
@@ -255,6 +285,12 @@ func TestGapEvaluateBatch(t *testing.T) {
 		t.Fatalf("unexpected batch answer: %+v", resp.Answers)
 	}
 
+	checkSequentialFallback(t, ctx)
+}
+
+// checkSequentialFallback uses a provider that answers one question at a time.
+func checkSequentialFallback(t *testing.T, ctx context.Context) {
+	t.Helper()
 	// Without SupportsBatch the registry falls back to sequential Decide.
 	seqProv := &gapProvider{
 		name: "seq", version: "1", caps: gapAllKinds(),
@@ -264,7 +300,7 @@ func TestGapEvaluateBatch(t *testing.T) {
 	}
 	seq := NewDecisions(seqProv, nil)
 	_ = seq.Register("a", contract.DecisionRequest{Kind: contract.DecisionKindPredicate})
-	resp, err = seq.EvaluateBatch(ctx, []string{"a"}, nil)
+	resp, err := seq.EvaluateBatch(ctx, []string{"a"}, nil)
 	if err != nil || len(resp.Answers) != 1 {
 		t.Fatalf("sequential fallback resp=%+v err=%v", resp, err)
 	}
@@ -302,6 +338,12 @@ func TestGapDecisionContextAndOutput(t *testing.T) {
 		t.Fatalf("expected drain to clear buffer, got %+v", again)
 	}
 
+	checkNothingRecorded(t, ctx, reg, out)
+}
+
+// checkNothingRecorded uses a refused scope and an output that is off.
+func checkNothingRecorded(t *testing.T, ctx context.Context, reg *Decisions, out *DecisionOutput) {
+	t.Helper()
 	// A failing scope guard rejects evaluation and records nothing.
 	guarded := NewDecisionContext(reg, out, "agent-b").WithScopeGuard(func() error { return errors.New("stale invocation") })
 	if _, err := guarded.Evaluate(ctx, "ok", "in"); err == nil {
@@ -374,6 +416,12 @@ func TestGapDecisionAnswersRoundTrip(t *testing.T) {
 		t.Fatalf("expected cloned probabilities on answer")
 	}
 
+	checkOtherAnswers(t, prob, score)
+}
+
+// checkOtherAnswers converts a predicate and a score.
+func checkOtherAnswers(t *testing.T, prob float64, score float64) {
+	t.Helper()
 	pred := PredicateAnswer(contract.DecisionResult{Kind: contract.DecisionKindPredicate, Predicate: gapBoolPtr(true), Probability: &prob})
 	if pred.Predicate == nil || !*pred.Predicate || pred.Probability == nil || *pred.Probability != 0.8 {
 		t.Fatalf("predicate answer = %+v", pred)

@@ -3,6 +3,7 @@ package agentir
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 )
 
@@ -28,19 +29,19 @@ func TestTokenPolicyIRNewFieldsRoundTripAndValidation(t *testing.T) {
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if decoded.MaxModelCalls == nil || *decoded.MaxModelCalls != 12 ||
-		decoded.ContextWindow == nil || *decoded.ContextWindow != 8000 ||
-		decoded.ReserveOutputTokens == nil || *decoded.ReserveOutputTokens != 512 ||
-		decoded.OutputTokenParameter == nil || *decoded.OutputTokenParameter != "max_completion_tokens" ||
-		decoded.Enabled == nil || !*decoded.Enabled ||
-		decoded.Observe == nil || !*decoded.Observe ||
-		decoded.Enforce == nil || *decoded.Enforce {
+	if !reflect.DeepEqual(decoded, spec) {
 		t.Fatalf("unexpected round-trip tokenPolicy: %+v", decoded)
 	}
 	if err := validateTokenPolicy("a1", &decoded); err != nil {
 		t.Fatalf("valid tokenPolicy rejected: %v", err)
 	}
 
+	checkTokenPolicyLimits(t)
+}
+
+// checkTokenPolicyLimits checks which values the validator accepts.
+func checkTokenPolicyLimits(t *testing.T) {
+	t.Helper()
 	// Zero reserve is valid (no reservation); zero max calls and zero context window are not.
 	zero := 0
 	if err := validateTokenPolicy("a1", &TokenPolicySpec{ReserveOutputTokens: &zero}); err != nil {

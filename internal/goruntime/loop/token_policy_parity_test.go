@@ -44,19 +44,7 @@ func TestTokenPolicyParityMaxModelCalls(t *testing.T) {
 			t.Fatalf("call %d: rep=%+v err=%v", i, rep, err)
 		}
 	}
-	var observed contract.TokenReport
-	policy.Observer = func(_ context.Context, report contract.TokenReport) { observed = report }
-	_, _, rep, err := applyTokenPolicyForAgent(ctx, policy, msgs, nil, "agent", "s")
-	var budgetErr *contract.TokenBudgetExceededError
-	if !errors.As(err, &budgetErr) || budgetErr.Kind != "model_calls" || budgetErr.Limit != 2 || budgetErr.Actual != 3 {
-		t.Fatalf("expected model_calls budget error, got %T %v", err, err)
-	}
-	if !rep.Exceeded || rep.ModelCalls != 3 || rep.Phase != "blocked" || !hasTokenAction(rep.Actions, "max_model_calls_exceeded") {
-		t.Fatalf("unexpected blocked report: %+v", rep)
-	}
-	if observed.Phase != "blocked" || observed.ModelCalls != 3 || !observed.Exceeded {
-		t.Fatalf("unexpected blocked observer report: %+v", observed)
-	}
+	checkBlockedCall(t, ctx, policy, msgs)
 	if got := contract.TokenBudgetStateFromContext(ctx).Calls("agent"); got != 2 {
 		t.Fatalf("rejected attempt consumed reservation: calls=%d", got)
 	}
@@ -65,6 +53,70 @@ func TestTokenPolicyParityMaxModelCalls(t *testing.T) {
 		t.Fatalf("expected per-agent independent budget, got rep=%+v err=%v", otherRep, otherErr)
 	}
 
+	checkLoopStopsAtCallLimit(t)
+
+	checkObservedCallLimit(t, msgs)
+
+	checkCallLimitNeedsState(t, msgs)
+}
+
+// checkBlockedCall makes the call that is over the limit.
+func checkBlockedCall(t *testing.T, ctx context.Context, policy *contract.TokenPolicy, msgs []contract.Message) {
+	t.Helper()
+	var observed contract.TokenReport
+	policy.Observer = func(_ context.Context, report contract.TokenReport) { observed = report }
+	_, _, rep, err := applyTokenPolicyForAgent(ctx, policy, msgs, nil, "agent", "s")
+	var budgetErr *contract.TokenBudgetExceededError
+	if !errors.As(err, &budgetErr) || budgetErr.Kind != "model_calls" || budgetErr.Limit != 2 || budgetErr.Actual != 3 {
+		t.Fatalf("expected model_calls budget error, got %T %v", err, err)
+	}
+	checkBlockedReports(t, observed, rep)
+}
+
+// checkBlockedReports checks what the caller and the observer are told.
+func checkBlockedReports(t *testing.T, observed contract.TokenReport, rep contract.TokenReport) {
+	t.Helper()
+	if !rep.Exceeded || rep.ModelCalls != 3 || rep.Phase != "blocked" || !hasTokenAction(rep.Actions, "max_model_calls_exceeded") {
+		t.Fatalf("unexpected blocked report: %+v", rep)
+	}
+	if observed.Phase != "blocked" || observed.ModelCalls != 3 || !observed.Exceeded {
+		t.Fatalf("unexpected blocked observer report: %+v", observed)
+	}
+}
+
+// checkCallLimitNeedsState applies a call limit without a run to count in.
+func checkCallLimitNeedsState(t *testing.T, msgs []contract.Message) {
+	t.Helper()
+	// max_model_calls without invocation or scope state is a policy configuration error.
+	if _, _, _, err := applyTokenPolicy(context.Background(), &contract.TokenPolicy{MaxModelCalls: 1}, msgs, nil, "s"); err == nil {
+		t.Fatalf("expected TokenPolicyError without invocation state")
+	} else {
+		var policyErr *contract.TokenPolicyError
+		if !errors.As(err, &policyErr) {
+			t.Fatalf("expected TokenPolicyError, got %T %v", err, err)
+		}
+	}
+}
+
+// checkObservedCallLimit exceeds a limit that only reports.
+func checkObservedCallLimit(t *testing.T, msgs []contract.Message) {
+	t.Helper()
+	// Observe-only mode reports violations without blocking dispatch.
+	observeOnly := &contract.TokenPolicy{MaxModelCalls: 1, Enforce: contract.Bool(false)}
+	observeCtx := contract.WithTokenPolicyScope(context.Background(), observeOnly, "")
+	_, _, firstRep, firstErr := applyTokenPolicyForAgent(observeCtx, observeOnly, msgs, nil, "agent", "s")
+	_, _, secondRep, secondErr := applyTokenPolicyForAgent(observeCtx, observeOnly, msgs, nil, "agent", "s")
+	if firstErr != nil || secondErr != nil || firstRep.Exceeded || !secondRep.Exceeded || secondRep.ModelCalls != 2 {
+		t.Fatalf("observe-only calls: first=%+v/%v second=%+v/%v", firstRep, firstErr, secondRep, secondErr)
+	}
+	if !hasTokenAction(secondRep.Actions, "max_model_calls_exceeded") {
+		t.Fatalf("expected model call action in observe-only report: %+v", secondRep)
+	}
+}
+
+// checkLoopStopsAtCallLimit runs an agent whose second model call is over the limit.
+func checkLoopStopsAtCallLimit(t *testing.T) {
+	t.Helper()
 	// A full loop counts every model step in one run and stops before the second dispatch.
 	mock := &scriptedLLM{steps: []llm.StreamResult{{ToolCalls: []llm.ToolCall{{ID: "c1", Name: "noop"}}}}}
 	agent, err := NewAgent(Config{
@@ -90,28 +142,6 @@ func TestTokenPolicyParityMaxModelCalls(t *testing.T) {
 	if len(mock.reqs) != 1 {
 		t.Fatalf("expected blocked model call before dispatch, got %d requests", len(mock.reqs))
 	}
-
-	// Observe-only mode reports violations without blocking dispatch.
-	observeOnly := &contract.TokenPolicy{MaxModelCalls: 1, Enforce: contract.Bool(false)}
-	observeCtx := contract.WithTokenPolicyScope(context.Background(), observeOnly, "")
-	_, _, firstRep, firstErr := applyTokenPolicyForAgent(observeCtx, observeOnly, msgs, nil, "agent", "s")
-	_, _, secondRep, secondErr := applyTokenPolicyForAgent(observeCtx, observeOnly, msgs, nil, "agent", "s")
-	if firstErr != nil || secondErr != nil || firstRep.Exceeded || !secondRep.Exceeded || secondRep.ModelCalls != 2 {
-		t.Fatalf("observe-only calls: first=%+v/%v second=%+v/%v", firstRep, firstErr, secondRep, secondErr)
-	}
-	if !hasTokenAction(secondRep.Actions, "max_model_calls_exceeded") {
-		t.Fatalf("expected model call action in observe-only report: %+v", secondRep)
-	}
-
-	// max_model_calls without invocation or scope state is a policy configuration error.
-	if _, _, _, err := applyTokenPolicy(context.Background(), &contract.TokenPolicy{MaxModelCalls: 1}, msgs, nil, "s"); err == nil {
-		t.Fatalf("expected TokenPolicyError without invocation state")
-	} else {
-		var policyErr *contract.TokenPolicyError
-		if !errors.As(err, &policyErr) {
-			t.Fatalf("expected TokenPolicyError, got %T %v", err, err)
-		}
-	}
 }
 
 // TestTokenPolicyParityContextWindowReserve verifies context_window reserves max(reserve, max_output) capacity.
@@ -129,6 +159,12 @@ func TestTokenPolicyParityContextWindowReserve(t *testing.T) {
 	if !rep.Exceeded || rep.ContextWindow != 120 || rep.ReserveOutputTokens != 25 || !hasTokenAction(rep.Actions, "max_context_window_exceeded") {
 		t.Fatalf("unexpected context report: %+v", rep)
 	}
+	checkReserveBoundary(t, fixedCount, msgs)
+}
+
+// checkReserveBoundary fills the window exactly and by one token too many.
+func checkReserveBoundary(t *testing.T, fixedCount func(_ context.Context, _ []contract.Message, _ []contract.ToolSchema) (contract.TokenCount, error), msgs []contract.Message) {
+	t.Helper()
 	if _, _, _, err := applyTokenPolicyForAgent(context.Background(), &contract.TokenPolicy{ContextWindow: 120, ReserveOutputTokens: 20, CountTokens: fixedCount}, msgs, nil, "agent", "s"); err != nil {
 		t.Fatalf("expected 100+20 <= 120 to pass, got %v", err)
 	}
@@ -162,12 +198,24 @@ func TestTokenPolicyParityCustomCountTokens(t *testing.T) {
 	if !errors.As(err, &budgetErr) || budgetErr.Kind != "input" || budgetErr.Limit != 50 || budgetErr.Actual != 60 {
 		t.Fatalf("expected custom counted input budget error, got %T %v", err, err)
 	}
+	checkCounterUse(t, calls, receivedTools, rep)
+	checkCounterProblems(t)
+}
+
+// checkCounterUse checks what the counter received and how its result is reported.
+func checkCounterUse(t *testing.T, calls int, receivedTools []contract.ToolSchema, rep contract.TokenReport) {
+	t.Helper()
 	if calls != 1 || len(receivedTools) != 1 || receivedTools[0].Name != "lookup" {
 		t.Fatalf("custom counter usage: calls=%d tools=%+v", calls, receivedTools)
 	}
 	if rep.EstimatedInputTokens != 60 || rep.InputTokensEstimated {
 		t.Fatalf("expected exact custom count provenance, got %+v", rep)
 	}
+}
+
+// checkCounterProblems uses the built-in estimate and counters that fail.
+func checkCounterProblems(t *testing.T) {
+	t.Helper()
 	// Default estimator remains flagged as estimated when no custom counter is configured.
 	_, _, defaultRep, err := applyTokenPolicy(context.Background(), &contract.TokenPolicy{}, tokenPolicyTestMessages(), nil, "s")
 	if err != nil || !defaultRep.InputTokensEstimated || defaultRep.EstimatedInputTokens <= 0 {
@@ -191,32 +239,49 @@ func TestTokenPolicyParityCustomCountTokens(t *testing.T) {
 // TestTokenPolicyParityObserverReports verifies before/blocked/after/error observer phases and observation opt-out.
 func TestTokenPolicyParityObserverReports(t *testing.T) {
 	msgs := tokenPolicyTestMessages()
-	var blockedReports []contract.TokenReport
-	blockedPolicy := &contract.TokenPolicy{
-		MaxInputTokens: 1,
-		Observer:       func(_ context.Context, report contract.TokenReport) { blockedReports = append(blockedReports, report) },
-	}
-	blockedCtx := contract.WithTokenPolicyScope(context.Background(), blockedPolicy, "")
-	if _, _, _, err := applyTokenPolicyForAgent(blockedCtx, blockedPolicy, msgs, nil, "obs", "s"); err == nil {
-		t.Fatalf("expected blocked input policy error")
-	}
-	if len(blockedReports) != 1 || blockedReports[0].Phase != "blocked" || !blockedReports[0].Exceeded || blockedReports[0].AgentName != "obs" {
-		t.Fatalf("unexpected blocked observer reports: %+v", blockedReports)
-	}
+	checkBlockedReport(t, msgs)
 
-	var beforeReports []contract.TokenReport
-	beforePolicy := &contract.TokenPolicy{
-		MaxInputTokens: 1000,
-		Observer:       func(_ context.Context, report contract.TokenReport) { beforeReports = append(beforeReports, report) },
-	}
-	beforeCtx := contract.WithTokenPolicyScope(context.Background(), beforePolicy, "")
-	if _, _, _, err := applyTokenPolicyForAgent(beforeCtx, beforePolicy, msgs, nil, "obs", "s"); err != nil {
-		t.Fatalf("expected before report success: %v", err)
-	}
-	if len(beforeReports) != 1 || beforeReports[0].Phase != "before" || beforeReports[0].AgentName != "obs" || beforeReports[0].ModelCalls != 1 {
-		t.Fatalf("unexpected before observer reports: %+v", beforeReports)
-	}
+	checkBeforeReport(t, msgs)
 
+	checkLoopReports(t)
+
+	checkErrorReport(t)
+
+	// Observe=false suppresses observer callbacks without disabling enforcement.
+	suppressed := 0
+	optOut := &contract.TokenPolicy{
+		Observer: func(_ context.Context, _ contract.TokenReport) { suppressed++ },
+		Observe:  contract.Bool(false),
+	}
+	if _, _, _, err := applyTokenPolicy(context.Background(), optOut, msgs, nil, "s"); err != nil || suppressed != 0 {
+		t.Fatalf("Observe=false should suppress observer: calls=%d err=%v", suppressed, err)
+	}
+}
+
+// checkErrorReport reports a call that fails.
+func checkErrorReport(t *testing.T) {
+	t.Helper()
+	var errorReports []contract.TokenReport
+	errPolicy := &contract.TokenPolicy{Observer: func(_ context.Context, report contract.TokenReport) { errorReports = append(errorReports, report) }}
+	errAgent, err := NewAgent(Config{
+		Agent:       agentir.AgentSpec{Name: "oberr", Model: "m"},
+		LLM:         tokenPolicyFailLLM{},
+		TokenPolicy: errPolicy,
+	})
+	if err != nil {
+		t.Fatalf("NewAgent error case: %v", err)
+	}
+	if _, err := errAgent.Run(context.Background(), contract.RunRequest{RunID: "re", Input: "hi"}, nil); err == nil {
+		t.Fatalf("expected upstream failure")
+	}
+	if len(errorReports) != 2 || errorReports[0].Phase != "before" || errorReports[1].Phase != "error" {
+		t.Fatalf("expected before+error observer reports, got %+v", errorReports)
+	}
+}
+
+// checkLoopReports reports a whole run, with the usage of the model.
+func checkLoopReports(t *testing.T) {
+	t.Helper()
 	var loopReports []contract.TokenReport
 	loopPolicy := &contract.TokenPolicy{
 		MaxInputTokens:  1000,
@@ -236,6 +301,12 @@ func TestTokenPolicyParityObserverReports(t *testing.T) {
 	if err != nil || res.Status != contract.StatusDone {
 		t.Fatalf("observer run failed: res=%+v err=%v", res, err)
 	}
+	checkUsageReport(t, loopReports)
+}
+
+// checkUsageReport checks the two reports of a run.
+func checkUsageReport(t *testing.T, loopReports []contract.TokenReport) {
+	t.Helper()
 	if len(loopReports) != 2 || loopReports[0].Phase != "before" || loopReports[1].Phase != "after" {
 		t.Fatalf("expected before+after observer reports, got %+v", loopReports)
 	}
@@ -243,32 +314,39 @@ func TestTokenPolicyParityObserverReports(t *testing.T) {
 	if after.AgentName != "obs" || after.InputTokens != 12 || after.OutputTokens != 4 || after.TotalTokens != 16 || after.CachedInputTokens != 3 || after.MaxOutputTokens != 100 {
 		t.Fatalf("unexpected after observer report: %+v", after)
 	}
+}
 
-	var errorReports []contract.TokenReport
-	errPolicy := &contract.TokenPolicy{Observer: func(_ context.Context, report contract.TokenReport) { errorReports = append(errorReports, report) }}
-	errAgent, err := NewAgent(Config{
-		Agent:       agentir.AgentSpec{Name: "oberr", Model: "m"},
-		LLM:         tokenPolicyFailLLM{},
-		TokenPolicy: errPolicy,
-	})
-	if err != nil {
-		t.Fatalf("NewAgent error case: %v", err)
+// checkBeforeReport reports a call before it is made.
+func checkBeforeReport(t *testing.T, msgs []contract.Message) {
+	t.Helper()
+	var beforeReports []contract.TokenReport
+	beforePolicy := &contract.TokenPolicy{
+		MaxInputTokens: 1000,
+		Observer:       func(_ context.Context, report contract.TokenReport) { beforeReports = append(beforeReports, report) },
 	}
-	if _, err := errAgent.Run(context.Background(), contract.RunRequest{RunID: "re", Input: "hi"}, nil); err == nil {
-		t.Fatalf("expected upstream failure")
+	beforeCtx := contract.WithTokenPolicyScope(context.Background(), beforePolicy, "")
+	if _, _, _, err := applyTokenPolicyForAgent(beforeCtx, beforePolicy, msgs, nil, "obs", "s"); err != nil {
+		t.Fatalf("expected before report success: %v", err)
 	}
-	if len(errorReports) != 2 || errorReports[0].Phase != "before" || errorReports[1].Phase != "error" {
-		t.Fatalf("expected before+error observer reports, got %+v", errorReports)
+	if len(beforeReports) != 1 || beforeReports[0].Phase != "before" || beforeReports[0].AgentName != "obs" || beforeReports[0].ModelCalls != 1 {
+		t.Fatalf("unexpected before observer reports: %+v", beforeReports)
 	}
+}
 
-	// Observe=false suppresses observer callbacks without disabling enforcement.
-	suppressed := 0
-	optOut := &contract.TokenPolicy{
-		Observer: func(_ context.Context, _ contract.TokenReport) { suppressed++ },
-		Observe:  contract.Bool(false),
+// checkBlockedReport reports a blocked call.
+func checkBlockedReport(t *testing.T, msgs []contract.Message) {
+	t.Helper()
+	var blockedReports []contract.TokenReport
+	blockedPolicy := &contract.TokenPolicy{
+		MaxInputTokens: 1,
+		Observer:       func(_ context.Context, report contract.TokenReport) { blockedReports = append(blockedReports, report) },
 	}
-	if _, _, _, err := applyTokenPolicy(context.Background(), optOut, msgs, nil, "s"); err != nil || suppressed != 0 {
-		t.Fatalf("Observe=false should suppress observer: calls=%d err=%v", suppressed, err)
+	blockedCtx := contract.WithTokenPolicyScope(context.Background(), blockedPolicy, "")
+	if _, _, _, err := applyTokenPolicyForAgent(blockedCtx, blockedPolicy, msgs, nil, "obs", "s"); err == nil {
+		t.Fatalf("expected blocked input policy error")
+	}
+	if len(blockedReports) != 1 || blockedReports[0].Phase != "blocked" || !blockedReports[0].Exceeded || blockedReports[0].AgentName != "obs" {
+		t.Fatalf("unexpected blocked observer reports: %+v", blockedReports)
 	}
 }
 
@@ -312,6 +390,34 @@ func TestTokenPolicyParityScopedOverrides(t *testing.T) {
 		t.Fatalf("expected scope override to enable configured adapter, got %+v", got)
 	}
 
+	checkOverrideBlocksRun(t, disabledBase)
+
+	checkOverrideDisablesPolicy(t)
+}
+
+// checkOverrideDisablesPolicy runs an agent whose policy the caller turns off.
+func checkOverrideDisablesPolicy(t *testing.T) {
+	t.Helper()
+	// Loop integration: scope-wide nil disables an enabled base policy for the run.
+	enabledMock := &scriptedLLM{steps: []llm.StreamResult{{Text: "ok"}}}
+	enabledAgent, err := NewAgent(Config{
+		Agent:       agentir.AgentSpec{Name: "scoped", Model: "m"},
+		LLM:         enabledMock,
+		TokenPolicy: &contract.TokenPolicy{MaxInputTokens: 1},
+	})
+	if err != nil {
+		t.Fatalf("NewAgent enabled: %v", err)
+	}
+	disableCtx := contract.WithTokenPolicyScope(context.Background(), nil, "scoped")
+	disabledRes, disabledErr := enabledAgent.Run(disableCtx, contract.RunRequest{RunID: "r3", Input: "hi"}, nil)
+	if disabledErr != nil || disabledRes.Status != contract.StatusDone || len(enabledMock.reqs) != 1 {
+		t.Fatalf("expected nil scope override to disable policy: res=%+v err=%v reqs=%d", disabledRes, disabledErr, len(enabledMock.reqs))
+	}
+}
+
+// checkOverrideBlocksRun runs an agent whose policy is off until the caller sets one.
+func checkOverrideBlocksRun(t *testing.T, disabledBase *contract.TokenPolicy) {
+	t.Helper()
 	// Loop integration: disabled base runs clean, scope override blocks before dispatch.
 	silentMock := &scriptedLLM{steps: []llm.StreamResult{{Text: "ok"}}}
 	agent, err := NewAgent(Config{
@@ -340,22 +446,6 @@ func TestTokenPolicyParityScopedOverrides(t *testing.T) {
 	if len(silentMock.reqs) != 1 {
 		t.Fatalf("expected scoped block before second dispatch, got %d requests", len(silentMock.reqs))
 	}
-
-	// Loop integration: scope-wide nil disables an enabled base policy for the run.
-	enabledMock := &scriptedLLM{steps: []llm.StreamResult{{Text: "ok"}}}
-	enabledAgent, err := NewAgent(Config{
-		Agent:       agentir.AgentSpec{Name: "scoped", Model: "m"},
-		LLM:         enabledMock,
-		TokenPolicy: &contract.TokenPolicy{MaxInputTokens: 1},
-	})
-	if err != nil {
-		t.Fatalf("NewAgent enabled: %v", err)
-	}
-	disableCtx := contract.WithTokenPolicyScope(context.Background(), nil, "scoped")
-	disabledRes, disabledErr := enabledAgent.Run(disableCtx, contract.RunRequest{RunID: "r3", Input: "hi"}, nil)
-	if disabledErr != nil || disabledRes.Status != contract.StatusDone || len(enabledMock.reqs) != 1 {
-		t.Fatalf("expected nil scope override to disable policy: res=%+v err=%v reqs=%d", disabledRes, disabledErr, len(enabledMock.reqs))
-	}
 }
 
 // TestTokenPolicyParityZeroValueCompatibility verifies unset new fields preserve existing Go behavior.
@@ -372,23 +462,14 @@ func TestTokenPolicyParityZeroValueCompatibility(t *testing.T) {
 	if cfg.MaxOutputTokens == nil || *cfg.MaxOutputTokens != 32 {
 		t.Fatalf("expected legacy max output clamp, got %+v", cfg.MaxOutputTokens)
 	}
-	// Enforce=false converts limits to observe-only reports.
-	observeOnly := &contract.TokenPolicy{MaxInputTokens: 5, Enforce: contract.Bool(false)}
-	_, _, rep, err := applyTokenPolicy(context.Background(), observeOnly, msgs, nil, "s")
-	if err != nil || !rep.Exceeded || !hasTokenAction(rep.Actions, "max_input_tokens_exceeded") {
-		t.Fatalf("expected observe-only report, got rep=%+v err=%v", rep, err)
-	}
-	var observeCfg llm.ModelConfig
-	clampModelMaxOutputTokens(&observeCfg, &contract.TokenPolicy{MaxOutputTokens: 32, Enforce: contract.Bool(false)})
-	if observeCfg.MaxOutputTokens != nil {
-		t.Fatalf("expected observe-only policy not to clamp output tokens, got %+v", observeCfg.MaxOutputTokens)
-	}
-	// Enabled=false skips the policy entirely.
-	disabled := &contract.TokenPolicy{MaxInputTokens: 5, Enabled: contract.Bool(false)}
-	_, _, disabledRep, err := applyTokenPolicy(context.Background(), disabled, msgs, nil, "s")
-	if err != nil || disabledRep.Exceeded || disabledRep.EstimatedInputTokens != 0 {
-		t.Fatalf("expected disabled policy no-op, got rep=%+v err=%v", disabledRep, err)
-	}
+	checkObserveOnly(t, msgs)
+	checkDisabledPolicy(t, msgs)
+	checkOutputParameter(t, msgs)
+}
+
+// checkOutputParameter checks the accepted parameter names.
+func checkOutputParameter(t *testing.T, msgs []contract.Message) {
+	t.Helper()
 	// OutputTokenParameter accepts only Python's supported names and still clamps the model config.
 	if err := (&contract.TokenPolicy{OutputTokenParameter: "bogus"}).Validate(); err == nil {
 		t.Fatalf("expected invalid output_token_parameter to fail validation")
@@ -400,5 +481,32 @@ func TestTokenPolicyParityZeroValueCompatibility(t *testing.T) {
 	clampModelMaxOutputTokens(&paramCfg, &contract.TokenPolicy{MaxOutputTokens: 20, OutputTokenParameter: contract.OutputTokenParameterMaxCompletionTokens})
 	if paramCfg.MaxOutputTokens == nil || *paramCfg.MaxOutputTokens != 20 {
 		t.Fatalf("expected output_token_parameter policy to clamp output tokens, got %+v", paramCfg.MaxOutputTokens)
+	}
+}
+
+// checkDisabledPolicy applies a policy that is off.
+func checkDisabledPolicy(t *testing.T, msgs []contract.Message) {
+	t.Helper()
+	// Enabled=false skips the policy entirely.
+	disabled := &contract.TokenPolicy{MaxInputTokens: 5, Enabled: contract.Bool(false)}
+	_, _, disabledRep, err := applyTokenPolicy(context.Background(), disabled, msgs, nil, "s")
+	if err != nil || disabledRep.Exceeded || disabledRep.EstimatedInputTokens != 0 {
+		t.Fatalf("expected disabled policy no-op, got rep=%+v err=%v", disabledRep, err)
+	}
+}
+
+// checkObserveOnly exceeds limits that only report.
+func checkObserveOnly(t *testing.T, msgs []contract.Message) {
+	t.Helper()
+	// Enforce=false converts limits to observe-only reports.
+	observeOnly := &contract.TokenPolicy{MaxInputTokens: 5, Enforce: contract.Bool(false)}
+	_, _, rep, err := applyTokenPolicy(context.Background(), observeOnly, msgs, nil, "s")
+	if err != nil || !rep.Exceeded || !hasTokenAction(rep.Actions, "max_input_tokens_exceeded") {
+		t.Fatalf("expected observe-only report, got rep=%+v err=%v", rep, err)
+	}
+	var observeCfg llm.ModelConfig
+	clampModelMaxOutputTokens(&observeCfg, &contract.TokenPolicy{MaxOutputTokens: 32, Enforce: contract.Bool(false)})
+	if observeCfg.MaxOutputTokens != nil {
+		t.Fatalf("expected observe-only policy not to clamp output tokens, got %+v", observeCfg.MaxOutputTokens)
 	}
 }

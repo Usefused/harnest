@@ -2,6 +2,7 @@
 package governance
 
 import (
+	"reflect"
 	"testing"
 
 	"harnest.dev/harnest/internal/agentir"
@@ -22,45 +23,45 @@ func TestMergeTokenPolicyFloorCarriesNewFields(t *testing.T) {
 
 	// dst nil: every new field is copied from src.
 	only := mergeTokenPolicyFloor(nil, src)
-	if only == nil || only.MaxModelCalls == nil || *only.MaxModelCalls != 4 ||
-		only.ReserveOutputTokens == nil || *only.ReserveOutputTokens != 512 ||
-		only.OutputTokenParameter == nil || *only.OutputTokenParameter != "max_completion_tokens" ||
-		only.Enabled == nil || !*only.Enabled || only.Observe == nil || !*only.Observe || only.Enforce == nil || *only.Enforce {
+	if !reflect.DeepEqual(only, src) {
 		t.Fatalf("dst=nil merge lost fields: %+v", only)
 	}
 
 	// dst has an unrelated cap only: src's new fields must still be carried.
 	limit := 100
 	merged := mergeTokenPolicyFloor(&agentir.TokenPolicySpec{MaxInputTokens: &limit}, src)
-	if merged == nil || merged.MaxInputTokens == nil || *merged.MaxInputTokens != 100 {
-		t.Fatalf("dst cap dropped: %+v", merged)
-	}
-	if merged.MaxModelCalls == nil || *merged.MaxModelCalls != 4 ||
-		merged.ReserveOutputTokens == nil || *merged.ReserveOutputTokens != 512 ||
-		merged.OutputTokenParameter == nil || *merged.OutputTokenParameter != "max_completion_tokens" ||
-		merged.Enabled == nil || !*merged.Enabled || merged.Observe == nil || !*merged.Observe || merged.Enforce == nil || *merged.Enforce {
-		t.Fatalf("merge dropped src new fields: %+v", merged)
+	want := *src
+	want.MaxInputTokens = &limit
+	if !reflect.DeepEqual(merged, &want) {
+		t.Fatalf("merge dropped fields: %+v", merged)
 	}
 
-	// The larger output reserve wins and the merged spec never aliases src pointers.
-	bigger := 1024
-	src.ReserveOutputTokens = &bigger
-	merged = mergeTokenPolicyFloor(&agentir.TokenPolicySpec{ReserveOutputTokens: &reserve}, src)
-	if merged.ReserveOutputTokens == nil || *merged.ReserveOutputTokens != 1024 {
-		t.Fatalf("expected larger reserve to win, got %+v", merged.ReserveOutputTokens)
-	}
-	bigger = 1
-	if merged.ReserveOutputTokens == nil || *merged.ReserveOutputTokens != 1024 {
-		t.Fatalf("merged reserve must not alias source pointer")
-	}
+	checkLargerReserveWins(t, reserve, src)
 
+	checkExplicitControlsWin(t, observe, enforce)
+}
+
+// checkExplicitControlsWin merges controls that both sides set.
+func checkExplicitControlsWin(t *testing.T, observe bool, enforce bool) {
+	t.Helper()
 	// Explicit dst controls win; dst-unset controls fall back to src; results stay cloned.
 	dstParam, dstEnabled := "max_tokens", false
 	srcParam, srcEnabled := "max_output_tokens", true
-	merged = mergeTokenPolicyFloor(
+	merged := mergeTokenPolicyFloor(
 		&agentir.TokenPolicySpec{OutputTokenParameter: &dstParam, Enabled: &dstEnabled},
 		&agentir.TokenPolicySpec{OutputTokenParameter: &srcParam, Enabled: &srcEnabled, Observe: &observe, Enforce: &enforce},
 	)
+	checkMergedControls(t, merged)
+	srcParam, srcEnabled = "max_output_tokens", false
+	if merged.OutputTokenParameter == nil || *merged.OutputTokenParameter != "max_tokens" ||
+		merged.Enabled == nil || *merged.Enabled {
+		t.Fatalf("merged controls must not alias source pointers")
+	}
+}
+
+// checkMergedControls checks which side each control came from.
+func checkMergedControls(t *testing.T, merged *agentir.TokenPolicySpec) {
+	t.Helper()
 	if merged.OutputTokenParameter == nil || *merged.OutputTokenParameter != "max_tokens" {
 		t.Fatalf("expected dst outputTokenParameter to win, got %+v", merged.OutputTokenParameter)
 	}
@@ -73,9 +74,20 @@ func TestMergeTokenPolicyFloorCarriesNewFields(t *testing.T) {
 	if merged.Enforce == nil || *merged.Enforce {
 		t.Fatalf("expected src Enforce to be carried, got %+v", merged.Enforce)
 	}
-	srcParam, srcEnabled = "max_output_tokens", false
-	if merged.OutputTokenParameter == nil || *merged.OutputTokenParameter != "max_tokens" ||
-		merged.Enabled == nil || *merged.Enabled {
-		t.Fatalf("merged controls must not alias source pointers")
+}
+
+// checkLargerReserveWins merges two output reserves.
+func checkLargerReserveWins(t *testing.T, reserve int, src *agentir.TokenPolicySpec) {
+	t.Helper()
+	// The larger output reserve wins and the merged spec never aliases src pointers.
+	bigger := 1024
+	src.ReserveOutputTokens = &bigger
+	merged := mergeTokenPolicyFloor(&agentir.TokenPolicySpec{ReserveOutputTokens: &reserve}, src)
+	if merged.ReserveOutputTokens == nil || *merged.ReserveOutputTokens != 1024 {
+		t.Fatalf("expected larger reserve to win, got %+v", merged.ReserveOutputTokens)
+	}
+	bigger = 1
+	if merged.ReserveOutputTokens == nil || *merged.ReserveOutputTokens != 1024 {
+		t.Fatalf("merged reserve must not alias source pointer")
 	}
 }

@@ -134,6 +134,12 @@ func assertScheduledTurn(t *testing.T, rt *Runtime, model *scheduleModel, call c
 	if !strings.Contains(string(first), "manage_cron") || strings.Contains(string(first), "restricted") || strings.Contains(string(later), "manage_cron") {
 		t.Fatalf("tool inventory: %s / %s", first, later)
 	}
+	assertStoredTurn(t, ctx, rt, call)
+}
+
+// assertStoredTurn checks the saved answer and that no schedule was added.
+func assertStoredTurn(t *testing.T, ctx context.Context, rt *Runtime, call contract.ToolCallRequest) {
+	t.Helper()
 	rec, err := rt.Store.GetSession(ctx, "session")
 	// The future answer belongs in the existing session.
 	if err != nil || rec == nil {

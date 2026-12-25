@@ -29,22 +29,19 @@ func TestGapEvaluationDecisionValidation(t *testing.T) {
 		t.Fatalf("rule should validate: %v", err)
 	}
 
-	defered := DecisionDefer([]string{"accuracy", "cost"}, map[string]string{"accuracy": "2"}, "later", true)
-	if defered.Mode != PolicyModeDefer || !defered.RetainEvidence {
-		t.Fatalf("DecisionDefer = %+v", defered)
-	}
-	if len(defered.Versions) != 2 || defered.Versions[0] != "2" || defered.Versions[1] != "1" {
-		t.Fatalf("versions = %+v, want [2 1]", defered.Versions)
-	}
-	if err := defered.Validate(); err != nil {
-		t.Fatalf("defer should validate: %v", err)
-	}
+	checkDeferredDecision(t)
 
 	sample, err := NewEvaluationDecision(PolicyModeSample, []string{"m"}, "sampled", 0.25, nil, false)
 	if err != nil || sample.Rate != 0.25 {
 		t.Fatalf("sample decision = (%+v, %v)", sample, err)
 	}
 
+	checkInvalidDecisions(t)
+}
+
+// checkInvalidDecisions checks combinations that make no sense.
+func checkInvalidDecisions(t *testing.T) {
+	t.Helper()
 	// Invalid combinations are rejected.
 	bad := []EvaluationDecision{
 		{Mode: "bogus", Metrics: []string{"m"}, Reason: "r"},
@@ -62,6 +59,21 @@ func TestGapEvaluationDecisionValidation(t *testing.T) {
 		if err := d.Validate(); err == nil {
 			t.Fatalf("case %d: expected validation error for %+v", i, d)
 		}
+	}
+}
+
+// checkDeferredDecision checks versions and evidence of a deferred decision.
+func checkDeferredDecision(t *testing.T) {
+	t.Helper()
+	defered := DecisionDefer([]string{"accuracy", "cost"}, map[string]string{"accuracy": "2"}, "later", true)
+	if defered.Mode != PolicyModeDefer || !defered.RetainEvidence {
+		t.Fatalf("DecisionDefer = %+v", defered)
+	}
+	if len(defered.Versions) != 2 || defered.Versions[0] != "2" || defered.Versions[1] != "1" {
+		t.Fatalf("versions = %+v, want [2 1]", defered.Versions)
+	}
+	if err := defered.Validate(); err != nil {
+		t.Fatalf("defer should validate: %v", err)
 	}
 }
 
@@ -83,6 +95,21 @@ func TestGapSQLDeferredQueueLeaseLifecycle(t *testing.T) {
 		t.Fatalf("Enqueue = (%+v, %v)", assign, err)
 	}
 
+	checkFirstClaim(t, ctx, q)
+
+	// Second claim while the lease is active returns nothing.
+	if again, err := q.Claim(ctx, "worker-2", time.Minute, 10); err != nil || len(again) != 0 {
+		t.Fatalf("concurrent Claim = (%+v, %v), want none", again, err)
+	}
+
+	checkLeaseHolder(t, ctx, q)
+
+	checkRetryAndComplete(t, ctx, q)
+}
+
+// checkFirstClaim claims the only assignment.
+func checkFirstClaim(t *testing.T, ctx context.Context, q *SQLDeferredQueue) {
+	t.Helper()
 	leases, err := q.Claim(ctx, "worker-1", time.Minute, 10)
 	if err != nil || len(leases) != 1 {
 		t.Fatalf("Claim = (%+v, %v)", leases, err)
@@ -90,12 +117,32 @@ func TestGapSQLDeferredQueueLeaseLifecycle(t *testing.T) {
 	if leases[0].Assignment.Attempts != 1 || leases[0].WorkerID != "worker-1" || leases[0].Assignment.PolicyVersion != "v2" {
 		t.Fatalf("lease = %+v", leases[0])
 	}
+}
 
-	// Second claim while the lease is active returns nothing.
-	if again, err := q.Claim(ctx, "worker-2", time.Minute, 10); err != nil || len(again) != 0 {
-		t.Fatalf("concurrent Claim = (%+v, %v), want none", again, err)
+// checkRetryAndComplete gives the work back, claims it again and completes it.
+func checkRetryAndComplete(t *testing.T, ctx context.Context, q *SQLDeferredQueue) {
+	t.Helper()
+	// Retry returns the assignment to pending; the next claim increments attempts.
+	if err := q.Retry(ctx, "ev-1", "worker-1", "transient"); err != nil {
+		t.Fatalf("Retry: %v", err)
+	}
+	leases, err := q.Claim(ctx, "worker-2", time.Minute, 10)
+	if err != nil || len(leases) != 1 || leases[0].Assignment.Attempts != 2 {
+		t.Fatalf("re-claim after retry = (%+v, %v)", leases, err)
 	}
 
+	// Completing records redacted scores and removes the assignment from future claims.
+	if err := q.Complete(ctx, "ev-1", "worker-2", map[string]any{"accuracy": 1, "api_key": "sk-secret-12345678"}); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if again, err := q.Claim(ctx, "worker-3", time.Minute, 10); err != nil || len(again) != 0 {
+		t.Fatalf("claim after complete = (%+v, %v), want none", again, err)
+	}
+}
+
+// checkLeaseHolder checks that only the holder can work with a lease.
+func checkLeaseHolder(t *testing.T, ctx context.Context, q *SQLDeferredQueue) {
+	t.Helper()
 	// Only the lease holder may renew/retry/complete.
 	if _, err := q.Renew(ctx, "ev-1", "worker-2", time.Minute); !errors.Is(err, ErrLeaseNotFound) {
 		t.Fatalf("foreign Renew err = %v, want ErrLeaseNotFound", err)
@@ -107,23 +154,6 @@ func TestGapSQLDeferredQueueLeaseLifecycle(t *testing.T) {
 	// Renew keeps ownership valid.
 	if _, err := q.Renew(ctx, "ev-1", "worker-1", time.Minute); err != nil {
 		t.Fatalf("Renew: %v", err)
-	}
-
-	// Retry returns the assignment to pending; the next claim increments attempts.
-	if err := q.Retry(ctx, "ev-1", "worker-1", "transient"); err != nil {
-		t.Fatalf("Retry: %v", err)
-	}
-	leases, err = q.Claim(ctx, "worker-2", time.Minute, 10)
-	if err != nil || len(leases) != 1 || leases[0].Assignment.Attempts != 2 {
-		t.Fatalf("re-claim after retry = (%+v, %v)", leases, err)
-	}
-
-	// Completing records redacted scores and removes the assignment from future claims.
-	if err := q.Complete(ctx, "ev-1", "worker-2", map[string]any{"accuracy": 1, "api_key": "sk-secret-12345678"}); err != nil {
-		t.Fatalf("Complete: %v", err)
-	}
-	if again, err := q.Claim(ctx, "worker-3", time.Minute, 10); err != nil || len(again) != 0 {
-		t.Fatalf("claim after complete = (%+v, %v), want none", again, err)
 	}
 }
 
@@ -192,6 +222,18 @@ func TestGapRedactionModes(t *testing.T) {
 		t.Fatalf("RedactText did not scrub: %q", scrubbed)
 	}
 
+	checkOmitAll(t)
+
+	scrub := Redactor{}
+	scrubOut := scrub.Map(map[string]any{"api_key": "sk-abcdefgh12345678", "note": "ok"})
+	if scrubOut["api_key"] != redactedToken || scrubOut["note"] != "ok" {
+		t.Fatalf("scrub map = %#v", scrubOut)
+	}
+}
+
+// checkOmitAll removes every value and keeps the structure.
+func checkOmitAll(t *testing.T) {
+	t.Helper()
 	omit := Redactor{Mode: RedactionOmitAll}
 	if got := omit.Text("anything"); got != "" {
 		t.Fatalf("omit-all Text = %q, want empty", got)
@@ -216,11 +258,5 @@ func TestGapRedactionModes(t *testing.T) {
 	// Input remains untouched.
 	if in["prompt"] != "private text" {
 		t.Fatalf("omit-all mutated input")
-	}
-
-	scrub := Redactor{}
-	scrubOut := scrub.Map(map[string]any{"api_key": "sk-abcdefgh12345678", "note": "ok"})
-	if scrubOut["api_key"] != redactedToken || scrubOut["note"] != "ok" {
-		t.Fatalf("scrub map = %#v", scrubOut)
 	}
 }

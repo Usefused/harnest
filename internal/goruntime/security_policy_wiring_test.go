@@ -4,6 +4,7 @@ package goruntime
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -292,9 +293,11 @@ func TestIRTokenPolicyNewFieldsWired(t *testing.T) {
 		Observe:              &observe,
 		Enforce:              &enforce,
 	})
-	if tp == nil || tp.MaxModelCalls != 7 || tp.ContextWindow != 8192 || tp.ReserveOutputTokens != 1024 ||
-		tp.OutputTokenParameter != "max_completion_tokens" ||
-		tp.Enabled == nil || !*tp.Enabled || tp.Observe == nil || *tp.Observe || tp.Enforce == nil || !*tp.Enforce {
+	want := &contract.TokenPolicy{
+		MaxModelCalls: 7, ContextWindow: 8192, ReserveOutputTokens: 1024, OutputTokenParameter: "max_completion_tokens",
+		Enabled: contract.Bool(true), Observe: contract.Bool(false), Enforce: contract.Bool(true),
+	}
+	if !reflect.DeepEqual(tp, want) {
 		t.Fatalf("unexpected converted TokenPolicy: %+v", tp)
 	}
 	// Optional boolean controls must be cloned so runtime policies never alias the IR snapshot.
