@@ -150,7 +150,7 @@ func deriveSkillPaths(target string) (string, string) {
 }
 
 // Summaries returns sorted concise metadata summaries for the requested skill names (or all when nil).
-func (l *Loader) Summaries(names []string) []Summary {
+func (l *Loader) Summaries(ctx context.Context, names []string) []Summary {
 	// Return empty slice safely when loader is nil.
 	if l == nil {
 		return nil
@@ -174,7 +174,7 @@ func (l *Loader) Summaries(names []string) []Summary {
 			Resources:   append([]string(nil), entry.spec.Resources...),
 		})
 	}
-	return l.appendSourceSummaries(context.Background(), names, out, seen)
+	return l.appendSourceSummaries(ctx, names, out, seen)
 }
 
 // selectKeys returns deterministic sorted skill keys from explicit names or all registered skills.
@@ -212,8 +212,8 @@ func (l *Loader) summaryDescription(entry registeredSkill) string {
 }
 
 // IndexPrompt formats a concise prompt section listing available skills for progressive disclosure.
-func (l *Loader) IndexPrompt(names []string) string {
-	summaries := l.Summaries(names)
+func (l *Loader) IndexPrompt(ctx context.Context, names []string) string {
+	summaries := l.Summaries(ctx, names)
 	// Omit skill section entirely when no skills are attached.
 	if len(summaries) == 0 {
 		return ""
@@ -231,7 +231,7 @@ func (l *Loader) IndexPrompt(names []string) string {
 }
 
 // Load reads and parses the full SKILL.md body and declared resources from filesystem skills or registered SkillSources.
-func (l *Loader) Load(name string) (LoadedSkill, error) {
+func (l *Loader) Load(ctx context.Context, name string) (LoadedSkill, error) {
 	// Guard against nil loader calls.
 	if l == nil {
 		return LoadedSkill{}, fmt.Errorf("skills loader is nil")
@@ -239,7 +239,7 @@ func (l *Loader) Load(name string) (LoadedSkill, error) {
 	entry, ok := l.skills[name]
 	// Fall back to registered dynamic SkillSources when name is not a static filesystem skill.
 	if !ok {
-		return l.loadFromSources(context.Background(), name, "")
+		return l.loadFromSources(ctx, name, "")
 	}
 	// Re-validate SKILL.md containment right before reading to guard against post-init symlink swaps.
 	if err := checkSymlinkContainment(l.baseDir, entry.mdPath); err != nil {

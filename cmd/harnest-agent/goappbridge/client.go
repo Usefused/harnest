@@ -62,6 +62,11 @@ func BuildRuntime(
 	artifactDir string,
 	opts goruntime.BuildOptions,
 ) (*goruntime.WiredRuntime, error) {
+	// artifactDir is a temporary copy of the project. Scores and learned skills kept there would be lost when
+	// the server stops, so they go to the working directory, next to the sessions and memory databases.
+	if opts.StateDir == "" {
+		opts.StateDir = "."
+	}
 	var rtHolder *goruntime.WiredRuntime
 	bridge, err := Attach(ctx, doc, artifactDir, &opts, func() contract.HarnessCallbacks {
 		// Return runtime-assembled HarnessCallbacks once BuildFull completes.

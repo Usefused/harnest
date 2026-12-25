@@ -520,7 +520,7 @@ func validateStorageSettings(directory string, storage *StorageSettings) error {
 	}
 	for label, cfg := range map[string]*StorageBackendConfig{
 		"sessions": storage.Sessions, "durability": storage.Durability,
-		"assets": storage.Assets, "memory": storage.Memory, "feedback": storage.Feedback,
+		"assets": storage.Assets, "memory": storage.Memory, "feedback": storage.Feedback, "skills": storage.Skills,
 	} {
 		// Require a non-empty backend kind whenever a storage slot block is configured.
 		if cfg != nil && strings.TrimSpace(cfg.Kind) == "" {
@@ -551,9 +551,9 @@ func validateEvalsStorageConfig(directory string, cfg *StorageBackendConfig) err
 	if kind == "" {
 		return fmt.Errorf("%s/config.yaml: spec.storage.evals.kind is required", directory)
 	}
-	// Restrict declarative eval capture storage to none, memory, or sqlite.
+	// Accept only the databases that can hold scores.
 	switch kind {
-	case "none", "memory", "sqlite":
+	case "none", "memory", "sqlite", "postgres":
 		return nil
 	default:
 		return fmt.Errorf("%s/config.yaml: unsupported spec.storage.evals.kind %q", directory, cfg.Kind)

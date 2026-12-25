@@ -18,5 +18,5 @@ func newPostgresFeedbackStore(_ context.Context, _ *agentir.StorageBackendSpec) 
 
 // newPostgresEvalCaptureStore rejects postgres eval backends unless the opt-in Postgres driver is linked.
 func newPostgresEvalCaptureStore(_ context.Context, _ *agentir.StorageBackendSpec) (contract.EvalCaptureStore, error) {
-	return nil, fmt.Errorf("postgres evals backend not linked (use sdk/go/stores/postgres or rebuild with -tags harnest_postgres)")
+	return nil, fmt.Errorf("postgres evals backend not linked into this harnest build; compiled agents include it (harnest compile --format executable), or rebuild with -tags harnest_postgres")
 }

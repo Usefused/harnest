@@ -10,7 +10,7 @@ import (
 	"harnest.dev/harnest/internal/goruntime/contract"
 )
 
-// dispatchAdditiveOp routes ExtendedUnitCallbacks, SkillLearningCallbacks, and DecisionCallbacks operations.
+// dispatchAdditiveOp routes ExtendedUnitCallbacks, SkillLearningCallbacks, DecisionCallbacks, and StepCallbacks operations.
 func dispatchAdditiveOp(
 	ctx context.Context,
 	cb contract.HarnessCallbacks,
@@ -33,6 +33,8 @@ func dispatchAdditiveOp(
 		return dispatchExtSkillLearningOp(ctx, cb, op, args)
 	case "decision.evaluate":
 		return dispatchDecisionEvaluateOp(ctx, cb, args)
+	case "step.run":
+		return dispatchStepRunOp(ctx, cb, active, args)
 	default:
 		return nil, "unavailable", fmt.Sprintf("unsupported host op %q", op)
 	}
@@ -207,6 +209,32 @@ func dispatchExtSkillLearningOp(
 	}
 	proposed, err := cb.SkillPropose(ctx, name, StringArg(args, "reason"))
 	return okOrErr(map[string]any{"proposed": proposed}, err)
+}
+
+// dispatchStepRunOp runs the builtin version of a step. The active call decides the user and session, not the arguments.
+func dispatchStepRunOp(
+	ctx context.Context,
+	rawCB contract.HarnessCallbacks,
+	active contract.ToolCallRequest,
+	args map[string]any,
+) (any, string, string) {
+	cb, ok := rawCB.(contract.StepCallbacks)
+	// Hosts without lifecycle features cannot run their steps.
+	if !ok {
+		return nil, "unavailable", "lifecycle steps unavailable for \"step.run\""
+	}
+	step := strings.TrimSpace(StringArg(args, "step"))
+	if step == "" {
+		return nil, "error", "step.run requires args.step"
+	}
+	with, _ := args["with"].(map[string]any)
+	input, err := json.Marshal(args["input"])
+	if err != nil {
+		return nil, "error", err.Error()
+	}
+	return okOrErr(cb.RunBuiltinStep(ctx, active, contract.BuiltinStepCall{
+		Step: step, Builtin: strings.TrimSpace(StringArg(args, "builtin")), With: with, Input: input,
+	}))
 }
 
 // dispatchDecisionEvaluateOp executes decision.evaluate on DecisionCallbacks when supported by the host.

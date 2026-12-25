@@ -22,6 +22,7 @@ This guide is for contributors and teams modifying Harnest itself. For end-user 
 | `internal/goruntime/dynamic_task.go` | Authorize Unit task creation and explicit runs in the originating session |
 | `internal/goruntime/work/` | UTC cron evaluation, private job ownership, task bindings, explicit and scheduled runs, worker queues and recovery snapshots |
 | `internal/goruntime/loop/` | Governed answer publication, model and tool steps, invocation-only files, token policies, approval checkpoints and transcript merging |
+| `internal/goruntime/lifecycle/` | Steps behind memory, compaction, online evals and learned skills |
 | `internal/goruntime/graph/session.go` | Graph checkpoint commits and the mapping from active unit calls to their owning graph session |
 | `internal/goruntime/contract/session.go` | Session reservation for agents and graphs, conditional commits and retries for native turns and HTTP fallback writers |
 | `internal/goruntime/store/` | Session revisions, journal storage, idle expiry and storage adapters |
@@ -30,7 +31,7 @@ This guide is for contributors and teams modifying Harnest itself. For end-user 
 | `internal/agentir/` | Canonical `agent-ir.json` IR model, declarative loader, and deep validation |
 | `internal/agentpack/` & `internal/agentlauncher/` | Self-contained executable packing, Mach-O signing, and launcher planning |
 | `internal/packbinary/` | Branded pack binary stamping and extraction |
-| `internal/unitscaffold/` | Templates for Go, TypeScript/JavaScript, and stdlib-only Python unit scaffolds |
+| `internal/unitscaffold/` | Templates for unit scaffolds and the default `lifecycle/` files in Go, TypeScript/JavaScript, and Python |
 | `sdk/` | Polyglot unit SDKs (`sdk/go`, `sdk/node`, stdlib-only `sdk/python/unit`, `sdk/protocol`) |
 | `studio/` | Studio frontend tests (`studio/tests/*.test.mjs`), TypeScript SDK contract (`studio/typing/`), and editor build scripts |
 | `contracts/` | Black-box wire conformance suite against the Go `loop` engine or an external `url` |

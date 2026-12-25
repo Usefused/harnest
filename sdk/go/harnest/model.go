@@ -62,6 +62,14 @@ type ModelConfig struct {
 	InitialBackoffMs int               `json:"initial_backoff_ms,omitempty"`
 	AllowEmptyAPIKey bool              `json:"allow_empty_api_key,omitempty"`
 	Lifecycle        ModelLifecycle    `json:"-"`
+	TLS              *ModelTLS         `json:"tls,omitempty"`
+}
+
+// ModelTLS names certificate files for a model behind a private network. Relative paths start at the project directory.
+type ModelTLS struct {
+	CAFile   string `json:"caFile,omitempty"`
+	CertFile string `json:"certFile,omitempty"`
+	KeyFile  string `json:"keyFile,omitempty"`
 }
 
 // ModelLifecycle customizes per-model HTTP transport (such as custom mTLS) and request/response hooks.
@@ -174,9 +182,11 @@ type ModelStreamEvent struct {
 
 // Model wraps a normalized ModelConfig and caches any custom HTTP transport created by ModelLifecycle.
 type Model struct {
-	cfg    ModelConfig
-	mu     sync.Mutex
-	client *http.Client
+	cfg ModelConfig
+	// authored is the model name from the project, without the default that agents get.
+	authored string
+	mu       sync.Mutex
+	client   *http.Client
 }
 
 // IsCompiling reports whether offline IR compilation is active (HARNEST_COMPILING=1).
@@ -258,7 +268,7 @@ func (d *DeferredModel) PlaceholderConfig() ModelConfig {
 // NewModel constructs a Model with normalized defaults and registers it with DefaultRegistry.
 func NewModel(cfg ModelConfig) *Model {
 	normalized := normalizeModelConfig(cfg)
-	m := &Model{cfg: normalized}
+	m := &Model{cfg: normalized, authored: strings.TrimSpace(cfg.Model)}
 	DefaultRegistry().RegisterModel(m)
 	return m
 }

@@ -258,6 +258,10 @@ func (a *application) runNativeEvalLane(
 	artifact string,
 	opts nativeTestOptions,
 ) error {
+	// A package that cannot run must stop the command. Anything else would look like a result.
+	if err := checkEvaluationPackages(bundle.Config.Spec.Evaluation, opts.evaluation); err != nil {
+		return err
+	}
 	evalDir := filepath.Join(bundle.Directory, "tests", "evals")
 	files := collectMatchingFiles(evalDir, func(name string) bool { return strings.HasSuffix(name, ".evalset.json") })
 	registry := evals.NewMetricRegistry()
@@ -269,7 +273,7 @@ func (a *application) runNativeEvalLane(
 		Registry:   registry,
 	}
 	activeRunners := selectActiveEvalRunners(bundle.Config.Spec.Evaluation, opts.evaluation.Runners)
-	setResults, entries, runErr := a.executeNativeEvalRunners(command.Context(), doc, artifact, runner, files, activeRunners, selectedJudges, opts.evalOutput)
+	setResults, entries, runErr := a.executeNativeEvalRunners(command, bundle, doc, artifact, runner, files, activeRunners, selectedJudges, opts.evalOutput)
 	result := runner.BuildRunResult(setResults, runErr)
 	summary := evals.BuildRunnerSummary(entries)
 	return finalizeNativeEvalResult(command, bundle, result, summary, selectedJudges, opts)
@@ -277,7 +281,8 @@ func (a *application) runNativeEvalLane(
 
 // executeNativeEvalRunners dispatches built-in evalset runs and records outcomes for every selected runner.
 func (a *application) executeNativeEvalRunners(
-	ctx context.Context,
+	command *cobra.Command,
+	bundle engine.Bundle,
 	doc *agentir.Document,
 	artifact string,
 	runner *evals.Runner,
@@ -289,12 +294,15 @@ func (a *application) executeNativeEvalRunners(
 	if !hasBuiltinEvalRunner(activeRunners) || len(files) == 0 {
 		return nil, buildEvalRunnerEntries(activeRunners, evals.MetricNotEvaluated, evalOutput, nil), nil
 	}
-	rt, err := buildNativeRuntimeWithGoApp(ctx, doc, artifact, goruntime.BuildOptions{})
+	ctx := command.Context()
+	rt, err := buildNativeRuntimeWithGoApp(ctx, doc, artifact, goruntime.BuildOptions{TestRun: true, StateDir: bundle.Directory})
 	if err != nil {
 		return nil, buildEvalRunnerEntries(activeRunners, "error", evalOutput, err), fmt.Errorf("build native runtime for evals: %w", err)
 	}
 	defer rt.Close()
+	rt.WriteFeatureStatus(command.ErrOrStderr())
 	runner.Executor = makeNativeEvalExecutor(rt)
+	runner.Evaluator = projectEvaluator(rt.Evaluator(), doc.Metadata.Name)
 	setResults, runErr := runNativeEvalSetFilesWithJudges(ctx, runner, files, judgeNames)
 	status := deriveNativeEvalOutcomeStatus(runner.BuildRunResult(setResults, runErr))
 	return setResults, buildEvalRunnerEntries(activeRunners, status, evalOutput, runErr), runErr
@@ -334,13 +342,7 @@ func buildEvalRunnerEntries(runners []engine.EvaluationRunner, builtinStatus, ev
 
 // buildSingleRunnerEntry constructs one runner summary entry with artifacts and error/diagnostic details.
 func buildSingleRunnerEntry(r engine.EvaluationRunner, builtinStatus, evalOutput string, runErr error) evals.RunnerOutcomeEntry {
-	entry := evals.RunnerOutcomeEntry{Name: r.Name, Status: evals.MetricNotEvaluated, Artifacts: []string{}}
-	// External runners without a native Go entrypoint report not_evaluated transparently.
-	if !isBuiltinEvalRunnerName(r.Name) {
-		entry.Message = fmt.Sprintf("custom eval runner %q requires an external runtime", r.Name)
-		return entry
-	}
-	entry.Status = builtinStatus
+	entry := evals.RunnerOutcomeEntry{Name: r.Name, Status: builtinStatus, Artifacts: []string{}}
 	if strings.TrimSpace(evalOutput) != "" {
 		entry.Artifacts = []string{evalOutput}
 	}
@@ -369,25 +371,7 @@ func selectActiveEvalRunners(cfg *engine.AgentEvaluation, selected []string) []e
 	return out
 }
 
-// nativeEvalJudge evaluates rubric and response criteria deterministically for native Go eval runs.
-type nativeEvalJudge struct {
-	name      string
-	impl      string
-	threshold float64
-}
-
-// Evaluate scores actual response text against expected text and returns a thresholded Judgment.
-func (j nativeEvalJudge) Evaluate(_ context.Context, req evals.JudgeRequest) (evals.Judgment, error) {
-	score := evals.ResponseMatchScore(req.Expected, req.Actual)
-	return evals.Judgment{
-		Score:     score,
-		Passed:    score >= j.threshold,
-		Rationale: fmt.Sprintf("judge %s=%s overlap=%.2f", j.name, j.impl, score),
-		Details:   map[string]any{"judge": j.name, "implementation": j.impl},
-	}, nil
-}
-
-// registerSelectedEvalJudges registers selected judges into registry, preferring LLM rubric judging when configured.
+// registerSelectedEvalJudges registers the selected rubric judges.
 func registerSelectedEvalJudges(registry *evals.MetricRegistry, doc *agentir.Document, cfg *engine.AgentEvaluation, selected map[string]string) []string {
 	if cfg == nil || len(selected) == 0 {
 		return nil
@@ -406,7 +390,7 @@ func registerSelectedEvalJudges(registry *evals.MetricRegistry, doc *agentir.Doc
 	return registered
 }
 
-// registerOneEvalJudge binds an LLM rubric judge when a judge model is configured, falling back to deterministic judging.
+// registerOneEvalJudge binds the rubric judge to its model.
 func registerOneEvalJudge(registry *evals.MetricRegistry, doc *agentir.Document, cfg *engine.AgentEvaluation, name, impl string) bool {
 	judgeCfg, ok := cfg.Judges[name]
 	if !ok {
@@ -416,12 +400,8 @@ func registerOneEvalJudge(registry *evals.MetricRegistry, doc *agentir.Document,
 	if !ok {
 		return false
 	}
-	if client, modelCfg, ok := resolveEvalJudgeLLM(doc, factory); ok {
-		return registry.Register(name, evals.NewLLMRubricJudge(client, modelCfg)) == nil
-	}
-	thr := resolveEvalJudgeThreshold(factory)
-	err := registry.RegisterJudge(name, nativeEvalJudge{name: name, impl: impl, threshold: thr}, thr)
-	return err == nil
+	client, modelCfg, ok := resolveEvalJudgeLLM(doc, factory)
+	return ok && registry.Register(name, evals.NewLLMRubricJudge(client, modelCfg)) == nil
 }
 
 // resolveEvalJudgeLLM builds an llm.Client and ModelConfig when judge options or HARNEST_EVAL_JUDGE_MODEL select a configured model.
@@ -466,16 +446,6 @@ func hasJudgeModelCredentials(cfg llm.ModelConfig) bool {
 		return true
 	}
 	return false
-}
-
-// resolveEvalJudgeThreshold extracts an optional float threshold from judge options, defaulting to 0.8.
-func resolveEvalJudgeThreshold(factory engine.EvaluationFactory) float64 {
-	if factory.Options != nil {
-		if thr, ok := parseConfigFloat64(factory.Options["threshold"]); ok && thr >= 0 && thr <= 1 {
-			return thr
-		}
-	}
-	return 0.8
 }
 
 // runNativeEvalSetFiles loads and scores every *.evalset.json file with its scoped test_config.json.
@@ -797,6 +767,7 @@ func writeNativeEvalSummary(
 		result.Summary.NotEvaluatedCases,
 		result.Summary.CaseCount,
 	)
+	writeFailedChecks(out, result)
 	if opts.evaluation.NoExport {
 		fmt.Fprintln(out, "Eval export disabled (--no-eval-export).")
 	} else if len(exported) > 0 {

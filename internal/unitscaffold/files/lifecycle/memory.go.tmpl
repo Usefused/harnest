@@ -1,0 +1,20 @@
+// Remembers useful details about each signed-in user. Delete this file to turn memory off.
+package lifecycle
+
+import "github.com/usefused/harnest/sdk/go/harnest"
+
+func init() {
+	harnest.RegisterMemory(harnest.MemoryConfig{
+		Capture: map[string]string{
+			"preferences": "Lasting preferences the user stated",
+			"decisions":   "Choices the user made",
+			"open_issues": "Problems the user still needs solved",
+		},
+
+		// Swap any step for your own function.
+		When:    harnest.EveryTurns(10), // also when a conversation goes idle
+		Extract: harnest.ExtractMemory,  // small model
+		Save:    harnest.SaveMemory,     // Harnest memory store
+		Load:    harnest.LoadMemory,     // added next to the user's message
+	})
+}

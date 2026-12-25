@@ -217,6 +217,12 @@ type Message struct {
 	Name       string        `json:"name,omitempty"`
 	ToolCallID string        `json:"tool_call_id,omitempty"`
 	Content    []ContentPart `json:"content"`
+	// IsError marks the result of a tool call that failed.
+	IsError bool `json:"is_error,omitempty"`
+	// RunID names the run that added the message, so background work can find one run in a session.
+	RunID string `json:"run_id,omitempty"`
+	// Scheduled marks a prompt that a schedule sent, so nothing mistakes it for the user's own words.
+	Scheduled bool `json:"scheduled,omitempty"`
 }
 
 // Budget specifies step and token safety caps for an invocation.
@@ -854,6 +860,12 @@ type EvalCaptureStore interface {
 	List(ctx context.Context, limit int) ([]EvalCaptureRecord, error)
 }
 
+// EvalBudgetStore counts evaluator calls, so that every process that shares the database shares one daily limit.
+type EvalBudgetStore interface {
+	// ReserveEvalCall counts one call of agent on day (YYYY-MM-DD, UTC) and reports false once limit is reached.
+	ReserveEvalCall(ctx context.Context, agent, day string, limit int) (bool, error)
+}
+
 // HookExecutor runs ordered lifecycle hooks for a given phase.
 type HookExecutor interface {
 	RunPhase(ctx context.Context, req HookRequest) (HookResponse, error)
@@ -879,6 +891,24 @@ func SessionIDFromContext(ctx context.Context) string {
 		return ""
 	}
 	id, _ := ctx.Value(sessionIDContextKey{}).(string)
+	return id
+}
+
+// runUserContextKey is the unexported context key carrying the user of the current run.
+type runUserContextKey struct{}
+
+// WithRunUser returns a derived context that says whose run this is, so skills of one user are never loaded for another.
+func WithRunUser(ctx context.Context, userID string) context.Context {
+	return context.WithValue(ctx, runUserContextKey{}, strings.TrimSpace(userID))
+}
+
+// RunUserFromContext returns the user of the current run, or "" when absent.
+func RunUserFromContext(ctx context.Context) string {
+	// Return empty safely when callers pass a nil context.
+	if ctx == nil {
+		return ""
+	}
+	id, _ := ctx.Value(runUserContextKey{}).(string)
 	return id
 }
 

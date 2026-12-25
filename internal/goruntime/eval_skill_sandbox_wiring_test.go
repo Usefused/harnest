@@ -1,4 +1,4 @@
-// Package goruntime verifies end-to-end Wave 3C runtime wiring for eval gating, skill learning, extended callbacks, policies, sandboxes, and selectors.
+// Package goruntime verifies end-to-end Wave 3C runtime wiring for eval gating, extended callbacks, policies, sandboxes, and selectors.
 package goruntime
 
 import (
@@ -43,135 +43,6 @@ func TestUnconfiguredOnlineEvalsReturns404(t *testing.T) {
 		if resp.StatusCode != http.StatusNotFound {
 			t.Fatalf("expected 404 for %s /evaluations/online when unconfigured, got %d", method, resp.StatusCode)
 		}
-	}
-}
-
-// TestSkillLearningObserveEvaluateApproveAndActivate verifies the end-to-end SkillReview lifecycle and live loader activation.
-func TestSkillLearningObserveEvaluateApproveAndActivate(t *testing.T) {
-	minCount := 2
-	doc := newExtensionTestDoc(nil)
-	doc.Tools = map[string]agentir.ToolSpec{
-		"search":    {Name: "search", Runtime: agentir.ToolRuntimeSpec{Kind: "native_go"}},
-		"summarize": {Name: "summarize", Runtime: agentir.ToolRuntimeSpec{Kind: "native_go"}},
-	}
-	mainAgent := doc.Agents["main"]
-	mainAgent.Tools = []string{"search", "summarize"}
-	doc.Agents["main"] = mainAgent
-	doc.Runtime.Learning = &agentir.LearningRuntimeSpec{
-		SkillsEnabled:   true,
-		Mode:            "automatic",
-		Scope:           skills.ScopeAgent,
-		Approval:        skills.ApprovalRequired,
-		MinPatternCount: &minCount,
-	}
-	rt, err := Build(context.Background(), doc, t.TempDir(), BuildOptions{
-		NativeGoTools: map[string]contract.ToolExecutor{
-			"search":    stubToolExec{},
-			"summarize": stubToolExec{},
-		},
-	})
-	if err != nil {
-		t.Fatalf("Build failed: %v", err)
-	}
-	defer rt.Close()
-
-	assertSkillLearningLifecycle(t, rt)
-}
-
-// assertSkillLearningLifecycle drives ObserveRun, Evaluate, Approve, LoadSkill, Reject, Rollback, and Retire helpers.
-func assertSkillLearningLifecycle(t *testing.T, rt *Runtime) {
-	t.Helper()
-	ctx := context.Background()
-	verified := true
-	const subject = ""
-	for _, invID := range []string{"inv-1", "inv-2"} {
-		_, err := rt.SkillReviewObserveRun(ctx, subject, skills.RunObservation{
-			AgentName:       "main",
-			InvocationID:    invID,
-			Subject:         subject,
-			Tools:           []string{"search", "summarize"},
-			Status:          "done",
-			OutcomeVerified: &verified,
-		})
-		if err != nil {
-			t.Fatalf("ObserveRun %s failed: %v", invID, err)
-		}
-	}
-	draft, err := rt.SkillReviewPropose(ctx, subject, skills.SkillCandidate{
-		Name:         "triage_flow",
-		Version:      "v1",
-		Tools:        []string{"search", "summarize"},
-		Evidence:     []string{"inv-1", "inv-2"},
-		Verified:     true,
-		Instructions: "Run search then summarize.",
-	})
-	if err != nil {
-		t.Fatalf("SkillReviewPropose failed: %v", err)
-	}
-	evalRes, err := rt.SkillReviewEvaluate(ctx, subject, draft.Version, []string{"c1", "c2"}, func(_ context.Context, _ string, doc *contract.SkillDocument) (bool, error) {
-		return doc != nil, nil
-	})
-	if err != nil || !evalRes.Passed() {
-		t.Fatalf("SkillReviewEvaluate failed: eval=%+v err=%v", evalRes, err)
-	}
-	if _, err := rt.SkillReviewApprove(ctx, subject, draft.Version); err != nil {
-		t.Fatalf("SkillReviewApprove failed: %v", err)
-	}
-	loaded, err := rt.Skills.LoadSkill(ctx, draft.Name, "")
-	if err != nil || !strings.Contains(loaded.Content, "Run search then summarize.") {
-		t.Fatalf("expected live learned skill load after Approve, got doc=%+v err=%v", loaded, err)
-	}
-	assertSkillReviewListingAndRetire(t, rt, draft.Version)
-}
-
-// assertSkillReviewListingAndRetire checks List, Get, Reject, Rollback, and Retire helper methods on Runtime.
-func assertSkillReviewListingAndRetire(t *testing.T, rt *Runtime, activeVersion string) {
-	t.Helper()
-	ctx := context.Background()
-	const subject = ""
-	listed, err := rt.SkillReviewList(ctx, subject)
-	if err != nil || len(listed) == 0 {
-		t.Fatalf("SkillReviewList failed: items=%d err=%v", len(listed), err)
-	}
-	if got, ok, err := rt.SkillReviewGet(ctx, subject, activeVersion); err != nil || !ok || got.Version != activeVersion {
-		t.Fatalf("SkillReviewGet failed: got=%+v ok=%v err=%v", got, ok, err)
-	}
-	assertSkillRejectRollbackAndRetire(t, rt, subject, activeVersion)
-}
-
-// assertSkillRejectRollbackAndRetire verifies Reject, superseding Approve, Rollback, and Retire transitions.
-func assertSkillRejectRollbackAndRetire(t *testing.T, rt *Runtime, subject, activeVersion string) {
-	t.Helper()
-	ctx := context.Background()
-	rejected, err := rt.SkillReviewPropose(ctx, subject, skills.SkillCandidate{
-		Name: "triage_flow", Version: "v2", Tools: []string{"search"}, Evidence: []string{"inv-1"}, Instructions: "draft",
-	})
-	if err != nil {
-		t.Fatalf("SkillReviewPropose v2 failed: %v", err)
-	}
-	if _, err := rt.SkillReviewReject(ctx, subject, rejected.Version); err != nil {
-		t.Fatalf("SkillReviewReject failed: %v", err)
-	}
-	// Promote v3 so activeVersion becomes superseded and eligible for rollback.
-	v3, err := rt.SkillReviewPropose(ctx, subject, skills.SkillCandidate{
-		Name: "triage_flow", Version: "v3", Tools: []string{"search", "summarize"}, Evidence: []string{"inv-1", "inv-2"}, Verified: true, Instructions: "Updated triage.",
-	})
-	if err != nil {
-		t.Fatalf("SkillReviewPropose v3 failed: %v", err)
-	}
-	if _, err := rt.SkillReviewEvaluate(ctx, subject, v3.Version, []string{"c1", "c2"}, func(_ context.Context, _ string, doc *contract.SkillDocument) (bool, error) {
-		return doc != nil, nil
-	}); err != nil {
-		t.Fatalf("SkillReviewEvaluate v3 failed: %v", err)
-	}
-	if _, err := rt.SkillReviewApprove(ctx, subject, v3.Version); err != nil {
-		t.Fatalf("SkillReviewApprove v3 failed: %v", err)
-	}
-	if _, err := rt.SkillReviewRollback(ctx, subject, activeVersion); err != nil {
-		t.Fatalf("SkillReviewRollback failed: %v", err)
-	}
-	if _, err := rt.SkillReviewRetire(ctx, subject, activeVersion); err != nil {
-		t.Fatalf("SkillReviewRetire failed: %v", err)
 	}
 }
 
@@ -382,14 +253,6 @@ type stubSandboxExec struct{}
 // Run returns a synthetic succeeded SandboxRunResult.
 func (stubSandboxExec) Run(context.Context, contract.SandboxRunRequest) (contract.SandboxRunResult, error) {
 	return contract.SandboxRunResult{Status: contract.SandboxStatusSucceeded, Stdout: "ok"}, nil
-}
-
-// stubToolExec returns a simple success result for skill-learning test tools.
-type stubToolExec struct{}
-
-// Execute returns a synthetic ok ToolCallResult.
-func (stubToolExec) Execute(context.Context, contract.ToolCallRequest) (contract.ToolCallResult, error) {
-	return contract.ToolCallResult{Output: "ok"}, nil
 }
 
 // intPtr allocates an integer pointer for IR policy specs in tests.

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -26,6 +27,7 @@ import (
 	"harnest.dev/harnest/internal/goruntime/feedback"
 	"harnest.dev/harnest/internal/goruntime/graph"
 	"harnest.dev/harnest/internal/goruntime/httpserver"
+	"harnest.dev/harnest/internal/goruntime/lifecycle"
 	"harnest.dev/harnest/internal/goruntime/llm"
 	"harnest.dev/harnest/internal/goruntime/loop"
 	"harnest.dev/harnest/internal/goruntime/remotea2a"
@@ -65,6 +67,10 @@ type ToolFactory func(ctx context.Context, id string, spec agentir.ToolSpec, bas
 
 // BuildOptions configures optional host extensions, custom clients, and server hooks for Runtime assembly.
 type BuildOptions struct {
+	// StateDir holds the databases of learned skills and evaluations that have a relative path. The default is the project directory.
+	StateDir string
+	// TestRun keeps background features from learning from this runtime's runs.
+	TestRun                         bool
 	ToolFactory                     ToolFactory
 	NativeGoTools                   map[string]contract.ToolExecutor
 	Callbacks                       contract.HarnessCallbacks
@@ -101,8 +107,6 @@ type BuildOptions struct {
 	DecisionProvider                contract.DecisionProvider
 	SkillSources                    map[string]contract.SkillSource
 	SkillRanker                     skills.LLMRanker
-	SkillLearningPersistencePath    string
-	SkillLearningStorageDir         string
 	SkillSelectionInstructions      string
 	SkillSelectionMaxCandidates     int
 	SkillSelectionTimeout           time.Duration
@@ -174,6 +178,7 @@ type Runtime struct {
 	outputPolicy         *contract.OutputPolicy
 	approvalOnDeny       string
 	skillSelOpts         skillSelectionOptions
+	features             *lifecycleFeatures
 	self                 *Runtime
 }
 
@@ -233,19 +238,16 @@ func (r *Runtime) assemble(ctx context.Context, opts BuildOptions) error {
 	if err := r.startManagedResources(ctx, opts.Resources); err != nil {
 		return err
 	}
-	if err := r.initCoreSubsystems(opts); err != nil {
+	if err := r.initCoreSubsystems(ctx, opts); err != nil {
 		return err
 	}
 	if err := r.initExecutionSubsystems(ctx, opts); err != nil {
 		return err
 	}
-	if err := r.initAgents(opts); err != nil {
+	if err := r.initLifecycle(ctx, opts); err != nil {
 		return err
 	}
-	if err := r.initGraphs(); err != nil {
-		return err
-	}
-	if err := r.selectEntrypoint(); err != nil {
+	if err := r.initEntrypoint(opts); err != nil {
 		return err
 	}
 	// Restored jobs may invoke the entrypoint, so start workers only after it exists.
@@ -253,6 +255,17 @@ func (r *Runtime) assemble(ctx context.Context, opts BuildOptions) error {
 		return err
 	}
 	return r.initServer(opts)
+}
+
+// initEntrypoint builds the agents, then the graphs that use them, and picks the one that answers requests.
+func (r *Runtime) initEntrypoint(opts BuildOptions) error {
+	if err := r.initAgents(opts); err != nil {
+		return err
+	}
+	if err := r.initGraphs(); err != nil {
+		return err
+	}
+	return r.selectEntrypoint()
 }
 
 // startScheduler leaves builds without the work feature untouched.
@@ -269,7 +282,7 @@ func (r *Runtime) startScheduler(ctx context.Context) error {
 }
 
 // initCoreSubsystems wires telemetry, security policies, skills, and sandboxes after storage and extensions are ready.
-func (r *Runtime) initCoreSubsystems(opts BuildOptions) error {
+func (r *Runtime) initCoreSubsystems(ctx context.Context, opts BuildOptions) error {
 	r.Telemetry = initTelemetry(r.Document.Runtime.Telemetry, r.Document.Metadata.Name, opts.SpanExporters)
 	r.initGovernance()
 	r.Secrets = security.NewSecretResolver(r.Document.Runtime.Secrets, opts.SecretBackend)
@@ -279,6 +292,9 @@ func (r *Runtime) initCoreSubsystems(opts BuildOptions) error {
 	}
 	r.Permissions = perms
 	r.wrapAssetStoreWithPolicy()
+	if err := r.initDecisionModel(opts); err != nil {
+		return fmt.Errorf("init decision model: %w", err)
+	}
 	r.Decisions = decisions.NewDecisions(r.DecisionProvider, r.Telemetry)
 	if features.Sandboxes {
 		r.Sandboxes = sandbox.NewDockerExecutor(r.Document.Sandboxes, opts.SandboxRunner)
@@ -288,11 +304,9 @@ func (r *Runtime) initCoreSubsystems(opts BuildOptions) error {
 	if !features.Skills {
 		return nil
 	}
-	ls, err := r.initLearningStore(opts)
-	if err != nil {
-		return fmt.Errorf("init learning store: %w", err)
+	if err := r.initSkillLearning(ctx, opts); err != nil {
+		return err
 	}
-	r.SkillLearning = ls
 	return r.initSkills(opts)
 }
 
@@ -367,11 +381,11 @@ func (r *Runtime) initAuxiliaryStores(ctx context.Context, storage agentir.Stora
 		}
 		r.Memory = memStore
 	}
-	// Provide a revision-checked FullMemoryStore alongside the legacy KV MemoryStore.
+	// Add revisions and search on top of the configured store so both views share one set of values.
 	if opts.LongTermMemory != nil {
 		r.LongTermMemory = opts.LongTermMemory
 	} else {
-		r.LongTermMemory = store.NewInMemoryLongTermStore(0)
+		r.LongTermMemory = store.NewBackedLongTermStore(r.Memory, 0)
 	}
 	r.RunCoordinator = durability.NewRunCoordinator()
 	return r.initReviewStores(ctx, storage, opts)
@@ -421,10 +435,10 @@ func (r *Runtime) initOnlineEvalStores(ctx context.Context, storage agentir.Stor
 		return r.ensureDefaultOnlineEvalHooks()
 	}
 	// Leave r.Evals nil when neither storage.evals nor eval env flags opt in, so /evaluations/online returns 404.
-	if storage.Evals == nil && !evalEnvEnabled() {
+	if storage.Evals == nil && !evalEnvEnabled() && !r.recordsScores() {
 		return nil
 	}
-	evalStore, err := newEvalCaptureStore(ctx, storage.Evals, r.BaseDir)
+	evalStore, err := newEvalCaptureStore(ctx, storage.Evals, firstNonEmptyStr(opts.StateDir, r.BaseDir))
 	// Fail closed when eval capture storage initialization or schema migration fails.
 	if err != nil {
 		return fmt.Errorf("init evals store: %w", err)
@@ -612,8 +626,7 @@ func (r *Runtime) Close() error {
 	if r == nil {
 		return nil
 	}
-	var firstErr error
-	firstErr = closeAny(r.Work, firstErr)
+	firstErr := r.closeBackground(nil)
 	firstErr = closeAny(r.Telemetry, firstErr)
 	for _, client := range r.MCPClients {
 		if err := client.Close(); err != nil && firstErr == nil {
@@ -639,7 +652,18 @@ func (r *Runtime) Close() error {
 	firstErr = closeAny(r.Memory, firstErr)
 	firstErr = closeAny(r.Feedback, firstErr)
 	firstErr = closeAny(r.Evals, firstErr)
-	return firstErr
+	return r.closeSkillLearning(firstErr)
+}
+
+// closeBackground finishes queued work and stops accepting more. Calling it again does nothing.
+func (r *Runtime) closeBackground(firstErr error) error {
+	// A partly assembled runtime has no work yet.
+	if r == nil {
+		return firstErr
+	}
+	// Queue the last finished runs before the scheduler stops accepting work.
+	r.features.close()
+	return closeAny(r.Work, firstErr)
 }
 
 // closeAny releases a resource if it implements Close() error or Close(), preserving the first error.
@@ -693,7 +717,7 @@ func closeClosableTools(tools map[string]contract.ToolExecutor, firstErr error) 
 // initSkills loads progressive-disclosure skill metadata when static, dynamic, or learned skills are enabled.
 func (r *Runtime) initSkills(opts BuildOptions) error {
 	// Skip loader initialization when neither static bundle skills, dynamic sources, nor learning are active.
-	if len(r.Document.Skills) == 0 && len(opts.SkillSources) == 0 && !learningSkillsEnabled(r.Document.Runtime.Learning) {
+	if len(r.Document.Skills) == 0 && len(opts.SkillSources) == 0 && r.SkillLearning == nil {
 		return nil
 	}
 	// Enforce PermissionPolicy.AllowRead on local skill paths before loading SKILL.md files.
@@ -706,9 +730,9 @@ func (r *Runtime) initSkills(opts BuildOptions) error {
 	}
 	r.Skills = loader
 	r.registerOptionSkillSources(opts.SkillSources)
-	// Mount live learned skill catalogs when agent-wide skill learning is enabled.
-	if learningSkillsEnabled(r.Document.Runtime.Learning) && r.SkillLearning != nil && r.learningScope() == skills.ScopeAgent {
-		_, _ = r.SkillLearning.ActivateOnLoader(r.Skills, r.defaultLearningSubject())
+	// Released skills are read live, so a cleared flag takes effect on the next turn.
+	if r.SkillLearning != nil {
+		r.SkillLearning.ActivateOnLoader(r.Skills)
 	}
 	r.SkillSelector = r.resolveDefaultSkillSelector()
 	return nil
@@ -916,7 +940,12 @@ func lookupCronExecutor(execs map[string]contract.ToolExecutor, specs map[string
 
 // initHooks resolves all declared HookUnitSpecs and chains GlobalHooks with entrypoint agent hooks.
 func (r *Runtime) initHooks(ctx context.Context, opts BuildOptions) error {
+	steps := lifecycle.UnitIDs(r.Document)
 	for id, spec := range r.Document.Hooks {
+		// A lifecycle step returns its own result and never runs as a hook.
+		if slices.Contains(steps, id) {
+			continue
+		}
 		exec, err := r.resolveHookExecutor(ctx, id, spec, opts)
 		if err != nil {
 			return fmt.Errorf("init hook %q: %w", id, err)
@@ -1141,13 +1170,13 @@ func (r *Runtime) buildAgentRecursive(id string, llmClient llm.Client, opts Buil
 		GovernTools:        r.applyToolGovernanceToBindings,
 		Subagents:          subagents,
 		ResolveModelClient: r.buildModelClientResolver(baseModelCfg, opts.HTTPClient),
+		Lifecycle:          r.agentLifecycle(id),
 	})
 	if err != nil {
 		return nil, err
 	}
-	runnable := r.wrapWithLearningObserver(id, spec, agent)
-	// Always wrap with agentContextRunnable so WithAgentName enforces per-agent sandbox grants even when learning is off.
-	runnable = wrapWithAgentContext(firstNonEmptyStr(spec.Name, id), runnable)
+	// Always wrap with agentContextRunnable so WithAgentName enforces per-agent sandbox grants.
+	runnable := wrapWithAgentContext(firstNonEmptyStr(spec.Name, id), agent)
 	r.Agents[id] = runnable
 	return runnable, nil
 }

@@ -280,6 +280,15 @@ type ModelSpec struct {
 	HeadersEnv      map[string]string `json:"headersEnv,omitempty" yaml:"headersEnv,omitempty"`
 	Generation      *GenerationSpec   `json:"generation,omitempty" yaml:"generation,omitempty"`
 	Retry           *RetrySpec        `json:"retry,omitempty" yaml:"retry,omitempty"`
+	TLS             *ModelTLSSpec     `json:"tls,omitempty" yaml:"tls,omitempty"`
+}
+
+// ModelTLSSpec names the certificate files for a model behind a private network.
+// Relative paths start at the project directory.
+type ModelTLSSpec struct {
+	CAFile   string `json:"caFile,omitempty" yaml:"caFile,omitempty"`
+	CertFile string `json:"certFile,omitempty" yaml:"certFile,omitempty"`
+	KeyFile  string `json:"keyFile,omitempty" yaml:"keyFile,omitempty"`
 }
 
 // EffectiveThinking returns the explicit tri-state thinking setting, preferring ThinkingEnabled over legacy Thinking.
@@ -876,15 +885,17 @@ type StorageBackendSpec struct {
 	Path   *string `json:"path,omitempty" yaml:"path,omitempty"`
 }
 
-// StorageRuntimeSpec configures session, durability, asset, memory, feedback, evals, and custom storage backends.
+// StorageRuntimeSpec configures session, durability, asset, memory, feedback, evals, skills, and custom storage backends.
 type StorageRuntimeSpec struct {
-	Sessions   *StorageBackendSpec           `json:"sessions,omitempty" yaml:"sessions,omitempty"`
-	Durability *StorageBackendSpec           `json:"durability,omitempty" yaml:"durability,omitempty"`
-	Assets     *StorageBackendSpec           `json:"assets,omitempty" yaml:"assets,omitempty"`
-	Memory     *StorageBackendSpec           `json:"memory,omitempty" yaml:"memory,omitempty"`
-	Feedback   *StorageBackendSpec           `json:"feedback,omitempty" yaml:"feedback,omitempty"`
-	Evals      *StorageBackendSpec           `json:"evals,omitempty" yaml:"evals,omitempty"`
-	Custom     map[string]StorageBackendSpec `json:"custom,omitempty" yaml:"custom,omitempty"`
+	Sessions   *StorageBackendSpec `json:"sessions,omitempty" yaml:"sessions,omitempty"`
+	Durability *StorageBackendSpec `json:"durability,omitempty" yaml:"durability,omitempty"`
+	Assets     *StorageBackendSpec `json:"assets,omitempty" yaml:"assets,omitempty"`
+	Memory     *StorageBackendSpec `json:"memory,omitempty" yaml:"memory,omitempty"`
+	Feedback   *StorageBackendSpec `json:"feedback,omitempty" yaml:"feedback,omitempty"`
+	Evals      *StorageBackendSpec `json:"evals,omitempty" yaml:"evals,omitempty"`
+	// Skills holds learned skills. Without it they are kept in the sessions' database.
+	Skills *StorageBackendSpec           `json:"skills,omitempty" yaml:"skills,omitempty"`
+	Custom map[string]StorageBackendSpec `json:"custom,omitempty" yaml:"custom,omitempty"`
 }
 
 // PythonRuntimeSpec captures whether Python units or external loops are needed at runtime.
@@ -923,21 +934,6 @@ type AuthRuntimeSpec struct {
 	RequirePQ      bool              `json:"requirePQ,omitempty" yaml:"requirePQ,omitempty"`
 }
 
-// LearningRuntimeSpec carries skill-learning policy from config.yaml spec.learning.
-type LearningRuntimeSpec struct {
-	SkillsEnabled     bool     `json:"skillsEnabled,omitempty" yaml:"skillsEnabled,omitempty"`
-	Mode              string   `json:"mode,omitempty" yaml:"mode,omitempty"`
-	MinPatternCount   *int     `json:"minPatternCount,omitempty" yaml:"minPatternCount,omitempty"`
-	EvalPassThreshold *float64 `json:"evalPassThreshold,omitempty" yaml:"evalPassThreshold,omitempty"`
-	MaxVersions       *int     `json:"maxVersions,omitempty" yaml:"maxVersions,omitempty"`
-	MaxStepsPerRun    *int     `json:"maxStepsPerRun,omitempty" yaml:"maxStepsPerRun,omitempty"`
-	RequireOutcome    bool     `json:"requireOutcome,omitempty" yaml:"requireOutcome,omitempty"`
-	MinSuccessfulRuns int      `json:"minSuccessfulRuns,omitempty" yaml:"minSuccessfulRuns,omitempty"`
-	Scope             string   `json:"scope,omitempty" yaml:"scope,omitempty"`
-	Approval          string   `json:"approval,omitempty" yaml:"approval,omitempty"`
-	Evaluation        string   `json:"evaluation,omitempty" yaml:"evaluation,omitempty"`
-}
-
 // RuntimeSpec holds runtime-wide server, storage, Python packaging, telemetry, security, and card settings.
 type RuntimeSpec struct {
 	Server      ServerRuntimeSpec      `json:"server" yaml:"server"`
@@ -947,10 +943,11 @@ type RuntimeSpec struct {
 	Permissions *PermissionsSpec       `json:"permissions,omitempty" yaml:"permissions,omitempty"`
 	Secrets     []SecretBindingSpec    `json:"secrets,omitempty" yaml:"secrets,omitempty"`
 	Auth        *AuthRuntimeSpec       `json:"auth,omitempty" yaml:"auth,omitempty"`
-	Learning    *LearningRuntimeSpec   `json:"learning,omitempty" yaml:"learning,omitempty"`
 	Governance  *GovernanceRuntimeSpec `json:"governance,omitempty" yaml:"governance,omitempty"`
 	Hooks       map[string]HookList    `json:"hooks,omitempty" yaml:"hooks,omitempty"`
 	AgentCard   map[string]any         `json:"agentCard,omitempty" yaml:"agentCard,omitempty"`
+	ModelRoles  *ModelRolesSpec        `json:"modelRoles,omitempty" yaml:"modelRoles,omitempty"`
+	Features    map[string]FeatureSpec `json:"features,omitempty" yaml:"features,omitempty"`
 }
 
 // Decode parses raw JSON bytes strictly into a validated IR Document.

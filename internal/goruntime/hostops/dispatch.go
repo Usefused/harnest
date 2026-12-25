@@ -32,7 +32,8 @@ func Dispatch(
 	if args == nil {
 		args = map[string]any{}
 	}
-	return routeCoreOp(ctx, cb, active, op, args)
+	// Units in another process call back without the context of their run.
+	return routeCoreOp(contract.WithRunUser(ctx, active.Principal.UserID), cb, active, op, args)
 }
 
 // routeCoreOp dispatches tool, sandbox, storage, public state read, and journal reverse operations.

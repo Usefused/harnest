@@ -4,7 +4,7 @@ Harnest ships pure-source, offline-installable SDKs for Go, Node/TypeScript, and
 Python alongside two stdio NDJSON wire protocols:
 
 - **Unit Protocol** ([protocol/PROTOCOL.md](protocol/PROTOCOL.md)) — used by
-  standalone folder units (`tools/`, `tasks/`, `cron/`, `hooks/`) compiled and
+  standalone folder units (`tools/`, `tasks/`, `cron/`, `lifecycle/`) compiled and
   run through `harnest units sync` and `internal/goruntime/{procunit,pyunit,wasm}`.
 - **SidecarProtocol v1** ([sidecar-protocol/PROTOCOL.md](sidecar-protocol/PROTOCOL.md)) —
   used by embedded native `Runtime` loops and in-app Google ADK / LangGraph
@@ -55,7 +55,7 @@ and a minimal PEP 376 `.dist-info` directory so `importlib.metadata`, `pip`, and
 Zero-code agents (`harnest init my-agent`) need only `config.yaml` and
 `instructions.md`. Go-authored agents (`harnest init my-agent --lang go`) link
 `github.com/usefused/harnest/sdk/go/harnest`. Polyglot units inside `tools/`,
-`tasks/`, `cron/`, and `hooks/` use:
+`tasks/`, `cron/`, and `lifecycle/` use:
 
 - **Go:** `github.com/usefused/harnest/sdk/go/unit` (`unit.Tool`, `unit.ClientTool`, `unit.Task`, `unit.Cron`, `unit.Hook`)
 - **TypeScript / JavaScript:** `@harnest/unit` (`tool`, `clientTool`, `task`, `cron`, `lifecycle`, `s`)

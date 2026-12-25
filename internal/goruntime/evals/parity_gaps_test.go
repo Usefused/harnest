@@ -1,6 +1,5 @@
 // File parity_gaps_test.go verifies the Python-parity eval additions:
-// EvaluationDecision, EvaluationStore result identity, EvaluateCapture re-scoring,
-// SQL-backed deferred leases, and the omit-all redaction mode.
+// EvaluationDecision, SQL-backed deferred leases, and the omit-all redaction mode.
 package evals
 
 import (
@@ -10,8 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"harnest.dev/harnest/internal/goruntime/contract"
 )
 
 // TestGapEvaluationDecisionValidation verifies EvaluationDecision constructors and invariants.
@@ -65,73 +62,6 @@ func TestGapEvaluationDecisionValidation(t *testing.T) {
 		if err := d.Validate(); err == nil {
 			t.Fatalf("case %d: expected validation error for %+v", i, d)
 		}
-	}
-}
-
-// TestGapEvaluationResultRecordID verifies deterministic identity for configured policies.
-func TestGapEvaluationResultRecordID(t *testing.T) {
-	plain := EvaluationResult{ResponseID: "resp-1"}
-	if plain.RecordID() != "resp-1" {
-		t.Fatalf("unconfigured RecordID = %q, want resp-1", plain.RecordID())
-	}
-	configured := EvaluationResult{
-		Agent: "a", ResponseID: "resp-1", Configuration: "cfg", PolicyVersion: "v1", OccurrenceID: "occ",
-	}
-	id1 := configured.RecordID()
-	if id1 == "" || id1 == "resp-1" {
-		t.Fatalf("configured RecordID = %q, want deterministic hash", id1)
-	}
-	if again := configured.RecordID(); again != id1 {
-		t.Fatalf("RecordID not deterministic: %q vs %q", again, id1)
-	}
-	changed := configured
-	changed.OccurrenceID = "occ-2"
-	if changed.RecordID() == id1 {
-		t.Fatalf("RecordID must vary with occurrence identity")
-	}
-}
-
-// TestGapEvaluateCapture verifies deterministic re-scoring of stored capture records.
-func TestGapEvaluateCapture(t *testing.T) {
-	record := contract.EvalCaptureRecord{
-		ID:        "cap-1",
-		Outcome:   "done",
-		Scores:    map[string]any{"tool_success": 0.75},
-		Metadata:  map[string]any{},
-		CreatedAt: time.Now().UTC(),
-	}
-	threshold := 0.5
-	metrics := []Metric{
-		{Name: MetricCompleted, Version: "2"},
-		{Name: MetricToolSuccess},
-		{Name: "custom_judge", Kind: MetricKindJudge, Threshold: &threshold},
-		{Name: "unknown_metric"},
-	}
-	scores := EvaluateCapture(context.Background(), record, metrics)
-	if len(scores) != len(metrics) {
-		t.Fatalf("score count = %d, want %d", len(scores), len(metrics))
-	}
-	if scores[0].Status != ScoreStatusScored || scores[0].Score == nil || *scores[0].Score != 1 {
-		t.Fatalf("completed score = %+v", scores[0])
-	}
-	if scores[0].Version != "2" {
-		t.Fatalf("completed version = %q, want 2", scores[0].Version)
-	}
-	if scores[1].Status != ScoreStatusScored || scores[1].Score == nil || *scores[1].Score != 0.75 {
-		t.Fatalf("tool_success score = %+v", scores[1])
-	}
-	if scores[2].Status != ScoreStatusMissingEvidence || scores[2].Threshold == nil {
-		t.Fatalf("judge score = %+v, want missing_evidence with threshold", scores[2])
-	}
-	if scores[3].Status != ScoreStatusUnscored {
-		t.Fatalf("unknown metric score = %+v, want unscored", scores[3])
-	}
-
-	// A failed outcome scores zero on completed.
-	failed := record
-	failed.Outcome = "failed"
-	if s := EvaluateCapture(context.Background(), failed, []Metric{{Name: MetricCompleted}}); len(s) != 1 || s[0].Score == nil || *s[0].Score != 0 {
-		t.Fatalf("failed completed score = %+v", s)
 	}
 }
 

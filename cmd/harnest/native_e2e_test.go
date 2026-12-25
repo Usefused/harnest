@@ -331,6 +331,8 @@ func startCompiledNativeServeHandle(t *testing.T, binPath, llmURL string) (time.
 	// A killed child cannot clean extracted payloads, so the test owns their parent.
 	temp := t.TempDir()
 	cmd.Env = []string{"PATH=/nonexistent", "TMPDIR=" + temp, "TMP=" + temp, "TEMP=" + temp, "OPENAI_BASE_URL=" + llmURL, "OPENAI_API_KEY=test-key"}
+	// The agent stores its databases below its working directory.
+	cmd.Dir = temp
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	start := time.Now()

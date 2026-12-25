@@ -87,38 +87,34 @@ func hasPublicFilesWithExts(dir string, exts ...string) bool {
 	return false
 }
 
-// compileAndEmitPythonApp probes agent.py and/or lifecycle/*.py via describe.app and merges with folder resources.
-func (a *application) compileAndEmitPythonApp(
+// overlayPythonApp probes agent.py and/or lifecycle/*.py via describe.app and merges them onto doc.
+func overlayPythonApp(
 	ctx context.Context,
 	bundle engine.Bundle,
-	output, entry string,
-	hasExplicit bool,
-) (*agentir.Document, error) {
+	output string,
+	doc *agentir.Document,
+	targets []pythonDescribeTarget,
+) error {
 	sdkPyDir := filepath.Join(output, "sdk", "python")
 	if err := extractPythonUnitAndHarnestSDK(sdkPyDir); err != nil {
-		return nil, fmt.Errorf("extract embedded Python SDK: %w", err)
+		return fmt.Errorf("extract embedded Python SDK: %w", err)
 	}
 	pyExe, err := pyunit.ResolvePython(agentir.PythonRuntimeSpec{Required: true, Packaging: "host"}, bundle.Directory)
 	if err != nil {
-		return nil, err
-	}
-	doc, err := agentir.LoadDeclarativeBundle(bundle.Directory, bundle.Config.Metadata.Name)
-	if err != nil {
-		return nil, err
+		return err
 	}
 	extraEnv := map[string]string{
 		"PYTHONPATH":              sdkPyDir + string(os.PathListSeparator) + bundle.Directory,
 		"PYTHONDONTWRITEBYTECODE": "1",
 	}
-	targets := resolvePythonDescribeTargets(bundle.Directory, entry, hasExplicit)
 	for _, target := range targets {
 		if err := describeOnePythonTarget(ctx, pyExe, bundle.Directory, extraEnv, doc, target); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	doc.Runtime.Python = agentir.PythonRuntimeSpec{Required: true, Packaging: "host"}
 	applyBundleMetadataOntoGoDoc(doc, bundle)
-	return doc, nil
+	return nil
 }
 
 type pythonDescribeTarget struct {
@@ -126,10 +122,11 @@ type pythonDescribeTarget struct {
 	modulePath string
 }
 
-// resolvePythonDescribeTargets lists the root Python module target (if present) and the lifecycle/ folder (if populated).
-func resolvePythonDescribeTargets(bundleDir, entry string, hasExplicit bool) []pythonDescribeTarget {
+// resolvePythonDescribeTargets lists the root Python module target (when Python owns the root) and the lifecycle/ folder (if populated).
+func resolvePythonDescribeTargets(bundleDir, entry string, hasExplicit, ownsRoot bool) []pythonDescribeTarget {
 	var out []pythonDescribeTarget
-	if hasExplicit && isPythonRootEntrypoint(bundleDir, entry, true) {
+	// Never load an agent.py that sits beside a root agent written in another language.
+	if ownsRoot && hasExplicit && isPythonRootEntrypoint(bundleDir, entry, true) {
 		mod, sym, _ := strings.Cut(strings.TrimSpace(entry), ":")
 		relPy := filepath.ToSlash(strings.ReplaceAll(strings.TrimSpace(mod), ".", "/")) + ".py"
 		spec := relPy
@@ -137,7 +134,7 @@ func resolvePythonDescribeTargets(bundleDir, entry string, hasExplicit bool) []p
 			spec = relPy + ":" + strings.TrimSpace(sym)
 		}
 		out = append(out, pythonDescribeTarget{spec: spec, modulePath: relPy})
-	} else if fileExists(filepath.Join(bundleDir, "agent.py")) {
+	} else if ownsRoot && fileExists(filepath.Join(bundleDir, "agent.py")) {
 		out = append(out, pythonDescribeTarget{spec: "agent.py", modulePath: "agent.py"})
 	}
 	if hasPublicFilesWithExts(filepath.Join(bundleDir, "lifecycle"), ".py") {
@@ -218,42 +215,39 @@ func positiveIntPtr(n int) *int {
 	return &n
 }
 
-// compileAndEmitNodeApp bundles agent.ts/agent.js + folder units via esbuild and probes describe.app once.
-func (a *application) compileAndEmitNodeApp(
+// overlayNodeApp bundles agent.ts/agent.js + folder units via esbuild, probes describe.app once, and merges the result onto doc.
+func overlayNodeApp(
 	ctx context.Context,
 	bundle engine.Bundle,
 	output, entry string,
 	hasExplicit bool,
-) (*agentir.Document, error) {
+	doc *agentir.Document,
+) error {
 	if _, err := exec.LookPath("node"); err != nil {
-		return nil, fmt.Errorf("JavaScript and TypeScript agents require Node.js 18 or newer on PATH")
+		return fmt.Errorf("JavaScript and TypeScript agents require Node.js 18 or newer on PATH")
 	}
 	esbuildBin, err := findEsbuildBinary(bundle.Directory)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	files, err := discoverNodeUnitFiles(bundle.Directory)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	appEntry := resolveNodeAppEntry(bundle.Directory, entry, hasExplicit)
 	bundleRel, err := bundleNodeUnits(ctx, esbuildBin, bundle.Directory, output, "node", files, appEntry)
 	if err != nil {
-		return nil, err
-	}
-	doc, err := agentir.LoadDeclarativeBundle(bundle.Directory, bundle.Config.Metadata.Name)
-	if err != nil {
-		return nil, err
+		return err
 	}
 	settings := bundle.Config.Spec.Units["node"]
 	mode := effectiveUnitMode(settings.Mode, "serve")
 	timeout := effectiveUnitTimeout(settings.TimeoutSeconds)
 	rootID := resolveNativeRootAgentID(doc)
 	if err := describeAndRegisterUnitProgram(ctx, output, doc, rootID, "Node app", []string{"node", bundleRel}, mode, timeout); err != nil {
-		return nil, err
+		return err
 	}
 	applyBundleMetadataOntoGoDoc(doc, bundle)
-	return doc, nil
+	return nil
 }
 
 // compileCustomSpecApp builds custom spec.units.<lang> (e.g. Java) programs declaring root apps via describe.app.
@@ -297,25 +291,36 @@ func applyDescribedAppOverlay(doc *agentir.Document, appRaw json.RawMessage) (bo
 	if err != nil {
 		return false, err
 	}
-	var appDoc agentir.Document
-	if err := json.Unmarshal(cleanBytes, &appDoc); err != nil {
-		return false, fmt.Errorf("decode app IR fields: %w", err)
+	appDoc, err := decodeAppIR(cleanBytes)
+	if err != nil {
+		return false, err
 	}
 	// Strip placeholder unit maps from appDoc so the sibling `describe.units` array registers them with their actual worker runtime.
 	appDoc.Tools = nil
 	appDoc.Tasks = nil
 	appDoc.Crons = nil
 	appDoc.Hooks = nil
+	if err := checkAuthoredConflicts(doc, appDoc); err != nil {
+		return false, err
+	}
 	hasRoot := appDoc.Entrypoint.Kind != "" && appDoc.Entrypoint.ID != ""
 	// Overlay root Agent/Graph apps onto folder assets, or overlay hook-only lifecycle modules onto declarative roots.
 	if hasRoot {
 		syntheticBundle := engine.Bundle{Config: engine.AgentConfig{Metadata: engine.AgentMetadata{Name: doc.Metadata.Name}}}
-		merged := mergeDeclarativeResourcesIntoGoDoc(syntheticBundle, &appDoc, doc)
+		merged := mergeDeclarativeResourcesIntoGoDoc(syntheticBundle, appDoc, doc)
+		carryRuntimeFeatureFlags(&merged.Runtime, doc.Runtime)
 		*doc = *merged
 	} else {
-		merged := mergeGoResourcesIntoDeclarativeDoc(doc, &appDoc)
+		merged := mergeGoResourcesIntoDeclarativeDoc(doc, appDoc)
 		*doc = *merged
 	}
 	applyGoAppCapabilityRuntimeFlags(doc, caps)
 	return hasRoot, nil
+}
+
+// carryRuntimeFeatureFlags keeps features switched on by Go hooks when a root agent in another language replaces the document.
+func carryRuntimeFeatureFlags(dst *agentir.RuntimeSpec, src agentir.RuntimeSpec) {
+	dst.Server.Feedback = dst.Server.Feedback || src.Server.Feedback
+	dst.Server.OnlineEval = dst.Server.OnlineEval || src.Server.OnlineEval
+	dst.Telemetry.Enabled = dst.Telemetry.Enabled || src.Telemetry.Enabled
 }

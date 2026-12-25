@@ -273,28 +273,18 @@ func assertOneEmbeddedSkillInstalled(
 
 // TestSkillsLearningCLIReviewLifecycle verifies `harnest skills learning` list, approve, reject, rollback, and retire.
 func TestSkillsLearningCLIReviewLifecycle(t *testing.T) {
-	storePath := filepath.Join(t.TempDir(), ".harnest", "learning", "skills.json")
-	persist, err := skills.NewJSONFileLearningPersistence(storePath)
+	project := initProjectForTest(t, "demo")
+	persist, err := skills.NewSQLiteLearningPersistence(context.Background(), filepath.Join(project, skills.DefaultSkillsPath))
 	if err != nil {
-		t.Fatalf("NewJSONFileLearningPersistence: %v", err)
+		t.Fatalf("open the project's database: %v", err)
 	}
-	ls := skills.NewLearningStore(&agentir.LearningRuntimeSpec{
-		SkillsEnabled:     true,
-		Scope:             skills.ScopeAgent,
-		MinSuccessfulRuns: 1,
-		Evaluation:        skills.EvalOptional,
-	})
-	ls.SetAgentName("demo")
-	ls.SetPersistence(persist)
-	rev, err := ls.Review("")
-	if err != nil {
-		t.Fatalf("Review: %v", err)
-	}
-	seedLearningCandidatesForCLI(t, rev)
+	defer persist.Close()
+	seedLearningCandidatesForCLI(t, skills.NewLearningStore(skills.LearningOptions{AgentName: "demo", Persistence: persist}).Review())
 
-	baseArgs := []string{"--store", storePath, "--agent", "demo", "--min-runs", "1", "--evaluation", "optional"}
+	// The database holds one agent, so its name is not needed.
+	baseArgs := []string{"--project", project}
 	stdout, _, err := executeForTest(t, defaultSystem(), append([]string{"skills", "learning", "list"}, baseArgs...)...)
-	if err != nil || !strings.Contains(stdout, "v1") || !strings.Contains(stdout, "v2") {
+	if err != nil || !strings.Contains(stdout, "v1") || !strings.Contains(stdout, "v2") || strings.Count(stdout, `"withheld": true`) != 3 {
 		t.Fatalf("unexpected list output: err=%v out=%s", err, stdout)
 	}
 	assertCLILearningTransition(t, baseArgs, "approve", "v1", skills.CandidateActive)
@@ -302,6 +292,42 @@ func TestSkillsLearningCLIReviewLifecycle(t *testing.T) {
 	assertCLILearningTransition(t, baseArgs, "rollback", "v1", skills.CandidateActive)
 	assertCLILearningTransition(t, baseArgs, "retire", "v1", skills.CandidateRetired)
 	assertCLILearningTransition(t, baseArgs, "reject", "v3", skills.CandidateRejected)
+
+	// Skills in a server's memory are out of reach, and saying "nothing to review" would be wrong.
+	config := filepath.Join(project, "config.yaml")
+	writeE2EFile(t, config, strings.Replace(string(mustReadTestFile(t, config)), "    skills:\n      kind: sqlite\n", "", 1), 0o644)
+	if _, _, err := executeForTest(t, defaultSystem(), "skills", "learning", "list", "--project", project); err == nil || !strings.Contains(err.Error(), "spec.storage.skills") {
+		t.Fatalf("expected advice about the missing database, got %v", err)
+	}
+}
+
+// TestSkillsLearningCLIChoosesUsers covers a version that two users have, and skills of one user alone.
+func TestSkillsLearningCLIChoosesUsers(t *testing.T) {
+	project := initProjectForTest(t, "demo")
+	persist, err := skills.NewSQLiteLearningPersistence(context.Background(), filepath.Join(project, skills.DefaultSkillsPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer persist.Close()
+	store := skills.NewLearningStore(skills.LearningOptions{AgentName: "demo", Scope: agentir.ScopeUser, Persistence: persist})
+	seedLearningCandidatesForCLI(t, store.Review())
+	seedLearningCandidatesForCLI(t, store.ReviewFor("ana"))
+	for _, tc := range []struct {
+		flags       []string
+		all, forAna int
+	}{{nil, 6, 3}, {[]string{"--user", "ana"}, 3, 3}, {[]string{"--user", ""}, 3, 0}, {[]string{"--user", "ben"}, 0, 0}} {
+		out, _, err := executeForTest(t, defaultSystem(), append([]string{"skills", "learning", "list", "--project", project}, tc.flags...)...)
+		if err != nil || strings.Count(out, `"version"`) != tc.all || strings.Count(out, `"user_id": "ana"`) != tc.forAna {
+			t.Errorf("%v: %v\n%s", tc.flags, err, out)
+		}
+	}
+	if _, _, err := executeForTest(t, defaultSystem(), "skills", "learning", "approve", "v1", "--project", project); err == nil || !strings.Contains(err.Error(), "choose one user") {
+		t.Errorf("approving for an unnamed user must be refused, got %v", err)
+	}
+	assertCLILearningTransition(t, []string{"--project", project, "--user", "ana"}, "approve", "v1", skills.CandidateActive)
+	if item, _, err := store.Review().Get(context.Background(), "v1"); err != nil || item.Status != skills.CandidateDraft {
+		t.Errorf("the shared skill was released too: %+v %v", item, err)
+	}
 }
 
 // seedLearningCandidatesForCLI inserts v1, v2, and v3 draft candidates into rev.
@@ -309,9 +335,9 @@ func seedLearningCandidatesForCLI(t *testing.T, rev *skills.SkillReview) {
 	t.Helper()
 	ctx := context.Background()
 	for _, cand := range []skills.SkillCandidate{
-		{Name: "triage", Version: "v1", Tools: []string{"search"}, Evidence: []string{"e1"}},
-		{Name: "triage", Version: "v2", Tools: []string{"search"}, Evidence: []string{"e2"}},
-		{Name: "draft3", Version: "v3", Tools: []string{"search"}, Evidence: []string{"e3"}},
+		{Name: "triage", Version: "v1", Tools: []string{"search"}, Evidence: []string{"e1"}, Instructions: "Search."},
+		{Name: "triage", Version: "v2", Tools: []string{"search"}, Evidence: []string{"e2"}, Instructions: "Search."},
+		{Name: "draft3", Version: "v3", Tools: []string{"search"}, Evidence: []string{"e3"}, Instructions: "Search."},
 	} {
 		if _, err := rev.ProposeDraft(ctx, cand); err != nil {
 			t.Fatalf("ProposeDraft %s: %v", cand.Version, err)

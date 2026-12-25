@@ -1,4 +1,4 @@
-// `harnest upgrade`: runs Go-authored pack.go schema migrations safely using harnest-packs.lock ownership checks.
+// `harnest upgrade`: updates the project layout and runs Go-authored pack.go schema migrations safely using harnest-packs.lock ownership checks.
 package main
 
 import (
@@ -20,7 +20,7 @@ func (a *application) newUpgradeCommand() *cobra.Command {
 	var dryRun bool
 	command := &cobra.Command{
 		Use:   "upgrade [AGENT_DIR]",
-		Short: "Upgrade an agent project using pack.go migrations without overwriting user edits",
+		Short: "Upgrade an agent project's layout and packs without overwriting user edits",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			targetDir := "."
@@ -35,9 +35,17 @@ func (a *application) newUpgradeCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			moved, err := upgradeProjectLayout(command, absDir, dryRun)
+			if err != nil {
+				return err
+			}
 			activePacks := a.prependEmbeddedPack(packs)
+			// A layout change alone is a complete upgrade; otherwise a missing pack is likely a forgotten flag.
+			if len(activePacks) == 0 && moved {
+				return nil
+			}
 			if len(activePacks) == 0 {
-				return fmt.Errorf("no packs supplied; pass --pack PATH or run from a branded pack CLI")
+				return fmt.Errorf("nothing to upgrade: the project layout is current and no packs were supplied; pass --pack PATH to upgrade a pack")
 			}
 			return a.runPackUpgrades(command, absDir, activePacks, opts, dryRun)
 		},
@@ -46,6 +54,16 @@ func (a *application) newUpgradeCommand() *cobra.Command {
 	command.Flags().StringArrayVar(&rawOptions, "option", nil, "pack option override in key=value form (repeatable)")
 	command.Flags().BoolVar(&dryRun, "dry-run", false, "preview planned changes without writing files")
 	return command
+}
+
+// upgradeProjectLayout applies every change to files Harnest itself defines and reports whether any was needed.
+func upgradeProjectLayout(command *cobra.Command, agentDir string, dryRun bool) (bool, error) {
+	moved, err := upgradeHooksFolders(command, agentDir, dryRun)
+	if err != nil {
+		return false, err
+	}
+	replaced, err := upgradeLearningConfig(command, agentDir, dryRun)
+	return moved || replaced, err
 }
 
 // runPackUpgrades evaluates each active pack's lock schema version and applies pending migrations.

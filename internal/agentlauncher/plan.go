@@ -13,8 +13,8 @@ import (
 // Plan keys are compiler-owned identifiers, never author-supplied strings.
 type Plan map[string]bool
 
-// ForDocument includes the transitive requirements of every server-side unit and storage slot.
-func ForDocument(doc *agentir.Document) Plan {
+// planUnits includes the transitive requirements of every server-side unit and storage slot.
+func planUnits(doc *agentir.Document) Plan {
 	server, storage := doc.Runtime.Server, doc.Runtime.Storage
 	kinds := doc.UnitKinds()
 	stores := storageKinds(storage)
@@ -22,9 +22,10 @@ func ForDocument(doc *agentir.Document) Plan {
 	for _, agent := range doc.Agents {
 		models[doc.Models[agent.Model].APIStyle] = true
 	}
+	_, improvesSkills := doc.Runtime.Features[agentir.FeatureSkillsImprovement]
 	return Plan{
 		"Graphs":       len(doc.Graphs) > 0,
-		"Skills":       len(doc.Skills) > 0 || doc.Runtime.Learning != nil || anyAgentUsesSkills(doc),
+		"Skills":       len(doc.Skills) > 0 || improvesSkills || anyAgentUsesSkills(doc),
 		"Sandboxes":    len(doc.Sandboxes) > 0,
 		"RemoteAgents": len(doc.RemoteAgents) > 0,
 		// Persistent tools can create inline jobs without declaring a task.
@@ -55,7 +56,7 @@ func ForDocument(doc *agentir.Document) Plan {
 // storageKinds includes auxiliary and named stores even when sessions use memory.
 func storageKinds(s agentir.StorageRuntimeSpec) map[string]bool {
 	kinds := make(map[string]bool)
-	for _, spec := range []*agentir.StorageBackendSpec{s.Sessions, s.Durability, s.Assets, s.Memory, s.Feedback, s.Evals} {
+	for _, spec := range []*agentir.StorageBackendSpec{s.Sessions, s.Durability, s.Assets, s.Memory, s.Feedback, s.Evals, s.Skills} {
 		if spec != nil {
 			kinds[strings.ToLower(strings.TrimSpace(spec.Kind))] = true
 		}

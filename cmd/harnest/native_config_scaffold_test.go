@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"harnest.dev/harnest/engine"
 	"harnest.dev/harnest/internal/agentir"
@@ -52,8 +53,7 @@ func TestMergeBundleConfigIntoIR(t *testing.T) {
 					Network:    engine.NetworkPermissions{Outbound: []string{"api.example.com"}},
 					Filesystem: engine.FilesystemPermissions{ReadOnly: []string{"/data"}, ReadWrite: []string{"/tmp"}},
 				},
-				Secrets:  []engine.SecretBinding{{EnvironmentVariable: "MY_KEY", SecretRef: "vault://my-key"}},
-				Learning: &engine.AgentLearning{Skills: map[string]any{"enabled": true, "minSuccessfulRuns": 3, "scope": "agent", "approval": "required", "evaluation": "required"}},
+				Secrets: []engine.SecretBinding{{EnvironmentVariable: "MY_KEY", SecretRef: "vault://my-key"}},
 			},
 		},
 	}
@@ -97,7 +97,7 @@ func assertMergedServerFields(t *testing.T, srv agentir.ServerRuntimeSpec) {
 	}
 }
 
-// assertMergedRuntimeSections verifies storage, telemetry, auth, permissions, secrets, and learning fields.
+// assertMergedRuntimeSections verifies storage, telemetry, auth, permissions, and secrets fields.
 func assertMergedRuntimeSections(t *testing.T, rt agentir.RuntimeSpec) {
 	t.Helper()
 	assertMergedStorageAndTelemetry(t, rt)
@@ -117,7 +117,7 @@ func assertMergedStorageAndTelemetry(t *testing.T, rt agentir.RuntimeSpec) {
 	}
 }
 
-// assertMergedAuthAndPolicy verifies merged auth, permissions, secrets, and learning settings.
+// assertMergedAuthAndPolicy verifies merged auth, permissions, and secrets settings.
 func assertMergedAuthAndPolicy(t *testing.T, rt agentir.RuntimeSpec) {
 	t.Helper()
 	if rt.Auth == nil || rt.Auth.Mode != "bearer_env" || rt.Auth.RequiredClaims["role"] != "admin" {
@@ -125,9 +125,6 @@ func assertMergedAuthAndPolicy(t *testing.T, rt agentir.RuntimeSpec) {
 	}
 	if rt.Permissions == nil || len(rt.Permissions.NetworkOutbound) != 1 || len(rt.Secrets) != 1 {
 		t.Fatalf("expected merged permissions and secrets, got %+v %+v", rt.Permissions, rt.Secrets)
-	}
-	if rt.Learning == nil || !rt.Learning.SkillsEnabled || rt.Learning.MinSuccessfulRuns != 3 {
-		t.Fatalf("expected merged learning config, got %+v", rt.Learning)
 	}
 }
 
@@ -166,7 +163,7 @@ func assertNonToolDescriptors(t *testing.T, doc *agentir.Document) {
 func TestDiscoverPrebuiltWasmAndNonToolDescriptors(t *testing.T) {
 	srcDir := t.TempDir()
 	outDir := t.TempDir()
-	for _, rel := range []string{"tools/calc.wasm", "tasks/digest.wasm", "cron/nightly.wasm", "hooks/audit.wasm"} {
+	for _, rel := range []string{"tools/calc.wasm", "tasks/digest.wasm", "cron/nightly.wasm", "lifecycle/audit.wasm"} {
 		writeWasmFixture(t, srcDir, rel)
 	}
 	doc := &agentir.Document{
@@ -196,6 +193,11 @@ func TestReloadSnapshotSkipsInternalDirectories(t *testing.T) {
 		t.Fatalf("expected 1 watched file, got %d (%v)", len(snap1), snap1)
 	}
 	_ = os.WriteFile(instPath, []byte("Updated instructions.\n"), 0o644)
+	// Both texts are equally long, and two writes this close together can get the same time.
+	later := time.Now().Add(time.Second)
+	if err := os.Chtimes(instPath, later, later); err != nil {
+		t.Fatal(err)
+	}
 	snap2 := snapshotNativeSourceFiles(dir)
 	// Verify mutating instructions.md produces a distinct snapshot digest.
 	if snapshotsEqual(snap1, snap2) {

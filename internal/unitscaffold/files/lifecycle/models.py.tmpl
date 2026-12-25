@@ -1,0 +1,30 @@
+"""Connects the two models that work in the background. A model stays off until it has a name and an address.
+
+Both have their own address and key, so nothing is sent to your agent's model by accident.
+"""
+
+from harnest import Model, register_decision_model, register_small_model
+
+# Writes memory, summaries and skill drafts. A small, cheap model is enough.
+register_small_model(
+    Model(
+        "small",
+        provider="openai_compatible",
+        model_env="SMALL_MODEL",
+        base_url_env="SMALL_MODEL_BASE_URL",
+        api_key_env="SMALL_MODEL_API_KEY",
+        api_style="chat_completions",
+    )
+)
+
+# Answers yes/no and choice questions about finished runs.
+register_decision_model(
+    Model(
+        "decision",
+        provider="openai_compatible",
+        model_env="DECISION_MODEL",
+        base_url_env="DECISION_MODEL_BASE_URL",
+        api_key_env="DECISION_MODEL_API_KEY",
+        api_style="chat_completions",
+    )
+)

@@ -17,6 +17,10 @@ func LoadDeclarativeBundle(bundleDir, fallbackName string) (*Document, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve bundle directory %s: %w", bundleDir, err)
 	}
+	// Stop before building an agent that silently lost its hooks.
+	if err := rejectRetiredHooksFolders(absBase); err != nil {
+		return nil, err
+	}
 	resolvedName := strings.TrimSpace(fallbackName)
 	// Default empty fallback names to the canonical directory basename.
 	if resolvedName == "" {
@@ -34,7 +38,7 @@ func loadZeroYAMLNativeBundle(absBase, fallbackName string) (*Document, error) {
 	if !isRegularFile(cfgPath) || (!hasInst && !hasCodeRoot) {
 		return nil, fmt.Errorf("bundle %s requires config.yaml and instructions.md (or agent.go, agent.py, agent.ts, or spec.units)", absBase)
 	}
-	meta, learning := readBundleConfigMetadataAndLearning(cfgPath, fallbackName)
+	meta := readBundleConfigMetadata(cfgPath, fallbackName)
 	doc := &Document{
 		APIVersion: APIVersion,
 		Metadata:   meta,
@@ -49,7 +53,6 @@ func loadZeroYAMLNativeBundle(absBase, fallbackName string) (*Document, error) {
 			},
 		},
 		Entrypoint: Entrypoint{Kind: "agent", ID: meta.Name},
-		Runtime:    RuntimeSpec{Learning: learning},
 	}
 	return finalizeDeclarativeDocument(doc, absBase)
 }
@@ -85,141 +88,30 @@ func hasNativeCodeRoot(absBase, cfgPath string) bool {
 	return len(cfg.Spec.Units) > 0
 }
 
-// readBundleConfigMetadataAndLearning reads metadata and optional spec.learning.skills from config.yaml with fallbackName.
-func readBundleConfigMetadataAndLearning(cfgPath, fallbackName string) (Metadata, *LearningRuntimeSpec) {
+// readBundleConfigMetadata reads metadata from config.yaml, using fallbackName when the file has no name.
+func readBundleConfigMetadata(cfgPath, fallbackName string) Metadata {
 	meta := Metadata{Name: fallbackName}
 	raw, err := os.ReadFile(cfgPath)
 	// Fall back to caller-supplied name if config.yaml cannot be read.
 	if err != nil {
-		return meta, nil
+		return meta
 	}
 	var cfg struct {
 		Metadata struct {
 			Name        string  `yaml:"name"`
 			DisplayName *string `yaml:"displayName"`
 		} `yaml:"metadata"`
-		Spec struct {
-			Learning *struct {
-				Skills any `yaml:"skills"`
-			} `yaml:"learning"`
-		} `yaml:"spec"`
 	}
 	// Ignore partial YAML syntax errors here so full config decoders report canonical messages.
 	if err := yaml.Unmarshal(raw, &cfg); err != nil {
-		return meta, nil
+		return meta
 	}
 	// Prefer explicit metadata.name from config.yaml when non-empty.
 	if strings.TrimSpace(cfg.Metadata.Name) != "" {
 		meta.Name = strings.TrimSpace(cfg.Metadata.Name)
 	}
 	meta.DisplayName = cfg.Metadata.DisplayName
-	var learning *LearningRuntimeSpec
-	// Parse optional spec.learning.skills shortcut or structured policy when present.
-	if cfg.Spec.Learning != nil {
-		learning = parseLearningSkillsConfig(cfg.Spec.Learning.Skills)
-	}
-	return meta, learning
-}
-
-// parseLearningSkillsConfig converts a config.yaml spec.learning.skills boolean or mapping into LearningRuntimeSpec.
-func parseLearningSkillsConfig(raw any) *LearningRuntimeSpec {
-	// Support boolean shortcut (true enables skills; false explicitly turns mode off).
-	if enabled, ok := raw.(bool); ok {
-		mode := ""
-		if !enabled {
-			mode = "off"
-		}
-		return &LearningRuntimeSpec{SkillsEnabled: enabled, Mode: mode}
-	}
-	fields, ok := raw.(map[string]any)
-	// Ignore nil or non-mapping values so full config validators report schema issues.
-	if !ok {
-		return nil
-	}
-	return decodeLearningSkillsMap(fields)
-}
-
-// decodeLearningSkillsMap maps structured spec.learning.skills YAML fields into a LearningRuntimeSpec.
-func decodeLearningSkillsMap(fields map[string]any) *LearningRuntimeSpec {
-	spec := &LearningRuntimeSpec{}
-	if v, ok := fields["mode"].(string); ok {
-		spec.Mode = strings.TrimSpace(v)
-	}
-	if v, ok := fields["enabled"].(bool); ok {
-		spec.SkillsEnabled = v
-	} else if spec.Mode != "" {
-		// Derive SkillsEnabled from mode when enabled is omitted.
-		spec.SkillsEnabled = spec.Mode != "off"
-	}
-	applyLearningIntFields(spec, fields)
-	applyLearningMetaFields(spec, fields)
-	return spec
-}
-
-// applyLearningIntFields copies optional integer and threshold fields from a learning skills YAML map.
-func applyLearningIntFields(spec *LearningRuntimeSpec, fields map[string]any) {
-	if n, ok := yamlIntPtr(fields["minPatternCount"]); ok {
-		spec.MinPatternCount = n
-	}
-	if n, ok := yamlIntPtr(fields["maxVersions"]); ok {
-		spec.MaxVersions = n
-	}
-	if n, ok := yamlIntPtr(fields["maxStepsPerRun"]); ok {
-		spec.MaxStepsPerRun = n
-	}
-	if n, ok := yamlIntPtr(fields["minSuccessfulRuns"]); ok && *n > 0 {
-		spec.MinSuccessfulRuns = *n
-	}
-	if f, ok := yamlFloatPtr(fields["evalPassThreshold"]); ok {
-		spec.EvalPassThreshold = f
-	}
-}
-
-// applyLearningMetaFields copies optional string and boolean metadata fields from a learning skills YAML map.
-func applyLearningMetaFields(spec *LearningRuntimeSpec, fields map[string]any) {
-	if v, ok := fields["requireOutcome"].(bool); ok {
-		spec.RequireOutcome = v
-	}
-	if v, ok := fields["scope"].(string); ok {
-		spec.Scope = strings.TrimSpace(v)
-	}
-	if v, ok := fields["approval"].(string); ok {
-		spec.Approval = strings.TrimSpace(v)
-	}
-	if v, ok := fields["evaluation"].(string); ok {
-		spec.Evaluation = strings.TrimSpace(v)
-	}
-}
-
-// yamlIntPtr extracts an optional integer pointer from decoded YAML scalar types.
-func yamlIntPtr(raw any) (*int, bool) {
-	switch v := raw.(type) {
-	case int:
-		n := v
-		return &n, true
-	case int64:
-		n := int(v)
-		return &n, true
-	default:
-		return nil, false
-	}
-}
-
-// yamlFloatPtr extracts an optional float64 pointer from decoded YAML numeric scalars.
-func yamlFloatPtr(raw any) (*float64, bool) {
-	switch v := raw.(type) {
-	case float64:
-		f := v
-		return &f, true
-	case int:
-		f := float64(v)
-		return &f, true
-	case int64:
-		f := float64(v)
-		return &f, true
-	default:
-		return nil, false
-	}
+	return meta
 }
 
 // isRegularFile reports whether path exists as a non-symlink regular file.
@@ -260,8 +152,8 @@ func finalizeDeclarativeDocument(doc *Document, baseDir string) (*Document, erro
 	if err := discoverBundleResources(doc, baseDir); err != nil {
 		return nil, err
 	}
-	// Mark Python required when a Python code-first root module exists even before describe.app runs.
-	if baseDir != "" && hasPythonBundleRoot(baseDir, filepath.Join(baseDir, "config.yaml")) {
+	// Mark Python required when Python agent or lifecycle code exists, even before describe.app runs.
+	if baseDir != "" && (hasPythonBundleRoot(baseDir, filepath.Join(baseDir, "config.yaml")) || hasPythonLifecycle(baseDir)) {
 		doc.Runtime.Python.Required = true
 	}
 	applyPythonDefaults(doc)
@@ -291,6 +183,22 @@ func hasPythonBundleRoot(baseDir, cfgPath string) bool {
 	}
 	relPy := filepath.FromSlash(strings.ReplaceAll(strings.TrimSpace(mod), ".", "/")) + ".py"
 	return isRegularFile(filepath.Join(baseDir, relPy))
+}
+
+// hasPythonLifecycle reports whether lifecycle/ contains a public Python file.
+func hasPythonLifecycle(baseDir string) bool {
+	entries, dir, ok := readContainedSubdir(baseDir, "lifecycle")
+	// A missing folder declares nothing.
+	if !ok {
+		return false
+	}
+	for _, entry := range entries {
+		// Match the public files that the Python lifecycle compiler loads.
+		if filepath.Ext(entry.Name()) == ".py" && isPublicEntryName(entry.Name()) && isRegularFile(filepath.Join(dir, entry.Name())) {
+			return true
+		}
+	}
+	return false
 }
 
 // finalizeDecodedDocument loads optional sibling agent-card.yaml, populates digest, and runs ValidateDeep.

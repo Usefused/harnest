@@ -51,6 +51,7 @@ type ModelConfig struct {
 	VertexLocation   string
 	CredentialsFile  string
 	Lifecycle        ModelLifecycle
+	TLS              *TLSFiles
 }
 
 // EffectiveThinking returns the tri-state thinking preference, distinguishing unset (nil), false, and true.
@@ -174,6 +175,10 @@ func ResolveModelConfig(spec agentir.ModelSpec) ModelConfig {
 		cfg.Temperature = spec.Generation.Temperature
 		cfg.MaxOutputTokens = spec.Generation.MaxOutputTokens
 		cfg.TopP = spec.Generation.TopP
+	}
+	// Private endpoints may need their own certificates.
+	if spec.TLS != nil {
+		cfg.TLS = &TLSFiles{CAFile: spec.TLS.CAFile, CertFile: spec.TLS.CertFile, KeyFile: spec.TLS.KeyFile}
 	}
 	// Override default retry policy when the model spec defines custom limits.
 	if spec.Retry != nil {

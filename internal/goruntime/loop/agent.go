@@ -36,6 +36,7 @@ func (a *Agent) Run(ctx context.Context, req contract.RunRequest, emit contract.
 	// Attach a turn-scoped ActiveRunTracker and session ID so callbacks enforce scoping and auditing.
 	spanCtx = contract.WithActiveRunTracker(spanCtx, &contract.ActiveRunTracker{InvocationID: req.RunID})
 	spanCtx = contract.WithSessionID(spanCtx, req.SessionID)
+	spanCtx = contract.WithRunUser(spanCtx, req.Principal.UserID)
 	defer a.revokeSessionCredentialsOnDone(spanCtx, req.SessionID)
 
 	// Enforce permissions and input schema before loading session state or invoking hooks.
@@ -74,6 +75,7 @@ func (a *Agent) Run(ctx context.Context, req contract.RunRequest, emit contract.
 		span.SetAttribute("status", string(st.pendingFinish.Status))
 		return *st.pendingFinish, nil
 	}
+	a.loadMemory(spanCtx, st, req.Input)
 	res, err := a.executeLoop(spanCtx, st)
 	span.SetAttribute("status", string(res.Status))
 	if res.Status == contract.StatusFailed {
@@ -120,6 +122,7 @@ func (a *Agent) newTurnState(ctx context.Context, req contract.RunRequest, initi
 		st.scheduled = true
 		st.tools = filterHiddenTools(st.tools, []string{contract.CronToolName})
 	}
+	st.markRequest(contract.IsScheduledRun(ctx))
 	st.emit = wrapEventEmitter(ctx, a.cfg, st, emit)
 	return st, nil
 }
@@ -193,6 +196,7 @@ func (a *Agent) Resume(ctx context.Context, req contract.ResumeRequest, emit con
 	if err != nil {
 		return newFailedResult("resume_invalid", err.Error(), nil), err
 	}
+	ctx = contract.WithRunUser(ctx, firstNonEmpty(req.Principal.UserID, cp.UserID))
 	st, err := a.restoreTurnState(ctx, cp, req, emit)
 	// Abort resume cleanly if strict skill selection fails while rebuilding instructions.
 	if err != nil {
@@ -225,6 +229,7 @@ func (a *Agent) Resume(ctx context.Context, req contract.ResumeRequest, emit con
 		_ = a.saveSession(ctx, st, nil)
 		return newFailedResult("doom_loop", err.Error(), st.stateDelta), nil
 	}
+	a.loadMemory(ctx, st, nil)
 	return a.executeLoop(ctx, st)
 }
 
@@ -349,7 +354,7 @@ func (a *Agent) invokeLLM(ctx context.Context, st *turnState) (llm.StreamResult,
 	// Count selected CSV values in the prompt budget without storing them in the conversation.
 	policy := a.effectiveTokenPolicy(ctx)
 	callCtx := contract.WithTokenBudgetState(ctx, st.tokenState)
-	msgs := st.modelMessages(a.cfg)
+	msgs := a.modelMessages(ctx, st)
 	msgs, tools, tokReport, err := a.preparePolicyCall(callCtx, st, policy, &modelCfg, msgs, tools)
 	if err != nil {
 		return llm.StreamResult{}, err
@@ -563,12 +568,12 @@ func (a *Agent) prepareModelCall(ctx context.Context, st *turnState) (llm.Client
 	modelCfg := a.cfg.Model
 	// Compute permission-filtered tools before invoking before_model so hooks inspect the exact candidate list.
 	initialTools := filterToolsByPermission(ctx, st.tools, a.cfg, st)
-	resp, err := runTurnHook(ctx, a.cfg, st, contract.PhaseBeforeModel, "", map[string]any{
+	resp, err := runTurnHook(ctx, a.cfg, st, contract.PhaseBeforeModel, "", a.addMessages(ctx, st, map[string]any{
 		"step":     st.step,
 		"model":    modelCfg.Model,
 		"provider": modelCfg.Provider,
 		"tools":    toolNamesFromSchemas(initialTools),
-	})
+	}))
 	if err != nil || resp.Error != "" {
 		return nil, llm.ModelConfig{}, nil, "", nil, fmt.Errorf("%s", hookErrorMessage(resp, err))
 	}
@@ -730,6 +735,7 @@ func (st *turnState) appendToolResult(out toolOutcome) {
 		Name:       out.Call.Name,
 		ToolCallID: out.Call.ID,
 		Content:    []contract.ContentPart{{Type: "text", Text: formatToolOutput(out.Result)}},
+		IsError:    out.Result.IsErr,
 	})
 }
 
@@ -776,6 +782,7 @@ func (a *Agent) commitAnswer(ctx context.Context, st *turnState, result contract
 		return newFailedResult("session_save_failed", err.Error(), st.stateDelta), err
 	}
 	result.SessionHandled = a.cfg.Store != nil && st.sessionID != ""
+	a.finishRun(ctx, st)
 	// Incremental clients already received their ungoverned text.
 	if holdsAnswer(a.cfg.Hooks) && result.Text != "" {
 		emitEvent(st.emit, "text.delta", map[string]any{"text": result.Text})
@@ -949,9 +956,11 @@ func (a *Agent) loadCheckpoint(ctx context.Context, req contract.ResumeRequest) 
 	if cp.CSVAsset != "" && (cp.CSVAsset != authorizedCSV || cp.UserID != req.Principal.UserID) {
 		return checkpointState{}, fmt.Errorf("CSV approval does not match the stored request")
 	}
-	cp.base = base
+	// Only the server's own checkpoint says whose run this is. A caller could write any user into its copy.
+	cp.base, cp.UserID = base, ""
 	// Keep session changes made while the original call was waiting for approval.
 	if stored {
+		cp.UserID, _ = base.Checkpoint.State["user_id"].(string)
 		cp.Transcript, cp.State, cp.ServerState, cp.Metadata = base.Messages, base.State, base.ServerState, base.Metadata
 	}
 	return cp, nil
@@ -1021,6 +1030,7 @@ func (a *Agent) restoreTurnState(ctx context.Context, cp checkpointState, req co
 	tokenState := contract.NewTokenBudgetState()
 	tokenState.SetCalls(a.cfg.Agent.Name, cp.ModelCalls)
 	st := &turnState{
+		resumed:     true,
 		runID:       firstNonEmpty(req.RunID, cp.RunID),
 		sessionID:   sessionID,
 		base:        cp.base,

@@ -48,11 +48,11 @@ func TestProgressiveDisclosureAndTraversal(t *testing.T) {
 // assertSummariesAndPrompt checks concise summary index generation without full body leakage.
 func assertSummariesAndPrompt(t *testing.T, loader *Loader) {
 	t.Helper()
-	sums := loader.Summaries([]string{"triage"})
+	sums := loader.Summaries(context.Background(), []string{"triage"})
 	if len(sums) != 1 || sums[0].Description != "Incident triage workflow" {
 		t.Fatalf("unexpected summaries: %+v", sums)
 	}
-	prompt := loader.IndexPrompt([]string{"triage"})
+	prompt := loader.IndexPrompt(context.Background(), []string{"triage"})
 	if !strings.Contains(prompt, "triage: Incident triage workflow") || strings.Contains(prompt, "# Triage Guide") {
 		t.Fatalf("unexpected index prompt: %q", prompt)
 	}
@@ -61,7 +61,7 @@ func assertSummariesAndPrompt(t *testing.T, loader *Loader) {
 // assertLoadedSkillAndResource verifies full SKILL.md body, frontmatter, and resource loading.
 func assertLoadedSkillAndResource(t *testing.T, loader *Loader) {
 	t.Helper()
-	loaded, err := loader.Load("triage")
+	loaded, err := loader.Load(context.Background(), "triage")
 	if err != nil {
 		t.Fatalf("Load failed: %v", err)
 	}
@@ -205,7 +205,7 @@ func assertDynamicSkillLoaderBehavior(t *testing.T, loader *Loader) {
 // assertDynamicSkillReads verifies on-demand Load and LoadSkillResource resolution from a registered SkillSource.
 func assertDynamicSkillReads(t *testing.T, loader *Loader) {
 	t.Helper()
-	loaded, err := loader.Load("dyn_billing")
+	loaded, err := loader.Load(context.Background(), "dyn_billing")
 	if err != nil || !strings.Contains(loaded.Body, "Always verify invoice IDs.") {
 		t.Fatalf("unexpected Load from SkillSource: %+v err=%v", loaded, err)
 	}

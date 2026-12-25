@@ -167,14 +167,10 @@ func assertSkillSelectionSpecWired(t *testing.T) {
 	}
 }
 
-// TestWiredCallbacksProtectedPrefixesAndSkillLearning checks custom ProtectedStatePrefixes blocking and skill learning callbacks.
-func TestWiredCallbacksProtectedPrefixesAndSkillLearning(t *testing.T) {
+// TestWiredCallbacksProtectedPrefixes checks custom ProtectedStatePrefixes blocking.
+func TestWiredCallbacksProtectedPrefixes(t *testing.T) {
 	doc := minimalRuntimeTestDoc()
 	doc.Runtime.Server.ProtectedStatePrefixes = []string{"auth_", "internal."}
-	doc.Runtime.Learning = &agentir.LearningRuntimeSpec{
-		SkillsEnabled: true,
-		Scope:         skills.ScopeAgent,
-	}
 	rt, err := Build(context.Background(), doc, t.TempDir(), BuildOptions{})
 	if err != nil {
 		t.Fatalf("Build runtime: %v", err)
@@ -184,7 +180,6 @@ func TestWiredCallbacksProtectedPrefixesAndSkillLearning(t *testing.T) {
 	cb := rt.Callbacks.(*wiredCallbacks)
 	ctx := context.Background()
 	verifyProtectedPrefixBlocking(t, ctx, cb)
-	verifySkillLearningCallbacks(t, ctx, rt, cb)
 }
 
 // verifyProtectedPrefixBlocking asserts StateSet, StateUpdate (atomic), and StateDelete reject _harnest* and configured prefixes.
@@ -212,33 +207,6 @@ func verifyProtectedPrefixBlocking(t *testing.T, ctx context.Context, cb *wiredC
 	}
 	if _, leaked := rec.State["safe_key"]; leaked {
 		t.Fatalf("expected rejected StateUpdate batch to leave no partial mutation, got %+v", rec.State)
-	}
-}
-
-// verifySkillLearningCallbacks checks SkillRecordOutcome and SkillPropose on wiredCallbacks.
-func verifySkillLearningCallbacks(t *testing.T, ctx context.Context, rt *Runtime, cb *wiredCallbacks) {
-	t.Helper()
-	if err := cb.SkillRecordOutcome(ctx, true); err != nil {
-		t.Fatalf("SkillRecordOutcome returned unexpected error: %v", err)
-	}
-	proposed, err := cb.SkillPropose(ctx, "triage", "repeated incident workflow")
-	if err != nil || !proposed {
-		t.Fatalf("expected SkillPropose=(true,nil), got proposed=%v err=%v", proposed, err)
-	}
-	assertSkillProposalPersisted(t, ctx, rt, "triage", "repeated incident workflow")
-}
-
-// assertSkillProposalPersisted confirms proposals are visible in both LearningStore and SkillReview.
-func assertSkillProposalPersisted(t *testing.T, ctx context.Context, rt *Runtime, name, desc string) {
-	t.Helper()
-	items := rt.SkillLearning.List("")
-	if len(items) != 1 || items[0].Name != name || items[0].Description != desc {
-		t.Fatalf("unexpected learned skill proposals: %+v", items)
-	}
-	// Also confirm the proposal was persisted into SkillReview so Playground routes surface it.
-	cands, err := rt.SkillReviewList(ctx, "")
-	if err != nil || len(cands) != 1 || cands[0].Name != name || cands[0].Instructions != desc {
-		t.Fatalf("expected SkillReview draft candidate %q, got cands=%+v err=%v", name, cands, err)
 	}
 }
 

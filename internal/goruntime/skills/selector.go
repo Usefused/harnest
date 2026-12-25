@@ -13,8 +13,8 @@ import (
 
 // SkillSource abstracts listing, loading, and reading auxiliary resources for skills.
 type SkillSource interface {
-	Summaries(names []string) []Summary
-	Load(name string) (LoadedSkill, error)
+	Summaries(ctx context.Context, names []string) []Summary
+	Load(ctx context.Context, name string) (LoadedSkill, error)
 	ReadResource(skillName, relPath string) (string, error)
 }
 
@@ -34,19 +34,19 @@ func NewFilesystemSource(baseDir string, specs map[string]agentir.SkillSpec) (*F
 }
 
 // Summaries returns metadata summaries from the underlying Loader.
-func (s *FilesystemSource) Summaries(names []string) []Summary {
+func (s *FilesystemSource) Summaries(ctx context.Context, names []string) []Summary {
 	if s == nil || s.loader == nil {
 		return nil
 	}
-	return s.loader.Summaries(names)
+	return s.loader.Summaries(ctx, names)
 }
 
 // Load reads the full SKILL.md body and declared resources for name.
-func (s *FilesystemSource) Load(name string) (LoadedSkill, error) {
+func (s *FilesystemSource) Load(ctx context.Context, name string) (LoadedSkill, error) {
 	if s == nil || s.loader == nil {
 		return LoadedSkill{}, fmt.Errorf("filesystem skill source is nil")
 	}
-	return s.loader.Load(name)
+	return s.loader.Load(ctx, name)
 }
 
 // ReadResource reads a declared resource file inside skillName.

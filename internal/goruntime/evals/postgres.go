@@ -41,6 +41,7 @@ type postgresEvalQueries struct {
 	save      string
 	get       string
 	list      string
+	reserve   string
 }
 
 // PostgresEvalStore implements contract.EvalCaptureStore backed by PostgreSQL (pgx/v5).
@@ -57,7 +58,7 @@ func buildPostgresEvalQueries(prefix string) (postgresEvalQueries, error) {
 	if !validEvalIdent.MatchString(prefix) {
 		return postgresEvalQueries{}, fmt.Errorf("invalid postgres eval table prefix %q", prefix)
 	}
-	tbl := prefix + "eval_captures"
+	tbl, calls := prefix+"eval_captures", prefix+"eval_daily_calls"
 	createSQL := fmt.Sprintf(`
 CREATE TABLE IF NOT EXISTS %s (
 	id TEXT PRIMARY KEY,
@@ -72,7 +73,13 @@ CREATE TABLE IF NOT EXISTS %s (
 	created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS %s_created_idx ON %s (created_at DESC, id ASC);
-CREATE INDEX IF NOT EXISTS %s_cfg_idx ON %s (configuration, policy_version);`, tbl, tbl, tbl, tbl, tbl)
+CREATE INDEX IF NOT EXISTS %s_cfg_idx ON %s (configuration, policy_version);
+CREATE TABLE IF NOT EXISTS %s (
+	agent TEXT NOT NULL,
+	day TEXT NOT NULL,
+	calls INTEGER NOT NULL,
+	PRIMARY KEY (agent, day)
+);`, tbl, tbl, tbl, tbl, tbl, calls)
 
 	return postgresEvalQueries{
 		table:     tbl,
@@ -91,6 +98,8 @@ ON CONFLICT (id) DO UPDATE SET
 	created_at=EXCLUDED.created_at`, tbl),
 		get:  fmt.Sprintf(`SELECT id, response_id, session_id, user_id, outcome, scores, metadata, created_at FROM %s WHERE id=$1`, tbl),
 		list: fmt.Sprintf(`SELECT id, response_id, session_id, user_id, outcome, scores, metadata, created_at FROM %s ORDER BY created_at DESC, id ASC LIMIT $1`, tbl),
+		reserve: fmt.Sprintf(`INSERT INTO %s (agent, day, calls) VALUES ($1, $2, 1)
+ON CONFLICT (agent, day) DO UPDATE SET calls = %s.calls + 1 WHERE %s.calls < $3`, calls, calls, calls),
 	}, nil
 }
 
@@ -119,7 +128,8 @@ func (s *PostgresEvalStore) EnsureSchema(ctx context.Context) error {
 		return err
 	}
 	defer conn.Close(ctx)
-	_, err = conn.Exec(ctx, s.queries.createSQL)
+	// Servers that start together would otherwise fail on creating the same table twice.
+	_, err = conn.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext('harnest_evals_schema'));\n"+s.queries.createSQL)
 	return err
 }
 
@@ -148,6 +158,17 @@ func (s *PostgresEvalStore) Save(ctx context.Context, rec contract.EvalCaptureRe
 		prepared.Outcome, cfgName, policyVer, scoresRaw, metaRaw, prepared.CreatedAt.UTC(),
 	)
 	return err
+}
+
+// ReserveEvalCall counts one evaluator call. The single statement keeps servers from passing the limit together.
+func (s *PostgresEvalStore) ReserveEvalCall(ctx context.Context, agent, day string, limit int) (bool, error) {
+	conn, err := pgx.Connect(ctx, s.dsn)
+	if err != nil {
+		return false, err
+	}
+	defer conn.Close(ctx)
+	tag, err := conn.Exec(ctx, s.queries.reserve, agent, day, limit)
+	return tag.RowsAffected() > 0, err
 }
 
 // Get retrieves an eval capture record by ID, returning nil, nil when absent.

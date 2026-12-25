@@ -3,7 +3,7 @@
 Harnest provides two complementary mechanisms for cross-cutting behavior:
 
 1. **Lifecycle hooks** — ordered callbacks registered in Go (`sdk/go/harnest`),
-   polyglot `hooks/` folder units, or Pack `governance.hooks` (`pack.yaml`).
+   polyglot `lifecycle/` files, or Pack `governance.hooks` (`pack.yaml`).
 2. **Harnest Extensions** — reusable packages under `extensions/<name>/`
    (`extension.yaml` with `extension.go` or `extension.py`) that bundle tools, MCP servers,
    subagents, capabilities, and lifecycle hooks.
@@ -56,17 +56,26 @@ func init() {
 }
 ```
 
-## Polyglot `hooks/` folder units
+## Hooks in the `lifecycle/` folder
 
-Zero-code and polyglot agents place executable lifecycle hooks in `hooks/`:
+`lifecycle/` is the only folder for hooks. Files in different languages can sit
+side by side, and none of them has to match the root agent's language:
 
-- **Go (`github.com/usefused/harnest/sdk/go/unit`):** `unit.Hook(phase, fn)`
-- **TypeScript / JS (`@harnest/unit`):** `lifecycle(phase, fn)`
-- **Python stdlib (`unit`):** `@hook(phase)` or `@lifecycle(phase)`
-- **WASM:** WASI module implementing the Unit Protocol hook contract
+- **Go (`github.com/usefused/harnest/sdk/go/harnest`):** register listeners in
+  `init()`, for example `harnest.BeforeModel(fn)`.
+- **TypeScript / JS (`@harnest/unit`):** `export default lifecycle.beforeModel(fn)`
+- **Python (`harnest`):** `@lifecycle.before_model`
 
-Run `harnest units sync` after adding or updating hook unit files or
-dependencies.
+`harnest add lifecycle NAME` creates one in the project's language. Pass
+`--lang go|python|ts|js` to choose another.
+
+The folder also accepts private hooks that no phase calls by itself; the host
+invokes them by name. Declare them with `harnest.NewHook` or
+`harnest.NewHookFunc` in Go, `@hook` in Python, `hook()` in TypeScript, or as a
+`.yaml` or `.wasm` unit.
+
+Earlier versions also read `hooks/`. The compiler now stops with an error if
+hook files are left there, and `harnest upgrade` moves them.
 
 ## Go Harnest Extensions (`extensions/<name>/`)
 
@@ -103,8 +112,9 @@ backends and policies:
   `RegisterAssetStore`, `RegisterMemoryStore`, `RegisterDurabilityStore`,
   `RegisterDurabilityCodec`, `RegisterCustomStore`
 - **Credentials & skills:** `RegisterCredentialProvider`,
-  `RegisterScopedCredentialProvider`, `RegisterSkillSource`,
-  `RegisterSkillLearning`
+  `RegisterScopedCredentialProvider`, `RegisterSkillSource`
+- **Background work:** `RegisterSmallModel(m)`, `RegisterDecisionModel(m)`,
+  `RegisterSkillsImprovement(cfg)`
 - **Output policy & telemetry:** `RegisterOutputPolicy(harnest.OutputPolicy{...})`,
   `RegisterTelemetryExporter(exp)`, `ConfigureFeedback(cfg)`
 - **Server & lifecycle:** `RegisterServerConfig(cfg)`,

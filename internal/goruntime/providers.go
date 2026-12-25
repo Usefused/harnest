@@ -151,6 +151,7 @@ func (r *Runtime) resolveLifecycleCloseModel(key string) llm.ModelConfig {
 // resolveAgentModelConfig resolves an agent's ModelConfig and attaches any matching or wildcard ModelLifecycle.
 func (r *Runtime) resolveAgentModelConfig(modelID string, lifecycles map[string]llm.ModelLifecycle) llm.ModelConfig {
 	cfg := llm.ResolveModelConfig(r.Document.Models[modelID])
+	r.resolveModelFiles(&cfg)
 	// Fast-path return when no custom ModelLifecycles were provided.
 	if len(lifecycles) == 0 {
 		return cfg
@@ -379,9 +380,12 @@ func runHookSequence(ctx context.Context, hooks []contract.HookExecutor, req con
 
 // mergeFullHookResponse merges all HookResponse fields into dst and threads mutated context fields onto curReq.
 func mergeFullHookResponse(dst *contract.HookResponse, curReq *contract.HookRequest, next contract.HookResponse) {
+	contract.SupersedeHookRewrites(curReq.Phase, dst, next)
 	mergeModelAndEventFields(dst, next)
 	mergeHTTPAndAuthFields(dst, curReq, next)
 	mergeSessionAndEvalFields(dst, curReq, next)
+	// Thread rewrites last: a hook may echo the payload it received, which still holds the old value.
+	curReq.Payload = contract.ThreadHookRewrites(curReq.Phase, curReq.Payload, next)
 }
 
 // mergeModelAndEventFields merges event-drop, model override, tool filters, system directives, and short-circuit text.

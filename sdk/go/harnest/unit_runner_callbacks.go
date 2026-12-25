@@ -38,6 +38,9 @@ func (u *unitRunner) dispatchExtendedHostOp(pending *pendingUnitCall, op string,
 		return u.handleHostMemoryOp(pending, op, args)
 	case strings.HasPrefix(op, "skill."):
 		return u.handleHostSkillOp(pending, op, args)
+	// Harnest's version of a step always runs in the runtime, which has the models and stores.
+	case op == "step.run":
+		return u.handleHostForwardedOp(pending, op, args)
 	// Authorize task execution and schedule creation on the owning host.
 	case op == "mcp.call", op == "resource.get", op == "cron.create", op == "task.create", op == "task.run", op == "task.defer":
 		return u.handleHostForwardedOp(pending, op, args)

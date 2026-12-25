@@ -157,7 +157,10 @@ func (s *AppServer) resolveStreamModel(modelID string, inline *ModelConfig) (*Mo
 	// Fall back to the single registered model when only one exists.
 	if found == nil && len(s.reg.models) == 1 {
 		for _, m := range s.reg.models {
-			found = m
+			// Background models have their own address and key, so a conversation must never reach one by accident.
+			if !s.reg.isRoleModel(m) {
+				found = m
+			}
 		}
 	}
 	s.reg.mu.RUnlock()

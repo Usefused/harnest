@@ -36,6 +36,28 @@ export {
   buildNodeAppWorker,
   resetAppRegistry,
 } from "./app.js";
+export {
+  captureWorkflow,
+  decideSkill,
+  draftSkill,
+  sameToolSequence,
+  everyTurns,
+  extractMemory,
+  judgeRun,
+  loadMemory,
+  nearContextLimit,
+  recordScores,
+  registerCompaction,
+  registerDecisionModel,
+  registerEvalsImprovement,
+  registerMemory,
+  registerSkillsImprovement,
+  registerSmallModel,
+  sampleRuns,
+  saveMemory,
+  saveProposal,
+  summarizeHistory,
+} from "./features.js";
 export { Runtime } from "./runtime.js";
 export { PROTOCOL_VERSION, SidecarClient, SidecarError, resolveSidecarBinary } from "./sidecar.js";
 

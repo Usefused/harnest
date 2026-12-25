@@ -20,6 +20,8 @@ import (
 // `harnest add lifecycle`, `harnest extensions init`, `harnest serve`, and standalone executable packaging.
 func TestNativeGoAppInitLifecycleExtensionAndServeE2E(t *testing.T) {
 	tmp := t.TempDir()
+	// The agent stores its databases below the working directory.
+	chdirForTest(t, tmp)
 	project := filepath.Join(tmp, "go-full-agent")
 	runCLICommand(t, "init", project, "--framework", "harnest", "--lang", "go", "--example")
 	assertGoExampleScaffoldAssets(t, project)

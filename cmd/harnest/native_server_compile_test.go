@@ -239,7 +239,7 @@ func TestNativeReloadBuildBeforeSwapKeepsPreviousRunning(t *testing.T) {
 
 // TestNativePlaygroundDynamicCronAndSkillRoutes verifies dynamic cron and full SkillReview HTTP lifecycle routes.
 func TestNativePlaygroundDynamicCronAndSkillRoutes(t *testing.T) {
-	rt := buildSkillReviewTestRuntime(t)
+	rt := buildSkillReviewTestRuntime(t, map[string]any{"approval": agentir.ApprovalEvaluated})
 	defer rt.Close()
 	rt.Work = work.NewScheduler(work.Config{})
 	holder := &nativeRuntimeHolder{}
@@ -252,10 +252,39 @@ func TestNativePlaygroundDynamicCronAndSkillRoutes(t *testing.T) {
 	verifySkillReviewLifecycleRoutes(t, mux, rt)
 }
 
-// buildSkillReviewTestRuntime constructs a real goruntime.Runtime with SkillLearning enabled and registered tools.
-func buildSkillReviewTestRuntime(t *testing.T) *goruntime.Runtime {
+// TestSkillRoutesChooseUsers verifies the user query of the review routes, with and without separate skills.
+func TestSkillRoutesChooseUsers(t *testing.T) {
+	const base, body = "/_harnest/skills/learning", `{"name":"triage","version":"v1","tools":["search"],"instructions":"Search."}`
+	serve := func(scope string) *http.ServeMux {
+		rt := buildSkillReviewTestRuntime(t, map[string]any{"scope": scope})
+		t.Cleanup(func() { _ = rt.Close() })
+		holder, mux := &nativeRuntimeHolder{}, http.NewServeMux()
+		holder.set(&goruntime.WiredRuntime{Runtime: rt})
+		for _, cr := range buildSkillLearningRoutes(holder) {
+			mux.Handle(cr.Pattern, cr.Handler)
+		}
+		return mux
+	}
+	users := serve(agentir.ScopeUser)
+	for _, user := range []string{"ana", "ben"} {
+		doSkillReq(t, users, http.MethodPost, base+"?user="+user, body, http.StatusCreated)
+	}
+	doSkillReq(t, users, http.MethodPost, base+"?user=anonymous", body, http.StatusBadRequest)
+	if list := doSkillReq(t, users, http.MethodGet, base, "", http.StatusOK); !strings.Contains(list, `"user_id":"ana"`) || !strings.Contains(list, `"user_id":"ben"`) {
+		t.Errorf("the list must name every user: %s", list)
+	}
+	doSkillReq(t, users, http.MethodPost, base+"/v1/approve", "", http.StatusBadRequest)
+	doSkillReq(t, users, http.MethodPost, base+"/v1/approve?user=ben", "", http.StatusOK)
+	if got := doSkillReq(t, users, http.MethodGet, base+"/v1?user=ana", "", http.StatusOK); !strings.Contains(got, `"draft"`) {
+		t.Errorf("approving ben's skill released ana's: %s", got)
+	}
+	// Storing it for everyone instead would be worse than refusing.
+	doSkillReq(t, serve(agentir.ScopeAgent), http.MethodPost, base+"?user=ana", body, http.StatusBadRequest)
+}
+
+// buildSkillReviewTestRuntime constructs a real goruntime.Runtime with the skills_improvement feature on and registered tools.
+func buildSkillReviewTestRuntime(t *testing.T, settings map[string]any) *goruntime.Runtime {
 	t.Helper()
-	minCount := 1
 	doc := &agentir.Document{
 		APIVersion: agentir.APIVersion,
 		Metadata:   agentir.Metadata{Name: "skill-route-agent"},
@@ -275,14 +304,8 @@ func buildSkillReviewTestRuntime(t *testing.T) *goruntime.Runtime {
 			"summarize": {Name: "summarize", Runtime: agentir.ToolRuntimeSpec{Kind: "native_go"}},
 		},
 		Runtime: agentir.RuntimeSpec{
-			Python: agentir.PythonRuntimeSpec{Packaging: "none"},
-			Learning: &agentir.LearningRuntimeSpec{
-				SkillsEnabled:   true,
-				Scope:           skills.ScopeAgent,
-				Approval:        skills.ApprovalRequired,
-				Evaluation:      skills.EvalRequired,
-				MinPatternCount: &minCount,
-			},
+			Python:   agentir.PythonRuntimeSpec{Packaging: "none"},
+			Features: map[string]agentir.FeatureSpec{agentir.FeatureSkillsImprovement: {Settings: settings}},
 		},
 	}
 	rt, err := goruntime.Build(context.Background(), doc, t.TempDir(), goruntime.BuildOptions{
@@ -382,7 +405,7 @@ func verifySkillRejectRollbackRetire(t *testing.T, mux *http.ServeMux) {
 	}
 }
 
-// assertSkillLoadedOnRuntime verifies SkillReviewApprove activated the learned skill onto rt.Skills.
+// assertSkillLoadedOnRuntime verifies approval activated the learned skill onto rt.Skills.
 func assertSkillLoadedOnRuntime(t *testing.T, rt *goruntime.Runtime, name, wantText string) {
 	t.Helper()
 	doc, err := rt.Skills.LoadSkill(context.Background(), name, "")

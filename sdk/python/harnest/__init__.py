@@ -44,6 +44,29 @@ from unit import (
     tool,
 )
 
+from unit.features import (
+    capture_workflow,
+    decide_skill,
+    draft_skill,
+    same_tool_sequence,
+    every_turns,
+    extract_memory,
+    judge_run,
+    load_memory,
+    near_context_limit,
+    record_scores,
+    register_compaction,
+    register_decision_model,
+    register_evals_improvement,
+    register_memory,
+    register_skills_improvement,
+    register_small_model,
+    sample_runs,
+    save_memory,
+    save_proposal,
+    summarize_history,
+)
+
 from .governance import (
     ApprovalHandler,
     ApprovalRequest,
@@ -111,4 +134,28 @@ __all__ = [
     "serve_protocol",
     "task",
     "tool",
+]
+
+# Lifecycle features and Harnest's version of each of their steps.
+__all__ += [
+    "capture_workflow",
+    "decide_skill",
+    "draft_skill",
+    "same_tool_sequence",
+    "every_turns",
+    "extract_memory",
+    "judge_run",
+    "load_memory",
+    "near_context_limit",
+    "record_scores",
+    "register_compaction",
+    "register_decision_model",
+    "register_evals_improvement",
+    "register_memory",
+    "register_skills_improvement",
+    "register_small_model",
+    "sample_runs",
+    "save_memory",
+    "save_proposal",
+    "summarize_history",
 ]

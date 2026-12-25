@@ -4,6 +4,7 @@ package harnest_test
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/usefused/harnest/sdk/go/harnest"
@@ -459,5 +460,26 @@ func verifyFeedbackAndEvalHookExecution(t *testing.T, reg *harnest.Registry, see
 		if !seen[p] {
 			t.Fatalf("expected phase %q to run", p)
 		}
+	}
+}
+
+// TestLaterListenersBuildOnEarlierRewrites proves a redaction survives later listeners in the same phase.
+func TestLaterListenersBuildOnEarlierRewrites(t *testing.T) {
+	reg := harnest.NewRegistry()
+	reg.AfterAgent(func(_ context.Context, ac *harnest.AgentContext) error {
+		ac.FinishResult = strings.ReplaceAll(ac.Payload["text"].(string), "4111", "[card]")
+		return nil
+	})
+	reg.AfterAgent(func(_ context.Context, ac *harnest.AgentContext) error {
+		ac.RewriteOutput(ac.Payload["text"].(string) + " Thanks!")
+		return nil
+	})
+	// An observer in between must neither see the original nor undo the rewrite.
+	var observed any
+	reg.AfterAgent(func(_ context.Context, ac *harnest.AgentContext) error { observed = ac.Payload["text"]; return nil })
+	resp := reg.RunHookPhase(context.Background(), harnest.HookRequest{Phase: harnest.PhaseAfterInvoke, Payload: map[string]any{"text": "Card 4111."}})
+	const want = "Card [card]. Thanks!"
+	if resp.RewrittenOutput != want || resp.FinishResult != nil || observed != want {
+		t.Fatalf("rewrites did not chain: output=%v finish=%v observed=%v", resp.RewrittenOutput, resp.FinishResult, observed)
 	}
 }

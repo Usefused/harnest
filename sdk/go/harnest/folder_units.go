@@ -1,4 +1,4 @@
-// Native Go folder authoring builders (tools/*.go, tasks/*.go, cron/*.go, hooks/*.go) and Ctx type aliases for Harnest by Fused.
+// Native Go folder authoring builders (tools/*.go, tasks/*.go, cron/*.go, lifecycle/*.go) and Ctx type aliases for Harnest by Fused.
 package harnest
 
 import (
@@ -165,7 +165,7 @@ func NewAgentTurnCron() *CronDef {
 	return &CronDef{dynamic: true, agentTurn: true}
 }
 
-// HookUnitDef declares a private host-invoked hook unit (`hooks/<name>.go`).
+// HookUnitDef declares a private host-invoked hook unit (`lifecycle/<name>.go`).
 type HookUnitDef struct {
 	name        string
 	description string
@@ -446,7 +446,7 @@ func (r *Registry) bindFolderCron(kind, name, doc string, c *CronDef) error {
 func (r *Registry) bindFolderHook(kind, name, doc string, h *HookUnitDef) error {
 	// Reject non-hook folder declarations.
 	if kind != "hook" || h == nil {
-		return fmt.Errorf("harnest: hooks/%s.go must declare a hook (got %s)", name, kind)
+		return fmt.Errorf("harnest: lifecycle/%s.go must declare a hook (got %s)", name, kind)
 	}
 	h.name = strings.TrimSpace(name)
 	h.description = resolveFolderUnitDesc(h.description, doc, name, h.unitDef)

@@ -12,7 +12,7 @@ import (
 	"harnest.dev/harnest/internal/goruntime/procunit"
 )
 
-// discoverPrebuiltWasmUnits registers prebuilt *.wasm files in tools/, tasks/, cron/, and hooks/ into doc.
+// discoverPrebuiltWasmUnits registers prebuilt *.wasm files in tools/, tasks/, cron/, and lifecycle/ into doc.
 func discoverPrebuiltWasmUnits(agentDir, output string, doc *agentir.Document, agentID string) (bool, error) {
 	changed := false
 	for _, spec := range unitFolders {

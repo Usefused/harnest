@@ -105,6 +105,7 @@ type StorageSettings struct {
 	Memory     *StorageBackendConfig           `yaml:"memory,omitempty" json:"memory,omitempty"`
 	Feedback   *StorageBackendConfig           `yaml:"feedback,omitempty" json:"feedback,omitempty"`
 	Evals      *StorageBackendConfig           `yaml:"evals,omitempty" json:"evals,omitempty"`
+	Skills     *StorageBackendConfig           `yaml:"skills,omitempty" json:"skills,omitempty"`
 	Custom     map[string]StorageBackendConfig `yaml:"custom,omitempty" json:"custom,omitempty"`
 }
 

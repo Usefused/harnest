@@ -28,8 +28,12 @@ var managedResourceDirectories = []string{
 }
 
 // renderNativeStarterConfigYAML renders config.yaml for zero-boilerplate native agents or code-first Go/Python/TS bundles.
-func renderNativeStarterConfigYAML(name, title, lang string) string {
-	entrypointLine := ""
+func renderNativeStarterConfigYAML(name, title, lang string, withLifecycle bool) string {
+	entrypointLine, environment, storage := "", "", ""
+	// The default lifecycle files read these settings.
+	if withLifecycle {
+		environment, storage = lifecycleDefaultEnvironment, lifecycleDefaultStorage
+	}
 	switch lang {
 	case "go":
 		entrypointLine = "  entrypoint: agent:RootAgent\n"
@@ -52,7 +56,7 @@ spec:
   environment:
     OPENAI_MODEL: %s
     OPENAI_BASE_URL: %s
-`, name, title, nativeFrameworkName, entrypointLine, agentscaffold.ExampleModel, agentscaffold.ExampleBaseURL)
+%s%s`, name, title, nativeFrameworkName, entrypointLine, agentscaffold.ExampleModel, agentscaffold.ExampleBaseURL, environment, storage)
 }
 
 // renderNativeStarterAgentCardYAML renders the default A2A 1.0 agent-card.yaml for native Harnest bundles.
@@ -161,17 +165,6 @@ var %s = harnest.NewCron(%q, func(ctx *harnest.Ctx) (any, error) {
 	return map[string]any{"status": "completed"}, nil
 })
 `, name, ident, ident, schedule)
-	case "hook":
-		return fmt.Sprintf(`// Private hook %s for this Fused Harnest bundle.
-package hooks
-
-import "github.com/usefused/harnest/sdk/go/harnest"
-
-// %s handles private runtime hook invocations.
-var %s = harnest.NewHookFunc(func(ctx *harnest.Ctx) (any, error) {
-	return map[string]any{}, nil
-})
-`, name, ident, ident)
 	default:
 		return fmt.Sprintf(`// Tool %s for this Fused Harnest bundle.
 package tools
@@ -191,7 +184,8 @@ var %s = harnest.NewTool(func(ctx *harnest.Ctx, in %sInput) (any, error) {
 	}
 }
 
-// renderGoLifecycleSource emits a lifecycle/<name>.go file registering HTTP and Agent lifecycle hooks.
+// renderGoLifecycleSource emits a lifecycle/<name>.go file registering one HTTP hook.
+// It avoids AfterAgent and AfterModel: either one makes the loop hold the answer back instead of streaming it.
 func renderGoLifecycleSource(name string) string {
 	return fmt.Sprintf(`// Lifecycle hook %s for this Fused Harnest bundle.
 package lifecycle
@@ -205,10 +199,6 @@ import (
 func init() {
 	// Inspect or enrich incoming HTTP requests before route dispatch.
 	harnest.BeforeHTTP(func(ctx context.Context, hc *harnest.HTTPHookContext) error {
-		return nil
-	})
-	// Register an observational post-invocation lifecycle hook on the default Harnest registry.
-	harnest.AfterAgent(func(ctx context.Context, ac *harnest.AgentContext) error {
 		return nil
 	})
 }
@@ -260,10 +250,12 @@ func ensureNativeGoProjectManifestAndSDK(root string) error {
 // createNativeStarterScaffoldWithLanguage writes zero-code or code-first (--lang go|python|ts) native starter scaffolds.
 func createNativeStarterScaffoldWithLanguage(directory, name, lang string, profile scaffoldProfile) error {
 	title := agentscaffold.Title(name)
+	includeOptional := profile != scaffoldMinimalProfile
 	files := map[string]string{
-		"config.yaml":     renderNativeStarterConfigYAML(name, title, lang),
+		"config.yaml":     renderNativeStarterConfigYAML(name, title, lang, includeOptional),
 		"instructions.md": "Be concise, accurate, and helpful.\n",
 		"agent-card.yaml": renderNativeStarterAgentCardYAML(name),
+		".gitignore":      starterGitignore,
 	}
 	// Add language-specific root entrypoint files when --lang go, python, or ts is selected.
 	switch lang {
@@ -275,9 +267,9 @@ func createNativeStarterScaffoldWithLanguage(directory, name, lang string, profi
 		files["agent.ts"] = renderNativeStarterAgentTS(name)
 		files["package.json"] = renderNativeStarterPackageJSON(name)
 	}
-	includeOptional := profile != scaffoldMinimalProfile
-	// Populate every standard Harnest resource folder and guide outside --minimal mode.
+	// Populate every standard folder, guide and default lifecycle file outside --minimal mode.
 	if includeOptional {
+		addLifecycleDefaults(files, name, lang)
 		addNativeFolderGuidesForLanguage(files, name, lang, profile == scaffoldExampleProfile)
 	}
 	// Write all scaffold files atomically before extracting any IDE SDK caches.
@@ -285,6 +277,9 @@ func createNativeStarterScaffoldWithLanguage(directory, name, lang string, profi
 		return err
 	}
 	// Extract the embedded language SDK right during `init` so editors have instant offline autocomplete.
+	if includeOptional {
+		lang = lifecycleDefaultLanguage(lang)
+	}
 	return extractStarterSDKForInit(directory, lang)
 }
 
@@ -375,8 +370,43 @@ func nativeLifecycleFolderGuide() string {
 
 Optional: Yes. Delete this folder if the agent needs no custom lifecycle hooks, auth, or storage providers.
 
-Create a Go lifecycle file with ` + "`harnest add lifecycle audit --lang go`" + ` (` + "`package lifecycle`" + `).
-Register listeners in ` + "`func init()`" + ` using ` + "`github.com/usefused/harnest/sdk/go/harnest`" + `:
+## Files that ` + "`harnest init`" + ` wrote
+
+Each file switches one feature on. Delete a file to switch its feature off, and bring it back with
+` + "`harnest add lifecycle <name>`" + `. A feature stays idle until its model has a name and
+an address (` + "`SMALL_MODEL`" + ` and ` + "`SMALL_MODEL_BASE_URL`" + `, for example) in ` + "`config.yaml`" + ` or the shell.
+
+| File | What it does | Needs |
+| --- | --- | --- |
+| ` + "`models`" + ` | Connects the small and the decision model, each with its own address and key | - |
+| ` + "`memory`" + ` | Remembers details about each signed-in user | ` + "`SMALL_MODEL`" + `, ` + "`spec.auth`" + ` |
+| ` + "`compaction`" + ` | Summarises long conversations | ` + "`SMALL_MODEL`" + ` |
+| ` + "`evals_improvement`" + ` | Scores finished runs | ` + "`DECISION_MODEL`" + ` |
+| ` + "`skills_improvement`" + ` | Drafts skills from repeated workflows for you to approve | both |
+
+Every step in these files is a function. Put your own function in its place, or call Harnest's version
+inside yours to change its input or result:
+
+` + "```go" + `
+Save: func(ctx context.Context, s harnest.MemorySnapshot) error {
+	delete(s.Fields, "open_issues") // never store these
+	return harnest.SaveMemory(ctx, s)
+},
+` + "```" + `
+
+## Your own hooks
+
+Every hook lives in this folder. Create one with ` + "`harnest add lifecycle audit`" + `; add ` + "`--lang go`" + `, ` + "`python`" + `, ` + "`ts`" + ` or ` + "`js`" + ` to choose
+a language. Files in different languages can sit side by side, whatever language the agent uses.
+
+- **Python** (` + "`lifecycle/audit.py`" + `): decorate a function with ` + "`@lifecycle.before_model`" + ` from ` + "`harnest`" + `.
+- **TypeScript / JavaScript** (` + "`lifecycle/audit.ts`" + `): ` + "`export default lifecycle.beforeModel(...)`" + ` from ` + "`@harnest/unit`" + `.
+- **Go** (` + "`lifecycle/audit.go`" + `, ` + "`package lifecycle`" + `): see below.
+
+An after-agent or after-model hook can change the answer, so Harnest sends the
+answer only when it is complete instead of streaming it.
+
+In Go, register listeners in ` + "`func init()`" + ` using ` + "`github.com/usefused/harnest/sdk/go/harnest`" + `:
 
 - **HTTP & Auth:** ` + "`harnest.OnAuthenticate`" + `, ` + "`harnest.HTTPAgentRuntimePrincipal`" + `, ` + "`harnest.HTTPScope`" + `, ` + "`harnest.BeforeHTTP`" + ` (` + "`hc.SetHeader`" + `, ` + "`hc.RewriteRequest`" + `, ` + "`hc.Finish`" + `), ` + "`harnest.AfterHTTP`" + `, ` + "`harnest.OnHTTPError`" + `, ` + "`harnest.RegisterHTTPRoute`" + `
 - **Agent:** ` + "`harnest.BeforeAgent`" + `, ` + "`harnest.AfterAgent`" + `, ` + "`harnest.OnEvent`" + `, ` + "`harnest.OnAgentError`" + `

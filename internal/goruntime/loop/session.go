@@ -17,6 +17,7 @@ func (a *Agent) saveSession(ctx context.Context, st *turnState, cp *contract.Sus
 	}
 	// Merge the current turn into each fresh revision until the store accepts it.
 	return contract.UpdateSession(ctx, a.cfg.Store, st.sessionID, func(current *contract.SessionRecord) (*contract.SessionRecord, error) {
+		st.savedMessages = 0
 		// A deleted or replaced session wins over an in-flight response.
 		if !contract.SameSession(st.base, current, st.principal.UserID) {
 			// A suspended operation cannot safely continue without a durable owner.
@@ -26,6 +27,7 @@ func (a *Agent) saveSession(ctx context.Context, st *turnState, cp *contract.Sus
 			return nil, nil
 		}
 		rec := st.savedRecord(current, cp)
+		st.savedMessages = len(rec.Messages)
 		// Strip raw metadata after merging so a prior value cannot reappear.
 		if !effectiveOutputPolicy(a.cfg).PersistRawAgentMetadata {
 			delete(rec.Metadata, "raw_agent_metadata")

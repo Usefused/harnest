@@ -1,6 +1,6 @@
 // Authoring parity constructors and types mirroring Python v0.5.1 (model providers,
 // cloud model connectors, token policies, runtime principals, remote/subagents,
-// typed decisions, skill learning, sandbox network policies, custom HTTP routes,
+// typed decisions, sandbox network policies, custom HTTP routes,
 // and private one-shot client inputs) for Harnest by Fused.
 package harnest
 
@@ -369,16 +369,6 @@ func (j *Judge) Evaluate(ctx context.Context, req DecisionRequest) (DecisionResu
 		return DecisionResult{}, errors.New("harnest: judge decision provider is not configured")
 	}
 	return j.provider.Decide(ctx, req)
-}
-
-// SkillLearningConfig configures automated skill observation, proposal review, and scoping.
-type SkillLearningConfig struct {
-	Enabled      bool   `json:"enabled"`
-	Mode         string `json:"mode,omitempty"`
-	Scope        string `json:"scope,omitempty"`
-	MinSuccesses int    `json:"min_successes,omitempty"`
-	MaxVersions  int    `json:"max_versions,omitempty"`
-	RequireEval  bool   `json:"require_eval,omitempty"`
 }
 
 // Canonical sandbox network policy mode values matching contract.SandboxNetwork*.

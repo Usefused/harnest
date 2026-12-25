@@ -24,6 +24,9 @@ func mergeEmittedGoAppManifest(
 	if err != nil {
 		return nil, err
 	}
+	if err := checkAuthoredConflicts(declDoc, &manifest.IR); err != nil {
+		return nil, err
+	}
 	var doc *agentir.Document
 	// Keep declarative root synthesis for hook/extension-only Go apps; use Go root IR when agent.go exists.
 	if !hasRoot {
@@ -36,7 +39,7 @@ func mergeEmittedGoAppManifest(
 	return doc, nil
 }
 
-// mergeGoResourcesIntoDeclarativeDoc overlays Go extension/folder tools, tasks, crons, sandboxes, MCP servers, models, and subagents onto declDoc.
+// mergeGoResourcesIntoDeclarativeDoc overlays code-first tools, tasks, crons, sandboxes, MCP servers, models, subagents, and runtime settings onto declDoc.
 func mergeGoResourcesIntoDeclarativeDoc(declDoc, appDoc *agentir.Document) *agentir.Document {
 	copyAbsentMapEntries(&declDoc.Models, appDoc.Models)
 	copyAbsentMapEntries(&declDoc.Agents, appDoc.Agents)
@@ -46,7 +49,7 @@ func mergeGoResourcesIntoDeclarativeDoc(declDoc, appDoc *agentir.Document) *agen
 	copyAbsentMapEntries(&declDoc.Hooks, appDoc.Hooks)
 	copyAbsentMapEntries(&declDoc.Sandboxes, appDoc.Sandboxes)
 	copyAbsentMapEntries(&declDoc.MCPServers, appDoc.MCPServers)
-	mergeRuntimeHooksMap(&declDoc.Runtime.Hooks, appDoc.Runtime.Hooks)
+	mergeAuthoredRuntime(&declDoc.Runtime, appDoc.Runtime)
 	mergeGoExtensionsMap(declDoc, appDoc.Extensions)
 	rootID := resolveNativeRootAgentID(declDoc)
 	attachGoExtensionContributions(declDoc, rootID, appDoc.Extensions)
@@ -76,6 +79,11 @@ func mergeDeclarativeResourcesIntoGoDoc(
 	copyAbsentMapEntries(&appDoc.MCPServers, declDoc.MCPServers)
 	copyAbsentMapEntries(&appDoc.Tools, declDoc.Tools)
 	mergeRuntimeHooksMap(&appDoc.Runtime.Hooks, declDoc.Runtime.Hooks)
+	mergeLifecycleFeatures(&appDoc.Runtime, declDoc.Runtime)
+	for _, role := range []string{agentir.RoleSmall, agentir.RoleDecision} {
+		// A connection declared before the root app must keep its model.
+		copyModelIfPresent(appDoc, declDoc, declDoc.Runtime.ModelRoles.ID(role))
+	}
 	mergeDiscoveredSkillsIntoGoDoc(appDoc, declDoc.Skills)
 	mergeGoExtensionsMap(appDoc, declDoc.Extensions)
 

@@ -50,23 +50,6 @@ type dynamicCronManager interface {
 	ListDynamicCrons() []work.DynamicCronState
 }
 
-// skillReviewManager mirrors *goruntime.Runtime's SkillReview lifecycle API via optional type assertion.
-type skillReviewManager interface {
-	SkillReviewList(ctx context.Context, subject string) ([]skills.SkillCandidate, error)
-	SkillReviewGet(ctx context.Context, subject, version string) (skills.SkillCandidate, bool, error)
-	SkillReviewPropose(ctx context.Context, subject string, cand skills.SkillCandidate) (skills.SkillCandidate, error)
-	SkillReviewEvaluate(ctx context.Context, subject, version string, cases []string, run skills.EvalRunner) (skills.SkillEvaluation, error)
-	SkillReviewApprove(ctx context.Context, subject, version string) (skills.SkillCandidate, error)
-	SkillReviewReject(ctx context.Context, subject, version string) (skills.SkillCandidate, error)
-	SkillReviewRollback(ctx context.Context, subject, version string) (skills.SkillCandidate, error)
-	SkillReviewRetire(ctx context.Context, subject, version string) (skills.SkillCandidate, error)
-}
-
-// skillLoaderActivator mirrors *goruntime.Runtime.ActivateLearnedSkills for lazy live loader activation.
-type skillLoaderActivator interface {
-	ActivateLearnedSkills(subject string) (*skills.LearnedSkillSource, error)
-}
-
 // skillAction enumerates mutating SkillReview lifecycle transitions mounted under /_harnest/skills/learning/{id}/.
 type skillAction string
 
@@ -77,23 +60,11 @@ const (
 	skillActionRetire   skillAction = "retire"
 )
 
-// skillProposeBody extends skills.SkillCandidate with an optional tenant subject field.
-type skillProposeBody struct {
-	Subject string `json:"subject"`
-	skills.SkillCandidate
-}
-
 // skillEvaluateBody carries scenario IDs and paired baseline/assisted pass maps for HTTP evaluation.
 type skillEvaluateBody struct {
-	Subject  string          `json:"subject"`
 	Cases    []string        `json:"cases"`
 	Baseline map[string]bool `json:"baseline"`
 	Assisted map[string]bool `json:"assisted"`
-}
-
-// skillSubjectBody carries an optional tenant subject for lifecycle POST endpoints.
-type skillSubjectBody struct {
-	Subject string `json:"subject"`
 }
 
 // buildNativePlaygroundRoutes mounts devstudio, Connectors, live dynamic cron, and skill-learning review routes.
@@ -168,20 +139,47 @@ func resolveDynamicCronManager(holder *nativeRuntimeHolder) dynamicCronManager {
 	return mgr
 }
 
-// resolveSkillReviewManager extracts the live skillReviewManager from holder.Runtime when skill learning is enabled.
-func resolveSkillReviewManager(holder *nativeRuntimeHolder) (skillReviewManager, *goruntime.WiredRuntime) {
+// liveSkillLearning returns the running agent's learned skills. It answers with 503 when the feature is off.
+func liveSkillLearning(holder *nativeRuntimeHolder, w http.ResponseWriter) (*skills.LearningStore, bool) {
 	rt := holder.get()
-	// Treat nil runtimes or disabled skill learning stores as unavailable (HTTP 503).
 	if rt == nil || rt.Runtime == nil || rt.SkillLearning == nil {
-		return nil, nil
+		writeJSONDetail(w, http.StatusServiceUnavailable, "skill learning review unavailable")
+		return nil, false
 	}
-	var raw any = rt.Runtime
-	mgr, ok := raw.(skillReviewManager)
-	// Skip runtimes that do not implement the full SkillReview lifecycle interface.
+	return rt.SkillLearning, true
+}
+
+// liveSkillReviews opens the catalogs of every user, or only of those that the query names. It answers failures itself.
+func liveSkillReviews(holder *nativeRuntimeHolder, w http.ResponseWriter, r *http.Request) ([]*skills.SkillReview, bool) {
+	learning, ok := liveSkillLearning(holder, w)
 	if !ok {
-		return nil, nil
+		return nil, false
 	}
-	return mgr, rt
+	catalogs, err := learning.Catalogs(r.Context(), r.URL.Query()["user"]...)
+	if err != nil {
+		writeJSONDetail(w, http.StatusBadRequest, err.Error())
+		return nil, false
+	}
+	return catalogs, true
+}
+
+// liveSkillVersion opens the catalog that holds the version in the path. It answers failures itself.
+func liveSkillVersion(holder *nativeRuntimeHolder, w http.ResponseWriter, r *http.Request) (*skills.SkillReview, bool) {
+	catalogs, ok := liveSkillReviews(holder, w, r)
+	if !ok {
+		return nil, false
+	}
+	review, err := skills.FindVersion(r.Context(), catalogs, r.PathValue("id"))
+	if err != nil {
+		writeJSONDetail(w, http.StatusBadRequest, err.Error())
+		return nil, false
+	}
+	// Signal unknown candidate version IDs explicitly with HTTP 404.
+	if review == nil {
+		writeJSONDetail(w, http.StatusNotFound, "skill candidate not found")
+		return nil, false
+	}
+	return review, true
 }
 
 // buildDynamicCronRoutes mounts live dynamic-cron administration endpoints backed by work.Scheduler.
@@ -326,25 +324,14 @@ func buildSkillLearningRoutes(holder *nativeRuntimeHolder) []httpserver.CustomRo
 	}
 }
 
-// resolveSkillSubject prefers an explicit JSON body subject and falls back to the query parameter.
-func resolveSkillSubject(r *http.Request, bodySubject string) string {
-	// Prefer body subject over URL query when callers specify it in JSON payloads.
-	if trimmed := strings.TrimSpace(bodySubject); trimmed != "" {
-		return trimmed
-	}
-	return strings.TrimSpace(r.URL.Query().Get("subject"))
-}
-
-// handleListSkillCandidates lists skill candidates for a subject filtered by optional status query.
+// handleListSkillCandidates lists skill candidates filtered by optional status query.
 func handleListSkillCandidates(holder *nativeRuntimeHolder) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		mgr, _ := resolveSkillReviewManager(holder)
-		// Return 503 when the runtime or skill review store is unavailable.
-		if mgr == nil {
-			writeJSONDetail(w, http.StatusServiceUnavailable, "skill learning review unavailable")
+		catalogs, ok := liveSkillReviews(holder, w, r)
+		if !ok {
 			return
 		}
-		items, err := mgr.SkillReviewList(r.Context(), resolveSkillSubject(r, ""))
+		items, err := listLearnedSkills(r.Context(), catalogs)
 		if err != nil {
 			writeJSONDetail(w, http.StatusBadRequest, err.Error())
 			return
@@ -367,42 +354,44 @@ func filterSkillCandidatesByStatus(items []skills.SkillCandidate, status string)
 	return out
 }
 
-// handleGetSkillCandidate fetches a single skill candidate version by ID and optional subject.
+// handleGetSkillCandidate fetches a single skill candidate version by ID.
 func handleGetSkillCandidate(holder *nativeRuntimeHolder) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		mgr, _ := resolveSkillReviewManager(holder)
-		if mgr == nil {
-			writeJSONDetail(w, http.StatusServiceUnavailable, "skill learning review unavailable")
+		review, ok := liveSkillVersion(holder, w, r)
+		if !ok {
 			return
 		}
-		cand, found, err := mgr.SkillReviewGet(r.Context(), resolveSkillSubject(r, ""), r.PathValue("id"))
+		cand, _, err := review.Get(r.Context(), r.PathValue("id"))
 		if err != nil {
 			writeJSONDetail(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		// Signal unknown candidate version IDs explicitly with HTTP 404.
-		if !found {
-			writeJSONDetail(w, http.StatusNotFound, "skill candidate not found")
 			return
 		}
 		writeJSONResponse(w, http.StatusOK, cand)
 	}
 }
 
-// handleProposeSkillCandidate drafts a new learned skill candidate via SkillReviewPropose.
+// handleProposeSkillCandidate drafts a new learned skill candidate for review, for everyone or for the user in the query.
 func handleProposeSkillCandidate(holder *nativeRuntimeHolder) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		mgr, _ := resolveSkillReviewManager(holder)
-		if mgr == nil {
-			writeJSONDetail(w, http.StatusServiceUnavailable, "skill learning review unavailable")
+		learning, ok := liveSkillLearning(holder, w)
+		if !ok {
 			return
 		}
-		var body skillProposeBody
+		review := learning.Review()
+		if user := r.URL.Query().Get("user"); user != "" {
+			review = learning.ReviewFor(user)
+			// Storing it for everyone instead would release it to the wrong people.
+			if review == nil || review.Owner().User == "" {
+				writeJSONDetail(w, http.StatusBadRequest, "this agent keeps no separate skills for that user")
+				return
+			}
+		}
+		var body skills.SkillCandidate
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSONDetail(w, http.StatusBadRequest, "invalid skill candidate JSON")
 			return
 		}
-		cand, err := mgr.SkillReviewPropose(r.Context(), resolveSkillSubject(r, body.Subject), body.SkillCandidate)
+		cand, err := review.ProposeDraft(r.Context(), body)
 		if err != nil {
 			writeJSONDetail(w, http.StatusBadRequest, err.Error())
 			return
@@ -414,9 +403,8 @@ func handleProposeSkillCandidate(holder *nativeRuntimeHolder) http.HandlerFunc {
 // handleEvaluateSkillCandidate runs paired baseline-vs-assisted evaluation on one candidate version.
 func handleEvaluateSkillCandidate(holder *nativeRuntimeHolder) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		mgr, _ := resolveSkillReviewManager(holder)
-		if mgr == nil {
-			writeJSONDetail(w, http.StatusServiceUnavailable, "skill learning review unavailable")
+		review, ok := liveSkillVersion(holder, w, r)
+		if !ok {
 			return
 		}
 		var body skillEvaluateBody
@@ -435,7 +423,7 @@ func handleEvaluateSkillCandidate(holder *nativeRuntimeHolder) http.HandlerFunc 
 			}
 			return body.Assisted[caseID], nil
 		}
-		evalRes, err := mgr.SkillReviewEvaluate(r.Context(), resolveSkillSubject(r, body.Subject), r.PathValue("id"), body.Cases, runner)
+		evalRes, err := review.Evaluate(r.Context(), r.PathValue("id"), body.Cases, runner)
 		if err != nil {
 			writeJSONDetail(w, http.StatusBadRequest, err.Error())
 			return
@@ -447,62 +435,16 @@ func handleEvaluateSkillCandidate(holder *nativeRuntimeHolder) http.HandlerFunc 
 // handleSkillCandidateAction executes approve, reject, rollback, or retire transitions on one candidate version.
 func handleSkillCandidateAction(holder *nativeRuntimeHolder, action skillAction) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		mgr, rt := resolveSkillReviewManager(holder)
-		if mgr == nil {
-			writeJSONDetail(w, http.StatusServiceUnavailable, "skill learning review unavailable")
+		catalogs, ok := liveSkillReviews(holder, w, r)
+		if !ok {
 			return
 		}
-		var body skillSubjectBody
-		// Allow empty POST bodies when callers rely on agent scope or query parameters.
-		if r.Body != nil && r.ContentLength != 0 {
-			_ = json.NewDecoder(r.Body).Decode(&body)
-		}
-		subject := resolveSkillSubject(r, body.Subject)
-		cand, err := executeSkillAction(r.Context(), mgr, rt, action, subject, r.PathValue("id"))
+		cand, err := applySkillLearningAction(r.Context(), catalogs, string(action), r.PathValue("id"))
 		if err != nil {
 			writeJSONDetail(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		writeJSONResponse(w, http.StatusOK, cand)
-	}
-}
-
-// executeSkillAction dispatches one SkillReview transition and ensures lazy loader activation after approve.
-func executeSkillAction(
-	ctx context.Context,
-	mgr skillReviewManager,
-	rt *goruntime.WiredRuntime,
-	action skillAction,
-	subject, version string,
-) (skills.SkillCandidate, error) {
-	switch action {
-	case skillActionApprove:
-		cand, err := mgr.SkillReviewApprove(ctx, subject, version)
-		if err != nil {
-			return skills.SkillCandidate{}, err
-		}
-		ensureLearnedSkillsActivated(rt, subject)
-		return cand, nil
-	case skillActionReject:
-		return mgr.SkillReviewReject(ctx, subject, version)
-	case skillActionRollback:
-		return mgr.SkillReviewRollback(ctx, subject, version)
-	case skillActionRetire:
-		return mgr.SkillReviewRetire(ctx, subject, version)
-	default:
-		return skills.SkillCandidate{}, errors.New("unsupported skill review action")
-	}
-}
-
-// ensureLearnedSkillsActivated mounts the learned skill source lazily when the runtime had no static skills loader.
-func ensureLearnedSkillsActivated(rt *goruntime.WiredRuntime, subject string) {
-	// Skip when SkillReviewApprove already mounted onto an existing loader or runtime metadata is absent.
-	if rt == nil || rt.Runtime == nil || rt.Skills != nil || rt.Document == nil {
-		return
-	}
-	var raw any = rt.Runtime
-	if act, ok := raw.(skillLoaderActivator); ok {
-		_, _ = act.ActivateLearnedSkills(subject)
 	}
 }
 

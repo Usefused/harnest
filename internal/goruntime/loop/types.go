@@ -7,6 +7,7 @@ import (
 
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/contract"
+	"harnest.dev/harnest/internal/goruntime/lifecycle"
 	"harnest.dev/harnest/internal/goruntime/llm"
 	"harnest.dev/harnest/internal/goruntime/skills"
 )
@@ -53,6 +54,7 @@ type Config struct {
 	Subagents           map[string]SubagentBinding
 	CompactionChars     int
 	ResolveModelClient  func(provider, model string) (llm.Client, llm.ModelConfig, bool)
+	Lifecycle           Lifecycle
 }
 
 // defaultOutputRepairRetries bounds structured-output repair attempts when unset on Config.
@@ -176,12 +178,32 @@ type turnState struct {
 	pendingFinish    *contract.RunResult
 	pendingOutput    any
 	hasPendingOutput bool
+	// Notes and summaries are rebuilt for each run and never checkpointed.
+	memoryNotes   string
+	summary       lifecycle.SavedSummary
+	summaryLoaded bool
+	summaryFailed bool
+	savedMessages int
+	resumed       bool
 }
 
 // appendMessage appends a message to both the active LLM prompt window and the full persisted transcript.
 func (s *turnState) appendMessage(msg contract.Message) {
+	msg.RunID = s.runID
 	s.messages = append(s.messages, msg)
 	s.transcript = append(s.transcript, msg)
+}
+
+// markRequest labels the message that opened this run. Labels sent by the caller are dropped.
+func (s *turnState) markRequest(scheduled bool) {
+	for i := s.start; i < len(s.transcript); i++ {
+		s.transcript[i].RunID, s.transcript[i].Scheduled = "", false
+	}
+	// Earlier input messages are history the caller supplied, not this run's request.
+	if len(s.transcript) > s.start {
+		request := &s.transcript[len(s.transcript)-1]
+		request.RunID, request.Scheduled = s.runID, scheduled
+	}
 }
 
 // doomTracker counts consecutive identical failing tool calls to prevent infinite retry loops.

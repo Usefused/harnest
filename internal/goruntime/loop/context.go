@@ -333,7 +333,7 @@ func historyMessages(messages []contract.Message) []contract.Message {
 }
 
 // modelMessages restores private inputs only for active inference, including post-tool steps.
-func (st *turnState) modelMessages(cfg Config) []contract.Message {
+func (a *Agent) modelMessages(ctx context.Context, st *turnState) []contract.Message {
 	// A hook's full replacement owns this step and must never regain removed content.
 	if st.pendingMessages != nil {
 		msgs := st.pendingMessages
@@ -342,7 +342,7 @@ func (st *turnState) modelMessages(cfg Config) []contract.Message {
 	}
 	// Keep ordinary text and resumed invocations on the original compaction path.
 	if len(st.modelContent) == 0 {
-		return maybeCompactHistory(cfg, st.messages, st.maxTokens)
+		return st.withMemory(a.compactHistory(ctx, st, st.messages))
 	}
 	msgs := slices.Clone(st.messages)
 	first := len(msgs)
@@ -352,8 +352,8 @@ func (st *turnState) modelMessages(cfg Config) []contract.Message {
 		first = min(first, index)
 	}
 	// Compact only earlier history so no summary copies private data or drops the active files.
-	earlier := maybeCompactHistory(cfg, msgs[:first], st.maxTokens)
-	return append(earlier, msgs[first:]...)
+	earlier := a.compactHistory(ctx, st, msgs[:first])
+	return st.withMemory(append(slices.Clip(earlier), msgs[first:]...))
 }
 
 // sanitizeDanglingToolCalls drops incomplete exchanges, including orphan results from earlier sessions.

@@ -426,6 +426,13 @@ export interface ModelOptions {
   modelEnv?: string;
   temperature?: number;
   maxOutputTokens?: number;
+  baseUrl?: string;
+  /** Header names mapped to environment variable names or `${NAME}` templates. */
+  headersEnv?: Record<string, string>;
+  /** Certificate files for a model behind a private network. */
+  caFile?: string;
+  certFile?: string;
+  keyFile?: string;
 }
 
 export interface AgentDefinition {
@@ -578,3 +585,262 @@ export declare class Runtime {
   close(): Promise<void>;
   [Symbol.asyncDispose](): Promise<void>;
 }
+
+/**
+ * One line of a conversation. Tool calls and results are rendered as text. The role "schedule" marks a prompt that a
+ * schedule sent instead of the user.
+ */
+export interface ConversationLine {
+  role: string;
+  text: string;
+  tool?: string;
+}
+
+/** How much of a conversation is not in memory yet. */
+export interface MemoryProgress {
+  session_id: string;
+  user_id: string;
+  /** Counts what the user sent. Scheduled prompts are left out. */
+  turns: number;
+  idle: boolean;
+}
+
+/** The part of a conversation to extract details from. */
+export interface MemoryInput {
+  session_id: string;
+  user_id: string;
+  capture: Record<string, string>;
+  messages: ConversationLine[];
+  known?: unknown;
+  previous_summary?: string;
+}
+
+/** The details that were found. Empty fields mean nothing was worth keeping. */
+export interface MemoryExtract {
+  fields: Record<string, unknown>;
+  summary?: string;
+}
+
+/** What save stores. It may run twice, so write by id. */
+export interface MemorySnapshot {
+  id: string;
+  session_id: string;
+  user_id: string;
+  fields: Record<string, unknown>;
+  created_at: string;
+}
+
+/** Asks for what is known about the user of a run. */
+export interface MemoryQuery {
+  session_id: string;
+  user_id: string;
+  text: string;
+  max_bytes: number;
+}
+
+/** How full the model's context is. characters and limit use the same unit. */
+export interface ContextUse {
+  session_id: string;
+  messages: number;
+  characters: number;
+  limit: number;
+}
+
+/** The older part of a conversation to shorten. */
+export interface History {
+  session_id: string;
+  messages: ConversationLine[];
+  previous_summary?: string;
+}
+
+/** Replaces older messages in the model's context. The conversation itself stays stored. */
+export interface Summary {
+  summary: string;
+}
+
+/** Identifies a completed answer. */
+export interface FinishedRun {
+  run_id: string;
+  session_id: string;
+  user_id: string;
+  agent: string;
+  /** True when a schedule started the run instead of a user. */
+  scheduled: boolean;
+}
+
+/** A finished run with its messages and the questions about it. */
+export interface RunToJudge extends FinishedRun {
+  /** "run" is a finished conversation turn, "test" is a case of `harnest test --evals`. */
+  source: "run" | "test";
+  request: string;
+  answer: string;
+  /** The reference answer of a test case. Live runs have none. */
+  expected?: string;
+  checks: Record<string, string>;
+  messages: ConversationLine[];
+}
+
+/** One score from 0 to 1 for each check. */
+export interface Judgement {
+  scores: Record<string, number>;
+  /** Explains scores in the output of `harnest test --evals`. Never stored for live runs. */
+  reasons?: Record<string, string>;
+}
+
+/** The scores of a run. They never contain conversation text. */
+export interface EvalResult extends FinishedRun {
+  scores: Record<string, number>;
+  /** Which version of the evaluator produced each score. */
+  versions: Record<string, string>;
+  /** The lowest passing score. */
+  pass_score: number;
+}
+
+/** One completed run, as the capture step sees it. */
+export interface WorkflowRun {
+  run_id: string;
+  session_id: string;
+  user_id?: string;
+  agent: string;
+  status: string;
+  /** Set only when a tool called ctx.skills.recordOutcome. */
+  outcome?: "succeeded" | "failed";
+  request: string;
+  answer: string;
+  /** Calls with the same step number ran in parallel. */
+  tool_calls: { step: number; name: string; arguments?: Record<string, unknown>; output?: string; ok: boolean }[];
+}
+
+/** The shape of a run: the request and the tools, in order. Tools in the same step ran in parallel. */
+export interface Workflow {
+  run_id: string;
+  session_id: string;
+  request: string;
+  steps: string[][];
+}
+
+/** Runs that did the same kind of work. */
+export interface WorkflowGroup {
+  name: string;
+  steps: string[][];
+  runs: { run_id: string; session_id: string }[];
+  count: number;
+  status: "open" | "proposed" | "published" | "rejected" | "retired";
+  proposal_id?: string;
+  last_seen?: number;
+}
+
+/** What the decide step receives. */
+export interface DecideInput {
+  workflow: Workflow;
+  groups: WorkflowGroup[];
+  skills: { name: string; description: string }[];
+}
+
+/** Places a workflow in a group. An empty group ignores the workflow. */
+export interface SkillDecision {
+  group: string;
+  create: boolean;
+  reason?: string;
+}
+
+/** What the draft step receives. Runs whose session was deleted are missing. */
+export interface DraftInput {
+  group: WorkflowGroup;
+  reason?: string;
+  runs: WorkflowRun[];
+}
+
+/** A skill that nobody has reviewed yet. */
+export interface SkillDraft {
+  name: string;
+  description: string;
+  instructions: string;
+}
+
+/** A draft with the runs behind it. onProposal may run twice, so write by id. */
+export interface SkillProposal extends SkillDraft {
+  id: string;
+  /** The only user the skill is for. Missing when everyone shares the agent's skills. */
+  user_id?: string;
+  group: string;
+  reason?: string;
+  tools: string[];
+  runs: string[];
+  requested?: boolean;
+}
+
+/** A function that does the work of one lifecycle step. A string names a hook in another lifecycle file instead. */
+export type LifecycleStep<Input, Output> = (ctx: Ctx, input: Input) => Awaitable<Output>;
+
+/** Connect the model that writes summaries, memory and skill drafts. */
+export function registerSmallModel(model: ModelDefinition): void;
+/** Connect the model that answers yes/no and choice questions about finished runs. */
+export function registerDecisionModel(model: ModelDefinition): void;
+
+/** Remember details about each signed-in user. */
+export function registerMemory(options?: {
+  /** Names each kind of detail and describes it for the model. */
+  capture?: Record<string, string>;
+  idleMinutes?: number;
+  maxBytes?: number;
+  when?: LifecycleStep<MemoryProgress, boolean> | string;
+  extract?: LifecycleStep<MemoryInput, MemoryExtract> | string;
+  save?: LifecycleStep<MemorySnapshot, unknown> | string;
+  load?: LifecycleStep<MemoryQuery, unknown> | string;
+}): void;
+
+/** Shorten long conversations with a saved summary. The full conversation stays stored. */
+export function registerCompaction(options?: {
+  keepMessages?: number;
+  when?: LifecycleStep<ContextUse, boolean> | string;
+  summarize?: LifecycleStep<History, Summary> | string;
+}): void;
+
+/** Score finished runs in the background. */
+export function registerEvalsImprovement(options?: {
+  /** Names each yes/no question about a run. */
+  checks?: Record<string, string>;
+  /** The lowest score that passes in `harnest test --evals`. The default is 0.5. */
+  passScore?: number;
+  /** The most evaluator calls for live runs in one day (UTC). Runs beyond it are stored without scores, with the reason. */
+  dailyLimit?: number;
+  /** Stored with every score. Raise it when your own evaluator changes. */
+  version?: string;
+  select?: LifecycleStep<FinishedRun, boolean> | string;
+  /** The project's evaluator. It scores live runs and every case of `harnest test --evals`. */
+  judge?: LifecycleStep<RunToJudge, Judgement> | string;
+  onResult?: LifecycleStep<EvalResult, unknown> | string;
+}): void;
+
+/** Turn workflows that the agent repeats into skill drafts. A person releases them. */
+export function registerSkillsImprovement(options?: {
+  /** "person" is the default. */
+  approval?: "person" | "evaluated" | "automatic";
+  /** "agent" is the default and shares skills with everyone. "user" keeps those of each signed-in user separate. */
+  scope?: "agent" | "user";
+  capture?: LifecycleStep<WorkflowRun, Workflow | null | undefined> | string;
+  decide?: LifecycleStep<DecideInput, SkillDecision> | string;
+  draft?: LifecycleStep<DraftInput, SkillDraft | null | undefined> | string;
+  onProposal?: LifecycleStep<SkillProposal, unknown> | string;
+}): void;
+
+/** Store memory after this many user messages, and when a conversation goes idle. */
+export function everyTurns(turns: number): LifecycleStep<MemoryProgress, boolean>;
+/** Shorten a conversation once it fills this part of the context, such as 0.8. */
+export function nearContextLimit(ratio: number): LifecycleStep<ContextUse, boolean>;
+/** Score this part of all finished runs, such as 0.1 for one in ten. */
+export function sampleRuns(rate: number): LifecycleStep<FinishedRun, boolean>;
+export function extractMemory(ctx: Ctx, input: MemoryInput): Promise<MemoryExtract>;
+export function saveMemory(ctx: Ctx, snapshot: MemorySnapshot): Promise<void>;
+export function loadMemory(ctx: Ctx, query: MemoryQuery): Promise<unknown>;
+export function summarizeHistory(ctx: Ctx, history: History): Promise<Summary>;
+export function judgeRun(ctx: Ctx, run: RunToJudge): Promise<Judgement>;
+export function recordScores(ctx: Ctx, result: EvalResult): Promise<void>;
+export function captureWorkflow(ctx: Ctx, run: WorkflowRun): Promise<Workflow | null>;
+/** Ask the decision model which runs are alike and whether they are worth a skill after this many of them. */
+export function decideSkill(runs?: number): LifecycleStep<DecideInput, SkillDecision>;
+/** Group runs that used the same tools in the same order. This needs no decision model. */
+export function sameToolSequence(runs?: number): LifecycleStep<DecideInput, SkillDecision>;
+export function draftSkill(ctx: Ctx, input: DraftInput): Promise<SkillDraft>;
+export function saveProposal(ctx: Ctx, proposal: SkillProposal): Promise<void>;

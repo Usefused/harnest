@@ -14,7 +14,7 @@ Python units) and runtime status.
 ## Workflow A — Standalone folder agents
 
 ```bash
-harnest init support-agent                   # zero-code: config.yaml + instructions.md
+harnest init support-agent                   # config.yaml + instructions.md + Go lifecycle files
 harnest init support-agent --lang go         # Go agent: adds agent.go + go.mod
 harnest init minimal-agent --minimal
 cd minimal-agent

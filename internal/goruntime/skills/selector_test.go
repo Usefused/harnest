@@ -23,7 +23,7 @@ func TestSkillSourceAndSelectors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewFilesystemSource: %v", err)
 	}
-	cands := src.Summaries(nil)
+	cands := src.Summaries(context.Background(), nil)
 	if len(cands) != 2 {
 		t.Fatalf("expected 2 summaries, got %+v", cands)
 	}
@@ -71,49 +71,5 @@ func assertDecisionSelector(t *testing.T, cands []Summary) {
 	fallback, err := (DecisionSelector{}).Select(context.Background(), "sql query", cands, decSpec)
 	if err != nil || len(fallback) != 1 || fallback[0].Name != "sql" {
 		t.Fatalf("expected DecisionSelector fallback hit on sql, got %+v err=%v", fallback, err)
-	}
-}
-
-// TestLearningStorePolicyAndLifecycle verifies enablement, outcome, run-count gates, and approve/reject transitions.
-func TestLearningStorePolicyAndLifecycle(t *testing.T) {
-	disabled := NewLearningStore(&agentir.LearningRuntimeSpec{SkillsEnabled: false})
-	if _, err := disabled.Propose(SkillProposal{Name: "x"}); err == nil {
-		t.Fatalf("expected error when skill learning disabled")
-	}
-	store := NewLearningStore(&agentir.LearningRuntimeSpec{
-		SkillsEnabled:     true,
-		RequireOutcome:    true,
-		MinSuccessfulRuns: 2,
-		Scope:             "workspace",
-		Approval:          "manual",
-	})
-	assertProposalValidationAndApproval(t, store)
-}
-
-// assertProposalValidationAndApproval checks outcome/run-count rejections and approval state transitions.
-func assertProposalValidationAndApproval(t *testing.T, store *LearningStore) {
-	t.Helper()
-	if _, err := store.Propose(SkillProposal{Name: "s1", SuccessCount: 2}); err == nil {
-		t.Fatalf("expected outcome required error")
-	}
-	if _, err := store.Propose(SkillProposal{Name: "s1", Outcome: "ok", SuccessCount: 1}); err == nil {
-		t.Fatalf("expected minSuccessfulRuns error")
-	}
-	prop, err := store.Propose(SkillProposal{Name: "s1", Description: "d", Body: "b", Outcome: "ok", SuccessCount: 2})
-	if err != nil || prop.Status != ProposalPending || prop.Scope != "workspace" {
-		t.Fatalf("unexpected pending proposal: %+v err=%v", prop, err)
-	}
-	assertProposalApproved(t, store, prop.ID)
-}
-
-// assertProposalApproved transitions a proposal to approved and checks filtered List queries.
-func assertProposalApproved(t *testing.T, store *LearningStore, id string) {
-	t.Helper()
-	approved, err := store.Approve(id, "looks good")
-	if err != nil || approved.Status != ProposalApproved || approved.Reason != "looks good" {
-		t.Fatalf("unexpected approved proposal: %+v err=%v", approved, err)
-	}
-	if len(store.List(ProposalApproved)) != 1 || len(store.List(ProposalPending)) != 0 {
-		t.Fatalf("unexpected filtered proposal lists")
 	}
 }

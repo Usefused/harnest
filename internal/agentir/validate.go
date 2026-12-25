@@ -43,6 +43,7 @@ func (d *Document) validateEntitiesDeep() error {
 		func() error { return validateSkillsDeep(d.Skills) },
 		func() error { return validateRuntimeDeep(d) },
 		func() error { return validateGovernanceRuntime(d) },
+		d.validateFeatures,
 	}
 	for _, fn := range validators {
 		if err := fn(); err != nil {
@@ -68,17 +69,28 @@ func validateModelSpec(id string, spec ModelSpec) error {
 	if strings.TrimSpace(spec.Provider) == "" {
 		return fmt.Errorf("model %q: provider must be non-empty", id)
 	}
-	// Reject blank model names because runtime defaults require an explicit ID.
-	if strings.TrimSpace(spec.Model) == "" {
+	// A blank name is valid only for a model that its environment variable names.
+	if strings.TrimSpace(spec.Model) == "" && strings.TrimSpace(derefString(spec.ModelEnv)) == "" {
 		return fmt.Errorf("model %q: model must be non-empty", id)
 	}
-	// Restrict apiStyle to protocols implemented by the Go LLM clients.
+	if err := validateModelTLS(id, spec.TLS); err != nil {
+		return err
+	}
+	// Restrict apiStyle to protocols implemented by the Go clients.
 	switch spec.APIStyle {
-	case "responses", "chat_completions", "anthropic_messages", "gemini":
+	case "responses", "chat_completions", "anthropic_messages", "gemini", APIStyleJEV:
 	default:
 		return fmt.Errorf("model %q: unsupported apiStyle %q", id, spec.APIStyle)
 	}
 	return validateModelLimits(id, spec)
+}
+
+// validateModelTLS rejects half a client certificate, which would fail only at the first request.
+func validateModelTLS(id string, spec *ModelTLSSpec) error {
+	if spec != nil && (spec.CertFile == "") != (spec.KeyFile == "") {
+		return fmt.Errorf("model %q: tls.certFile and tls.keyFile must be set together", id)
+	}
+	return nil
 }
 
 // validateModelLimits validates optional thinking budget, generation, and retry bounds for a model.
@@ -1131,9 +1143,6 @@ func validateRuntimeDeep(d *Document) error {
 	if err := validateAuthRuntime(d.Runtime.Auth); err != nil {
 		return err
 	}
-	if err := validateLearningRuntime(d.Runtime.Learning); err != nil {
-		return err
-	}
 	// Validate runtime.agentCard structurally whenever provided directly or loaded from agent-card.yaml.
 	if d.Runtime.AgentCard != nil {
 		if err := validateAgentCard(d.Runtime.AgentCard); err != nil {
@@ -1341,33 +1350,6 @@ func validateCardModeStringSlice(key string, modes []string) error {
 	return nil
 }
 
-// validateLearningRuntime checks skill-learning mode and numeric thresholds when configured.
-func validateLearningRuntime(l *LearningRuntimeSpec) error {
-	if l == nil {
-		return nil
-	}
-	// Restrict learning mode to supported lifecycle states.
-	switch strings.TrimSpace(l.Mode) {
-	case "", "automatic", "review", "off":
-	default:
-		return fmt.Errorf("runtime.learning.mode: unsupported mode %q", l.Mode)
-	}
-	if err := validateOptionalPositiveInt("runtime.learning.minPatternCount", l.MinPatternCount); err != nil {
-		return err
-	}
-	if err := validateOptionalPositiveInt("runtime.learning.maxVersions", l.MaxVersions); err != nil {
-		return err
-	}
-	if err := validateOptionalPositiveInt("runtime.learning.maxStepsPerRun", l.MaxStepsPerRun); err != nil {
-		return err
-	}
-	// Keep evaluation pass thresholds strictly inside [0, 1].
-	if l.EvalPassThreshold != nil && (*l.EvalPassThreshold < 0 || *l.EvalPassThreshold > 1) {
-		return fmt.Errorf("runtime.learning.evalPassThreshold must be in [0, 1]")
-	}
-	return nil
-}
-
 // validateAllStorageBackends checks fixed storage slots and every custom named store.
 func validateAllStorageBackends(s *StorageRuntimeSpec) error {
 	for label, backend := range map[string]*StorageBackendSpec{
@@ -1376,6 +1358,7 @@ func validateAllStorageBackends(s *StorageRuntimeSpec) error {
 		"assets":     s.Assets,
 		"memory":     s.Memory,
 		"feedback":   s.Feedback,
+		"skills":     s.Skills,
 	} {
 		if err := validateStorageBackend(label, backend); err != nil {
 			return err
@@ -1397,7 +1380,7 @@ func validateAllStorageBackends(s *StorageRuntimeSpec) error {
 	return nil
 }
 
-// validateEvalsStorageBackend ensures runtime.storage.evals uses only supported capture kinds ("none", "memory", "sqlite").
+// validateEvalsStorageBackend ensures runtime.storage.evals uses only supported capture kinds ("none", "memory", "sqlite", "postgres").
 func validateEvalsStorageBackend(backend *StorageBackendSpec) error {
 	// Allow omitted evals storage to default to in-memory capture at runtime.
 	if backend == nil {
@@ -1405,7 +1388,7 @@ func validateEvalsStorageBackend(backend *StorageBackendSpec) error {
 	}
 	// Restrict eval capture storage to backends implemented by internal/goruntime/evals.
 	switch backend.Kind {
-	case "none", "memory", "sqlite":
+	case "none", "memory", "sqlite", "postgres":
 		return nil
 	default:
 		return fmt.Errorf("runtime.storage.evals: unsupported kind %q", backend.Kind)

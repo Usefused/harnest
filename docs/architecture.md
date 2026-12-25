@@ -5,7 +5,7 @@ and visual Studio** with three user-facing workflows:
 
 1. **Folder / standalone agents** — zero-code YAML (`config.yaml` +
    `instructions.md`) or Go-authored (`agent.go` using `sdk/go/harnest`), with
-   optional polyglot folder units (`tools/`, `tasks/`, `cron/`, `hooks/`) in Go,
+   optional polyglot folder units (`tools/`, `tasks/`, `cron/`, `lifecycle/`) in Go,
    TypeScript/JavaScript, stdlib-only Python, or WASM.
 2. **Embedded agents (`Runtime`)** — native Harnest Loop agents/graphs running
    in-process in Go (`harnest.dev/harnest/embedded`) or inside a host
@@ -49,10 +49,23 @@ and `agent run`, supporting `--server-config` and `--watch-stdin`).
 - `config.yaml` (`apiVersion: harnest.dev/v1alpha1`, `kind: Agent`)
 - `instructions.md` (system prompt)
 - `agent-card.yaml` (public metadata / A2A card)
+- `lifecycle/{models,memory,compaction,evals_improvement,skills_improvement}.go`
+  with `go.mod` (`.py` or `.ts` with `--lang`; none with `--minimal`)
 - `harnest.lock`
 - `.gitignore`
 
 `agentir.LoadDeclarativeBundle` compiles the folder directly to `agent-ir.json`.
+
+### Lifecycle features
+
+Each `lifecycle/` feature file fills `runtime.features.<name>` in the IR. Every
+step of a feature is either a Harnest `builtin` or a `unit` that the project
+wrote. `internal/agentir/features.go` lists the features, steps and model roles;
+`internal/goruntime/lifecycle` runs them after the answer on the work scheduler.
+A unit can call the builtin it replaces through the `step.run` host op.
+`runtime.modelRoles` names the small and decision models, which never fall back
+to the agent's model. Hooks observe a phase and any number may run. A step does
+the work, so exactly one function runs.
 
 ### Go-authored root
 
@@ -98,8 +111,9 @@ var RootAgent = harnest.NewAgent(harnest.AgentConfig{
   `RegisterDurabilityStore`, `RegisterDurabilityCodec`, `RegisterCustomStore`,
   `RegisterCredentialProvider`, `RegisterScopedCredentialProvider`,
   `RegisterSkillSource`, `RegisterSandbox`, `RegisterSandboxProvider`,
-  `RegisterSkillLearning`, `RegisterServerConfig`, `RegisterHTTPRoute`,
-  `ConfigureFeedback`, `RegisterOutputPolicy`, `RegisterTelemetryExporter`,
+  `RegisterSmallModel`, `RegisterDecisionModel`, `RegisterMemory`,
+  `RegisterCompaction`, `RegisterEvalsImprovement`, `RegisterSkillsImprovement`,
+  `RegisterServerConfig`, `RegisterHTTPRoute`, `ConfigureFeedback`, `RegisterOutputPolicy`, `RegisterTelemetryExporter`,
   `RegisterResource`.
 
 Heavy database drivers are kept out of the default ~24 MB CLI binary in opt-in
@@ -116,7 +130,21 @@ governance, serving, testing, and Studio:
 - `Metadata`, `Entrypoint` (`agent` or `graph`), `Models`, `Agents`, `Graphs`
 - `Tools`, `Tasks`, `Crons`, `Hooks`, `MCPServers`, `Skills`, `Extensions`
 - `Runtime` (`Server`, `Auth`, `Telemetry`, `Permissions`, `Governance`,
-  `OutputPolicy`, `Learning`)
+  `OutputPolicy`, `ModelRoles`, `Features`)
+
+A **phase** in `Runtime.Hooks` is a moment that many hooks can watch. A **step**
+in `Runtime.Features` is a job with one owner: a Harnest built-in or a hook unit
+in any language. `internal/agentir/features.go` lists the features, their steps
+and options, and rejects unknown names. A feature that is missing is off. Code
+that replaces a step can still run the built-in through the `step.run` host call.
+
+`skills_improvement` runs its steps in `internal/goruntime/improvement` after a
+run of the entry agent completes, so they never delay or fail an answer. It
+stores tool names and run references; drafts read the text from the session.
+Each row in `harnest_learned_skills` belongs to an `agent` and a `user_id`,
+which is empty for skills that everyone shares. With the scope `user`, a run
+loads the shared skills and those of its own user, taken from
+`contract.RunUserFromContext`.
 
 Declarative YAML folders, Go apps, and `loop.init` payloads from embedded
 Node/Python `Runtime` instances all lower to this same `agentir.Document` and
@@ -130,7 +158,7 @@ Harnest discovers capabilities relative to the agent root (or
 | Path | Contents |
 | --- | --- |
 | `config.yaml`, `instructions.md`, `agent-card.yaml` | Agent declaration, system prompt, and public card |
-| `tools/`, `tasks/`, `cron/`, `hooks/` | Polyglot executable units |
+| `tools/`, `tasks/`, `cron/`, `lifecycle/` | Polyglot executable units |
 | `mcp/<name>.yaml` | Declarative MCP servers (`stdio`, `streamable_http`, `sse`) |
 | `agent-plugins/<name>/` | Agent Plugins 1.0 (`plugin.json`, optional `mcp.json`, `skills/`) |
 | `skills/<name>/SKILL.md` | Progressive-disclosure skills |

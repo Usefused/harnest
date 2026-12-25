@@ -1,4 +1,4 @@
-"""Static AST inspector describing Fused Python units under tools/, tasks/, cron/, and hooks/."""
+"""Static AST inspector describing Fused Python units under tools/, tasks/, cron/, and lifecycle/."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ UNIT_DIRECTORIES: dict[str, str] = {
     "tools": "tool",
     "tasks": "task",
     "cron": "cron",
-    "hooks": "hook",
     "lifecycle": "hook",
 }
 
@@ -19,7 +18,7 @@ _DECORATOR_KINDS: set[str] = {"tool", "task", "cron", "hook"}
 
 
 def describe_directory(root: Path) -> dict[str, Any]:
-    """Inspect tools/, tasks/, cron/, and hooks/ under root and return a protocol v1 describe envelope."""
+    """Inspect tools/, tasks/, cron/, and lifecycle/ under root and return a protocol v1 describe envelope."""
     units: list[dict[str, Any]] = []
     for folder, default_kind in UNIT_DIRECTORIES.items():
         subdir = root / folder
@@ -44,7 +43,20 @@ def _describe_file(file_path: Path, root: Path, default_kind: str) -> list[dict[
     # Prefer explicitly decorated units when present in the file.
     if decorated:
         return decorated
+    # Functions in a file that registers a feature are steps or helpers, not hooks of their own.
+    if default_kind == "hook" and _registers_feature(tree):
+        return []
     return _extract_fallback_units(tree, file_path.stem, rel_file, default_kind)
+
+
+def _registers_feature(tree: ast.Module) -> bool:
+    """Report whether the module calls a `register_*` function at its top level."""
+    return any(
+        isinstance(node, ast.Expr)
+        and isinstance(node.value, ast.Call)
+        and _expr_name(node.value.func).rsplit(".", 1)[-1].startswith("register_")
+        for node in tree.body
+    )
 
 
 def _extract_decorated_units(

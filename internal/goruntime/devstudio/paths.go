@@ -55,7 +55,6 @@ var allowedScopeDirectories = map[string]bool{
 	"tools":      true,
 	"tasks":      true,
 	"cron":       true,
-	"hooks":      true,
 	"lifecycle":  true,
 	"extensions": true,
 	"sandbox":    true,
@@ -248,7 +247,7 @@ func isAllowedSubagentFile(filename string, isPyProject bool) bool {
 	return ext == ".go"
 }
 
-// isAllowedScopedResource checks scope-relative paths under mcp/, skills/, models/, tools/, tasks/, cron/, hooks/, evals/, and tests/.
+// isAllowedScopedResource checks scope-relative paths under mcp/, skills/, models/, tools/, tasks/, cron/, lifecycle/, evals/, and tests/.
 func isAllowedScopedResource(tail []string, isPyProject bool) bool {
 	top := tail[0]
 	// Enforce single-directory depth and valid extensions for mcp/<name>.{yaml,yml,json,py}.

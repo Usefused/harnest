@@ -55,10 +55,12 @@ class _AppRegistry:
         self.graphs: dict[str, Graph] = {}
         self.units: dict[str, UnitDefinition] = {}
         self.runtime_hooks: dict[str, list[dict[str, Any]]] = {}
+        self.features: dict[str, dict[str, Any]] = {}
+        self.model_roles: dict[str, Model] = {}
 
     def has_declarations(self) -> bool:
         """Report whether any code-first app object or lifecycle hook was registered."""
-        return bool(self.models or self.agents or self.graphs or self.runtime_hooks)
+        return bool(self.models or self.agents or self.graphs or self.runtime_hooks or self.features)
 
 
 _REGISTRY = _AppRegistry()
@@ -111,24 +113,35 @@ class Model:
         name: str = "default",
         *,
         provider: str = "openai_compatible",
-        model: str = "gpt-4o",
+        model: str | None = None,
         api_style: str = "chat_completions",
-        base_url_env: str = "OPENAI_BASE_URL",
-        api_key_env: str = "OPENAI_API_KEY",
-        model_env: str = "OPENAI_MODEL",
+        base_url_env: str | None = None,
+        api_key_env: str | None = None,
+        model_env: str | None = None,
         temperature: float | None = None,
         max_output_tokens: int | None = None,
+        base_url: str | None = None,
+        headers_env: Mapping[str, str] | None = None,
+        ca_file: str | None = None,
+        cert_file: str | None = None,
+        key_file: str | None = None,
     ) -> None:
         clean = name.strip()
         if not clean:
             raise ValueError("Model name must be non-empty")
         self.name = clean
         self.provider = provider
-        self.model = model
+        # Agents get these defaults. A background model must name its own connection instead.
+        self.authored = {"model": model, "baseUrlEnv": base_url_env, "apiKeyEnv": api_key_env, "modelEnv": model_env}
+        self.model = "gpt-4o" if model is None else model
         self.api_style = api_style
-        self.base_url_env = base_url_env
-        self.api_key_env = api_key_env
-        self.model_env = model_env
+        self.base_url_env = "OPENAI_BASE_URL" if base_url_env is None else base_url_env
+        self.api_key_env = "OPENAI_API_KEY" if api_key_env is None else api_key_env
+        self.model_env = "OPENAI_MODEL" if model_env is None else model_env
+        self.base_url = base_url
+        # Header values are environment variable names or ${NAME} templates, never literal secrets.
+        self.headers_env = dict(headers_env or {})
+        self.tls = {k: v for k, v in (("caFile", ca_file), ("certFile", cert_file), ("keyFile", key_file)) if v}
         self.temperature = temperature
         self.max_output_tokens = max_output_tokens
         _REGISTRY.models[self.name] = self
@@ -144,11 +157,26 @@ class Model:
         }
         if self.model:
             out["model"] = self.model
-        if self.temperature is not None:
-            out["temperature"] = self.temperature
-        if self.max_output_tokens is not None:
-            out["maxOutputTokens"] = self.max_output_tokens
+        self._add_connection(out)
         return out
+
+    def role_ir(self) -> dict[str, Any]:
+        """Serialize a background model without the agent's defaults, so its requests never carry the agent's key."""
+        out: dict[str, Any] = {"provider": self.provider, "apiStyle": self.api_style, "model": self.authored["model"] or ""}
+        out.update({name: value for name, value in self.authored.items() if value and name != "model"})
+        self._add_connection(out)
+        return out
+
+    def _add_connection(self, out: dict[str, Any]) -> None:
+        """Add the optional settings that agents and background models share."""
+        generation = {"temperature": self.temperature, "maxOutputTokens": self.max_output_tokens}
+        optional = {
+            "baseUrl": self.base_url,
+            "headersEnv": self.headers_env,
+            "tls": self.tls,
+            "generation": {name: value for name, value in generation.items() if value is not None},
+        }
+        out.update({name: value for name, value in optional.items() if value})
 
 
 class Agent:
@@ -213,7 +241,7 @@ class Agent:
         if self.subagents:
             out["subagents"] = list(self.subagents)
         if self.mcp_servers:
-            out["mcpServers"] = list(self.mcp_servers)
+            out["mcp"] = list(self.mcp_servers)
         if self.skills:
             out["skills"] = list(self.skills)
         if self.sandboxes:
@@ -424,4 +452,16 @@ def build_app_description(root: Any = None) -> dict[str, Any] | None:
         doc["graphs"] = {name: g.to_ir() for name, g in _REGISTRY.graphs.items()}
     if _REGISTRY.runtime_hooks:
         doc["runtime"] = {"hooks": {phase: list(refs) for phase, refs in _REGISTRY.runtime_hooks.items()}}
+    _add_lifecycle(doc)
     return doc
+
+
+def _add_lifecycle(doc: dict[str, Any]) -> None:
+    """Add background models and lifecycle features to the describe.app payload."""
+    roles = _REGISTRY.model_roles
+    for model in roles.values():
+        doc["models"][model.name] = model.role_ir()
+    if roles:
+        doc.setdefault("runtime", {})["modelRoles"] = {role: model.name for role, model in roles.items()}
+    if _REGISTRY.features:
+        doc.setdefault("runtime", {})["features"] = dict(_REGISTRY.features)

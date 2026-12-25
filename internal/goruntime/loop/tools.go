@@ -808,7 +808,7 @@ func executeLoadSkill(ctx context.Context, cfg Config, tc llm.ToolCall) (contrac
 		doc, err := cfg.Skills.LoadSkill(ctx, name, version)
 		return contract.ToolCallResult{Output: doc}, firstNonEmpty(doc.Descriptor.ID, name), err
 	}
-	loaded, err := cfg.Skills.Load(name)
+	loaded, err := cfg.Skills.Load(ctx, name)
 	return contract.ToolCallResult{Output: loaded}, loaded.Name, err
 }
 

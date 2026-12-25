@@ -29,10 +29,9 @@ plus polyglot units in Go, TypeScript/JavaScript, Python (stdlib unit SDK), or W
     tools/               discovered tools (Go, TS/JS, Python, or YAML HTTP specs)
     tasks/               queued durable tasks
     cron/                scheduled UTC jobs
-    hooks/               private runtime hooks
     agent-plugins/       Agent Plugins 1.0 packages (plugin.json, skills/, mcp.json)
     extensions/          local reusable Harnest Extensions
-    lifecycle/           Go lifecycle hooks and storage providers
+    lifecycle/           lifecycle hooks (Go, TS/JS, or Python) and Go storage providers
     subagents/           discovered subagent folders or Go definitions
     mcp/                 declarative MCP server connections (YAML/JSON)
     sandbox/             named sandbox profiles (Go or YAML)

@@ -1,4 +1,4 @@
-// Bundles single-file TypeScript and JavaScript units (tools|tasks|cron|hooks/*.{ts,js}) into one ESM module matching v0.5.1.
+// Bundles single-file TypeScript and JavaScript units (tools|tasks|cron|lifecycle/*.{ts,js}) into one ESM module matching v0.5.1.
 package main
 
 import (
@@ -30,7 +30,7 @@ var (
 	nodeDefaultExportPattern = regexp.MustCompile(`(?m)^\s*export\s+default\b`)
 )
 
-// buildBuiltinNodeUnits discovers tools|tasks|cron|hooks/*.{ts,js}, bundles them with esbuild, and registers tools.
+// buildBuiltinNodeUnits discovers tools|tasks|cron|lifecycle/*.{ts,js}, bundles them with esbuild, and registers tools.
 func buildBuiltinNodeUnits(
 	ctx context.Context,
 	agentDir string,
@@ -66,7 +66,7 @@ func buildBuiltinNodeUnits(
 	return true, nil
 }
 
-// discoverNodeUnitFiles scans tools/, tasks/, cron/, and hooks/ for public .ts/.js unit modules.
+// discoverNodeUnitFiles scans tools/, tasks/, cron/, and lifecycle/ for public .ts/.js unit modules.
 func discoverNodeUnitFiles(agentDir string) ([]discoveredUnitFile, error) {
 	var found []discoveredUnitFile
 	for _, spec := range unitFolders {

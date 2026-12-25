@@ -9,8 +9,8 @@ Build agents on the pure-Go Harnest Loop engine. Never edit `.harnest/`.
 
 ## Choose a workflow
 
-- **Standalone folder agent:** zero-code `harnest init my-agent` (`config.yaml` +
-  `instructions.md`), or `--lang go` for `agent.go` (`sdk/go/harnest`). Add
+- **Standalone folder agent:** `harnest init my-agent` (`config.yaml`,
+  `instructions.md`, Go lifecycle files), or `--lang go` for `agent.go` (`sdk/go/harnest`). Add
   polyglot units in Go, TS/JS (`@harnest/unit`), stdlib-only Python (`unit`),
   or WASM; run `harnest units sync` after manifest changes.
 - **Embedded `Runtime`:** run `harnest sdk install node|python` offline, then

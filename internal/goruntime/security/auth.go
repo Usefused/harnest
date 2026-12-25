@@ -31,6 +31,23 @@ import (
 // AnonymousUserID is the canonical neutral principal identifier used when authentication is anonymous or disabled.
 const AnonymousUserID = "_harnest_neutral"
 
+// Callers that prove only that they know a shared secret all get one of these names.
+const (
+	sharedBearerUserID = "bearer-user"
+	sharedHeaderUserID = "header-user"
+)
+
+// IdentifiesPerson reports whether a user ID belongs to one caller. Names that everyone shares do not.
+func IdentifiesPerson(userID string) bool {
+	switch strings.ToLower(strings.TrimSpace(userID)) {
+	// The last two are what applications commonly return for visitors.
+	case "", AnonymousUserID, sharedBearerUserID, sharedHeaderUserID, "anonymous", "default":
+		return false
+	default:
+		return true
+	}
+}
+
 // AuthenticationError represents an authentication or authorization failure carrying a caller-safe public message.
 type AuthenticationError struct {
 	StatusCode    int
@@ -106,7 +123,7 @@ func newBearerEnvAuthenticator(spec *agentir.AuthRuntimeSpec) (Authenticator, er
 		if subtle.ConstantTimeCompare(got, expected) != 1 {
 			return contract.Principal{}, errors.New("invalid bearer token")
 		}
-		return contract.Principal{UserID: "bearer-user", Claims: map[string]any{"auth_mode": "bearer_env"}}, nil
+		return contract.Principal{UserID: sharedBearerUserID, Claims: map[string]any{"auth_mode": "bearer_env"}}, nil
 	}), nil
 }
 
@@ -137,7 +154,7 @@ func newHeaderAuthenticator(spec *agentir.AuthRuntimeSpec) (Authenticator, error
 		}
 		userID := val
 		if len(expected) > 0 {
-			userID = "header-user"
+			userID = sharedHeaderUserID
 		}
 		return contract.Principal{UserID: userID, Claims: map[string]any{"auth_mode": "header"}}, nil
 	}), nil

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -448,6 +449,8 @@ func serveNative(ctx context.Context, doc *agentir.Document, artifact, serverCon
 		return 1, err
 	}
 	rt, err := goappbridge.BuildRuntime(ctx, doc, artifact, goruntime.BuildOptions{
+		// Background failures never reach a response, so the server's own log is the only place for them.
+		Logger:         slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})),
 		MaxConcurrency: cfg.maxConcurrency,
 		MaxBodyBytes:   cfg.maxRequestBytes,
 		RequestTimeout: cfg.requestTimeout,
@@ -466,6 +469,7 @@ func serveNative(ctx context.Context, doc *agentir.Document, artifact, serverCon
 	}
 	defer ln.Close()
 	fmt.Fprintf(os.Stderr, "Serving %s natively at %s://%s\n", doc.Metadata.Name, serverScheme(tlsCfg), ln.Addr().String())
+	rt.WriteFeatureStatus(os.Stderr)
 	handler := wrapNativeHTTPMiddleware(rt.Handler, cfg.requestTimeout, cfg.maxRequestBytes)
 	return serveHTTPWithContext(ctx, ln, handler, tlsCfg)
 }

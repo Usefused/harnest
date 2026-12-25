@@ -44,7 +44,7 @@ func (a *application) newInitCommand() *cobra.Command {
 		},
 	}
 	command.Flags().StringVar(&framework, "framework", frameworks.LoopName, "agent runtime engine (built-in: "+frameworks.LoopName+")")
-	command.Flags().StringVar(&language, "lang", "", "starter language: go, python, or ts (omit for zero-code config.yaml + instructions.md)")
+	command.Flags().StringVar(&language, "lang", "", "language of the agent and its lifecycle files: go, python, or ts (omit for config.yaml + instructions.md with Go lifecycle files)")
 	command.Flags().BoolVar(&example, "example", false, "include starter skills, plugin, evalset, and _example snippets")
 	command.Flags().BoolVar(&minimal, "minimal", false, "create only files required to validate and run the agent")
 	command.Flags().StringSliceVar(&packs, "pack", nil, "pack directory providing pack.go Initialize hooks (repeatable)")
@@ -115,6 +115,7 @@ func (a *application) runInitWithPacks(
 		"Initialized native agent %s in %s\nBefore the first model call, set OPENAI_BASE_URL and OPENAI_MODEL in your shell or config.yaml.\n",
 		name, absolute,
 	)
+	a.warnWithoutGo(command, lang, profile)
 	return nil
 }
 

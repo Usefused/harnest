@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"harnest.dev/harnest/internal/agentir"
@@ -101,4 +102,23 @@ func resolveURLEnv(urlEnv *string) string {
 		return ""
 	}
 	return strings.TrimSpace(os.Getenv(strings.TrimSpace(*urlEnv)))
+}
+
+// SessionsPath returns the file of a SQLite session store, for data that shares its database.
+func SessionsPath(spec *agentir.StorageBackendSpec) string {
+	return resolveSQLitePath(spec, DefaultSQLitePath)
+}
+
+// PathIn returns a SQLite path. Relative files start at dir, and in-memory databases and URIs stay as they are.
+func PathIn(dir string, spec *agentir.StorageBackendSpec, fallback string) string {
+	path := resolveSQLitePath(spec, fallback)
+	if path == ":memory:" || strings.HasPrefix(path, "file:") || filepath.IsAbs(path) || strings.TrimSpace(dir) == "" {
+		return path
+	}
+	return filepath.Join(dir, path)
+}
+
+// RequiredURL reads a database address from its environment variable.
+func RequiredURL(kind string, urlEnv *string) (string, error) {
+	return requireURLEnv(kind, urlEnv)
 }
