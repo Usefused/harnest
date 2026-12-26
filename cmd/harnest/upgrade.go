@@ -95,18 +95,22 @@ func upgradeSinglePack(
 	if err != nil {
 		return err
 	}
-	// Skip packs without pack.go lifecycle hooks cleanly.
+	entry, found := lock.Packs[loaded.Manifest.Name]
+	// Packs without pack.go have no migrations, but a governance pack must be recorded once.
 	if !packengine.HasPackGo(packDir) {
-		return nil
+		if !found {
+			_, err = recordGovernancePack(command, agentDir, loaded, 0, nil, dryRun)
+		}
+		return err
 	}
 	ctx := command.Context()
 	desc, err := packengine.Describe(ctx, packDir)
 	if err != nil {
 		return err
 	}
-	entry, found := lock.Packs[loaded.Manifest.Name]
 	opts := mergePackOptions(entry.Options, overrideOpts)
-	if !found {
+	// Schema 0 marks a pack recorded before it had a pack.go, so it was never initialized here.
+	if !found || entry.SchemaVersion == 0 {
 		return initMissingPackOnUpgrade(ctx, command, agentDir, agentName, loaded, desc, opts, dryRun)
 	}
 	if entry.SchemaVersion >= desc.SchemaVersion {
@@ -139,6 +143,10 @@ func initMissingPackOnUpgrade(
 	dryRun bool,
 ) error {
 	if !desc.HasInitialize {
+		recorded, err := recordGovernancePack(command, agentDir, loaded, desc.SchemaVersion, opts, dryRun)
+		if err != nil || recorded {
+			return err
+		}
 		fmt.Fprintf(command.OutOrStdout(), "Pack %s has no initialize hook and no lock entry; skipping\n", loaded.Manifest.Name)
 		return nil
 	}

@@ -41,6 +41,7 @@ func (a *application) newCompileCommand() *cobra.Command {
 			}
 			// Dispatch executable packaging when --format executable is requested.
 			if executable.enabled() {
+				executable.packs = packs
 				return a.compileExecutable(command, arguments[0], resolvedOutput, entrypoint, executable)
 			}
 			bundle, err := loadAgentBundle(arguments[0])

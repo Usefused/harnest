@@ -16,6 +16,7 @@ import (
 
 type executableOptions struct {
 	format string
+	packs  []string
 }
 
 // enabled reports whether the caller requested single-executable output.

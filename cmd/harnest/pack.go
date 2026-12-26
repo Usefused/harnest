@@ -125,12 +125,8 @@ func (a *application) newPackRunCommand() *cobra.Command {
 		Args:  cobra.MinimumNArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			resolved := strings.TrimSpace(packDir)
-			// Fall back to the embedded pack directory when invoked from a stamped binary.
-			if resolved == "" && a.embeddedPack != nil {
-				resolved = a.embeddedPack.PackDir()
-			}
 			if resolved == "" {
-				return fmt.Errorf("--pack is required when not running from a branded pack binary")
+				return fmt.Errorf("--pack is required")
 			}
 			return packengine.RunCommand(command.Context(), resolved, args[0], args[1:], command.InOrStdin(), command.OutOrStdout(), command.ErrOrStderr())
 		},

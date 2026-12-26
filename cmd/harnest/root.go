@@ -129,8 +129,11 @@ func newRootCommandWithPack(sys system, cliVersion string, embedded *packbinary.
 		app.newSkillsCommand(),
 		app.newAgentPluginsCommand(),
 		app.newExtensionsCommand(),
-		app.newPackCommand(),
 	)
+	// Company CLIs use the pack they were built from; only standard harnest creates packs.
+	if embedded == nil {
+		command.AddCommand(app.newPackCommand())
+	}
 	app.registerEmbeddedPackCommands(command)
 	return command
 }

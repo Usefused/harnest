@@ -130,6 +130,25 @@ Multiple packs compose deterministically in order via `governance.Compose`
 - **Hooks:** pack hooks are staged into `_harnest_pack_hooks` and appended in
   deterministic pack order ahead of agent-level hooks.
 
+## An agent keeps its packs
+
+`harnest-packs.lock` names the packs an agent was created with. `requireLockedPacks`
+([pack_required.go](../../cmd/harnest/pack_required.go)) runs before every build
+(`compile`, `test`, `run`, `serve`) and fails when a named pack is neither embedded
+in the CLI nor passed with `--pack`. It compares names only, so a newer pack can
+build an agent that has not been upgraded yet.
+
+- `harnest init` records every pack with a `pack.go`, and every pack with governance
+  rules. A pack with neither, such as a Studio theme, is not recorded.
+- A pack without `pack.go` is recorded with `schemaVersion: 0`. If it gains a
+  `pack.go` later, `harnest upgrade` runs its `Initialize` hook.
+- `harnest upgrade --pack PATH` records a governance pack on an existing agent.
+- Studio passes its packs to the commands it starts (`withPackArgs` in
+  [jobs.go](../../internal/studio/jobs.go)).
+
+This prevents accidents, not tampering: anyone who can edit the project can also
+remove the entry from the lock.
+
 ## Runtime enforcement surfaces
 
 1. **Standalone Harnest Loop agents:** `governance.ApplyToDocument` applies the
@@ -186,8 +205,9 @@ On startup, a stamped binary:
    child processes.
 3. Prepends its embedded pack directory ahead of any explicit `--pack` flags
    (`prependEmbeddedPack`), so governance rules cannot be omitted.
-4. Merges embedded pack `skills` into `<command> skills show|install`.
-5. Attaches embedded pack extensions via `HARNEST_PACK_EXTENSIONS`.
+4. Leaves out the `pack` command group. Only standard `harnest` creates and builds packs.
+5. Merges embedded pack `skills` into `<command> skills show|install`.
+6. Attaches embedded pack extensions via `HARNEST_PACK_EXTENSIONS`.
 
 ## Where to change the pack system
 
@@ -197,6 +217,7 @@ On startup, a stamped binary:
 | Loading, `skills`/`packages` checks & digests | [internal/governance/load.go](../../internal/governance/load.go) | `internal/governance/governance_test.go` |
 | Composition precedence rules | [internal/governance/compose.go](../../internal/governance/compose.go) | `internal/governance/governance_test.go` |
 | IR application & hook staging | [internal/governance/apply.go](../../internal/governance/apply.go) | `internal/governance/governance_test.go` |
+| Which builds need a pack | [cmd/harnest/pack_required.go](../../cmd/harnest/pack_required.go) | `cmd/harnest/pack_required_test.go` |
 | Runtime policy evaluation | [internal/governance/evaluator.go](../../internal/governance/evaluator.go), [internal/goruntime/wire_governance.go](../../internal/goruntime/wire_governance.go) | `cmd/harnest/governance_e2e_test.go` |
 | Pure-Go `pack.go` SDK & runner protocol | [sdk/go/pack/](../../sdk/go/pack/pack.go) | `sdk/go/pack/pack_test.go` |
 | `pack.go` compiler, lock & apply engine | [internal/packengine/](../../internal/packengine/compiler.go) | `internal/packengine/packengine_test.go` |

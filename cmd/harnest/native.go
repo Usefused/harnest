@@ -41,16 +41,6 @@ const (
 	maxSymlinkCopyDepth         = 16
 )
 
-// compileNativeBundleDirectory emits agent-ir.json and runtime assets applying any embedded pack governance.
-func (a *application) compileNativeBundleDirectory(
-	command *cobra.Command,
-	bundle engine.Bundle,
-	output string,
-	entrypoint string,
-) (*agentir.Document, error) {
-	return a.compileNativeBundleDirectoryWithPacks(command, bundle, output, entrypoint, nil)
-}
-
 // compileNativeBundleDirectoryWithPacks emits agent-ir.json, stages units, applies composed pack governance, and copies unit SDKs.
 func (a *application) compileNativeBundleDirectoryWithPacks(
 	command *cobra.Command,
@@ -59,6 +49,10 @@ func (a *application) compileNativeBundleDirectoryWithPacks(
 	entrypoint string,
 	packs []string,
 ) (*agentir.Document, error) {
+	// Check before any output is written, so a missing pack never leaves an ungoverned build behind.
+	if err := a.requireLockedPacks(bundle.Directory, packs); err != nil {
+		return nil, err
+	}
 	resolvedOutput, err := prepareNativeBundleOutputDir(bundle.Directory, output)
 	// Abort if output path canonicalization, directory creation, or asset staging fails.
 	if err != nil {
@@ -503,7 +497,7 @@ func (a *application) compileNativeExecutable(
 	defer os.RemoveAll(temporary)
 
 	artifact := filepath.Join(temporary, "agent")
-	doc, err := a.compileNativeBundleDirectory(command, bundle, artifact, entrypoint)
+	doc, err := a.compileNativeBundleDirectoryWithPacks(command, bundle, artifact, entrypoint, options.packs)
 	if err != nil {
 		return err
 	}

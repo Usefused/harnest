@@ -311,3 +311,22 @@ func parseMockPort(t *testing.T, rawURL string) int {
 	}
 	return port
 }
+
+// TestStudioJobsKeepPacks proves that commands which create or build an agent receive the packs Studio was started with.
+func TestStudioJobsKeepPacks(t *testing.T) {
+	srv := &Server{cfg: Config{Packs: []string{"/packs/acme"}, Options: map[string]string{"team": "billing", "area": "eu"}}}
+	for _, action := range []string{"compile", "test", "smoke", "eval", "run", "serve"} {
+		if got := strings.Join(srv.withPackArgs(action, []string{"x"}), " "); got != "x --pack /packs/acme" {
+			t.Fatalf("%s: %q", action, got)
+		}
+	}
+	if got := strings.Join(srv.withPackArgs("init", []string{"init", "a"}), " "); got != "init a --option area=eu --option team=billing --pack /packs/acme" {
+		t.Fatalf("init: %q", got)
+	}
+	// These commands have no --pack flag.
+	for _, action := range []string{"doctor", "sync"} {
+		if got := srv.withPackArgs(action, []string{"x"}); len(got) != 1 {
+			t.Fatalf("%s: %v", action, got)
+		}
+	}
+}

@@ -134,17 +134,21 @@ func previewInitWithPacks(
 	return applyInitPacks(command, stage, name, packDirs, opts, true)
 }
 
-// applyInitPacks executes Initialize hooks for every active pack containing pack.go.
+// applyInitPacks executes Initialize hooks for every active pack containing pack.go and records governance-only packs.
 func applyInitPacks(
 	command *cobra.Command, targetDir, agentName string, packDirs []string, opts map[string]string, dryRun bool,
 ) error {
 	for _, packDir := range packDirs {
-		if !packengine.HasPackGo(packDir) {
-			continue
-		}
 		loaded, err := governance.LoadPack(packDir)
 		if err != nil {
 			return err
+		}
+		// A pack without pack.go has no files to add, but its rules must still follow the agent.
+		if !packengine.HasPackGo(packDir) {
+			if _, err := recordGovernancePack(command, targetDir, loaded, 0, nil, dryRun); err != nil {
+				return err
+			}
+			continue
 		}
 		resp, err := packengine.PlanInit(command.Context(), packDir, packengine.PlanRequest{AgentName: agentName, Options: opts})
 		if err != nil {

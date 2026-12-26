@@ -4,10 +4,12 @@ package studio
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -87,7 +89,7 @@ func (s *Server) handleCommand(w http.ResponseWriter, r *http.Request) {
 		writeDetailError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	job, err := s.jobs.start(projectID, args, serving)
+	job, err := s.jobs.start(projectID, s.withPackArgs(body.Action, args), serving)
 	if err != nil {
 		writeDetailError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -111,6 +113,24 @@ func (s *Server) buildCommandArgs(
 	default:
 		return s.buildProjectCommandArgs(action, project, input)
 	}
+}
+
+// withPackArgs forwards Studio's packs to commands that create or build an agent, so its rules are never dropped.
+func (s *Server) withPackArgs(action string, args []string) []string {
+	switch action {
+	case "init":
+		// Only init runs pack.go hooks that read options without a lock entry.
+		for _, key := range slices.Sorted(maps.Keys(s.cfg.Options)) {
+			args = append(args, "--option", key+"="+s.cfg.Options[key])
+		}
+	case "compile", "test", "smoke", "eval", "run", "serve":
+	default:
+		return args
+	}
+	for _, dir := range s.cfg.Packs {
+		args = append(args, "--pack", dir)
+	}
+	return args
 }
 
 // buildProjectCommandArgs builds CLI arguments for allowlisted commands targeting an existing project folder.
