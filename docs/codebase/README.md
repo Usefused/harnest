@@ -17,7 +17,7 @@ This guide is for contributors and teams modifying Harnest itself. For end-user 
 | `cmd/harnest-agent/` | The native launcher embedded inside compiled agent executables |
 | `engine/` | Shared Go library for loading bundles, validating cron schedules, and managing evaluation metadata |
 | `internal/goruntime/` | The pure-Go loop runtime, streaming LLM clients, graph runner, MCP client, eval runner, sandbox, telemetry, storage, and HTTP/SSE/WebSocket server |
-| `internal/goruntime/assets/` | Owner-scoped upload storage and cleanup, media inspection, attachment resolution, invocation-local CSV indexes and exact sums, and safe history |
+| `internal/goruntime/assets/` | Owner-scoped upload storage and cleanup, media inspection, attachment resolution and safe history |
 | `internal/goruntime/cron.go` and `cron_dispatch.go` | Bind the opt-in Loop tool, authorize Unit requests and dispatch future turns, direct tasks and worker-local callbacks |
 | `internal/goruntime/dynamic_task.go` | Authorize Unit task creation and explicit runs in the originating session |
 | `internal/goruntime/work/` | UTC cron evaluation, private job ownership, task bindings, explicit and scheduled runs, worker queues and recovery snapshots |

@@ -1176,7 +1176,6 @@ func (r *Runtime) buildAgentRecursive(id string, llmClient llm.Client, opts Buil
 		SkillSelector:      r.agentSkillSelector(spec),
 		Tools:              r.agentBindings(id, spec, agentHooks),
 		BindCronSession:    features.Work && r.hasDynamicCrons(),
-		GovernTools:        r.applyToolGovernanceToBindings,
 		Subagents:          subagents,
 		ResolveModelClient: r.buildModelClientResolver(baseModelCfg, opts.HTTPClient),
 		Lifecycle:          r.agentLifecycle(id),

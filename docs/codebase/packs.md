@@ -117,8 +117,7 @@ Multiple packs compose deterministically in order via `governance.Compose`
   to stricter; `requiredClaims` unions.
 - **Tools:** `deny` overrides `requireApproval`, which overrides `allow`.
   Later packs cannot remove a deny or approval rule introduced by an earlier
-  pack. The loop applies the same rules before scheduling a dynamically
-  bound CSV reader. Model, provider and tool names must match an alternative
+  pack. Model, provider and tool names must match an alternative
   from every contributing allowlist, including groups of glob patterns.
 - **Models** use the same allowlist checks at compile time and runtime.
   Compile-time validation (`applyModelsFloor` in

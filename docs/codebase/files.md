@@ -200,8 +200,6 @@ Start with [README.md](README.md) for how the pieces fit together.
 
 - [`assets.go`](../../internal/goruntime/assets/assets.go): Package assets defines shared asset validation, quota defaults, and transient lease tracking.
 - [`content.go`](../../internal/goruntime/assets/content.go): Package assets validates chat attachments and separates invocation-only media from durable message content.
-- [`csv.go`](../../internal/goruntime/assets/csv.go): Package assets reads bounded column selections from validated, owner-scoped CSV files.
-- [`csv_totals.go`](../../internal/goruntime/assets/csv_totals.go): Package assets computes exact CSV totals and grouped sums without disclosing individual numeric cells.
 - [`filesystem.go`](../../internal/goruntime/assets/filesystem.go): Package assets implements a filesystem-backed contract.AssetStore with path-traversal guards, quotas, and leases.
 - [`inspect.go`](../../internal/goruntime/assets/inspect.go): Package assets provides bounded magic-byte inspection, MIME verification, pixel/duration caps, and PDF page counting.
 - [`memory.go`](../../internal/goruntime/assets/memory.go): Package assets implements an in-memory contract.AssetStore with quotas and transient lease tracking.
@@ -364,7 +362,6 @@ Start with [README.md](README.md) for how the pieces fit together.
 
 - [`agent.go`](../../internal/goruntime/loop/agent.go): Package loop implements the event-sourced native Harnest turn loop and guardrails.
 - [`context.go`](../../internal/goruntime/loop/context.go): Package loop implements the event-sourced native Harnest turn loop and guardrails.
-- [`csv.go`](../../internal/goruntime/loop/csv.go): Package loop binds the built-in CSV reader to one chat invocation and keeps its results private.
 - [`hooks.go`](../../internal/goruntime/loop/hooks.go): Package loop provides lifecycle hook dispatch, telemetry spans, permission/input guards, and effect application.
 - [`lifecycle.go`](../../internal/goruntime/loop/lifecycle.go): Connects memory, saved summaries and background work to the turn loop.
 - [`schema.go`](../../internal/goruntime/loop/schema.go): Package loop implements the event-sourced native Harnest turn loop and guardrails.

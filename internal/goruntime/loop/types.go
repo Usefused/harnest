@@ -50,7 +50,6 @@ type Config struct {
 	Skills              *skills.Loader
 	SkillSelector       skills.Selector
 	Tools               map[string]ToolBinding
-	GovernTools         func(map[string]ToolBinding)
 	Subagents           map[string]SubagentBinding
 	CompactionChars     int
 	ResolveModelClient  func(provider, model string) (llm.Client, llm.ModelConfig, bool)
@@ -111,7 +110,6 @@ type checkpointState struct {
 	Metadata         map[string]any        `json:"metadata,omitempty"`
 	StateDelta       map[string]any        `json:"state_delta,omitempty"`
 	PendingCalls     []llm.ToolCall        `json:"pending_calls"`
-	CSVAsset         string                `json:"csv_asset,omitempty"`
 	SuspendIndex     int                   `json:"suspend_index"`
 	ArgumentHash     string                `json:"argument_hash,omitempty"`
 	MidCallToolState map[string]any        `json:"mid_call_tool_state,omitempty"`
@@ -125,8 +123,6 @@ type checkpointState struct {
 
 // toolOutcome records the execution result and deferred state mutations of a single tool call inside a step batch.
 type toolOutcome struct {
-	// Only the live model window receives this text. Checkpoints serialize the public result.
-	modelText        string
 	Call             llm.ToolCall            `json:"call"`
 	Result           contract.ToolCallResult `json:"result"`
 	Err              string                  `json:"err,omitempty"`

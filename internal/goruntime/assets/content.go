@@ -190,7 +190,7 @@ func BindToolFiles(ctx context.Context, req *contract.RunRequest) (context.Conte
 	var files *MemoryAssetStore
 	// Keep PDFs and inspected media in their native model blocks.
 	for i, p := range req.ModelInput {
-		// Arbitrary inline files need a tool reference just like uploaded CSVs or spreadsheets.
+		// Arbitrary inline files need a tool reference just like uploaded spreadsheets.
 		if p.Type != "file" || p.MimeType == "application/pdf" || p.Base64 == "" {
 			continue
 		}

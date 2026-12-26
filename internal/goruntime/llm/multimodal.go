@@ -82,14 +82,14 @@ func applyCustomHeaders(req *http.Request, headers map[string]string) {
 	}
 }
 
-// MediaSafeError retains transport status without echoing an attachment or selected cells.
+// MediaSafeError retains transport status without echoing an attachment.
 func MediaSafeError(messages []contract.Message, err error) error {
 	// Preserve the normal diagnostics for text requests and history placeholders.
 	for _, msg := range messages {
 		// Inspect every attachment because a rejection may refer to a later part.
 		for _, p := range msg.Content {
-			// A CSV tool result contains plain text and can be quoted even on a CSV-only turn.
-			if p.Base64 == "" && !p.Sensitive {
+			// Text and references hold no attachment bytes.
+			if p.Base64 == "" {
 				continue
 			}
 			var status *HTTPStatusError
@@ -97,7 +97,7 @@ func MediaSafeError(messages []contract.Message, err error) error {
 			if errors.As(err, &status) {
 				return &HTTPStatusError{StatusCode: status.StatusCode, RetryAfter: status.RetryAfter}
 			}
-			// Partial SSE echoes can start anywhere in a cell or encoded document.
+			// Partial SSE echoes can start anywhere in an encoded document.
 			return safeAttachmentFailure(err)
 		}
 	}
