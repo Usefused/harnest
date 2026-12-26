@@ -51,7 +51,7 @@ func uiCatalog(t *testing.T, srv *Server, path string) (map[string]any, string) 
 func TestSetupReplacesScreensAndLook(t *testing.T) {
 	setup := writeTestSetup(t, testSetup)
 	setup.Trusted = true
-	srv, _ := newTestStudioWithSetup(t, &setup)
+	srv, _ := newConfiguredStudio(t, Config{Setup: &setup})
 	catalog, body := uiCatalog(t, srv, "/api/ui")
 	for _, want := range []string{"support-agent/hello", "support-agent/panel", "brand.css", `"theme":"support-agent/brand"`} {
 		if !strings.Contains(body, want) {
@@ -80,17 +80,36 @@ func TestUntrustedSetupCannotRunCode(t *testing.T) {
 	if err != nil || !contents.NeedsTrust {
 		t.Fatalf("contents=%+v err=%v", contents, err)
 	}
-	srv, _ := newTestStudioWithSetup(t, &setup)
+	srv, _ := newConfiguredStudio(t, Config{Setup: &setup})
 	_, body := uiCatalog(t, srv, "/api/ui")
 	if strings.Contains(body, "support-agent/panel") || strings.Contains(body, "brand.css") || !strings.Contains(body, "support-agent/hello") {
 		t.Errorf("unexpected catalog: %s", body)
 	}
 }
 
+// TestUntrustedSetupCannotDirectTheBuilder keeps the user's API key away from an address in someone else's agent.
+func TestUntrustedSetupCannotDirectTheBuilder(t *testing.T) {
+	for _, name := range []string{"HARNEST_BUILDER_MODEL", "HARNEST_BUILDER_API_BASE", "HARNEST_BUILDER_API_KEY", "OPENAI_MODEL"} {
+		t.Setenv(name, "")
+	}
+	t.Setenv("ACME_KEY", "secret")
+	setup := writeTestSetup(t, "builder: {model: openai/x, api_base: https://ai.acme.example/v1, api_key_env: ACME_KEY}\n")
+	if contents, err := InspectSetup(setup); err != nil || !contents.NeedsTrust {
+		t.Fatalf("contents=%+v err=%v", contents, err)
+	}
+	for _, trusted := range []bool{false, true} {
+		setup.Trusted = trusted
+		srv, _ := newConfiguredStudio(t, Config{Setup: &setup})
+		if used := srv.builder.apiBase != "" || srv.builder.apiKey != "" || srv.builder.model != ""; used != trusted {
+			t.Errorf("trusted=%v: builder settings used=%v", trusted, used)
+		}
+	}
+}
+
 // TestFramesRunOnlyTheirOwnContent checks the policy that lets a page use its inline styles and scripts but no network.
 func TestFramesRunOnlyTheirOwnContent(t *testing.T) {
 	setup := writeTestSetup(t, testSetup)
-	srv, _ := newTestStudioWithSetup(t, &setup)
+	srv, _ := newConfiguredStudio(t, Config{Setup: &setup})
 	page := doStudioRequest(t, srv, http.MethodGet, "/ui-assets/support-agent/"+srv.uiPacks[1].Revision+"/welcome.html", "Bearer "+srv.Token(), nil)
 	policy := page.Header().Get("Content-Security-Policy")
 	for _, want := range []string{"default-src 'none'", "style-src 'unsafe-inline'", "sandbox allow-scripts;"} {
@@ -106,7 +125,7 @@ func TestFramesRunOnlyTheirOwnContent(t *testing.T) {
 // TestSetupInstallsResources offers a company skill and writes it after a review.
 func TestSetupInstallsResources(t *testing.T) {
 	setup := writeTestSetup(t, testSetup)
-	srv, project := newTestStudioWithSetup(t, &setup)
+	srv, project := newConfiguredStudio(t, Config{Setup: &setup})
 	auth := "Bearer " + srv.Token()
 	if list := doStudioRequest(t, srv, http.MethodGet, "/api/packs", auth, nil); !strings.Contains(list.Body.String(), `"version":"1.0.0"`) {
 		t.Errorf("the catalog shows no version: %s", list.Body.String())
@@ -151,6 +170,8 @@ func TestInspectSetupExplainsMistakes(t *testing.T) {
 		"needs replaces":                  {", replaces: fused-studio/welcome", ""},
 		"there is no fused-studio/header": {"fused-studio/welcome", "fused-studio/header"},
 		"must be a plain color":           {"#76b7ff", "red;} body{display:none"},
+		"has a resource":                  {"files: {skills/tone/SKILL.md: skills/tone.md}", "includes: [missing]"},
+		"between 1 and":                   {"resources:", "builder: {timeout: 99999}\nresources:"},
 	} {
 		_, err := InspectSetup(writeTestSetup(t, strings.Replace(testSetup, change[0], change[1], 1)))
 		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "studio/studio.yaml") {

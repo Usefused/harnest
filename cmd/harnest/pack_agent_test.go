@@ -320,3 +320,20 @@ func TestExecutableTargetReadsThisProgram(t *testing.T) {
 		t.Fatalf("got %v", got)
 	}
 }
+
+// TestTeamAddsFilesInTheOriginalsLanguage covers an agent whose own folder shows no language.
+func TestTeamAddsFilesInTheOriginalsLanguage(t *testing.T) {
+	original := filepath.Join(t.TempDir(), "support-agent")
+	if _, _, err := executeForTest(t, defaultSystem(), "init", original, "--lang", "py", "--pack"); err != nil {
+		t.Fatal(err)
+	}
+	acme := compileCompanyCLI(t, original)
+	agent := createTeamAgent(t, acme)
+	if _, _, err := executeForTest(t, acme, "add", "tool", "team_lookup", "--project", agent); err != nil {
+		t.Fatal(err)
+	}
+	if !fileExists(filepath.Join(agent, "tools", "team_lookup.py")) {
+		entries, _ := os.ReadDir(filepath.Join(agent, "tools"))
+		t.Fatalf("the original is written in Python, but tools/ contains %v", entries)
+	}
+}

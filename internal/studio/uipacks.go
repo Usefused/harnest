@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net/http"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -96,7 +97,11 @@ func (s *Server) loadUI() error {
 	if err != nil || loaded == nil {
 		return err
 	}
-	s.packs = append(s.packs, buildLoadedPack(*s.cfg.Setup, loaded.resources))
+	// The AI builder sends an API key and source code to the address in these settings.
+	if !s.cfg.Setup.Trusted {
+		loaded.pack.Builder = builderDefaults{}
+	}
+	s.packs = append(s.packs, loaded.pack)
 	if loaded.ui != nil {
 		s.uiPacks = append(s.uiPacks, loaded.ui)
 	}
@@ -104,16 +109,20 @@ func (s *Server) loadUI() error {
 }
 
 // buildLoadedPack lists the resources under names that start with the name of the pack agent.
-func buildLoadedPack(setup Setup, declared []packResource) *loadedPack {
-	resources := make([]packResource, 0, len(declared))
-	for _, r := range declared {
-		r.Pack, r.Version = setup.Name, setup.Version
+func buildLoadedPack(setup Setup, manifest setupYAML) *loadedPack {
+	resources := make([]packResource, 0, len(manifest.Resources))
+	for _, r := range manifest.Resources {
+		r.Pack = setup.Name
 		if !strings.Contains(r.ID, "/") {
 			r.ID = setup.Name + "/" + r.ID
 		}
 		resources = append(resources, r)
 	}
-	return &loadedPack{Name: setup.Name, Version: setup.Version, Title: setup.Title, Dir: setup.Dir, Resources: resources}
+	builder := manifest.Builder
+	if builder.CABundle != "" {
+		builder.CABundle = filepath.Join(setup.Dir, filepath.FromSlash(builder.CABundle))
+	}
+	return &loadedPack{Name: setup.Name, Version: setup.Version, Title: setup.Title, Dir: setup.Dir, Resources: resources, Builder: builder}
 }
 
 // checkReplacements allows one owner for each built-in screen. A second shell or welcome page would show both.

@@ -127,6 +127,54 @@ func TestOneEvaluatorE2E(t *testing.T) {
 	})
 }
 
+// customMetricJudges call the scorer that `harnest add eval house-style --metric custom` writes, as its next step says.
+var customMetricJudges = map[string]string{
+	"go": `package lifecycle
+
+import (
+	"context"
+
+	"github.com/usefused/harnest/sdk/go/harnest"
+
+	"shop/lib"
+)
+
+func init() {
+	harnest.RegisterEvalsImprovement(harnest.EvalsImprovementConfig{
+		Judge: func(_ context.Context, run harnest.RunToJudge) (harnest.Judgement, error) {
+			return harnest.Judgement{Scores: map[string]float64{"house_style": lib.ScoreHouseStyle(run.Expected, run.Answer)}}, nil
+		},
+	})
+}
+`,
+	"python": `from harnest import register_evals_improvement
+from lib.house_style import score_house_style
+
+register_evals_improvement(judge=lambda run: {"scores": {"house_style": score_house_style(run["expected"], run["answer"])}})
+`,
+	"ts": `import { registerEvalsImprovement } from "@harnest/sdk";
+import { scoreHouseStyle } from "../lib/house_style";
+
+registerEvalsImprovement({
+  judge: (_ctx, run) => ({ scores: { house_style: scoreHouseStyle(run.expected, run.answer) } }),
+});
+`,
+}
+
+// TestAddedCustomMetricE2E runs a generated scorer through the command in the language of each project.
+func TestAddedCustomMetricE2E(t *testing.T) {
+	harnest := buildHarnestForE2E(t)
+	for language, judge := range customMetricJudges {
+		t.Run(language, func(t *testing.T) {
+			models := newE2EModels(t)
+			project := newE2EProject(t, harnest, language, map[string]string{"evals_improvement": judge})
+			project.run(t, "add", "eval", "house-style", "--metric", "custom", "--project", project.dir)
+			assertCaseScores(t, project, models.environment(false), "ANSWER", true, "house_style", "")
+			assertCaseScores(t, project, models.environment(false), "SOMETHING ELSE", false, "house_style", "")
+		})
+	}
+}
+
 // assertCaseScores runs one test case and checks the evaluator's verdict and the command's exit code.
 func assertCaseScores(t *testing.T, project e2eProject, env []string, expected string, pass bool, check, reason string) {
 	t.Helper()

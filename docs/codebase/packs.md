@@ -19,9 +19,9 @@ Standard `harnest` refuses an agent made from a pack. A CLI with another digest 
 
 **Go.** The CLI contains the original's Go code as a finished program for its platform (`stageOriginalGoApp` in [pack_agent_goapp.go](../../cmd/harnest/pack_agent_goapp.go)). A team needs Go only when it adds Go files, because both sides then become one program. A compiled folder is complete: any Harnest can run it, without Go or the company CLI.
 
-**Studio.** The original can have a `studio/` folder with a `studio.yaml` ([setup.go](../../internal/studio/setup.go)): screens, themes, and files that teams can add to their agents. `harnest init --pack` writes one with commented examples.
+**Studio.** The original can have a `studio/` folder with a `studio.yaml` ([setup.go](../../internal/studio/setup.go)): screens, themes, settings of the AI builder, and files that teams can add to their agents. `harnest init --pack` writes one with commented examples.
 
-- `harnest studio`, started in the folder of the pack agent, shows the setup to its author. JavaScript and stylesheets need `--trust-ui`, because opening someone else's agent must not run its code. A mistake is printed and Studio starts without the setup.
+- `harnest studio`, started in the folder of the pack agent, shows the setup to its author. JavaScript, stylesheets and AI builder settings need `--trust-ui`, because opening someone else's agent must not run its code or send an API key to its server. A mistake is printed and Studio starts without the setup.
 - `harnest compile` checks the setup and stops on a mistake. It copies only the files that `studio.yaml` names, next to the agent and not inside it. New screens therefore do not ask teams to run `acme upgrade`.
 - `acme studio` loads the setup in any folder and trusts it. The company's first theme and layout are used until a person saves another choice. `?safe-ui=1` in the address restores the built-in screens.
 

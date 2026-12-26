@@ -1,18 +1,19 @@
 import {el, button, field, select, modal, renderDiff, status} from './ui.js';
-import {projectRoot} from './canvas.js';
 
 /** Review the same immutable plan for both UI selections and model suggestions. */
 export function reviewMCP(api, proposal, applied) {
   const details=proposal.connection;
-  const form=modal('Review MCP connection', 'Applying this review may create a Fused server and a seven-day execution token. Runtime credentials stay in private local storage and are supplied only to this project’s Studio commands. Restart a running agent to use them.', 'Apply connection', async()=>{
+  const form=modal('Review MCP connection', 'Studio changes the files below. Restart a running agent to use the connection.', 'Apply connection', async()=>{
     await api('mcp/apply','POST',{review:proposal.mcp_review});
     await applied();status('MCP connection saved. Restart the agent to load its runtime bindings.');
   },true);
+  if(details.token_lifetime_days)form.append(el('p',`Applying also ${details.configuration?'creates the server in Fused and ':''}issues an execution token that works for ${details.token_lifetime_days} days.`));
+  if(details.credential_variables.length)form.append(el('p','The token stays in a private file outside the project. Only commands that Studio runs for this project receive it.'));
   form.append(el('p',`Owner: ${details.owner} · ${details.kind} · ${details.name}`));
   if(details.owner_team)form.append(el('p',`Fused owner team: ${details.owner_team}`));
   if(details.url)form.append(el('p',details.url));
   if(details.configuration)form.append(el('pre',JSON.stringify(details.configuration,null,2),'command-preview'));
-  form.append(el('p',`Runtime variables: ${details.credential_variables.join(', ')}. Outside Studio, supply these through your own secret manager.`));
+  if(details.credential_variables.length)form.append(el('p',`Runtime variable: ${details.credential_variables.join(', ')}. Outside Studio, supply it through your own secret manager.`));
   for(const file of proposal.files){form.append(el('h3',file.path));const diff=el('div','','review-diff');renderDiff(diff,file);form.append(diff);}
 }
 
@@ -52,11 +53,9 @@ function fusedSettings(host,api,connection,project,applied) {
 
 /** Keep destination ownership explicit for projects with nested subagents. */
 function destination(form,project){
-  const rootId=projectRoot(project);
+  const agents=project.ownership.agents;
   const resource=field(form,'Resource name','fused',{required:true,pattern:'[a-z][a-z0-9_]{0,62}'});
-  const candidates=[rootId,...project.files.filter(path=>/^subagents\/[^/]+\/(config\.yaml|agent\.(go|py|ts|js|mts|mjs)|instructions\.md)$/.test(path)||/^subagents\/[^/]+\.yaml$/.test(path))];
-  const unique=[...new Set(candidates)];
-  const owner=select(form,'Agent owner',unique.map(path=>[path,path]),rootId);
+  const owner=select(form,'Agent owner',agents.map(agent=>[agent.id,agent.name]),agents[0].id);
   return ()=>({project:project.id,resource:resource.value,owner:owner.value});
 }
 

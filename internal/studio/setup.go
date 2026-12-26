@@ -29,7 +29,7 @@ type Setup struct {
 	Title   string
 	// Dir is the studio folder.
 	Dir string
-	// Trusted lets its screens run JavaScript with full access to Studio.
+	// Trusted lets its screens run JavaScript with full access to Studio, and its settings direct the AI builder.
 	Trusted bool
 }
 
@@ -48,13 +48,14 @@ type packResource struct {
 	Description string            `yaml:"description,omitempty" json:"description,omitempty"`
 	Files       map[string]string `yaml:"files,omitempty" json:"files,omitempty"`
 	Includes    []string          `yaml:"includes,omitempty" json:"includes,omitempty"`
+	Config      yaml.Node         `yaml:"config,omitempty" json:"-"`
 	Pack        string            `yaml:"-" json:"pack"`
-	Version     string            `yaml:"-" json:"version"`
 }
 
 type setupYAML struct {
-	UI        *uiManifest    `yaml:"ui,omitempty"`
-	Resources []packResource `yaml:"resources,omitempty"`
+	UI        *uiManifest     `yaml:"ui,omitempty"`
+	Resources []packResource  `yaml:"resources,omitempty"`
+	Builder   builderDefaults `yaml:"builder,omitempty"`
 }
 
 type loadedPack struct {
@@ -63,6 +64,7 @@ type loadedPack struct {
 	Title     string
 	Dir       string
 	Resources []packResource
+	Builder   builderDefaults
 }
 
 var (
@@ -73,9 +75,9 @@ var (
 
 // loadedSetup is a setup that passed every check.
 type loadedSetup struct {
-	contents  SetupContents
-	resources []packResource
-	ui        *uiPack
+	contents SetupContents
+	pack     *loadedPack
+	ui       *uiPack
 }
 
 // InspectSetup checks a setup before Studio starts or a company CLI is built. It returns nil when there is no setup.
@@ -101,22 +103,33 @@ func loadSetup(setup Setup) (*loadedSetup, error) {
 		return nil, setupError(err)
 	}
 	// `harnest init --pack` writes a file that has only comments.
-	if manifest.UI == nil && len(manifest.Resources) == 0 {
+	if manifest.UI == nil && len(manifest.Resources) == 0 && manifest.Builder == (builderDefaults{}) {
 		return nil, nil
 	}
-	loaded := &loadedSetup{resources: manifest.Resources}
+	loaded := &loadedSetup{pack: buildLoadedPack(setup, manifest)}
 	if manifest.UI != nil {
 		if loaded.ui, err = loadSetupUI(setup, manifest.UI); err != nil {
 			return nil, setupError(err)
 		}
 	}
 	loaded.contents = setupContents(manifest)
-	for _, file := range loaded.contents.Files {
-		if err := checkSetupFile(setup.Dir, file); err != nil {
-			return nil, setupError(err)
-		}
+	if err := loaded.check(setup.Dir); err != nil {
+		return nil, setupError(err)
 	}
 	return loaded, nil
+}
+
+// check covers the files, the bundles of resources and the settings of the AI builder.
+func (l *loadedSetup) check(dir string) error {
+	for _, file := range l.contents.Files {
+		if err := checkSetupFile(dir, file); err != nil {
+			return err
+		}
+	}
+	if err := (&Server{packs: []*loadedPack{l.pack}}).checkPackResources(); err != nil {
+		return err
+	}
+	return l.pack.Builder.check()
 }
 
 // loadSetupUI checks all screens, then leaves out those that need more trust than the setup has.
@@ -146,16 +159,19 @@ func loadSetupUI(setup Setup, ui *uiManifest) (*uiPack, error) {
 // setupContents lists the declared files once each, so nothing else in the folder reaches a company CLI.
 func setupContents(manifest setupYAML) SetupContents {
 	var files []string
-	contents := SetupContents{}
+	contents := SetupContents{NeedsTrust: manifest.Builder != (builderDefaults{})}
 	if ui := manifest.UI; ui != nil {
 		files = append(files, ui.Assets...)
-		contents.NeedsTrust = len(ui.Styles) > 0 ||
+		contents.NeedsTrust = contents.NeedsTrust || len(ui.Styles) > 0 ||
 			slices.ContainsFunc(ui.Contributions, func(item uiContribution) bool { return item.Mode == "module" })
 	}
 	for _, resource := range manifest.Resources {
 		for _, source := range resource.Files {
 			files = append(files, source)
 		}
+	}
+	if bundle := manifest.Builder.CABundle; bundle != "" {
+		files = append(files, bundle)
 	}
 	slices.Sort(files)
 	contents.Files = append([]string{SetupFile}, slices.Compact(files)...)

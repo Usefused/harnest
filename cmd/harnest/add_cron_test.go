@@ -11,7 +11,7 @@ import (
 // TestAddCronRejectsInvalidSchedulesBeforeWriting preserves source on invalid input.
 func TestAddCronRejectsInvalidSchedulesBeforeWriting(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "cron-agent")
-	if _, _, err := executeForTest(t, defaultSystem(), "init", root, "--minimal"); err != nil {
+	if _, _, err := executeForTest(t, defaultSystem(), "init", root, "--lang", "py", "--minimal"); err != nil {
 		t.Fatal(err)
 	}
 	for _, flags := range [][]string{
@@ -27,7 +27,7 @@ func TestAddCronRejectsInvalidSchedulesBeforeWriting(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "cron")); !os.IsNotExist(err) {
 		t.Fatalf("invalid input created cron directory: %v", err)
 	}
-	if _, _, err := executeForTest(t, defaultSystem(), "add", "cron", "daily-report", "--project", root, "--lang", "python", "--schedule", "0 9 * * *"); err != nil {
+	if _, _, err := executeForTest(t, defaultSystem(), "add", "cron", "daily-report", "--project", root, "--schedule", "0 9 * * *"); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(root, "cron", "daily_report.py")
@@ -76,10 +76,10 @@ func TestAddCronTargets(t *testing.T) {
 func assertDynamicPythonCronScaffold(t *testing.T) {
 	t.Helper()
 	dynamicRoot := filepath.Join(t.TempDir(), "dynamic-cron-agent")
-	if _, _, err := executeForTest(t, defaultSystem(), "init", dynamicRoot, "--minimal"); err != nil {
+	if _, _, err := executeForTest(t, defaultSystem(), "init", dynamicRoot, "--lang", "py", "--minimal"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := executeForTest(t, defaultSystem(), "add", "cron", "reminder", "--project", dynamicRoot, "--lang", "python", "--dynamic"); err != nil {
+	if _, _, err := executeForTest(t, defaultSystem(), "add", "cron", "reminder", "--project", dynamicRoot, "--dynamic"); err != nil {
 		t.Fatal(err)
 	}
 	dynSource := string(mustReadTestFile(t, filepath.Join(dynamicRoot, "cron", "reminder.py")))

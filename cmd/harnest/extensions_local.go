@@ -115,7 +115,6 @@ func localExtensionInstallSource(source string) bool {
 func (a *application) newExtensionInitCommand() *cobra.Command {
 	var project string
 	var output string
-	var language string
 	var capabilities []string
 	var contributions []string
 	command := &cobra.Command{
@@ -128,8 +127,8 @@ func (a *application) newExtensionInitCommand() *cobra.Command {
 			if strings.TrimSpace(output) != "" && projectChanged {
 				return fmt.Errorf("--output and --project cannot be combined")
 			}
-			created, targetKind, resolvedLang, err := initializeExtensionWithLanguage(
-				arguments[0], project, output, language, projectChanged, capabilities, contributions,
+			created, targetKind, resolvedLang, err := initializeExtension(
+				arguments[0], project, output, projectChanged, capabilities, contributions,
 			)
 			// Propagate identity, destination, or staging errors before printing confirmation.
 			if err != nil {
@@ -144,9 +143,6 @@ func (a *application) newExtensionInitCommand() *cobra.Command {
 	)
 	command.Flags().StringVarP(
 		&output, "output", "o", "", "standalone directory where the extension folder will be created (no config.yaml required)",
-	)
-	command.Flags().StringVar(
-		&language, "lang", "", "extension runtime language (go by default, python, or ts)",
 	)
 	command.Flags().StringSliceVar(
 		&capabilities, "capability", nil,
@@ -233,9 +229,9 @@ const (
 	extensionInitTargetStandalone extensionInitTargetKind = "standalone"
 )
 
-// initializeExtensionWithLanguage validates identity, language, capabilities, and destination before scaffolding.
-func initializeExtensionWithLanguage(
-	name, project, output, language string,
+// initializeExtension validates identity, capabilities, and destination, then scaffolds in the project's language.
+func initializeExtension(
+	name, project, output string,
 	projectExplicit bool,
 	capabilities, contributions []string,
 ) (installedExtension, extensionInitTargetKind, string, error) {
@@ -260,38 +256,23 @@ func initializeExtensionWithLanguage(
 	if err != nil {
 		return installedExtension{}, "", "", err
 	}
-	resolvedLang, err := resolveExtensionInitLanguage(language, project, targetKind)
-	// Reject invalid --lang flags or incompatible framework combinations before staging files.
-	if err != nil {
-		return installedExtension{}, "", "", err
-	}
+	resolvedLang := extensionLanguage(project)
 	if err := createExtensionScaffoldForLanguage(destination, name, resolvedLang, validatedCapabilities, validatedContributions); err != nil {
 		return installedExtension{}, "", "", err
 	}
 	return installedExtension{Name: name, Path: destination}, targetKind, resolvedLang, nil
 }
 
-// resolveExtensionInitLanguage validates an explicit language and defaults new extensions to Go.
-func resolveExtensionInitLanguage(language, project string, targetKind extensionInitTargetKind) (string, error) {
-	trimmed := strings.ToLower(strings.TrimSpace(language))
-	// Validate an explicit request before applying the Go default.
-	if trimmed != "" {
-		// Accept the same TypeScript flag as agent initialization.
-		if trimmed == "ts" || trimmed == "typescript" {
-			return "typescript", nil
-		}
-		// Keep the runtime vocabulary closed before creating a destination.
-		if trimmed != "python" && trimmed != "go" {
-			return "", fmt.Errorf("--lang must be python, go or ts, got %q", language)
-		}
-		// Reject Go extensions on non-native Python framework agents (such as ADK or LangGraph).
-		if trimmed == "go" && targetKind == extensionInitTargetAgent && !isNativeProjectRoot(project) {
-			return "", fmt.Errorf("--lang go extensions require a native Go (harnest) project")
-		}
-		return trimmed, nil
+// extensionLanguage names the project's language the way extension manifests do. A folder without any code, such as
+// a new pack, gets Go.
+func extensionLanguage(project string) string {
+	switch chosen := projectLanguage(project); chosen {
+	case "ts", "js":
+		// Extensions have one Node entrypoint, extension.ts, which also accepts plain JavaScript.
+		return "typescript"
+	default:
+		return chosen
 	}
-	// Default Harnest Loop extensions to Go when --lang is omitted.
-	return "go", nil
 }
 
 // resolveExtensionInitDestination selects standalone --output, pack root (when pack.yaml exists), or agent extensions/.

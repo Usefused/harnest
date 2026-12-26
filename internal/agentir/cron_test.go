@@ -1,7 +1,12 @@
 // Package agentir tests opt-in validation for private handlers and scheduled agent turns.
 package agentir
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 // TestDynamicCronTaskNames keeps direct task references unambiguous alongside optional aliases.
 func TestDynamicCronTaskNames(t *testing.T) {
@@ -44,5 +49,29 @@ func TestDynamicCronValidation(t *testing.T) {
 		if err := validateCronSpec(doc, spec.Name, spec); err == nil {
 			t.Fatalf("accepted %+v", spec)
 		}
+	}
+}
+
+// TestCronMayNameAnUnbuiltTask accepts a task written in Go before the build, and checks its name afterwards.
+func TestCronMayNameAnUnbuiltTask(t *testing.T) {
+	bundle := t.TempDir()
+	for rel, text := range map[string]string{
+		"config.yaml": "apiVersion: harnest.dev/v1alpha1\nkind: Agent\n", "instructions.md": "Help.\n", "tasks/report.go": "package tasks\n", "cron/later.yaml": "name: later\ndynamic: true\ntask: report\n",
+	} {
+		file := filepath.Join(bundle, rel)
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	doc, err := LoadDeclarativeBundle(bundle, "shop")
+	if err != nil {
+		t.Fatalf("the name of a Go task is not known before the build: %v", err)
+	}
+	doc.UnitsBuilt()
+	if err := doc.ValidateDeep(); err == nil || !strings.Contains(err.Error(), `unknown task "report"`) {
+		t.Fatalf("after the build an unknown task must fail, got %v", err)
 	}
 }

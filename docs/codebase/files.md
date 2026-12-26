@@ -16,9 +16,10 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`add_cron.go`](../../cmd/harnest/add_cron.go): Package main scaffolds fixed cron handlers and dynamic targets in the agent's cron folder.
 - [`add_eval.go`](../../cmd/harnest/add_eval.go): `harnest add eval NAME`: chooses an eval scaffold, by flag or prompt, and writes it.
 - [`add_eval_files.go`](../../cmd/harnest/add_eval_files.go): Writes the files behind `harnest add eval`: eval sets, custom criteria, and test_config.json updates.
-- [`add_language.go`](../../cmd/harnest/add_language.go): `harnest add tool|task|cron --lang go|ts|js`: scaffolds compiled units and the agent's go.mod or package.json on first use.
+- [`add_language.go`](../../cmd/harnest/add_language.go): Scaffolds tools, tasks and cron jobs in the project's language, with its go.mod or package.json on first use.
 - [`add_lifecycle.go`](../../cmd/harnest/add_lifecycle.go): Scaffolds lifecycle/<name>: a hook in any language, or one of the default feature files.
 - [`add_native.go`](../../cmd/harnest/add_native.go): Scaffolds native Go bundle resources (mcp/*.yaml, subagents/*/instructions.md, lifecycle hooks, and yaml/wasm units).
+- [`add_project_language.go`](../../cmd/harnest/add_project_language.go): Works out the language a project was created in, so every `harnest add` command writes the same one.
 - [`agent_plugins.go`](../../cmd/harnest/agent_plugins.go): Installs standard Agent Plugins into an agent and validates their manifests.
 - [`commands.go`](../../cmd/harnest/commands.go): Implements `harnest compile`, `harnest test`, and `harnest serve` on the native Go Harnest loop engine.
 - [`compile_executable.go`](../../cmd/harnest/compile_executable.go): `harnest compile --format executable`: packages a native Harnest agent into one self-contained executable.
@@ -60,6 +61,8 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`sdk.go`](../../cmd/harnest/sdk.go): Implements `harnest sdk install|export` for 100% offline installation of pure-source Python and Node SDKs.
 - [`sidecar.go`](../../cmd/harnest/sidecar.go): Implements `harnest sidecar`: headless bidirectional SidecarProtocol v1 NDJSON server for governance and embedded loops.
 - [`skills.go`](../../cmd/harnest/skills.go): `harnest skills`: shows or installs the embedded Harnest guidance for coding agents and manages learned skills.
+- [`studio_launcher.go`](../../cmd/harnest/studio_launcher.go): `harnest studio`: starts the native Go Harnest Studio server on loopback.
+- [`studio_launcher.go`](../../cmd/harnest/studio_launcher.go): `harnest studio`: starts the native Go Harnest Studio server on loopback.
 - [`studio_launcher.go`](../../cmd/harnest/studio_launcher.go): `harnest studio`: starts the native Go Harnest Studio server on loopback.
 - [`units.go`](../../cmd/harnest/units.go): `harnest units`: extracts embedded Go, Node, and Python unit SDKs into .harnest/sdk.
 - [`upgrade.go`](../../cmd/harnest/upgrade.go): `harnest upgrade`: updates the project layout, or moves an agent to the pack inside a company CLI.
@@ -227,6 +230,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 
 - [`admin_client.go`](../../internal/goruntime/connectors/admin_client.go): Fused Admin GraphQL and REST management client for MCP servers, workspace services, and app tokens.
 - [`auth_client.go`](../../internal/goruntime/connectors/auth_client.go): OAuth 2.0 authorization-code + PKCE client for Fused Engine authentication.
+- [`client.go`](../../internal/goruntime/connectors/client.go): Client gives other Harnest parts, such as Studio, the Fused sign-in and MCP operations without the Playground's routes.
 - [`connectors.go`](../../internal/goruntime/connectors/connectors.go): Package connectors serves the Playground's Fused connector routes for native Harnest by Fused projects. It is a wire-compatible Go port of the v0.5.1 Python implementation: a developer authenticates into their Fused workspace with OAuth (dynamic client registration + authorization code + PKCE), then lists Engine-hosted MCP servers and workspace services, deploys new MCP servers, mints one-time execution tokens, and adds a pinned server to the served agent through the Builder's revision-checked project writer.
 - [`handlers.go`](../../internal/goruntime/connectors/handlers.go): HTTP route handlers, local-origin guards, request validation, and wire-compatible error formatting.
 - [`oauth.go`](../../internal/goruntime/connectors/oauth.go): In-memory OAuth 2.0 dynamic client registration, PKCE flow state, and token refresh management.
@@ -526,17 +530,55 @@ Start with [README.md](README.md) for how the pieces fit together.
 ### internal/studio/
 
 - [`assets.go`](../../internal/studio/assets.go): Embeds Studio host static assets and the built-in screens with safe serving helpers.
-- [`assistant.go`](../../internal/studio/assistant.go): Serves native Go AI builder proposals and AG-UI SSE streams backed by internal/goruntime/llm.
-- [`catalog.go`](../../internal/studio/catalog.go): Handles Loop-native component scaffolding, trash/restore delete lifecycle, ownership moves, and graph endpoints.
-- [`jobs.go`](../../internal/studio/jobs.go): Manages supervised allowlisted Harnest CLI jobs for Studio's command terminal.
-- [`mcp.go`](../../internal/studio/mcp.go): Implements native Go MCP connection planning and declarative mcp/<name>.yaml writing for Studio.
-- [`packs.go`](../../internal/studio/packs.go): Lists the company resources of Studio, and previews and applies them with revision checks.
-- [`preview.go`](../../internal/studio/preview.go): Supervises live Loop agent preview servers using HTTP /healthz + /agent readiness checks.
-- [`project.go`](../../internal/studio/project.go): Serves Harnest Loop project metadata, evaluation metrics, extensions, and transport previews.
+- [`assistant.go`](../../internal/studio/assistant.go): Serves Build with AI: a plain request, and the same request as an AG-UI event stream.
+- [`builder_config.go`](../../internal/studio/builder_config.go): Resolves the model behind Build with AI from company packs and the environment.
+- [`builder_context.go`](../../internal/studio/builder_context.go): Collects what the builder model may see: selected source, project facts, documentation and samples.
+- [`catalog.go`](../../internal/studio/catalog.go): Lists the components Studio can add or open. The palette and the builder model read the same list.
+- [`commands.go`](../../internal/studio/commands.go): Translates the actions of the browser into Harnest commands. The browser never sends a command line.
+- [`components.go`](../../internal/studio/components.go): Creates the components that are plain files in every language: skills, agent plugins and sandboxes.
+- [`credentials.go`](../../internal/studio/credentials.go): Stores the tokens of MCP connections in private files outside the project, and passes them to its commands.
+- [`deleted_store.go`](../../internal/studio/deleted_store.go): Keeps deleted capabilities in the project's .harnest folder, so they can be restored after a restart.
+- [`deletion.go`](../../internal/studio/deletion.go): Deletes one capability after a review that shows every file it removes and who may still use it.
+- [`diagnostics.go`](../../internal/studio/diagnostics.go): Checks unsaved editor text for syntax errors in Go, Python, YAML and JSON without running it.
+- [`extensions.go`](../../internal/studio/extensions.go): Describes the extensions installed in an agent from their manifests, without running their code.
+- [`graph.go`](../../internal/studio/graph.go): Shows the workflow of an agent on the canvas and saves changes to it in the root agent file.
+- [`jobs.go`](../../internal/studio/jobs.go): Runs Harnest commands for Studio's terminal: one at a time per project, with bounded output and a time limit.
+- [`mcp.go`](../../internal/studio/mcp.go): Connects Studio to Fused: sign-in, its callback, and the discovery of servers and services.
+- [`mcp_plan.go`](../../internal/studio/mcp_plan.go): Prepares an MCP connection for review and, after approval, creates its server, token and source file.
+- [`ownership.go`](../../internal/studio/ownership.go): Works out which agent owns which capability, and plans moves of capabilities between agents.
+- [`pack_install.go`](../../internal/studio/pack_install.go): Installs pack resources: it prepares the changed files for review and applies them to an agent or a new folder.
+- [`pack_record.go`](../../internal/studio/pack_record.go): Records in harnest-studio.lock what Studio installed from company packs, and protects local edits of those files.
+- [`packs.go`](../../internal/studio/packs.go): Offers the resources of company packs: the catalog, bundles, and guidance for Build with AI.
+- [`packs.go`](../../internal/studio/packs.go): Offers the resources of company packs: the catalog, bundles, and guidance for Build with AI.
+- [`packs.go`](../../internal/studio/packs.go): Offers the resources of company packs: the catalog, bundles, and guidance for Build with AI.
+- [`preview.go`](../../internal/studio/preview.go): Runs the open agent and passes test messages to it. Only one agent runs as a preview at a time.
+- [`process_unix.go`](../../internal/studio/process_unix.go): Starts and stops a command together with the processes it starts, on macOS and Linux.
+- [`process_windows.go`](../../internal/studio/process_windows.go): Starts and stops a command together with the processes it starts, on Windows.
+- [`project.go`](../../internal/studio/project.go): Describes an open agent: its files, its root agent, and which agent owns which capability.
+- [`proposals.go`](../../internal/studio/proposals.go): Runs the exchange with the builder model until it returns a proposal that the user can review.
+- [`requests.go`](../../internal/studio/requests.go): Owns the request contract of Studio's API: JSON in, a result or a {"detail": ...} error out.
+- [`reviews.go`](../../internal/studio/reviews.go): Holds prepared changes until the user applies them, so the browser can only apply what the user reviewed.
+- [`routes.go`](../../internal/studio/routes.go): Binds every address of Studio's API to the file that serves it.
+- [`security.go`](../../internal/studio/security.go): Protects Studio's API: loopback requests only, one launch token, and a strict content policy.
+- [`server.go`](../../internal/studio/server.go): Implements the loopback-only Harnest Studio HTTP server, security middleware, and lifecycle.
+- [`server.go`](../../internal/studio/server.go): Implements the loopback-only Harnest Studio HTTP server, security middleware, and lifecycle.
 - [`server.go`](../../internal/studio/server.go): Implements the loopback-only Harnest Studio HTTP server, security middleware, and lifecycle.
 - [`setup.go`](../../internal/studio/setup.go): Reads a company's Studio setup: the screens, themes and resources in the studio folder of a pack agent.
+- [`source.go`](../../internal/studio/source.go): Reads and writes project source: safe paths, revisions, and changes that apply completely or not at all.
+- [`source_moves.go`](../../internal/studio/source_moves.go): Moves files and complete folders inside a project, and detects changes in folders of any content.
+- [`transports.go`](../../internal/studio/transports.go): Changes the AG-UI setting in config.yaml and leaves every other character of the file as the author wrote it.
 - [`uipacks.go`](../../internal/studio/uipacks.go): Serves the built-in Studio screens and those of a company setup.
-- [`workspace.go`](../../internal/studio/workspace.go): Implements Studio workspace discovery, folder browsing, revision-checked file I/O, and diagnostics.
+- [`uipacks.go`](../../internal/studio/uipacks.go): Serves the built-in Studio screens and those of a company setup.
+- [`uipacks.go`](../../internal/studio/uipacks.go): Serves the built-in Studio screens and those of a company setup.
+- [`workspace.go`](../../internal/studio/workspace.go): Finds the agents in the workspace, opens folders outside it, and lets the browser pick folders.
+
+### internal/studio/workflow/
+
+- [`chain.go`](../../internal/studio/workflow/chain.go): Reads and writes graphs that Python and TypeScript files define with chained calls such as add_edge or addEdge.
+- [`convert.go`](../../internal/studio/workflow/convert.go): Turns a single root agent into a workflow whose first step is that agent.
+- [`golang.go`](../../internal/studio/workflow/golang.go): Reads and writes graphs that a Go file defines with harnest.NewGraph.
+- [`mask.go`](../../internal/studio/workflow/mask.go): Blanks out comments and text in Python and TypeScript, so that searches only find code.
+- [`workflow.go`](../../internal/studio/workflow/workflow.go): Package workflow reads and changes the graph that a root agent file defines, and leaves the rest of the file as it is.
 
 ### internal/unitscaffold/
 

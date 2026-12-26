@@ -64,7 +64,7 @@ func (a *application) studioSetup(command *cobra.Command, workspace string, trus
 		return nil
 	}
 	if contents.NeedsTrust && !trust {
-		fmt.Fprintf(command.ErrOrStderr(), "Some screens in studio/%s run JavaScript or change the whole page. Start Studio with --trust-ui to load them.\n", studio.SetupFile)
+		fmt.Fprintf(command.ErrOrStderr(), "Some parts of studio/%s need your trust: JavaScript, stylesheets or AI builder settings. Start Studio with --trust-ui to use them.\n", studio.SetupFile)
 	}
 	return setup
 }

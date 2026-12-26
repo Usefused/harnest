@@ -1,169 +1,152 @@
-// Lists the company resources of Studio, and previews and applies them with revision checks.
+// Offers the resources of company packs: the catalog, bundles, and guidance for Build with AI.
 package studio
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
+	"slices"
 	"strings"
 )
 
-type packReview struct {
-	Token   string
-	Project string
-	Files   []proposedFile
+const maxPackSelection = 64
+
+// packItem is a resource as the browser and the builder model see it.
+type packItem struct {
+	ID           string `json:"id"`
+	Kind         string `json:"kind"`
+	Title        string `json:"title"`
+	Description  string `json:"description"`
+	Pack         string `json:"pack"`
+	Version      string `json:"version"`
+	CreatesAgent bool   `json:"creates_agent"`
 }
 
-// handlePacksList returns loaded company packs and their declared reusable resources.
-func (s *Server) handlePacksList(w http.ResponseWriter, _ *http.Request) {
-	packs := make([]map[string]any, 0, len(s.packs))
-	resources := make([]packResource, 0)
-	for _, p := range s.packs {
+// packCatalog lists the resources of all packs in launch order.
+func (s *Server) packCatalog() []packItem {
+	items := []packItem{}
+	for _, pack := range s.packs {
+		for _, resource := range pack.Resources {
+			items = append(items, packItem{
+				ID: resource.ID, Kind: resource.Kind, Title: resource.Title, Description: resource.Description,
+				Pack: pack.Name, Version: pack.Version, CreatesAgent: s.createsAgent(resource.ID),
+			})
+		}
+	}
+	return items
+}
+
+// createsAgent reports whether a resource contains a template, directly or in a bundle.
+func (s *Server) createsAgent(id string) bool {
+	selected, err := s.expandPackResources([]string{id})
+	return err == nil && slices.ContainsFunc(selected, func(resource packResource) bool { return resource.Kind == "template" })
+}
+
+// listPacks returns the loaded packs and their resources.
+func (s *Server) listPacks(*http.Request) (any, error) {
+	packs := []map[string]any{}
+	for _, pack := range s.packs {
 		packs = append(packs, map[string]any{
-			"name": p.Name, "version": p.Version, "title": p.Title, "resource_count": len(p.Resources),
+			"name": pack.Name, "version": pack.Version, "title": pack.Title, "resource_count": len(pack.Resources),
 		})
-		resources = append(resources, p.Resources...)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"packs": packs, "resources": resources})
+	return map[string]any{"packs": packs, "resources": s.packCatalog()}, nil
 }
 
-// handlePacksPreview builds a SHA-256 review plan for installing one or more pack resources into a project.
-func (s *Server) handlePacksPreview(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Project   string   `json:"project"`
-		Resources []string `json:"resources"`
-		Directory string   `json:"directory"`
-		Name      string   `json:"name"`
-	}
-	if err := decodeJSONBody(r, &body); err != nil {
-		writeDetailError(w, http.StatusUnprocessableEntity, err.Error())
-		return
-	}
-	projectID := strings.TrimSpace(body.Project)
-	// Resolve target project root for in-project resource previews.
-	root, err := s.resolveProjectDir(projectID)
-	if err != nil {
-		writeDetailError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	files, err := s.collectPackResourceFiles(root, body.Resources)
-	if err != nil {
-		writeDetailError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	token, err := randomHex(16)
-	if err != nil {
-		writeDetailError(w, http.StatusInternalServerError, "Failed to generate review token")
-		return
-	}
-	s.mu.Lock()
-	s.packReviews[token] = packReview{Token: token, Project: projectID, Files: files}
-	s.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{
-		"review": token, "files": files, "summary": fmt.Sprintf("Apply %d pack file(s).", len(files)),
-	})
-}
-
-// collectPackResourceFiles reads destination/source mappings from loaded packs safely.
-func (s *Server) collectPackResourceFiles(projectRoot string, ids []string) ([]proposedFile, error) {
-	var files []proposedFile
-	for _, id := range ids {
-		pack, res, ok := s.findPackResource(id)
-		if !ok {
-			return nil, fmt.Errorf("unknown pack resource %q", id)
-		}
-		for dstRel, srcRel := range res.Files {
-			srcPath, err := safeJoin(pack.Dir, srcRel)
-			if err != nil {
-				return nil, fmt.Errorf("invalid pack source %q: %w", srcRel, err)
-			}
-			raw, err := os.ReadFile(srcPath)
-			if err != nil {
-				return nil, fmt.Errorf("read pack resource %s: %w", srcRel, err)
-			}
-			before, rev := readExistingRevision(projectRoot, dstRel)
-			files = append(files, proposedFile{Path: dstRel, Before: before, Text: string(raw), Revision: rev})
-		}
-	}
-	return files, nil
-}
-
-// findPackResource resolves a pack-qualified resource ID against loaded packs.
+// findPackResource returns a resource and the pack it belongs to.
 func (s *Server) findPackResource(id string) (*loadedPack, packResource, bool) {
-	for _, p := range s.packs {
-		for _, r := range p.Resources {
-			if r.ID == id {
-				return p, r, true
+	for _, pack := range s.packs {
+		for _, resource := range pack.Resources {
+			if resource.ID == id {
+				return pack, resource, true
 			}
 		}
 	}
 	return nil, packResource{}, false
 }
 
-// handlePacksApply commits a previously reviewed pack change with optimistic revision checks.
-func (s *Server) handlePacksApply(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Review string `json:"review"`
-	}
-	if err := decodeJSONBody(r, &body); err != nil {
-		writeDetailError(w, http.StatusUnprocessableEntity, err.Error())
-		return
-	}
-	s.mu.Lock()
-	review, ok := s.packReviews[body.Review]
-	delete(s.packReviews, body.Review)
-	s.mu.Unlock()
-	if !ok {
-		writeDetailError(w, http.StatusNotFound, "Pack review token expired or unknown")
-		return
-	}
-	root, err := s.resolveProjectDir(review.Project)
-	if err != nil {
-		writeDetailError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	for _, f := range review.Files {
-		if err := writeCheckedFile(root, f.Path, f.Text, f.Revision); err != nil {
-			writeDetailError(w, http.StatusConflict, err.Error())
-			return
+// expandPackResources replaces bundles by their members, in the order the pack declares them.
+func (s *Server) expandPackResources(ids []string) ([]packResource, error) {
+	ordered := []packResource{}
+	for _, id := range ids {
+		if err := s.expandPackResource(id, nil, &ordered); err != nil {
+			return nil, err
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"applied": len(review.Files), "project": review.Project})
+	return ordered, nil
 }
 
-// readExistingRevision returns existing file text and SHA-256 hex digest, or empty strings if absent.
-func readExistingRevision(root, rel string) (string, string) {
-	target, err := safeJoin(root, rel)
-	if err != nil {
-		return "", ""
+// expandPackResource adds the included resources before the one that includes them.
+func (s *Server) expandPackResource(id string, path []string, ordered *[]packResource) error {
+	pack, resource, ok := s.findPackResource(id)
+	switch {
+	case !ok:
+		return invalid("No loaded pack has a resource %q.", id)
+	case slices.Contains(path, id):
+		return invalid("The pack resource %q includes itself.", id)
+	case len(*ordered) >= maxPackSelection:
+		return invalid("Select at most %d pack resources at once.", maxPackSelection)
+	case slices.ContainsFunc(*ordered, func(other packResource) bool { return other.ID == id }):
+		return nil
 	}
-	raw, err := os.ReadFile(target)
-	if err != nil {
-		return "", ""
+	for _, child := range resource.Includes {
+		// A name without a pack means a resource of the same pack.
+		if !strings.Contains(child, "/") {
+			child = pack.Name + "/" + child
+		}
+		if err := s.expandPackResource(child, append(slices.Clone(path), id), ordered); err != nil {
+			return err
+		}
 	}
-	sum := sha256.Sum256(raw)
-	return string(raw), hex.EncodeToString(sum[:])
+	*ordered = append(*ordered, resource)
+	return nil
 }
 
-// sha256Hex returns the lowercase hex SHA-256 digest of data.
-func sha256Hex(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
+// checkPackResources finds broken bundles when Studio starts, not when a user selects them.
+func (s *Server) checkPackResources() error {
+	for _, pack := range s.packs {
+		for _, resource := range pack.Resources {
+			if _, err := s.expandPackResources([]string{resource.ID}); err != nil {
+				return fmt.Errorf("pack %s: %w", pack.Name, err)
+			}
+		}
+	}
+	return nil
 }
 
-// safeJoin resolves rel inside root and rejects traversal or symlink escapes.
-func safeJoin(root, rel string) (string, error) {
-	clean := filepath.Clean(filepath.FromSlash(strings.TrimSpace(rel)))
-	if clean == "." || clean == "" || filepath.IsAbs(clean) || strings.HasPrefix(clean, "..") {
-		return "", fmt.Errorf("path escapes project root: %q", rel)
+// packGuidance returns the documents that teach the builder model company conventions.
+func (s *Server) packGuidance() ([]sourceDocument, error) {
+	documents := []sourceDocument{}
+	for _, pack := range s.packs {
+		for _, resource := range pack.Resources {
+			if resource.Kind != "builder-skill" {
+				continue
+			}
+			files, err := readPackFiles(pack, resource)
+			if err != nil {
+				return nil, err
+			}
+			for _, file := range files {
+				documents = append(documents, sourceDocument{Path: resource.ID + "/" + file.Path, Text: file.Text})
+			}
+		}
 	}
-	joined := filepath.Join(root, clean)
-	relCheck, err := filepath.Rel(root, joined)
-	if err != nil || strings.HasPrefix(relCheck, "..") {
-		return "", fmt.Errorf("path escapes project root: %q", rel)
+	return documents, nil
+}
+
+// readPackFiles reads the files of a resource in the order of their destination.
+func readPackFiles(pack *loadedPack, resource packResource) ([]sourceDocument, error) {
+	files := []sourceDocument{}
+	for destination, source := range resource.Files {
+		target, err := safeJoin(pack.Dir, source)
+		if err != nil {
+			return nil, err
+		}
+		raw, err := readBoundedRegularFile(target)
+		if err != nil {
+			return nil, fmt.Errorf("read %s from pack %s: %w", source, pack.Name, err)
+		}
+		files = append(files, sourceDocument{Path: destination, Text: string(raw)})
 	}
-	return joined, nil
+	slices.SortFunc(files, func(a, b sourceDocument) int { return strings.Compare(a.Path, b.Path) })
+	return files, nil
 }

@@ -1,0 +1,4 @@
+/** Custom evaluation metric {{.Name}}: returns a score from 0 to 1 for one answer. */
+export function score{{pascal .Name}}(expected: string, actual: string): number {
+  return expected === actual ? 1 : 0;
+}

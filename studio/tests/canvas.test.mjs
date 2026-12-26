@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {architectureNodes, resourcesForNode, Canvas, projectRoot, kindOf} from '../../internal/studio/assets/ui_packs/default/assets/canvas.js';
+import {architectureNodes, resourcesForNode, Canvas, projectRoot, kindOf, stepDepths} from '../../internal/studio/assets/ui_packs/default/assets/canvas.js';
 
 const project = {
   id:'sample', root:'agent.go', config:{name:'Sample'},
@@ -65,9 +65,20 @@ test('source ownership edges link each visible file to its category or folder',(
 test('explicit workflow topology still exposes executable nodes and original source paths',()=>{
   const canvas={positions:{},nodeSource:Canvas.prototype.nodeSource};
   const nodes=Canvas.prototype.workflowNodes.call(canvas,project);
-  assert.deepEqual(nodes.map(n=>n.id),['START','search']);
+  assert.deepEqual(nodes.map(n=>n.id),['START','search','END']);
   assert.equal(nodes[1].path,'tools/search.go');
   assert.equal(nodes.some(n=>n.group),false);
+});
+
+test('steps stand in the order in which they can run, and open the subagent behind them',()=>{
+  const nodes=['a','b','c','alone'].map(id=>({id,reference:id,kind:'agent'}));
+  const edges=[{source:'START',target:'a'},{source:'a',target:'c'},{source:'a',target:'b'},{source:'b',target:'c'},{source:'c',target:'END'}];
+  assert.deepEqual([...stepDepths(nodes,edges)],[['a',1],['b',2],['c',3],['alone',1]]);
+  // An invalid graph from outside Studio must not keep the canvas busy for ever.
+  assert.equal(stepDepths(nodes,[{source:'a',target:'b'},{source:'b',target:'a'}]).get('a'),4);
+  const subagent={files:['agent.py','subagents/b/agent.py'],ownership:{agents:[{name:'b',folder:'subagents/b/',path:'subagents/b/agent.py'}]}};
+  assert.equal(Canvas.prototype.nodeSource(subagent,nodes[1]),'subagents/b/agent.py');
+  assert.equal(Canvas.prototype.nodeSource(subagent,nodes[0]),'agent.py');
 });
 
 test('tool ownership follows nested agent scopes after a move instead of remaining on the root',()=>{

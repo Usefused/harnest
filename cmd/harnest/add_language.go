@@ -1,5 +1,4 @@
-// `harnest add tool|task|cron --lang go|ts|js`: scaffolds compiled units and
-// the agent's go.mod or package.json on first use.
+// Scaffolds tools, tasks and cron jobs in the project's language, with its go.mod or package.json on first use.
 
 package main
 
@@ -15,23 +14,23 @@ import (
 	"harnest.dev/harnest/internal/unitscaffold"
 )
 
-// unitLanguage describes one compiled language `harnest add --lang` supports.
+// unitLanguage describes one compiled language that a project can use.
 type unitLanguage struct {
 	Extension string
-	Template  string
-	Next      string
+	// Template is the ending of the unit templates. Go units render from renderNativeGoFolderUnitSource instead.
+	Template string
+	Next     string
 	// Manifests maps project files created on first use to their templates.
 	Manifests map[string]string
 }
 
 const nodeNext = "run `harnest units sync` and `npm install` once, then `harnest test .`; Node.js 18+ must be on PATH"
 
-// unitLanguages maps --lang values to their scaffolds. TypeScript and
-// JavaScript share templates written in the common subset of both.
+// unitLanguages maps the compiled project languages to their scaffolds. Python is absent because its units need no
+// build. TypeScript and JavaScript share templates written in the common subset of both.
 var unitLanguages = map[string]unitLanguage{
 	"go": {
-		Extension: ".go", Template: ".go.tmpl",
-		Next:      "run `harnest units sync` once for editor support, then `harnest test .`; Go 1.22+ must be on PATH",
+		Extension: ".go", Next: "run `harnest test .`; Go 1.22+ must be on PATH",
 		Manifests: map[string]string{"go.mod": "add/go.mod.tmpl"},
 	},
 	"ts": {
@@ -50,39 +49,30 @@ var unitSourceExtensions = []string{".py", ".go", ".ts", ".js", ".yaml", ".wasm"
 
 var packageNameUnsafe = regexp.MustCompile(`[^a-z0-9._-]+`)
 
-// supportsUnitLanguages reports whether a resource kind can use --lang.
-func supportsUnitLanguages(kind string) bool {
-	return kind == "tool" || kind == "task"
+// unitOptions carries the settings only cron templates read.
+type unitOptions struct {
+	Schedule              string
+	Dynamic, AgentManaged bool
 }
 
-// compiledLanguage resolves --lang; ok is false for Python, the default.
-func compiledLanguage(language string) (unitLanguage, bool, error) {
-	if language == "" || language == "python" {
-		return unitLanguage{}, false, nil
+// unitScaffold fills in the source, extension and next step of a tool, task or cron job for the project's language.
+func unitScaffold(scaffold agentResourceScaffold, language string, options unitOptions) agentResourceScaffold {
+	kind, template := scaffold.Kind, ".py.tmpl"
+	// Python keeps the scaffold's own next step and the default extension.
+	if chosen, compiled := unitLanguages[language]; compiled {
+		template = chosen.Template
+		scaffold.Extension = chosen.Extension
+		scaffold.Next = func(string) string { return chosen.Next }
 	}
-	chosen, known := unitLanguages[language]
-	if !known {
-		return unitLanguage{}, false, fmt.Errorf("--lang must be python, go, ts, or js, got %q", language)
+	scaffold.Source = func(name string) string {
+		if language == "go" {
+			return renderNativeGoFolderUnitSource(kind, name, options.Schedule)
+		}
+		return unitscaffold.Render("add/"+kind+template, map[string]any{
+			"Name": name, "Schedule": options.Schedule, "Dynamic": options.Dynamic, "AgentManaged": options.AgentManaged,
+		})
 	}
-	return chosen, true, nil
-}
-
-// scaffoldForLanguage swaps a Python scaffold for a compiled language's template.
-func scaffoldForLanguage(scaffold agentResourceScaffold, language string) (agentResourceScaffold, error) {
-	chosen, compiled, err := compiledLanguage(language)
-	if err != nil || !compiled {
-		return scaffold, err
-	}
-	kind := scaffold.Kind
-	scaffold.Extension = chosen.Extension
-	scaffold.Source = func(name string) string { return renderUnitTemplate(kind, chosen, name, "") }
-	scaffold.Next = func(string) string { return chosen.Next }
-	return scaffold, nil
-}
-
-// renderUnitTemplate fills one compiled-language template.
-func renderUnitTemplate(kind string, language unitLanguage, name, schedule string) string {
-	return unitscaffold.Render("add/"+kind+language.Template, map[string]any{"Name": name, "Schedule": schedule})
+	return scaffold
 }
 
 // addUnitResource creates the unit file and, for a language's first unit, its

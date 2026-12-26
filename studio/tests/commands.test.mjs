@@ -19,3 +19,8 @@ test("all SDK project previews preserve the selected language",()=>{
     assert.equal(initCommand(null,{directory:"/tmp",name:"example",language}),"harnest init /tmp/example --lang "+language);
   }
 });
+
+test('a company CLI creates agents without a language or profile',()=>{
+  const draft={directory:'/agents',name:'sales',language:'python',profile:'minimal'};
+  assert.equal(initCommand({command:['acme'],agent_pack:true},draft),'acme init /agents/sales');
+});

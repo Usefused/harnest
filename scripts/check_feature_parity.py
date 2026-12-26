@@ -38,7 +38,7 @@ def rows(text: str, section: str) -> list[list[str]]:
 
 def minimum(name: str) -> list[int]:
     """Require full portable behavior by default and keep project-specific limits explicit."""
-    # Standalone Studio still lacks workflow mutations and its separate sign-in callback.
+    # Standalone Studio needs an open project, and it cannot edit graphs that code computes.
     if name in STUDIO:
         return [1] * 3 + [0] * 3
     if name in EMBEDDED_ONLY:

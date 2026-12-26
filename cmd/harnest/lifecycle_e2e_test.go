@@ -268,7 +268,7 @@ func newE2EProject(t *testing.T, harnest, language string, edits map[string]stri
 	}
 	p.run(t, args...)
 	for _, tool := range []string{"lookup-order", "issue-refund"} {
-		p.run(t, "add", "tool", tool, "--lang", language, "--project", p.dir)
+		p.run(t, "add", "tool", tool, "--project", p.dir)
 	}
 	config := filepath.Join(p.dir, "config.yaml")
 	source := string(mustReadTestFile(t, config))

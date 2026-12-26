@@ -24,6 +24,10 @@ Studio, and polyglot unit SDKs.
 - Harnest Studio lives under `internal/studio/` with embedded Loop-native assets
   under `internal/studio/assets/`. Browser tests live under `studio/tests/` and
   run with `node --test studio/tests/*.test.mjs`.
+- Each part of Studio has its own file on both sides. `internal/studio/routes.go` lists
+  every address and the file that serves it. In the UI pack, `app.js` opens projects and
+  files, and each other screen is a module such as `capabilities.js`, `terminal.js` or
+  `builder.js`. A new module also needs an entry under `assets` in the pack's `pack.yaml`.
 
 ## Quality gates
 

@@ -42,9 +42,9 @@ An optional `ca_bundle: certificates/company-ca.pem` snapshots trusted PEM certi
 
 ## Project resources
 
-`resources` entries use `id`, `kind`, `title`, and a `files` mapping from **destination in the agent** to **source in the `studio/` folder**. Supported kinds are `component`, `extension`, `agent-skill`, `builder-skill`, `profile`, `service`, and `bundle`.
+`resources` entries use `id`, `kind`, `title`, and a `files` mapping from **destination in the agent** to **source in the `studio/` folder**. Supported kinds are `component`, `extension`, `agent-skill`, `builder-skill`, `profile`, `service`, `template`, and `bundle`.
 
-- Teams create agents with `acme init`, so a setup needs no agent template.
+- Teams create agents with `acme init`. A `template` resource creates an ordinary agent instead, which is not made from the pack.
 - An agent made from a pack cannot have extensions or lifecycle hooks, or files that the pack already has.
 - Profiles alone use `config` overlays for agent `config.yaml`; they do not configure Studio's builder.
 - Bundles use `includes` instead of `files` or `config`.
@@ -53,6 +53,6 @@ An optional `ca_bundle: certificates/company-ca.pem` snapshots trusted PEM certi
 
 ## Recover
 
-Screens that run JavaScript, and stylesheets, load for the author only with `--trust-ui`. A company CLI trusts its own.
+Screens that run JavaScript, stylesheets and `builder` settings work for the author only with `--trust-ui`. A company CLI trusts its own.
 
 When the setup has a mistake, `harnest studio` prints it and starts without the setup. In the browser, `?safe-ui=1` (the "Restore default UI" link) keeps the company's resources and builder settings and restores the built-in screens.

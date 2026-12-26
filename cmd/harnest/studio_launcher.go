@@ -3,8 +3,10 @@ package main
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/spf13/cobra"
 
@@ -25,6 +27,10 @@ func (a *application) newStudioCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			guides, err := fs.Sub(authoringSkill, "authoring_skill")
+			if err != nil {
+				return err
+			}
 			srv, err := studio.New(studio.Config{
 				Workspace:  directory,
 				Port:       port,
@@ -33,6 +39,8 @@ func (a *application) newStudioCommand() *cobra.Command {
 				Setup:      a.studioSetup(command, directory, trustUI),
 				Stdout:     command.OutOrStdout(),
 				Stderr:     command.ErrOrStderr(),
+				Guides:     guides,
+				Samples:    studioSamples,
 			})
 			if err != nil {
 				return err
@@ -44,9 +52,28 @@ func (a *application) newStudioCommand() *cobra.Command {
 	command.Flags().IntVar(&port, "port", 1940, "local Studio port (1024-65535)")
 	// A company CLI brings its own screens and trusts them.
 	if a.embeddedPack == nil {
-		command.Flags().BoolVar(&trustUI, "trust-ui", false, "let the screens of the pack agent in this workspace run JavaScript with full access to Studio")
+		command.Flags().BoolVar(&trustUI, "trust-ui", false, "use the JavaScript, stylesheets and AI builder settings of the pack agent in this workspace")
 	}
 	return command
+}
+
+// studioSamples returns a project's language and the files that `harnest add` would create in it.
+func studioSamples(project string) (string, map[string]string) {
+	language, samples := projectLanguage(project), map[string]string{}
+	scaffolds := append(agentResourceScaffolds(), agentResourceScaffold{Kind: "cron", Directory: "cron"})
+	for _, scaffold := range scaffolds {
+		// Only tools, tasks and cron jobs have the same shape in every language.
+		if !slices.Contains([]string{"tool", "task", "cron"}, scaffold.Kind) {
+			continue
+		}
+		unit := unitScaffold(scaffold, language, unitOptions{Schedule: "0 9 * * *"})
+		extension := unit.Extension
+		if extension == "" {
+			extension = ".py"
+		}
+		samples[scaffold.Directory+"/sample"+extension] = unit.Source("sample")
+	}
+	return language, samples
 }
 
 // studioWorkspace validates workspace directory and port before starting Studio.

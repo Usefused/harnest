@@ -1,195 +1,176 @@
-// Implements native Go MCP connection planning and declarative mcp/<name>.yaml writing for Studio.
+// Connects Studio to Fused: sign-in, its callback, and the discovery of servers and services.
 package studio
 
 import (
-	"fmt"
+	"context"
 	"net/http"
 	"net/url"
-	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+
+	"harnest.dev/harnest/internal/goruntime/connectors"
 )
 
-type mcpReview struct {
-	Project string
-	Files   []proposedFile
+const (
+	fusedCallbackPath = "/fused/oauth/callback"
+	fusedPageSize     = 50
+	maxFusedOffset    = 10000
+)
+
+// fusedClient is the part of the Fused client that Studio uses. Tests replace it.
+type fusedClient interface {
+	EngineURL() string
+	Connected(session string) bool
+	Authorize(ctx context.Context, callback, session string) (string, error)
+	Complete(ctx context.Context, code, state, callback, session string) error
+	Disconnect(session string)
+	Servers(ctx context.Context, session string, limit, offset int) ([]connectors.Server, int, error)
+	Services(ctx context.Context, session string) ([]connectors.Service, error)
+	Operations(ctx context.Context, session, serviceID, version string) ([]connectors.Operation, error)
+	Endpoint(page []connectors.Server, name, version string) (string, error)
+	Deploy(ctx context.Context, session string, config map[string]any, ownerTeam string) (string, error)
+	IssueToken(ctx context.Context, session, server, label string) (string, error)
 }
 
-type mcpManager struct {
-	mu        sync.Mutex
-	connected bool
-	engineURL string
-	reviews   map[string]mcpReview
+// fusedConnection is the one sign-in of this Studio. Studio has one user, so it needs one session.
+type fusedConnection struct {
+	mu      sync.Mutex
+	client  fusedClient
+	session string
+	connect func(engineURL string) fusedClient
 }
 
-// newMCPManager initializes a disconnected local MCP planning manager.
-func newMCPManager() mcpManager {
-	return mcpManager{reviews: map[string]mcpReview{}}
-}
-
-// handleMCPStatus reports whether a Fused Engine connection is active.
-func (s *Server) handleMCPStatus(w http.ResponseWriter, _ *http.Request) {
-	s.mcpState.mu.Lock()
-	connected, engineURL := s.mcpState.connected, s.mcpState.engineURL
-	s.mcpState.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"connected": connected, "engine_url": engineURL})
-}
-
-// handleMCPConnect stores a validated Fused Engine URL for sign-in continuation.
-func (s *Server) handleMCPConnect(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		EngineURL string `json:"engine_url"`
-	}
-	if err := decodeJSONBody(r, &body); err != nil {
-		writeDetailError(w, http.StatusUnprocessableEntity, err.Error())
-		return
-	}
-	parsed, err := url.ParseRequestURI(strings.TrimSpace(body.EngineURL))
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		writeDetailError(w, http.StatusBadRequest, "Enter a valid HTTP or HTTPS Fused Engine URL")
-		return
-	}
-	s.mcpState.mu.Lock()
-	s.mcpState.engineURL = strings.TrimRight(body.EngineURL, "/")
-	s.mcpState.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"url": s.mcpState.engineURL})
-}
-
-// handleMCPCallback acknowledges an OAuth callback cleanly when invoked locally.
-func (s *Server) handleMCPCallback(w http.ResponseWriter, _ *http.Request) {
-	writeDetailError(w, http.StatusBadRequest, "No pending Fused OAuth sign-in flow.")
-}
-
-// handleMCPDisconnect clears the active Fused Engine connection state.
-func (s *Server) handleMCPDisconnect(w http.ResponseWriter, _ *http.Request) {
-	s.mcpState.mu.Lock()
-	s.mcpState.connected = false
-	s.mcpState.engineURL = ""
-	s.mcpState.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"connected": false})
-}
-
-// handleMCPDiscover returns discovered servers/services or reports disconnected state cleanly.
-func (s *Server) handleMCPDiscover(w http.ResponseWriter, _ *http.Request) {
-	s.mcpState.mu.Lock()
-	connected := s.mcpState.connected
-	s.mcpState.mu.Unlock()
-	if !connected {
-		writeDetailError(w, http.StatusBadRequest, "Connect Fused Engine before discovering managed MCP servers.")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": []any{}, "total": 0})
-}
-
-// handleMCPPlan creates a reviewable declarative mcp/<resource>.yaml proposal for HTTP MCP endpoints.
-func (s *Server) handleMCPPlan(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Project  string `json:"project"`
-		Resource string `json:"resource"`
-		Owner    string `json:"owner"`
-		Kind     string `json:"kind"`
-		URL      string `json:"url"`
-		Bearer   string `json:"bearer"`
-	}
-	if err := decodeJSONBody(r, &body); err != nil {
-		writeDetailError(w, http.StatusUnprocessableEntity, err.Error())
-		return
-	}
-	if body.Kind != "http" {
-		writeDetailError(w, http.StatusBadRequest, "Only direct HTTP MCP planning is available without a connected Fused Engine.")
-		return
-	}
-	rootDir, err := s.resolveProjectDir(body.Project)
+// newFusedConnection uses the Engine from the environment until the user enters another one.
+func newFusedConnection() (*fusedConnection, error) {
+	session, err := randomHex(16)
 	if err != nil {
-		writeDetailError(w, http.StatusBadRequest, err.Error())
-		return
+		return nil, err
 	}
-	reviewToken, proposal, err := s.buildHTTPMCPProposal(rootDir, body.Project, body.Resource, body.Owner, body.URL, body.Bearer != "")
+	connect := func(engineURL string) fusedClient { return connectors.NewClient(engineURL, nil) }
+	return &fusedConnection{client: connect(""), session: session, connect: connect}, nil
+}
+
+// current returns the client and its session.
+func (f *fusedConnection) current() (fusedClient, string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.client, f.session
+}
+
+// connected reports whether Studio is signed in.
+func (f *fusedConnection) connected() bool {
+	client, session := f.current()
+	return client.Connected(session)
+}
+
+// use selects an Engine and forgets the previous one.
+func (f *fusedConnection) use(engineURL string) (fusedClient, string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.client.EngineURL() != engineURL {
+		f.client = f.connect(engineURL)
+	}
+	return f.client, f.session
+}
+
+// fusedFailure hides the original error, because it can repeat credentials from the request.
+func fusedFailure(action string) error {
+	return upstream("Fused could not %s. Check the Engine address, your access to the workspace, and the connection.", action)
+}
+
+// fusedStatus returns the Engine address and whether Studio is signed in.
+func (s *Server) fusedStatus(*http.Request) (any, error) {
+	client, session := s.fused.current()
+	return map[string]any{"engine_url": client.EngineURL(), "connected": client.Connected(session)}, nil
+}
+
+type fusedEngine struct {
+	EngineURL string `json:"engine_url"`
+}
+
+// connectFused starts a sign-in and returns the page that the browser opens.
+func (s *Server) connectFused(r *http.Request, body fusedEngine) (any, error) {
+	engine := strings.TrimRight(strings.TrimSpace(body.EngineURL), "/")
+	parsed, err := url.Parse(engine)
+	if err != nil || checkEndpoint(engine) != nil || parsed.Path != "" {
+		return nil, invalid("Enter the address of your Fused Engine without a path.")
+	}
+	if parsed.Scheme != "https" && !isLoopbackHost(parsed.Hostname()) {
+		return nil, invalid("Use https for a Fused Engine on another computer.")
+	}
+	client, session := s.fused.use(engine)
+	page, err := client.Authorize(r.Context(), fusedCallback(r), session)
 	if err != nil {
-		writeDetailError(w, http.StatusBadRequest, err.Error())
-		return
+		return nil, fusedFailure("start the sign-in")
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"mcp_review": reviewToken,
-		"connection": proposal.connection,
-		"files":      proposal.files,
+	return map[string]any{"url": page}, nil
+}
+
+// fusedCallback is the address the Engine sends the browser back to.
+func fusedCallback(r *http.Request) string {
+	return requestScheme(r) + "://" + r.Host + fusedCallbackPath
+}
+
+// finishFusedSignIn accepts only the one-time state of a sign-in that this Studio started.
+func (s *Server) finishFusedSignIn(w http.ResponseWriter, r *http.Request) {
+	client, session := s.fused.current()
+	code, state := r.URL.Query().Get("code"), r.URL.Query().Get("state")
+	status, page := http.StatusOK, "<h1>Connected to Fused</h1><p>Close this tab and go back to Studio.</p>"
+	if code == "" || state == "" || client.Complete(r.Context(), code, state, fusedCallback(r), session) != nil {
+		status, page = http.StatusBadRequest, "<h1>The sign-in did not finish</h1><p>Go back to Studio and connect to Fused again.</p>"
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte("<!doctype html><title>Harnest Studio</title>" + page))
+}
+
+// disconnectFused forgets the sign-in. Tokens of saved connections keep working.
+func (s *Server) disconnectFused(*http.Request) (any, error) {
+	client, session := s.fused.current()
+	client.Disconnect(session)
+	return map[string]any{"connected": false}, nil
+}
+
+// discoveryQuery is the complete list of things that can be read from Fused.
+type discoveryQuery struct {
+	Action    string `json:"action"`
+	ServiceID string `json:"service_id"`
+	Version   string `json:"version"`
+	Offset    int    `json:"offset"`
+}
+
+// discoverFused answers the lists in the browser.
+func (s *Server) discoverFused(r *http.Request) (any, error) {
+	values := r.URL.Query()
+	offset, _ := strconv.Atoi(values.Get("offset"))
+	return s.fused.discover(r.Context(), discoveryQuery{
+		Action: values.Get("action"), ServiceID: values.Get("service_id"), Version: values.Get("version"), Offset: offset,
 	})
 }
 
-type mcpProposal struct {
-	connection map[string]any
-	files      []proposedFile
-}
-
-// buildHTTPMCPProposal constructs the YAML file preview and stores a one-shot review token.
-func (s *Server) buildHTTPMCPProposal(
-	rootDir, project, resource, owner, rawURL string, hasBearer bool,
-) (string, mcpProposal, error) {
-	parsed, err := url.ParseRequestURI(strings.TrimSpace(rawURL))
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return "", mcpProposal{}, fmt.Errorf("invalid MCP HTTP URL")
+// discover reads servers, services or operations. Build with AI uses it as well, if the user allows it.
+func (f *fusedConnection) discover(ctx context.Context, query discoveryQuery) (any, error) {
+	client, session := f.current()
+	if !client.Connected(session) {
+		return nil, conflict("Connect to Fused first.")
 	}
-	name := strings.ReplaceAll(strings.TrimSpace(resource), "-", "_")
-	if !componentNamePattern.MatchString(name) {
-		return "", mcpProposal{}, fmt.Errorf("invalid MCP resource name %q", resource)
+	var items any
+	var err error
+	total := 0
+	switch query.Action {
+	case "servers":
+		items, total, err = client.Servers(ctx, session, fusedPageSize, min(max(query.Offset, 0), maxFusedOffset))
+	case "services":
+		items, err = client.Services(ctx, session)
+	case "operations":
+		items, err = client.Operations(ctx, session, query.ServiceID, query.Version)
+	default:
+		return nil, invalid("Choose servers, services or operations.")
 	}
-	rel := mcpYAMLPath(owner, name)
-	var vars []string
-	content := fmt.Sprintf("transport: streamable_http\nurl: %s\n", strings.TrimSpace(rawURL))
-	if hasBearer {
-		envName := strings.ToUpper(name) + "_MCP_TOKEN"
-		vars = append(vars, envName)
-		content += fmt.Sprintf("headersEnv:\n  Authorization: \"Bearer ${%s}\"\n", envName)
-	}
-	content += "allowTools: []\ndenyTools: []\n"
-	before, rev := readExistingRevision(rootDir, rel)
-	files := []proposedFile{{Path: rel, Before: before, Text: content, Revision: rev}}
-	token, err := randomHex(12)
 	if err != nil {
-		return "", mcpProposal{}, err
+		return nil, fusedFailure("list its " + query.Action)
 	}
-	s.mcpState.mu.Lock()
-	s.mcpState.reviews[token] = mcpReview{Project: project, Files: files}
-	s.mcpState.mu.Unlock()
-	conn := map[string]any{"owner": owner, "kind": "http", "name": name, "url": rawURL, "credential_variables": vars}
-	return token, mcpProposal{connection: conn, files: files}, nil
-}
-
-// mcpYAMLPath places mcp/<name>.yaml beside the owning root or folder subagent.
-func mcpYAMLPath(owner, name string) string {
-	if strings.HasPrefix(owner, "subagents/") {
-		return filepath.ToSlash(filepath.Dir(owner)) + "/mcp/" + name + ".yaml"
-	}
-	return "mcp/" + name + ".yaml"
-}
-
-// handleMCPApply writes a previously reviewed MCP configuration proposal atomically.
-func (s *Server) handleMCPApply(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Review string `json:"review"`
-	}
-	if err := decodeJSONBody(r, &body); err != nil {
-		writeDetailError(w, http.StatusUnprocessableEntity, err.Error())
-		return
-	}
-	s.mcpState.mu.Lock()
-	rev, ok := s.mcpState.reviews[body.Review]
-	delete(s.mcpState.reviews, body.Review)
-	s.mcpState.mu.Unlock()
-	if !ok {
-		writeDetailError(w, http.StatusNotFound, "MCP review token expired or unknown")
-		return
-	}
-	rootDir, err := s.resolveProjectDir(rev.Project)
-	if err != nil {
-		writeDetailError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	for _, f := range rev.Files {
-		if err := writeCheckedFile(rootDir, f.Path, f.Text, f.Revision); err != nil {
-			writeDetailError(w, http.StatusConflict, err.Error())
-			return
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"applied": len(rev.Files)})
+	return map[string]any{"items": items, "total": total}, nil
 }

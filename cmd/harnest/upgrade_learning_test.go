@@ -122,13 +122,13 @@ func TestInitWritesBackgroundFiles(t *testing.T) {
 // TestMinimalInitCanAddThemLater covers --minimal, and adding the same file to an existing project.
 func TestMinimalInitCanAddThemLater(t *testing.T) {
 	minimal := filepath.Join(t.TempDir(), "agent")
-	if _, _, err := executeForTest(t, defaultSystem(), "init", minimal, "--minimal"); err != nil {
+	if _, _, err := executeForTest(t, defaultSystem(), "init", minimal, "--lang", "python", "--minimal"); err != nil {
 		t.Fatal(err)
 	}
 	if fileExists(filepath.Join(minimal, "go.mod")) || fileExists(filepath.Join(minimal, "lifecycle")) {
 		t.Error("--minimal must stay free of background files")
 	}
-	if _, _, err := executeForTest(t, defaultSystem(), "add", "lifecycle", "skills_improvement", "--project", minimal, "--lang", "python"); err != nil {
+	if _, _, err := executeForTest(t, defaultSystem(), "add", "lifecycle", "skills_improvement", "--project", minimal); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(readProjectFile(minimal, "lifecycle/skills_improvement.py"), "register_skills_improvement") {

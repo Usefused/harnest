@@ -632,7 +632,7 @@ func (r *Registry) registerGraphResources(g *Graph) error {
 			r.RegisterTool(item)
 		case *RemoteAgent:
 			r.RegisterTool(item.AsNode())
-		case JoinNodeDef, *JoinNodeDef:
+		case JoinNodeDef, *JoinNodeDef, string:
 		default:
 			return fmt.Errorf("harnest: graph %q node %q has unsupported type %T", g.Name(), nodeID, node)
 		}
@@ -939,6 +939,9 @@ func (r *Registry) lowerSingleGraphNode(doc *IRDocument, nodeID string, rawNode 
 		return IRGraphNodeSpec{Kind: "unit", Ref: String(item.Name())}, nil
 	case JoinNodeDef, *JoinNodeDef:
 		return IRGraphNodeSpec{Kind: "join"}, nil
+	case string:
+		// A name refers to an agent outside this file, such as one in subagents/.
+		return IRGraphNodeSpec{Kind: "agent", Ref: String(strings.TrimSpace(item))}, nil
 	default:
 		return IRGraphNodeSpec{}, fmt.Errorf("harnest: unsupported graph node %q of type %T", nodeID, rawNode)
 	}

@@ -8,16 +8,37 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/spf13/cobra"
+
+	"harnest.dev/harnest/internal/unitscaffold"
 )
+
+// addCustomEval writes a scorer to lib/ in the project's language, with the manifest its import needs.
+func addCustomEval(command *cobra.Command, project, requested string) error {
+	path, _, err := addUnitResource(command.OutOrStdout(), project, requested, customEvalScaffold(projectLanguage(project)))
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(command.OutOrStdout(), "Added eval %q at %s\n", requested, path)
+	fmt.Fprintln(command.OutOrStdout(), "Next: implement the scorer and call it from Judge in lifecycle/evals_improvement, which scores live runs and `harnest test --evals`. "+
+		"If that file is missing, run `harnest add lifecycle evals_improvement`.")
+	return nil
+}
+
+// customEvalScaffold selects the scorer template of one language.
+func customEvalScaffold(language string) agentResourceScaffold {
+	extension := lifecycleExtension(language)
+	return agentResourceScaffold{
+		Kind: "eval", Directory: "lib", Extension: extension,
+		Source: func(name string) string {
+			return unitscaffold.Render("add/eval"+extension+".tmpl", map[string]any{"Name": name})
+		},
+	}
+}
 
 // addEvalResource applies the same root, naming, and no-overwrite rules as other resources.
 func addEvalResource(project, requested string, choice evalScaffold, scoped bool) (string, error) {
-	if choice.ID == "custom" {
-		path, _, err := addAgentResource(project, requested, agentResourceScaffold{
-			Kind: "eval", Directory: "lib", Extension: ".go", Source: customEvalSource,
-		})
-		return path, err
-	}
 	root, err := validatedAgentProject(project)
 	if err != nil {
 		return "", err
@@ -159,21 +180,6 @@ func publishEvalConfig(path string, previous, updated []byte) error {
 		return err
 	}
 	return replaceRegularFileMode(path, updated, info.Mode().Perm())
-}
-
-// customEvalSource emits a Go-native custom eval scorer stub.
-func customEvalSource(name string) string {
-	return fmt.Sprintf(`// Custom evaluation metric %s for this Fused Harnest bundle.
-package lib
-
-// Score%s returns a score in [0, 1] for one evaluated response.
-func Score%s(expected, actual string) float64 {
-	if expected == actual {
-		return 1.0
-	}
-	return 0.0
-}
-`, name, snakeToGoIdent(name), snakeToGoIdent(name))
 }
 
 // evalSetSource chooses evidence appropriate to static, multi-turn, or simulated metrics.
