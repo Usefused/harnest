@@ -48,12 +48,12 @@ func (a *application) newUpgradeCommand() *cobra.Command {
 				return nil
 			}
 			if len(activePacks) == 0 {
-				return fmt.Errorf("nothing to upgrade: the project layout is current and no packs were supplied; pass --pack PATH to upgrade a pack")
+				return fmt.Errorf("nothing to upgrade: the project layout is current; pass --governance PATH to attach or migrate a governance folder")
 			}
 			return a.runPackUpgrades(command, absDir, activePacks, opts, dryRun)
 		},
 	}
-	command.Flags().StringSliceVar(&packs, "pack", nil, "pack directory providing pack.go migrations (repeatable)")
+	command.Flags().StringSliceVar(&packs, "governance", nil, "governance folder to attach or migrate (repeatable)")
 	command.Flags().StringArrayVar(&rawOptions, "option", nil, "pack option override in key=value form (repeatable)")
 	command.Flags().BoolVar(&dryRun, "dry-run", false, "preview planned changes without writing files")
 	return command

@@ -22,7 +22,7 @@ func (a *application) newSidecarCommand() *cobra.Command {
 		Args:   cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			resolvedPacks, err := resolvePackFolders(packs)
-			// Fail closed if any explicit --pack folder is missing pack.yaml.
+			// Fail closed if any explicit --governance folder is missing pack.yaml.
 			if err != nil {
 				return err
 			}
@@ -40,7 +40,7 @@ func (a *application) newSidecarCommand() *cobra.Command {
 			return srv.Serve(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout())
 		},
 	}
-	command.Flags().StringSliceVar(&packs, "pack", nil, "pack directory providing non-relaxable governance rules and hooks (repeatable)")
+	command.Flags().StringSliceVar(&packs, "governance", nil, "folder with company rules and hooks that the agent cannot relax (repeatable)")
 	command.Flags().StringVar(&cwd, "cwd", "", "base working directory for sidecar operations (defaults to current directory)")
 	return command
 }

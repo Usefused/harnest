@@ -154,11 +154,11 @@ class SidecarClient:
         self._stderr_tail = []
 
     async def _spawn_process(self) -> None:
-        """Launch `<binary> sidecar [--pack ...]` with isolated pipes so user stdout never corrupts framing."""
+        """Launch `<binary> sidecar [--governance ...]` with isolated pipes so user stdout never corrupts framing."""
         bin_path = resolve_sidecar_binary(self._explicit_binary)
         args = ["sidecar"]
         for p in self._packs:
-            args.extend(["--pack", p])
+            args.extend(["--governance", p])
         if self._cwd:
             args.extend(["--cwd", self._cwd])
         proc_env = dict(os.environ)

@@ -45,7 +45,7 @@ func (a *application) newRunCommand() *cobra.Command {
 	}
 	command.Flags().StringVar(&session, "session", "", "persistent session identifier")
 	command.Flags().StringVar(&output, "output", "text", "output format: text, json, or ndjson")
-	command.Flags().StringSliceVar(&packs, "pack", nil, "pack directory providing non-relaxable governance rules and hooks (repeatable)")
+	command.Flags().StringSliceVar(&packs, "governance", nil, "folder with company rules and hooks that the agent cannot relax (repeatable)")
 	return command
 }
 

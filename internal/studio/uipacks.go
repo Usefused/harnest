@@ -97,7 +97,7 @@ type loadedPack struct {
 	Governance *governance.Summary
 }
 
-// loadPacksAndUI loads the embedded fused-studio default UI pack plus any configured --pack folders.
+// loadPacksAndUI loads the embedded fused-studio default UI pack plus any configured --ui-pack folders.
 func (s *Server) loadPacksAndUI() error {
 	defFS, err := defaultUIPackFS()
 	if err != nil {
@@ -122,7 +122,7 @@ func (s *Server) loadPacksAndUI() error {
 	return nil
 }
 
-// attachExternalPack validates one --pack directory and registers its UI and resources.
+// attachExternalPack validates one --ui-pack directory and registers its UI and resources.
 func (s *Server) attachExternalPack(dir string, trusted, seen map[string]bool) error {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -139,7 +139,7 @@ func (s *Server) attachExternalPack(dir string, trusted, seen map[string]bool) e
 	if mf.APIVersion != "harnest.dev/pack/v1" || strings.TrimSpace(mf.Name) == "" {
 		return fmt.Errorf("pack %s requires apiVersion harnest.dev/pack/v1 and name", abs)
 	}
-	// Reject duplicate pack identities across default and --pack flags.
+	// Reject duplicate pack identities across default and --ui-pack flags.
 	if seen[mf.Name] {
 		return fmt.Errorf("duplicate pack name %q", mf.Name)
 	}

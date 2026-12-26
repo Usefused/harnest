@@ -49,7 +49,7 @@ var bundledCodingAgentSkills = []bundledCodingAgentSkill{
 	{name: studioUISkillName, root: "authoring_skill/" + studioUISkillName},
 }
 
-// effectiveCodingAgentSkills merges Harnest's built-ins with embedded and explicit --pack skills.
+// effectiveCodingAgentSkills merges Harnest's built-ins with embedded and explicit --governance skills.
 func (a *application) effectiveCodingAgentSkills(extraPacks ...string) []bundledCodingAgentSkill {
 	skills := make([]bundledCodingAgentSkill, 0, len(bundledCodingAgentSkills))
 	for _, skill := range bundledCodingAgentSkills {
@@ -72,7 +72,7 @@ func (a *application) effectiveCodingAgentSkills(extraPacks ...string) []bundled
 	return skills
 }
 
-// mergeDiskPackSkills appends coding-IDE skills declared in pack.yaml or pack.go for an explicit --pack directory.
+// mergeDiskPackSkills appends coding-IDE skills declared in pack.yaml or pack.go for an explicit --governance directory.
 func mergeDiskPackSkills(skills []bundledCodingAgentSkill, packDir string) []bundledCodingAgentSkill {
 	loaded, err := governance.LoadPack(packDir)
 	if err != nil {
@@ -374,7 +374,7 @@ func (a *application) newSkillsShowCommand() *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().StringSliceVar(&packs, "pack", nil, "pack directory contributing coding-agent skills (repeatable)")
+	cmd.Flags().StringSliceVar(&packs, "governance", nil, "governance folder that contributes coding-agent skills (repeatable)")
 	return cmd
 }
 
@@ -443,7 +443,7 @@ func (a *application) newSkillsInstallCommand() *cobra.Command {
 		false,
 		"replace existing installed Harnest coding-agent skills",
 	)
-	command.Flags().StringSliceVar(&packs, "pack", nil, "pack directory contributing coding-agent skills (repeatable)")
+	command.Flags().StringSliceVar(&packs, "governance", nil, "governance folder that contributes coding-agent skills (repeatable)")
 	return command
 }
 

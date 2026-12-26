@@ -35,8 +35,8 @@ func initMinimalAgent(t *testing.T, sys system, flags ...string) string {
 // attachPack applies a pack folder to an existing agent.
 func attachPack(t *testing.T, sys system, agent, pack string) {
 	t.Helper()
-	if _, _, err := executeForTest(t, sys, "upgrade", agent, "--pack", pack); err != nil {
-		t.Fatalf("upgrade --pack failed: %v", err)
+	if _, _, err := executeForTest(t, sys, "upgrade", agent, "--governance", pack); err != nil {
+		t.Fatalf("upgrade --governance failed: %v", err)
 	}
 }
 
@@ -66,7 +66,7 @@ func TestAgentCannotBuildWithoutItsPack(t *testing.T) {
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
 		t.Fatalf("refused compile created %s", out)
 	}
-	if _, _, err := executeForTest(t, sys, "compile", agent, "--output", out, "--pack", pack); err != nil {
+	if _, _, err := executeForTest(t, sys, "compile", agent, "--output", out, "--governance", pack); err != nil {
 		t.Fatalf("compile with the pack failed: %v", err)
 	}
 	ir, err := os.ReadFile(filepath.Join(out, "agent-ir.json"))
@@ -75,14 +75,14 @@ func TestAgentCannotBuildWithoutItsPack(t *testing.T) {
 	}
 }
 
-// TestDifferentPackDoesNotSatisfyLock proves that any --pack is not enough; it must be the named one.
+// TestDifferentPackDoesNotSatisfyLock proves that any --governance is not enough; it must be the named one.
 func TestDifferentPackDoesNotSatisfyLock(t *testing.T) {
 	sys := defaultSystem()
 	agent := initMinimalAgent(t, sys)
 	attachPack(t, sys, agent, writeGovernedPack(t))
 	other := filepath.Join(t.TempDir(), "other")
 	writePackFixtureFile(t, filepath.Join(other, "pack.yaml"), strings.Replace(governedPackYAML, "name: acme", "name: other", 1))
-	assertNeedsPack(t, sys, "compile", agent, "--output", filepath.Join(t.TempDir(), "out"), "--pack", other)
+	assertNeedsPack(t, sys, "compile", agent, "--output", filepath.Join(t.TempDir(), "out"), "--governance", other)
 }
 
 // TestPackWithoutRulesIsNotRecorded keeps packs that never change the agent, such as a Studio theme, optional.
@@ -101,14 +101,14 @@ func TestUpgradeRecordsGovernancePackOnce(t *testing.T) {
 	pack := writeGovernedPack(t)
 	sys := defaultSystem()
 	agent := initMinimalAgent(t, sys)
-	out, _, err := executeForTest(t, sys, "upgrade", agent, "--pack", pack, "--dry-run")
+	out, _, err := executeForTest(t, sys, "upgrade", agent, "--governance", pack, "--dry-run")
 	if err != nil || !strings.Contains(out, "Would record pack acme 1.2.0") {
 		t.Fatalf("dry run: err=%v out=%q", err, out)
 	}
 	if _, err := os.Stat(filepath.Join(agent, packengine.LockFilename)); !os.IsNotExist(err) {
 		t.Fatal("dry run wrote the lock")
 	}
-	out, _, err = executeForTest(t, sys, "upgrade", agent, "--pack", pack)
+	out, _, err = executeForTest(t, sys, "upgrade", agent, "--governance", pack)
 	if err != nil || !strings.Contains(out, "Recorded pack acme 1.2.0") {
 		t.Fatalf("upgrade: err=%v out=%q", err, out)
 	}
@@ -129,7 +129,7 @@ var Pack = hpack.New(hpack.Config{SchemaVersion: 3}).Initialize(func(ctx *hpack.
 	return hpack.Plan(ctx.Files().WriteText("TEAM.md", "acme\n", hpack.Managed)), nil
 })
 `)
-	if _, _, err := executeForTest(t, sys, "upgrade", agent, "--pack", pack); err != nil {
+	if _, _, err := executeForTest(t, sys, "upgrade", agent, "--governance", pack); err != nil {
 		t.Fatalf("upgrade failed: %v", err)
 	}
 	if data, err := os.ReadFile(filepath.Join(agent, "TEAM.md")); err != nil || string(data) != "acme\n" {

@@ -20,6 +20,8 @@ const (
 	ManifestFile = "harnest-pack-binary.json"
 	// OriginalIRFile holds the compiled original agent of a CLI compiled from `pack: true`.
 	OriginalIRFile = "original-ir.json"
+	// GoAppFile holds the original's compiled Go code, so teams do not need Go.
+	GoAppFile = "agent-app"
 )
 
 var (
@@ -203,6 +205,15 @@ func validateExtensionEntries(extensions []ExtensionEntry) error {
 // AgentDir returns the materialized original agent of a CLI compiled from `pack: true`.
 func (l *LoadedPack) AgentDir() string {
 	return filepath.Join(l.Root, "agent")
+}
+
+// GoApp returns the original's Go code as a finished program, or an empty path when it has none.
+func (l *LoadedPack) GoApp() string {
+	path := filepath.Join(l.Root, GoAppFile)
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	return path
 }
 
 // OriginalIR returns the compiled original, which every agent made from it is compared with.

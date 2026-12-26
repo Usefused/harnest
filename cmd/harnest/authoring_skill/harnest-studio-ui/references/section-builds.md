@@ -35,7 +35,7 @@ npm run build
 npm run check
 harnest pack validate .
 mkdir -p /tmp/harnest-tailwind-agents
-harnest studio --workspace /tmp/harnest-tailwind-agents --pack .
+harnest studio --workspace /tmp/harnest-tailwind-agents --ui-pack .
 ```
 
 Use an appropriate isolated test directory. Do not combine the Blueprint welcome replacement with this example: both claim the same target. Do not launch in safe UI mode when verifying a custom view. Browser refresh does not replace a running process's snapshot.

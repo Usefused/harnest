@@ -105,7 +105,7 @@ The shell also publishes `jobs` snapshots and provides `studio.editor.isDirty`, 
 
 ```sh
 harnest pack validate ./team-ui
-harnest studio --workspace ./agents --pack ./team-ui
+harnest studio --workspace ./agents --ui-pack ./team-ui
 ```
 
 Validation inspects declarations without executing modules. Add the trust flag only for authorized module packs. Use an empty existing workspace to test welcome. Test `?safe-ui=1` to restore bundled UI while preserving backend pack configuration; `--safe-ui` excludes every external pack and its builder/resource settings. Public reference: https://usefused.com/docs/harnest/studio/mods

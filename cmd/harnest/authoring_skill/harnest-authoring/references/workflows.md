@@ -31,7 +31,7 @@ harnest doctor
 or updating unit manifests or dependencies. Use `harnest upgrade` to apply
 `pack.go` schema migrations safely (tracked in `harnest-packs.lock`),
 `harnest pack` to initialize/validate/build/run company packs, and
-`harnest skills show|install --pack <dir>` to manage pack coding skills.
+`harnest skills show|install --governance <dir>` to manage pack coding skills.
 
 ### Share one agent as a company CLI
 

@@ -23,7 +23,7 @@ type packCompileOptions struct {
 
 // validate rejects flags that describe a runnable agent.
 func (o packCompileOptions) validate() error {
-	for flag, set := range map[string]bool{"--format": o.format != "", "--entrypoint": o.entrypoint != "", "--pack": len(o.packs) > 0} {
+	for flag, set := range map[string]bool{"--format": o.format != "", "--entrypoint": o.entrypoint != "", "--governance": len(o.packs) > 0} {
 		if set {
 			return fmt.Errorf("%s cannot be used here: config.yaml has pack: true, so this agent compiles to a company CLI", flag)
 		}
@@ -65,18 +65,21 @@ func (a *application) compilePackAgent(command *cobra.Command, bundle engine.Bun
 		return err
 	}
 	defer os.RemoveAll(stage)
-	if err := stagePackAgent(bundle, doc, stage, name); err != nil {
-		return err
-	}
-	return a.writeCompanyCLI(command, output, options.baseBinary, stage)
-}
-
-// writeCompanyCLI stamps the staged payload onto a Harnest executable and prints what to do with it.
-func (a *application) writeCompanyCLI(command *cobra.Command, output, baseBinary, stage string) error {
-	base, err := a.loadPackBaseBinary(command.Context(), baseBinary)
+	base, err := a.loadPackBaseBinary(command.Context(), options.baseBinary)
 	if err != nil {
 		return err
 	}
+	if err := stageOriginalGoApp(command.Context(), bundle, base, stage); err != nil {
+		return err
+	}
+	if err := stagePackAgent(bundle, doc, stage, name); err != nil {
+		return err
+	}
+	return a.writeCompanyCLI(command, output, base, stage)
+}
+
+// writeCompanyCLI stamps the staged payload onto a Harnest executable and prints what to do with it.
+func (a *application) writeCompanyCLI(command *cobra.Command, output string, base []byte, stage string) error {
 	target, manifest, err := a.stampPackBinary(command, filepath.Dir(output), base, stage)
 	if err != nil {
 		return err
@@ -127,7 +130,7 @@ func (a *application) compileOriginalAgent(command *cobra.Command, bundle engine
 	return a.compileNativeBundleDirectoryWithPacks(command, bundle, artifact, "", nil)
 }
 
-// stagePackAgent writes the payload of a company CLI: the agent's files, its compiled definition and a manifest.
+// stagePackAgent adds the agent's files, its compiled definition and a manifest to the payload of a company CLI.
 func stagePackAgent(bundle engine.Bundle, doc *agentir.Document, stage, commandName string) error {
 	agentDir := filepath.Join(stage, "agent")
 	// Hidden files, such as .env and local data in .harnest, stay on the author's computer.

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -264,4 +265,56 @@ func TestUpgradeMovesATeamToANewOriginal(t *testing.T) {
 		t.Fatalf("show: err=%v out=%q", err, out)
 	}
 	expectFailure(t, acme, []string{"outside the agent"}, "show", agent, "../../secret")
+}
+
+// withoutGo hides the Go toolchain from the commands of one test.
+func withoutGo(t *testing.T) {
+	t.Helper()
+	t.Setenv("PATH", t.TempDir())
+}
+
+// TestTeamWithoutGoBuildsAndRuns covers a computer and a server without Go, for an original that contains Go code.
+func TestTeamWithoutGoBuildsAndRuns(t *testing.T) {
+	acme := compileCompanyCLI(t, writeOriginalAgent(t))
+	var requests strings.Builder
+	t.Setenv("OPENAI_BASE_URL", recordingModel(t, &requests))
+	t.Setenv("OPENAI_API_KEY", "test")
+	withoutGo(t)
+	agent := createTeamAgent(t, acme)
+	writePackFixtureFile(t, filepath.Join(agent, "skills", "tone", "SKILL.md"), "---\nname: tone\ndescription: Team tone\n---\n# Tone\n")
+	out := filepath.Join(t.TempDir(), "out")
+	if _, _, err := executeForTest(t, acme, "compile", agent, "--output", out); err != nil {
+		t.Fatal(err)
+	}
+	// The compiled agent is complete, so it needs neither the company CLI nor Go.
+	if _, _, err := executeForTest(t, defaultSystem(), "run", out, "hi"); err != nil {
+		t.Fatalf("run the compiled agent: %v", err)
+	}
+	assertContainsAll(t, "model request", requests.String(), []string{"ORIGINAL INSTRUCTIONS", "refund_order", "tone"})
+	writePackFixtureFile(t, filepath.Join(agent, "tools", "mine.go"), strings.ReplaceAll(strings.ReplaceAll(originalTool, "Refund", "Mine"), "MineOrder", "Mine"))
+	expectFailure(t, acme, []string{"contains Go code, which needs the Go toolchain"}, "compile", agent, "--output", out+"2")
+}
+
+// TestPackFlagOnlyCreatesPacks keeps --pack to one meaning.
+func TestPackFlagOnlyCreatesPacks(t *testing.T) {
+	for _, command := range newRootCommand(defaultSystem(), "0.5.0").Commands() {
+		if found := command.Flags().Lookup("pack") != nil; found != (command.Name() == "init") {
+			t.Errorf("%s: --pack present = %v", command.Name(), found)
+		}
+	}
+}
+
+// TestExecutableTargetReadsThisProgram checks the header of a real executable.
+func TestExecutableTargetReadsThisProgram(t *testing.T) {
+	path, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := executableTarget(data); got != (goTarget{runtime.GOOS, runtime.GOARCH}) {
+		t.Fatalf("got %v", got)
+	}
 }

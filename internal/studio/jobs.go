@@ -132,7 +132,7 @@ func (s *Server) withPackArgs(action string, args []string) []string {
 		return args
 	}
 	for _, dir := range s.cfg.Packs {
-		args = append(args, "--pack", dir)
+		args = append(args, "--governance", dir)
 	}
 	return args
 }

@@ -50,6 +50,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`native_wasm_units.go`](../../cmd/harnest/native_wasm_units.go): Discovers prebuilt .wasm unit modules, stages spec.units.<lang> WASM targets, and registers non-tool descriptors in agent-ir.
 - [`pack.go`](../../cmd/harnest/pack.go): `harnest pack`: pure-Go pack init, validate, and binary stamping commands.
 - [`pack_agent.go`](../../cmd/harnest/pack_agent.go): Compiles an agent with `pack: true` into a company CLI, which creates agents but cannot run the original.
+- [`pack_agent_goapp.go`](../../cmd/harnest/pack_agent_goapp.go): Puts the original's compiled Go code into a company CLI, so teams need Go only for Go code of their own.
 - [`pack_agent_project.go`](../../cmd/harnest/pack_agent_project.go): Creates, loads, shows and upgrades the agents that teams make with a company CLI.
 - [`pack_binary.go`](../../cmd/harnest/pack_binary.go): Builds and loads standalone branded pack binaries that embed Harnest plus company pack payloads.
 - [`pack_required.go`](../../cmd/harnest/pack_required.go): Keeps an agent tied to the packs it was created with: records governance packs and refuses to build without them.

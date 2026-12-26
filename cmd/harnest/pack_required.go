@@ -12,7 +12,7 @@ import (
 	"harnest.dev/harnest/internal/packengine"
 )
 
-// requireLockedPacks fails when harnest-packs.lock names a pack that is neither embedded nor passed with --pack.
+// requireLockedPacks fails when harnest-packs.lock names a pack that is neither embedded nor passed with --governance.
 func (a *application) requireLockedPacks(agentDir string, packs []string) error {
 	lock, err := packengine.ReadLock(agentDir)
 	// An unreadable lock may hide a required pack, so it must stop the build too.
@@ -32,7 +32,7 @@ func (a *application) requireLockedPacks(agentDir string, packs []string) error 
 		return nil
 	}
 	return fmt.Errorf(
-		"this agent needs pack %s, named in %s; use the company CLI built from it or pass --pack with its folder",
+		"this agent needs pack %s, named in %s; use the company CLI built from it or pass --governance with its folder",
 		strings.Join(missing, ", "), packengine.LockFilename,
 	)
 }

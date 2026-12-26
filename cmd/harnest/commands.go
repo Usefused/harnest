@@ -77,7 +77,7 @@ func (a *application) newCompileCommand() *cobra.Command {
 	if a.embeddedPack == nil {
 		command.Flags().StringVar(&baseBinary, "base-binary", "", "with pack: true, the harnest executable of another platform to build the company CLI for")
 	}
-	command.Flags().StringSliceVar(&packs, "pack", nil, "pack directory providing non-relaxable governance rules and hooks (repeatable)")
+	command.Flags().StringSliceVar(&packs, "governance", nil, "folder with company rules and hooks that the agent cannot relax (repeatable)")
 	return command
 }
 
@@ -123,7 +123,7 @@ func (a *application) newTestCommand() *cobra.Command {
 	command.Flags().BoolVar(&noOutput, "no-output", false, "suppress output from unit, smoke, and eval tests")
 	command.Flags().StringVar(&evalTrajectory, "eval-trajectory", "business", "eval tool trajectory: business or strict")
 	command.Flags().StringVar(&evalOutput, "eval-output", "", "write the complete structured eval result to this JSON file")
-	command.Flags().StringSliceVar(&packs, "pack", nil, "pack directory providing non-relaxable governance rules and hooks (repeatable)")
+	command.Flags().StringSliceVar(&packs, "governance", nil, "folder with company rules and hooks that the agent cannot relax (repeatable)")
 	return command
 }
 
@@ -192,7 +192,7 @@ func (a *application) newServeCommand() *cobra.Command {
 	command.Flags().BoolVar(&allowRemote, "allow-remote", false, "allow a non-loopback bind")
 	command.Flags().BoolVar(&reload, "reload", false, "recompile and swap generation on file changes (development only)")
 	command.Flags().BoolVar(&playground, "playground", true, "enable or disable the local Playground UI")
-	command.Flags().StringSliceVar(&packs, "pack", nil, "pack directory providing non-relaxable governance rules and hooks (repeatable)")
+	command.Flags().StringSliceVar(&packs, "governance", nil, "folder with company rules and hooks that the agent cannot relax (repeatable)")
 	return command
 }
 

@@ -19,7 +19,9 @@ This is the main way to make a company CLI. It needs no `pack.yaml`; the rest of
 
 Standard `harnest` refuses an agent made from a pack. A CLI with another digest asks for `acme upgrade`, so a team decides when its agent changes. The original is not in the team's folder, but it is not secret: `acme show` prints it, and anyone with the CLI can extract it.
 
-**Limits.** Teams build the original's code, so they need its toolchain (Go, or Node and esbuild). For a dependency that both sides use, the original's Go version wins, while npm and Python packages come from the team's own lists.
+**Go.** The CLI contains the original's Go code as a finished program for its platform (`stageOriginalGoApp` in [pack_agent_goapp.go](../../cmd/harnest/pack_agent_goapp.go)). A team needs Go only when it adds Go files, because both sides then become one program. A compiled folder is complete: any Harnest can run it, without Go or the company CLI.
+
+**Limits.** TypeScript files of the original are still bundled by the team, which needs Node and esbuild. For a dependency that both sides use, the original's Go version wins, while npm and Python packages come from the team's own lists.
 
 ## What a pack.yaml folder is
 
@@ -84,12 +86,12 @@ A pack folder can also contain:
   on `github.com/usefused/harnest/sdk/go/pack` ([sdk/go/pack/](../../sdk/go/pack/pack.go))
   and executed offline by [internal/packengine/](../../internal/packengine/compiler.go):
   - `Initialize(func(*Context) (*ChangePlan, error))` — scaffolds defaults/CI/config
-    during `harnest upgrade --pack ...` on a new agent (or `<command> init --option key=value`).
+    during `harnest upgrade --governance ...` on a new agent (or `<command> init --option key=value`).
   - `Migration(from, to, func(*Context) (*ChangePlan, error))` — upgrades
     existing agent repos safely via `harnest upgrade` (BFS shortest migration
     chain across registered versions).
   - `Command(name, help, func(*CommandContext) error)` — registers company CLI
-    subcommands invoked via `harnest pack run --pack ... <cmd>` or directly as
+    subcommands invoked via `harnest pack run PACK <cmd>` or directly as
     `<command> <cmd>` on a stamped binary (reserved built-in CLI names are
     rejected).
   - `AddSkills(...)` / `AddPackages(...)` — code-first declarations merged with
@@ -121,7 +123,7 @@ A pack folder can also contain:
   `SidecarProtocol v1` (`pack_tools` in `sidecar.hello`, callable via
   `pack.tool_call`).
 - `skills/` — kebab-case coding-IDE skill folders containing `SKILL.md`,
-  merged into `harnest skills show|install --pack ...` and stamped binaries.
+  merged into `harnest skills show|install --governance ...` and stamped binaries.
 - `wheels/` — optional bundled Python `.whl` assets referenced by `packages:`;
   staged into `<cache>/wheels/` on stamped binary extraction and advertised via
   `pack_details[].wheels_dir`.
@@ -154,10 +156,10 @@ Multiple packs compose deterministically in order via `governance.Compose`
 `harnest-packs.lock` names the packs an agent was created with. `requireLockedPacks`
 ([pack_required.go](../../cmd/harnest/pack_required.go)) runs before every build
 (`compile`, `test`, `run`, `serve`) and fails when a named pack is neither embedded
-in the CLI nor passed with `--pack`. It compares names only, so a newer pack can
+in the CLI nor passed with `--governance`. It compares names only, so a newer pack can
 build an agent that has not been upgraded yet.
 
-- `harnest upgrade --pack PATH`, and `init` in a company CLI, record every pack with a
+- `harnest upgrade --governance PATH`, and `init` in a company CLI, record every pack with a
   `pack.go`, and every pack with governance rules. A pack with neither, such as a Studio theme, is not recorded.
 - A pack without `pack.go` is recorded with `schemaVersion: 0`. If it gains a
   `pack.go` later, `harnest upgrade` runs its `Initialize` hook.
@@ -174,7 +176,7 @@ remove the entry from the lock.
    compiles and runs the agent (both `harnest serve/run/compile` and
    `harnest studio`).
 2. **Sidecar (`harnest sidecar`):** `internal/sidecar/policy.go` loads and
-   composes `--pack` directories (plus any embedded pack stamped inside a
+   composes `--governance` directories (plus any embedded pack stamped inside a
    branded binary) and enforces them on:
    - `policy.before_invoke`, `policy.after_invoke`
    - `policy.before_model`, `policy.after_model`
@@ -192,8 +194,8 @@ remove the entry from the lock.
 
 ## Stamped branded CLI binaries
 
-`harnest pack init|validate|run|build`, `harnest upgrade --pack`,
-and `harnest skills --pack` live entirely in pure Go
+`harnest pack init|validate|run|build`, `harnest upgrade --governance`,
+and `harnest skills --governance` live entirely in pure Go
 ([cmd/harnest/pack.go](../../cmd/harnest/pack.go),
 [cmd/harnest/pack_binary.go](../../cmd/harnest/pack_binary.go), and
 [cmd/harnest/upgrade.go](../../cmd/harnest/upgrade.go)):
@@ -201,7 +203,7 @@ and `harnest skills --pack` live entirely in pure Go
 ```bash
 harnest pack init acme --go --output ./acme-pack
 harnest pack validate ./acme-pack
-harnest pack run --pack ./acme-pack whoami ./sales
+harnest pack run ./acme-pack whoami ./sales
 harnest pack build ./acme-pack --output ./dist
 ```
 
@@ -221,7 +223,7 @@ On startup, a stamped binary:
 2. Rebrands the root command name (`manifest.Command`), title, and version,
    registers custom `pack.go` subcommands, and propagates `HARNEST_CLI_NAME` to
    child processes.
-3. Prepends its embedded pack directory ahead of any explicit `--pack` flags
+3. Prepends its embedded pack directory ahead of any explicit `--governance` flags
    (`prependEmbeddedPack`), so governance rules cannot be omitted.
 4. Leaves out the `pack` command group. Only standard `harnest` creates and builds packs.
 5. Merges embedded pack `skills` into `<command> skills show|install`.

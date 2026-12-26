@@ -3,7 +3,7 @@
 `SidecarProtocol v1` is the bidirectional newline-delimited JSON (NDJSON) wire
 protocol spoken between a host SDK process (Python `harnest`, Node/TypeScript
 `@harnest/unit` / `@harnest/sdk`) and the pure-Go Harnest sidecar launched via
-`harnest sidecar [--pack DIR]... [--cwd DIR]`.
+`harnest sidecar [--governance DIR]... [--cwd DIR]`.
 
 It powers two workflows over one multiplexed stdin/stdout stream pair:
 

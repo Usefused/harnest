@@ -151,7 +151,7 @@ func validPythonIdentifier(name string) bool {
 	return identifierPattern.MatchString(name)
 }
 
-// resolvePackFolders resolves --pack paths to absolute directories containing pack.yaml.
+// resolvePackFolders resolves --governance and --ui-pack paths to absolute directories containing pack.yaml.
 func resolvePackFolders(packs []string) ([]string, error) {
 	folders := make([]string, 0, len(packs))
 	for _, path := range packs {

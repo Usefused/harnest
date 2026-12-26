@@ -74,7 +74,8 @@ func (a *application) resolveAgentSource(project string) (string, error) {
 		return "", err
 	}
 	name, entry, found := lockedAgentPack(lock)
-	if !found {
+	// A compiled agent already contains the original, so any Harnest can run it.
+	if !found || isCompiledBundleDir(project) {
 		return project, nil
 	}
 	if err := a.matchAgentPack(name, entry); err != nil {
@@ -193,10 +194,6 @@ func (a *application) newAgentPackInitCommand() *cobra.Command {
 			fmt.Fprintf(out, "Created agent %s from %s in %s\n", name, packLabel(manifest.Name, manifest.Version), directory)
 			fmt.Fprintf(out, "The original stays inside %s. Add your own tools, skills and subagents to this folder.\n", a.cliName())
 			fmt.Fprintf(out, "Next: %s serve %s\n", a.cliName(), arguments[0])
-			// The original's Go files are built on this computer.
-			if _, err := a.system.lookPath("go"); err != nil && hasNativeGoApp(a.embeddedPack.AgentDir()) {
-				fmt.Fprintf(command.ErrOrStderr(), "Warning: %s contains Go code, and Go was not found on PATH. Install Go 1.22 or newer.\n", manifest.Name)
-			}
 			return nil
 		},
 	}

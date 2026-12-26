@@ -53,7 +53,7 @@ func (a *application) newStudioCommand() *cobra.Command {
 	}
 	command.Flags().StringVar(&workspace, "workspace", ".", "existing workspace folder (default: current working directory)")
 	command.Flags().IntVar(&port, "port", 1940, "local Studio port (1024-65535)")
-	command.Flags().StringArrayVar(&packs, "pack", nil, "company pack folder (repeatable)")
+	command.Flags().StringArrayVar(&packs, "ui-pack", nil, "folder with company Studio screens, resources or rules (repeatable)")
 	command.Flags().StringArrayVar(&options, "option", nil, "pack option as key=value (repeatable)")
 	command.Flags().StringArrayVar(&trustedUI, "trust-ui-pack", nil, "allow a named pack's studio UI full JavaScript access (repeatable)")
 	return command

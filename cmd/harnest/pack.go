@@ -118,21 +118,14 @@ var Pack = hpack.New(hpack.Config{
 
 // newPackRunCommand runs one custom command registered inside a pack's pack.go.
 func (a *application) newPackRunCommand() *cobra.Command {
-	var packDir string
-	cmd := &cobra.Command{
-		Use:   "run COMMAND [ARGS...]",
+	return &cobra.Command{
+		Use:   "run PACK COMMAND [ARGS...]",
 		Short: "Run a custom command declared in pack.go",
-		Args:  cobra.MinimumNArgs(1),
+		Args:  cobra.MinimumNArgs(2),
 		RunE: func(command *cobra.Command, args []string) error {
-			resolved := strings.TrimSpace(packDir)
-			if resolved == "" {
-				return fmt.Errorf("--pack is required")
-			}
-			return packengine.RunCommand(command.Context(), resolved, args[0], args[1:], command.InOrStdin(), command.OutOrStdout(), command.ErrOrStderr())
+			return packengine.RunCommand(command.Context(), args[0], args[1], args[2:], command.InOrStdin(), command.OutOrStdout(), command.ErrOrStderr())
 		},
 	}
-	cmd.Flags().StringVar(&packDir, "pack", "", "pack directory containing pack.go")
-	return cmd
 }
 
 // newPackValidateCommand checks pack.yaml structure and optional pack.go metadata.

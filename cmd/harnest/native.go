@@ -73,7 +73,7 @@ func (a *application) compileNativeBundleDirectoryWithPacks(
 	if err := a.verifyOriginal(bundle, doc); err != nil {
 		return nil, err
 	}
-	// Apply embedded + explicit --pack governance rules and custom Go/WASM/Python hook units before SDK extraction.
+	// Apply embedded + explicit --governance rules and custom Go/WASM/Python hook units before SDK extraction.
 	if err := a.applyGovernancePacks(command.Context(), doc, output, packs); err != nil {
 		return nil, err
 	}
@@ -137,10 +137,10 @@ func nonEmptyPtr(raw string) *string {
 	return &trimmed
 }
 
-// applyGovernancePacks loads embedded + explicit --pack directories, composes them non-relaxably, and applies them to doc.
+// applyGovernancePacks loads embedded + explicit --governance directories, composes them non-relaxably, and applies them to doc.
 func (a *application) applyGovernancePacks(ctx context.Context, doc *agentir.Document, stageDir string, explicitPacks []string) error {
 	packDirs := a.prependEmbeddedPack(explicitPacks)
-	// Skip pack loading when neither an embedded pack nor --pack flags are active.
+	// Skip pack loading when neither an embedded pack nor --governance flags are active.
 	if len(packDirs) == 0 {
 		return nil
 	}

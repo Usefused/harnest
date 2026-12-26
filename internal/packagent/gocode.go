@@ -154,6 +154,12 @@ func goFiles(project string) ([]string, error) {
 	return files, nil
 }
 
+// HasGoCode reports whether a team wrote Go of its own, which must be built together with the original's.
+func HasGoCode(project string) (bool, error) {
+	files, err := goFiles(project)
+	return len(files) > 0, err
+}
+
 // checkGoFile refuses calls that would add a hook or replace a part of the agent from inside a tool file.
 func (c *composer) checkGoFile(rel string) error {
 	set := token.NewFileSet()

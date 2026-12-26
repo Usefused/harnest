@@ -145,7 +145,7 @@ func (a *application) newEmbeddedPackSubcommand(entry packbinary.CommandEntry) *
 	}
 }
 
-// prependEmbeddedPack attaches the embedded pack folder once ahead of explicit --pack flags.
+// prependEmbeddedPack attaches the embedded pack folder once ahead of explicit --governance flags.
 func (a *application) prependEmbeddedPack(packs []string) []string {
 	// An original agent has no pack.yaml; resolveAgentSource applies it instead.
 	if a.embeddedPack == nil || a.agentPack() != nil {

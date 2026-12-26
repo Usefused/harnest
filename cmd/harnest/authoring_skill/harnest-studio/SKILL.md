@@ -24,6 +24,6 @@ Read [references/configuration.md](references/configuration.md) for launch comma
 4. Verify the affected behavior. Model changes need a provider call only when that call is authorized; otherwise distinguish validated configuration from live connectivity. UI defaults and backend authority are separate.
 5. Report changed files, the launch command without credentials, checks performed, and any unverified behavior. When packaging, verify that the wheel contains the declared snapshots and excludes secrets and local build dependencies.
 
-To diagnose a failing pack, relaunch without its `--pack` and add packs back one at a time; `harnest pack validate` reports the failing manifest. Browser `?safe-ui=1` restores only the interface. Do not silently discard company configuration to make a launch succeed.
+To diagnose a failing pack, relaunch without its `--ui-pack` and add packs back one at a time; `harnest pack validate` reports the failing manifest. Browser `?safe-ui=1` restores only the interface. Do not silently discard company configuration to make a launch succeed.
 
 Public documentation: https://usefused.com/docs/harnest/studio/packs
