@@ -13,9 +13,8 @@ import (
 	"harnest.dev/harnest/internal/goruntime/security"
 )
 
-// LearningStore holds the approval rule, scope, storage, and tool check for one agent's learned skills.
+// LearningStore holds the scope, storage, and tool check for one agent's learned skills.
 type LearningStore struct {
-	approval    string
 	scope       string
 	agentName   string
 	persistence LearningPersistence
@@ -26,8 +25,6 @@ type LearningStore struct {
 type LearningOptions struct {
 	// AgentName identifies the agent that owns the catalog.
 	AgentName string
-	// Approval is the project's rule for publishing. Empty uses the rule saved in the catalog.
-	Approval string
 	// Scope is agentir.ScopeUser to keep skills separate for each user. Otherwise everyone shares them.
 	Scope string
 	// Persistence stores the catalog. Nil keeps it in memory.
@@ -43,7 +40,6 @@ func NewLearningStore(opts LearningOptions) *LearningStore {
 		opts.Persistence = NewMemoryLearningPersistence()
 	}
 	return &LearningStore{
-		approval:    opts.Approval,
 		scope:       opts.Scope,
 		agentName:   strings.TrimSpace(opts.AgentName),
 		persistence: opts.Persistence,

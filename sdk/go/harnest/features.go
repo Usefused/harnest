@@ -32,16 +32,6 @@ func RegisterSkillsImprovement(cfg SkillsImprovementConfig) {
 	DefaultRegistry().RegisterSkillsImprovement(cfg)
 }
 
-// Approval rules for releasing a learned skill to the agent.
-const (
-	// ApprovalPerson withholds a skill until a person releases it. This is the default.
-	ApprovalPerson = "person"
-	// ApprovalEvaluated also requires a passing evaluation before a person can release it.
-	ApprovalEvaluated = "evaluated"
-	// ApprovalAutomatic releases a skill as soon as its evaluation passes.
-	ApprovalAutomatic = "automatic"
-)
-
 // Who shares learned skills.
 const (
 	// ScopeAgent gives every learned skill to everyone who uses the agent. This is the default.
@@ -112,8 +102,6 @@ type EvalsImprovementConfig struct {
 
 // SkillsImprovementConfig chooses how repeated workflows become skill drafts.
 type SkillsImprovementConfig struct {
-	// Approval is ApprovalPerson, ApprovalEvaluated or ApprovalAutomatic.
-	Approval string
 	// Scope is ScopeAgent or ScopeUser.
 	Scope string
 
@@ -123,7 +111,7 @@ type SkillsImprovementConfig struct {
 	Decide func(ctx context.Context, in DecideInput) (SkillDecision, error)
 	// Draft writes the skill. It returns nil to write nothing.
 	Draft func(ctx context.Context, in DraftInput) (*SkillDraft, error)
-	// OnProposal receives the finished draft.
+	// OnProposal decides what happens to the finished draft: SaveProposal, the default, ReleaseSkill, or your own rule.
 	OnProposal func(ctx context.Context, p SkillProposal) error
 
 	// Units names hooks that do a step instead, by step name. They may be written in any language.
@@ -199,18 +187,20 @@ func (r *Registry) RegisterEvalsImprovement(cfg EvalsImprovementConfig) {
 // RegisterSkillsImprovement turns on learning skills on this registry.
 func (r *Registry) RegisterSkillsImprovement(cfg SkillsImprovementConfig) {
 	chosen := settings{}
-	// The defaults stay implicit so every SDK compiles the same project to the same document.
-	if cfg.Approval != "" && cfg.Approval != ApprovalPerson {
-		chosen["approval"] = cfg.Approval
-	}
+	// The default stays implicit so every SDK compiles the same project to the same document.
 	if cfg.Scope != "" && cfg.Scope != ScopeAgent {
 		chosen["scope"] = cfg.Scope
+	}
+	onProposal := actionStep("on_proposal", "save_proposal", cfg.OnProposal, SaveProposal)
+	// ReleaseSkill is Harnest's other version of the step.
+	if cfg.OnProposal != nil && sameFunction(cfg.OnProposal, ReleaseSkill) {
+		onProposal = actionStep("on_proposal", "release_skill", cfg.OnProposal, ReleaseSkill)
 	}
 	r.registerFeature("skills_improvement", chosen, cfg.Units,
 		resultStep("capture", "capture_workflow", cfg.Capture, CaptureWorkflow),
 		optionStep("decide", cfg.Decide, option("decide_skill", DecideSkill(5)), option("same_tool_sequence", SameToolSequence(5))),
 		resultStep("draft", "draft_skill", cfg.Draft, DraftSkill),
-		actionStep("on_proposal", "save_proposal", cfg.OnProposal, SaveProposal),
+		onProposal,
 	)
 }
 

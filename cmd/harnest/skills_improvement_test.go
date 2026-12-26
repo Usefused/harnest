@@ -392,9 +392,88 @@ func assertApprovedSkillReachesAgent(t *testing.T, server *improvementServer, p 
 	}
 	_, restarted := p.start(t)
 	ask(t, restarted, "4", "Refund order A4")
-	last := server.sent("gpt-4o-mini")
-	if !strings.Contains(last[len(last)-1], "refund-an-order: Use when a customer wants their money back.") {
-		t.Errorf("the approved skill was not offered to the agent: %s", last[len(last)-1])
+	assertOfferedSkill(t, server)
+}
+
+// releaseRules replace the generated last step with a rule of the project's own. The Go one is the example in the guide.
+var releaseRules = map[string]*strings.Replacer{
+	"go": strings.NewReplacer("OnProposal: harnest.SaveProposal,", guideExample("OnProposal: func(ctx context.Context, p harnest.SkillProposal)"),
+		`import "github.com/usefused/harnest/sdk/go/harnest"`, "import (\n\t\"context\"\n\n\t\"github.com/usefused/harnest/sdk/go/harnest\"\n)"),
+	"python": strings.NewReplacer("on_proposal=save_proposal,", "on_proposal=release,", "    save_proposal,\n)", `    decide,
+    predicate,
+    release_skill,
+    save_proposal,
+)
+
+async def release(ctx, proposal):
+    answers = await decide(ctx, proposal, predicate("read_only", "Does this skill only read?"))
+    step = release_skill if answers["read_only"]["predicate"] else save_proposal
+    await step(ctx, proposal)
+`),
+	"ts": strings.NewReplacer("onProposal: saveProposal,", `onProposal: async (ctx, proposal) => {
+    const answers = await decide(ctx, proposal, predicate("read_only", "Does this skill only read?"));
+    await (answers.read_only.predicate ? releaseSkill : saveProposal)(ctx, proposal);
+  },`, "  saveProposal,\n}", "  decide,\n  predicate,\n  releaseSkill,\n  saveProposal,\n}"),
+}
+
+// guideExample returns the Go example in the lifecycle guide that starts with the given text.
+func guideExample(start string) string {
+	guide := nativeLifecycleFolderGuide()
+	_, rest, _ := strings.Cut(guide, "\n"+start)
+	body, _, _ := strings.Cut(rest, "\n```")
+	return start + body
+}
+
+// TestSkillsReleasedByAProjectsRule lets each language ask the decision model and release the skill, without a person.
+func TestSkillsReleasedByAProjectsRule(t *testing.T) {
+	for _, lang := range improvementLanguages {
+		t.Run(lang, func(t *testing.T) {
+			server := startImprovementServer(t)
+			setBackgroundModels(t, server.URL)
+			project := newImprovementProject(t, lang, server.URL)
+			lowerRunsThreshold(t, project)
+			path := project.lifecyclePath("skills_improvement")
+			writeE2EFile(t, path, releaseRules[lang].Replace(string(mustReadTestFile(t, path))), 0o644)
+			_, rt := project.start(t)
+			ask(t, rt, "1", "Please refund order A1")
+			ask(t, rt, "2", "I want my money back for A2")
+			waitFor(t, "a released skill", func() bool {
+				items := proposals(t, rt)
+				return len(items) == 1 && items[0].Status == skills.CandidateActive && !items[0].Withheld
+			})
+			asked := server.sent("decision-model")
+			if last := asked[len(asked)-1]; !strings.Contains(last, "read_only") || !strings.Contains(last, "find_order") {
+				t.Errorf("the rule did not send the draft to the decision model: %s", last)
+			}
+			ask(t, rt, "3", "Refund order A3")
+			assertOfferedSkill(t, server)
+		})
+	}
+}
+
+// TestReleaseSkillCompilesTheSame chooses Harnest's release step by name in each language.
+func TestReleaseSkillCompilesTheSame(t *testing.T) {
+	for _, lang := range improvementLanguages {
+		t.Run(lang, func(t *testing.T) {
+			project := newImprovementProject(t, lang, "http://127.0.0.1:1")
+			path := project.lifecyclePath("skills_improvement")
+			source := strings.NewReplacer("harnest.SaveProposal", "harnest.ReleaseSkill", "save_proposal", "release_skill", "saveProposal", "releaseSkill").Replace(string(mustReadTestFile(t, path)))
+			writeE2EFile(t, path, source, 0o644)
+			doc, _ := project.start(t)
+			want := agentir.StepSpec{Builtin: agentir.BuiltinReleaseSkill}
+			if got := doc.Runtime.Features[agentir.FeatureSkillsImprovement].Steps["on_proposal"]; !reflect.DeepEqual(got, want) {
+				t.Errorf("got %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// assertOfferedSkill checks the agent's latest request.
+func assertOfferedSkill(t *testing.T, server *improvementServer) {
+	t.Helper()
+	sent := server.sent("gpt-4o-mini")
+	if last := sent[len(sent)-1]; !strings.Contains(last, "refund-an-order: Use when a customer wants their money back.") {
+		t.Errorf("the skill was not offered to the agent: %s", last)
 	}
 }
 

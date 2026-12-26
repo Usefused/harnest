@@ -15,7 +15,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/contract"
 )
 
@@ -36,19 +35,6 @@ const (
 	maxCatalogUpdateRetries = 8
 )
 
-// SkillEvaluation stores paired held-out evaluation counts without copying fixture contents.
-type SkillEvaluation struct {
-	Cases       int `json:"cases"`
-	Baseline    int `json:"baseline"`
-	Assisted    int `json:"assisted"`
-	Regressions int `json:"regressions"`
-}
-
-// Passed requires measurable improvement over baseline with zero regressions.
-func (e SkillEvaluation) Passed() bool {
-	return e.Assisted > e.Baseline && e.Regressions == 0
-}
-
 // SkillCandidate captures one immutable-identity version of a learned workflow skill.
 type SkillCandidate struct {
 	Name        string `json:"name"`
@@ -62,8 +48,7 @@ type SkillCandidate struct {
 	Instructions string   `json:"instructions"`
 	Status       string   `json:"status"`
 	// Withheld keeps the skill away from the agent and all of its subagents. It follows Status.
-	Withheld   bool             `json:"withheld"`
-	Evaluation *SkillEvaluation `json:"evaluation,omitempty"`
+	Withheld bool `json:"withheld"`
 }
 
 // Document renders a SkillCandidate into a contract.SkillDocument tagged with source="learned".
@@ -85,10 +70,8 @@ func (c SkillCandidate) Document() contract.SkillDocument {
 	}
 }
 
-// learnedCatalog stores the workflow groups, the skill versions, and the approval rule in one atomic record.
+// learnedCatalog stores the workflow groups and the skill versions in one atomic record.
 type learnedCatalog struct {
-	// Approval is written by the runtime so the CLI applies the project's rule to the same file.
-	Approval string                    `json:"approval,omitempty"`
 	Groups   map[string]WorkflowGroup  `json:"groups,omitempty"`
 	Versions map[string]SkillCandidate `json:"versions"`
 }
@@ -106,9 +89,6 @@ func (c *learnedCatalog) put(item SkillCandidate) {
 	item.Withheld = item.Status != CandidateActive
 	c.Versions[item.Version] = item
 }
-
-// EvalRunner executes one held-out scenario with optional candidate skill document injected.
-type EvalRunner func(ctx context.Context, caseID string, doc *contract.SkillDocument) (bool, error)
 
 // SkillReview manages one learned skill catalog, of an agent or of one of its users, without exposing mutation rights
 // to model tools.
@@ -137,7 +117,7 @@ func (r *SkillReview) ProposeDraft(ctx context.Context, cand SkillCandidate) (Sk
 	if strings.TrimSpace(cand.Version) == "" {
 		cand.Version = truncateString(digestParts(cand.Name, fmt.Sprint(time.Now().UnixNano()), fmt.Sprint(candidateSeq.Add(1))), 24)
 	}
-	cand.Status, cand.Evaluation, cand.UserID = CandidateDraft, nil, r.owner.User
+	cand.Status, cand.UserID = CandidateDraft, r.owner.User
 	cand.Tools = append([]string{}, cand.Tools...)
 	cand.Evidence = append([]string{}, cand.Evidence...)
 	err := r.update(ctx, func(cat *learnedCatalog) (bool, error) {
@@ -156,96 +136,7 @@ func (r *SkillReview) ProposeDraft(ctx context.Context, cand SkillCandidate) (Sk
 	return cand, err
 }
 
-// approvalMode returns this store's rule, or the one the runtime saved in the catalog.
-func (r *SkillReview) approvalMode(cat *learnedCatalog) string {
-	if r.store.approval != "" {
-		return r.store.approval
-	}
-	return cat.Approval
-}
-
-// checkEligibility enforces tool access and the evaluation rule before a skill is published.
-func (r *SkillReview) checkEligibility(cat *learnedCatalog, item SkillCandidate) error {
-	if !r.store.allToolsPermitted(item.Tools) {
-		return errors.New("skill references unavailable tools")
-	}
-	// A recorded evaluation always counts, even when the project does not require one.
-	if item.Evaluation != nil && !item.Evaluation.Passed() {
-		return errors.New("evaluation failed")
-	}
-	mode := r.approvalMode(cat)
-	if item.Evaluation == nil && (mode == agentir.ApprovalEvaluated || mode == agentir.ApprovalAutomatic) {
-		return errors.New("evaluation required")
-	}
-	return nil
-}
-
-// Evaluate runs paired baseline-vs-assisted evaluation outside the catalog lock and stores the result.
-func (r *SkillReview) Evaluate(ctx context.Context, version string, cases []string, run EvalRunner) (SkillEvaluation, error) {
-	if run == nil {
-		return SkillEvaluation{}, errors.New("evaluation runner is required")
-	}
-	cat, _, _, err := r.read(ctx)
-	if err != nil {
-		return SkillEvaluation{}, err
-	}
-	cand, err := pendingCandidate(&cat, version)
-	if err != nil {
-		return SkillEvaluation{}, err
-	}
-	score, err := compareCandidate(ctx, cand.Document(), cases, run)
-	if err != nil {
-		return SkillEvaluation{}, err
-	}
-	err = r.update(ctx, func(current *learnedCatalog) (bool, error) {
-		latest, err := pendingCandidate(current, version)
-		if err != nil || !candidatesEqual(latest, cand) {
-			return false, errors.New("skill evaluation changed during review")
-		}
-		scoreCopy := score
-		latest.Evaluation = &scoreCopy
-		current.put(latest)
-		// Auto-activate only when paired evaluation passes and policy explicitly enables automatic approval.
-		if score.Passed() && r.approvalMode(current) == agentir.ApprovalAutomatic {
-			if err := r.activateLocked(current, version); err != nil {
-				return false, err
-			}
-		}
-		return true, nil
-	})
-	return score, err
-}
-
-// compareCandidate executes every distinct scenario ID both without and with the candidate document.
-func compareCandidate(ctx context.Context, doc contract.SkillDocument, cases []string, run EvalRunner) (SkillEvaluation, error) {
-	if len(cases) == 0 || hasDuplicates(cases) {
-		return SkillEvaluation{}, errors.New("provide distinct held-out scenario IDs")
-	}
-	eval := SkillEvaluation{Cases: len(cases)}
-	for _, caseID := range cases {
-		before, err := run(ctx, caseID, nil)
-		if err != nil {
-			return SkillEvaluation{}, err
-		}
-		docCopy := doc
-		after, err := run(ctx, caseID, &docCopy)
-		if err != nil {
-			return SkillEvaluation{}, err
-		}
-		if before {
-			eval.Baseline++
-		}
-		if after {
-			eval.Assisted++
-		}
-		if before && !after {
-			eval.Regressions++
-		}
-	}
-	return eval, nil
-}
-
-// Approve publishes a pending draft after re-checking current policy and tool permissions.
+// Approve publishes a pending draft when the agent still has its tools.
 func (r *SkillReview) Approve(ctx context.Context, version string) (SkillCandidate, error) {
 	var out SkillCandidate
 	err := r.update(ctx, func(cat *learnedCatalog) (bool, error) {
@@ -277,7 +168,7 @@ func (r *SkillReview) Reject(ctx context.Context, version string) (SkillCandidat
 	return out, err
 }
 
-// Rollback restores a previously superseded version if it still satisfies current policy and permissions.
+// Rollback restores a previously superseded version when the agent still has its tools.
 func (r *SkillReview) Rollback(ctx context.Context, version string) (SkillCandidate, error) {
 	var out SkillCandidate
 	err := r.update(ctx, func(cat *learnedCatalog) (bool, error) {
@@ -364,11 +255,12 @@ func (r *SkillReview) ActiveSource() *LearnedSkillSource {
 	return &LearnedSkillSource{reviews: func(context.Context) []*SkillReview { return []*SkillReview{r} }}
 }
 
-// activateLocked validates eligibility, supersedes prior active versions of the same name, and activates version.
+// activateLocked checks the skill's tools, supersedes prior active versions of the same name, and activates version.
 func (r *SkillReview) activateLocked(cat *learnedCatalog, version string) error {
 	item := cat.Versions[version]
-	if err := r.checkEligibility(cat, item); err != nil {
-		return err
+	// A skill must not send the agent to a tool that it lost.
+	if !r.store.allToolsPermitted(item.Tools) {
+		return errors.New("skill references unavailable tools")
 	}
 	for _, existing := range cat.Versions {
 		if existing.Name == item.Name && existing.Status == CandidateActive {
@@ -422,7 +314,7 @@ func (r *SkillReview) applyFlags(cat *learnedCatalog, withheld map[string]bool) 
 	}
 	// Releasing a version replaces an older one of the same name, so this needs the complete list first.
 	for _, version := range released {
-		// The project's own rules still apply. A skill that breaks them stays withheld.
+		// A skill that names a tool the agent lost stays withheld.
 		_ = r.activateLocked(cat, version)
 	}
 }
@@ -438,7 +330,6 @@ func (r *SkillReview) update(ctx context.Context, change func(*learnedCatalog) (
 		if err != nil || !dirty {
 			return err
 		}
-		cat.Approval = r.approvalMode(&cat)
 		encoded, err := json.Marshal(cat)
 		if err != nil {
 			return err
@@ -533,17 +424,6 @@ func pendingCandidate(cat *learnedCatalog, version string) (SkillCandidate, erro
 	return item, nil
 }
 
-// candidatesEqual compares immutable candidate metadata used for optimistic evaluation checks.
-func candidatesEqual(a, b SkillCandidate) bool {
-	return a.Name == b.Name &&
-		a.Version == b.Version &&
-		a.Status == b.Status &&
-		a.Description == b.Description &&
-		a.Instructions == b.Instructions &&
-		stringSlicesEqual(a.Tools, b.Tools) &&
-		stringSlicesEqual(a.Evidence, b.Evidence)
-}
-
 // digestParts computes a SHA-256 hex digest over JSON-encoded identity components.
 func digestParts(parts ...string) string {
 	raw, _ := json.Marshal(parts)
@@ -557,29 +437,4 @@ func truncateString(s string, n int) string {
 		return s
 	}
 	return s[:n]
-}
-
-// hasDuplicates reports whether items contains any repeated string.
-func hasDuplicates(items []string) bool {
-	seen := make(map[string]struct{}, len(items))
-	for _, item := range items {
-		if _, dup := seen[item]; dup {
-			return true
-		}
-		seen[item] = struct{}{}
-	}
-	return false
-}
-
-// stringSlicesEqual checks element-by-element equality of two string slices.
-func stringSlicesEqual(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }

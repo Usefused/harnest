@@ -78,7 +78,9 @@ capture_workflow = _builtin("skills_improvement.capture", "capture_workflow")
 # Ask the small model to write the skill, without details of individual users.
 draft_skill = _builtin("skills_improvement.draft", "draft_skill")
 # Store the draft in the project's database, withheld from the agent until a person releases it.
-save_proposal = _builtin("skills_improvement.on_proposal", "save_proposal")
+save_proposal = _builtin("skills_improvement.on_proposal", "save_proposal", one_of_many=True)
+# Store the draft and give it to the agent from the next turn, without waiting for a person.
+release_skill = _builtin("skills_improvement.on_proposal", "release_skill", one_of_many=True)
 
 
 def register_small_model(model: Model) -> None:
@@ -176,20 +178,20 @@ def register_skills_improvement(
     decide: Step | None = None,
     draft: Step | None = None,
     on_proposal: Step | None = None,
-    approval: str = "person",
     scope: str = "agent",
 ) -> None:
-    """Turn workflows that the agent repeats into skill drafts. approval is "person", "evaluated" or "automatic".
+    """Turn workflows that the agent repeats into skill drafts.
+
+    on_proposal decides what happens to a finished draft. save_proposal, the default, withholds it until
+    a person releases it. release_skill gives it to the agent at once. Await either one inside your own
+    function to release only what your rule allows.
 
     scope is "agent" to share skills with everyone, or "user" to keep those of each signed-in user separate.
     """
     _register_feature(
         "skills_improvement",
-        # The defaults stay implicit so every SDK compiles the same project to the same document.
-        {
-            "approval": approval if approval != "person" else None,
-            "scope": scope if scope != "agent" else None,
-        },
+        # The default stays implicit so every SDK compiles the same project to the same document.
+        {"scope": scope if scope != "agent" else None},
         {
             "capture": capture or capture_workflow,
             "decide": decide or decide_skill(),

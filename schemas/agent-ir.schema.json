@@ -1930,14 +1930,6 @@
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "approval": {
-                  "type": "string",
-                  "enum": [
-                    "person",
-                    "evaluated",
-                    "automatic"
-                  ]
-                },
                 "scope": {
                   "type": "string",
                   "enum": [
@@ -2056,6 +2048,19 @@
                         "builtin": {
                           "type": "string",
                           "const": "save_proposal"
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "builtin"
+                      ],
+                      "properties": {
+                        "builtin": {
+                          "type": "string",
+                          "const": "release_skill"
                         }
                       }
                     },

@@ -2,7 +2,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -13,7 +12,6 @@ import (
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime"
 	"harnest.dev/harnest/internal/goruntime/connectors"
-	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/devstudio"
 	"harnest.dev/harnest/internal/goruntime/httpserver"
 	"harnest.dev/harnest/internal/goruntime/skills"
@@ -59,13 +57,6 @@ const (
 	skillActionRollback skillAction = "rollback"
 	skillActionRetire   skillAction = "retire"
 )
-
-// skillEvaluateBody carries scenario IDs and paired baseline/assisted pass maps for HTTP evaluation.
-type skillEvaluateBody struct {
-	Cases    []string        `json:"cases"`
-	Baseline map[string]bool `json:"baseline"`
-	Assisted map[string]bool `json:"assisted"`
-}
 
 // buildNativePlaygroundRoutes mounts devstudio, Connectors, live dynamic cron, and skill-learning review routes.
 func (a *application) buildNativePlaygroundRoutes(
@@ -316,7 +307,6 @@ func buildSkillLearningRoutes(holder *nativeRuntimeHolder) []httpserver.CustomRo
 		{Pattern: "GET /_harnest/skills/learning", Handler: handleListSkillCandidates(holder)},
 		{Pattern: "GET /_harnest/skills/learning/{id}", Handler: handleGetSkillCandidate(holder)},
 		{Pattern: "POST /_harnest/skills/learning", Handler: handleProposeSkillCandidate(holder)},
-		{Pattern: "POST /_harnest/skills/learning/{id}/evaluate", Handler: handleEvaluateSkillCandidate(holder)},
 		{Pattern: "POST /_harnest/skills/learning/{id}/approve", Handler: handleSkillCandidateAction(holder, skillActionApprove)},
 		{Pattern: "POST /_harnest/skills/learning/{id}/reject", Handler: handleSkillCandidateAction(holder, skillActionReject)},
 		{Pattern: "POST /_harnest/skills/learning/{id}/rollback", Handler: handleSkillCandidateAction(holder, skillActionRollback)},
@@ -397,38 +387,6 @@ func handleProposeSkillCandidate(holder *nativeRuntimeHolder) http.HandlerFunc {
 			return
 		}
 		writeJSONResponse(w, http.StatusCreated, cand)
-	}
-}
-
-// handleEvaluateSkillCandidate runs paired baseline-vs-assisted evaluation on one candidate version.
-func handleEvaluateSkillCandidate(holder *nativeRuntimeHolder) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		review, ok := liveSkillVersion(holder, w, r)
-		if !ok {
-			return
-		}
-		var body skillEvaluateBody
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			writeJSONDetail(w, http.StatusBadRequest, "invalid skill evaluation JSON")
-			return
-		}
-		// Reject evaluation requests without paired outcome maps so scores cannot be fabricated.
-		if body.Baseline == nil && body.Assisted == nil {
-			writeJSONDetail(w, http.StatusBadRequest, "baseline or assisted scenario results required")
-			return
-		}
-		runner := func(_ context.Context, caseID string, doc *contract.SkillDocument) (bool, error) {
-			if doc == nil {
-				return body.Baseline[caseID], nil
-			}
-			return body.Assisted[caseID], nil
-		}
-		evalRes, err := review.Evaluate(r.Context(), r.PathValue("id"), body.Cases, runner)
-		if err != nil {
-			writeJSONDetail(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		writeJSONResponse(w, http.StatusOK, evalRes)
 	}
 }
 

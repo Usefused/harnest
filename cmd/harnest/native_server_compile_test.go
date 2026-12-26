@@ -239,7 +239,7 @@ func TestNativeReloadBuildBeforeSwapKeepsPreviousRunning(t *testing.T) {
 
 // TestNativePlaygroundDynamicCronAndSkillRoutes verifies dynamic cron and full SkillReview HTTP lifecycle routes.
 func TestNativePlaygroundDynamicCronAndSkillRoutes(t *testing.T) {
-	rt := buildSkillReviewTestRuntime(t, map[string]any{"approval": agentir.ApprovalEvaluated})
+	rt := buildSkillReviewTestRuntime(t, nil)
 	defer rt.Close()
 	rt.Work = work.NewScheduler(work.Config{})
 	holder := &nativeRuntimeHolder{}
@@ -354,13 +354,11 @@ func verifyDynamicCronRouteCRUD(t *testing.T, mux *http.ServeMux) {
 	}
 }
 
-// verifySkillReviewLifecycleRoutes exercises propose, list, get, evaluate, approve, reject, rollback, and retire.
+// verifySkillReviewLifecycleRoutes exercises propose, list, get, approve, reject, rollback, and retire.
 func verifySkillReviewLifecycleRoutes(t *testing.T, mux *http.ServeMux, rt *goruntime.Runtime) {
 	t.Helper()
 	doSkillReq(t, mux, http.MethodPost, "/_harnest/skills/learning", `{"name":"triage","version":"v1","tools":["search","summarize"],"evidence":["inv-1"],"verified":true,"instructions":"Search then summarize."}`, http.StatusCreated)
 	verifySkillListAndGet(t, mux, "v1")
-	doSkillReq(t, mux, http.MethodPost, "/_harnest/skills/learning/v1/evaluate", `{"cases":["c1"]}`, http.StatusBadRequest)
-	doSkillReq(t, mux, http.MethodPost, "/_harnest/skills/learning/v1/evaluate", `{"cases":["c1","c2"],"baseline":{"c1":false,"c2":false},"assisted":{"c1":true,"c2":true}}`, http.StatusOK)
 	appBody := doSkillReq(t, mux, http.MethodPost, "/_harnest/skills/learning/v1/approve", `{}`, http.StatusOK)
 	if !strings.Contains(appBody, `"active"`) {
 		t.Fatalf("expected active candidate after approve, got %s", appBody)
@@ -393,7 +391,6 @@ func verifySkillRejectRollbackRetire(t *testing.T, mux *http.ServeMux) {
 		t.Fatalf("expected rejected status, got %s", rejBody)
 	}
 	doSkillReq(t, mux, http.MethodPost, "/_harnest/skills/learning", `{"name":"triage","version":"v3","tools":["search","summarize"],"evidence":["inv-3"],"verified":true,"instructions":"v3 flow"}`, http.StatusCreated)
-	doSkillReq(t, mux, http.MethodPost, "/_harnest/skills/learning/v3/evaluate", `{"cases":["c1"],"baseline":{"c1":false},"assisted":{"c1":true}}`, http.StatusOK)
 	doSkillReq(t, mux, http.MethodPost, "/_harnest/skills/learning/v3/approve", `{}`, http.StatusOK)
 	rbBody := doSkillReq(t, mux, http.MethodPost, "/_harnest/skills/learning/v1/rollback", `{}`, http.StatusOK)
 	if !strings.Contains(rbBody, `"active"`) {

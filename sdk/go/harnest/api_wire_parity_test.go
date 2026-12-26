@@ -428,7 +428,7 @@ func buildParityIRRegistry() *harnest.Registry {
 		Network: &harnest.SandboxNetworkPolicy{Mode: harnest.SandboxNetworkAllowlist, AllowedHosts: []string{"pypi.org"}},
 		Budget:  &harnest.SandboxBudget{CPU: harnest.Float64(1.5), PIDs: harnest.Int(64)},
 	})
-	reg.RegisterSkillsImprovement(harnest.SkillsImprovementConfig{Approval: harnest.ApprovalEvaluated})
+	reg.RegisterSkillsImprovement(harnest.SkillsImprovementConfig{Scope: harnest.ScopeUser, OnProposal: harnest.ReleaseSkill})
 	reg.RegisterServerConfig(harnest.ServerConfig{
 		OpenAPI: true,
 		CORS:    &harnest.ServerCORSConfig{AllowedOrigins: []string{"https://app.example.com"}},
@@ -467,7 +467,7 @@ func assertParityRuntimeAndMCP(t *testing.T, manifest *harnest.AppManifest) {
 // assertParityRuntime validates runtime.features and runtime.server.cors emission on IRRuntimeSpec.
 func assertParityRuntime(t *testing.T, rt *harnest.IRRuntimeSpec) {
 	t.Helper()
-	if rt == nil || rt.Features["skills_improvement"].Settings["approval"] != harnest.ApprovalEvaluated {
+	if rt == nil || rt.Features["skills_improvement"].Settings["scope"] != harnest.ScopeUser || rt.Features["skills_improvement"].Steps["on_proposal"].Builtin != "release_skill" {
 		t.Fatalf("expected runtime.features populated, got %+v", rt)
 	}
 	if rt.Server == nil || rt.Server.CORS == nil {

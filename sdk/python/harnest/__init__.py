@@ -61,6 +61,7 @@ from unit.features import (
     register_memory,
     register_skills_improvement,
     register_small_model,
+    release_skill,
     sample_runs,
     save_proposal,
     summarize_history,
@@ -157,6 +158,7 @@ __all__ += [
     "register_skills_improvement",
     "register_small_model",
     "sample_runs",
+    "release_skill",
     "save_proposal",
     "summarize_history",
 ]

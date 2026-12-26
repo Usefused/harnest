@@ -71,16 +71,6 @@ type StepSpec struct {
 	Unit    string         `json:"unit,omitempty" yaml:"unit,omitempty"`
 }
 
-// Approval rules for publishing a learned skill.
-const (
-	// ApprovalPerson keeps every learned skill away from agents until a person releases it.
-	ApprovalPerson = "person"
-	// ApprovalEvaluated also requires a passing evaluation before a person can release it.
-	ApprovalEvaluated = "evaluated"
-	// ApprovalAutomatic releases a skill as soon as its evaluation passes.
-	ApprovalAutomatic = "automatic"
-)
-
 // Who shares learned skills.
 const (
 	// ScopeAgent gives every learned skill to everyone who uses the agent.
@@ -91,6 +81,9 @@ const (
 
 // BuiltinSameToolSequence groups runs by the order of their tools, which needs no model.
 const BuiltinSameToolSequence = "same_tool_sequence"
+
+// BuiltinReleaseSkill gives a learned skill to the agent without waiting for a person.
+const BuiltinReleaseSkill = "release_skill"
 
 // DefaultSkillRuns is how many similar runs are needed before a skill is written.
 const DefaultSkillRuns = 5
@@ -177,13 +170,13 @@ var featureDefinitions = []FeatureDefinition{
 	},
 	{
 		Name:     FeatureSkillsImprovement,
-		Settings: map[string]settingCheck{"approval": checkApproval, "scope": checkScope},
+		Settings: map[string]settingCheck{"scope": checkScope},
 		Steps: []StepDefinition{
 			{Name: "capture", Builtin: "capture_workflow"},
 			{Name: "decide", Builtin: "decide_skill", Role: RoleDecision, With: map[string]settingCheck{"runs": checkWhole},
 				Others: []StepDefinition{{Builtin: BuiltinSameToolSequence, With: map[string]settingCheck{"runs": checkWhole}}}},
 			{Name: "draft", Builtin: "draft_skill", Role: RoleSmall},
-			{Name: "on_proposal", Builtin: "save_proposal"},
+			{Name: "on_proposal", Builtin: "save_proposal", Others: []StepDefinition{{Builtin: BuiltinReleaseSkill}}},
 		},
 	},
 }
@@ -433,16 +426,6 @@ func checkDescriptions(value any) error {
 		}
 	}
 	return nil
-}
-
-// checkApproval requires one of the known approval rules.
-func checkApproval(value any) error {
-	switch value {
-	case ApprovalPerson, ApprovalEvaluated, ApprovalAutomatic:
-		return nil
-	default:
-		return fmt.Errorf("must be %s, %s or %s", ApprovalPerson, ApprovalEvaluated, ApprovalAutomatic)
-	}
 }
 
 // checkScope requires one of the known scopes.

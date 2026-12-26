@@ -14,7 +14,7 @@ import (
 
 // scopedStore opens the skills of agent "a" with a scope.
 func scopedStore(db LearningPersistence, scope string) *LearningStore {
-	return NewLearningStore(LearningOptions{AgentName: "a", Approval: agentir.ApprovalPerson, Scope: scope, Persistence: db})
+	return NewLearningStore(LearningOptions{AgentName: "a", Scope: scope, Persistence: db})
 }
 
 // publish stores and releases a skill in one catalog.

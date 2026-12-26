@@ -28,6 +28,11 @@ type retiredLearning struct {
 	Evaluation        string `yaml:"evaluation"`
 }
 
+// checked reports whether an evaluation stood between a draft and the agent.
+func (r retiredLearning) checked() bool {
+	return r.Approval == "automatic" || r.Mode == "automatic" || r.Evaluation == "required"
+}
+
 // separate reports whether skills were kept apart for a user, team or organization instead of being shared.
 func (r retiredLearning) separate() bool {
 	return r.Scope != "" && r.Scope != agentir.ScopeAgent
@@ -150,12 +155,6 @@ func learningReplacementFiles(agentDir string, policy retiredLearning) (map[stri
 	if policy.separate() {
 		opts.Scope = agentir.ScopeUser
 	}
-	switch {
-	case policy.Approval == "automatic" || policy.Mode == "automatic":
-		opts.Approval = agentir.ApprovalAutomatic
-	case policy.Evaluation == "required":
-		opts.Approval = agentir.ApprovalEvaluated
-	}
 	for name, source := range map[string]string{
 		"models":                         renderLifecycleDefault("models", lang),
 		agentir.FeatureSkillsImprovement: renderSkillsImprovement(lang, opts),
@@ -219,6 +218,9 @@ func reportLearningUpgrade(command *cobra.Command, policy retiredLearning, files
 	}
 	fmt.Fprintln(out, "REVIEW set SMALL_MODEL, SMALL_MODEL_BASE_URL and SMALL_MODEL_API_KEY; a model now writes the skill drafts")
 	fmt.Fprintln(out, "REVIEW set spec.storage.skills (or sessions) to a database in config.yaml, or drafts are lost on every restart")
+	if policy.checked() {
+		fmt.Fprintln(out, "REVIEW skills are no longer evaluated before their release; each draft now waits for `harnest skills learning approve`. To release skills by your own rule, call ReleaseSkill from OnProposal in lifecycle/skills_improvement")
+	}
 	if policy.separate() && policy.Scope != agentir.ScopeUser {
 		fmt.Fprintf(out, "REVIEW learning was separate for each %s, which no longer exists; skills are now separate for each signed-in user, and the earlier ones are no longer loaded. Set the scope to agent to share new skills with everyone\n", policy.Scope)
 	}

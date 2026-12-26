@@ -748,6 +748,7 @@
             "op": "step.run",
             "args": {
               "step": "skills_improvement.on_proposal",
+              "builtin": "save_proposal",
               "input": {
                 "id": "p-1",
                 "name": "refund-order",

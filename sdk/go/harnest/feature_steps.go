@@ -351,5 +351,11 @@ func DraftSkill(ctx context.Context, in DraftInput) (out *SkillDraft, err error)
 
 // SaveProposal stores the draft in the project's database, withheld from the agent until a person releases it.
 func SaveProposal(ctx context.Context, p SkillProposal) error {
-	return runStep(ctx, "skills_improvement.on_proposal", nil, p, nil)
+	return runStepWith(ctx, "skills_improvement.on_proposal", "save_proposal", nil, p, nil)
+}
+
+// ReleaseSkill stores the draft and gives it to the agent from the next turn, without waiting for a person. It
+// replaces an earlier version of the same name. Call it from your own OnProposal to release only what your rule allows.
+func ReleaseSkill(ctx context.Context, p SkillProposal) error {
+	return runStepWith(ctx, "skills_improvement.on_proposal", "release_skill", nil, p, nil)
 }

@@ -17,7 +17,14 @@ none with `--minimal`).
 - Each step (`When`, `Extract`, `Save`, ...) names one function. Replace it, or
   wrap it by calling Harnest's version inside your function with the same
   context. Python and TypeScript steps take `(ctx, value)`.
-- Memory stores nothing until `spec.auth` identifies each user.
+- Any hook or tool can ask the decision model with `harnest.Decide(ctx, input,
+  harnest.Predicate(name, question))`, also `Choice` and `Score` (`decide`,
+  `predicate`, `choice`, `score` in Python and TypeScript). Put users' text in
+  the input, never in a question.
+- Harnest stores no memory. `Capture` says what a memory is, `Save` writes it to
+  the project's own store, and `Load` returns what the agent should know. Connect
+  either one or both; without them the feature is idle. Both need `spec.auth` to
+  identify the user. To judge what is saved, wrap `ExtractMemory` in `Extract`.
 - Prompts sent by a schedule have the role `schedule` in every step's messages.
   Memory takes no facts from them and does not count them as turns.
 
@@ -144,6 +151,10 @@ drafts after each run. Deleting the file turns it off. It uses the models in
   in the sessions' database. No agent or subagent sees a draft while its
   `withheld` flag is set. Clear the flag in `harnest_learned_skills`, or run
   `harnest skills learning list`, then `approve VERSION`.
+- `OnProposal: harnest.ReleaseSkill` gives a draft to the agent from the next turn
+  without a person. Prefer a function that calls `ReleaseSkill` only when the
+  project's rule allows it and `SaveProposal` otherwise (`release_skill`,
+  `save_proposal` in Python; `releaseSkill`, `saveProposal` in TypeScript).
 - `Scope` is `agent` (everyone shares the skills) or `user` (each signed-in user
   has their own, with their `user_id` in the row; needs `spec.auth`). Add
   `--user` to the CLI when several users have the same version.

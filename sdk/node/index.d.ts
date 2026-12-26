@@ -828,15 +828,17 @@ export function registerEvalsImprovement(options?: {
   onResult?: LifecycleStep<EvalResult, unknown> | string;
 }): void;
 
-/** Turn workflows that the agent repeats into skill drafts. A person releases them. */
+/** Turn workflows that the agent repeats into skill drafts. */
 export function registerSkillsImprovement(options?: {
-  /** "person" is the default. */
-  approval?: "person" | "evaluated" | "automatic";
   /** "agent" is the default and shares skills with everyone. "user" keeps those of each signed-in user separate. */
   scope?: "agent" | "user";
   capture?: LifecycleStep<WorkflowRun, Workflow | null | undefined> | string;
   decide?: LifecycleStep<DecideInput, SkillDecision> | string;
   draft?: LifecycleStep<DraftInput, SkillDraft | null | undefined> | string;
+  /**
+   * Decides what happens to a finished draft: saveProposal, the default, releaseSkill, or your own function, which can
+   * await either one.
+   */
   onProposal?: LifecycleStep<SkillProposal, unknown> | string;
 }): void;
 
@@ -890,4 +892,10 @@ export function decideSkill(runs?: number): LifecycleStep<DecideInput, SkillDeci
 /** Group runs that used the same tools in the same order. This needs no decision model. */
 export function sameToolSequence(runs?: number): LifecycleStep<DecideInput, SkillDecision>;
 export function draftSkill(ctx: Ctx, input: DraftInput): Promise<SkillDraft>;
+/** Store the draft, withheld from the agent until a person releases it. */
 export function saveProposal(ctx: Ctx, proposal: SkillProposal): Promise<void>;
+/**
+ * Store the draft and give it to the agent from the next turn, without waiting for a person. It replaces an earlier
+ * version of the same name.
+ */
+export function releaseSkill(ctx: Ctx, proposal: SkillProposal): Promise<void>;

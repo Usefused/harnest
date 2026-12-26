@@ -431,6 +431,26 @@ Extract: func(ctx context.Context, in harnest.MemoryInput) (harnest.MemoryExtrac
 },
 ` + "```" + `
 
+## Release learned skills by your own rule
+
+A learned skill waits for a person, who runs ` + "`harnest skills learning approve`" + `. That is ` + "`harnest.SaveProposal`" + `, the default
+` + "`OnProposal`" + `. ` + "`harnest.ReleaseSkill`" + ` gives the skill to the agent from the next turn instead. Your own function can
+choose between them:
+
+` + "```go" + `
+OnProposal: func(ctx context.Context, p harnest.SkillProposal) error {
+	answers, err := harnest.Decide(ctx, p, harnest.Predicate("read_only", "Does this skill only read, without changing or sending anything?"))
+	if err == nil && answers["read_only"].Yes() {
+		return harnest.ReleaseSkill(ctx, p)
+	}
+	return harnest.SaveProposal(ctx, p) // a person decides
+},
+` + "```" + `
+
+Conversations shape a draft, and with the scope ` + "`agent`" + ` a released skill reaches everyone. Release only what can do no
+harm, or keep skills separate for each user. In Python the functions are ` + "`release_skill`" + ` and ` + "`save_proposal`" + `, in
+TypeScript ` + "`releaseSkill`" + ` and ` + "`saveProposal`" + `.
+
 ## Your own hooks
 
 Every hook lives in this folder. Create one with ` + "`harnest add lifecycle audit`" + `; add ` + "`--lang go`" + `, ` + "`python`" + `, ` + "`ts`" + ` or ` + "`js`" + ` to choose

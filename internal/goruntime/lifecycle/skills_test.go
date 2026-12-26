@@ -235,7 +235,7 @@ func newScopedFixture(t *testing.T, units map[string]contract.ToolExecutor, scop
 	f := skillsFixture{store: store.NewMemoryStore(), small: &scriptedSmall{reply: `{"name":"Refund It!","description":"d","instructions":"i"}`}}
 	f.Skills = NewSkills(SkillsConfig{
 		Agent: "agent", Steps: steps, Sessions: NewSessions(f.store), Small: &Model{Client: f.small},
-		Review: skills.NewLearningStore(skills.LearningOptions{Approval: agentir.ApprovalPerson, Scope: scope}).ReviewFor,
+		Review: skills.NewLearningStore(skills.LearningOptions{Scope: scope}).ReviewFor,
 		Known:  func(context.Context) []ExistingSkill { return nil },
 	})
 	return f
@@ -379,5 +379,55 @@ func TestDraftSkipsSessionsOfOthers(t *testing.T) {
 	}
 	if len(f.small.sent) != 1 || strings.Contains(f.small.sent[0], "ben") {
 		t.Errorf("ana's draft read ben's session: %v", f.small.sent)
+	}
+}
+
+// releaseWith runs the release step on a catalog as a job of the given user would.
+func releaseWith(store *skills.LearningStore, user string, p SkillProposal) error {
+	raw, _ := json.Marshal(p)
+	_, err := withProposal(store.ReviewFor, releaseSkill)(context.Background(), Call{Principal: contract.Principal{UserID: user}}, nil, raw)
+	return err
+}
+
+// TestReleaseSkill gives a draft to the agent at once, and keeps what a person decided when the job runs again.
+func TestReleaseSkill(t *testing.T) {
+	ctx, open := context.Background(), true
+	store := skills.NewLearningStore(skills.LearningOptions{AgentName: "a", Permitted: func(string) bool { return open }})
+	release := func(id string) error {
+		return releaseWith(store, "ana", SkillProposal{ID: id, SkillDraft: SkillDraft{Name: "Refund", Instructions: "i"}, Tools: []string{"find"}})
+	}
+	status := func(id string) string {
+		item, _, _ := store.Review().Get(ctx, id)
+		return item.Status
+	}
+	if err := errors.Join(release("v1"), release("v1"), release("v2")); err != nil || status("v1") != skills.CandidateSuperseded || status("v2") != skills.CandidateActive {
+		t.Fatalf("the newer version must replace the first: %s %s %v", status("v1"), status("v2"), err)
+	}
+	if _, err := store.Review().Retire(ctx, "v2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := release("v2"); err != nil || status("v2") != skills.CandidateRetired {
+		t.Errorf("a retry brought back a skill that a person withdrew: %s %v", status("v2"), err)
+	}
+	open = false
+	if err := release("v3"); err == nil || status("v3") != skills.CandidateDraft {
+		t.Errorf("a skill with a lost tool must wait for a person: %s %v", status("v3"), err)
+	}
+}
+
+// TestReleaseSkillStaysWithItsUser ignores the user that a proposal names, and refuses a caller without a name.
+func TestReleaseSkillStaysWithItsUser(t *testing.T) {
+	store := skills.NewLearningStore(skills.LearningOptions{AgentName: "a", Scope: agentir.ScopeUser})
+	p := SkillProposal{ID: "v1", UserID: "ben", SkillDraft: SkillDraft{Name: "refund", Instructions: "i"}}
+	if err := releaseWith(store, "ana", p); err != nil {
+		t.Fatal(err)
+	}
+	for user, want := range map[string]bool{"ana": true, "ben": false} {
+		if _, found, err := store.ReviewFor(user).Get(context.Background(), "v1"); found != want || err != nil {
+			t.Errorf("%s has the skill: %v, want %v (%v)", user, found, want, err)
+		}
+	}
+	if err := releaseWith(store, "anonymous", p); err == nil || !strings.Contains(err.Error(), "not signed in") {
+		t.Errorf("nobody owns this skill, got %v", err)
 	}
 }

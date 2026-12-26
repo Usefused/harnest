@@ -31,10 +31,7 @@ func (r *Runtime) initSkillLearning(ctx context.Context, opts BuildOptions) erro
 		return fmt.Errorf("open learned skills: %w", err)
 	}
 	learning := skills.LearningOptions{
-		AgentName: r.entryAgentName(), Approval: agentir.ApprovalPerson, Persistence: persistence, Permitted: r.skillToolPermitted,
-	}
-	if mode, ok := spec.Settings["approval"].(string); ok {
-		learning.Approval = mode
+		AgentName: r.entryAgentName(), Persistence: persistence, Permitted: r.skillToolPermitted,
 	}
 	learning.Scope, _ = spec.Settings["scope"].(string)
 	r.SkillLearning = skills.NewLearningStore(learning)

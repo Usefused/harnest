@@ -44,10 +44,8 @@ func init() {
 {{- end}}
 		// The small model writes the skill and leaves out details of individual users.
 		Draft: harnest.DraftSkill,
-		// The draft is stored, withheld until a person releases it.
+		// The draft is stored, withheld until a person releases it. ReleaseSkill gives it to the agent at once;
+		// _README.md shows a rule of your own that chooses between the two.
 		OnProposal: harnest.SaveProposal,
-{{- if .Approval}}
-		Approval:   {{quote .Approval}},
-{{- end}}
 	})
 }

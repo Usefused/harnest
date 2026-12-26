@@ -45,7 +45,9 @@ export const captureWorkflow = builtin("skills_improvement.capture", "capture_wo
 /** Ask the small model to write the skill, without details of individual users. */
 export const draftSkill = builtin("skills_improvement.draft", "draft_skill");
 /** Store the draft in the project's database, withheld from the agent until a person releases it. */
-export const saveProposal = builtin("skills_improvement.on_proposal", "save_proposal");
+export const saveProposal = builtin("skills_improvement.on_proposal", "save_proposal", undefined, true);
+/** Store the draft and give it to the agent from the next turn, without waiting for a person. */
+export const releaseSkill = builtin("skills_improvement.on_proposal", "release_skill", undefined, true);
 
 /** Connect the model that finds what to remember, and writes summaries and skill drafts. */
 export function registerSmallModel(model) {
@@ -106,15 +108,12 @@ export function registerEvalsImprovement(options = {}) {
   );
 }
 
-/** Turn workflows that the agent repeats into skill drafts, which a person releases. */
+/** Turn workflows that the agent repeats into skill drafts. onProposal decides who releases them, by default a person. */
 export function registerSkillsImprovement(options = {}) {
   registerFeature(
     "skills_improvement",
-    // The defaults stay implicit so every SDK compiles the same project to the same document.
-    {
-      approval: options.approval === "person" ? undefined : options.approval,
-      scope: options.scope === "agent" ? undefined : options.scope,
-    },
+    // The default stays implicit so every SDK compiles the same project to the same document.
+    { scope: options.scope === "agent" ? undefined : options.scope },
     {
       capture: options.capture ?? captureWorkflow,
       decide: options.decide ?? decideSkill(),

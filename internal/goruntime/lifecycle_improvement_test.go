@@ -127,7 +127,7 @@ func decideRepeats(req llm.StreamRequest) (llm.StreamResult, error) {
 }
 
 // learningRuntime builds an agent with a helper subagent that learns skills after three similar runs, stored in a database.
-func learningRuntime(t *testing.T, models *scriptedModels, database string) *Runtime {
+func learningRuntime(t *testing.T, models *scriptedModels, database string, changes ...func(*agentir.Document, *BuildOptions)) *Runtime {
 	t.Helper()
 	models.set("main", callTools)
 	models.set("small-1", say(`{"name": "refund-order", "description": "Use when a customer wants a refund.", "instructions": "1. Use find_order.\n2. Use refund."}`))
@@ -142,6 +142,9 @@ func learningRuntime(t *testing.T, models *scriptedModels, database string) *Run
 		entry.Subagents = []string{"helper"}
 		doc.Agents["demo"] = entry
 		doc.Runtime.Storage.Skills = &agentir.StorageBackendSpec{Kind: "sqlite", Path: &database}
+		for _, change := range changes {
+			change(doc, opts)
+		}
 	})
 }
 
@@ -168,6 +171,55 @@ func TestSkillsWaitForAPerson(t *testing.T) {
 	eventually(t, "the last job", func() bool { return settled(rt) })
 	if drafts, _ := rt.SkillReview().List(context.Background()); len(drafts) != 1 || drafts[0].Withheld {
 		t.Fatalf("the workflow was proposed again or withdrawn: %+v", drafts)
+	}
+}
+
+// releaseReadOnly is a project's last step. It releases what the decision model calls harmless and leaves the rest to a person.
+func releaseReadOnly(rt *Runtime, call contract.ToolCallRequest) (any, error) {
+	step := contract.BuiltinStepCall{Step: "skills_improvement.on_proposal", Builtin: "save_proposal"}
+	answers, err := askDecisions(rt, call.Input, contract.DecisionRequest{Name: "read_only", Kind: contract.DecisionKindPredicate, Prompt: "Does it only read?"})
+	if answer := answers["read_only"].Predicate; err == nil && answer != nil && *answer {
+		step.Builtin = agentir.BuiltinReleaseSkill
+	}
+	step.Input, _ = json.Marshal(call.Input)
+	return rt.Callbacks.(contract.StepCallbacks).RunBuiltinStep(context.Background(), call, step)
+}
+
+// TestProjectsReleaseSkillsByTheirOwnRule covers the release step on its own, and a rule that asks the decision model.
+func TestProjectsReleaseSkillsByTheirOwnRule(t *testing.T) {
+	for name, tc := range map[string]struct {
+		step     agentir.StepSpec
+		readOnly func(llm.StreamRequest) (llm.StreamResult, error)
+		released bool
+	}{
+		"at once":         {agentir.StepSpec{Builtin: agentir.BuiltinReleaseSkill}, nil, true},
+		"harmless":        {agentir.StepSpec{Unit: "release"}, say(`{"answers": [{"name": "read_only", "answer": true, "confidence": 1}]}`), true},
+		"harmful":         {agentir.StepSpec{Unit: "release"}, say(`{"answers": [{"name": "read_only", "answer": false, "confidence": 1}]}`), false},
+		"no clear answer": {agentir.StepSpec{Unit: "release"}, say("maybe"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			models := newScriptedModels()
+			var rt *Runtime
+			rt = learningRuntime(t, models, filepath.Join(t.TempDir(), "team.db"), withUnit("release", func(call contract.ToolCallRequest) (any, error) { return releaseReadOnly(rt, call) }),
+				func(doc *agentir.Document, _ *BuildOptions) {
+					doc.Runtime.Features[agentir.FeatureSkillsImprovement].Steps["on_proposal"] = tc.step
+				})
+			models.set("decision-1", func(req llm.StreamRequest) (llm.StreamResult, error) {
+				if strings.Contains(prompt(req), "read_only") {
+					return tc.readOnly(req)
+				}
+				return decideRepeats(req)
+			})
+			for i := range 3 {
+				turn(t, rt, fmt.Sprintf("s%d", i), "ana", fmt.Sprintf("find_order,refund order-%d", i))
+				eventually(t, "the skills job", func() bool { return settled(rt) })
+			}
+			items, err := rt.SkillReview().List(context.Background())
+			if err != nil || len(items) != 1 || items[0].Withheld == tc.released {
+				t.Fatalf("released %v, want %v: %+v %v", !tc.released, tc.released, items, err)
+			}
+			assertOffered(t, rt, models, tc.released)
+		})
 	}
 }
 

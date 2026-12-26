@@ -35,9 +35,7 @@ registerSkillsImprovement({
 {{- end}}
   // The small model writes the skill and leaves out details of individual users.
   draft: draftSkill,
-  // The draft is stored, withheld until a person releases it.
+  // The draft is stored, withheld until a person releases it. releaseSkill gives it to the agent at once;
+  // _README.md shows a rule of your own that chooses between the two.
   onProposal: saveProposal,
-{{- if .Approval}}
-  approval: {{quote .Approval}},
-{{- end}}
 });

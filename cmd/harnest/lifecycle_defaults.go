@@ -71,8 +71,6 @@ type skillsImprovementOptions struct {
 	// SameTools groups runs by tool order, which needs no decision model.
 	SameTools      bool
 	RequireOutcome bool
-	// Approval is empty for the default, a person's approval.
-	Approval string
 	// Scope is empty for the default, sharing skills with everyone.
 	Scope string
 }
@@ -83,7 +81,7 @@ func renderSkillsImprovement(language string, opts skillsImprovementOptions) str
 		opts.Scope = agentir.ScopeAgent
 	}
 	return unitscaffold.Render("lifecycle/skills_improvement"+lifecycleTemplateSuffix(language), map[string]any{
-		"Runs": opts.Runs, "SameTools": opts.SameTools, "RequireOutcome": opts.RequireOutcome, "Approval": opts.Approval, "Scope": opts.Scope,
+		"Runs": opts.Runs, "SameTools": opts.SameTools, "RequireOutcome": opts.RequireOutcome, "Scope": opts.Scope,
 	})
 }
 

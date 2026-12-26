@@ -53,6 +53,7 @@ export {
   registerSkillsImprovement,
   registerSmallModel,
   sampleRuns,
+  releaseSkill,
   saveProposal,
   summarizeHistory,
 } from "./features.js";

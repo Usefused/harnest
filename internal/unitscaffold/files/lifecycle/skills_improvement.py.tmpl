@@ -40,9 +40,7 @@ register_skills_improvement(
 {{- end}}
     # The small model writes the skill and leaves out details of individual users.
     draft=draft_skill,
-    # The draft is stored, withheld until a person releases it.
+    # The draft is stored, withheld until a person releases it. release_skill gives it to the agent at once;
+    # _README.md shows a rule of your own that chooses between the two.
     on_proposal=save_proposal,
-{{- if .Approval}}
-    approval={{quote .Approval}},
-{{- end}}
 )

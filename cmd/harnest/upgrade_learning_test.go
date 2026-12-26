@@ -50,7 +50,8 @@ func TestUpgradeMovesLearning(t *testing.T) {
 		"switch on":  {"  learning:\n    skills: true\n", []string{"SameToolSequence(5)", "Capture: harnest.CaptureWorkflow", "Scope: harnest.ScopeAgent"}, "SMALL_MODEL"},
 		"user scope": {"  learning:\n    skills: {mode: propose, scope: user}\n", []string{"Scope: harnest.ScopeUser"}, "SMALL_MODEL"},
 		"policy": {"  # Learn from good runs.\n  learning:\n    skills:\n      enabled: true\n      requireOutcome: true\n      minSuccessfulRuns: 3\n      scope: team\n      evaluation: required\n",
-			[]string{"SameToolSequence(3)", `run.Outcome != "succeeded"`, `Approval:   "evaluated"`, "Scope: harnest.ScopeUser"}, "separate for each team"},
+			[]string{"SameToolSequence(3)", `run.Outcome != "succeeded"`, "OnProposal: harnest.SaveProposal", "Scope: harnest.ScopeUser"}, "separate for each team"},
+		"automatic":  {"  learning:\n    skills: {mode: automatic}\n", []string{"OnProposal: harnest.SaveProposal"}, "call ReleaseSkill from OnProposal"},
 		"switch off": {"  learning: {skills: false}\n", nil, "Removed spec.learning"},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -127,7 +127,7 @@ func checkLearningDatabase(t *testing.T, open func() LearningPersistence, set se
 	run := fmt.Sprint(time.Now().UnixNano())
 	shop, busy := "shop-"+run, "busy-"+run
 	everyone := LearningOwner{Agent: shop}
-	server := NewLearningStore(LearningOptions{AgentName: shop, Approval: agentir.ApprovalPerson, Persistence: db}).Review()
+	server := NewLearningStore(LearningOptions{AgentName: shop, Persistence: db}).Review()
 	other := NewLearningStore(LearningOptions{AgentName: "other-" + run, Persistence: open()}).Review()
 	propose(t, server, "v1")
 	propose(t, server, "v2")
@@ -232,20 +232,14 @@ func TestMemoryFollowsTheSameRules(t *testing.T) {
 	})
 }
 
-// TestReleasedSkillsFollowTheProjectsRules keeps a cleared flag from skipping a required evaluation or a lost tool.
-func TestReleasedSkillsFollowTheProjectsRules(t *testing.T) {
+// TestClearedFlagCannotOfferALostTool withholds a released skill that names a tool the agent no longer has.
+func TestClearedFlagCannotOfferALostTool(t *testing.T) {
 	memory := NewMemoryLearningPersistence()
-	for name, opts := range map[string]LearningOptions{
-		"needs an evaluation": {AgentName: "a", Approval: agentir.ApprovalEvaluated},
-		"names a lost tool":   {AgentName: "b", Approval: agentir.ApprovalPerson, Permitted: func(string) bool { return false }},
-	} {
-		opts.Persistence = memory
-		review := NewLearningStore(opts).Review()
-		propose(t, review, "v1")
-		memory.records[LearningOwner{Agent: opts.AgentName}].Withheld["v1"] = false
-		if got := offered(t, review); len(got) != 0 {
-			t.Errorf("%s: the agent sees %v", name, got)
-		}
+	review := NewLearningStore(LearningOptions{AgentName: "a", Persistence: memory, Permitted: func(string) bool { return false }}).Review()
+	propose(t, review, "v1")
+	memory.records[LearningOwner{Agent: "a"}].Withheld["v1"] = false
+	if got := offered(t, review); len(got) != 0 {
+		t.Errorf("the agent sees %v", got)
 	}
 }
 

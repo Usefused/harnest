@@ -54,14 +54,24 @@ func NewSkills(cfg SkillsConfig) *Skills {
 	cfg.Steps.AddBuiltin("skills_improvement.draft", withInput(func(ctx context.Context, _ map[string]any, in DraftInput) (any, error) {
 		return draftSkill(ctx, cfg.Small, in)
 	}))
-	cfg.Steps.AddBuiltin("skills_improvement.on_proposal", func(ctx context.Context, call Call, _ map[string]any, raw json.RawMessage) (any, error) {
+	cfg.Steps.AddBuiltin("skills_improvement.on_proposal", withProposal(cfg.Review, saveProposal))
+	cfg.Steps.AddOther("skills_improvement.on_proposal", agentir.BuiltinReleaseSkill, withProposal(cfg.Review, releaseSkill))
+	return &Skills{cfg: cfg}
+}
+
+// withProposal opens the catalog of the run's user, never of one that the proposal names.
+func withProposal(open func(userID string) *skills.SkillReview, run func(context.Context, *skills.SkillReview, SkillProposal) error) Builtin {
+	return func(ctx context.Context, call Call, _ map[string]any, raw json.RawMessage) (any, error) {
 		var p SkillProposal
 		if err := decodeInput(raw, &p); err != nil {
 			return nil, err
 		}
-		return nil, saveProposal(ctx, cfg.Review(call.UserID()), p)
-	})
-	return &Skills{cfg: cfg}
+		review := open(call.UserID())
+		if review == nil {
+			return nil, errors.New("skills are separate for each user, and this caller is not signed in")
+		}
+		return nil, run(ctx, review, p)
+	}
 }
 
 // withInput decodes a step's input for its builtin.
@@ -412,10 +422,24 @@ func trimForDraft(in DraftInput) map[string]any {
 
 // saveProposal stores the draft for `harnest skills learning approve`.
 func saveProposal(ctx context.Context, review *skills.SkillReview, p SkillProposal) error {
-	if review == nil {
-		return errors.New("skills are separate for each user, and this caller is not signed in")
+	_, err := storeProposal(ctx, review, p)
+	return err
+}
+
+// releaseSkill stores the draft and gives it to the agent at once. When that fails, the draft still waits for a person.
+func releaseSkill(ctx context.Context, review *skills.SkillReview, p SkillProposal) error {
+	stored, err := storeProposal(ctx, review, p)
+	// A retry must not fail on a skill that it released, or undo what a person decided since.
+	if err != nil || stored.Status != skills.CandidateDraft {
+		return err
 	}
-	_, err := review.ProposeDraft(ctx, skills.SkillCandidate{
+	_, err = review.Approve(ctx, stored.Version)
+	return err
+}
+
+// storeProposal keeps the draft withheld and returns it, or what became of it since an earlier attempt.
+func storeProposal(ctx context.Context, review *skills.SkillReview, p SkillProposal) (skills.SkillCandidate, error) {
+	return review.ProposeDraft(ctx, skills.SkillCandidate{
 		Version:      p.ID,
 		Name:         p.Name,
 		Description:  p.Description,
@@ -424,7 +448,6 @@ func saveProposal(ctx context.Context, review *skills.SkillReview, p SkillPropos
 		Evidence:     p.Runs,
 		Nominated:    p.Requested,
 	})
-	return err
 }
 
 // skillName turns text into a lowercase name joined with dashes.

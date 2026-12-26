@@ -74,6 +74,9 @@ func TestFeatureValidationNamesTheMistake(t *testing.T) {
 		"scope": {func(d *Document) {
 			d.Runtime.Features[FeatureSkillsImprovement] = FeatureSpec{Settings: map[string]any{"scope": "team"}}
 		}, "settings.scope: must be agent or user"},
+		"no approval": {func(d *Document) {
+			d.Runtime.Features[FeatureSkillsImprovement] = FeatureSpec{Settings: map[string]any{"approval": "automatic"}}
+		}, "settings.approval: unknown"},
 		"tls": {func(d *Document) {
 			m := d.Models["small"]
 			m.TLS = &ModelTLSSpec{CertFile: "client.pem"}
@@ -125,6 +128,15 @@ func TestFeatureRolesFollowReplacedSteps(t *testing.T) {
 	}
 	if got := doc.FeatureRoles("unknown"); got != nil {
 		t.Fatalf("undeclared feature needs %v", got)
+	}
+}
+
+// TestReleaseSkillIsAChoice accepts Harnest's second version of the last skills step.
+func TestReleaseSkillIsAChoice(t *testing.T) {
+	doc := featureDocument()
+	doc.Runtime.Features[FeatureSkillsImprovement] = FeatureSpec{Steps: map[string]StepSpec{"on_proposal": {Builtin: BuiltinReleaseSkill}}}
+	if err := doc.ValidateDeep(); err != nil {
+		t.Fatal(err)
 	}
 }
 
