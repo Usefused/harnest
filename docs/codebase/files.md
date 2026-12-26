@@ -51,6 +51,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`pack_agent.go`](../../cmd/harnest/pack_agent.go): Compiles an agent with `pack: true` into a company CLI, which creates agents but cannot run the original.
 - [`pack_agent_goapp.go`](../../cmd/harnest/pack_agent_goapp.go): Puts the original's compiled Go code into a company CLI, so teams need Go only for Go code of their own.
 - [`pack_agent_project.go`](../../cmd/harnest/pack_agent_project.go): Creates, loads, shows and upgrades the agents that teams make with a company CLI.
+- [`pack_agent_studio.go`](../../cmd/harnest/pack_agent_studio.go): Gives Harnest Studio the company screens and resources from the studio folder of a pack agent.
 - [`pack_binary.go`](../../cmd/harnest/pack_binary.go): Loads the original agent inside a company CLI, brands the commands, and writes new company CLIs.
 - [`process_alive_unix.go`](../../cmd/harnest/process_alive_unix.go): Unix process liveness probe used to reap stale environment locks and leases after crashes.
 - [`process_alive_windows.go`](../../cmd/harnest/process_alive_windows.go): Windows process liveness probe used to reap stale environment locks and leases after crashes.
@@ -524,16 +525,17 @@ Start with [README.md](README.md) for how the pieces fit together.
 
 ### internal/studio/
 
-- [`assets.go`](../../internal/studio/assets.go): Embeds Studio host static assets and default UI pack files with safe serving helpers.
+- [`assets.go`](../../internal/studio/assets.go): Embeds Studio host static assets and the built-in screens with safe serving helpers.
 - [`assistant.go`](../../internal/studio/assistant.go): Serves native Go AI builder proposals and AG-UI SSE streams backed by internal/goruntime/llm.
 - [`catalog.go`](../../internal/studio/catalog.go): Handles Loop-native component scaffolding, trash/restore delete lifecycle, ownership moves, and graph endpoints.
 - [`jobs.go`](../../internal/studio/jobs.go): Manages supervised allowlisted Harnest CLI jobs for Studio's command terminal.
 - [`mcp.go`](../../internal/studio/mcp.go): Implements native Go MCP connection planning and declarative mcp/<name>.yaml writing for Studio.
-- [`packs.go`](../../internal/studio/packs.go): Implements Studio pack listing, preview, and revision-checked resource apply endpoints.
+- [`packs.go`](../../internal/studio/packs.go): Lists the company resources of Studio, and previews and applies them with revision checks.
 - [`preview.go`](../../internal/studio/preview.go): Supervises live Loop agent preview servers using HTTP /healthz + /agent readiness checks.
 - [`project.go`](../../internal/studio/project.go): Serves Harnest Loop project metadata, evaluation metrics, extensions, and transport previews.
 - [`server.go`](../../internal/studio/server.go): Implements the loopback-only Harnest Studio HTTP server, security middleware, and lifecycle.
-- [`uipacks.go`](../../internal/studio/uipacks.go): Loads and serves the embedded default UI pack and optional trusted/framed external UI packs.
+- [`setup.go`](../../internal/studio/setup.go): Reads a company's Studio setup: the screens, themes and resources in the studio folder of a pack agent.
+- [`uipacks.go`](../../internal/studio/uipacks.go): Serves the built-in Studio screens and those of a company setup.
 - [`workspace.go`](../../internal/studio/workspace.go): Implements Studio workspace discovery, folder browsing, revision-checked file I/O, and diagnostics.
 
 ### internal/unitscaffold/

@@ -88,7 +88,7 @@ func (a *application) runInit(
 	)
 	a.warnWithoutGo(command, lang, profile)
 	if pack {
-		return finishPackAgent(command, absolute)
+		return finishPackAgent(command, absolute, profile)
 	}
 	return nil
 }

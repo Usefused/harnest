@@ -1,7 +1,7 @@
 {
   "name": "@harnest/studio-ui",
   "version": "0.1.0",
-  "description": "TypeScript contracts for Harnest Studio UI packs, built by Fused",
+  "description": "TypeScript contracts for company screens in Harnest Studio, built by Fused",
   "type": "module",
   "types": "./index.d.ts",
   "exports": {".": {"types": "./index.d.ts"}},

@@ -1,4 +1,4 @@
-// Implements Studio pack listing, preview, and revision-checked resource apply endpoints.
+// Lists the company resources of Studio, and previews and applies them with revision checks.
 package studio
 
 import (

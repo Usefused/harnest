@@ -70,7 +70,7 @@ export interface State {
 }
 export interface Contribution {
   id: string; title: string; slot: Slot; entry: string; mode: 'module' | 'frame';
-  replaces: string | null; permissions: ('state.project' | 'state.connection')[];
+  replaces?: string; permissions: ('state.project' | 'state.connection')[];
   pack: string; base: string;
 }
 export type SlotAdapter = (host: HTMLElement, item: Contribution) => void | Dispose;
@@ -80,7 +80,7 @@ export interface Slots {
 }
 export interface Theme { id: string; title: string; tokens: Record<string, string>; pack: string; base: string }
 export interface Layout { id: string; title: string; order: Region[]; hidden: ('sidebar' | 'inspector')[]; pack: string; base: string }
-export interface Pack { id: string; version: string; digest: string; trusted: boolean }
+export interface Pack { name: string; version: string; title: string; trusted: boolean }
 export interface AppearanceSelection { theme?: string; layout?: string }
 export interface AppearanceCatalog { themes: Theme[]; layouts: Layout[]; packs: Pack[] }
 export interface Appearance {

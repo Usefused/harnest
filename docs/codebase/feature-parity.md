@@ -203,7 +203,7 @@ The [Go agent](../../internal/goruntime/loop/agent.go) executes turns for every 
 | Playground | Full | Full | Full | Full | Full | Full | Serve Playground assets, chat, traces, work controls and UI events. Attach a local workspace for project tools. |
 | Local development tools | Full | Full | Full | Full | Full | Full | An explicit workspace enables local authoring, Studio projection and MCP inspection routes. Writes require an editable workspace. |
 | Studio | Partial | Partial | Partial | None | None | None | Studio recognizes, creates and scaffolds Go, Python and TypeScript projects. Standalone Studio supports editing, scaffolding and jobs. Graph update and conversion endpoints still return HTTP 422. |
-| Studio integrations | Partial | Partial | Partial | None | None | None | Studio supports MCP configuration, pack previews, UI packs and assisted review. Its separate OAuth callback still lacks an active sign-in flow. |
+| Studio integrations | Partial | Partial | Partial | None | None | None | Studio supports MCP configuration, company resources and screens, and assisted review. Its separate OAuth callback still lacks an active sign-in flow. |
 
 [Telemetry](../../internal/goruntime/telemetry/) · [Playground assets](../../internal/goruntime/httpserver/types.go) · [Project routes](../../cmd/harnest/native_playground_routes.go) · [Launcher routes](../../cmd/harnest-agent/playground.go) · [Studio root detection](../../internal/studio/project.go) · [Graph editing](../../internal/studio/catalog.go) · [Studio MCP callback](../../internal/studio/mcp.go) · [Studio integrations](../../internal/studio/)
 

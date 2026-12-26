@@ -18,6 +18,7 @@ import (
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/packagent"
 	"harnest.dev/harnest/internal/packbinary"
+	"harnest.dev/harnest/internal/studio"
 )
 
 type packCompileOptions struct {
@@ -35,7 +36,7 @@ func (o packCompileOptions) validate() error {
 }
 
 // finishPackAgent adds `pack: true` to a config.yaml that init has just written and explains the next steps.
-func finishPackAgent(command *cobra.Command, directory string) error {
+func finishPackAgent(command *cobra.Command, directory string, profile scaffoldProfile) error {
 	path := filepath.Join(directory, "config.yaml")
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -44,6 +45,15 @@ func finishPackAgent(command *cobra.Command, directory string) error {
 	marked := strings.Replace(string(data), "kind: Agent\n", "kind: Agent\npack: true\n", 1)
 	if err := os.WriteFile(path, []byte(marked), 0o644); err != nil {
 		return err
+	}
+	if profile != scaffoldMinimalProfile {
+		setup := filepath.Join(directory, packbinary.StudioDirectory, studio.SetupFile)
+		if err := os.MkdirAll(filepath.Dir(setup), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(setup, []byte(starterStudioSetup), 0o644); err != nil {
+			return err
+		}
 	}
 	fmt.Fprintln(command.OutOrStdout(), "This agent is a pack: test it with `harnest serve`, then create the company CLI with `harnest compile AGENT_DIR --output ./dist/acme`.")
 	return nil
@@ -55,6 +65,10 @@ func (a *application) compilePackAgent(command *cobra.Command, bundle engine.Bun
 		return err
 	}
 	name, err := companyCLIName(bundle, output)
+	if err != nil {
+		return err
+	}
+	studioFiles, err := packStudioFiles(bundle)
 	if err != nil {
 		return err
 	}
@@ -73,6 +87,9 @@ func (a *application) compilePackAgent(command *cobra.Command, bundle engine.Bun
 		return err
 	}
 	if err := stageOriginalGoApp(command.Context(), bundle, base, stage); err != nil {
+		return err
+	}
+	if err := stageStudio(bundle, studioFiles, stage); err != nil {
 		return err
 	}
 	if err := stagePackAgent(bundle, doc, stage, name); err != nil {
@@ -140,6 +157,12 @@ func stagePackAgent(bundle engine.Bundle, doc *agentir.Document, stage, commandN
 	if err := copyTreeFiltered(bundle.Directory, agentDir, "", false); err != nil {
 		return err
 	}
+	// Studio reads its own copy. Left out here, new screens do not ask teams to upgrade their agents.
+	if fileExists(filepath.Join(agentDir, packbinary.StudioDirectory, studio.SetupFile)) {
+		if err := os.RemoveAll(filepath.Join(agentDir, packbinary.StudioDirectory)); err != nil {
+			return err
+		}
+	}
 	agentDigest, err := computeDirDigest(agentDir)
 	if err != nil {
 		return err
@@ -151,13 +174,9 @@ func stagePackAgent(bundle engine.Bundle, doc *agentir.Document, stage, commandN
 	if err != nil {
 		return err
 	}
-	title := bundle.Config.Metadata.DisplayName
-	if title == "" {
-		title = bundle.Config.Metadata.Name
-	}
 	manifest, err := json.MarshalIndent(packbinary.Manifest{
 		Format: packbinary.Format, Name: bundle.Config.Metadata.Name, Version: bundle.Card.Version,
-		Title: title, Description: bundle.Card.Description, Command: commandName, Digest: digest, AgentDigest: agentDigest,
+		Title: packTitle(bundle.Config.Metadata.DisplayName, bundle.Config.Metadata.Name), Description: bundle.Card.Description, Command: commandName, Digest: digest, AgentDigest: agentDigest,
 	}, "", "  ")
 	if err != nil {
 		return err

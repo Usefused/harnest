@@ -198,7 +198,7 @@ The Harness supplies the environment in which a Loop runs. It can also coordinat
 | Playground | Chat with a running agent, inspect traces, test evaluations, manage tasks and schedules, and display application UI events. |
 | Local development tools | Inspect architecture, source and MCP capabilities locally. With workspace reload enabled, edit project documents, forms and MCP definitions from the running development server. |
 | Studio | Browse workspaces, edit projects and graphs, scaffold components, review ownership and restore deleted components. Preview changes, inspect diagnostics and manage jobs. |
-| Studio integrations | Configure MCP connections and OAuth, preview packs and transports, use UI packs and review AI-assisted change proposals. |
+| Studio integrations | Configure MCP connections and OAuth, preview company resources and transports, load company screens from a pack and review AI-assisted change proposals. |
 
 [Telemetry](../../internal/goruntime/telemetry/) · [Playground](../../internal/playground/) · [Local development tools](../../internal/goruntime/devstudio/) · [Studio](../../internal/studio/)
 

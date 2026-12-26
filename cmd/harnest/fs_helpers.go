@@ -151,10 +151,10 @@ func validPythonIdentifier(name string) bool {
 	return identifierPattern.MatchString(name)
 }
 
-// packManifestFile describes a folder with Studio screens, or with rules for ADK, LangGraph and embedded agents.
+// packManifestFile describes a folder with rules for ADK, LangGraph and embedded agents.
 const packManifestFile = "pack.yaml"
 
-// resolvePackFolders resolves pack.yaml folders for Studio and the sidecar to absolute directories containing pack.yaml.
+// resolvePackFolders resolves the pack.yaml folders of the sidecar to absolute directories containing pack.yaml.
 func resolvePackFolders(packs []string) ([]string, error) {
 	folders := make([]string, 0, len(packs))
 	for _, path := range packs {

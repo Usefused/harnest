@@ -40,13 +40,13 @@ type Config struct {
 	CLIBinary  string
 	CLICommand []string
 	// AgentPack is set when the CLI creates every agent from one original, so init accepts no language or profile.
-	AgentPack      bool
-	Packs          []string
-	TrustedUIPacks []string
-	LLMClient      *llm.HTTPClient
-	Token          string
-	Stdout         io.Writer
-	Stderr         io.Writer
+	AgentPack bool
+	// Setup is the company's own version of Studio, or nil for the standard one.
+	Setup     *Setup
+	LLMClient *llm.HTTPClient
+	Token     string
+	Stdout    io.Writer
+	Stderr    io.Writer
 }
 
 // Server owns Studio's authenticated HTTP surface, UI packs, supervised jobs, previews, and AI builder.
@@ -93,7 +93,7 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	s := newServerState(cfg, ws, port, token, nonce, key, static)
-	if err := s.loadPacksAndUI(); err != nil {
+	if err := s.loadUI(); err != nil {
 		return nil, err
 	}
 	s.registerRoutes()

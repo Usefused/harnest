@@ -14,7 +14,7 @@ import (
 // newStudioCommand configures the local Harnest Studio server command.
 func (a *application) newStudioCommand() *cobra.Command {
 	var workspace string
-	var packs, trustedUI []string
+	var trustUI bool
 	var port int
 	command := &cobra.Command{
 		Use:   "studio",
@@ -25,19 +25,14 @@ func (a *application) newStudioCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			resolvedPacks, err := resolvePackFolders(packs)
-			if err != nil {
-				return err
-			}
 			srv, err := studio.New(studio.Config{
-				Workspace:      directory,
-				Port:           port,
-				CLICommand:     []string{a.cliName()},
-				AgentPack:      a.embeddedPack != nil,
-				Packs:          resolvedPacks,
-				TrustedUIPacks: trustedUI,
-				Stdout:         command.OutOrStdout(),
-				Stderr:         command.ErrOrStderr(),
+				Workspace:  directory,
+				Port:       port,
+				CLICommand: []string{a.cliName()},
+				AgentPack:  a.embeddedPack != nil,
+				Setup:      a.studioSetup(command, directory, trustUI),
+				Stdout:     command.OutOrStdout(),
+				Stderr:     command.ErrOrStderr(),
 			})
 			if err != nil {
 				return err
@@ -47,8 +42,10 @@ func (a *application) newStudioCommand() *cobra.Command {
 	}
 	command.Flags().StringVar(&workspace, "workspace", ".", "existing workspace folder (default: current working directory)")
 	command.Flags().IntVar(&port, "port", 1940, "local Studio port (1024-65535)")
-	command.Flags().StringArrayVar(&packs, "ui-pack", nil, "folder with company Studio screens or resources (repeatable)")
-	command.Flags().StringArrayVar(&trustedUI, "trust-ui-pack", nil, "allow a named pack's studio UI full JavaScript access (repeatable)")
+	// A company CLI brings its own screens and trusts them.
+	if a.embeddedPack == nil {
+		command.Flags().BoolVar(&trustUI, "trust-ui", false, "let the screens of the pack agent in this workspace run JavaScript with full access to Studio")
+	}
 	return command
 }
 

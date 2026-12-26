@@ -19,14 +19,19 @@ Standard `harnest` refuses an agent made from a pack. A CLI with another digest 
 
 **Go.** The CLI contains the original's Go code as a finished program for its platform (`stageOriginalGoApp` in [pack_agent_goapp.go](../../cmd/harnest/pack_agent_goapp.go)). A team needs Go only when it adds Go files, because both sides then become one program. A compiled folder is complete: any Harnest can run it, without Go or the company CLI.
 
+**Studio.** The original can have a `studio/` folder with a `studio.yaml` ([setup.go](../../internal/studio/setup.go)): screens, themes, and files that teams can add to their agents. `harnest init --pack` writes one with commented examples.
+
+- `harnest studio`, started in the folder of the pack agent, shows the setup to its author. JavaScript and stylesheets need `--trust-ui`, because opening someone else's agent must not run its code. A mistake is printed and Studio starts without the setup.
+- `harnest compile` checks the setup and stops on a mistake. It copies only the files that `studio.yaml` names, next to the agent and not inside it. New screens therefore do not ask teams to run `acme upgrade`.
+- `acme studio` loads the setup in any folder and trusts it. The company's first theme and layout are used until a person saves another choice. `?safe-ui=1` in the address restores the built-in screens.
+
+A setup is a starting point, not a rule: a team can also open its agent with `harnest studio`.
+
 **Limits.** TypeScript files of the original are still bundled by the team, which needs Node and esbuild. For a dependency that both sides use, the original's Go version wins, while npm and Python packages come from the team's own lists.
 
 ## `pack.yaml` folders
 
-A folder with a `pack.yaml` is not a pack in the sense above, although code and wire formats still use the name. It has two uses, and the CLI commands that build agents do not read it:
-
-- **Rules for ADK and LangGraph apps**, which cannot be made from a pack. Python code passes the folder with `harnest.govern(app, pack="./company-rules")`. `Runtime(..., pack=...)` in the SDKs and `embedded.Options.Packs` in Go accept it for embedded Harnest agents too.
-- **Company Studio screens and resources**, under `studio:`, loaded with `harnest studio --ui-pack PATH`.
+A folder with a `pack.yaml` is not a pack in the sense above, although code and wire formats still use the name. It holds rules for ADK and LangGraph apps, which cannot be made from a pack. The CLI commands that build agents do not read it. Python code passes the folder with `harnest.govern(app, pack="./company-rules")`. `Runtime(..., pack=...)` in the SDKs and `embedded.Options.Packs` in Go accept it for embedded Harnest agents too.
 
 ```yaml
 apiVersion: harnest.dev/pack/v1
@@ -152,6 +157,8 @@ Multiple packs compose deterministically in order via `governance.Compose`
 | --- | --- | --- |
 | `pack: true` and the company CLI built from it | [cmd/harnest/pack_agent.go](../../cmd/harnest/pack_agent.go) | `cmd/harnest/pack_agent_test.go` |
 | Creating, loading and upgrading a team's agent | [cmd/harnest/pack_agent_project.go](../../cmd/harnest/pack_agent_project.go) | `cmd/harnest/pack_agent_test.go` |
+| Finding, checking and staging the `studio/` folder | [cmd/harnest/pack_agent_studio.go](../../cmd/harnest/pack_agent_studio.go) | `cmd/harnest/pack_agent_studio_test.go` |
+| What `studio.yaml` can contain | [internal/studio/setup.go](../../internal/studio/setup.go) | `internal/studio/setup_test.go` |
 | What a team may add to an original, and the lock | [internal/packagent/](../../internal/packagent/compose.go) | `internal/packagent/packagent_test.go` |
 | Writing and reading the CLI's payload | [internal/packbinary/](../../internal/packbinary/binary.go) | `internal/packbinary/binary_test.go` |
 | `pack.yaml` rules | [internal/governance/schema.go](../../internal/governance/schema.go), [load.go](../../internal/governance/load.go) | `internal/governance/governance_test.go` |

@@ -1,16 +1,16 @@
 # Build a section with a CSS framework
 
-Studio accepts built assets, not a framework name. Select the requested framework and retain its locked build dependencies. A framework swap requires rebuilding that pack; it does not require converting the rest of Studio.
+Studio accepts built assets, not a framework name. Select the requested framework and retain its locked build dependencies. A framework swap requires rebuilding that section; it does not require converting the rest of Studio.
 
 ## Isolated welcome workflow
 
-In a Harnest source checkout, inspect `examples/packs/tailwind-welcome/`. Otherwise use the complete public walkthrough at https://usefused.com/docs/harnest/studio/tailwind. Do not assume example files are installed alongside the CLI.
+The complete public walkthrough is at https://usefused.com/docs/harnest/studio/tailwind. No example files are installed alongside the CLI.
 
-The example's exact files are:
+The files, inside the pack agent's `studio/` folder, are:
 
 | File | Purpose |
 | --- | --- |
-| `pack.yaml` | `studio.ui`: `welcome` frame replacing `fused-studio/welcome`, requesting connection state |
+| `studio.yaml` | `ui`: `welcome` frame replacing `fused-studio/welcome`, requesting connection state |
 | `package.json`, `package-lock.json` | Pinned Tailwind CLI and compiler; `build` and `check` commands |
 | `src/input.css` | Tailwind import and explicit source detection |
 | `src/welcome.html` | Section markup, complete utility class names, CSS marker, state listener |
@@ -27,23 +27,22 @@ Tailwind v4 example input:
 
 The template's `<style>/* STUDIO_TAILWIND_CSS */</style>` marker receives the compiled stylesheet. Keep license comments. Do not add a CDN script or relative CSS link: both are blocked by the frame policy. Tailwind's reset remains inside the frame. No `ui.styles`, trust flag, Vite configuration, or Studio source edit is needed for this example.
 
-From the example directory:
+From the `studio/` folder:
 
 ```sh
 npm ci
 npm run build
 npm run check
-mkdir -p /tmp/harnest-tailwind-agents
-harnest studio --workspace /tmp/harnest-tailwind-agents --ui-pack .
+harnest studio --workspace ..
 ```
 
-Use an appropriate isolated test directory. Do not combine the Blueprint welcome replacement with this example: both claim the same target. Do not launch in safe UI mode when verifying a custom view. Browser refresh does not replace a running process's snapshot.
+The start page shows when no project is open. Compile the company CLI and run `acme studio` in an empty folder to see what a team sees first. Do not launch in safe UI mode when verifying a custom view. Browser refresh does not replace a running process's snapshot.
 
 Check connection status, keyboard interaction, compiled computed styles, unchanged surrounding UI, desktop/narrow layout, and default recovery. Frame responsive breakpoints use the frame's width; long content scrolls within the frame. Record exactly what was changed, including generated output and whether any shell changes were needed.
 
 ## Panda CSS or another build system
 
-Use the framework's supported compiler to generate the chosen section's static CSS and optional JavaScript. Keep framework configuration and code generation inside the pack's source project. Embed the final CSS and any required bundled script in the isolated HTML, and list that HTML in `ui.assets`. Test the actual compiler output rather than relabeling a Tailwind example as Panda CSS. Consult current official framework documentation when choosing versions and build commands.
+Use the framework's supported compiler to generate the chosen section's static CSS and optional JavaScript. Keep framework configuration and code generation inside the `studio/` folder. Embed the final CSS and any required bundled script in the isolated HTML, and list that HTML in `ui.assets`. Test the actual compiler output rather than relabeling a Tailwind example as Panda CSS. Consult current official framework documentation when choosing versions and build commands.
 
 For a section that needs Studio commands, use the trusted module contract instead. Shared-document CSS must avoid unrelated selectors and global resets; a utility prefix alone does not isolate a framework reset. Decide on scoped output or a supported component isolation boundary, and verify the result under Studio's content security policy. Do not weaken the host policy to make a framework load.
 

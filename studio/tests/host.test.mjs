@@ -54,3 +54,10 @@ test('appearance composes one theme over defaults and recovers from stale select
   assert.equal(selected.layout,'fused-studio/default');
   assert.equal(appearanceSelection(catalog,{theme:'deleted/theme'}).theme,'fused-studio/default');
 });
+
+test('a company look applies until the user saves another choice',()=>{
+  const layout=id=>({id,order:['sidebar','workspace','inspector'],hidden:[]});
+  const catalog={themes:[{id:'fused-studio/default',tokens:{accent:'#fff'}},{id:'acme/brand',tokens:{accent:'#0f0'}}],layouts:[layout('fused-studio/default')],defaults:{theme:'acme/brand',layout:'fused-studio/default'}};
+  assert.equal(appearanceSelection(catalog).theme,'acme/brand');
+  assert.equal(appearanceSelection(catalog,{theme:'fused-studio/default'}).theme,'fused-studio/default');
+});

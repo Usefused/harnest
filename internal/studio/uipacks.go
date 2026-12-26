@@ -1,4 +1,4 @@
-// Loads and serves the embedded default UI pack and optional trusted/framed external UI packs.
+// Serves the built-in Studio screens and those of a company setup.
 package studio
 
 import (
@@ -7,13 +7,15 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
-	"os"
 	"path"
-	"path/filepath"
+	"slices"
 	"strings"
-
-	"gopkg.in/yaml.v3"
 )
+
+// framePolicy lets a page use the styles and scripts written in it, but not the network, cookies or Studio itself.
+// The sandbox also applies when someone opens the page outside its frame.
+const framePolicy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; " +
+	"base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts"
 
 type uiContribution struct {
 	ID          string   `yaml:"id" json:"id"`
@@ -21,7 +23,7 @@ type uiContribution struct {
 	Entry       string   `yaml:"entry" json:"entry"`
 	Mode        string   `yaml:"mode" json:"mode"`
 	Title       string   `yaml:"title" json:"title"`
-	Permissions []string `yaml:"permissions,omitempty" json:"permissions,omitempty"`
+	Permissions []string `yaml:"permissions,omitempty" json:"permissions"`
 	Replaces    string   `yaml:"replaces,omitempty" json:"replaces,omitempty"`
 	Base        string   `yaml:"-" json:"base"`
 	Pack        string   `yaml:"-" json:"pack"`
@@ -41,34 +43,11 @@ type uiLayout struct {
 }
 
 type uiManifest struct {
-	APIVersion    string           `yaml:"apiVersion"`
 	Assets        []string         `yaml:"assets"`
 	Styles        []string         `yaml:"styles"`
 	Themes        []uiTheme        `yaml:"themes"`
 	Layouts       []uiLayout       `yaml:"layouts"`
 	Contributions []uiContribution `yaml:"contributions"`
-}
-
-type packResource struct {
-	ID          string            `yaml:"id" json:"id"`
-	Kind        string            `yaml:"kind" json:"kind"`
-	Title       string            `yaml:"title" json:"title"`
-	Description string            `yaml:"description,omitempty" json:"description,omitempty"`
-	Files       map[string]string `yaml:"files,omitempty" json:"files,omitempty"`
-	Includes    []string          `yaml:"includes,omitempty" json:"includes,omitempty"`
-	Pack        string            `yaml:"-" json:"pack"`
-}
-
-type packYAMLFile struct {
-	APIVersion  string `yaml:"apiVersion"`
-	Name        string `yaml:"name"`
-	Version     string `yaml:"version"`
-	Title       string `yaml:"title"`
-	Description string `yaml:"description,omitempty"`
-	Studio      struct {
-		UI        *uiManifest    `yaml:"ui,omitempty"`
-		Resources []packResource `yaml:"resources,omitempty"`
-	} `yaml:"studio,omitempty"`
 }
 
 type uiPack struct {
@@ -85,143 +64,123 @@ type uiPack struct {
 	Contributions []uiContribution
 }
 
-type loadedPack struct {
-	Name      string
-	Version   string
-	Title     string
-	Dir       string
-	Resources []packResource
+// loadBuiltInUI reads the screens that ship with Studio.
+func loadBuiltInUI() (*uiPack, error) {
+	files, err := defaultUIPackFS()
+	if err != nil {
+		return nil, err
+	}
+	raw, err := fs.ReadFile(files, SetupFile)
+	if err != nil {
+		return nil, err
+	}
+	manifest, err := parseSetup(raw)
+	if err != nil {
+		return nil, err
+	}
+	return buildUIPack(Setup{Name: defaultUIName, Version: "1.0.0", Title: "Harnest Studio by Fused", Trusted: true}, manifest.UI, files)
 }
 
-// loadPacksAndUI loads the embedded fused-studio default UI pack plus any configured --ui-pack folders.
-func (s *Server) loadPacksAndUI() error {
-	defFS, err := defaultUIPackFS()
+// loadUI loads the built-in screens, then the company setup if there is one.
+func (s *Server) loadUI() error {
+	builtIn, err := loadBuiltInUI()
 	if err != nil {
+		return fmt.Errorf("load the built-in Studio screens: %w", err)
+	}
+	s.defaultPack = builtIn
+	s.uiPacks = []*uiPack{builtIn}
+	if s.cfg.Setup == nil {
+		return nil
+	}
+	loaded, err := loadSetup(*s.cfg.Setup)
+	if err != nil || loaded == nil {
 		return err
 	}
-	defPack, err := parseUIPackFS("fused-studio", defFS, true)
-	if err != nil {
-		return fmt.Errorf("load default Studio UI pack: %w", err)
-	}
-	s.defaultPack = defPack
-	s.uiPacks = []*uiPack{defPack}
-	trusted := make(map[string]bool, len(s.cfg.TrustedUIPacks))
-	for _, name := range s.cfg.TrustedUIPacks {
-		trusted[strings.TrimSpace(name)] = true
-	}
-	seen := map[string]bool{"fused-studio": true}
-	for _, dir := range s.cfg.Packs {
-		if err := s.attachExternalPack(dir, trusted, seen); err != nil {
-			return err
-		}
+	s.packs = append(s.packs, buildLoadedPack(*s.cfg.Setup, loaded.resources))
+	if loaded.ui != nil {
+		s.uiPacks = append(s.uiPacks, loaded.ui)
 	}
 	return nil
 }
 
-// attachExternalPack validates one --ui-pack directory and registers its UI and resources.
-func (s *Server) attachExternalPack(dir string, trusted, seen map[string]bool) error {
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return err
-	}
-	raw, err := os.ReadFile(filepath.Join(abs, "pack.yaml"))
-	if err != nil {
-		return fmt.Errorf("read pack.yaml in %s: %w", abs, err)
-	}
-	var mf packYAMLFile
-	if err := yaml.Unmarshal(raw, &mf); err != nil {
-		return fmt.Errorf("parse pack.yaml in %s: %w", abs, err)
-	}
-	if mf.APIVersion != "harnest.dev/pack/v1" || strings.TrimSpace(mf.Name) == "" {
-		return fmt.Errorf("pack %s requires apiVersion harnest.dev/pack/v1 and name", abs)
-	}
-	// Reject duplicate pack identities across default and --ui-pack flags.
-	if seen[mf.Name] {
-		return fmt.Errorf("duplicate pack name %q", mf.Name)
-	}
-	seen[mf.Name] = true
-	pack := buildLoadedPack(mf, abs)
-	s.packs = append(s.packs, pack)
-	if mf.Studio.UI != nil {
-		ui, err := buildUIPack(mf, os.DirFS(abs), trusted[mf.Name])
-		if err != nil {
-			return err
-		}
-		s.uiPacks = append(s.uiPacks, ui)
-	}
-	return nil
-}
-
-// buildLoadedPack converts parsed pack YAML into Studio's catalog resource representation.
-func buildLoadedPack(mf packYAMLFile, abs string) *loadedPack {
-	resources := make([]packResource, 0, len(mf.Studio.Resources))
-	for _, r := range mf.Studio.Resources {
-		r.Pack = mf.Name
+// buildLoadedPack lists the resources under names that start with the name of the pack agent.
+func buildLoadedPack(setup Setup, declared []packResource) *loadedPack {
+	resources := make([]packResource, 0, len(declared))
+	for _, r := range declared {
+		r.Pack, r.Version = setup.Name, setup.Version
 		if !strings.Contains(r.ID, "/") {
-			r.ID = mf.Name + "/" + r.ID
+			r.ID = setup.Name + "/" + r.ID
 		}
 		resources = append(resources, r)
 	}
-	return &loadedPack{Name: mf.Name, Version: mf.Version, Title: mf.Title, Dir: abs, Resources: resources}
+	return &loadedPack{Name: setup.Name, Version: setup.Version, Title: setup.Title, Dir: setup.Dir, Resources: resources}
 }
 
-// parseUIPackFS reads pack.yaml from an fs.FS and constructs a validated uiPack.
-func parseUIPackFS(expectedName string, fsys fs.FS, trusted bool) (*uiPack, error) {
-	raw, err := fs.ReadFile(fsys, "pack.yaml")
-	if err != nil {
-		return nil, err
+// checkReplacements allows one owner for each built-in screen. A second shell or welcome page would show both.
+func checkReplacements(builtIn, company *uiPack) error {
+	owners := map[string]string{}
+	for _, item := range company.Contributions {
+		if item.Replaces == "" {
+			if item.Slot == "shell" || item.Slot == "welcome" {
+				return fmt.Errorf("contribution %s: slot %s needs replaces: %s/%s", item.ID, item.Slot, defaultUIName, item.Slot)
+			}
+			continue
+		}
+		known := slices.ContainsFunc(builtIn.Contributions, func(other uiContribution) bool {
+			return other.ID == item.Replaces && other.Slot == item.Slot
+		})
+		if !known {
+			return fmt.Errorf("contribution %s: there is no %s in slot %s to replace", item.ID, item.Replaces, item.Slot)
+		}
+		if owner := owners[item.Replaces]; owner != "" {
+			return fmt.Errorf("%s and %s both replace %s", owner, item.ID, item.Replaces)
+		}
+		owners[item.Replaces] = item.ID
 	}
-	var mf packYAMLFile
-	if err := yaml.Unmarshal(raw, &mf); err != nil {
-		return nil, err
-	}
-	if mf.Studio.UI == nil || (expectedName != "" && mf.Name != expectedName) {
-		return nil, fmt.Errorf("invalid Studio UI pack %q", expectedName)
-	}
-	return buildUIPack(mf, fsys, trusted)
+	return nil
 }
 
 // buildUIPack validates asset names, namespaces theme/layout/contribution IDs, and enforces module trust.
-func buildUIPack(mf packYAMLFile, fsys fs.FS, trusted bool) (*uiPack, error) {
-	ui := mf.Studio.UI
+func buildUIPack(setup Setup, ui *uiManifest, files fs.FS) (*uiPack, error) {
 	allowed := make(map[string]bool, len(ui.Assets))
 	h := sha256.New()
 	for _, asset := range ui.Assets {
 		clean, err := cleanRelativeAsset(asset)
 		if err != nil {
-			return nil, fmt.Errorf("pack %s asset %q: %w", mf.Name, asset, err)
+			return nil, fmt.Errorf("asset %q: %w", asset, err)
 		}
 		allowed[clean] = true
 		_, _ = h.Write([]byte(clean))
 	}
 	rev := hex.EncodeToString(h.Sum(nil))[:12]
-	base := fmt.Sprintf("/ui-assets/%s/%s/", mf.Name, rev)
-	themes := prefixThemes(mf.Name, ui.Themes)
-	layouts := prefixLayouts(mf.Name, ui.Layouts)
-	contributions, err := prefixContributions(mf.Name, base, ui.Contributions, trusted)
+	base := fmt.Sprintf("/ui-assets/%s/%s/", setup.Name, rev)
+	themes := prefixThemes(setup.Name, ui.Themes)
+	layouts := prefixLayouts(setup.Name, ui.Layouts)
+	contributions, err := prefixContributions(setup.Name, base, ui.Contributions, setup.Trusted)
 	if err != nil {
 		return nil, err
 	}
 	styles := make([]string, 0, len(ui.Styles))
 	for _, st := range ui.Styles {
-		if clean, err := cleanRelativeAsset(st); err == nil && allowed[clean] {
+		// Stylesheets change the whole page, so they need the same trust as modules.
+		if clean, err := cleanRelativeAsset(st); err == nil && allowed[clean] && setup.Trusted {
 			styles = append(styles, base+clean)
 		}
 	}
 	return &uiPack{
-		Name: mf.Name, Version: mf.Version, Title: mf.Title, Revision: rev, Trusted: trusted,
-		Files: fsys, AllowedAssets: allowed, Styles: styles, Themes: themes, Layouts: layouts, Contributions: contributions,
+		Name: setup.Name, Version: setup.Version, Title: setup.Title, Revision: rev, Trusted: setup.Trusted,
+		Files: files, AllowedAssets: allowed, Styles: styles, Themes: themes, Layouts: layouts, Contributions: contributions,
 	}, nil
 }
 
 // cleanRelativeAsset rejects absolute paths and traversal segments in UI pack manifests.
 func cleanRelativeAsset(raw string) (string, error) {
 	if raw == "" || strings.HasPrefix(raw, "/") || strings.Contains(raw, "\\") {
-		return "", fmt.Errorf("must be a relative POSIX path")
+		return "", fmt.Errorf("must be a relative path with forward slashes")
 	}
 	cleaned := path.Clean(raw)
 	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
-		return "", fmt.Errorf("escapes pack root")
+		return "", fmt.Errorf("leaves the studio folder")
 	}
 	return cleaned, nil
 }
@@ -246,13 +205,17 @@ func prefixLayouts(packName string, layouts []uiLayout) []uiLayout {
 	return out
 }
 
-// prefixContributions enforces that untrusted external packs cannot load mode: module JavaScript.
+// prefixContributions leaves out mode: module screens of an untrusted setup.
 func prefixContributions(packName, base string, items []uiContribution, trusted bool) ([]uiContribution, error) {
 	out := make([]uiContribution, 0, len(items))
 	for _, item := range items {
-		// Block untrusted full-page module code unless the operator passed --trust-ui-pack.
+		// Block untrusted full-page module code unless the setup is trusted.
 		if item.Mode == "module" && !trusted {
 			continue
+		}
+		// The browser reads the list even when a frame needs no state.
+		if item.Permissions == nil {
+			item.Permissions = []string{}
 		}
 		item.ID = packName + "/" + item.ID
 		item.Pack = packName
@@ -273,24 +236,32 @@ func (s *Server) handleUICatalog(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, composeUICatalog(packs))
 }
 
-// composeUICatalog merges styles, themes, layouts, and contributions across active UI packs.
+// composeUICatalog merges the active UI packs. A later pack wins, so a company's look is the starting point.
 func composeUICatalog(packs []*uiPack) map[string]any {
-	var styles []string
-	var themes []uiTheme
-	var layouts []uiLayout
-	var contributions []uiContribution
-	var summary []map[string]any
+	styles, themes, layouts := []string{}, []uiTheme{}, []uiLayout{}
+	contributions, summary := []uiContribution{}, []map[string]any{}
+	replaced, defaults := map[string]bool{}, map[string]string{}
 	for _, p := range packs {
 		styles = append(styles, p.Styles...)
 		themes = append(themes, p.Themes...)
 		layouts = append(layouts, p.Layouts...)
 		contributions = append(contributions, p.Contributions...)
+		for _, item := range p.Contributions {
+			replaced[item.Replaces] = true
+		}
+		if len(p.Themes) > 0 {
+			defaults["theme"] = p.Themes[0].ID
+		}
+		if len(p.Layouts) > 0 {
+			defaults["layout"] = p.Layouts[0].ID
+		}
 		summary = append(summary, map[string]any{
 			"name": p.Name, "version": p.Version, "title": p.Title, "trusted": p.Trusted,
 		})
 	}
+	contributions = slices.DeleteFunc(contributions, func(item uiContribution) bool { return replaced[item.ID] })
 	return map[string]any{
-		"styles": styles, "themes": themes, "layouts": layouts, "contributions": contributions, "packs": summary,
+		"styles": styles, "themes": themes, "layouts": layouts, "contributions": contributions, "packs": summary, "defaults": defaults,
 	}
 }
 
@@ -312,6 +283,9 @@ func (s *Server) handleUIAsset(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeDetailError(w, http.StatusNotFound, "UI asset not found")
 		return
+	}
+	if path.Ext(rel) == ".html" {
+		w.Header().Set("Content-Security-Policy", framePolicy)
 	}
 	w.Header().Set("Content-Type", contentTypeForAsset(rel))
 	w.Header().Set("Cache-Control", "no-store")

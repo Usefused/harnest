@@ -14,7 +14,13 @@ import (
 )
 
 // newTestStudio creates a Server rooted at a temporary workspace containing one Loop project.
-func newTestStudio(t *testing.T, packs ...string) (*Server, string) {
+func newTestStudio(t *testing.T) (*Server, string) {
+	t.Helper()
+	return newTestStudioWithSetup(t, nil)
+}
+
+// newTestStudioWithSetup also loads a company setup.
+func newTestStudioWithSetup(t *testing.T, setup *Setup) (*Server, string) {
 	t.Helper()
 	ws := t.TempDir()
 	proj := filepath.Join(ws, "alpha")
@@ -24,7 +30,7 @@ func newTestStudio(t *testing.T, packs ...string) (*Server, string) {
 	writeTestProjectFile(t, proj, "config.yaml", "apiVersion: harnest.dev/v1alpha1\nkind: Agent\nmetadata:\n  name: alpha\nspec:\n  framework:\n    name: harnest\n")
 	writeTestProjectFile(t, proj, "instructions.md", "Be helpful.\n")
 	writeTestProjectFile(t, proj, "agent.go", "package agent\n")
-	srv, err := New(Config{Workspace: ws, Port: 0, Packs: packs})
+	srv, err := New(Config{Workspace: ws, Port: 0, Setup: setup})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,18 +269,10 @@ func TestStudioAssistantProposeAndAGUI(t *testing.T) {
 	}
 }
 
-// TestStudioUIPackTrustAndPreviewProxy checks untrusted module gating and preview /responses proxying.
-func TestStudioUIPackTrustAndPreviewProxy(t *testing.T) {
-	packDir := t.TempDir()
-	writeTestProjectFile(t, packDir, "pack.yaml", "apiVersion: harnest.dev/pack/v1\nname: acme-ui\nversion: 1.0.0\ntitle: Acme UI\nstudio:\n  ui:\n    apiVersion: harnest.dev/studio-ui/v1\n    assets: [mod.js]\n    contributions:\n      - id: mod\n        slot: service\n        entry: mod.js\n        mode: module\n        title: Mod\n")
-	writeTestProjectFile(t, packDir, "mod.js", "export function activate(){}\n")
-	srv, _ := newTestStudio(t, packDir)
+// TestStudioPreviewProxy checks that preview messages reach the agent.
+func TestStudioPreviewProxy(t *testing.T) {
+	srv, _ := newTestStudio(t)
 	auth := "Bearer " + srv.Token()
-	// Untrusted external packs must not expose mode: module contributions in /api/ui.
-	ui := doStudioRequest(t, srv, http.MethodGet, "/api/ui", auth, nil)
-	if ui.Code != http.StatusOK || strings.Contains(ui.Body.String(), "acme-ui/mod") {
-		t.Fatalf("untrusted module leaked into /api/ui: %s", ui.Body.String())
-	}
 	// Proxy /api/preview/message to a mock local Loop server and check response forwarding.
 	mockAgent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

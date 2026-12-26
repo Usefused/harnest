@@ -21,6 +21,8 @@ const (
 	OriginalIRFile = "original-ir.json"
 	// GoAppFile holds the original's compiled Go code, so teams do not need Go.
 	GoAppFile = "agent-app"
+	// StudioDirectory holds the company's Studio setup. It is also the name of the folder in the original agent.
+	StudioDirectory = "studio"
 )
 
 var (
@@ -68,6 +70,11 @@ func (m Manifest) Validate() error {
 // AgentDir returns the materialized original agent.
 func (l *LoadedPack) AgentDir() string {
 	return filepath.Join(l.Root, AgentDirectory)
+}
+
+// StudioDir returns the materialized Studio setup. The folder is missing when the pack has none.
+func (l *LoadedPack) StudioDir() string {
+	return filepath.Join(l.Root, StudioDirectory)
 }
 
 // GoApp returns the original's Go code as a finished program, or an empty path when it has none.

@@ -70,8 +70,9 @@ export function frameState(name,value) {
 
 /** Fall back when saved appearance preferences reference an unavailable pack. */
 export function appearanceSelection(catalog,saved={}) {
-  const theme=catalog.themes.find(item=>item.id===saved.theme)||catalog.themes.find(item=>item.id==='fused-studio/default');
-  const layout=catalog.layouts.find(item=>item.id===saved.layout)||catalog.layouts.find(item=>item.id==='fused-studio/default');
+  // A company's own look comes before the built-in one until the user saves a choice.
+  const choose=(items,...ids)=>[...ids,'fused-studio/default'].map(id=>items.find(item=>item.id===id)).find(Boolean);
+  const theme=choose(catalog.themes,saved.theme,catalog.defaults?.theme),layout=choose(catalog.layouts,saved.layout,catalog.defaults?.layout);
   const defaults=catalog.themes.find(item=>item.id==='fused-studio/default');
   return {theme:theme.id,layout:layout.id,tokens:{...defaults.tokens,...theme.tokens},order:layout.order,hidden:layout.hidden};
 }

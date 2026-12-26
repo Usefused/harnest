@@ -72,7 +72,7 @@ func (a *application) newSkillsCommand() *cobra.Command {
 		Short: "Show or install Harnest guidance for coding agents",
 		Long: `Show or install the bundled Harnest coding-agent skills.
 
-These skills cover agent authoring, authentication, Studio configuration, and UI packs.
+These skills cover agent authoring, authentication, and Studio configuration and screens.
 They are separate from the runtime skills/ directory compiled into an agent.`,
 	}
 	command.AddCommand(a.newSkillsShowCommand(), a.newSkillsInstallCommand(), newSkillsLearningCommand())

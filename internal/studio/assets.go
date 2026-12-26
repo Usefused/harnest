@@ -1,4 +1,4 @@
-// Embeds Studio host static assets and default UI pack files with safe serving helpers.
+// Embeds Studio host static assets and the built-in screens with safe serving helpers.
 package studio
 
 import (
@@ -20,7 +20,7 @@ func staticFS() (fs.FS, error) {
 	return fs.Sub(embeddedAssets, "assets/static")
 }
 
-// defaultUIPackFS returns the embedded default fused-studio UI pack filesystem.
+// defaultUIPackFS returns the files of the built-in screens.
 func defaultUIPackFS() (fs.FS, error) {
 	return fs.Sub(embeddedAssets, "assets/ui_packs/default")
 }

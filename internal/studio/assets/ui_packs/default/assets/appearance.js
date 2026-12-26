@@ -15,9 +15,9 @@ function showAppearance(studio) {
   layout=picker(form,'Layout',catalog.layouts,original.layout);
   for(const picker of [theme,layout])picker.addEventListener('change',()=>studio.appearance.preview(selection()));
   dialog.addEventListener('close',()=>{if(!saved)studio.appearance.preview(original);dialog.remove();},{once:true});
-  form.append(button('Reset to Fused defaults',()=>{const reset=studio.appearance.preview({});theme.value=reset.theme;layout.value=reset.layout;}));
-  form.append(el('p','Loaded UI packs','eyebrow'));
-  for(const pack of catalog.packs)form.append(el('p',`${pack.id} · ${pack.version} · ${pack.trusted?'trusted code':'isolated panels and themes'}`,'small muted'));
+  form.append(button('Reset to defaults',()=>{const reset=studio.appearance.preview({});theme.value=reset.theme;layout.value=reset.layout;}));
+  form.append(el('p','Loaded screens and themes','eyebrow'));
+  for(const pack of catalog.packs)form.append(el('p',`${pack.title||pack.name} · ${pack.version} · ${pack.trusted?'full access':'isolated panels and themes'}`,'small muted'));
   const link=el('a','Restore default UI');link.href='/?safe-ui=1';form.append(link);
   dialog.showModal();theme.focus();
 }
@@ -30,7 +30,7 @@ function appearanceDialog(save) {
   const submit=el('button','Save','button primary');submit.type='submit';
   actions.append(button('Cancel',()=>dialog.close()),submit);outer.append(form,actions);
   outer.addEventListener('submit',event=>{event.preventDefault();save();dialog.close();});
-  dialog.append(title,el('p','Choose a theme and workspace layout from your loaded packs.','dialog-description'),outer);
+  dialog.append(title,el('p','Choose a theme and workspace layout.','dialog-description'),outer);
   document.body.append(dialog);
   return {dialog,form};
 }

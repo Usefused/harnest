@@ -1,4 +1,4 @@
-# Studio UI pack contract
+# Studio UI contract
 
 ## IDE types
 
@@ -15,28 +15,22 @@ server responses. See https://usefused.com/docs/harnest/studio/mods for examples
 
 ## Manifest and ownership
 
-UI is part of a regular Harnest pack: put a `ui` block under `studio:` in `pack.yaml`:
+UI belongs to a pack agent, created with `harnest init NAME --pack`. Put a `ui` block in its `studio/studio.yaml`:
 
 ```yaml
-apiVersion: harnest.dev/pack/v1
-name: team-ui
-version: 1.0.0
-title: Team Studio
-studio:
-  ui:
-    apiVersion: harnest.dev/studio-ui/v1
-    assets: [assets/welcome.html]
-    contributions:
-      - id: welcome
-        title: Team welcome
-        slot: welcome
-        mode: frame
-        entry: assets/welcome.html
-        replaces: fused-studio/welcome
-        permissions: [state.connection]
+ui:
+  assets: [assets/welcome.html]
+  contributions:
+    - id: welcome
+      title: Team welcome
+      slot: welcome
+      mode: frame
+      entry: assets/welcome.html
+      replaces: fused-studio/welcome
+      permissions: [state.connection]
 ```
 
-Runtime text assets live under `assets/` and must be explicitly listed: HTML, JS, CSS, JSON, or TXT. Limits are 128 assets, 1 MiB per file, and 8 MiB total. Links and traversal are rejected. Assets are immutable snapshots; edits require restarting Studio. Build inputs and `node_modules` are not runtime assets.
+Every runtime file must be listed under `assets`: HTML, JS, CSS, JSON, or TXT. Paths are relative to `studio/`. Links and traversal are rejected. A company CLI contains only listed files, so build inputs and `node_modules` stay with the author. Edits require restarting Studio.
 
 | Slot | Contract |
 | --- | --- |
@@ -46,13 +40,12 @@ Runtime text assets live under `assets/` and must be explicitly listed: HTML, JS
 | `shell` | One resolved trusted module implementing the workspace |
 | `service` | Trusted module with a null mount container |
 
-IDs are `pack-name/local-id`. `replaces` must identify an existing contribution in the same slot. Missing targets, cycles, two claimants for one target, and multiple shell/welcome owners fail composition. Pack order cannot select a winner. Bundled IDs are `fused-studio/shell`, `fused-studio/welcome`, and `fused-studio/appearance`. Appearance is a service contribution.
+Studio puts the agent's name before each `id`, as in `support-agent/welcome`. `replaces` must name a built-in contribution in the same slot. A `welcome` or `shell` contribution always needs it. Missing targets and two contributions with one target stop the build. Built-in IDs are `fused-studio/shell`, `fused-studio/welcome`, and `fused-studio/appearance`. Appearance is a service contribution.
 
 ## Themes and layouts
 
 ```yaml
 ui:
-  apiVersion: harnest.dev/studio-ui/v1
   themes:
     - id: ocean
       title: Ocean
@@ -69,7 +62,7 @@ ui:
 
 Merge these fields into an existing `ui` mapping; do not duplicate the YAML key. Common tokens include `bg`, `panel`, `soft`, `hover`, `line`, `text`, `muted`, `accent`, `accent-ink`, `danger`, `font-ui`, `font-code`, `font-size`, `editor-bg`, `editor-gutter`, and `editor-size`. Values are literals, not `url()`, CSS functions, or arbitrary stylesheet syntax. `studio-` token names are reserved.
 
-Order lists all three regions exactly once; `hidden` may include sidebar or inspector. The default shell applies column order on desktop; at 960px or narrower its assistant/inspector uses a collapsible drawer. Appearance selection is per workspace in browser storage: preview, Save, Cancel, and reset. One selected theme overlays bundled tokens. This preference does not automatically theme isolated frames.
+Order lists all three regions exactly once; `hidden` may include sidebar or inspector. The default shell applies column order on desktop; at 960px or narrower its assistant/inspector uses a collapsible drawer. The first company theme and layout are active until a person chooses another. Appearance selection is per workspace in browser storage: preview, Save, Cancel, and reset. One selected theme overlays bundled tokens. This preference does not automatically theme isolated frames.
 
 ## Frames
 
@@ -84,7 +77,7 @@ No tokens, source, filesystem paths, or provider credentials are sent. State lis
 
 ## Trusted modules
 
-Change `mode` to `module`, use a declared `.js` entry, and export `activate(studio, host)`. Return a cleanup function for listeners, subscriptions, registered commands, and owned views. `ui.styles` lists declared `.css` assets loaded into the shared document. Launch with `--trust-ui-pack team-ui` only when the user has authorized that pack's page access. Without trust, modules and global styles are omitted; frames/themes/layouts remain.
+Change `mode` to `module`, use a declared `.js` entry, and export `activate(studio, host)`. Return a cleanup function for listeners, subscriptions, registered commands, and owned views. `ui.styles` lists declared `.css` assets loaded into the shared document. Launch `harnest studio` with `--trust-ui` only when the user has authorized page access for these screens. A company CLI always trusts its own. Without trust, modules and global styles are omitted; frames/themes/layouts remain.
 
 Core context APIs:
 
@@ -103,7 +96,8 @@ The shell also publishes `jobs` snapshots and provides `studio.editor.isDirty`, 
 ## Validation and recovery
 
 ```sh
-harnest studio --workspace ./agents --ui-pack ./team-ui
+harnest studio                # in the folder of the pack agent
+harnest compile . --output ./dist/acme
 ```
 
-Studio checks every declaration at startup and names the one that is wrong. Add the trust flag only for authorized module packs. Use an empty existing workspace to test welcome. Test `?safe-ui=1` to restore bundled UI while preserving backend pack configuration; `--safe-ui` excludes every external pack and its builder/resource settings. Public reference: https://usefused.com/docs/harnest/studio/mods
+Studio checks every declaration at startup and prints the one that is wrong; `harnest compile` stops on it. Neither executes modules. Use `acme studio` in an empty folder to test the welcome page. Test `?safe-ui=1` to restore the built-in UI while preserving the company's resources. Public reference: https://usefused.com/docs/harnest/studio/mods

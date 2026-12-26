@@ -902,8 +902,8 @@ function registerView(host,item) {
 
 /** Present installed company catalogs without exposing arbitrary executable UI plugins. */
 async function showPacks() {
-  const result=await api("packs"),form=modal("Studio Packs","Company templates, components, services, skills, and configuration profiles.","Close",()=>{},true,{cancel:false});
-  if(!result.resources.length){form.append(el("p","No company packs are loaded. Start Studio with --ui-pack /path/to/pack or install your company’s Studio distribution.","empty-note"));return;}
+  const result=await api("packs"),form=modal("Company resources","Components, services and skills that your company offers for its agents.","Close",()=>{},true,{cancel:false});
+  if(!result.resources.length){form.append(el("p","This Studio has no company resources. A company adds them in the studio folder of its pack agent.","empty-note"));return;}
   const search=field(form,"Find a resource","",{placeholder:"Search templates, tools, skills…"}),list=el("div","","pack-resources");form.append(list);
   const render=()=>{
     list.replaceChildren();
