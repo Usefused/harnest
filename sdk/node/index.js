@@ -44,7 +44,6 @@ export {
   everyTurns,
   extractMemory,
   judgeRun,
-  loadMemory,
   nearContextLimit,
   recordScores,
   registerCompaction,
@@ -54,7 +53,6 @@ export {
   registerSkillsImprovement,
   registerSmallModel,
   sampleRuns,
-  saveMemory,
   saveProposal,
   summarizeHistory,
 } from "./features.js";

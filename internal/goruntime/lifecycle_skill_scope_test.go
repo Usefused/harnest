@@ -70,7 +70,11 @@ func scopeRuntime(t *testing.T, models *scriptedModels, scope, database string) 
 		Steps:    map[string]agentir.StepSpec{"decide": {Builtin: agentir.BuiltinSameToolSequence, With: map[string]any{"runs": 2.0}}},
 	}}, func(doc *agentir.Document, opts *BuildOptions) {
 		doc.Runtime.Storage.Skills = &agentir.StorageBackendSpec{Kind: "sqlite", Path: &database}
-		doc.Tools, opts.NativeGoTools = map[string]agentir.ToolSpec{}, map[string]contract.ToolExecutor{}
+		doc.Tools = map[string]agentir.ToolSpec{}
+		// The project's memory hooks may be connected already.
+		if opts.NativeGoTools == nil {
+			opts.NativeGoTools = map[string]contract.ToolExecutor{}
+		}
 		agent := doc.Agents["demo"]
 		for name, run := range map[string]stepUnit{
 			"find": func(contract.ToolCallRequest) (any, error) { return "found", nil },

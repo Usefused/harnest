@@ -156,7 +156,7 @@ only valid until the unit sends its final response.
 | `skill.load_resource` | `id`, `path` | Skill resource content string (or `{"content": "..."}`) |
 | `skill.record_outcome` | `successful` (boolean) | `{"recorded": true}` |
 | `skill.propose` | `name`, optional `reason` | `{"proposed": boolean}` or `{"accepted": boolean}` |
-| `step.run` | `step` (such as `memory.save`), `input` (object), optional `builtin` (string, for a step with several Harnest versions) and `with` (object) | The result of Harnest's own version of the step. See [Lifecycle steps](#lifecycle-steps) |
+| `step.run` | `step` (such as `memory.extract`), `input` (object), optional `builtin` (string, for a step with several Harnest versions) and `with` (object) | The result of Harnest's own version of the step. See [Lifecycle steps](#lifecycle-steps) |
 | `mcp.call` | `server`, `tool`, `args` (object) | MCP tool result |
 | `mcp.read_resource` | `server`, `uri` | MCP resource contents |
 | `mcp.get_prompt` | `server`, `name`, `args` (object) | MCP prompt messages/result |
@@ -200,7 +200,9 @@ outer tool (a durable framework interrupt) abandons the call: Harnest replies
 ## Lifecycle steps
 
 Features such as memory run in named steps. The IR names one function for each
-step: a Harnest builtin, or a private hook unit that replaces it.
+step: a Harnest builtin, or a private hook unit that replaces it. Harnest has no
+builtin for `memory.save` and `memory.load`, because it stores no memory itself.
+Those two are always the project's own units, and either may be missing.
 
 ```json
 "runtime": {
@@ -216,7 +218,7 @@ step: a Harnest builtin, or a private hook unit that replaces it.
 }
 ```
 
-A step that is left out uses the builtin. A feature that is left out is off.
+A step that is left out uses the builtin, if there is one. A feature that is left out is off.
 Libraries name a step's unit after the feature and the step, so two files can
 both define a function called `save`.
 

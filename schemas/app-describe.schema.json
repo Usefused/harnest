@@ -1714,44 +1714,10 @@
                   ]
                 },
                 "save": {
-                  "oneOf": [
-                    {
-                      "type": "object",
-                      "additionalProperties": false,
-                      "required": [
-                        "builtin"
-                      ],
-                      "properties": {
-                        "builtin": {
-                          "type": "string",
-                          "const": "save_memory"
-                        }
-                      }
-                    },
-                    {
-                      "$ref": "#/$defs/unitStepSpec"
-                    }
-                  ]
+                  "$ref": "#/$defs/unitStepSpec"
                 },
                 "load": {
-                  "oneOf": [
-                    {
-                      "type": "object",
-                      "additionalProperties": false,
-                      "required": [
-                        "builtin"
-                      ],
-                      "properties": {
-                        "builtin": {
-                          "type": "string",
-                          "const": "load_memory"
-                        }
-                      }
-                    },
-                    {
-                      "$ref": "#/$defs/unitStepSpec"
-                    }
-                  ]
+                  "$ref": "#/$defs/unitStepSpec"
                 }
               }
             }

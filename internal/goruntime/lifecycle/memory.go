@@ -1,4 +1,4 @@
-// Remembers useful details about each signed-in user across conversations.
+// Runs the project's memory hooks: hands what the small model found to save, and gives what load returns to the agent.
 package lifecycle
 
 import (
@@ -7,13 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/contract"
-	"harnest.dev/harnest/internal/goruntime/store"
 )
 
 // Memory defaults, used when the project does not set its own.
@@ -21,20 +19,11 @@ const (
 	defaultTurns       = 10
 	defaultIdleMinutes = 30
 	defaultLoadBytes   = 4000
-	maxSnapshots       = 50
-	memoryNamespace    = "lifecycle.memory"
 	loadTimeout        = 5 * time.Second
 )
 
 // scheduledText stands in for a scheduled prompt.
 const scheduledText = "(A schedule asked for the next answer.)"
-
-// defaultCapture is what memory looks for when the project names nothing.
-var defaultCapture = map[string]string{
-	"preferences": "Lasting preferences the user stated",
-	"decisions":   "Choices the user made",
-	"open_issues": "Problems the user still needs solved",
-}
 
 // extractPrompt asks for the captured fields and a summary in one call, so compaction needs no second one.
 const extractPrompt = `You read part of a conversation and return JSON.
@@ -46,27 +35,23 @@ Return exactly: {"fields": {"<name>": ["<short fact>", ...]}, "summary": "<text>
 - summary: "previous_summary" updated with these messages. Keep facts, decisions, names, numbers and open questions.
 Return only the JSON.`
 
-// Memory runs the memory steps for a conversation.
+// Memory runs the memory steps for a conversation. It stores nothing itself: save and load belong to the project.
 type Memory struct {
 	steps    *Steps
 	sessions *Sessions
 	settings map[string]any
+	// loads is set when the project connected its load step.
+	loads bool
 }
 
 // NewMemory registers the memory builtins and returns the feature.
-func NewMemory(steps *Steps, sessions *Sessions, small *Model, values store.FullMemoryStore) *Memory {
+func NewMemory(steps *Steps, sessions *Sessions, small *Model) *Memory {
 	spec, _ := steps.doc.Feature(agentir.FeatureMemory)
 	steps.AddBuiltin("memory.when", everyTurns)
 	steps.AddBuiltin("memory.extract", func(ctx context.Context, _ Call, _ map[string]any, raw json.RawMessage) (any, error) {
 		return extractMemory(ctx, small, raw)
 	})
-	steps.AddBuiltin("memory.save", func(ctx context.Context, call Call, _ map[string]any, raw json.RawMessage) (any, error) {
-		return nil, saveMemory(ctx, values, call, raw)
-	})
-	steps.AddBuiltin("memory.load", func(ctx context.Context, call Call, _ map[string]any, raw json.RawMessage) (any, error) {
-		return loadMemory(ctx, values, call, raw)
-	})
-	return &Memory{steps: steps, sessions: sessions, settings: spec.Settings}
+	return &Memory{steps: steps, sessions: sessions, settings: spec.Settings, loads: spec.Connected(agentir.StepLoad)}
 }
 
 // IdleAfter is how long a conversation rests before the remaining turns are stored.
@@ -74,10 +59,10 @@ func (m *Memory) IdleAfter() time.Duration {
 	return time.Duration(number(m.settings, "idleMinutes", defaultIdleMinutes) * float64(time.Minute))
 }
 
-// Load returns what is known about the user, as JSON no longer than the configured size.
+// Load returns what the project knows about the user, as text no longer than the configured size.
 func (m *Memory) Load(ctx context.Context, call Call, text string) (string, error) {
 	// Without a signed-in user, nothing may cross from one conversation to another.
-	if call.UserID() == "" {
+	if !m.loads || call.UserID() == "" {
 		return "", nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, loadTimeout)
@@ -88,7 +73,7 @@ func (m *Memory) Load(ctx context.Context, call Call, text string) (string, erro
 	if err := m.steps.Run(ctx, "memory.load", call, query, &known); err != nil {
 		return "", err
 	}
-	return cappedJSON(known, limit), nil
+	return cappedText(known, limit), nil
 }
 
 // Capture stores the turns that are not in memory yet, when memory.when says so.
@@ -160,11 +145,14 @@ func (m *Memory) extract(ctx context.Context, call Call, from, to int, messages 
 	}
 	input := MemoryInput{
 		SessionID: call.SessionID, UserID: call.UserID(), Messages: messages,
-		Capture: descriptions(m.settings["capture"], defaultCapture),
+		Capture: descriptions(m.settings["capture"], nil),
 	}
 	// Known facts only avoid repeats, so a failed load must not stop the capture.
 	if known, _ := m.Load(ctx, call, ""); json.Valid([]byte(known)) {
 		input.Known = json.RawMessage(known)
+	} else if known != "" {
+		// The project's own notes may be plain text.
+		input.Known = known
 	}
 	// The new summary covers the whole conversation only when it continues the previous one without a gap.
 	continues := previous.Messages == from
@@ -251,167 +239,24 @@ func isEmpty(value any) bool {
 	}
 }
 
-// userScope keeps each user's memory apart. The ID always comes from the run, never from step input.
-func userScope(call Call) (store.MemoryScope, error) {
-	id := call.UserID()
-	// Refusing here also covers project code that calls the builtin directly.
-	if id == "" {
-		return store.MemoryScope{}, fmt.Errorf("memory needs a signed-in user")
-	}
-	return store.MemoryScope{UserID: id, Namespace: memoryNamespace}, nil
-}
-
-// saveMemory is memory.save: one record per snapshot, with the oldest ones removed.
-func saveMemory(ctx context.Context, values store.FullMemoryStore, call Call, raw json.RawMessage) error {
-	var snapshot MemorySnapshot
-	if err := decodeInput(raw, &snapshot); err != nil {
-		return err
-	}
-	scope, err := userScope(call)
-	if err != nil {
-		return err
-	}
-	if snapshot.ID == "" {
-		return fmt.Errorf("a memory snapshot needs an id")
-	}
-	value := map[string]any{"fields": snapshot.Fields, "created_at": snapshot.CreatedAt.Format(time.RFC3339Nano)}
-	if _, err := values.Put(ctx, store.MemoryRecord{Scope: scope, Key: snapshot.ID, Value: value}, nil); err != nil {
-		return err
-	}
-	return trimSnapshots(ctx, values, scope)
-}
-
-// trimSnapshots keeps a user's memory at a bounded size.
-func trimSnapshots(ctx context.Context, values store.FullMemoryStore, scope store.MemoryScope) error {
-	saved, err := readSnapshots(ctx, values, scope)
-	if err != nil || len(saved) <= maxSnapshots {
-		return err
-	}
-	for _, old := range saved[maxSnapshots:] {
-		if _, err := values.Delete(ctx, scope, old.key, nil); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// savedSnapshot is one stored record.
-type savedSnapshot struct {
-	key       string
-	createdAt string
-	fields    map[string]any
-}
-
-// readSnapshots returns the user's records, newest first.
-func readSnapshots(ctx context.Context, values store.FullMemoryStore, scope store.MemoryScope) ([]savedSnapshot, error) {
-	var out []savedSnapshot
-	cursor := ""
-	for {
-		page, err := values.List(ctx, scope, store.MemoryListOptions{Cursor: cursor})
-		if err != nil {
-			return nil, err
-		}
-		for _, item := range page.Items {
-			record, _ := item.Value.(map[string]any)
-			fields, _ := record["fields"].(map[string]any)
-			created, _ := record["created_at"].(string)
-			out = append(out, savedSnapshot{key: item.Key, createdAt: created, fields: fields})
-		}
-		// A store that repeats its cursor would otherwise never finish.
-		if page.NextCursor == "" || page.NextCursor == cursor {
-			break
-		}
-		cursor = page.NextCursor
-	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].createdAt > out[j].createdAt })
-	return out, nil
-}
-
-// loadMemory is memory.load: the newest facts first, grouped by name.
-func loadMemory(ctx context.Context, values store.FullMemoryStore, call Call, raw json.RawMessage) (any, error) {
-	var query MemoryQuery
-	if err := decodeInput(raw, &query); err != nil {
-		return nil, err
-	}
-	scope, err := userScope(call)
-	if err != nil {
-		return nil, err
-	}
-	saved, err := readSnapshots(ctx, values, scope)
-	if err != nil {
-		return nil, err
-	}
-	// Without a limit from the caller, the default still applies.
-	limit := query.MaxBytes
-	if limit <= 0 {
-		limit = defaultLoadBytes
-	}
-	return groupFacts(saved, limit), nil
-}
-
-// groupFacts adds facts from new to old until the size limit is reached.
-func groupFacts(saved []savedSnapshot, limit int) map[string]any {
-	facts := map[string][]any{}
-	size := 2
-	for _, snapshot := range saved {
-		for _, name := range sortedKeys(snapshot.fields) {
-			for _, fact := range asList(snapshot.fields[name]) {
-				raw, _ := json.Marshal(fact)
-				size += len(raw) + len(name) + 8
-				// Everything after this point is older, so stopping keeps the most recent facts.
-				if size > limit {
-					return anyMap(facts)
-				}
-				facts[name] = append(facts[name], fact)
-			}
-		}
-	}
-	return anyMap(facts)
-}
-
-// asList treats a single value as a list of one.
-func asList(value any) []any {
-	if list, ok := value.([]any); ok {
-		return list
-	}
-	return []any{value}
-}
-
-// anyMap returns nil when there are no facts, so callers add nothing to the prompt.
-func anyMap(facts map[string][]any) map[string]any {
-	if len(facts) == 0 {
-		return nil
-	}
-	out := make(map[string]any, len(facts))
-	for name, list := range facts {
-		out[name] = list
-	}
-	return out
-}
-
-// sortedKeys orders names so the same memory always gives the same prompt.
-func sortedKeys(values map[string]any) []string {
-	names := make([]string, 0, len(values))
-	for name := range values {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
-}
-
-// cappedJSON encodes a value and enforces the size limit on whatever a replaced step returned.
-func cappedJSON(value any, limit int) string {
+// cappedText encodes what a load step returned and enforces the size limit.
+func cappedText(value any, limit int) string {
 	// Empty results must not add an empty note to the prompt.
 	if isEmpty(value) {
 		return ""
 	}
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return ""
+	// Plain text is already what the model should read.
+	text, plain := value.(string)
+	if !plain {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return ""
+		}
+		text = string(raw)
 	}
-	if len(raw) > limit {
+	if len(text) > limit {
 		// Cut text stays readable to the model although it is no longer complete JSON.
-		return strings.ToValidUTF8(string(raw[:limit]), "")
+		return strings.ToValidUTF8(text[:limit], "")
 	}
-	return string(raw)
+	return text
 }

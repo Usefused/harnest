@@ -2,7 +2,7 @@
 // Both have their own address and key, so nothing is sent to your agent's model by accident.
 import { model, registerDecisionModel, registerSmallModel } from "@harnest/sdk";
 
-// Writes memory, summaries and skill drafts. A small, cheap model is enough.
+// Finds what to remember, and writes summaries and skill drafts. A small, cheap model is enough.
 registerSmallModel(
   model({
     name: "small",

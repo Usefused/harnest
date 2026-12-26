@@ -9,6 +9,7 @@ import {
   everyTurns,
   extractMemory,
   model,
+  recordScores,
   registerDecisionModel,
   registerEvalsImprovement,
   registerMemory,
@@ -16,7 +17,6 @@ import {
   registerSmallModel,
   resetAppRegistry,
   sampleRuns,
-  saveMemory,
 } from "../index.js";
 import { RUN_STEP } from "../protocol.js";
 
@@ -31,8 +31,7 @@ test("named and omitted builtins compile to the same steps", () => {
       steps: {
         when: { builtin: "every_turns", with: { turns: 10 } },
         extract: { builtin: "extract_memory" },
-        save: { builtin: "save_memory" },
-        load: { builtin: "load_memory" },
+        // Harnest stores no memory, so the project's own save and load are missing here.
       },
     },
   });
@@ -52,6 +51,14 @@ test("replaced steps become units named after the step", () => {
   ]);
 });
 
+test("an empty capture is left out", () => {
+  registerMemory({ capture: {}, load: "crm_notes" });
+  const { memory } = buildNodeAppWorker([]).appDescription().runtime.features;
+  assert.equal(memory.settings, undefined);
+  assert.deepEqual(memory.steps.load, { unit: "crm_notes" });
+  assert.equal("save" in memory.steps, false);
+});
+
 test("only a scope that differs from the default is written", () => {
   for (const [scope, settings] of [["agent", undefined], ["user", { scope: "user" }]]) {
     resetAppRegistry();
@@ -68,13 +75,13 @@ test("a feature cannot be registered twice", () => {
 test("a wrapped step asks the host with its options", async () => {
   const calls = [];
   const ctx = { [RUN_STEP]: async (args) => (calls.push(args), true) };
-  await saveMemory(ctx, { id: "a" });
+  await recordScores(ctx, { run_id: "a" });
   assert.equal(await everyTurns(3)(ctx, { turns: 1 }), true);
   assert.deepEqual(calls, [
-    { step: "memory.save", input: { id: "a" } },
+    { step: "evals_improvement.on_result", input: { run_id: "a" } },
     { step: "memory.when", input: { turns: 1 }, with: { turns: 3 } },
   ]);
-  await assert.rejects(saveMemory({}, {}), /needs the ctx/);
+  await assert.rejects(recordScores({}, {}), /needs the ctx/);
 });
 
 test("background models get no agent defaults", () => {

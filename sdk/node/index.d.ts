@@ -780,20 +780,27 @@ export interface SkillProposal extends SkillDraft {
 /** A function that does the work of one lifecycle step. A string names a hook in another lifecycle file instead. */
 export type LifecycleStep<Input, Output> = (ctx: Ctx, input: Input) => Awaitable<Output>;
 
-/** Connect the model that writes summaries, memory and skill drafts. */
+/** Connect the model that finds what to remember, and writes summaries and skill drafts. */
 export function registerSmallModel(model: ModelDefinition): void;
 /** Connect the model that answers yes/no and choice questions about finished runs. */
 export function registerDecisionModel(model: ModelDefinition): void;
 
-/** Remember details about each signed-in user. */
+/** Connect the project's own memory. Harnest stores nothing. Either of save and load may be left out. */
 export function registerMemory(options?: {
-  /** Names each kind of detail and describes it for the model. */
+  /**
+   * Names each kind of detail and describes it for the small model, which looks for nothing else. Required with save,
+   * unless extract is your own function.
+   */
   capture?: Record<string, string>;
+  /** How long a conversation rests before the remaining turns are read. The default is 30. */
   idleMinutes?: number;
+  /** Limits what load adds to one run. The default is 4000. */
   maxBytes?: number;
   when?: LifecycleStep<MemoryProgress, boolean> | string;
   extract?: LifecycleStep<MemoryInput, MemoryExtract> | string;
+  /** The output hook: receives what was found. A retry sends the same snapshot again, so write by its id. */
   save?: LifecycleStep<MemorySnapshot, unknown> | string;
+  /** The input hook: returns what the agent should know about the user, as text or any JSON value. */
   load?: LifecycleStep<MemoryQuery, unknown> | string;
 }): void;
 
@@ -832,15 +839,13 @@ export function registerSkillsImprovement(options?: {
   onProposal?: LifecycleStep<SkillProposal, unknown> | string;
 }): void;
 
-/** Store memory after this many user messages, and when a conversation goes idle. */
+/** Look for memories after this many user messages, and when a conversation goes idle. */
 export function everyTurns(turns: number): LifecycleStep<MemoryProgress, boolean>;
 /** Shorten a conversation once it fills this part of the context, such as 0.8. */
 export function nearContextLimit(ratio: number): LifecycleStep<ContextUse, boolean>;
 /** Score this part of all finished runs, such as 0.1 for one in ten. */
 export function sampleRuns(rate: number): LifecycleStep<FinishedRun, boolean>;
 export function extractMemory(ctx: Ctx, input: MemoryInput): Promise<MemoryExtract>;
-export function saveMemory(ctx: Ctx, snapshot: MemorySnapshot): Promise<void>;
-export function loadMemory(ctx: Ctx, query: MemoryQuery): Promise<unknown>;
 export function summarizeHistory(ctx: Ctx, history: History): Promise<Summary>;
 export function judgeRun(ctx: Ctx, run: RunToJudge): Promise<Judgement>;
 export function recordScores(ctx: Ctx, result: EvalResult): Promise<void>;

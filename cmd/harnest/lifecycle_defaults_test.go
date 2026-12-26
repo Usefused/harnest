@@ -75,7 +75,7 @@ func TestInitWritesTheSameLifecycleInEveryLanguage(t *testing.T) {
 	}
 }
 
-// assertDefaultLifecycle checks that every feature uses only Harnest's steps and that memory survives a restart.
+// assertDefaultLifecycle checks that every feature uses only Harnest's steps and keeps its scores.
 func assertDefaultLifecycle(t *testing.T, doc *agentir.Document) {
 	t.Helper()
 	if len(doc.Runtime.Features) != 4 {
@@ -91,8 +91,18 @@ func assertDefaultLifecycle(t *testing.T, doc *agentir.Document) {
 	if doc.Runtime.ModelRoles.ID("small") != "small" || doc.Runtime.ModelRoles.ID("decision") != "decision" {
 		t.Fatalf("unexpected model roles: %+v", doc.Runtime.ModelRoles)
 	}
-	if doc.Runtime.Storage.Memory.Kind != "sqlite" {
-		t.Fatalf("memory must be stored in sqlite, got %+v", doc.Runtime.Storage)
+	assertNoDefaultMemory(t, doc)
+	if doc.Runtime.Storage.Evals.Kind != "sqlite" {
+		t.Fatalf("scores must be stored in sqlite, got %+v", doc.Runtime.Storage)
+	}
+}
+
+// assertNoDefaultMemory checks that Harnest neither says what a memory is nor keeps one.
+func assertNoDefaultMemory(t *testing.T, doc *agentir.Document) {
+	t.Helper()
+	memory := doc.Runtime.Features[agentir.FeatureMemory]
+	if memory.Connected(agentir.StepSave) || memory.Connected(agentir.StepLoad) || memory.Settings != nil || doc.Runtime.Storage.Memory != nil {
+		t.Fatalf("what a memory is and where it goes is the project's choice, got %+v in %+v", memory, doc.Runtime.Storage)
 	}
 }
 
@@ -161,9 +171,9 @@ func TestAddLifecycleDefaultExplainsWhatIsMissing(t *testing.T) {
 			t.Fatalf("add lifecycle %s: %v\n%s%s", step.name, err, stdout, stderr)
 		}
 	}
-	// The models exist now, but the project has no store that survives a restart.
-	if next := lifecycleDefaultNext(project, "memory", "go"); !strings.Contains(next, "spec.storage.memory.kind") {
-		t.Fatalf("expected a storage hint, got %q", next)
+	// The models exist now, so the project's own store is what is missing.
+	if next := lifecycleDefaultNext(project, "memory", "go"); !strings.Contains(next, "connect your own Save and Load") {
+		t.Fatalf("expected a hint about the project's own store, got %q", next)
 	}
 	if doc := compileProjectForTest(t, project); len(doc.Runtime.Features) != 1 {
 		t.Fatalf("expected only memory, got %+v", doc.Runtime.Features)

@@ -18,6 +18,14 @@ const (
 	FeatureSkillsImprovement = "skills_improvement"
 )
 
+// Memory steps that connect the project's own store.
+const (
+	// StepSave receives what was found in a conversation.
+	StepSave = "save"
+	// StepLoad returns what the agent should know about a user.
+	StepLoad = "load"
+)
+
 // Model roles that lifecycle features may use.
 const (
 	RoleSmall    = "small"
@@ -89,10 +97,13 @@ const DefaultSkillRuns = 5
 
 // StepDefinition describes a step that a feature runs.
 type StepDefinition struct {
-	Name    string
+	Name string
+	// Builtin is Harnest's version. Without one, the step runs only when the project connects its own function.
 	Builtin string
 	// Role is the model the builtin needs. A replaced step never needs one.
 	Role string
+	// Feeds names the project's own step that receives the result. While that one is not connected, this one never runs.
+	Feeds string
 	// With checks the builtin's options.
 	With map[string]settingCheck
 	// Others are builtins that may do the step instead of the default one.
@@ -101,6 +112,10 @@ type StepDefinition struct {
 
 // Option returns the definition of one of the step's builtins. An empty name means the default.
 func (d StepDefinition) Option(builtin string) (StepDefinition, bool) {
+	// Nothing can stand in for a step that only the project can do.
+	if d.Builtin == "" {
+		return StepDefinition{}, false
+	}
 	if builtin == "" || builtin == d.Builtin {
 		return d, true
 	}
@@ -137,9 +152,10 @@ var featureDefinitions = []FeatureDefinition{
 		},
 		Steps: []StepDefinition{
 			{Name: "when", Builtin: "every_turns", With: map[string]settingCheck{"turns": checkWhole}},
-			{Name: "extract", Builtin: "extract_memory", Role: RoleSmall},
-			{Name: "save", Builtin: "save_memory"},
-			{Name: "load", Builtin: "load_memory"},
+			{Name: "extract", Builtin: "extract_memory", Role: RoleSmall, Feeds: StepSave},
+			// Harnest keeps no memory of its own: the project decides where it goes and what comes back.
+			{Name: StepSave},
+			{Name: StepLoad},
 		},
 	},
 	{
@@ -204,6 +220,11 @@ func (f FeatureSpec) ResolveStep(def StepDefinition) StepSpec {
 	return step
 }
 
+// Connected reports whether the project runs a step with a function of its own.
+func (f FeatureSpec) Connected(step string) bool {
+	return f.Steps[step].Unit != ""
+}
+
 // Feature returns a lifecycle feature declared by the document.
 func (d *Document) Feature(name string) (FeatureSpec, bool) {
 	// A missing document has every feature off.
@@ -224,6 +245,10 @@ func (d *Document) FeatureRoles(name string) []string {
 	}
 	var roles []string
 	for _, step := range def.Steps {
+		// Nobody would receive the result, so no model is needed for it.
+		if step.Feeds != "" && !spec.Connected(step.Feeds) {
+			continue
+		}
 		chosen := spec.ResolveStep(step)
 		used, ok := step.Option(chosen.Builtin)
 		// A replaced step brings its own connection, if it needs one.
@@ -325,6 +350,18 @@ func (d *Document) validateFeature(def FeatureDefinition, spec FeatureSpec) erro
 			return err
 		}
 	}
+	return checkCapture(def, spec)
+}
+
+// checkCapture requires the project to say what a memory is before the small model looks for one.
+func checkCapture(def FeatureDefinition, spec FeatureSpec) error {
+	// A project with its own extract step decides that in its own code.
+	if def.Name != FeatureMemory || !spec.Connected(StepSave) || spec.Connected("extract") {
+		return nil
+	}
+	if spec.Settings["capture"] == nil {
+		return fmt.Errorf("runtime.features.memory.settings.capture: list what should become a memory, or use your own extract step")
+	}
 	return nil
 }
 
@@ -336,6 +373,9 @@ func (d *Document) validateStep(label string, def StepDefinition, step StepSpec)
 	}
 	if step.Unit != "" {
 		return d.validateStepUnit(label, step)
+	}
+	if def.Builtin == "" {
+		return fmt.Errorf("%s: Harnest has no version of this step; connect your own function", label)
 	}
 	chosen, ok := def.Option(step.Builtin)
 	if !ok {

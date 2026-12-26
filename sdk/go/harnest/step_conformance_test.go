@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"reflect"
@@ -42,9 +43,11 @@ func registerFixture(r *Registry) {
 		Extract: func(_ context.Context, in MemoryInput) (MemoryExtract, error) {
 			return MemoryExtract{Fields: map[string]any{"decisions": len(in.Messages)}, Summary: "2 messages"}, nil
 		},
-		Save: func(ctx context.Context, s MemorySnapshot) error {
-			s.Fields["checked"] = true
-			return SaveMemory(ctx, s)
+		Save: func(_ context.Context, s MemorySnapshot) error {
+			if s.UserID == "" {
+				return errors.New("a snapshot needs its user")
+			}
+			return nil
 		},
 		Load: func(_ context.Context, q MemoryQuery) (any, error) { return map[string]any{"user": q.UserID}, nil },
 	})

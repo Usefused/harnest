@@ -101,7 +101,10 @@ func TestMemoryIgnoresScheduledPrompts(t *testing.T) {
 func TestSchedulesDoNotKeepAConversationBusy(t *testing.T) {
 	kv := store.NewMemoryKVStore()
 	models := newScriptedModels()
-	declared := map[string]agentir.FeatureSpec{agentir.FeatureMemory: {Settings: map[string]any{"idleMinutes": 60.0}}}
+	declared := map[string]agentir.FeatureSpec{agentir.FeatureMemory: {
+		Settings: map[string]any{"capture": map[string]any{"decisions": "Choices"}, "idleMinutes": 60.0},
+		Steps:    map[string]agentir.StepSpec{"save": {Unit: "memory_save"}},
+	}}
 	rt := featureRuntime(t, models, declared, func(_ *agentir.Document, opts *BuildOptions) { opts.MemoryStore = kv })
 	scheduledTurn(t, rt, "tick", "only-schedule", "send report")
 	turn(t, rt, "s1", "ana", "hello")

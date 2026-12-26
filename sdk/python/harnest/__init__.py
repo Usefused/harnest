@@ -52,7 +52,6 @@ from unit.features import (
     every_turns,
     extract_memory,
     judge_run,
-    load_memory,
     near_context_limit,
     record_scores,
     register_compaction,
@@ -62,7 +61,6 @@ from unit.features import (
     register_skills_improvement,
     register_small_model,
     sample_runs,
-    save_memory,
     save_proposal,
     summarize_history,
 )
@@ -145,7 +143,6 @@ __all__ += [
     "every_turns",
     "extract_memory",
     "judge_run",
-    "load_memory",
     "near_context_limit",
     "record_scores",
     "register_compaction",
@@ -155,7 +152,6 @@ __all__ += [
     "register_skills_improvement",
     "register_small_model",
     "sample_runs",
-    "save_memory",
     "save_proposal",
     "summarize_history",
 ]

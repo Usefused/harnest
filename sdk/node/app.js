@@ -426,7 +426,11 @@ export function registerFeature(name, settings, steps) {
   // Two files that both turn on a feature would silently replace each other.
   if (state.features.has(name)) throw new Error(`${name} is registered more than once`);
   const spec = { steps: {} };
-  for (const [step, fn] of Object.entries(steps)) spec.steps[step] = describeStep(name, step, fn);
+  for (const [step, fn] of Object.entries(steps)) {
+    // Harnest has no version of this step, so it stays off until the project connects a function.
+    if (fn === undefined || fn === null) continue;
+    spec.steps[step] = describeStep(name, step, fn);
+  }
   const chosen = Object.entries(settings).filter(([, value]) => value !== undefined);
   if (chosen.length > 0) spec.settings = Object.fromEntries(chosen);
   state.features.set(name, spec);

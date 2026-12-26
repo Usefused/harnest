@@ -27,7 +27,7 @@ func FromContext(ctx context.Context) (*Ctx, bool) {
 	return found, ok
 }
 
-// RunStep runs Harnest's version of a lifecycle step, such as "memory.save", and decodes its result into out.
+// RunStep runs Harnest's version of a lifecycle step, such as "memory.extract", and decodes its result into out.
 func (c *Ctx) RunStep(ctx context.Context, step string, with map[string]any, input, out any) error {
 	return c.RunStepWith(ctx, step, "", with, input, out)
 }

@@ -117,14 +117,14 @@ tool({
   },
 });
 
-import { everyTurns, model, registerMemory, registerSmallModel, saveMemory } from "../index.js";
+import { everyTurns, model, registerMemory, registerSmallModel } from "../index.js";
 
 registerSmallModel(model({ name: "small", modelEnv: "SMALL_MODEL", headersEnv: { "X-Team": "TEAM" }, caFile: "ca.pem" }));
 registerMemory({
   when: everyTurns(10),
   async save(ctx, snapshot) {
     const owner: string = snapshot.user_id;
-    await saveMemory(ctx, { ...snapshot, fields: { ...snapshot.fields, owner } });
+    await ctx.storage("crm").put({ id: snapshot.id, owner, fields: snapshot.fields });
   },
   // @ts-expect-error extract must return the fields that were found
   extract: async () => "nothing",

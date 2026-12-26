@@ -333,7 +333,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`contracts.go`](../../internal/goruntime/lifecycle/contracts.go): Defines what each lifecycle step receives and returns. The JSON names are a public contract for every SDK.
 - [`evals.go`](../../internal/goruntime/lifecycle/evals.go): Scores finished runs and test cases with the project's evaluator: Harnest's own, or the project's judge function.
 - [`job.go`](../../internal/goruntime/lifecycle/job.go): Describes background work with references only, so no conversation text enters the job queue.
-- [`memory.go`](../../internal/goruntime/lifecycle/memory.go): Remembers useful details about each signed-in user across conversations.
+- [`memory.go`](../../internal/goruntime/lifecycle/memory.go): Runs the project's memory hooks: hands what the small model found to save, and gives what load returns to the agent.
 - [`model.go`](../../internal/goruntime/lifecycle/model.go): Calls the small model and reads its JSON answers.
 - [`sessions.go`](../../internal/goruntime/lifecycle/sessions.go): Keeps each feature's progress next to the conversation it belongs to.
 - [`skills.go`](../../internal/goruntime/lifecycle/skills.go): Turns workflows that the agent keeps repeating into skill drafts, which wait until a person releases them.

@@ -379,18 +379,21 @@ an address (` + "`SMALL_MODEL`" + ` and ` + "`SMALL_MODEL_BASE_URL`" + `, for ex
 | File | What it does | Needs |
 | --- | --- | --- |
 | ` + "`models`" + ` | Connects the small and the decision model, each with its own address and key | - |
-| ` + "`memory`" + ` | Remembers details about each signed-in user | ` + "`SMALL_MODEL`" + `, ` + "`spec.auth`" + ` |
+| ` + "`memory`" + ` | Hands what your users said to your own memory, and gives your notes to the agent | your ` + "`Save`" + ` or ` + "`Load`" + `, ` + "`spec.auth`" + `, and ` + "`SMALL_MODEL`" + ` for ` + "`Save`" + ` |
 | ` + "`compaction`" + ` | Summarises long conversations | ` + "`SMALL_MODEL`" + ` |
 | ` + "`evals_improvement`" + ` | Scores finished runs | ` + "`DECISION_MODEL`" + ` |
 | ` + "`skills_improvement`" + ` | Drafts skills from repeated workflows for you to approve | both |
+
+Harnest stores no memory itself. In ` + "`memory`" + ` you say what a memory is, ` + "`Save`" + ` writes it to your own store,
+and ` + "`Load`" + ` returns what the agent should know.
 
 Every step in these files is a function. Put your own function in its place, or call Harnest's version
 inside yours to change its input or result:
 
 ` + "```go" + `
-Save: func(ctx context.Context, s harnest.MemorySnapshot) error {
-	delete(s.Fields, "open_issues") // never store these
-	return harnest.SaveMemory(ctx, s)
+OnResult: func(ctx context.Context, result harnest.EvalResult) error {
+	delete(result.Scores, "grounded") // never store these
+	return harnest.RecordScores(ctx, result)
 },
 ` + "```" + `
 

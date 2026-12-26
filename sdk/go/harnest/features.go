@@ -9,13 +9,14 @@ import (
 	"strings"
 )
 
-// RegisterSmallModel connects the model that writes summaries, memory and skill drafts.
+// RegisterSmallModel connects the model that finds what to remember, and writes summaries and skill drafts.
 func RegisterSmallModel(m *Model) { DefaultRegistry().registerRole("small", m) }
 
 // RegisterDecisionModel connects the model that answers yes/no and choice questions about finished runs.
 func RegisterDecisionModel(m *Model) { DefaultRegistry().registerRole("decision", m) }
 
-// RegisterMemory turns on memory. Steps that are left out use Harnest's version.
+// RegisterMemory connects the project's own memory. Harnest stores nothing: Save receives what was found, and what Load
+// returns is added to the user's message. Either may be left out.
 func RegisterMemory(cfg MemoryConfig) { DefaultRegistry().RegisterMemory(cfg) }
 
 // RegisterCompaction turns on saved summaries for long conversations. Steps that are left out use Harnest's version.
@@ -49,19 +50,26 @@ const (
 	ScopeUser = "user"
 )
 
-// MemoryConfig chooses what memory looks for and which functions do the work.
+// MemoryConfig says what a memory is in this project and connects the functions that store and return it.
 type MemoryConfig struct {
-	// Capture names each kind of detail and describes it for the model.
+	// Capture names each kind of detail and describes it for the small model, which looks for nothing else.
+	// It is required with Save, unless Extract is your own function.
 	Capture map[string]string
-	// IdleMinutes is how long a conversation rests before the remaining turns are stored. The default is 30.
+	// IdleMinutes is how long a conversation rests before the remaining turns are read. The default is 30.
 	IdleMinutes float64
-	// MaxBytes limits what is added to one run. The default is 4000.
+	// MaxBytes limits what Load adds to one run. The default is 4000.
 	MaxBytes int
 
-	When    func(ctx context.Context, p MemoryProgress) (bool, error)
+	// When says whether it is time to read the new part of a conversation. The default is EveryTurns(10).
+	When func(ctx context.Context, p MemoryProgress) (bool, error)
+	// Extract finds the details to save. The default is ExtractMemory, which asks the small model.
 	Extract func(ctx context.Context, in MemoryInput) (MemoryExtract, error)
-	Save    func(ctx context.Context, s MemorySnapshot) error
-	Load    func(ctx context.Context, q MemoryQuery) (any, error)
+	// Save is the output hook: store the snapshot where you like. A retry sends the same snapshot again, so write by
+	// its ID. Without Save, conversations are never read for memory.
+	Save func(ctx context.Context, s MemorySnapshot) error
+	// Load is the input hook: return what the agent should know about the user, as text or any JSON value. It runs
+	// before each answer, and before Extract so that known details are not found again.
+	Load func(ctx context.Context, q MemoryQuery) (any, error)
 
 	// Units names hooks that do a step instead, by step name. They may be written in any language.
 	Units map[string]string
@@ -155,15 +163,15 @@ type featureStep struct {
 	unit *HookUnitDef
 }
 
-// RegisterMemory turns on memory on this registry.
+// RegisterMemory connects the project's own memory on this registry.
 func (r *Registry) RegisterMemory(cfg MemoryConfig) {
 	r.registerFeature("memory", settings{
 		"capture": textMap(cfg.Capture), "idleMinutes": positive(cfg.IdleMinutes), "maxBytes": positive(cfg.MaxBytes),
 	}, cfg.Units,
 		optionStep("when", cfg.When, option("every_turns", EveryTurns(10))),
 		resultStep("extract", "extract_memory", cfg.Extract, ExtractMemory),
-		actionStep("save", "save_memory", cfg.Save, SaveMemory),
-		resultStep("load", "load_memory", cfg.Load, LoadMemory),
+		actionStep("save", "", cfg.Save, nil),
+		resultStep("load", "", cfg.Load, nil),
 	)
 }
 
@@ -212,9 +220,16 @@ func (r *Registry) registerFeature(name string, values settings, units map[strin
 		return
 	}
 	spec := IRFeatureSpec{Settings: values.present(), Steps: make(map[string]IRStepSpec, len(steps))}
+	known := make(map[string]bool, len(steps))
 	for _, step := range steps {
-		if unit, chosen := units[step.name]; chosen {
+		known[step.name] = true
+		unit, chosen := units[step.name]
+		if chosen {
 			r.useUnit(name, &step, unit)
+		}
+		// Harnest has no version of this step, so it stays off until the project connects a function.
+		if !chosen && step.unit == nil && step.spec.Builtin == "" {
+			continue
 		}
 		if step.unit != nil {
 			// The name comes from the step, so files may reuse function names.
@@ -229,7 +244,7 @@ func (r *Registry) registerFeature(name string, values settings, units map[strin
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for step := range units {
-		if _, known := spec.Steps[step]; !known {
+		if !known[step] {
 			r.lifecycle.problems = append(r.lifecycle.problems, fmt.Errorf("harnest: %s has no step %q", name, step))
 		}
 	}
@@ -404,7 +419,7 @@ func resultStep[In, Out any](name, builtin string, fn, original func(context.Con
 
 // actionStep configures a step that only succeeds or fails.
 func actionStep[In any](name, builtin string, fn, original func(context.Context, In) error) featureStep {
-	if fn == nil || sameFunction(fn, original) {
+	if fn == nil || original != nil && sameFunction(fn, original) {
 		return featureStep{name: name, spec: IRStepSpec{Builtin: builtin}}
 	}
 	return featureStep{name: name, unit: NewHook(func(ctx *Ctx, in In) (any, error) { return nil, fn(ctx, in) })}

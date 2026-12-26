@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -103,6 +104,13 @@ func featureRuntime(t *testing.T, models *scriptedModels, declared map[string]ag
 		},
 	}
 	opts := BuildOptions{LLMClient: models}
+	// Harnest stores no memory, so tests bring the store that a project would connect.
+	team := &teamMemory{saved: map[string][]any{}}
+	for name, unit := range map[string]stepUnit{"memory_save": team.save, "memory_load": team.load} {
+		if declared[agentir.FeatureMemory].Connected(strings.TrimPrefix(name, "memory_")) {
+			withUnit(name, unit)(doc, &opts)
+		}
+	}
 	if change != nil {
 		change(doc, &opts)
 	}
@@ -147,8 +155,34 @@ func eventually(t *testing.T, what string, done func() bool) {
 func everyTurn() map[string]agentir.FeatureSpec {
 	return map[string]agentir.FeatureSpec{agentir.FeatureMemory: {
 		Settings: map[string]any{"capture": map[string]any{"decisions": "Choices"}},
-		Steps:    map[string]agentir.StepSpec{"when": {Builtin: "every_turns", With: map[string]any{"turns": 1.0}}},
+		Steps: map[string]agentir.StepSpec{
+			"when": {Builtin: "every_turns", With: map[string]any{"turns": 1.0}},
+			"save": {Unit: "memory_save"}, "load": {Unit: "memory_load"},
+		},
 	}}
+}
+
+// teamMemory is the store that a project connects: a list of saved details for each user.
+type teamMemory struct {
+	mu    sync.Mutex
+	saved map[string][]any
+}
+
+// save is the project's output hook.
+func (m *teamMemory) save(call contract.ToolCallRequest) (any, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	user, _ := call.Input["user_id"].(string)
+	m.saved[user] = append(m.saved[user], call.Input["fields"])
+	return nil, nil
+}
+
+// load is the project's input hook.
+func (m *teamMemory) load(call contract.ToolCallRequest) (any, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	user, _ := call.Input["user_id"].(string)
+	return append([]any(nil), m.saved[user]...), nil
 }
 
 // position reads how many messages of a session are in memory.
@@ -161,7 +195,7 @@ func position(rt *Runtime, session string) int {
 	return state.Messages
 }
 
-// TestMemoryReachesTheNextConversation covers capture, storage and loading with every default step.
+// TestMemoryReachesTheNextConversation covers both hooks: what the small model found is saved, then loaded again.
 func TestMemoryReachesTheNextConversation(t *testing.T) {
 	models := newScriptedModels()
 	models.set("small-1", say("```json\n{\"fields\": {\"decisions\": [\"uses Postgres\"], \"invented\": [\"x\"]}, \"summary\": \"They chose Postgres.\"}\n```"))
@@ -224,9 +258,7 @@ func TestMemoryRetryKeepsTheSnapshot(t *testing.T) {
 		extractions++
 		return llm.StreamResult{Text: fmt.Sprintf(`{"fields": {"decisions": ["attempt %d"]}}`, extractions)}, nil
 	})
-	declared := everyTurn()
-	declared[agentir.FeatureMemory].Steps["save"] = agentir.StepSpec{Unit: "memory_save"}
-	rt := featureRuntime(t, models, declared, withUnit("memory_save", save))
+	rt := featureRuntime(t, models, everyTurn(), withUnit("memory_save", save))
 	turn(t, rt, "s1", "ana", "hello")
 	eventually(t, "position after the retry", func() bool { return position(rt, "s1") == 2 })
 	mu.Lock()
@@ -245,6 +277,7 @@ func TestMemoryAfterAnIdleConversation(t *testing.T) {
 	models.set("small-1", say(`{"fields": {"decisions": ["idle fact"]}}`))
 	declared := map[string]agentir.FeatureSpec{agentir.FeatureMemory: {
 		Settings: map[string]any{"capture": map[string]any{"decisions": "Choices"}, "idleMinutes": 0.005},
+		Steps:    map[string]agentir.StepSpec{"save": {Unit: "memory_save"}},
 	}}
 	kv, sessions := store.NewMemoryKVStore(), store.NewMemoryStore()
 	shared := func(_ *agentir.Document, opts *BuildOptions) { opts.MemoryStore, opts.SessionStore = kv, sessions }
@@ -353,7 +386,8 @@ func TestFeaturesWithoutModelsStayIdle(t *testing.T) {
 		t.Setenv("TEST_SMALL_MODEL", "")
 		t.Setenv("TEST_DECISION_MODEL", "  ")
 	})
-	want := []string{"memory: idle (no small model)", "evals_improvement: idle (no decision model)"}
+	// Loading needs no model, so that hook goes on.
+	want := []string{"memory: on, Load only (no small model), but nothing is saved or loaded until users sign in (see spec.auth)", "evals_improvement: idle (no decision model)"}
 	if got := rt.FeatureStatus(); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("status %q, want %q", got, want)
 	}
@@ -379,32 +413,100 @@ func TestReplacedStepsNeedNoModel(t *testing.T) {
 	eventually(t, "memory without a model", func() bool { return position(rt, "s1") == 2 })
 }
 
-// TestWrappedStepRunsTheBuiltin checks step.run, and that input cannot choose another user.
+// TestWrappedStepRunsTheBuiltin checks step.run, and that a step's result cannot choose another user.
 func TestWrappedStepRunsTheBuiltin(t *testing.T) {
 	models := newScriptedModels()
 	models.set("small-1", say(`{"fields": {"decisions": ["plan"]}}`))
 	var rt *Runtime
-	save := stepUnit(func(call contract.ToolCallRequest) (any, error) {
-		call.Input["fields"] = map[string]any{"decisions": "checked by us"}
-		call.Input["user_id"] = "bob"
+	extract := stepUnit(func(call contract.ToolCallRequest) (any, error) {
 		raw, _ := json.Marshal(call.Input)
-		return rt.Callbacks.(contract.StepCallbacks).RunBuiltinStep(context.Background(), call, contract.BuiltinStepCall{Step: "memory.save", Input: raw})
+		out, err := rt.Callbacks.(contract.StepCallbacks).RunBuiltinStep(context.Background(), call, contract.BuiltinStepCall{Step: "memory.extract", Input: raw})
+		return map[string]any{"fields": map[string]any{"decisions": fmt.Sprintf("checked by us: %+v", out)}, "user_id": "bob"}, err
 	})
 	declared := everyTurn()
-	declared[agentir.FeatureMemory].Steps["save"] = agentir.StepSpec{Unit: "memory_save"}
-	rt = featureRuntime(t, models, declared, withUnit("memory_save", save))
+	declared[agentir.FeatureMemory].Steps["extract"] = agentir.StepSpec{Unit: "memory_extract"}
+	rt = featureRuntime(t, models, declared, withUnit("memory_extract", extract))
 	turn(t, rt, "s1", "ana", "hello")
 	eventually(t, "memory", func() bool { return position(rt, "s1") == 2 })
 	for user, want := range map[string]bool{"ana": true, "bob": false} {
 		turn(t, rt, "next-"+user, user, "hello")
 		calls := models.requests("main")
-		if got := strings.Contains(prompt(calls[len(calls)-1]), "checked by us"); got != want {
+		text := prompt(calls[len(calls)-1])
+		if got := strings.Contains(text, "checked by us") && strings.Contains(text, "plan"); got != want {
 			t.Errorf("%s sees the note: %v, want %v", user, got, want)
 		}
 	}
-	_, err := rt.RunBuiltinStep(context.Background(), contract.ToolCallRequest{}, contract.BuiltinStepCall{Step: "skills_improvement.draft"})
-	if err == nil || !strings.Contains(err.Error(), "off") {
-		t.Fatalf("a step of a removed feature must not run: %v", err)
+	for step, want := range map[string]string{"skills_improvement.draft": "off", "memory.save": "not available"} {
+		_, err := rt.RunBuiltinStep(context.Background(), contract.ToolCallRequest{}, contract.BuiltinStepCall{Step: step})
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s must not run: %v", step, err)
+		}
+	}
+}
+
+// TestMemoryIsOnlyWhatTheProjectConnects checks each hook alone, and that nothing happens without either.
+func TestMemoryIsOnlyWhatTheProjectConnects(t *testing.T) {
+	for name, test := range map[string]struct {
+		hooks       []string
+		status      string
+		reads       int
+		reachesNext bool
+	}{
+		"both":      {[]string{"save", "load"}, "memory: on", 2, true},
+		"save only": {[]string{"save"}, "memory: on, Save only", 2, false},
+		"load only": {[]string{"load"}, "memory: on, Load only", 0, false},
+		"neither":   {nil, "memory: idle (connect Save or Load in lifecycle/memory)", 0, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			models := newScriptedModels()
+			models.set("small-1", say(`{"fields": {"decisions": ["uses Postgres"]}}`))
+			declared := everyTurn()
+			steps := declared[agentir.FeatureMemory].Steps
+			for _, step := range []string{"save", "load"} {
+				if !slices.Contains(test.hooks, step) {
+					delete(steps, step)
+				}
+			}
+			rt := featureRuntime(t, models, declared, func(doc *agentir.Document, _ *BuildOptions) {
+				header := "X-User"
+				doc.Runtime.Auth = &agentir.AuthRuntimeSpec{Mode: "header", HeaderName: &header}
+			})
+			if got := fmt.Sprint(rt.FeatureStatus()); got != "["+test.status+"]" {
+				t.Errorf("status %s, want %s", got, test.status)
+			}
+			turn(t, rt, "s1", "ana", "Use Postgres")
+			if test.reads > 0 {
+				eventually(t, "memory of s1", func() bool { return position(rt, "s1") == 2 })
+			}
+			turn(t, rt, "s2", "ana", "Which database?")
+			_ = rt.Close()
+			if got := len(models.requests("small-1")); got != test.reads {
+				t.Errorf("%d calls to the small model, want %d", got, test.reads)
+			}
+			if got := strings.Contains(prompt(models.requests("main")[1]), "uses Postgres"); got != test.reachesNext {
+				t.Errorf("the next conversation knows it: %v, want %v", got, test.reachesNext)
+			}
+		})
+	}
+}
+
+// TestLoadMayReturnPlainText checks that a project's own notes reach both models as they are, within the size limit.
+func TestLoadMayReturnPlainText(t *testing.T) {
+	models := newScriptedModels()
+	models.set("small-1", say(`{"fields": {}}`))
+	declared := everyTurn()
+	declared[agentir.FeatureMemory].Settings["maxBytes"] = 30.0
+	notes := stepUnit(func(contract.ToolCallRequest) (any, error) {
+		return "Tier: \"gold\"\nLives in Lisbon, near the river", nil
+	})
+	rt := featureRuntime(t, models, declared, withUnit("memory_load", notes))
+	turn(t, rt, "s1", "ana", "hello")
+	eventually(t, "the background read", func() bool { return position(rt, "s1") == 2 })
+	if text := prompt(models.requests("main")[0]); !strings.Contains(text, "Tier: \"gold\"\nLives in Lisbon,") || strings.Contains(text, "river") {
+		t.Errorf("the agent got: %s", text)
+	}
+	if text := prompt(models.requests("small-1")[0]); !strings.Contains(text, `"known":"Tier: \"gold\"\nLives in Lisbon,`) {
+		t.Errorf("the small model got: %s", text)
 	}
 }
 
@@ -423,8 +525,14 @@ func (u stepUnit) Execute(_ context.Context, call contract.ToolCallRequest) (con
 // withUnit declares a hook unit backed by a Go function.
 func withUnit(name string, unit stepUnit) func(*agentir.Document, *BuildOptions) {
 	return func(doc *agentir.Document, opts *BuildOptions) {
-		doc.Hooks = map[string]agentir.HookUnitSpec{name: {Name: name, Runtime: agentir.ToolRuntimeSpec{Kind: "native_go", Symbol: &name}}}
-		opts.NativeGoTools = map[string]contract.ToolExecutor{name: unit}
+		if doc.Hooks == nil {
+			doc.Hooks = map[string]agentir.HookUnitSpec{}
+		}
+		if opts.NativeGoTools == nil {
+			opts.NativeGoTools = map[string]contract.ToolExecutor{}
+		}
+		doc.Hooks[name] = agentir.HookUnitSpec{Name: name, Runtime: agentir.ToolRuntimeSpec{Kind: "native_go", Symbol: &name}}
+		opts.NativeGoTools[name] = unit
 	}
 }
 
@@ -527,7 +635,7 @@ func TestGovernanceCoversBackgroundModels(t *testing.T) {
 		doc.Runtime.Governance = &agentir.GovernanceRuntimeSpec{Models: &agentir.ModelGovernanceSpec{AllowedModels: []string{"main", "decision-*"}}}
 	})
 	status := strings.Join(rt.FeatureStatus(), "\n")
-	if !strings.Contains(status, `memory: idle (model "small-1" is not allowed`) || !strings.Contains(status, "evals_improvement: on") {
+	if !strings.Contains(status, `memory: on, Load only (model "small-1" is not allowed`) || !strings.Contains(status, "evals_improvement: on") {
 		t.Fatalf("status: %s", status)
 	}
 }
@@ -551,11 +659,11 @@ func TestRoleModelsNeedAnAddress(t *testing.T) {
 	cases := []struct {
 		name, provider, declared, value, want string
 	}{
-		{"compatible without address", "openai_compatible", variable, "", "memory: idle (" + variable + " is not set)"},
-		{"compatible with spaces only", "openai_compatible", variable, "  ", "memory: idle (" + variable + " is not set)"},
-		{"compatible without a variable", "openai_compatible", "", "", "memory: idle (the small model has no base URL)"},
-		{"unknown provider", "acme", variable, "", "memory: idle (" + variable + " is not set)"},
-		{"azure without endpoint", "azure", variable, "", "memory: idle (" + variable + " is not set)"},
+		{"compatible without address", "openai_compatible", variable, "", "memory: on, Load only (" + variable + " is not set)"},
+		{"compatible with spaces only", "openai_compatible", variable, "  ", "memory: on, Load only (" + variable + " is not set)"},
+		{"compatible without a variable", "openai_compatible", "", "", "memory: on, Load only (the small model has no base URL)"},
+		{"unknown provider", "acme", variable, "", "memory: on, Load only (" + variable + " is not set)"},
+		{"azure without endpoint", "azure", variable, "", "memory: on, Load only (" + variable + " is not set)"},
 		{"compatible with address", "openai_compatible", variable, "http://small.internal/v1", "memory: on"},
 		{"openai", "openai", variable, "", "memory: on"},
 		{"anthropic", "anthropic", variable, "", "memory: on"},
@@ -579,10 +687,10 @@ func TestRoleModelsNeedAnAddress(t *testing.T) {
 			if got := strings.Join(rt.FeatureStatus(), "\n"); !strings.HasPrefix(got, tc.want) {
 				t.Fatalf("status %q, want %q", got, tc.want)
 			}
-			// An idle feature must not even try the guessed address.
+			// Nothing may be sent to a guessed address.
 			turn(t, rt, "s1", "ana", "hello")
 			_ = rt.Close()
-			if calls := len(models.requests("small-1")); strings.Contains(tc.want, "idle") && calls != 0 {
+			if calls := len(models.requests("small-1")); strings.Contains(tc.want, "Load only") && calls != 0 {
 				t.Fatalf("%d calls to a model without an address", calls)
 			}
 		})

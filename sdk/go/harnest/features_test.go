@@ -28,12 +28,13 @@ func emitRuntime(t *testing.T, r *Registry) (IRDocument, string) {
 // saveElsewhere replaces a step.
 func saveElsewhere(context.Context, MemorySnapshot) error { return nil }
 
-// TestDefaultStepsCompileToBuiltins checks that naming a builtin and leaving it out mean the same.
+// TestDefaultStepsCompileToBuiltins checks that naming a builtin and leaving it out mean the same, and that the project's
+// own save and load stay out until they are connected.
 func TestDefaultStepsCompileToBuiltins(t *testing.T) {
 	named, empty := NewRegistry(), NewRegistry()
-	named.RegisterMemory(MemoryConfig{When: EveryTurns(10), Extract: ExtractMemory, Save: SaveMemory, Load: LoadMemory})
+	named.RegisterMemory(MemoryConfig{When: EveryTurns(10), Extract: ExtractMemory})
 	empty.RegisterMemory(MemoryConfig{})
-	want := `{"memory":{"steps":{"extract":{"builtin":"extract_memory"},"load":{"builtin":"load_memory"},"save":{"builtin":"save_memory"},"when":{"builtin":"every_turns","with":{"turns":10}}}}}`
+	want := `{"memory":{"steps":{"extract":{"builtin":"extract_memory"},"when":{"builtin":"every_turns","with":{"turns":10}}}}}`
 	for name, reg := range map[string]*Registry{"named": named, "empty": empty} {
 		doc, got := emitRuntime(t, reg)
 		if got != want {
@@ -69,6 +70,22 @@ func TestReplacedStepsCompileToUnits(t *testing.T) {
 	}
 	if hook := doc.Hooks["memory_save"]; hook.Runtime.Kind != "native_go" || *hook.Runtime.Symbol != "memory_save" {
 		t.Fatalf("hook: %+v", hook)
+	}
+}
+
+// TestMemoryHooksMayLiveInAnotherLanguage checks a hook that is only named, and that a wrong step name is reported.
+func TestMemoryHooksMayLiveInAnotherLanguage(t *testing.T) {
+	reg := NewRegistry()
+	reg.RegisterMemory(MemoryConfig{Units: map[string]string{"load": "crm_notes"}})
+	doc, _ := emitRuntime(t, reg)
+	steps := doc.Runtime.Features["memory"].Steps
+	if _, saves := steps["save"]; saves || steps["load"].Unit != "crm_notes" {
+		t.Fatalf("memory steps: %+v", steps)
+	}
+	wrong := NewRegistry()
+	wrong.RegisterMemory(MemoryConfig{Units: map[string]string{"store": "crm_notes"}})
+	if _, err := wrong.BuildManifest(nil); err == nil || !strings.Contains(err.Error(), `memory has no step "store"`) {
+		t.Fatalf("got %v", err)
 	}
 }
 
@@ -123,11 +140,11 @@ func TestWrappedStepCallsTheHost(t *testing.T) {
 	}))
 	defer host.Close()
 	reg := NewRegistry()
-	reg.RegisterMemory(MemoryConfig{Save: func(ctx context.Context, s MemorySnapshot) error {
-		s.Fields["checked"] = true
+	reg.RegisterEvalsImprovement(EvalsImprovementConfig{OnResult: func(ctx context.Context, r EvalResult) error {
+		r.Scores["checked"] = 1
 		ctx, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()
-		return SaveMemory(ctx, s)
+		return RecordScores(ctx, r)
 	}})
 	runner, err := newUnitRunner(reg, nil)
 	if err != nil {
@@ -135,27 +152,27 @@ func TestWrappedStepCallsTheHost(t *testing.T) {
 	}
 	defer runner.Close()
 	res := runner.Execute(context.Background(), BridgeToolExecuteRequest{
-		Name: "memory_save", InvocationID: "run", CallID: "c", SessionID: "s", CallbackURL: host.URL, CallbackToken: "t",
+		Name: "evals_improvement_on_result", InvocationID: "run", CallID: "c", SessionID: "s", CallbackURL: host.URL, CallbackToken: "t",
 		Principal: AuthPrincipal{UserID: "ana"},
-		Input:     map[string]any{"id": "snap", "fields": map[string]any{"a": "b"}, "created_at": "2026-01-02T03:04:05Z"},
+		Input:     map[string]any{"run_id": "r-1", "scores": map[string]any{"polite": 0.5}},
 	})
 	if res.IsErr {
 		t.Fatal(res.Error)
 	}
-	if got.Op != "step.run" || got.Args.Step != "memory.save" || got.Args.Input.ID != "snap" || got.Args.Input.Fields["checked"] != true || got.Principal.UserID != "ana" {
+	if got.Op != "step.run" || got.Args.Step != "evals_improvement.on_result" || got.Args.Input.RunID != "r-1" || got.Args.Input.Scores["checked"] != 1 || got.Principal.UserID != "ana" {
 		t.Fatalf("host got %+v", got)
 	}
 }
 
 // stepArguments is what step.run sends.
 type stepArguments struct {
-	Step  string         `json:"step"`
-	Input MemorySnapshot `json:"input"`
+	Step  string     `json:"step"`
+	Input EvalResult `json:"input"`
 }
 
 // TestBuiltinsNeedARunningAgent checks the message for a call outside a step.
 func TestBuiltinsNeedARunningAgent(t *testing.T) {
-	if err := SaveMemory(context.Background(), MemorySnapshot{}); err == nil || !strings.Contains(err.Error(), "context") {
+	if err := RecordScores(context.Background(), EvalResult{}); err == nil || !strings.Contains(err.Error(), "context") {
 		t.Fatalf("got %v", err)
 	}
 }

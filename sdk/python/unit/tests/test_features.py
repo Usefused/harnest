@@ -20,7 +20,7 @@ from harnest import (
     reset_app_registry,
     same_tool_sequence,
     sample_runs,
-    save_memory,
+    record_scores,
 )
 from unit import UnitContext
 from unit.app import get_app_registry
@@ -47,9 +47,8 @@ class FeatureRegistrationTests(unittest.TestCase):
         want = {
             "when": {"builtin": "every_turns", "with": {"turns": 10}},
             "extract": {"builtin": "extract_memory"},
-            "save": {"builtin": "save_memory"},
-            "load": {"builtin": "load_memory"},
         }
+        # Harnest stores no memory, so the project's own save and load are missing here.
         self.assertEqual(self.features(), {"memory": {"steps": want}})
         self.assertEqual(get_app_registry().units, {})
 
@@ -80,6 +79,14 @@ class FeatureRegistrationTests(unittest.TestCase):
         self.assertEqual(sorted(units), ["evals_improvement_on_result", "memory_save"])
         self.assertEqual(units["memory_save"].kind, "hook")
 
+    def test_an_empty_capture_is_left_out(self) -> None:
+        """The generated file lists nothing until the project says what a memory is."""
+        register_memory(capture={}, load="crm_notes")
+        memory = self.features()["memory"]
+        self.assertNotIn("settings", memory)
+        self.assertEqual(memory["steps"]["load"], {"unit": "crm_notes"})
+        self.assertNotIn("save", memory["steps"])
+
     def test_only_a_scope_that_differs_is_written(self) -> None:
         """The default must compile to the same document as leaving it out."""
         for scope, settings in (("agent", None), ("user", {"scope": "user"})):
@@ -107,13 +114,13 @@ class FeatureRegistrationTests(unittest.TestCase):
 
         async def run() -> None:
             """Call one step without and one with options."""
-            ctx = UnitContext(unit="memory_save", request_id="1", host=Host())
-            await save_memory(ctx, {"id": "a"})
+            ctx = UnitContext(unit="evals_improvement_on_result", request_id="1", host=Host())
+            await record_scores(ctx, {"run_id": "a"})
             self.assertTrue(await every_turns(3)(ctx, {"turns": 1}))
 
         asyncio.run(run())
         self.assertEqual(calls, [
-            ("step.run", {"step": "memory.save", "input": {"id": "a"}}),
+            ("step.run", {"step": "evals_improvement.on_result", "input": {"run_id": "a"}}),
             ("step.run", {"step": "memory.when", "input": {"turns": 1}, "with": {"turns": 3}}),
         ])
 

@@ -244,7 +244,7 @@ func runStepWith(ctx context.Context, step, builtin string, with map[string]any,
 	return c.RunStepWith(ctx, step, builtin, with, in, out)
 }
 
-// EveryTurns stores memory after n user messages, and when a conversation goes idle.
+// EveryTurns looks for memories after n user messages, and when a conversation goes idle.
 //
 //go:noinline
 func EveryTurns(n int) func(context.Context, MemoryProgress) (bool, error) {
@@ -261,17 +261,6 @@ func EveryTurns(n int) func(context.Context, MemoryProgress) (bool, error) {
 // ExtractMemory asks the small model for the captured details and an updated summary.
 func ExtractMemory(ctx context.Context, in MemoryInput) (out MemoryExtract, err error) {
 	err = runStep(ctx, "memory.extract", nil, in, &out)
-	return out, err
-}
-
-// SaveMemory writes a snapshot to Harnest's memory store for the user of the current run.
-func SaveMemory(ctx context.Context, s MemorySnapshot) error {
-	return runStep(ctx, "memory.save", nil, s, nil)
-}
-
-// LoadMemory reads the newest details about the user of the current run.
-func LoadMemory(ctx context.Context, q MemoryQuery) (out any, err error) {
-	err = runStep(ctx, "memory.load", nil, q, &out)
 	return out, err
 }
 

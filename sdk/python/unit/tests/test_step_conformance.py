@@ -21,7 +21,6 @@ from harnest import (
     reset_app_registry,
     same_tool_sequence,
     sample_runs,
-    save_memory,
     save_proposal,
 )
 from unit.app import get_app_registry
@@ -47,9 +46,9 @@ def register_fixture() -> None:
     """Register the project that the shared cases describe."""
 
     async def save(ctx, snapshot):
-        """Mark the snapshot and store it."""
-        snapshot["fields"]["checked"] = True
-        await save_memory(ctx, snapshot)
+        """Refuse a snapshot that belongs to nobody."""
+        if not snapshot["user_id"]:
+            raise ValueError("a snapshot needs its user")
 
     async def select(ctx, run):
         """Wrap Harnest's sampling."""

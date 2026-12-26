@@ -68,7 +68,11 @@ func (e *recordingExporter) count() int {
 
 // orderTools lets the agent look up an order and refund it.
 func orderTools(doc *agentir.Document, opts *BuildOptions) {
-	doc.Tools, opts.NativeGoTools = map[string]agentir.ToolSpec{}, map[string]contract.ToolExecutor{}
+	doc.Tools = map[string]agentir.ToolSpec{}
+	// The project's memory hooks may be connected already.
+	if opts.NativeGoTools == nil {
+		opts.NativeGoTools = map[string]contract.ToolExecutor{}
+	}
 	spec := doc.Agents["demo"]
 	for _, name := range []string{"find_order", "check_policy", "refund"} {
 		symbol := name

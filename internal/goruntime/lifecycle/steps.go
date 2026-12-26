@@ -46,7 +46,7 @@ func NewSteps(doc *agentir.Document) *Steps {
 	return &Steps{doc: doc, builtins: make(map[string]Builtin), others: make(map[string]Builtin), units: make(map[string]contract.ToolExecutor)}
 }
 
-// AddBuiltin registers Harnest's version of a step such as "memory.save".
+// AddBuiltin registers Harnest's version of a step such as "memory.extract".
 func (s *Steps) AddBuiltin(step string, run Builtin) {
 	s.builtins[step] = run
 }

@@ -13,7 +13,6 @@ import {
   run,
   sameToolSequence,
   sampleRuns,
-  saveMemory,
   saveProposal,
 } from "../index.js";
 
@@ -24,7 +23,9 @@ registerMemory({
   idleMinutes: 5,
   when: (_ctx, progress) => progress.turns >= 2 && !progress.idle,
   extract: (_ctx, input) => ({ fields: { decisions: input.messages.length }, summary: "2 messages" }),
-  save: (ctx, snapshot) => saveMemory(ctx, { ...snapshot, fields: { ...snapshot.fields, checked: true } }),
+  save: (_ctx, snapshot) => {
+    if (!snapshot.user_id) throw new Error("a snapshot needs its user");
+  },
   load: (_ctx, query) => ({ user: query.user_id }),
 });
 registerCompaction({ summarize: (_ctx, history) => ({ summary: `${history.previous_summary} 2 more.` }) });

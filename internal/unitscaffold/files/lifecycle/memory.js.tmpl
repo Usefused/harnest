@@ -1,16 +1,19 @@
-// Remembers useful details about each signed-in user. Delete this file to turn memory off.
-import { everyTurns, extractMemory, loadMemory, registerMemory, saveMemory } from "@harnest/sdk";
+// Connects your own memory. You say what a memory is, and your functions store and return it. Harnest keeps nothing.
+// Idle until you connect save or load. Delete this file to turn it off.
+import { everyTurns, extractMemory, registerMemory } from "@harnest/sdk";
 
 registerMemory({
+  // What should become a memory, in your own words. The small model looks for nothing else.
   capture: {
-    preferences: "Lasting preferences the user stated",
-    decisions: "Choices the user made",
-    open_issues: "Problems the user still needs solved",
+    // preferences: "Lasting preferences the user stated",
   },
 
-  // Swap any step for your own function.
   when: everyTurns(10), // also when a conversation goes idle
   extract: extractMemory, // small model
-  save: saveMemory, // Harnest memory store
-  load: loadMemory, // added next to the user's message
+
+  // Output: receives what was found. Write by its id, because a retry sends the same snapshot again.
+  // save: (ctx, snapshot) => db.saveMemory(snapshot.id, snapshot.user_id, snapshot.fields),
+
+  // Input: returns what the agent should know about this user. It is added next to the user's message.
+  // load: (ctx, query) => db.memoriesOf(query.user_id),
 });

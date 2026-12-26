@@ -149,18 +149,7 @@ func (f *lifecycleFeatures) start(name string) bool {
 	if _, declared := f.rt.Document.Feature(name); !declared {
 		return false
 	}
-	reason := ""
-	for _, role := range f.rt.Document.FeatureRoles(name) {
-		// The first missing model explains enough.
-		if reason == "" {
-			reason = f.rt.roleProblem(role)
-		}
-	}
-	// Agents inside a graph have no conversation of their own to work with.
-	if f.rt.Document.Entrypoint.Kind != "agent" {
-		reason = "needs an agent, not a graph, as the entry point"
-	}
-	if reason != "" {
+	if reason := f.idleReason(name); reason != "" {
 		f.status = append(f.status, fmt.Sprintf("%s: idle (%s)", name, reason))
 		return false
 	}
@@ -168,12 +157,65 @@ func (f *lifecycleFeatures) start(name string) bool {
 	return true
 }
 
+// idleReason explains why a declared feature cannot run, or returns an empty string.
+func (f *lifecycleFeatures) idleReason(name string) string {
+	// Agents inside a graph have no conversation of their own to work with.
+	if f.rt.Document.Entrypoint.Kind != "agent" {
+		return "needs an agent, not a graph, as the entry point"
+	}
+	saves, loads := f.memoryHooks()
+	// Harnest keeps no memory itself, so without the project's functions there is nothing to do.
+	if name == agentir.FeatureMemory && !saves && !loads {
+		return "connect Save or Load in lifecycle/memory"
+	}
+	// Loading needs no model, so it goes on without one.
+	if name == agentir.FeatureMemory && loads {
+		return ""
+	}
+	return f.missingModel(name)
+}
+
+// missingModel names the first background model that a feature needs and that is not connected.
+func (f *lifecycleFeatures) missingModel(name string) string {
+	for _, role := range f.rt.Document.FeatureRoles(name) {
+		// The first missing model explains enough.
+		if problem := f.rt.roleProblem(role); problem != "" {
+			return problem
+		}
+	}
+	return ""
+}
+
+// memoryHooks reports which of its own memory functions the project connected.
+func (f *lifecycleFeatures) memoryHooks() (saves, loads bool) {
+	spec, _ := f.rt.Document.Feature(agentir.FeatureMemory)
+	return spec.Connected(agentir.StepSave), spec.Connected(agentir.StepLoad)
+}
+
+// memoryNote says what a running memory feature leaves out.
+func (f *lifecycleFeatures) memoryNote() string {
+	saves, loads := f.memoryHooks()
+	problem, note := f.missingModel(agentir.FeatureMemory), ""
+	switch {
+	case !loads:
+		note = ", Save only"
+	case !saves:
+		note = ", Load only"
+	case problem != "":
+		note = ", Load only (" + problem + ")"
+	}
+	// Callers that cannot be told apart would share one memory.
+	if !f.signIn {
+		note += ", but nothing is saved or loaded until users sign in (see spec.auth)"
+	}
+	return note
+}
+
 // note explains why a running feature keeps less than its author may expect.
 func (f *lifecycleFeatures) note(name string) string {
 	switch {
-	// Callers that cannot be told apart would share one memory.
-	case name == agentir.FeatureMemory && !f.signIn:
-		return ", but nothing is remembered until users sign in (see spec.auth)"
+	case name == agentir.FeatureMemory:
+		return f.memoryNote()
 	// Skills of callers that cannot be told apart would not be separate.
 	case name == agentir.FeatureSkillsImprovement && !f.signIn && f.rt.skillReviewFor("") == nil:
 		return ", but nothing is learned until users sign in (see spec.auth)"
@@ -200,13 +242,17 @@ func (r *Runtime) identifiesUsers(opts BuildOptions) bool {
 	return auth.Mode == "jwt_jwks" || auth.Mode == "header" && derefStr(auth.TokenEnv) == ""
 }
 
-// addMemory turns on memory.
+// addMemory connects the project's memory hooks.
 func (f *lifecycleFeatures) addMemory() {
 	if !features.Memory || !f.start(agentir.FeatureMemory) {
 		return
 	}
-	memory := lifecycle.NewMemory(f.steps, f.sessions, f.small, f.rt.LongTermMemory)
+	memory := lifecycle.NewMemory(f.steps, f.sessions, f.small)
 	f.hooks.Memory = memory
+	// Reading conversations only makes sense when somebody receives the result.
+	if saves, _ := f.memoryHooks(); !saves || f.missingModel(agentir.FeatureMemory) != "" {
+		return
+	}
 	f.idle = newIdleTimers(f.rt.Memory, memory.IdleAfter(), func(job lifecycle.Job) { f.enqueue(agentir.FeatureMemory, job) })
 	f.jobs = append(f.jobs, backgroundJob{name: agentir.FeatureMemory, run: memory.Capture})
 }

@@ -38,15 +38,39 @@ type e2eModels struct {
 	seen   map[string][]string
 	keys   map[string]string
 	broken map[string]func(w http.ResponseWriter, r *http.Request)
+	// stored is what the project's own memory service holds, by user.
+	stored map[string][]json.RawMessage
 }
 
 // newE2EModels starts the fake models.
 func newE2EModels(t *testing.T) *e2eModels {
 	t.Helper()
-	m := &e2eModels{seen: map[string][]string{}, keys: map[string]string{}, broken: map[string]func(http.ResponseWriter, *http.Request){}}
-	m.server = httptest.NewServer(http.HandlerFunc(m.serve))
+	m := &e2eModels{seen: map[string][]string{}, keys: map[string]string{}, broken: map[string]func(http.ResponseWriter, *http.Request){}, stored: map[string][]json.RawMessage{}}
+	routes := http.NewServeMux()
+	routes.HandleFunc("/", m.serve)
+	routes.HandleFunc("/store/{user}", m.serveStore)
+	m.server = httptest.NewServer(routes)
 	t.Cleanup(m.server.Close)
 	return m
+}
+
+// serveStore is the memory service of the team that owns the project. Harnest never calls it itself.
+func (m *e2eModels) serveStore(w http.ResponseWriter, r *http.Request) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	user := r.PathValue("user")
+	if r.Method != http.MethodPost {
+		_ = json.NewEncoder(w).Encode(m.stored[user])
+		return
+	}
+	var snapshot struct {
+		Fields json.RawMessage `json:"fields"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&snapshot); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	m.stored[user] = append(m.stored[user], snapshot.Fields)
 }
 
 // serve records a request under its role, which is the first part of the path, and answers it.
@@ -419,10 +443,11 @@ func TestLifecycleFeaturesE2E(t *testing.T) {
 	t.Run("broken models", func(t *testing.T) { runBrokenModelsE2E(t, harnest) })
 }
 
-// runDefaultStepsE2E uses the generated steps. Only two numbers change, so that few messages are enough.
+// runDefaultStepsE2E uses the generated steps with the team's own memory store. Two numbers change, so that few messages
+// are enough.
 func runDefaultStepsE2E(t *testing.T, harnest, language string) {
 	models := newE2EModels(t)
-	project := newE2EProject(t, harnest, language, nil)
+	project := newE2EProject(t, harnest, language, map[string]string{"memory": teamMemorySource(language, models.server.URL+"/store", 10, false)})
 	project.replaceInLifecycle(t, "evals_improvement", "(0.1)", "(1.0)")
 	project.replaceInLifecycle(t, "compaction", "(0.8)", "(0.0001)")
 	server := project.serve(t, models.environment(true))
@@ -445,7 +470,7 @@ func runDefaultStepsE2E(t *testing.T, harnest, language string) {
 	}
 	server.stop(t)
 
-	// Memory survives a restart, reaches other conversations of the same user, and nobody else.
+	// The team's memory outlives the server, reaches other conversations of the same user, and nobody else.
 	server = project.serve(t, models.environment(true))
 	server.ask(t, "ada", "second", "hello")
 	if request := models.lastRequest("main"); !strings.Contains(request, e2eFact) || strings.Contains(request, "unwanted") {
@@ -487,23 +512,29 @@ func assertScoresOnly(t *testing.T, project e2eProject) {
 	}
 }
 
-// ownMemorySteps replaces extract and wraps save in each language.
-var ownMemorySteps = map[string]string{
-	"go": `// Remembers with this team's own steps.
+// teamMemory connects the project's own store in each language: the save and load of a team with a small HTTP service.
+// STORE is its address, TURNS how many messages are read at once, and EXTRACT who finds the details.
+var teamMemory = map[string]string{
+	"go": `// Connects this team's own memory.
 package lifecycle
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
 
 	"github.com/usefused/harnest/sdk/go/harnest"
 )
 
 func init() {
 	harnest.RegisterMemory(harnest.MemoryConfig{
-		When:    harnest.EveryTurns(1),
-		Extract: extract,
+		Capture: map[string]string{"preferences": "Lasting preferences the user stated"},
+		When:    harnest.EveryTurns(TURNS),
+		Extract: EXTRACT,
 		Save:    save,
-		Load:    harnest.LoadMemory,
+		Load:    load,
 	})
 }
 
@@ -512,15 +543,37 @@ func extract(ctx context.Context, in harnest.MemoryInput) (harnest.MemoryExtract
 	return harnest.MemoryExtract{Fields: map[string]any{"preferences": []any{"own extract"}}}, nil
 }
 
-// save wraps Harnest's version.
+// save sends the snapshot to the team's service.
 func save(ctx context.Context, s harnest.MemorySnapshot) error {
-	s.Fields["decisions"] = []any{"wrapped save"}
-	return harnest.SaveMemory(ctx, s)
+	raw, _ := json.Marshal(s)
+	res, err := http.Post("STORE/"+s.UserID, "application/json", bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("store answered %s", res.Status)
+	}
+	return nil
+}
+
+// load asks the service for everything it has about the user.
+func load(ctx context.Context, q harnest.MemoryQuery) (any, error) {
+	res, err := http.Get("STORE/" + q.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	var notes any
+	return notes, json.NewDecoder(res.Body).Decode(&notes)
 }
 `,
-	"python": `"""Remembers with this team's own steps."""
+	"python": `"""Connects this team's own memory."""
 
-from harnest import every_turns, load_memory, register_memory, save_memory
+import json
+import urllib.request
+
+from harnest import every_turns, extract_memory, register_memory
 
 
 async def extract(ctx, conversation):
@@ -528,29 +581,53 @@ async def extract(ctx, conversation):
     return {"fields": {"preferences": ["own extract"]}}
 
 
-async def save(ctx, snapshot):
-    """Wrap Harnest's version."""
-    snapshot["fields"]["decisions"] = ["wrapped save"]
-    await save_memory(ctx, snapshot)
+def save(snapshot):
+    """Send the snapshot to the team's service."""
+    urllib.request.urlopen("STORE/" + snapshot["user_id"], data=json.dumps(snapshot).encode()).close()
 
 
-register_memory(when=every_turns(1), extract=extract, save=save, load=load_memory)
+def load(query):
+    """Ask the service for everything it has about the user."""
+    with urllib.request.urlopen("STORE/" + query["user_id"]) as answer:
+        return json.load(answer)
+
+
+register_memory(
+    capture={"preferences": "Lasting preferences the user stated"},
+    when=every_turns(TURNS),
+    extract=EXTRACT,
+    save=save,
+    load=load,
+)
 `,
-	"ts": `// Remembers with this team's own steps.
-import { everyTurns, loadMemory, registerMemory, saveMemory } from "@harnest/sdk";
+	"ts": `// Connects this team's own memory.
+import { everyTurns, extractMemory, registerMemory } from "@harnest/sdk";
+
+// Replaces the small model.
+const extract = async () => ({ fields: { preferences: ["own extract"] } });
 
 registerMemory({
-  when: everyTurns(1),
-  // Replaces the small model.
-  extract: async () => ({ fields: { preferences: ["own extract"] } }),
-  // Wraps Harnest's version.
-  save: async (ctx, snapshot) => {
-    snapshot.fields.decisions = ["wrapped save"];
-    await saveMemory(ctx, snapshot);
+  capture: { preferences: "Lasting preferences the user stated" },
+  when: everyTurns(TURNS),
+  extract: EXTRACT,
+  // Sends the snapshot to the team's service.
+  save: async (_ctx, snapshot) => {
+    const answer = await fetch("STORE/" + snapshot.user_id, { method: "POST", body: JSON.stringify(snapshot) });
+    if (!answer.ok) throw new Error("store answered " + answer.status);
   },
-  load: loadMemory,
+  // Asks the service for everything it has about the user.
+  load: async (_ctx, query) => (await fetch("STORE/" + query.user_id)).json(),
 });
 `,
+}
+
+// teamMemorySource fills in the file for one language. Harnest's extract asks the small model, the team's own does not.
+func teamMemorySource(language, store string, turns int, ownExtract bool) string {
+	extract := map[string]string{"go": "harnest.ExtractMemory", "python": "extract_memory", "ts": "extractMemory"}[language]
+	if ownExtract {
+		extract = "extract"
+	}
+	return strings.NewReplacer("STORE", store, "TURNS", strconv.Itoa(turns), "EXTRACT", extract).Replace(teamMemory[language])
 }
 
 // onlyMemory keeps the models and the memory file, so that nothing else calls a background model.
@@ -563,24 +640,23 @@ func (p e2eProject) onlyMemory(t *testing.T) {
 	}
 }
 
-// runOwnStepsE2E proves that a replaced and a wrapped step run in the project's own language.
+// runOwnStepsE2E proves that the project's own steps run in its own language, without any model.
 func runOwnStepsE2E(t *testing.T, harnest, language string) {
 	models := newE2EModels(t)
-	project := newE2EProject(t, harnest, language, map[string]string{"memory": ownMemorySteps[language]})
+	project := newE2EProject(t, harnest, language, map[string]string{"memory": teamMemorySource(language, models.server.URL+"/store", 1, true)})
 	project.onlyMemory(t)
 	assertOwnStepsE2E(t, models, project.serve(t, models.environment(true)))
 }
 
-// assertOwnStepsE2E checks the result of both steps in a second conversation.
+// assertOwnStepsE2E checks the result of all three steps in a second conversation.
 func assertOwnStepsE2E(t *testing.T, models *e2eModels, server *e2eServer) {
 	t.Helper()
 	server.ask(t, "ada", "first", "hello")
 	attempt := 0
-	waitForE2E(t, "both steps to reach a later answer", func() bool {
+	waitForE2E(t, "the team's own memory to reach a later answer", func() bool {
 		attempt++
 		server.ask(t, "ada", fmt.Sprintf("later-%d", attempt), "hello again")
-		request := models.lastRequest("main")
-		return strings.Contains(request, "own extract") && strings.Contains(request, "wrapped save")
+		return strings.Contains(models.lastRequest("main"), "own extract")
 	}, server.output.String)
 	if calls := len(models.requests("small")); calls != 0 {
 		t.Fatalf("the replaced step still called the small model %d times", calls)
@@ -591,12 +667,11 @@ func assertOwnStepsE2E(t *testing.T, models *e2eModels, server *e2eServer) {
 func runOffAndIdleE2E(t *testing.T, harnest, language string) {
 	models := newE2EModels(t)
 	project := newE2EProject(t, harnest, language, nil)
-	project.replaceInLifecycle(t, "memory", "(10)", "(1)")
 	if err := os.Remove(filepath.Join(project.dir, "lifecycle", "compaction"+lifecycleExtension(language))); err != nil {
 		t.Fatal(err)
 	}
 	server := project.serve(t, models.environment(false))
-	for _, line := range []string{"memory: idle (no small model)", "evals_improvement: idle (no decision model)", "skills_improvement: idle"} {
+	for _, line := range []string{"memory: idle (connect Save or Load in lifecycle/memory)", "evals_improvement: idle (no decision model)", "skills_improvement: idle"} {
 		if strings.Count(server.output.String(), line) != 1 {
 			t.Fatalf("startup must say %q once:\n%s", line, server.output.String())
 		}
@@ -615,7 +690,7 @@ func runOffAndIdleE2E(t *testing.T, harnest, language string) {
 // runCompiledAgentE2E proves that a single-file executable contains the features and the project's own steps.
 func runCompiledAgentE2E(t *testing.T, harnest string) {
 	models := newE2EModels(t)
-	project := newE2EProject(t, harnest, "go", map[string]string{"memory": ownMemorySteps["go"]})
+	project := newE2EProject(t, harnest, "go", map[string]string{"memory": teamMemorySource("go", models.server.URL+"/store", 1, true)})
 	project.onlyMemory(t)
 	binary := filepath.Join(t.TempDir(), "shop")
 	project.run(t, "compile", project.dir, "--output", binary, "--format", "executable")
@@ -630,10 +705,9 @@ func runCompiledAgentE2E(t *testing.T, harnest string) {
 // lists them empty, and that no local data of the project ends up in what is deployed.
 func runCompiledDefaultsE2E(t *testing.T, harnest string) {
 	models := newE2EModels(t)
-	project := newE2EProject(t, harnest, "go", nil)
-	project.replaceInLifecycle(t, "memory", "(10)", "(1)")
+	project := newE2EProject(t, harnest, "go", map[string]string{"memory": teamMemorySource("go", models.server.URL+"/store", 1, false)})
 	project.replaceInLifecycle(t, "evals_improvement", "(0.1)", "(1.0)")
-	// Conversations and memory from local testing.
+	// Conversations and scores from local testing.
 	const secret = "ada-lives-in-lisbon"
 	for _, name := range []string{"memory.db", "sessions.db", "evals.db", "skills.db"} {
 		writeE2EFile(t, filepath.Join(project.dir, ".harnest", filepath.FromSlash(name)), secret, 0o600)
@@ -651,8 +725,8 @@ func runCompiledDefaultsE2E(t *testing.T, harnest string) {
 	models.waitForRequest(t, server, "decision", "Did the agent solve what the user asked for?")
 	server.stop(t)
 	models.assertOwnKeys(t)
-	if _, err := os.Stat(filepath.Join(work, ".harnest", "memory.db")); err != nil {
-		t.Fatalf("memory must be stored where the agent runs: %v", err)
+	if _, err := os.Stat(filepath.Join(work, ".harnest", "evals.db")); err != nil {
+		t.Fatalf("scores must be stored where the agent runs: %v", err)
 	}
 }
 
@@ -685,11 +759,10 @@ func assertNoLocalData(t *testing.T, text string, roots ...string) {
 // runMissingAddressE2E sets both model names without an address. Nothing may be sent to a guessed one.
 func runMissingAddressE2E(t *testing.T, harnest string) {
 	models := newE2EModels(t)
-	project := newE2EProject(t, harnest, "go", nil)
-	project.replaceInLifecycle(t, "memory", "(10)", "(1)")
+	project := newE2EProject(t, harnest, "go", map[string]string{"memory": teamMemorySource("go", models.server.URL+"/store", 1, false)})
 	server := project.serve(t, append(models.environment(false), "SMALL_MODEL=small-1", "DECISION_MODEL=decision-1"))
 	for _, line := range []string{
-		"memory: idle (SMALL_MODEL_BASE_URL is not set)", "compaction: idle (SMALL_MODEL_BASE_URL is not set)",
+		"memory: on, Load only (SMALL_MODEL_BASE_URL is not set)", "compaction: idle (SMALL_MODEL_BASE_URL is not set)",
 		"evals_improvement: idle (DECISION_MODEL_BASE_URL is not set)", "skills_improvement: idle (",
 	} {
 		if !strings.Contains(server.output.String(), line) {
@@ -702,8 +775,7 @@ func runMissingAddressE2E(t *testing.T, harnest string) {
 // runBrokenModelsE2E breaks both background models in every way and expects normal answers at once.
 func runBrokenModelsE2E(t *testing.T, harnest string) {
 	models := newE2EModels(t)
-	project := newE2EProject(t, harnest, "go", nil)
-	project.replaceInLifecycle(t, "memory", "(10)", "(1)")
+	project := newE2EProject(t, harnest, "go", map[string]string{"memory": teamMemorySource("go", models.server.URL+"/store", 1, false)})
 	project.replaceInLifecycle(t, "evals_improvement", "(0.1)", "(1.0)")
 	server := project.serve(t, models.environment(true))
 	release := make(chan struct{})
@@ -758,7 +830,7 @@ func TestOwnStepsCompileToTheSameIR(t *testing.T) {
 		t.Run(language, func(t *testing.T) {
 			requireLifecycleToolchain(t, language)
 			project := initProjectForTest(t, "agent", "--lang", language)
-			writeE2EFile(t, filepath.Join(project, "lifecycle", "memory"+lifecycleExtension(language)), ownMemorySteps[language], 0o644)
+			writeE2EFile(t, filepath.Join(project, "lifecycle", "memory"+lifecycleExtension(language)), teamMemorySource(language, "http://store.internal", 1, true), 0o644)
 			doc := compileProjectForTest(t, project)
 			raw, _ := json.Marshal(doc.Runtime.Features)
 			if doc.Runtime.Features["memory"].Steps["save"].Unit != "memory_save" || doc.Hooks["memory_save"].Name != "memory_save" {

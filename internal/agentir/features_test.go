@@ -51,10 +51,12 @@ func TestFeatureValidationNamesTheMistake(t *testing.T) {
 		want   string
 	}{
 		"feature":      {func(d *Document) { d.Runtime.Features["memroy"] = FeatureSpec{} }, "runtime.features.memroy"},
-		"step":         {func(d *Document) { memory(d, "store", StepSpec{Builtin: "save_memory"}) }, "steps.store: unknown step"},
-		"builtin":      {func(d *Document) { memory(d, "save", StepSpec{Builtin: "keep"}) }, `unknown builtin "keep"`},
-		"other step":   {func(d *Document) { memory(d, "save", StepSpec{Builtin: "load_memory"}) }, `unknown builtin "load_memory"`},
-		"both":         {func(d *Document) { memory(d, "save", StepSpec{Builtin: "save_memory", Unit: "memory_save"}) }, "exactly one"},
+		"step":         {func(d *Document) { memory(d, "store", StepSpec{Builtin: "extract_memory"}) }, "steps.store: unknown step"},
+		"builtin":      {func(d *Document) { memory(d, "extract", StepSpec{Builtin: "keep"}) }, `unknown builtin "keep"`},
+		"other step":   {func(d *Document) { memory(d, "extract", StepSpec{Builtin: "every_turns"}) }, `unknown builtin "every_turns"`},
+		"own store":    {func(d *Document) { memory(d, "save", StepSpec{Builtin: "save_memory"}) }, "steps.save: Harnest has no version of this step"},
+		"both":         {func(d *Document) { memory(d, "extract", StepSpec{Builtin: "extract_memory", Unit: "memory_save"}) }, "exactly one"},
+		"no capture":   {func(d *Document) { delete(d.Runtime.Features[FeatureMemory].Settings, "capture") }, "settings.capture: list what should become a memory"},
 		"neither":      {func(d *Document) { memory(d, "save", StepSpec{}) }, "exactly one"},
 		"unit":         {func(d *Document) { memory(d, "save", StepSpec{Unit: "gone"}) }, `unknown hook unit "gone"`},
 		"unit options": {func(d *Document) { memory(d, "save", StepSpec{Unit: "memory_save", With: map[string]any{"a": 1}}) }, "only valid for a builtin"},
@@ -103,9 +105,23 @@ func TestFeatureRolesFollowReplacedSteps(t *testing.T) {
 	if err := doc.ValidateDeep(); err != nil {
 		t.Fatal(err)
 	}
-	doc.Runtime.Features[FeatureMemory].Steps["extract"] = StepSpec{Unit: "memory_save"}
+	memory := doc.Runtime.Features[FeatureMemory]
+	if got := doc.FeatureRoles(FeatureMemory); !reflect.DeepEqual(got, []string{RoleSmall}) {
+		t.Fatalf("saving what the small model found needs %v", got)
+	}
+	memory.Steps["extract"] = StepSpec{Unit: "memory_save"}
+	delete(memory.Settings, "capture")
+	if err := doc.ValidateDeep(); err != nil {
+		t.Fatalf("the project's own extract step needs no capture: %v", err)
+	}
 	if got := doc.FeatureRoles(FeatureMemory); len(got) != 0 {
 		t.Fatalf("replaced extract still needs %v", got)
+	}
+	delete(memory.Steps, "extract")
+	memory.Steps["load"] = StepSpec{Unit: "memory_save"}
+	delete(memory.Steps, "save")
+	if err := doc.ValidateDeep(); err != nil || len(doc.FeatureRoles(FeatureMemory)) != 0 {
+		t.Fatalf("a project that only loads needs neither capture nor model: %v", err)
 	}
 	if got := doc.FeatureRoles("unknown"); got != nil {
 		t.Fatalf("undeclared feature needs %v", got)
@@ -139,6 +155,7 @@ func TestSchemasListTheSameFeatures(t *testing.T) {
 
 // schemaObject is the part of a JSON schema that the comparison reads.
 type schemaObject struct {
+	Ref        string                  `json:"$ref"`
 	Const      string                  `json:"const"`
 	Properties map[string]schemaObject `json:"properties"`
 	OneOf      []schemaObject          `json:"oneOf"`
@@ -155,6 +172,13 @@ func checkFeatureSchema(t *testing.T, file string, def FeatureDefinition, got sc
 		t.Fatalf("%s: %s lists %d steps, want %d", file, def.Name, len(steps), len(def.Steps))
 	}
 	for _, step := range def.Steps {
+		// Only the project's own unit can do this step.
+		if step.Builtin == "" {
+			if steps[step.Name].Ref != "#/$defs/unitStepSpec" {
+				t.Errorf("%s: %s.%s must accept only a unit", file, def.Name, step.Name)
+			}
+			continue
+		}
 		choices := steps[step.Name].OneOf
 		options := append([]StepDefinition{step}, step.Others...)
 		// The last choice is always the project's own unit.

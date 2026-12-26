@@ -68,7 +68,7 @@ func TestSharedNamesHaveNoMemory(t *testing.T) {
 					t.Fatalf("status %d: %s", status, body)
 				}
 			}
-			if note := strings.Join(rt.FeatureStatus(), "\n"); !strings.Contains(note, "nothing is remembered until users sign in") {
+			if note := strings.Join(rt.FeatureStatus(), "\n"); !strings.Contains(note, "nothing is saved or loaded until users sign in") {
 				t.Fatalf("startup does not explain it: %q", note)
 			}
 			_ = rt.Close()

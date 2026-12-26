@@ -21,7 +21,7 @@ function builtin(step, name, options, oneOfMany = false) {
   return run;
 }
 
-/** Store memory after this many user messages, and when a conversation goes idle. */
+/** Look for memories after this many user messages, and when a conversation goes idle. */
 export const everyTurns = (turns) => builtin("memory.when", "every_turns", { turns });
 /** Shorten a conversation once it fills this part of the context, such as 0.8. */
 export const nearContextLimit = (ratio) => builtin("compaction.when", "near_context_limit", { ratio });
@@ -34,10 +34,6 @@ export const sameToolSequence = (runs = 5) => builtin("skills_improvement.decide
 
 /** Ask the small model for the captured details and an updated summary. */
 export const extractMemory = builtin("memory.extract", "extract_memory");
-/** Write a snapshot to Harnest's memory store for the user of the current run. */
-export const saveMemory = builtin("memory.save", "save_memory");
-/** Read the newest details about the user of the current run. */
-export const loadMemory = builtin("memory.load", "load_memory");
 /** Ask the small model to update the summary with older messages. */
 export const summarizeHistory = builtin("compaction.summarize", "summarize_history");
 /** Ask the decision model every check in one call. */
@@ -51,7 +47,7 @@ export const draftSkill = builtin("skills_improvement.draft", "draft_skill");
 /** Store the draft in the project's database, withheld from the agent until a person releases it. */
 export const saveProposal = builtin("skills_improvement.on_proposal", "save_proposal");
 
-/** Connect the model that writes summaries, memory and skill drafts. */
+/** Connect the model that finds what to remember, and writes summaries and skill drafts. */
 export function registerSmallModel(model) {
   registerModelRole("small", model);
 }
@@ -61,16 +57,21 @@ export function registerDecisionModel(model) {
   registerModelRole("decision", model);
 }
 
-/** Remember details about each signed-in user. capture names each kind of detail and describes it. */
+/**
+ * Connect the project's own memory. Harnest stores nothing: save receives what was found, and what load returns is
+ * added to the user's message. Either may be left out.
+ */
 export function registerMemory(options = {}) {
+  // An empty capture says as little as a missing one.
+  const capture = Object.keys(options.capture ?? {}).length > 0 ? options.capture : undefined;
   registerFeature(
     "memory",
-    { capture: options.capture, idleMinutes: options.idleMinutes, maxBytes: options.maxBytes },
+    { capture, idleMinutes: options.idleMinutes, maxBytes: options.maxBytes },
     {
       when: options.when ?? everyTurns(10),
       extract: options.extract ?? extractMemory,
-      save: options.save ?? saveMemory,
-      load: options.load ?? loadMemory,
+      save: options.save,
+      load: options.load,
     },
   );
 }

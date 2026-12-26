@@ -42,7 +42,7 @@ type MemoryExtract struct {
 	Summary string         `json:"summary,omitempty"`
 }
 
-// MemorySnapshot is what memory.save stores. A retry repeats the same ID.
+// MemorySnapshot is what the project's memory.save receives. A retry repeats the same ID.
 type MemorySnapshot struct {
 	ID        string         `json:"id"`
 	SessionID string         `json:"session_id"`
@@ -51,7 +51,7 @@ type MemorySnapshot struct {
 	CreatedAt time.Time      `json:"created_at"`
 }
 
-// MemoryQuery asks memory.load for what is known about the user of a run.
+// MemoryQuery asks the project's memory.load for what it knows about the user of a run.
 type MemoryQuery struct {
 	SessionID string `json:"session_id"`
 	UserID    string `json:"user_id"`

@@ -5,7 +5,7 @@ Both have their own address and key, so nothing is sent to your agent's model by
 
 from harnest import Model, register_decision_model, register_small_model
 
-# Writes memory, summaries and skill drafts. A small, cheap model is enough.
+# Finds what to remember, and writes summaries and skill drafts. A small, cheap model is enough.
 register_small_model(
     Model(
         "small",

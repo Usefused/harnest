@@ -5,7 +5,7 @@ package lifecycle
 import "github.com/usefused/harnest/sdk/go/harnest"
 
 func init() {
-	// Writes memory, summaries and skill drafts. A small, cheap model is enough.
+	// Finds what to remember, and writes summaries and skill drafts. A small, cheap model is enough.
 	harnest.RegisterSmallModel(harnest.NewModel(harnest.ModelConfig{
 		ID:         "small",
 		Provider:   "openai_compatible",

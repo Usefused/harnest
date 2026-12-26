@@ -144,7 +144,7 @@
       }
     },
     {
-      "name": "a wrapped save changes the snapshot and calls the builtin",
+      "name": "save receives the snapshot and calls no builtin",
       "request": {
         "v": 1,
         "id": "memory_save",
@@ -167,31 +167,6 @@
           "principal": "ana"
         }
       },
-      "host": [
-        {
-          "call": {
-            "op": "step.run",
-            "args": {
-              "step": "memory.save",
-              "input": {
-                "id": "snap-1",
-                "session_id": "s-1",
-                "user_id": "ana",
-                "fields": {
-                  "decisions": [
-                    "refund"
-                  ],
-                  "checked": true
-                },
-                "created_at": "2026-01-02T03:04:05Z"
-              }
-            }
-          },
-          "reply": {
-            "ok": null
-          }
-        }
-      ],
       "expect": {
         "id": "memory_save",
         "done": null

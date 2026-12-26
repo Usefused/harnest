@@ -34,17 +34,15 @@ const lifecycleDefaultEnvironment = `    # Optional: writes memory, summaries an
 
 // starterGitignore keeps user data and secrets out of version control. Teammates get the SDK in
 // .harnest/ back with `harnest units sync`, and compiling does not need it.
-const starterGitignore = `# Local data, such as conversations and memory, and the generated SDK
+const starterGitignore = `# Local data, such as conversations, and the generated SDK
 .harnest/
 .env
 node_modules/
 __pycache__/
 `
 
-// lifecycleDefaultStorage keeps memory, scores and learned skills across restarts.
+// lifecycleDefaultStorage keeps scores and learned skills across restarts. Memory belongs to the project's own store.
 const lifecycleDefaultStorage = `  storage:
-    memory:
-      kind: sqlite
     evals:
       kind: sqlite
     skills:
@@ -134,10 +132,10 @@ func lifecycleDefaultNext(project, name, language string) string {
 	if !hasLifecycleFile(project, "models") {
 		return "connect the background models with `harnest add lifecycle models`; the feature stays off without one"
 	}
-	storage := projectStorage(project)
-	if name == "memory" && storage.Memory == nil {
-		return "set spec.storage.memory.kind to sqlite in config.yaml, or memory is lost on every restart"
+	if name == agentir.FeatureMemory {
+		return "say what a memory is in lifecycle/memory" + lifecycleExtension(language) + " and connect your own Save and Load; Harnest stores no memory itself"
 	}
+	storage := projectStorage(project)
 	if name == agentir.FeatureEvalsImprovement && storage.Evals == nil {
 		return "set spec.storage.evals.kind to sqlite in config.yaml, or scores are lost on every restart"
 	}
@@ -167,7 +165,7 @@ func keepUserDataOutOfGit(out io.Writer, project string) error {
 			return nil
 		}
 	}
-	fmt.Fprintln(out, "Add .harnest/ to .gitignore: conversations and memory are stored there")
+	fmt.Fprintln(out, "Add .harnest/ to .gitignore: conversations are stored there")
 	return nil
 }
 

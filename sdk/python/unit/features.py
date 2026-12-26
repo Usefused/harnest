@@ -41,7 +41,7 @@ def _builtin(
 
 
 def every_turns(turns: int) -> Step:
-    """Store memory after this many user messages, and when a conversation goes idle."""
+    """Look for memories after this many user messages, and when a conversation goes idle."""
     return _builtin("memory.when", "every_turns", {"turns": turns})
 
 
@@ -67,10 +67,6 @@ def sample_runs(rate: float) -> Step:
 
 # Ask the small model for the captured details and an updated summary.
 extract_memory = _builtin("memory.extract", "extract_memory")
-# Write a snapshot to Harnest's memory store for the user of the current run.
-save_memory = _builtin("memory.save", "save_memory")
-# Read the newest details about the user of the current run.
-load_memory = _builtin("memory.load", "load_memory")
 # Ask the small model to update the summary with older messages.
 summarize_history = _builtin("compaction.summarize", "summarize_history")
 # Ask the decision model every check in one call.
@@ -86,7 +82,7 @@ save_proposal = _builtin("skills_improvement.on_proposal", "save_proposal")
 
 
 def register_small_model(model: Model) -> None:
-    """Connect the model that writes summaries, memory and skill drafts."""
+    """Connect the model that finds what to remember, and writes summaries and skill drafts."""
     _register_role("small", model)
 
 
@@ -116,16 +112,21 @@ def register_memory(
     save: Step | None = None,
     load: Step | None = None,
 ) -> None:
-    """Remember details about each signed-in user. capture names each kind of detail and describes it."""
+    """Connect the project's own memory. Harnest stores nothing, and either hook may be left out.
+
+    capture names each kind of detail and describes it for the small model, which looks for nothing
+    else. It is required with save, unless extract is your own function.
+
+    save is the output hook: it receives what was found. A retry sends the same snapshot again, so
+    write by its id. Without save, conversations are never read for memory.
+
+    load is the input hook: return what the agent should know about the user, as text or any JSON
+    value. It runs before each answer, and before extract so that known details are not found again.
+    """
     _register_feature(
         "memory",
-        {"capture": capture, "idleMinutes": idle_minutes, "maxBytes": max_bytes},
-        {
-            "when": when or every_turns(10),
-            "extract": extract or extract_memory,
-            "save": save or save_memory,
-            "load": load or load_memory,
-        },
+        {"capture": capture or None, "idleMinutes": idle_minutes, "maxBytes": max_bytes},
+        {"when": when or every_turns(10), "extract": extract or extract_memory, "save": save, "load": load},
     )
 
 
@@ -195,13 +196,15 @@ def register_skills_improvement(
     )
 
 
-def _register_feature(name: str, settings: Mapping[str, Any], steps: Mapping[str, Step]) -> None:
+def _register_feature(name: str, settings: Mapping[str, Any], steps: Mapping[str, Step | None]) -> None:
     """Describe a feature for the compiler and register a unit for every replaced step."""
     registry = get_app_registry()
     # Two files that both turn on a feature would silently replace each other.
     if name in registry.features:
         raise ValueError(f"{name} is registered more than once")
-    spec: dict[str, Any] = {"steps": {step: _describe_step(name, step, fn) for step, fn in steps.items()}}
+    # Harnest has no version of a step that is None, so it stays off until the project connects a function.
+    connected = {step: fn for step, fn in steps.items() if fn is not None}
+    spec: dict[str, Any] = {"steps": {step: _describe_step(name, step, fn) for step, fn in connected.items()}}
     chosen = {key: dict(value) if isinstance(value, Mapping) else value for key, value in settings.items() if value is not None}
     if chosen:
         spec["settings"] = chosen
