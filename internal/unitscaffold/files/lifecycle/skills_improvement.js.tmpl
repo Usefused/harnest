@@ -19,7 +19,8 @@ registerSkillsImprovement({
   // Everyone who uses the agent shares its skills. "user" keeps them separate for each signed-in user.
 {{- end}}
   scope: {{quote .Scope}},
-  // Which finished runs count: every tool worked, and there were at least two.
+  // Which finished runs count: every tool worked, and there were at least two. Your own function can also
+  // record facts about a run, for a decide with your own reason. _README.md has an example.
 {{- if .RequireOutcome}}
   // This project also needs a tool to mark the run as successful with ctx.skills.recordOutcome(true).
   capture: (ctx, run) => (run.outcome === "succeeded" ? captureWorkflow(ctx, run) : null),

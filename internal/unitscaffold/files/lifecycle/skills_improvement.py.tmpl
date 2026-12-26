@@ -29,7 +29,8 @@ register_skills_improvement(
     # Everyone who uses the agent shares its skills. "user" keeps them separate for each signed-in user.
 {{- end}}
     scope={{quote .Scope}},
-    # Which finished runs count: every tool worked, and there were at least two.
+    # Which finished runs count: every tool worked, and there were at least two. Your own function can also
+    # record facts about a run, for a decide with your own reason. _README.md has an example.
     capture={{if .RequireOutcome}}capture{{else}}capture_workflow{{end}},
 {{- if .SameTools}}
     # Runs with the same tools in the same order. decide_skill also spots similar work, using the decision model.

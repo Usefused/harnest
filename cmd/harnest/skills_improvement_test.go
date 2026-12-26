@@ -233,7 +233,15 @@ func (p improvementProject) start(t *testing.T) (*agentir.Document, *goruntime.W
 // ask runs one turn in its own session and fails the test when the user does not get an answer.
 func ask(t *testing.T, rt *goruntime.WiredRuntime, id, input string) {
 	t.Helper()
-	res, err := rt.Entrypoint.Run(context.Background(), contract.RunRequest{RunID: "run-" + id, SessionID: "session-" + id, Input: input}, nil)
+	askAs(t, rt, "", id, input)
+}
+
+// askAs does the same for a user who signed in.
+func askAs(t *testing.T, rt *goruntime.WiredRuntime, user, id, input string) {
+	t.Helper()
+	res, err := rt.Entrypoint.Run(context.Background(), contract.RunRequest{
+		RunID: "run-" + id, SessionID: "session-" + id, Input: input, Principal: contract.Principal{UserID: user},
+	}, nil)
 	if err != nil || res.Status != contract.StatusDone {
 		t.Fatalf("run %s: status=%s error=%s %v", id, res.Status, res.ErrorMessage, err)
 	}
@@ -414,6 +422,68 @@ async def release(ctx, proposal):
     const answers = await decide(ctx, proposal, predicate("read_only", "Does this skill only read?"));
     await (answers.read_only.predicate ? releaseSkill : saveProposal)(ctx, proposal);
   },`, "  saveProposal,\n}", "  decide,\n  predicate,\n  releaseSkill,\n  saveProposal,\n}"),
+}
+
+// factRules replace the generated Capture and Decide with a reason of the project's own. The Go one is the example in the guide.
+var factRules = map[string]*strings.Replacer{
+	"go": strings.NewReplacer("Capture: harnest.CaptureWorkflow,", guideExample("Capture: func(ctx context.Context, run harnest.WorkflowRun)"), "Decide: harnest.DecideSkill(5),", "",
+		`import "github.com/usefused/harnest/sdk/go/harnest"`, `import (
+	"context"
+	"strings"
+
+	"github.com/usefused/harnest/sdk/go/harnest"
+)
+
+func teamOf(user string) string { return strings.Split(user, "-")[0] }`),
+	"python": strings.NewReplacer("capture=capture_workflow,", "capture=capture,", "decide=decide_skill(5),", "decide=decide,", "    save_proposal,\n)", `    save_proposal,
+)
+
+async def capture(ctx, run):
+    flow = await capture_workflow(ctx, run)
+    if flow:
+        flow["facts"] = {"team": run["user_id"].split("-")[0]}
+    return flow
+
+async def decide(ctx, data):
+    decision = await decide_skill(5)(ctx, data)
+    runs = [run for group in data["groups"] if group["name"] == decision["group"] for run in group["runs"]]
+    decision["create"] = len({run["facts"]["team"] for run in [*runs, data["workflow"]]}) >= 3
+    return decision
+`),
+	"ts": strings.NewReplacer("capture: captureWorkflow,", `capture: async (ctx, run) => {
+    const flow = await captureWorkflow(ctx, run);
+    return flow && { ...flow, facts: { team: run.user_id.split("-")[0] } };
+  },`, "decide: decideSkill(5),", `decide: async (ctx, input) => {
+    const decision = await decideSkill(5)(ctx, input);
+    const runs = input.groups.filter((group) => group.name === decision.group).flatMap((group) => group.runs);
+    return { ...decision, create: new Set([...runs, input.workflow].map((run) => run.facts.team)).size >= 3 };
+  },`),
+}
+
+// TestProjectsDecideWhatBecomesASkill lets each language wait for a third team. The number of runs does not matter.
+func TestProjectsDecideWhatBecomesASkill(t *testing.T) {
+	for _, lang := range improvementLanguages {
+		t.Run(lang, func(t *testing.T) {
+			server := startImprovementServer(t)
+			setBackgroundModels(t, server.URL)
+			project := newImprovementProject(t, lang, server.URL)
+			path := project.lifecyclePath("skills_improvement")
+			writeE2EFile(t, path, factRules[lang].Replace(string(mustReadTestFile(t, path))), 0o644)
+			_, rt := project.start(t)
+			for i, user := range []string{"north-1", "north-2", "north-1", "north-3", "north-1", "north-2", "south-1"} {
+				askAs(t, rt, user, fmt.Sprint(i), fmt.Sprintf("Refund order A%d", i))
+				waitFor(t, "the run to be counted", func() bool {
+					groups, err := rt.SkillReview().Groups(context.Background())
+					return err == nil && len(groups) == 1 && groups[0].Count == i+1
+				})
+			}
+			if items := proposals(t, rt); len(items) != 0 {
+				t.Fatalf("seven runs of two teams must not lead to a skill: %+v", items)
+			}
+			askAs(t, rt, "east-1", "last", "Refund order A8")
+			waitFor(t, "a proposal", func() bool { return len(proposals(t, rt)) == 1 })
+		})
+	}
 }
 
 // guideExample returns the Go example in the lifecycle guide that starts with the given text.

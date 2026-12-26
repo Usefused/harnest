@@ -182,6 +182,10 @@ def register_skills_improvement(
 ) -> None:
     """Turn workflows that the agent repeats into skill drafts.
 
+    capture picks which runs count. It may add "facts" to the workflow, up to 2000 bytes of JSON, which are
+    stored with the run. decide gets them for this run and for the latest 20 runs of every group, so it can
+    create a skill for any reason of your own.
+
     on_proposal decides what happens to a finished draft. save_proposal, the default, withholds it until
     a person releases it. release_skill gives it to the agent at once. Await either one inside your own
     function to release only what your rule allows.

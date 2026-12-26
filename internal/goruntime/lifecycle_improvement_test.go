@@ -223,10 +223,10 @@ func TestProjectsReleaseSkillsByTheirOwnRule(t *testing.T) {
 	}
 }
 
-// TestSkillsMayUseHarnestsOwnTools releases skills with tools that no agent lists, and refuses unknown ones.
-func TestSkillsMayUseHarnestsOwnTools(t *testing.T) {
+// TestSkillsMayUseTheCronTool releases skills with Harnest's own tool, which no agent lists, and refuses unknown ones.
+func TestSkillsMayUseTheCronTool(t *testing.T) {
 	rt := featureRuntime(t, newScriptedModels(), nil, nil)
-	for tool, want := range map[string]bool{contract.CSVToolName: true, contract.CronToolName: true, "gone": false} {
+	for tool, want := range map[string]bool{contract.CronToolName: true, "gone": false} {
 		if got := rt.skillToolPermitted(tool); got != want {
 			t.Errorf("%s permitted: %v, want %v", tool, got, want)
 		}

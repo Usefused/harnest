@@ -161,6 +161,8 @@ type Workflow struct {
 	Request   string `json:"request"`
 	// Steps lists tool names in order. Tools in the same step ran in parallel.
 	Steps [][]string `json:"steps"`
+	// Facts holds whatever the project wants to decide on. Harnest stores them with the run and never reads them.
+	Facts map[string]any `json:"facts,omitempty"`
 }
 
 // DecideInput is what the decide step receives.

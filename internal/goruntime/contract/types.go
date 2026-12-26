@@ -310,9 +310,6 @@ type Runnable interface {
 // CronToolName is the reserved opt-in Loop schedule manager.
 const CronToolName = "manage_cron"
 
-// CSVToolName is the reserved built-in reader of uploaded CSV files.
-const CSVToolName = "read_csv"
-
 // CronCallbackUnit is a private Unit invocation handled only by SDK callback registries.
 const CronCallbackUnit = "__harnest_cron_callback__"
 

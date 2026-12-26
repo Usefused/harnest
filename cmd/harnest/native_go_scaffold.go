@@ -431,6 +431,37 @@ Extract: func(ctx context.Context, in harnest.MemoryInput) (harnest.MemoryExtrac
 },
 ` + "```" + `
 
+## Choose what becomes a skill
+
+` + "`harnest.DecideSkill(5)`" + ` creates a skill after five similar runs, no matter who they were for. Your own ` + "`Decide`" + ` can use
+any other reason. ` + "`Capture`" + ` sees the whole run, such as its user, its outcome and what the tools were called with. The
+` + "`Facts`" + ` that it returns are stored with the run, and ` + "`Decide`" + ` gets them for the latest 20 runs of every group:
+
+` + "```go" + `
+Capture: func(ctx context.Context, run harnest.WorkflowRun) (*harnest.Workflow, error) {
+	flow, err := harnest.CaptureWorkflow(ctx, run)
+	if flow != nil {
+		flow.Facts = map[string]any{"team": teamOf(run.UserID)}
+	}
+	return flow, err
+},
+Decide: func(ctx context.Context, in harnest.DecideInput) (harnest.SkillDecision, error) {
+	decision, err := harnest.DecideSkill(5)(ctx, in) // finds the group
+	teams := map[any]bool{in.Workflow.Facts["team"]: true}
+	for _, group := range in.Groups {
+		for _, run := range group.Runs {
+			if group.Name == decision.Group {
+				teams[run.Facts["team"]] = true
+			}
+		}
+	}
+	decision.Create = len(teams) >= 3 // three teams needed the same work
+	return decision, err
+},
+` + "```" + `
+
+Harnest never reads the facts. They stay in the skills database when a conversation is deleted, so leave out personal data.
+
 ## Release learned skills by your own rule
 
 A learned skill waits for a person, who runs ` + "`harnest skills learning approve`" + `. That is ` + "`harnest.SaveProposal`" + `, the default
@@ -447,9 +478,8 @@ OnProposal: func(ctx context.Context, p harnest.SkillProposal) error {
 },
 ` + "```" + `
 
-Conversations shape a draft, and with the scope ` + "`agent`" + ` a released skill reaches everyone. Release only what can do no
-harm, or keep skills separate for each user. In Python the functions are ` + "`release_skill`" + ` and ` + "`save_proposal`" + `, in
-TypeScript ` + "`releaseSkill`" + ` and ` + "`saveProposal`" + `.
+A released skill reaches everyone who shares the agent's skills, so release without a person only what can do no harm. In
+Python the functions are ` + "`release_skill`" + ` and ` + "`save_proposal`" + `, in TypeScript ` + "`releaseSkill`" + ` and ` + "`saveProposal`" + `.
 
 ## Your own hooks
 

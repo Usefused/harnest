@@ -111,6 +111,11 @@ func (s *Skills) Learn(ctx context.Context, job Job) error {
 	if err := s.cfg.Steps.Run(ctx, "skills_improvement.capture", call, run, &flow); err != nil || flow == nil {
 		return err
 	}
+	// Every group keeps the facts of its latest runs, and a step may record anything, such as a whole answer.
+	if raw, err := json.Marshal(flow.Facts); err != nil || len(raw) > maxFactsBytes {
+		return fmt.Errorf("skills_improvement.capture: facts must be at most %d bytes of JSON; record only what the decide step needs", maxFactsBytes)
+	}
+	ref.Facts = flow.Facts
 	return s.decide(ctx, call, review, ref, *flow)
 }
 
@@ -223,6 +228,7 @@ const (
 	maxDraftRuns      = 5
 	maxTextChars      = 2000
 	maxArgumentChars  = 500
+	maxFactsBytes     = 2000
 	minWorkflowCalls  = 2
 	maxSkillNameChars = 64
 )

@@ -27,6 +27,8 @@ const (
 type WorkflowRun struct {
 	RunID     string `json:"run_id"`
 	SessionID string `json:"session_id"`
+	// Facts is what the project's capture step recorded about the run.
+	Facts map[string]any `json:"facts,omitempty"`
 }
 
 // WorkflowGroup counts the runs that did the same kind of work.

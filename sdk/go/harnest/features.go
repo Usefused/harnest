@@ -105,9 +105,9 @@ type SkillsImprovementConfig struct {
 	// Scope is ScopeAgent or ScopeUser.
 	Scope string
 
-	// Capture picks which finished runs count. It returns nil to skip a run.
+	// Capture picks which finished runs count, and may add Facts for Decide. It returns nil to skip a run.
 	Capture func(ctx context.Context, run WorkflowRun) (*Workflow, error)
-	// Decide groups similar runs and says when a group is worth a skill.
+	// Decide groups similar runs and says when a group is worth a skill, for any reason of your own.
 	Decide func(ctx context.Context, in DecideInput) (SkillDecision, error)
 	// Draft writes the skill. It returns nil to write nothing.
 	Draft func(ctx context.Context, in DraftInput) (*SkillDraft, error)

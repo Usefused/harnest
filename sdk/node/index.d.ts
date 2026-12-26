@@ -724,13 +724,19 @@ export interface Workflow {
   session_id: string;
   request: string;
   steps: string[][];
+  /**
+   * Whatever your decide step wants to know about the run, up to 2000 bytes of JSON. Harnest stores it with the run, also
+   * after its conversation is deleted, and never reads it.
+   */
+  facts?: Record<string, unknown>;
 }
 
 /** Runs that did the same kind of work. */
 export interface WorkflowGroup {
   name: string;
   steps: string[][];
-  runs: { run_id: string; session_id: string }[];
+  /** The latest 20 runs, with the facts that your capture step recorded. count includes older runs. */
+  runs: { run_id: string; session_id: string; facts?: Record<string, unknown> }[];
   count: number;
   status: "open" | "proposed" | "published" | "rejected" | "retired";
   proposal_id?: string;

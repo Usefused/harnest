@@ -149,18 +149,24 @@ type Workflow struct {
 	Request   string `json:"request"`
 	// Steps lists tool names in order. Tools in the same step ran in parallel.
 	Steps [][]string `json:"steps"`
+	// Facts holds whatever your Decide wants to know about the run, up to 2000 bytes of JSON. Harnest stores them with
+	// the run, also after its conversation is deleted, and never reads them.
+	Facts map[string]any `json:"facts,omitempty"`
 }
 
 // WorkflowRef points at one run inside a stored session.
 type WorkflowRef struct {
 	RunID     string `json:"run_id"`
 	SessionID string `json:"session_id"`
+	// Facts is what your Capture recorded about the run.
+	Facts map[string]any `json:"facts,omitempty"`
 }
 
 // WorkflowGroup counts the runs that did the same kind of work.
 type WorkflowGroup struct {
-	Name  string        `json:"name"`
-	Steps [][]string    `json:"steps"`
+	Name  string     `json:"name"`
+	Steps [][]string `json:"steps"`
+	// Runs holds the latest 20 runs. Count includes older ones.
 	Runs  []WorkflowRef `json:"runs"`
 	Count int           `json:"count"`
 	// Status is open, proposed, published, rejected or retired.

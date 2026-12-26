@@ -550,7 +550,10 @@
               [
                 "refund"
               ]
-            ]
+            ],
+            "facts": {
+              "team": "north"
+            }
           },
           "groups": [
             {
@@ -566,7 +569,10 @@
               "runs": [
                 {
                   "run_id": "r-0",
-                  "session_id": "s-0"
+                  "session_id": "s-0",
+                  "facts": {
+                    "team": "south"
+                  }
                 }
               ],
               "count": 4,
@@ -603,7 +609,10 @@
                     [
                       "refund"
                     ]
-                  ]
+                  ],
+                  "facts": {
+                    "team": "north"
+                  }
                 },
                 "groups": [
                   {
@@ -619,7 +628,10 @@
                     "runs": [
                       {
                         "run_id": "r-0",
-                        "session_id": "s-0"
+                        "session_id": "s-0",
+                        "facts": {
+                          "team": "south"
+                        }
                       }
                     ],
                     "count": 4,

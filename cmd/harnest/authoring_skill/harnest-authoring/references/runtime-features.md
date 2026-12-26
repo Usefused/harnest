@@ -145,6 +145,9 @@ drafts after each run. Deleting the file turns it off. It uses the models in
   or name a hook in another lifecycle file. To add to Harnest's version instead,
   call it from yours: `harnest.CaptureWorkflow(ctx, run)` in Go,
   `await capture_workflow(ctx, run)` in Python and TypeScript (`captureWorkflow`).
+- To create a skill for another reason than repetition, return `Facts` (`facts`)
+  from `Capture`, up to 2000 bytes of JSON and no personal data. `Decide` gets
+  them in `in.Workflow` and in the latest 20 runs of each group, and sets `Create`.
 - A tool can call `ctx.skills.record_outcome(False)` so its run does not count.
   Runs started by a schedule never count.
 - Drafts are stored in `spec.storage.skills` (`sqlite`, `postgres`, `redis`), or

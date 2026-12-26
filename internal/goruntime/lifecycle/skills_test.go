@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -429,5 +430,66 @@ func TestReleaseSkillStaysWithItsUser(t *testing.T) {
 	}
 	if err := releaseWith(store, "anonymous", p); err == nil || !strings.Contains(err.Error(), "not signed in") {
 		t.Errorf("nobody owns this skill, got %v", err)
+	}
+}
+
+// stepFunc plays a step that the project wrote.
+type stepFunc func(input map[string]any) any
+
+// Execute runs the step.
+func (f stepFunc) Execute(_ context.Context, call contract.ToolCallRequest) (contract.ToolCallResult, error) {
+	return contract.ToolCallResult{Output: f(call.Input)}, nil
+}
+
+// recordFacts is a capture step that adds facts to the run.
+func recordFacts(facts func(user string) map[string]any) stepFunc {
+	return func(run map[string]any) any {
+		return Workflow{Request: "refund", Steps: [][]string{{"find"}, {"refund"}}, Facts: facts(run["user_id"].(string))}
+	}
+}
+
+// twoTeams is a decide step that ignores how often the work repeats and waits for a second team.
+func twoTeams(raw map[string]any) any {
+	var in DecideInput
+	text, _ := json.Marshal(raw)
+	_ = json.Unmarshal(text, &in)
+	teams := map[any]bool{in.Workflow.Facts["team"]: true}
+	for _, group := range in.Groups {
+		for _, run := range group.Runs {
+			teams[run.Facts["team"]] = true
+		}
+	}
+	return SkillDecision{Group: "refunds", Create: len(teams) > 1, Reason: "two teams"}
+}
+
+// TestProjectsDecideByTheirOwnFacts creates a skill when a second team needs the work, however often the first one did it.
+func TestProjectsDecideByTheirOwnFacts(t *testing.T) {
+	team := func(user string) map[string]any { return map[string]any{"team": strings.Split(user, "-")[0]} }
+	f := newSkillsFixture(t, map[string]contract.ToolExecutor{"capture": recordFacts(team), "decide": stepFunc(twoTeams)})
+	for i := range 6 {
+		if err := f.learnFrom(t, fmt.Sprintf("north-%d", i), Job{RunID: fmt.Sprintf("n%d", i)}); err != nil || len(f.drafts(t)) != 0 {
+			t.Fatalf("one team is no reason for a skill: %+v %v", f.drafts(t), err)
+		}
+	}
+	if err := f.learnFrom(t, "south-1", Job{RunID: "s1"}); err != nil {
+		t.Fatal(err)
+	}
+	if items := f.drafts(t); len(items) != 1 || !items[0].Withheld {
+		t.Fatalf("the second team must lead to a draft: %+v", items)
+	}
+	if sent := f.small.sent[0]; strings.Contains(sent, "north") || strings.Contains(sent, "south") {
+		t.Errorf("the facts reached the model that writes the skill: %s", sent)
+	}
+}
+
+// TestFactsAreLimited refuses facts that would fill the database, and names the limit.
+func TestFactsAreLimited(t *testing.T) {
+	large := func(string) map[string]any { return map[string]any{"answer": strings.Repeat("x", maxFactsBytes)} }
+	f := newSkillsFixture(t, map[string]contract.ToolExecutor{"capture": recordFacts(large)})
+	if err := f.learn(t, Job{RunID: "r1"}); err == nil || !strings.Contains(err.Error(), "at most 2000 bytes") {
+		t.Errorf("got %v", err)
+	}
+	if groups, err := f.cfg.Review("").Groups(context.Background()); err != nil || len(groups) != 0 {
+		t.Errorf("the run was stored: %+v %v", groups, err)
 	}
 }

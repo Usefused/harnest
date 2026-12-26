@@ -704,6 +704,10 @@
               "type": "string"
             }
           }
+        },
+        "facts": {
+          "type": "object",
+          "description": "Whatever the project wants to decide on, up to 2000 bytes of JSON. Stored with the run; Harnest never reads it."
         }
       }
     },
@@ -745,6 +749,10 @@
               },
               "session_id": {
                 "type": "string"
+              },
+              "facts": {
+                "type": "object",
+                "description": "What the project's capture step recorded about the run."
               }
             }
           }
