@@ -797,6 +797,7 @@ export function registerMemory(options?: {
   /** Limits what load adds to one run. The default is 4000. */
   maxBytes?: number;
   when?: LifecycleStep<MemoryProgress, boolean> | string;
+  /** Finds the details to save. Await extractMemory inside your own function to judge what it found before save. */
   extract?: LifecycleStep<MemoryInput, MemoryExtract> | string;
   /** The output hook: receives what was found. A retry sends the same snapshot again, so write by its id. */
   save?: LifecycleStep<MemorySnapshot, unknown> | string;

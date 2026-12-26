@@ -210,6 +210,10 @@ func extractMemory(ctx context.Context, small *Model, raw json.RawMessage) (Memo
 	if err := decodeInput(raw, &input); err != nil {
 		return MemoryExtract{}, err
 	}
+	// A project that wraps this step may have left out capture. Without an error it would pay for a model call and save nothing.
+	if len(input.Capture) == 0 {
+		return MemoryExtract{}, fmt.Errorf("capture is empty: list what should become a memory")
+	}
 	var found MemoryExtract
 	if err := small.askJSON(ctx, extractPrompt, input, &found); err != nil {
 		return MemoryExtract{}, err

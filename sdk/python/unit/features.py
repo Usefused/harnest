@@ -117,6 +117,9 @@ def register_memory(
     capture names each kind of detail and describes it for the small model, which looks for nothing
     else. It is required with save, unless extract is your own function.
 
+    extract finds the details to save. Await extract_memory inside your own function to judge or change
+    what the small model found before save receives it.
+
     save is the output hook: it receives what was found. A retry sends the same snapshot again, so
     write by its id. Without save, conversations are never read for memory.
 

@@ -12,7 +12,7 @@ func init() {
 		},
 
 		When:    harnest.EveryTurns(10), // also when a conversation goes idle
-		Extract: harnest.ExtractMemory,  // small model
+		Extract: harnest.ExtractMemory,  // small model; wrap it to judge what it found before Save
 
 		// Output: receives what was found. Write by s.ID, because a retry sends the same snapshot again.
 		// Save: func(ctx context.Context, s harnest.MemorySnapshot) error {

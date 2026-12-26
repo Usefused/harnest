@@ -62,7 +62,8 @@ type MemoryConfig struct {
 
 	// When says whether it is time to read the new part of a conversation. The default is EveryTurns(10).
 	When func(ctx context.Context, p MemoryProgress) (bool, error)
-	// Extract finds the details to save. The default is ExtractMemory, which asks the small model.
+	// Extract finds the details to save. The default is ExtractMemory, which asks the small model. Call it inside your
+	// own function to judge or change what it found before Save receives it.
 	Extract func(ctx context.Context, in MemoryInput) (MemoryExtract, error)
 	// Save is the output hook: store the snapshot where you like. A retry sends the same snapshot again, so write by
 	// its ID. Without Save, conversations are never read for memory.

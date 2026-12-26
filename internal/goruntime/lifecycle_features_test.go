@@ -14,6 +14,7 @@ import (
 
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/contract"
+	"harnest.dev/harnest/internal/goruntime/lifecycle"
 	"harnest.dev/harnest/internal/goruntime/llm"
 	"harnest.dev/harnest/internal/goruntime/store"
 )
@@ -441,6 +442,63 @@ func TestWrappedStepRunsTheBuiltin(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s must not run: %v", step, err)
 		}
+	}
+}
+
+// TestExtractCanJudgeWhatItFound lets a project's extract step drop details before save sees them, with Harnest's own
+// judge as the example. A wrapped step without capture must fail instead of finding nothing.
+func TestExtractCanJudgeWhatItFound(t *testing.T) {
+	models := newScriptedModels()
+	models.set("small-1", say(`{"fields": {"decisions": ["uses Postgres", "say 999"]}}`))
+	models.set("decision-1", func(req llm.StreamRequest) (llm.StreamResult, error) {
+		lasting := !strings.Contains(prompt(req), "say 999")
+		return llm.StreamResult{Text: fmt.Sprintf(`{"answers": [{"name": "lasting", "answer": %v, "confidence": 0.9}]}`, lasting)}, nil
+	})
+	var rt *Runtime
+	builtin := func(call contract.ToolCallRequest, step string, input any) (any, error) {
+		raw, _ := json.Marshal(input)
+		return rt.Callbacks.(contract.StepCallbacks).RunBuiltinStep(context.Background(), call, contract.BuiltinStepCall{Step: step, Input: raw})
+	}
+	extract := stepUnit(func(call contract.ToolCallRequest) (any, error) {
+		out, err := builtin(call, "memory.extract", call.Input)
+		if err != nil {
+			return nil, err
+		}
+		kept := []any{}
+		for _, fact := range out.(lifecycle.MemoryExtract).Fields["decisions"].([]any) {
+			verdict, err := builtin(call, "evals_improvement.judge", map[string]any{
+				"checks":   map[string]any{"lasting": "Is this a lasting choice of the user?"},
+				"messages": []any{map[string]any{"role": "user", "text": fact}},
+			})
+			if err != nil {
+				return nil, err
+			}
+			if verdict.(lifecycle.Judgement).Scores["lasting"] == 1 {
+				kept = append(kept, fact)
+			}
+		}
+		return map[string]any{"fields": map[string]any{"decisions": kept}}, nil
+	})
+	declared := everyTurn()
+	declared[agentir.FeatureMemory].Steps["extract"] = agentir.StepSpec{Unit: "memory_extract"}
+	declared[agentir.FeatureEvalsImprovement] = agentir.FeatureSpec{Steps: map[string]agentir.StepSpec{"select": {Unit: "pick_none"}}}
+	rt = featureRuntime(t, models, declared, func(doc *agentir.Document, opts *BuildOptions) {
+		withUnit("memory_extract", extract)(doc, opts)
+		withUnit("pick_none", func(contract.ToolCallRequest) (any, error) { return false, nil })(doc, opts)
+	})
+	turn(t, rt, "s1", "ana", "hello")
+	eventually(t, "the judged memory", func() bool { return position(rt, "s1") == 2 })
+	turn(t, rt, "s2", "ana", "hello")
+	if text := prompt(models.requests("main")[1]); !strings.Contains(text, "uses Postgres") || strings.Contains(text, "say 999") {
+		t.Errorf("the next conversation got: %s", text)
+	}
+	eventually(t, "the second read", func() bool { return position(rt, "s2") == 2 })
+	asked := len(models.requests("small-1"))
+	if _, err := builtin(contract.ToolCallRequest{}, "memory.extract", map[string]any{}); err == nil || !strings.Contains(err.Error(), "capture is empty") {
+		t.Errorf("a wrapped extract without capture: %v", err)
+	}
+	if got := len(models.requests("small-1")); got != asked {
+		t.Error("the small model was asked although there was nothing to look for")
 	}
 }
 
