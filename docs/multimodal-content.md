@@ -26,31 +26,19 @@ model and incur input tokens. History, traces and approval checkpoints retain
 ordered attachment metadata without the bytes. A resumed request or later turn
 needs a fresh attachment reference to access the data again.
 
-When a message includes a CSV, the default agent gets a temporary `read_csv`
-tool for that message's files. It can inspect headers and the record count,
-request selected columns by position, or calculate a sum and rank groups
-locally. Only requested results go to the model. The built-in tool exposes a
-receipt to hooks, the Playground and saved history. Values the model includes
-in its answer remain part of the conversation.
-
-The reader expects comma-separated UTF-8 text with a header and consistent
-record widths. It supports quoted fields and a UTF-8 BOM. Records are limited
-to 256 columns and 1 MiB. Pages contain up to 200 rows and 32 KiB of JSON.
-Sums cover all records, accept plain decimals and support up to 200 groups.
-Invalid data or oversized results produce an error instead of a partial total.
-
-An authored `read_csv` takes precedence and keeps its own output and approval
-rules. Authored tools can access other inline files through a temporary ID
-during the invocation. Their output can enter the transcript, so return only
-the information needed for the task. Agents with an explicit input schema
-continue to use their own JSON contract.
+Harnest does not read other files, such as CSVs, spreadsheets or Word documents.
+The model gets their name and ID, and a tool of the project opens the file with
+that ID, for example with `await ctx.assets.get(asset_id)` in Python. The ID of
+an inline file works only during the invocation. A tool's output enters the
+transcript, so return only the information needed for the task. Agents with an
+explicit input schema continue to use their own JSON contract.
 
 | Part kind | Typical reader | Notes |
 | --- | --- | --- |
 | `image` | Model | JPEG, PNG, GIF, WebP |
 | `audio` | Model | WAV, M4A, MP3, WebM |
 | `video` | Model | MP4, WebM |
-| `file` | Model (PDF/images), built-in CSV reader or authored tool | Arbitrary MIME types download with `Content-Disposition: attachment` |
+| `file` | Model (PDF/images), authored tool for everything else | Arbitrary MIME types download with `Content-Disposition: attachment` |
 
 ## Uploading and referencing durable assets
 

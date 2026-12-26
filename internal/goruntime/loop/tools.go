@@ -671,7 +671,7 @@ func mergeHookDeltasIntoOutcome(out toolOutcome, before beforeToolAction) toolOu
 	return out
 }
 
-// finalizeToolOutcome validates outputs and separates private CSV data before hooks or journaling.
+// finalizeToolOutcome validates outputs before hooks or journaling.
 func finalizeToolOutcome(ctx context.Context, span contract.TelemetrySpan, cfg Config, st *turnState, tc llm.ToolCall, outputSchema map[string]any, isDurable bool, jKey string, res contract.ToolCallResult, err error) toolOutcome {
 	// Convert Go execution error into a tool error outcome for the model/doom-loop tracker.
 	if err != nil {
@@ -687,10 +687,6 @@ func finalizeToolOutcome(ctx context.Context, span contract.TelemetrySpan, cfg C
 	}
 	if res.Suspend != nil {
 		return toolOutcome{Call: tc, Result: res}
-	}
-	// The built-in reader is never durable. Only its receipt may leave the active model window.
-	if text, ok := res.Output.(csvModelText); ok {
-		return finishCSVRead(ctx, cfg, st, tc, text)
 	}
 	// Validate returned output against ToolSpec.OutputSchema before journaling or exposing to the model.
 	if schemaErr := validateToolOutputSchema(outputSchema, res.Output); schemaErr != nil {

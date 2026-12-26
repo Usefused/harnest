@@ -86,3 +86,33 @@ func TestDirectAttachmentScope(t *testing.T) {
 		t.Fatal("typed file reference was not resolved")
 	}
 }
+
+// TestRewrittenInputDropsAttachments keeps a file away from the model once a hook replaced the message that had it.
+func TestRewrittenInputDropsAttachments(t *testing.T) {
+	data := base64.StdEncoding.EncodeToString([]byte("%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n%%EOF\n"))
+	for name, rewrite := range map[string]contract.HookResponse{
+		"removed":  {RewrittenInput: "redacted"},
+		"replaced": {RewrittenMessages: []contract.Message{{Role: "user", Content: []contract.ContentPart{{Type: "text", Text: "redacted"}}}}},
+		"kept":     {},
+	} {
+		hooks := hookFunc(func(_ context.Context, req contract.HookRequest) (contract.HookResponse, error) {
+			if req.Phase == contract.PhaseBeforeModel {
+				return rewrite, nil
+			}
+			return contract.HookResponse{}, nil
+		})
+		mock := &scriptedLLM{}
+		agent, err := NewAgent(Config{Agent: agentir.AgentSpec{Name: "reader", Model: "m"}, LLM: mock, Hooks: hooks})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = agent.Run(context.Background(), contract.RunRequest{SessionID: "s", RunID: "r", Input: []contract.ContentPart{{Type: "file", MimeType: "application/pdf", Base64: data}}}, nil)
+		if err != nil || len(mock.reqs) != 1 {
+			t.Fatalf("%s: %d model requests, %v", name, len(mock.reqs), err)
+		}
+		raw, _ := json.Marshal(mock.reqs[0].Messages)
+		if got := strings.Contains(string(raw), data); got != (name == "kept") {
+			t.Errorf("%s: the model got the file: %v", name, got)
+		}
+	}
+}

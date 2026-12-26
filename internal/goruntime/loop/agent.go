@@ -63,8 +63,6 @@ func (a *Agent) Run(ctx context.Context, req contract.RunRequest, emit contract.
 	if err != nil {
 		return a.failWithHook(spanCtx, span, req.RunID, req.SessionID, req.Principal, newFailedResult("skill_selection_failed", err.Error(), nil), err)
 	}
-	// Bind only this request's CSVs before applying hook restrictions to the tool list.
-	a = a.withCSVReader(st, req.ModelInput)
 	// Run before_invoke after session hydration so hooks see State, ServerState, and Metadata.
 	if res, blocked := a.runBeforeInvoke(spanCtx, st, req.Input); blocked {
 		span.SetAttribute("status", string(res.Status))
@@ -206,13 +204,7 @@ func (a *Agent) Resume(ctx context.Context, req contract.ResumeRequest, emit con
 	ctx = contract.WithActiveRunTracker(ctx, &contract.ActiveRunTracker{InvocationID: st.runID})
 	ctx = contract.WithSessionID(ctx, st.sessionID)
 	defer a.revokeSessionCredentialsOnDone(ctx, st.sessionID)
-	// Only the suspended batch may need to recover a governed CSV binding.
-	approved, err := a.approvalAgent(cp, st)
-	// Reject mismatched approvals without consuming the rightful owner's checkpoint.
-	if err != nil {
-		return newFailedResult("resume_invalid", err.Error(), nil), err
-	}
-	action, err := approved.applyResumePayload(ctx, st, cp, req)
+	action, err := a.applyResumePayload(ctx, st, cp, req)
 	if err != nil {
 		_ = a.saveSession(ctx, st, nil)
 		return newFailedResult("resume_failed", err.Error(), st.stateDelta), err
@@ -223,7 +215,7 @@ func (a *Agent) Resume(ctx context.Context, req contract.ResumeRequest, emit con
 		return newFailedResult(action.FailedCode, action.FailedMsg, st.stateDelta), nil
 	}
 	if action.Suspend != nil {
-		return approved.suspendTurn(ctx, st, action.Suspend, action.SuspendReason, action.MidCallToolState, action.SubagentSuspend, cp.PendingCalls, action.SuspendIdx, action.Outcomes)
+		return a.suspendTurn(ctx, st, action.Suspend, action.SuspendReason, action.MidCallToolState, action.SubagentSuspend, cp.PendingCalls, action.SuspendIdx, action.Outcomes)
 	}
 	if err := a.commitToolOutcomes(ctx, st, action.Outcomes); err != nil {
 		_ = a.saveSession(ctx, st, nil)
@@ -351,7 +343,6 @@ func (a *Agent) invokeLLM(ctx context.Context, st *turnState) (llm.StreamResult,
 	if st.pendingFinish != nil {
 		return llm.StreamResult{Text: st.pendingFinish.Text}, nil
 	}
-	// Count selected CSV values in the prompt budget without storing them in the conversation.
 	policy := a.effectiveTokenPolicy(ctx)
 	callCtx := contract.WithTokenBudgetState(ctx, st.tokenState)
 	msgs := a.modelMessages(ctx, st)
@@ -368,8 +359,6 @@ func (a *Agent) invokeLLM(ctx context.Context, st *turnState) (llm.StreamResult,
 	})
 	defer span.End()
 
-	// Tool workers may read only the CSV references remaining in the final model request.
-	a.scopeCSVReader(st, msgs, tools)
 	res, err := activeLLM.Stream(spanCtx, llm.StreamRequest{
 		Model:        modelCfg,
 		Instructions: instructions,
@@ -720,16 +709,8 @@ func (a *Agent) commitToolOutcomes(ctx context.Context, st *turnState, outs []to
 	return nil
 }
 
-// appendToolResult keeps the public receipt in both durable windows and the data in neither.
+// appendToolResult adds a tool's answer to the prompt and the transcript.
 func (st *turnState) appendToolResult(out toolOutcome) {
-	// Only the invocation-bound CSV reader returns private text, and only for an attached file.
-	if out.modelText != "" {
-		// Approved reads may start a new private window after checkpoint restoration.
-		if st.modelContent == nil {
-			st.modelContent = make(map[int][]contract.ContentPart)
-		}
-		st.modelContent[len(st.messages)] = []contract.ContentPart{{Type: "text", Text: out.modelText, Sensitive: true}}
-	}
 	st.appendMessage(contract.Message{
 		Role:       "tool",
 		Name:       out.Call.Name,
@@ -859,18 +840,7 @@ func (a *Agent) suspendTurn(ctx context.Context, st *turnState, info *contract.S
 	if suspendReason == "" {
 		suspendReason = info.Reason
 	}
-	cpMap := encodeCheckpointMap(st, a.cfg.Agent.Name, suspendReason, info.Payload, midCallState, subSuspend, pendingCalls, suspendIdx, outs)
-	// Keep only the authorized ID. The original argument hash also binds the selection.
-	id, err := a.pendingCSV(ctx, pendingCalls, suspendIdx)
-	// A temporary file cannot survive asynchronous approval without persisting its bytes.
-	if err != nil {
-		return newFailedResult("csv_reattach_required", err.Error(), st.stateDelta), nil
-	}
-	// Omit file authority from all other suspensions.
-	if id != "" {
-		cpMap["csv_asset"] = id
-	}
-	info.State = cpMap
+	info.State = encodeCheckpointMap(st, a.cfg.Agent.Name, suspendReason, info.Payload, midCallState, subSuspend, pendingCalls, suspendIdx, outs)
 	if err := a.saveSession(ctx, st, info); err != nil {
 		return newFailedResult("session_save_failed", err.Error(), st.stateDelta), err
 	}
@@ -938,23 +908,14 @@ func (a *Agent) loadCheckpoint(ctx context.Context, req contract.ResumeRequest) 
 	}
 	stateMap := req.State
 	stored := hasContinuation(base, req.ContinuationID)
-	var authorizedCSV string
-	// Only a server-held checkpoint can restore file authority and the original argument hash.
-	if stored {
-		authorizedCSV, _ = base.Checkpoint.State["csv_asset"].(string)
-		// Other tool types may provide explicit resume state through their existing protocol.
-		if authorizedCSV != "" || len(stateMap) == 0 {
-			stateMap = base.Checkpoint.State
-		}
+	// A caller may send its own copy of the state. Without one, the stored checkpoint continues the run.
+	if stored && len(stateMap) == 0 {
+		stateMap = base.Checkpoint.State
 	}
 	cp, err := decodeCheckpoint(stateMap)
 	// Never run an invalid or expired continuation.
 	if err != nil {
 		return checkpointState{}, err
-	}
-	// Require both the stored grant and the original authenticated user.
-	if cp.CSVAsset != "" && (cp.CSVAsset != authorizedCSV || cp.UserID != req.Principal.UserID) {
-		return checkpointState{}, fmt.Errorf("CSV approval does not match the stored request")
 	}
 	// Only the server's own checkpoint says whose run this is. A caller could write any user into its copy.
 	cp.base, cp.UserID = base, ""

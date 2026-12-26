@@ -198,8 +198,6 @@ func (c Credential) MarshalJSON() ([]byte, error) {
 
 // ContentPart represents a typed text, multimodal, data, or asset reference segment inside a message.
 type ContentPart struct {
-	// Sensitive marks invocation-only model text whose provider errors must never include payloads.
-	Sensitive bool           `json:"-"`
 	Type      string         `json:"type"`
 	Text      string         `json:"text,omitempty"`
 	Data      map[string]any `json:"data,omitempty"`

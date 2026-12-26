@@ -211,9 +211,10 @@ func assertNoAttachmentData(t *testing.T, b []byte) {
 func TestMixedChatAttachments(t *testing.T) {
 	// Each transport starts with new session assets and an independent provider transcript.
 	for _, transport := range []string{"json", "stream", "agui", "live"} {
-		// Exercise the same two CSV calls that precede a combined answer in the Playground.
+		// Tool calls between two answers must not drop the media.
 		t.Run(transport, func(t *testing.T) {
-			eng, fake := core(t, fakellm.Script{Func: mixedCSVStep})
+			add := fakellm.Call("add", "add_numbers", `{"a":17,"b":23}`)
+			eng, fake := core(t, fakellm.Sequence(add, add, fakellm.Reply("40 units"), fakellm.Reply("done")))
 			sid := newSession(t, eng)
 			png := uploadNamedFile(t, eng, sid, "image/png", "diagram.png", mustDecodeChatPNG(t))
 			pdf := uploadNamedFile(t, eng, sid, "application/pdf", "café.pdf", []byte(chatPDF))
@@ -222,7 +223,7 @@ func TestMixedChatAttachments(t *testing.T) {
 				map[string]any{"type": "text", "text": "Compare"},
 				map[string]any{"type": "file", "assetId": png},
 				map[string]any{"type": "file", "assetId": pdf},
-				map[string]any{"type": "text", "text": "with the CSV totals"},
+				map[string]any{"type": "text", "text": "with the table"},
 				map[string]any{"type": "file", "assetId": csv},
 			}
 			sendChatParts(t, eng, sid, transport, input)
@@ -230,9 +231,9 @@ func TestMixedChatAttachments(t *testing.T) {
 			checkChatPrivacy(t, eng, sid, pdf)
 			postResponse(t, eng, map[string]any{"sessionId": sid, "input": "Continue"})
 			calls := fake.Requests()
-			// The next message must not inherit either file access or private tool results.
-			if len(calls) != 4 || slices.Contains(calls[3].Tools, "read_csv") || !strings.Contains(string(calls[3].Raw), "CSV read.") {
-				t.Fatal("a later turn inherited the reader or lost the safe receipt")
+			// The next message keeps the conversation and none of the files.
+			if len(calls) != 4 || !strings.Contains(string(calls[3].Raw), "40 units") {
+				t.Fatal("a later turn lost the conversation")
 			}
 			assertNoAttachmentData(t, calls[3].Raw)
 		})
@@ -250,92 +251,58 @@ func mustDecodeChatPNG(t *testing.T) []byte {
 	return raw
 }
 
-// mixedCSVStep derives the ID only from the model request and asks for the header before selecting cells.
-func mixedCSVStep(req fakellm.Request) (fakellm.Turn, bool) {
-	_, rest, ok := strings.Cut(req.LastUser(), "[asset_ref id=")
-	// Refuse to fake a successful read when the binding or current reference is missing.
-	if !ok || !slices.Contains(req.Tools, "read_csv") {
-		return fakellm.Reply("no current attachment"), true
-	}
-	id, _, _ := strings.Cut(rest, " ")
-	// The CSV is the only reference. Both other files have native media blocks.
-	switch req.Index {
-	case 0:
-		return fakellm.Call("header", "read_csv", `{"asset_id":"`+id+`"}`), true
-	case 1:
-		return fakellm.Call("cells", "read_csv", `{"asset_id":"`+id+`","columns":[1,2]}`), true
-	default:
-		return fakellm.Reply("40 units"), true
-	}
-}
-
-// checkMixedModelCalls verifies each native provider request before and after the CSV calls.
+// checkMixedModelCalls requires both media files in every step, and only the name and ID of the table.
 func checkMixedModelCalls(t *testing.T, calls []fakellm.Request, csv string) {
 	t.Helper()
-	// Require real tool follow-ups rather than a text answer from a fallback model.
 	if len(calls) != 3 {
-		t.Fatalf("expected header, selection and final model requests, got %d", len(calls))
+		t.Fatalf("expected two tool calls and an answer, got %d model requests", len(calls))
 	}
 	pdf := base64.StdEncoding.EncodeToString([]byte(chatPDF))
-	// The media and the correct CSV id must remain available throughout this invocation.
 	for i, call := range calls {
 		raw := string(call.Raw)
-		// None of these steps should implicitly forward the raw file or unrelated values.
-		if !strings.Contains(raw, csv) || strings.Contains(raw, "private-canary") || strings.Contains(raw, base64.StdEncoding.EncodeToString([]byte(chatCSV))) {
-			t.Fatalf("incorrect CSV exposure at step %d", i)
-		}
 		// Tool calls used to replace both native blocks with placeholders.
 		if strings.Count(raw, "data:image/png;base64,"+chatPNG) != 1 || strings.Count(raw, "data:application/pdf;base64,"+pdf) != 1 {
 			t.Fatalf("native attachments lost or duplicated at step %d", i)
 		}
-		checkCSVDisclosure(t, raw, i)
+		checkFileReference(t, call, csv, "orders.csv")
 	}
 }
 
-// checkCSVDisclosure requires an authorized read before headers or cells reach the provider.
-func checkCSVDisclosure(t *testing.T, raw string, step int) {
+// checkFileReference requires the name and ID of a file that only a project's own tool can read, and none of its content.
+func checkFileReference(t *testing.T, call fakellm.Request, id, name string) {
 	t.Helper()
-	// The first tool request asks only for the schema, the second for two selected columns.
-	if strings.Contains(raw, "internal_header") != (step >= 1) || strings.Contains(raw, "Pine, East") != (step == 2) || strings.Contains(raw, "Quarry") != (step == 2) {
-		t.Fatalf("wrong column projection at step %d", step)
+	if !strings.Contains(call.LastUser(), "[asset_ref id="+id+" filename="+name) {
+		t.Fatalf("the model does not know about %s", name)
+	}
+	for _, private := range []string{"Pine, East", "private-canary", base64.StdEncoding.EncodeToString([]byte(chatCSV))} {
+		if strings.Contains(string(call.Raw), private) {
+			t.Fatalf("the content of %s reached the model", name)
+		}
+	}
+	// Harnest has no tool of its own for files.
+	if slices.Contains(call.Tools, "read_csv") {
+		t.Fatal("the model was offered a file tool that the project does not have")
 	}
 }
 
-// TestInlineCSVProviderError checks an inline CSV-only turn, local aggregation, and a provider echo.
-func TestInlineCSVProviderError(t *testing.T) {
-	eng, model := core(t, fakellm.Script{Func: rejectCSVSummary})
+// TestInlineToolFile sends only a table. Its temporary ID works for tools and not for downloads.
+func TestInlineToolFile(t *testing.T) {
+	eng, fake := core(t, fakellm.Text("ok"))
 	sid := newSession(t, eng)
-	input := []any{map[string]any{"type": "file", "filename": "sheet.CSV", "mediaType": "application/octet-stream", "data": base64.StdEncoding.EncodeToString([]byte(chatCSV))}}
-	resp, body := doHTTP(t, eng, http.MethodPost, "/responses", map[string]any{"sessionId": sid, "input": input}, nil)
-	calls := model.Requests()
-	// No accompanying base64 media can accidentally trigger the image error sanitizer here.
-	if resp.StatusCode < 400 || len(calls) != 2 || !slices.Contains(calls[0].Tools, "read_csv") {
-		t.Fatal("expected rejection after a real CSV aggregation")
-	}
-	results := calls[1].ToolResults()
-	// Send the exact local sum and grouping without sending the underlying table.
-	if len(results) != 1 || !strings.Contains(results[0], `"sum":40`) || !strings.Contains(results[0], "Pine, East") || strings.Contains(results[0], "private-canary") {
-		t.Fatal("missing or unsafe CSV grouping")
+	postResponse(t, eng, map[string]any{"sessionId": sid, "input": []any{
+		map[string]any{"type": "file", "filename": "sheet.CSV", "mediaType": "application/octet-stream", "data": base64.StdEncoding.EncodeToString([]byte(chatCSV))},
+	}})
+	calls := fake.Requests()
+	if len(calls) != 1 {
+		t.Fatalf("provider calls = %d, want 1", len(calls))
 	}
 	_, rest, _ := strings.Cut(calls[0].LastUser(), "[asset_ref id=")
 	id, _, _ := strings.Cut(rest, " ")
-	// Inline reader capability must not make the transient file downloadable.
+	checkFileReference(t, calls[0], id, "sheet.CSV")
 	doJSON(t, eng, http.MethodGet, "/sessions/"+sid+"/assets/"+id, nil, http.StatusNotFound)
-	assertNoAttachmentData(t, body)
 	assertNoAttachmentData(t, []byte(eng.Logs()))
 	_, summary := doHTTP(t, eng, http.MethodGet, "/_harnest/traces?sessionId="+sid, nil, nil)
 	assertNoAttachmentData(t, summary)
-}
-
-// rejectCSVSummary asks the runtime for a grouped sum and quotes one returned cell in a model error.
-func rejectCSVSummary(req fakellm.Request) (fakellm.Turn, bool) {
-	// Exercise the default reader using only a temporary ID exposed in the actual prompt.
-	if req.Index == 0 {
-		_, rest, _ := strings.Cut(req.LastUser(), "[asset_ref id=")
-		id, _, _ := strings.Cut(rest, " ")
-		return fakellm.Call("totals", "read_csv", `{"asset_id":"`+id+`","sum_column":2,"group_by":1}`), true
-	}
-	return fakellm.Fail(http.StatusBadRequest, "bad data near Pine, East"), true
 }
 
 // checkChatPrivacy inspects the session, trace summaries, trace detail, and CLI logs.
