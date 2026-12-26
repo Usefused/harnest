@@ -80,6 +80,10 @@ func (r *Runtime) skillToolPermitted(tool string) bool {
 	if _, declared := r.Document.Tools[tool]; declared {
 		return false
 	}
+	// Harnest adds these itself, so no agent lists them.
+	if tool == contract.CronToolName || tool == contract.CSVToolName {
+		return true
+	}
 	// MCP servers, subagents and sandboxes add tools whose names are only known while running.
 	return len(agent.MCP)+len(agent.Subagents)+len(agent.Sandboxes) > 0
 }

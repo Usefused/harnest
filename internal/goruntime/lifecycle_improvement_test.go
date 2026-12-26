@@ -171,6 +171,16 @@ func TestSkillsWaitForAPerson(t *testing.T) {
 	}
 }
 
+// TestSkillsMayUseHarnestsOwnTools releases skills with tools that no agent lists, and refuses unknown ones.
+func TestSkillsMayUseHarnestsOwnTools(t *testing.T) {
+	rt := featureRuntime(t, newScriptedModels(), nil, nil)
+	for tool, want := range map[string]bool{contract.CSVToolName: true, contract.CronToolName: true, "gone": false} {
+		if got := rt.skillToolPermitted(tool); got != want {
+			t.Errorf("%s permitted: %v, want %v", tool, got, want)
+		}
+	}
+}
+
 // clearFlag releases the skill without Harnest. The flag is an ordinary column, so any database tool can do this.
 func clearFlag(t *testing.T, database string) {
 	t.Helper()

@@ -13,7 +13,7 @@ import (
 	"harnest.dev/harnest/internal/goruntime/llm"
 )
 
-const csvToolName = "read_csv"
+const csvToolName = contract.CSVToolName
 
 // csvToolSchema requests only column positions, keeping header names and cell values out of call arguments.
 func csvToolSchema() contract.ToolSchema {
