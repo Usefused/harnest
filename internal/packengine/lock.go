@@ -59,8 +59,11 @@ type Claim struct {
 // PackLockEntry records one pack's applied version and options inside harnest-packs.lock.
 type PackLockEntry struct {
 	Version       string            `yaml:"version"`
-	SchemaVersion int               `yaml:"schemaVersion"`
+	SchemaVersion int               `yaml:"schemaVersion,omitempty"`
 	Options       map[string]string `yaml:"options,omitempty"`
+	// Command and Digest are set only for a pack that is itself an agent. They name the company CLI and its exact content.
+	Command string `yaml:"command,omitempty"`
+	Digest  string `yaml:"digest,omitempty"`
 }
 
 // LockFile stores pack schema state and content-digest claims for safe upgrades.

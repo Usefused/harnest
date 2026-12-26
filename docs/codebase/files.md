@@ -49,6 +49,8 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`native_units_node.go`](../../cmd/harnest/native_units_node.go): Bundles single-file TypeScript and JavaScript units (tools|tasks|cron|lifecycle/*.{ts,js}) into one ESM module matching v0.5.1.
 - [`native_wasm_units.go`](../../cmd/harnest/native_wasm_units.go): Discovers prebuilt .wasm unit modules, stages spec.units.<lang> WASM targets, and registers non-tool descriptors in agent-ir.
 - [`pack.go`](../../cmd/harnest/pack.go): `harnest pack`: pure-Go pack init, validate, and binary stamping commands.
+- [`pack_agent.go`](../../cmd/harnest/pack_agent.go): Compiles an agent with `pack: true` into a company CLI, which creates agents but cannot run the original.
+- [`pack_agent_project.go`](../../cmd/harnest/pack_agent_project.go): Creates, loads, shows and upgrades the agents that teams make with a company CLI.
 - [`pack_binary.go`](../../cmd/harnest/pack_binary.go): Builds and loads standalone branded pack binaries that embed Harnest plus company pack payloads.
 - [`pack_required.go`](../../cmd/harnest/pack_required.go): Keeps an agent tied to the packs it was created with: records governance packs and refuses to build without them.
 - [`process_alive_unix.go`](../../cmd/harnest/process_alive_unix.go): Unix process liveness probe used to reap stale environment locks and leases after crashes.
@@ -132,6 +134,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`evaluation.go`](../../engine/evaluation.go): Agent evaluation settings and package validation for native Harnest bundles.
 - [`learning.go`](../../engine/learning.go): Rejects the retired spec.learning setting with the command that replaces it.
 - [`load.go`](../../engine/load.go): Loads and validates an agent bundle's config.yaml and deployment plans.
+- [`source.go`](../../engine/source.go): Lets the CLI load an agent whose content lives partly outside its own folder, such as one made from a pack.
 - [`types.go`](../../engine/types.go): Package engine implements the Go-side runtime contract for Harnest agents.
 
 ### internal/agentir/
@@ -491,6 +494,13 @@ Start with [README.md](README.md) for how the pieces fit together.
 ### internal/nativefeatures/
 
 - [`defaults.go`](../../internal/nativefeatures/defaults.go): Package nativefeatures keeps all capabilities available to the CLI and unmodified source builds.
+
+### internal/packagent/
+
+- [`compose.go`](../../internal/packagent/compose.go): Package packagent combines a pack's original agent with the files a team adds, and refuses changes to the original.
+- [`config.go`](../../internal/packagent/config.go): Merges a team's config.yaml into the pack's: a team can fill in what the pack leaves empty and nothing else.
+- [`gocode.go`](../../internal/packagent/gocode.go): Builds a team's Go files inside the pack's Go module and refuses Go code that registers hooks.
+- [`verify.go`](../../internal/packagent/verify.go): Checks a compiled agent against the original it was made from, whatever the names of the files that changed it.
 
 ### internal/packbinary/
 

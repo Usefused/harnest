@@ -43,7 +43,7 @@ func (a *application) newUnitsSyncCommand() *cobra.Command {
 
 // syncNativeUnitSDKs extracts Go, Node, and stdlib Python unit SDKs and emits typed data models into .harnest/sdk.
 func syncNativeUnitSDKs(bundle engine.Bundle, command *cobra.Command) error {
-	sdkRoot := filepath.Join(bundle.Directory, ".harnest", "sdk")
+	sdkRoot := filepath.Join(bundle.ProjectDir, ".harnest", "sdk")
 	if err := sdkgo.ExtractTo(filepath.Join(sdkRoot, "go")); err != nil {
 		return fmt.Errorf("sync Go unit SDK: %w", err)
 	}

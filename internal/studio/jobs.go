@@ -103,6 +103,9 @@ func (s *Server) buildCommandArgs(
 ) ([]string, string, bool, error) {
 	switch action {
 	case "init":
+		if s.cfg.AgentPack {
+			language, profile = "", ""
+		}
 		return buildInitArgs(s.workspace, directory, name, language, profile)
 	case "doctor":
 		return []string{"doctor"}, project, false, nil
@@ -119,10 +122,11 @@ func (s *Server) buildCommandArgs(
 func (s *Server) withPackArgs(action string, args []string) []string {
 	switch action {
 	case "init":
-		// Only init runs pack.go hooks that read options without a lock entry.
+		// A company CLI applies its own pack, and init has no flag for another one.
 		for _, key := range slices.Sorted(maps.Keys(s.cfg.Options)) {
 			args = append(args, "--option", key+"="+s.cfg.Options[key])
 		}
+		return args
 	case "compile", "test", "smoke", "eval", "run", "serve":
 	default:
 		return args

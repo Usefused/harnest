@@ -45,6 +45,10 @@ func missingLockedPacks(lock *packengine.LockFile, loaded []*governance.LoadedPa
 	}
 	var missing []string
 	for name, entry := range lock.Packs {
+		// resolveAgentSource has already checked the exact content of a pack with a digest.
+		if entry.Digest != "" {
+			continue
+		}
 		// Only the name is compared: a newer pack may build an agent that has not been upgraded yet.
 		if !present[name] {
 			missing = append(missing, strings.TrimSpace(name+" "+entry.Version))

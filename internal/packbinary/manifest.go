@@ -5,6 +5,7 @@ package packbinary
 import (
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -17,6 +18,8 @@ const (
 	Format = "harnest.pack-binary/v1"
 	// ManifestFile is the root JSON entry inside a pack binary's appended ZIP archive.
 	ManifestFile = "harnest-pack-binary.json"
+	// OriginalIRFile holds the compiled original agent of a CLI compiled from `pack: true`.
+	OriginalIRFile = "original-ir.json"
 )
 
 var (
@@ -52,7 +55,9 @@ type ExtensionEntry struct {
 
 // Manifest holds validated metadata for an embedded company pack payload.
 type Manifest struct {
-	Format            string           `json:"format"`
+	Format string `json:"format"`
+	// Agent marks a payload with a complete original agent instead of a pack.yaml folder.
+	Agent             bool             `json:"agent,omitempty"`
 	Name              string           `json:"name"`
 	Version           string           `json:"version"`
 	Title             string           `json:"title"`
@@ -67,6 +72,8 @@ type Manifest struct {
 	Extensions        []ExtensionEntry `json:"extensions"`
 	PythonMirror      string           `json:"pythonMirror,omitempty"`
 	Digest            string           `json:"digest"`
+	// AgentDigest covers only the original agent, so rebuilding a CLI with a newer Harnest needs no upgrade.
+	AgentDigest string `json:"agentDigest,omitempty"`
 }
 
 // LoadedPack pairs a validated embedded pack manifest with its materialized cache directory.
@@ -86,8 +93,8 @@ func (m Manifest) Validate() error {
 	if !identifierPattern.MatchString(m.Command) || m.Command == "harnest" {
 		return fmt.Errorf("invalid embedded pack command %q", m.Command)
 	}
-	if strings.TrimSpace(m.Version) == "" || !sha256Pattern.MatchString(m.Digest) {
-		return fmt.Errorf("invalid embedded pack version or digest")
+	if err := m.validateVersion(); err != nil {
+		return err
 	}
 	if m.PythonMirror != "" {
 		if err := ValidatePythonMirror(m.PythonMirror); err != nil {
@@ -95,6 +102,17 @@ func (m Manifest) Validate() error {
 		}
 	}
 	return m.validateEntries()
+}
+
+// validateVersion checks the version and digests that locks and caches rely on.
+func (m Manifest) validateVersion() error {
+	if strings.TrimSpace(m.Version) == "" || !sha256Pattern.MatchString(m.Digest) {
+		return fmt.Errorf("invalid embedded pack version or digest")
+	}
+	if m.Agent && !sha256Pattern.MatchString(m.AgentDigest) {
+		return fmt.Errorf("invalid embedded agent digest")
+	}
+	return nil
 }
 
 // ValidatePythonMirror ensures a CPython download mirror uses https://, file://, or loopback http://.
@@ -180,6 +198,16 @@ func validateExtensionEntries(extensions []ExtensionEntry) error {
 		}
 	}
 	return nil
+}
+
+// AgentDir returns the materialized original agent of a CLI compiled from `pack: true`.
+func (l *LoadedPack) AgentDir() string {
+	return filepath.Join(l.Root, "agent")
+}
+
+// OriginalIR returns the compiled original, which every agent made from it is compared with.
+func (l *LoadedPack) OriginalIR() ([]byte, error) {
+	return os.ReadFile(filepath.Join(l.Root, OriginalIRFile))
 }
 
 // PackDir returns the materialized pack folder passed to init, upgrade, studio, and pack run.

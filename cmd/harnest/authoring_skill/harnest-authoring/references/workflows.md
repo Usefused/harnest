@@ -33,6 +33,22 @@ or updating unit manifests or dependencies. Use `harnest upgrade` to apply
 `harnest pack` to initialize/validate/build/run company packs, and
 `harnest skills show|install --pack <dir>` to manage pack coding skills.
 
+### Share one agent as a company CLI
+
+```bash
+harnest init support-agent --pack                    # config.yaml gets pack: true
+harnest serve support-agent                          # test it like any agent
+harnest compile support-agent --output ./dist/acme   # company CLI, not a runnable agent
+acme init sales                                      # a team's agent; the original stays in acme
+acme show sales                                      # every file of the complete agent and its origin
+acme upgrade sales                                   # move to the original in a newer acme
+```
+
+In an agent made with a company CLI, add tools, skills, subagents, MCP servers,
+tasks, cron jobs, and settings that the original leaves empty. Do not create
+`instructions.md`, `agent.*`, `lifecycle/` or `extensions/`; the build refuses
+them. Raise `version` in the original's `agent-card.yaml` for each release.
+
 ## Workflow B — Embedded `Runtime` (Go, Node/TS & Python)
 
 Go hosts embed the Harnest Loop runtime directly in-process with zero

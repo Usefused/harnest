@@ -69,6 +69,7 @@
     },
     "apiVersion": { "const": "harnest.dev/v1alpha1" },
     "kind": { "const": "Agent" },
+    "pack": {"type": "boolean", "description": "Marks an agent that other agents are made from. It compiles to a company CLI and cannot run on its own once compiled."},
     "metadata": {
       "type": "object",
       "additionalProperties": false,

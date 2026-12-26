@@ -20,6 +20,7 @@ func (a *application) newCompileCommand() *cobra.Command {
 	var output string
 	var entrypoint string
 	var packs []string
+	var baseBinary string
 	var executable executableOptions
 	command := &cobra.Command{
 		Use:   "compile AGENT_DIR --output PATH",
@@ -39,14 +40,23 @@ func (a *application) newCompileCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			// Dispatch executable packaging when --format executable is requested.
-			if executable.enabled() {
-				executable.packs = packs
-				return a.compileExecutable(command, arguments[0], resolvedOutput, entrypoint, executable)
-			}
 			bundle, err := loadAgentBundle(arguments[0])
 			if err != nil {
 				return err
+			}
+			if bundle.Config.Pack {
+				return a.compilePackAgent(command, bundle, resolvedOutput, packCompileOptions{
+					entrypoint: entrypoint, format: executable.format, baseBinary: baseBinary, packs: packs,
+				})
+			}
+			// A runnable agent is built for this computer, so the flag would have no effect.
+			if baseBinary != "" {
+				return fmt.Errorf("--base-binary needs an agent with pack: true in config.yaml")
+			}
+			// Dispatch executable packaging when --format executable is requested.
+			if executable.enabled() {
+				executable.packs = packs
+				return a.compileExecutable(command, bundle, resolvedOutput, entrypoint, executable)
 			}
 			doc, err := a.compileNativeBundleDirectoryWithPacks(command, bundle, resolvedOutput, entrypoint, packs)
 			if err != nil {
@@ -63,6 +73,10 @@ func (a *application) newCompileCommand() *cobra.Command {
 		"source module:symbol (default: spec.entrypoint from config.yaml)",
 	)
 	command.Flags().StringVar(&executable.format, "format", "", "output format: directory (default) or executable")
+	// Company CLIs never build packs.
+	if a.embeddedPack == nil {
+		command.Flags().StringVar(&baseBinary, "base-binary", "", "with pack: true, the harnest executable of another platform to build the company CLI for")
+	}
 	command.Flags().StringSliceVar(&packs, "pack", nil, "pack directory providing non-relaxable governance rules and hooks (repeatable)")
 	return command
 }

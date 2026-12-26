@@ -32,6 +32,14 @@ func initMinimalAgent(t *testing.T, sys system, flags ...string) string {
 	return agent
 }
 
+// attachPack applies a pack folder to an existing agent.
+func attachPack(t *testing.T, sys system, agent, pack string) {
+	t.Helper()
+	if _, _, err := executeForTest(t, sys, "upgrade", agent, "--pack", pack); err != nil {
+		t.Fatalf("upgrade --pack failed: %v", err)
+	}
+}
+
 // assertNeedsPack fails unless the command stops with an error that names the missing pack.
 func assertNeedsPack(t *testing.T, sys system, args ...string) {
 	t.Helper()
@@ -45,7 +53,8 @@ func assertNeedsPack(t *testing.T, sys system, args ...string) {
 func TestAgentCannotBuildWithoutItsPack(t *testing.T) {
 	pack := writeGovernedPack(t)
 	sys := defaultSystem()
-	agent := initMinimalAgent(t, sys, "--pack", pack)
+	agent := initMinimalAgent(t, sys)
+	attachPack(t, sys, agent, pack)
 	out := filepath.Join(t.TempDir(), "out")
 	assertNeedsPack(t, sys, "compile", agent, "--output", out)
 	assertNeedsPack(t, sys, "compile", agent, "--output", out+".exe", "--format", "executable")
@@ -69,7 +78,8 @@ func TestAgentCannotBuildWithoutItsPack(t *testing.T) {
 // TestDifferentPackDoesNotSatisfyLock proves that any --pack is not enough; it must be the named one.
 func TestDifferentPackDoesNotSatisfyLock(t *testing.T) {
 	sys := defaultSystem()
-	agent := initMinimalAgent(t, sys, "--pack", writeGovernedPack(t))
+	agent := initMinimalAgent(t, sys)
+	attachPack(t, sys, agent, writeGovernedPack(t))
 	other := filepath.Join(t.TempDir(), "other")
 	writePackFixtureFile(t, filepath.Join(other, "pack.yaml"), strings.Replace(governedPackYAML, "name: acme", "name: other", 1))
 	assertNeedsPack(t, sys, "compile", agent, "--output", filepath.Join(t.TempDir(), "out"), "--pack", other)
@@ -79,7 +89,8 @@ func TestDifferentPackDoesNotSatisfyLock(t *testing.T) {
 func TestPackWithoutRulesIsNotRecorded(t *testing.T) {
 	pack := filepath.Join(t.TempDir(), "theme")
 	writePackFixtureFile(t, filepath.Join(pack, "pack.yaml"), "apiVersion: harnest.dev/pack/v1\nname: theme\nversion: 1.0.0\ntitle: Theme\n")
-	agent := initMinimalAgent(t, defaultSystem(), "--pack", pack)
+	agent := initMinimalAgent(t, defaultSystem())
+	attachPack(t, defaultSystem(), agent, pack)
 	if _, err := os.Stat(filepath.Join(agent, packengine.LockFilename)); !os.IsNotExist(err) {
 		t.Fatalf("a pack without rules must not create a lock: %v", err)
 	}
@@ -108,7 +119,8 @@ func TestUpgradeRecordsGovernancePackOnce(t *testing.T) {
 func TestUpgradeInitializesPackThatGainedPackGo(t *testing.T) {
 	pack := writeGovernedPack(t)
 	sys := defaultSystem()
-	agent := initMinimalAgent(t, sys, "--pack", pack)
+	agent := initMinimalAgent(t, sys)
+	attachPack(t, sys, agent, pack)
 	writePackFixtureFile(t, filepath.Join(pack, "pack.go"), `package main
 
 import hpack "github.com/usefused/harnest/sdk/go/pack"

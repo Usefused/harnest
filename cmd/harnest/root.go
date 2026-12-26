@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"harnest.dev/harnest/engine"
 	"harnest.dev/harnest/internal/packbinary"
 )
 
@@ -112,8 +113,8 @@ func newRootCommandWithPack(sys system, cliVersion string, embedded *packbinary.
 			DisableDefaultCmd: true,
 		},
 	}
+	engine.SetSourceResolver(app.resolveAgentSource)
 	command.AddCommand(
-		app.newInitCommand(),
 		app.newUpgradeCommand(),
 		app.newSidecarCommand(),
 		app.newSDKCommand(),
@@ -130,12 +131,33 @@ func newRootCommandWithPack(sys system, cliVersion string, embedded *packbinary.
 		app.newAgentPluginsCommand(),
 		app.newExtensionsCommand(),
 	)
-	// Company CLIs use the pack they were built from; only standard harnest creates packs.
-	if embedded == nil {
-		command.AddCommand(app.newPackCommand())
-	}
+	app.addPackCommands(command)
 	app.registerEmbeddedPackCommands(command)
 	return command
+}
+
+// addPackCommands adds the commands that differ between standard harnest and a company CLI.
+func (a *application) addPackCommands(root *cobra.Command) {
+	if a.agentPack() != nil {
+		root.AddCommand(a.newAgentPackInitCommand(), a.newShowCommand())
+		removeHookCommands(root)
+		return
+	}
+	root.AddCommand(a.newInitCommand())
+	// Company CLIs use the pack they were built from; only standard harnest creates packs.
+	if a.embeddedPack == nil {
+		root.AddCommand(a.newPackCommand())
+	}
+}
+
+// removeHookCommands leaves out commands that create files which an agent made from a pack cannot have.
+func removeHookCommands(root *cobra.Command) {
+	for _, path := range [][]string{{"extensions"}, {"add", "lifecycle"}} {
+		// Find returns the closest parent when a command is missing.
+		if found, _, err := root.Find(path); err == nil && found.Name() == path[len(path)-1] {
+			found.Parent().RemoveCommand(found)
+		}
+	}
 }
 
 // runCommand executes cmd wired directly to the supplied stdio streams.

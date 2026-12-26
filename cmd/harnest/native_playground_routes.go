@@ -69,15 +69,15 @@ func (a *application) buildNativePlaygroundRoutes(
 	if doc == nil || !doc.Runtime.Server.Playground {
 		return nil
 	}
-	isSourceWorkspace := strings.TrimSpace(bundle.Directory) != ""
+	isSourceWorkspace := strings.TrimSpace(bundle.ProjectDir) != ""
 	editable := reload && isSourceWorkspace
 	evalWorkspace := ""
 	// Match plain `harnest serve`: root eval suite capture remains writable even outside `--reload`.
 	if !editable && isSourceWorkspace {
-		evalWorkspace = bundle.Directory
+		evalWorkspace = bundle.ProjectDir
 	}
 	store := devstudio.NewStore(devstudio.Config{
-		ProjectDir:    bundle.Directory,
+		ProjectDir:    bundle.ProjectDir,
 		Editable:      editable,
 		EvalWorkspace: evalWorkspace,
 		Document:      doc,
@@ -88,7 +88,7 @@ func (a *application) buildNativePlaygroundRoutes(
 		writer = store
 	}
 	connRoutes := connectors.Routes(connectors.Config{
-		ProjectDir: bundle.Directory,
+		ProjectDir: bundle.ProjectDir,
 		Editable:   editable,
 		Writer:     writer,
 		Getenv:     a.system.getenv,

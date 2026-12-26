@@ -35,6 +35,9 @@ func (a *application) newUpgradeCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if handled, err := a.upgradeAgentPack(command, absDir, dryRun); handled || err != nil {
+				return err
+			}
 			moved, err := upgradeProjectLayout(command, absDir, dryRun)
 			if err != nil {
 				return err

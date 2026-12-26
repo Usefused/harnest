@@ -257,7 +257,7 @@ func openProjectSkillReviews(ctx context.Context, opts *skillLearningOptions) ([
 	if spec, _ := skills.StoreFor(storage); spec == nil || spec.Kind == "memory" {
 		return nil, nil, errors.New("config.yaml names no database for learned skills; set spec.storage.skills, or use --url for a running server")
 	}
-	persistence, err := skills.OpenLearningPersistence(ctx, storage, bundle.Directory)
+	persistence, err := skills.OpenLearningPersistence(ctx, storage, bundle.ProjectDir)
 	if err != nil {
 		return nil, nil, err
 	}

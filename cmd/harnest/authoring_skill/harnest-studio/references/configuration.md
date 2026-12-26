@@ -9,7 +9,7 @@ harnest studio --workspace ./agents --pack ./company-pack --pack ./team-pack
 
 The workspace must exist. Both an agent root and a directory containing agents are supported. `--port` selects a loopback port. `harnest-studio` is the standalone entrypoint; it requires Harnest on the device. Check `--help` when working with an older installed release rather than inventing unsupported flags.
 
-A Harnest pack is one folder: `pack.yaml` (identity, `governance:`, `skills:`, `packages:`, plus Studio content under `studio:`), optional `pack.go` (pure-Go init/migration hooks and company CLI commands), and optional `pack.py` (in-process ADK/LangGraph plugins, callbacks, middleware, and required Python packages). Studio reads only `pack.yaml` and the files it names; it never imports `pack.py`. Packs are loaded at process startup, not installed by copying them into an agent. When Studio creates an agent, every `--pack` also runs that pack's init hooks, exactly like `harnest init --pack`. A minimal settings pack is:
+A Harnest pack is one folder: `pack.yaml` (identity, `governance:`, `skills:`, `packages:`, plus Studio content under `studio:`), optional `pack.go` (pure-Go init/migration hooks and company CLI commands), and optional `pack.py` (in-process ADK/LangGraph plugins, callbacks, middleware, and required Python packages). Studio reads only `pack.yaml` and the files it names; it never imports `pack.py`. Packs are loaded at process startup, not installed by copying them into an agent. Studio passes every `--pack` when it builds, tests or serves an agent. To attach a pack to a new agent, run `harnest upgrade AGENT_DIR --pack PATH`. A minimal settings pack is:
 
 ```yaml
 apiVersion: harnest.dev/pack/v1

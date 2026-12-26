@@ -32,7 +32,7 @@ func (a *application) newInitCommand() *cobra.Command {
 	var language string
 	var example bool
 	var minimal bool
-	var packs []string
+	var pack bool
 	var rawOptions []string
 	var dryRun bool
 	command := &cobra.Command{
@@ -40,14 +40,17 @@ func (a *application) newInitCommand() *cobra.Command {
 		Short: "Create a native Harnest loop agent",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(command *cobra.Command, arguments []string) error {
-			return a.runInitWithPacks(command, arguments, framework, language, example, minimal, packs, rawOptions, dryRun)
+			return a.runInitWithPacks(command, arguments, framework, language, example, minimal, pack, rawOptions, dryRun)
 		},
 	}
 	command.Flags().StringVar(&framework, "framework", frameworks.LoopName, "agent runtime engine (built-in: "+frameworks.LoopName+")")
 	command.Flags().StringVar(&language, "lang", "", "language of the agent and its lifecycle files: go, python, or ts (omit for config.yaml + instructions.md with Go lifecycle files)")
 	command.Flags().BoolVar(&example, "example", false, "include starter skills, plugin, evalset, and _example snippets")
 	command.Flags().BoolVar(&minimal, "minimal", false, "create only files required to validate and run the agent")
-	command.Flags().StringSliceVar(&packs, "pack", nil, "pack directory providing pack.go Initialize hooks (repeatable)")
+	// Company CLIs never create packs.
+	if a.embeddedPack == nil {
+		command.Flags().BoolVar(&pack, "pack", false, "create an agent that other agents are made from; compiling it gives a company CLI")
+	}
 	command.Flags().StringArrayVar(&rawOptions, "option", nil, "pack option in key=value form (repeatable)")
 	command.Flags().BoolVar(&dryRun, "dry-run", false, "preview pack changes without writing files")
 	command.MarkFlagsMutuallyExclusive("example", "minimal")
@@ -67,7 +70,7 @@ func initDirectory(arguments []string) string {
 func (a *application) runInit(
 	command *cobra.Command, arguments []string, framework, language string, example, minimal bool,
 ) error {
-	return a.runInitWithPacks(command, arguments, framework, language, example, minimal, nil, nil, false)
+	return a.runInitWithPacks(command, arguments, framework, language, example, minimal, false, nil, false)
 }
 
 // runInitWithPacks scaffolds a native agent and applies any active pack.go Initialize plans.
@@ -76,7 +79,8 @@ func (a *application) runInitWithPacks(
 	arguments []string,
 	framework, language string,
 	example, minimal bool,
-	packs, rawOptions []string,
+	pack bool,
+	rawOptions []string,
 	dryRun bool,
 ) error {
 	// Reject legacy Python frameworks with clear guidance pointing to the harnest-python branch.
@@ -100,7 +104,7 @@ func (a *application) runInitWithPacks(
 		return err
 	}
 	profile := scaffoldProfileForFlags(minimal, example)
-	activePacks := a.prependEmbeddedPack(packs)
+	activePacks := a.prependEmbeddedPack(nil)
 	if dryRun {
 		return previewInitWithPacks(command, name, lang, profile, activePacks, opts)
 	}
@@ -116,6 +120,9 @@ func (a *application) runInitWithPacks(
 		name, absolute,
 	)
 	a.warnWithoutGo(command, lang, profile)
+	if pack {
+		return finishPackAgent(command, absolute)
+	}
 	return nil
 }
 

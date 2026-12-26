@@ -320,7 +320,7 @@ func TestStudioJobsKeepPacks(t *testing.T) {
 			t.Fatalf("%s: %q", action, got)
 		}
 	}
-	if got := strings.Join(srv.withPackArgs("init", []string{"init", "a"}), " "); got != "init a --option area=eu --option team=billing --pack /packs/acme" {
+	if got := strings.Join(srv.withPackArgs("init", []string{"init", "a"}), " "); got != "init a --option area=eu --option team=billing" {
 		t.Fatalf("init: %q", got)
 	}
 	// These commands have no --pack flag.
@@ -328,5 +328,14 @@ func TestStudioJobsKeepPacks(t *testing.T) {
 		if got := srv.withPackArgs(action, []string{"x"}); len(got) != 1 {
 			t.Fatalf("%s: %v", action, got)
 		}
+	}
+}
+
+// TestStudioInitUsesOriginalLanguage covers a company CLI, whose init has no language or profile flag.
+func TestStudioInitUsesOriginalLanguage(t *testing.T) {
+	srv := &Server{workspace: t.TempDir(), cfg: Config{AgentPack: true}}
+	args, _, _, err := srv.buildCommandArgs("init", "", "sales", "", "python", "minimal", "", 0, "")
+	if err != nil || len(args) != 2 || args[0] != "init" {
+		t.Fatalf("args=%v err=%v", args, err)
 	}
 }

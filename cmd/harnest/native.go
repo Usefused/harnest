@@ -50,7 +50,7 @@ func (a *application) compileNativeBundleDirectoryWithPacks(
 	packs []string,
 ) (*agentir.Document, error) {
 	// Check before any output is written, so a missing pack never leaves an ungoverned build behind.
-	if err := a.requireLockedPacks(bundle.Directory, packs); err != nil {
+	if err := a.requireLockedPacks(bundle.ProjectDir, packs); err != nil {
 		return nil, err
 	}
 	resolvedOutput, err := prepareNativeBundleOutputDir(bundle.Directory, output)
@@ -67,6 +67,10 @@ func (a *application) compileNativeBundleDirectoryWithPacks(
 	warnUnusedExporters(command.ErrOrStderr(), bundle.Config.Spec.Evaluation)
 	// Compile any polyglot tools/**/build.toml or spec.units binaries and register them into agent-ir.json.
 	if err := a.compileNativeBuildUnits(command.Context(), bundle, output, doc, irPath); err != nil {
+		return nil, err
+	}
+	// Governance packs add their own hooks, so compare with the original before they apply.
+	if err := a.verifyOriginal(bundle, doc); err != nil {
 		return nil, err
 	}
 	// Apply embedded + explicit --pack governance rules and custom Go/WASM/Python hook units before SDK extraction.
@@ -803,7 +807,7 @@ func (a *application) serveCompiledNativeDocument(
 		CustomRoutes:     a.buildNativePlaygroundRoutes(bundle, doc, false, rtHolder),
 		ReloadGeneration: nextNativeReloadGeneration(),
 		// The compiled artifact is temporary; stored data belongs to the project.
-		StateDir: bundle.Directory,
+		StateDir: bundle.ProjectDir,
 	}
 	rt, err := buildNativeRuntimeWithGoApp(command.Context(), doc, artifact, buildOpts)
 	// Abort before opening the TCP listener if runtime wiring fails.
@@ -914,7 +918,7 @@ func (a *application) runNativeBundle(command *cobra.Command, bundle engine.Bund
 		return err
 	}
 	applyBundleEnvDefaults(bundle.Config.Spec.Environment)
-	rt, err := buildNativeRuntimeWithGoApp(command.Context(), doc, artifact, goruntime.BuildOptions{StateDir: bundle.Directory})
+	rt, err := buildNativeRuntimeWithGoApp(command.Context(), doc, artifact, goruntime.BuildOptions{StateDir: bundle.ProjectDir})
 	if err != nil {
 		return err
 	}

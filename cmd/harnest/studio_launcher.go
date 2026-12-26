@@ -38,6 +38,7 @@ func (a *application) newStudioCommand() *cobra.Command {
 				Workspace:      directory,
 				Port:           port,
 				CLICommand:     []string{a.cliName()},
+				AgentPack:      a.agentPack() != nil,
 				Packs:          resolvedPacks,
 				TrustedUIPacks: trustedUI,
 				Options:        parsedOptions,

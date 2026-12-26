@@ -107,6 +107,10 @@ func (a *application) registerEmbeddedPackCommands(root *cobra.Command) {
 	if strings.TrimSpace(manifest.Title) != "" {
 		root.Short = manifest.Title
 	}
+	// The standard description explains how to write an agent from scratch.
+	if a.agentPack() != nil {
+		root.Long = fmt.Sprintf("%s\n\nCreate an agent with `%s init my-agent`, then add your own tools, skills and subagents.", root.Short, manifest.Command)
+	}
 	root.Version = fmt.Sprintf("%s (harnest %s)", manifest.Version, a.version)
 	for _, entry := range manifest.Commands {
 		// Never shadow reserved built-in Harnest subcommands even if a tampered manifest requests it.
@@ -143,7 +147,8 @@ func (a *application) newEmbeddedPackSubcommand(entry packbinary.CommandEntry) *
 
 // prependEmbeddedPack attaches the embedded pack folder once ahead of explicit --pack flags.
 func (a *application) prependEmbeddedPack(packs []string) []string {
-	if a.embeddedPack == nil {
+	// An original agent has no pack.yaml; resolveAgentSource applies it instead.
+	if a.embeddedPack == nil || a.agentPack() != nil {
 		return packs
 	}
 	embeddedDir := a.embeddedPack.PackDir()

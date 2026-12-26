@@ -2,7 +2,26 @@
 
 A Harnest pack is a declarative governance, project-lifecycle, and distribution folder (`pack.yaml` plus optional `pack.go`, `pack.py`, polyglot hooks, tools, wheels, and coding-IDE skills) that lets a company enforce non-relaxable policies across standalone Harnest Loop agents, embedded `Runtime` apps, and existing Google ADK / LangGraph applications. A pack can also be stamped onto a standalone branded CLI binary (for example `acme`) using pure Go with zero Python build tooling.
 
-## What a pack is
+## An agent as a pack
+
+This is the main way to make a company CLI. It needs no `pack.yaml`; the rest of this page covers that older format, which still governs ADK and LangGraph apps, adds Studio screens and defines company commands.
+
+1. `harnest init support-agent --pack` writes `pack: true` next to `kind: Agent`. `serve`, `run` and `test` treat the agent like any other.
+2. `harnest compile support-agent --output ./dist/acme` calls `compilePackAgent` ([pack_agent.go](../../cmd/harnest/pack_agent.go)). It builds the agent once to check it, then stamps its files and its compiled definition (`original-ir.json`) onto the Harnest executable. The CLI takes its name from the output file. It has no command that runs the original.
+3. `acme init sales` ([pack_agent_project.go](../../cmd/harnest/pack_agent_project.go)) writes `config.yaml`, `agent-card.yaml`, the package lists (`package.json`, `pyproject.toml`) and `harnest-packs.lock`, which names the pack, its version, the CLI and the digest of the original.
+
+**Loading.** `engine.LoadBundle` asks a `SourceResolver` ([source.go](../../engine/source.go)) for the complete agent. For an agent made from a pack, the CLI combines both folders into a temporary one, which it deletes when the process ends. `Bundle.Directory` is that copy. `Bundle.ProjectDir` is the team's folder: local data, `.harnest/`, file watching and Studio edits use it. Code that writes or stores anything must use `ProjectDir`.
+
+**Enforcement** happens in two places in [internal/packagent/](../../internal/packagent/compose.go):
+
+- `Compose` works on files. A team can add resources and fill in empty settings. It cannot reuse a resource name in any language, set root files, `lifecycle/` or `extensions/`, or call hook registrations from a Go tool file.
+- `Verify` works on the compiled agent. It compares every tool, agent, skill, hook and lifecycle feature with `original-ir.json`, so a Python function that takes the name of an original tool is found whatever its file is called.
+
+Standard `harnest` refuses an agent made from a pack. A CLI with another digest asks for `acme upgrade`, so a team decides when its agent changes. The original is not in the team's folder, but it is not secret: `acme show` prints it, and anyone with the CLI can extract it.
+
+**Limits.** Teams build the original's code, so they need its toolchain (Go, or Node and esbuild). For a dependency that both sides use, the original's Go version wins, while npm and Python packages come from the team's own lists.
+
+## What a pack.yaml folder is
 
 A pack is one directory rooted by `pack.yaml` (`apiVersion: harnest.dev/pack/v1`):
 
@@ -65,7 +84,7 @@ A pack folder can also contain:
   on `github.com/usefused/harnest/sdk/go/pack` ([sdk/go/pack/](../../sdk/go/pack/pack.go))
   and executed offline by [internal/packengine/](../../internal/packengine/compiler.go):
   - `Initialize(func(*Context) (*ChangePlan, error))` — scaffolds defaults/CI/config
-    during `harnest init --pack ...` (or `<command> init --option key=value`).
+    during `harnest upgrade --pack ...` on a new agent (or `<command> init --option key=value`).
   - `Migration(from, to, func(*Context) (*ChangePlan, error))` — upgrades
     existing agent repos safely via `harnest upgrade` (BFS shortest migration
     chain across registered versions).
@@ -138,11 +157,10 @@ Multiple packs compose deterministically in order via `governance.Compose`
 in the CLI nor passed with `--pack`. It compares names only, so a newer pack can
 build an agent that has not been upgraded yet.
 
-- `harnest init` records every pack with a `pack.go`, and every pack with governance
-  rules. A pack with neither, such as a Studio theme, is not recorded.
+- `harnest upgrade --pack PATH`, and `init` in a company CLI, record every pack with a
+  `pack.go`, and every pack with governance rules. A pack with neither, such as a Studio theme, is not recorded.
 - A pack without `pack.go` is recorded with `schemaVersion: 0`. If it gains a
   `pack.go` later, `harnest upgrade` runs its `Initialize` hook.
-- `harnest upgrade --pack PATH` records a governance pack on an existing agent.
 - Studio passes its packs to the commands it starts (`withPackArgs` in
   [jobs.go](../../internal/studio/jobs.go)).
 
@@ -174,7 +192,7 @@ remove the entry from the lock.
 
 ## Stamped branded CLI binaries
 
-`harnest pack init|validate|run|build`, `harnest init --pack`, `harnest upgrade`,
+`harnest pack init|validate|run|build`, `harnest upgrade --pack`,
 and `harnest skills --pack` live entirely in pure Go
 ([cmd/harnest/pack.go](../../cmd/harnest/pack.go),
 [cmd/harnest/pack_binary.go](../../cmd/harnest/pack_binary.go), and
@@ -217,6 +235,8 @@ On startup, a stamped binary:
 | Loading, `skills`/`packages` checks & digests | [internal/governance/load.go](../../internal/governance/load.go) | `internal/governance/governance_test.go` |
 | Composition precedence rules | [internal/governance/compose.go](../../internal/governance/compose.go) | `internal/governance/governance_test.go` |
 | IR application & hook staging | [internal/governance/apply.go](../../internal/governance/apply.go) | `internal/governance/governance_test.go` |
+| `pack: true` and the company CLI built from it | [cmd/harnest/pack_agent.go](../../cmd/harnest/pack_agent.go) | `cmd/harnest/pack_agent_test.go` |
+| What a team may add to an original | [internal/packagent/](../../internal/packagent/compose.go) | `internal/packagent/packagent_test.go` |
 | Which builds need a pack | [cmd/harnest/pack_required.go](../../cmd/harnest/pack_required.go) | `cmd/harnest/pack_required_test.go` |
 | Runtime policy evaluation | [internal/governance/evaluator.go](../../internal/governance/evaluator.go), [internal/goruntime/wire_governance.go](../../internal/goruntime/wire_governance.go) | `cmd/harnest/governance_e2e_test.go` |
 | Pure-Go `pack.go` SDK & runner protocol | [sdk/go/pack/](../../sdk/go/pack/pack.go) | `sdk/go/pack/pack_test.go` |
