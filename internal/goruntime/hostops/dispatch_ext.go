@@ -27,7 +27,7 @@ func dispatchAdditiveOp(
 		return dispatchExtAssetOp(ctx, cb, active, op, args)
 	case "memory.search", "memory.store":
 		return dispatchExtMemoryOp(ctx, cb, op, args)
-	case "skill.load", "mcp.call", "resource.get":
+	case "skill.load", "mcp.call", "resource.get", "skill.list", "skill.load_resource", "mcp.read_resource", "mcp.get_prompt":
 		return dispatchExtResourceOp(ctx, cb, op, args)
 	case "skill.record_outcome", "skill.propose":
 		return dispatchExtSkillLearningOp(ctx, cb, op, args)
@@ -36,11 +36,30 @@ func dispatchAdditiveOp(
 		return dispatchModelDelta(active, args)
 	case "decision.evaluate":
 		return dispatchDecisionEvaluateOp(ctx, cb, args)
+	// Pass the authenticated invocation to operations with turn-local ownership.
+	case "session.lease", "subagent.call":
+		return dispatchTurnOperation(ctx, cb, active, op, args)
 	case "step.run":
 		return dispatchStepRunOp(ctx, cb, active, args)
 	default:
 		return nil, "unavailable", fmt.Sprintf("unsupported host op %q", op)
 	}
+}
+
+// dispatchTurnOperation requires an active session and never accepts an alternate owner.
+func dispatchTurnOperation(ctx context.Context, cb contract.HarnessCallbacks, active contract.ToolCallRequest, op string, args map[string]any) (any, string, string) {
+	host, ok := cb.(interface {
+		TurnOperation(context.Context, contract.ToolCallRequest, string, map[string]any) (any, error)
+	})
+	// Older workers do not support session leases or imperative delegation.
+	if !ok {
+		return nil, "unavailable", "turn callbacks unavailable"
+	}
+	// Reject attempts to use a lease or a child outside the active session.
+	if active.SessionID == "" || args["session_id"] != nil {
+		return nil, "forbidden", "active session required"
+	}
+	return okOrErr(host.TurnOperation(ctx, active, op, args))
 }
 
 // dispatchExtStateOp executes writable public and server-private session state operations on SessionStateCallbacks.
@@ -155,7 +174,12 @@ func dispatchExtMemoryOp(
 	return okOrErr(map[string]any{"stored": true}, cb.MemoryStore(ctx, scope, StringArg(args, "key"), args["value"]))
 }
 
-// dispatchExtResourceOp executes skill.load, mcp.call, and resource.get on ResourceCallbacks.
+// discoveryCallbacks keeps existing custom ResourceCallbacks source compatible.
+type discoveryCallbacks interface {
+	Discover(context.Context, string, map[string]any) (any, error)
+}
+
+// dispatchExtResourceOp routes both legacy and additive capability requests.
 func dispatchExtResourceOp(
 	ctx context.Context,
 	rawCB contract.HarnessCallbacks,
@@ -169,6 +193,15 @@ func dispatchExtResourceOp(
 	}
 	// Route each resource discovery or MCP invocation to its dedicated method.
 	switch op {
+	// Route discovery through the same policy-aware runtime used by model tools.
+	case "skill.list", "skill.load_resource", "mcp.read_resource", "mcp.get_prompt":
+		d, ok := rawCB.(discoveryCallbacks)
+		// Older custom callback implementations may lack discovery.
+		if !ok {
+			return nil, "unavailable", "discovery callbacks unavailable"
+		}
+		out, err := d.Discover(ctx, op, args)
+		return okOrErr(out, err)
 	case "skill.load":
 		doc, err := cb.SkillLoad(ctx, StringArg(args, "id"), StringArg(args, "version"))
 		return okOrErr(doc, err)

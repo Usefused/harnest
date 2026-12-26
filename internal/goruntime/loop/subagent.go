@@ -46,11 +46,12 @@ type SubAgentOptions struct {
 
 // SubAgentRunner manages Start, Run, Resume, and Close lifecycle for an ephemeral subagent invocation.
 type SubAgentRunner struct {
-	mu      sync.Mutex
-	opts    SubAgentOptions
-	started bool
-	closed  bool
-	seq     int
+	mu                         sync.Mutex
+	opts                       SubAgentOptions
+	started                    bool
+	closed                     bool
+	seq                        int
+	currentSession, currentRun string
 }
 
 // NewSubAgentRunner validates opts and returns an unstarted SubAgentRunner handle.
@@ -113,6 +114,18 @@ func (r *SubAgentRunner) Resume(ctx context.Context, req contract.ResumeRequest)
 	return target.Resume(callCtx, req, r.opts.Emit)
 }
 
+// ResumeCurrent continues the runner's own last session using the original principal.
+func (r *SubAgentRunner) ResumeCurrent(ctx context.Context, wait *contract.SuspendInfo, payload, state map[string]any) (contract.RunResult, error) {
+	r.mu.Lock()
+	session, run := r.currentSession, r.currentRun
+	r.mu.Unlock()
+	// A resume may only target a checkpoint returned by a completed child call.
+	if wait == nil || session == "" {
+		return contract.RunResult{}, errors.New("no active child session")
+	}
+	return r.Resume(ctx, contract.ResumeRequest{RunID: run, SessionID: session, Principal: r.opts.Principal, ContinuationID: wait.ContinuationID, Reason: wait.Reason, Payload: payload, State: state})
+}
+
 // Close marks the SubAgentRunner closed so subsequent Run or Start calls fail cleanly.
 func (r *SubAgentRunner) Close(_ context.Context) error {
 	r.mu.Lock()
@@ -141,6 +154,8 @@ func (r *SubAgentRunner) prepareCall(ctx context.Context) (string, string, error
 	if r.opts.ParentSessionID != "" {
 		sessionID = fmt.Sprintf("%s::sub:%s_%d", r.opts.ParentSessionID, r.opts.Name, r.seq)
 	}
+	// Keep child identity private so a caller cannot substitute the parent session on resume.
+	r.currentSession, r.currentRun = sessionID, runID
 	return sessionID, runID, nil
 }
 

@@ -14,6 +14,7 @@ import (
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime"
 	"harnest.dev/harnest/internal/goruntime/contract"
+	"harnest.dev/harnest/internal/goruntime/evals"
 	"harnest.dev/harnest/internal/goruntime/httpserver"
 )
 
@@ -77,7 +78,14 @@ func BindProvider(opts *goruntime.BuildOptions, b agentir.BindingSpec, id string
 	// Model requests and token policies also need per-call context and streaming.
 	case "modelProvider", "modelLifecycle":
 		return p.bindModel(opts)
-	case "tokenCounter", "tokenObserver", "toolSelector", "requestTransform":
+	// Online scoring and delivery can be enabled independently.
+	case "onlineEvaluator":
+		opts.OnlineEvaluator = p.score
+	case "evalExporter":
+		opts.EvalExporter = p
+	case "interaction":
+		opts.Interaction = p
+	case "tokenCounter", "tokenObserver", "toolSelector", "requestTransform", "tokenScope":
 		p.bindTokens(opts)
 	// The runtime owns start, dispatch and reverse-order cleanup.
 	case "resource":
@@ -137,6 +145,43 @@ func (b *Bridge) bindService(o *goruntime.BuildOptions) error {
 	}
 	b.populateStoresAndProviders(caps, o)
 	return nil
+}
+
+// score evaluates one leased event on a persistent private worker.
+func (p *unitProvider) score(ctx context.Context, lease evals.EvaluationLease) (map[string]any, error) {
+	var scores map[string]any
+	err := p.invoke(ctx, "eval.score", lease, &scores, nil)
+	return scores, err
+}
+
+// Export delivers a redacted capture to the application sink.
+func (p *unitProvider) Export(ctx context.Context, event evals.ExportEvent) error {
+	event.Payload = evals.RedactMap(event.Payload)
+	return p.invoke(ctx, "eval.export", event, nil, nil)
+}
+
+// RequestApproval sends a live request only to the application's trusted responder.
+func (p *unitProvider) RequestApproval(ctx context.Context, req contract.ApprovalRequest) (contract.ApprovalDecision, error) {
+	var answer contract.ApprovalDecision
+	err := p.invoke(ctx, "approval.request", req, &answer, nil)
+	return answer, err
+}
+
+// RequestClientTool returns the application's client result or a typed error.
+func (p *unitProvider) RequestClientTool(ctx context.Context, req contract.ClientToolRequest) (contract.ToolCallResult, error) {
+	var result contract.ToolCallResult
+	err := p.invoke(ctx, "client_tool.request", req, &result, nil)
+	return result, err
+}
+
+// ResourceName identifies the public projection independently of the private worker ID.
+func (p *unitProvider) ResourceName() string { return p.Name }
+
+// ReadResource asks the owner for a serializable value without exposing its private state.
+func (p *unitProvider) ReadResource(ctx context.Context) (any, error) {
+	var value any
+	err := p.invoke(ctx, "resource.get", nil, &value, nil)
+	return value, err
 }
 
 // Start opens a managed application resource on its persistent worker.

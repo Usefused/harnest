@@ -25,13 +25,6 @@ func init() {
 		return connectMCPOrOpenAPI(ctx, id, spec, hc, mcpConnectOptions{})
 	}
 	connectMCPWithOptions = connectMCPOrOpenAPI
-	readMCPResource = func(ctx context.Context, client mcpClient, uri string) (any, error) {
-		mc, ok := client.(*mcp.Client)
-		if !ok || mc == nil {
-			return nil, nil
-		}
-		return mc.ReadResource(ctx, uri)
-	}
 	mcpCapabilityTools = func(client mcpClient) []contract.ToolSchema {
 		mc, ok := client.(*mcp.Client)
 		if !ok || mc == nil {

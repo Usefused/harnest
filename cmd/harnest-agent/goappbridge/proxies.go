@@ -3,6 +3,7 @@ package goappbridge
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
 	"io"
@@ -171,18 +172,22 @@ type toolProxy struct {
 	symbol string
 }
 
+// bridgeUnitContext serializes the same normalized fields as the Python and process workers.
+func bridgeUnitContext(ctx context.Context, call contract.ToolCallRequest) map[string]any {
+	fields := map[string]any{}
+	hostops.PopulateExtendedWireCtx(ctx, call, fields)
+	return fields
+}
+
 // Execute invokes the Go tool/task/cron inside agent-app via POST /tool/execute.
 func (t *toolProxy) Execute(ctx context.Context, call contract.ToolCallRequest) (contract.ToolCallResult, error) {
-	// The emitter never crosses the wire and belongs only to this provider call.
-	if call.ModelEmit != nil {
-		t.bridge.modelCalls.Store(call.CallID, call.ModelEmit)
-		defer t.bridge.modelCalls.Delete(call.CallID)
-	}
-	cbURL, cbTok := t.bridge.ensureCallbackServer()
+	cbURL, cbTok, release := t.bridge.bindCallback(ctx, call)
+	defer release()
 	reqBody := map[string]any{
 		"invocation_id":  call.InvocationID,
 		"call_id":        call.CallID,
 		"session_id":     call.SessionID,
+		"unit_context":   bridgeUnitContext(ctx, call),
 		"name":           t.symbol,
 		"input":          nonNilMap(call.Input),
 		"principal":      toWirePrincipal(call.Principal),
@@ -205,11 +210,13 @@ func (t *toolProxy) Resume(
 	reason string,
 	state map[string]any,
 ) (contract.ToolCallResult, error) {
-	cbURL, cbTok := t.bridge.ensureCallbackServer()
+	cbURL, cbTok, release := t.bridge.bindCallback(ctx, call)
+	defer release()
 	reqBody := map[string]any{
 		"invocation_id":  call.InvocationID,
 		"call_id":        call.CallID,
 		"session_id":     call.SessionID,
+		"unit_context":   bridgeUnitContext(ctx, call),
 		"name":           t.symbol,
 		"input":          nonNilMap(call.Input),
 		"principal":      toWirePrincipal(call.Principal),
@@ -225,6 +232,23 @@ func (t *toolProxy) Resume(
 		return contract.ToolCallResult{}, err
 	}
 	return res, nil
+}
+
+type activeCallback struct {
+	ctx  context.Context
+	call contract.ToolCallRequest
+}
+
+// bindCallback associates a private URL with the original context even across processes.
+func (b *Bridge) bindCallback(ctx context.Context, call contract.ToolCallRequest) (string, string, func()) {
+	url, token := b.ensureCallbackServer()
+	// Keep standalone tools on their local handlers when no reverse channel exists.
+	if url == "" {
+		return "", "", func() {}
+	}
+	key := rand.Text()
+	b.activeCalls.Store(key, activeCallback{ctx, call})
+	return url + "?id=" + key, token, func() { b.activeCalls.Delete(key) }
 }
 
 // ensureCallbackServer returns the in-memory callback URL or lazily starts an ephemeral loopback HTTP listener.
@@ -300,20 +324,15 @@ func (b *Bridge) handleReverseCallbackRequest(w http.ResponseWriter, r *http.Req
 		writeJSONReply(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	// Bind live callbacks to the authenticated app bridge without accepting a worker address from the unit.
-	callback := &toolProxy{bridge: b, symbol: contract.CronCallbackUnit}
-	active := contract.ToolCallRequest{
-		CronWorker:   callback.Execute,
-		InvocationID: payload.InvocationID,
-		CallID:       payload.CallID,
-		SessionID:    payload.SessionID,
-		Principal:    toContractPrincipal(payload.Principal),
+	value, ok := b.activeCalls.Load(r.URL.Query().Get("id"))
+	// A stale worker cannot supply a replacement identity, scope or emitter.
+	if !ok {
+		writeJSONReply(w, http.StatusForbidden, map[string]any{"error": "expired host callback"})
+		return
 	}
-	// Resolve the active emitter only for a registered model call.
-	if emitter, ok := b.modelCalls.Load(payload.CallID); ok {
-		active.ModelEmit = emitter.(contract.EmitFunc)
-	}
-	val, kind, msg := hostops.Dispatch(r.Context(), cb, active, nil, payload.Op, payload.Args)
+	active := value.(activeCallback)
+	active.call.CronWorker = (&toolProxy{bridge: b, symbol: contract.CronCallbackUnit}).Execute
+	val, kind, msg := hostops.Dispatch(active.ctx, cb, active.call, nil, payload.Op, payload.Args)
 	// Return structured error envelope preserving the canonical hostops error kind when the operation fails.
 	if kind != "" {
 		writeJSONReply(w, http.StatusOK, map[string]any{"error": map[string]any{"kind": kind, "message": msg}})
@@ -379,7 +398,8 @@ func (h *hookProxy) RunPhase(ctx context.Context, req contract.HookRequest) (con
 	if !h.phases[req.Phase] {
 		return contract.HookResponse{}, nil
 	}
-	cbURL, cbTok := h.bridge.ensureCallbackServer()
+	cbURL, cbTok, release := h.bridge.bindCallback(ctx, contract.ToolCallRequest{InvocationID: req.InvocationID, CallID: req.CallID, SessionID: req.SessionID, Principal: req.Principal})
+	defer release()
 	body := map[string]any{
 		"phase":         req.Phase,
 		"framework":     req.Framework,

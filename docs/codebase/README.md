@@ -20,6 +20,10 @@ This guide is for contributors and teams modifying Harnest itself. For end-user 
 | `internal/goruntime/assets/` | Owner-scoped upload storage and cleanup, media inspection, attachment resolution and safe history |
 | `internal/goruntime/cron.go` and `cron_dispatch.go` | Bind the opt-in Loop tool, authorize Unit requests and dispatch future turns, direct tasks and worker-local callbacks |
 | `internal/goruntime/dynamic_task.go` | Authorize Unit task creation and explicit runs in the originating session |
+| `embedded/` and `internal/sidecar/embedded_loop.go` | Direct Go and sidecar SDK entry points. They share bundle loading and optional development routes in `internal/embeddedapp/`. |
+| `internal/goruntime/turn_operations.go` | Owner checks on session leases and declared child agents in the current turn |
+| `internal/goruntime/run_output.go` | Streaming text, JSON and NDJSON for the CLI and embedded hosts |
+| `internal/goruntime/offline.go` | Shared CLI and embedded evaluation turns, trajectories and project judges. The CLI owns suite discovery and file exports. |
 | `internal/goruntime/work/` | UTC cron evaluation, private job ownership, task bindings, explicit and scheduled runs, worker queues and recovery snapshots |
 | `internal/goruntime/loop/` | Governed answer publication, model and tool steps, invocation-only files, token policies, approval checkpoints and transcript merging |
 | `internal/goruntime/lifecycle/` | Steps behind compaction, online evals and learned skills, and the calls to a project's own memory hooks |
@@ -52,6 +56,9 @@ For TypeScript extensions, `internal/agentir/extensions.go` validates the packag
 When a portable field changes, update both schemas and run `python3 scripts/sdk_contract.py`.
 The generator emits the TypeScript declarations and JavaScript and Python mapping tables.
 `schemas/sdk_parity_test.go` compares the schema properties with the Go SDK and runtime types.
+[The feature matrix](feature-parity.md) follows [the classifier](feature-classifier.md). Run
+`make parity-matrix` to check that the ratings match across languages in each mode, SDK sources
+ship with the compiler, and the documented contracts agree with the runtime and SDKs.
 For a new service, update the binding catalogue, the adapter and the three agents in
 `cmd/harnest/testdata/parity/`. Run `make test-parity` with Go, Python 3.13 or newer, Node and esbuild.
 The tests compile the projects, compare their portable IR against one fixture, then check streaming and provider calls in both execution modes.

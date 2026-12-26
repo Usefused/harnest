@@ -149,6 +149,45 @@ func TestStudioFilesRevisionsAndDiagnostics(t *testing.T) {
 	}
 }
 
+// TestSDKParityStudioInit ensures the command behind the Studio preview preserves every SDK.
+func TestSDKParityStudioInit(t *testing.T) {
+	for _, lang := range []string{"go", "python", "ts"} {
+		args, _, _, err := buildInitArgs(t.TempDir(), "", "sample", lang, "minimal")
+		// Falling back to a declarative project loses the chosen SDK root.
+		if err != nil || !strings.HasSuffix(strings.Join(args, " "), " --lang "+lang+" --minimal") {
+			t.Fatalf("init %s: %v %v", lang, args, err)
+		}
+	}
+}
+
+// TestSDKParityStudioRoots checks Studio ownership against each compiler entry module.
+func TestSDKParityStudioRoots(t *testing.T) {
+	for _, root := range []string{"agent.go", "agent.py", "agent.ts", "agent.js", "agent.mjs", "agent.mts"} {
+		srv, dir := newTestStudio(t)
+		// Keep exactly one project root without discarding the seeded source.
+		if root != "agent.go" {
+			if err := os.Rename(filepath.Join(dir, "agent.go"), filepath.Join(dir, root)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		child := "subagents/child/" + root
+		writeTestProjectFile(t, dir, child, "")
+		rec := doStudioRequest(t, srv, "GET", "/api/project?project=alpha", "Bearer "+srv.Token(), nil)
+		var info struct {
+			Root      string
+			Ownership struct{ Agents []struct{ ID string } }
+		}
+		// An unrecognized file would fall back to config.yaml, obscuring ownership.
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &info) != nil || info.Root != root {
+			t.Fatalf("%s: %d %s", root, rec.Code, rec.Body.String())
+		}
+		// A helper must not be treated as the entry point of an additional child.
+		if len(info.Ownership.Agents) != 2 || info.Ownership.Agents[1].ID != child {
+			t.Fatalf("%s: %s", root, rec.Body.String())
+		}
+	}
+}
+
 // TestStudioComponentsDeleteRestoreAndMCP exercises Loop scaffolding, trash/restore, and HTTP MCP YAML planning.
 func TestStudioComponentsDeleteRestoreAndMCP(t *testing.T) {
 	srv, proj := newTestStudio(t)

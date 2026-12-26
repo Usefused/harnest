@@ -27,13 +27,18 @@ test-playground:
 	node tests/javascript/playground_workspaces.cjs
 
 # Require real SDK compilers and embedded hosts on the release path.
-test-parity: build schemas
-	HARNEST_REQUIRE_PARITY=1 HARNEST_CONTRACT_CLI=$(CURDIR)/bin/harnest GOCACHE=$(GOCACHE) go test -count=1 -run '^TestSDKParity' ./cmd/harnest ./internal/agentir ./internal/goruntime ./internal/sidecar ./schemas
+test-parity: build schemas parity-matrix
+	HARNEST_REQUIRE_PARITY=1 HARNEST_CONTRACT_CLI=$(CURDIR)/bin/harnest GOCACHE=$(GOCACHE) go test -count=1 -run '^TestSDKParity' ./cmd/harnest ./cmd/harnest-agent/goappbridge ./internal/agentir ./internal/goruntime ./internal/goruntime/evals ./internal/sidecar ./internal/studio ./schemas
+	GOCACHE=$(GOCACHE) go test -tags=harnest_slim -count=1 -run '^TestSDKParityUnitHierarchy$$' ./internal/goruntime
+
+.PHONY: parity-matrix
+parity-matrix:
+	$(PYTHON) scripts/check_feature_parity.py
 
 test-contracts: build
 	HARNEST_CONTRACT_CLI=$(CURDIR)/bin/harnest GOCACHE=$(GOCACHE) go test -count=1 ./contracts/wire
 
-quality: test complexity format-check vet skill-quality codebase-map
+quality: parity-matrix test complexity format-check vet skill-quality codebase-map
 
 complexity:
 	GOCACHE=$(GOCACHE) go tool gocyclo -over 10 cmd embedded engine internal schemas

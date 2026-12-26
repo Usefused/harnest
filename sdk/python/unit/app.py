@@ -51,6 +51,7 @@ class _AppRegistry:
 
     def reset(self) -> None:
         """Clear all registered app declarations for isolated test runs and reloads."""
+        self.factories: dict[str, list[tuple[int, str, Callable[..., Any]]]] = {}
         self.models: dict[str, Model] = {}
         self.agents: dict[str, Agent] = {}
         self.subagent_ids: set[str] = set()
@@ -197,9 +198,11 @@ class Model:
         self.authored = {"model": model, "baseUrlEnv": base_url_env, "apiKeyEnv": api_key_env, "modelEnv": model_env}
         self.model = "gpt-4o" if model is None else model
         self.api_style = api_style
-        self.base_url_env = "OPENAI_BASE_URL" if base_url_env is None else base_url_env
-        self.api_key_env = "OPENAI_API_KEY" if api_key_env is None else api_key_env
-        self.model_env = "OPENAI_MODEL" if model_env is None else model_env
+        # Other providers must opt into environment overrides, including endpoint and credentials.
+        use_openai = provider.strip().lower() in {"openai", "openai_compatible", "openai-compatible"}
+        self.base_url_env = "OPENAI_BASE_URL" if use_openai and base_url_env is None else base_url_env
+        self.api_key_env = "OPENAI_API_KEY" if use_openai and api_key_env is None else api_key_env
+        self.model_env = "OPENAI_MODEL" if use_openai and model_env is None else model_env
         self.base_url = base_url
         # Header values are environment variable names or ${NAME} templates, never literal secrets.
         self.headers_env = dict(headers_env or {})
@@ -213,10 +216,11 @@ class Model:
         out: dict[str, Any] = {
             "provider": self.provider,
             "apiStyle": self.api_style,
-            "baseUrlEnv": self.base_url_env,
-            "apiKeyEnv": self.api_key_env,
-            "modelEnv": self.model_env,
         }
+        # Preserve explicitly empty references while omitting unset connection fields.
+        refs = {"baseUrlEnv": self.base_url_env, "apiKeyEnv": self.api_key_env, "modelEnv": self.model_env}
+        out.update({key: ref for key, ref in refs.items() if ref is not None})
+        # A model may also resolve exclusively through its environment reference.
         if self.model:
             out["model"] = self.model
         self._add_connection(out)
@@ -547,3 +551,48 @@ def _add_lifecycle(doc: dict[str, Any]) -> None:
         doc.setdefault("runtime", {})["modelRoles"] = {role: model.name for role, model in roles.items()}
     if _REGISTRY.features:
         doc.setdefault("runtime", {})["features"] = dict(_REGISTRY.features)
+
+
+_FACTORY_TARGETS = {
+    "session_store": "sessionStore",
+    "asset_store": "assetStore",
+    "credential_provider": "credentialProvider",
+    "http_routes": "httpRoute",
+    "output_policy": "outputPolicy",
+    "telemetry_exporter": "spanExporter",
+    "resource": "resource",
+    "custom_store": "customStore",
+    "memory_store": "memoryStore",
+    "durability_store": "durabilityStore",
+    "durability_codec": "durabilityCodec",
+    "skill_source": "skillSource"
+}
+
+
+def register_factory(phase: str, factory: Callable[[], Any], *, name: str = "default", order: int = 0) -> None:
+    """Queue a service factory for explicit execution during application setup."""
+    # Reject typos before any resource is created.
+    if phase not in _FACTORY_TARGETS or not callable(factory):
+        raise ValueError(f"invalid factory phase or callback: {phase}")
+    _REGISTRY.factories.setdefault(phase, []).append((order, name, factory))
+
+
+def run_factory_phase(phase: str) -> list[Any]:
+    """Install callbacks and policies in stable priority and registration order."""
+    target = _FACTORY_TARGETS[phase]
+    results = []
+    for _, name, factory in sorted(_REGISTRY.factories.get(phase, []), key=lambda entry: entry[0]):
+        result = factory()
+        # Output policy is declarative. Other phases produce live provider functions.
+        if phase == "output_policy":
+            configure_app(runtime={"output_policy": result})
+        else:
+            register_provider(target, name, result)
+        results.append(result)
+    return results
+
+
+def run_all_factory_phases() -> None:
+    """Run setup in the same phase order as the Go registry."""
+    for phase in _FACTORY_TARGETS:
+        run_factory_phase(phase)

@@ -38,6 +38,7 @@ type BridgeToolEffects struct {
 
 // BridgeToolExecuteRequest carries parameters for POST /tool/execute.
 type BridgeToolExecuteRequest struct {
+	UnitContext      map[string]any `json:"unit_context,omitempty"`
 	InvocationID     string         `json:"invocation_id"`
 	CallID           string         `json:"call_id"`
 	SessionID        string         `json:"session_id,omitempty"`
@@ -58,6 +59,7 @@ func (r BridgeToolExecuteRequest) effectiveCallback() (string, string) {
 
 // BridgeToolResumeRequest carries parameters for POST /tool/resume after mid-call RequestApproval.
 type BridgeToolResumeRequest struct {
+	UnitContext      map[string]any `json:"unit_context,omitempty"`
 	InvocationID     string         `json:"invocation_id"`
 	CallID           string         `json:"call_id"`
 	SessionID        string         `json:"session_id,omitempty"`
@@ -268,14 +270,21 @@ func (u *unitRunner) bootPipeLoop(registrations []unit.Registration, options []u
 }
 
 // buildUnitWireCtx formats the unit protocol invocation context map shared by invoke and resume requests.
-func buildUnitWireCtx(invID, callID, sessID, userID string, deadlineMs int64) map[string]any {
-	return map[string]any{
+func buildUnitWireCtx(invID, callID, sessID, userID string, deadlineMs int64, extended map[string]any) map[string]any {
+	fields := map[string]any{
 		"invocation_id": invID,
 		"call_id":       callID,
 		"session_id":    sessID,
 		"principal":     userID,
 		"deadline_ms":   deadlineMs,
 	}
+	// Allow only non-identity fields from the extended unit context.
+	for _, key := range []string{"agent_name", "parent_agent_name", "framework", "is_root", "depth", "metadata", "idempotency_key"} {
+		if value, ok := extended[key]; ok {
+			fields[key] = value
+		}
+	}
+	return fields
 }
 
 // Execute invokes a registered Go tool, task, or cron unit by name.
@@ -289,7 +298,7 @@ func (u *unitRunner) Execute(ctx context.Context, req BridgeToolExecuteRequest) 
 	payload := map[string]any{
 		"v": 1, "id": "", "op": "invoke", "unit": u.resolveUnitName(req.Name),
 		"input": json.RawMessage(inputBytes),
-		"ctx":   buildUnitWireCtx(req.InvocationID, req.CallID, req.SessionID, req.Principal.UserID, req.DeadlineMs),
+		"ctx":   buildUnitWireCtx(req.InvocationID, req.CallID, req.SessionID, req.Principal.UserID, req.DeadlineMs, req.UnitContext),
 	}
 	return u.sendUnitRequest(ctx, payload, &pendingUnitCall{
 		ctx: ctx, invocationID: req.InvocationID, sessionID: req.SessionID, callID: req.CallID,
@@ -304,7 +313,7 @@ func (u *unitRunner) Resume(ctx context.Context, req BridgeToolResumeRequest) Br
 		"v": 1, "id": "", "op": "resume", "unit": u.resolveUnitName(req.Name),
 		"state":    json.RawMessage(encodeResumeStateJSON(req.State)),
 		"decision": map[string]any{"approved": req.Approved},
-		"ctx":      buildUnitWireCtx(req.InvocationID, req.CallID, req.SessionID, req.Principal.UserID, req.DeadlineMs),
+		"ctx":      buildUnitWireCtx(req.InvocationID, req.CallID, req.SessionID, req.Principal.UserID, req.DeadlineMs, req.UnitContext),
 	}
 	return u.sendUnitRequest(ctx, payload, &pendingUnitCall{
 		ctx: ctx, invocationID: req.InvocationID, sessionID: req.SessionID, callID: req.CallID,

@@ -926,16 +926,14 @@ func (a *application) runNativeBundle(command *cobra.Command, bundle engine.Bund
 	}
 	defer rt.Close()
 
-	emit := nativeCLIRunEmitter(options.output, command.OutOrStdout())
-	res, err := rt.Entrypoint.Run(command.Context(), contract.RunRequest{
-		RunID:     fmt.Sprintf("run_%d", time.Now().UnixNano()),
-		SessionID: options.session,
-		Input:     message,
-	}, emit)
-	if err != nil {
+	// Share terminal and streaming output formats with all three embedded SDKs.
+	_, err = rt.RunFormatted(command.Context(), contract.RunRequest{
+		RunID: fmt.Sprintf("run_%d", time.Now().UnixNano()), SessionID: options.session, Input: message,
+	}, options.output, func(line string) error {
+		_, err := io.WriteString(command.OutOrStdout(), line)
 		return err
-	}
-	return writeNativeCLIRunResult(options.output, res, command.OutOrStdout())
+	})
+	return err
 }
 
 // applyBundleEnvDefaults applies safe default environment settings from config.yaml without overriding OS env vars.
@@ -951,35 +949,6 @@ func applyBundleEnvDefaults(defaults map[string]string) {
 func allowedNativeEnvDefault(key string) bool {
 	upper := strings.ToUpper(key)
 	return upper != "PATH" && upper != "VIRTUAL_ENV" && !strings.HasPrefix(upper, "PYTHON")
-}
-
-// nativeCLIRunEmitter streams NDJSON events to out when requested by --output ndjson.
-func nativeCLIRunEmitter(format string, out io.Writer) contract.EmitFunc {
-	if format != "ndjson" {
-		return nil
-	}
-	return func(ev contract.StreamEvent) {
-		if raw, err := json.Marshal(ev); err == nil {
-			_, _ = fmt.Fprintf(out, "%s\n", raw)
-		}
-	}
-}
-
-// writeNativeCLIRunResult prints run output in text, json, or ndjson format and propagates failures.
-func writeNativeCLIRunResult(format string, res contract.RunResult, out io.Writer) error {
-	if format == "json" || format == "ndjson" {
-		raw, err := json.Marshal(res)
-		if err != nil {
-			return err
-		}
-		_, _ = fmt.Fprintf(out, "%s\n", raw)
-	} else if res.Text != "" {
-		_, _ = fmt.Fprintln(out, res.Text)
-	}
-	if res.Status == contract.StatusFailed {
-		return fmt.Errorf("%s", res.ErrorMessage)
-	}
-	return nil
 }
 
 // applyGoAppLauncherCapabilities enables optional runtime subsystems required by programmatic Go App registrations.

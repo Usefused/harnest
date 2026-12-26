@@ -39,10 +39,10 @@ func (u *unitRunner) dispatchExtendedHostOp(pending *pendingUnitCall, op string,
 	case strings.HasPrefix(op, "skill."):
 		return u.handleHostSkillOp(pending, op, args)
 	// Harnest's version of a step and the decision model live in the runtime.
-	case op == "model.delta", op == "step.run", op == "decision.evaluate":
+	case op == "session.lease", op == "subagent.call", op == "model.delta", op == "step.run", op == "decision.evaluate":
 		return u.handleHostForwardedOp(pending, op, args)
 	// Authorize task execution and schedule creation on the owning host.
-	case op == "mcp.call", op == "resource.get", op == "cron.create", op == "task.create", op == "task.run", op == "task.defer":
+	case op == "mcp.read_resource", op == "mcp.get_prompt", op == "approval.request", op == "mcp.call", op == "resource.get", op == "cron.create", op == "task.create", op == "task.run", op == "task.defer":
 		return u.handleHostForwardedOp(pending, op, args)
 	default:
 		return nil, "unavailable", fmt.Errorf("unsupported host operation %q", op)

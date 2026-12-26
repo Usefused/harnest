@@ -12,3 +12,10 @@ test('company init preview retains argv, language, profile and configured pack o
 test('copyable commands quote shell syntax and preserve empty arguments',()=>{
   assert.equal(commandText(['acme','run','','$(touch x)',"it's"]),`acme run '' '$(touch x)' 'it'"'"'s'`);
 });
+
+// Keep the init preview aligned with Studio's argument allowlist.
+test("all SDK project previews preserve the selected language",()=>{
+  for(const language of ["go","python","ts"]) {
+    assert.equal(initCommand(null,{directory:"/tmp",name:"example",language}),"harnest init /tmp/example --lang "+language);
+  }
+});

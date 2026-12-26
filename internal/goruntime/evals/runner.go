@@ -101,11 +101,13 @@ type TurnExecutor func(ctx context.Context, req TurnRequest) (Invocation, error)
 
 // Runner replays multi-turn EvalSets, scores metrics, and produces schema-valid EvalRunResult envelopes.
 type Runner struct {
-	Framework  string
-	AppName    string
-	Trajectory string
-	Registry   *MetricRegistry
-	Executor   TurnExecutor
+	// SessionPrefix isolates concurrent replays on a shared embedded runtime.
+	SessionPrefix string
+	Framework     string
+	AppName       string
+	Trajectory    string
+	Registry      *MetricRegistry
+	Executor      TurnExecutor
 	// Evaluator adds the scores of the project's own evaluator to every turn. It may be nil.
 	Evaluator TurnEvaluator
 }
@@ -204,7 +206,7 @@ func (r *Runner) runEvalCase(
 	registry *MetricRegistry,
 	cfg TestConfig,
 ) (EvalCaseResult, error) {
-	sessionID := fmt.Sprintf("eval_%s_%s", evalSetID, tc.EvalID)
+	sessionID := r.SessionPrefix + fmt.Sprintf("eval_%s_%s", evalSetID, tc.EvalID)
 	var userID *string
 	if tc.SessionInput != nil && tc.SessionInput.UserID != "" {
 		u := tc.SessionInput.UserID

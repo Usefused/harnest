@@ -12,24 +12,9 @@ import (
 	"harnest.dev/harnest/internal/goruntime/procunit"
 )
 
-// init registers the executor and call metadata attacher only in launchers that include this worker.
+// init registers the executor only in launchers that include this worker.
 func init() {
 	unitBuilders["process_unit"] = buildProcessUnitExecutor
-	unitCallMetaAttachers = append(unitCallMetaAttachers, attachProcUnitCallMeta)
-}
-
-// attachProcUnitCallMeta forwards runtime agent call metadata into procunit wire ctx encoding.
-func attachProcUnitCallMeta(ctx context.Context, meta unitCallMeta) context.Context {
-	isRoot := meta.isRoot
-	return procunit.WithCallMetadata(ctx, procunit.CallMetadata{
-		Framework:       meta.framework,
-		AgentName:       meta.agentName,
-		ParentAgentName: meta.parentAgentName,
-		Depth:           meta.depth,
-		IsRoot:          &isRoot,
-		IdempotencyKey:  meta.idempotencyKey,
-		Metadata:        meta.metadata,
-	})
 }
 
 // buildProcessUnitExecutor constructs a compiled process_unit executor and registers its closer.

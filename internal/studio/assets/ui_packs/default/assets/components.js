@@ -34,7 +34,15 @@ export function cronFields(form, files) {
 
 /** Keep persistence and private-input prerequisites visible before source is created. */
 export function runtimeFields(kind, form, files) {
-  if(kind==="cron")return cronFields(form,files);
+  // New units should match the project unless the author explicitly picks another SDK.
+  if(["tool","task","cron"].includes(kind)) {
+    const extensions = {go:"go", py:"py", ts:"ts", js:"js", mts:"ts", mjs:"js"};
+    const root = Object.keys(extensions).find(ext => files.includes("agent."+ext));
+    const lang = select(form,"Unit language",[["go","Go"],["py","Python"],["ts","TypeScript"],["js","JavaScript"]],extensions[root] || "go");
+    // Only scheduled units need a trigger.
+    const read = kind==="cron" ? cronFields(form,files) : () => ({});
+    return () => ({ ...read(), lang:lang.value });
+  }
   if(kind==="task-storage") {
     const provider=select(form,"Provider",[["memory","Memory · local development only"],["postgres","Postgres · durable tasks and schedules"],["redis","Redis · requires configured persistence"]]);
     form.append(el("p","Each storage role must have one provider. Replace existing task/cron declarations before compiling. Managed environments include both drivers. Sync the environment, then supply DATABASE_URL for Postgres or REDIS_URL for Redis. Direct Python installations need the matching Harnest extra.","empty-note"));

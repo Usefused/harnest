@@ -214,7 +214,36 @@ export class Ctx {
       defer: (task, input = {}, options = {}) => call("task.defer", { ...options, task, input }),
     });
     this.cron = createWorkHelper(call, registry, this, "cron.create");
+    // The host resolves identity and state from the active call.
+    this.lease = Object.freeze({
+      /** Read the active lease without mutating the session. */
+      snapshot: () => call("session.lease", { action: "snapshot" }),
+      /** Merge public state while rejecting protected keys. */
+      patchState: (data) => call("session.lease", { action: "patch_state", data }),
+      /** Replace public state while preserving runtime keys. */
+      replaceState: (data) => call("session.lease", { action: "replace_state", data }),
+      /** Replace the application data visible to the caller. */
+      replaceApplicationData: (data) => call("session.lease", { action: "replace_application_data", data }),
+      /** Merge server-side state under the active lease. */
+      patchServerState: (data) => call("session.lease", { action: "patch_server_state", data }),
+      /** Replace the trusted server-side state. */
+      replaceServerState: (data) => call("session.lease", { action: "replace_server_state", data }),
+    });
+    /** Start a declared child and bind its operations to this parent turn. */
+    this.startSubagent = async (name, timeoutSeconds = 0) => {
+      const handle = await call("subagent.call", { action: "start", name, timeout_seconds: timeoutSeconds });
+      return Object.freeze({
+        /** Run an isolated child turn. */
+        run: (input, state) => call("subagent.call", { action: "run", handle, input, state }),
+        /** Continue only the current child wait. */
+        resume: (payload, state) => call("subagent.call", { action: "resume", handle, payload, state }),
+        /** Release the turn-local handle. */
+        close: () => call("subagent.call", { action: "close", handle }),
+      });
+    };
     this.resource = (name) => call("resource.get", { name });
+    // Inline responders can return a decision without a suspended turn.
+    this.requestApprovalLive = (message, { input, state } = {}) => call("approval.request", { message, input, state });
     this.clientTool = (name, input = {}) => invokeClientTool(call, name, input);
     // Harnest's lifecycle steps use this. It is not part of the public context.
     Object.defineProperty(this, RUN_STEP, { value: (args) => call("step.run", args) });
@@ -397,7 +426,7 @@ function createWorkHelper(call, registry, ctx, op) {
 }
 
 /** Invoke or release a private callback with a fresh context scoped to its creator. */
-async function invokeCronCallback(registry, ctx, data) {
+export async function invokeCronCallback(registry, ctx, data) {
   const callbacks = cronCallbacks(registry);
   const entry = callbacks.get(data.callback_id);
   // A worker restart or a different session invalidates the handle.

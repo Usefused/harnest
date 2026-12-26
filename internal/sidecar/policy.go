@@ -38,10 +38,9 @@ type Server struct {
 	loopRuntime  *goruntime.WiredRuntime
 	loopStageDir string
 	activeRuns   map[string]context.CancelFunc
-	callSequence uint64
 	loopChange   sync.Mutex
 	draining     *goruntime.WiredRuntime
-	activeCalls  map[string]contract.ToolCallRequest
+	activeCalls  map[string]activeCall
 }
 
 // NewServer constructs a sidecar server configured with optional Pack directories and base working directory.
@@ -49,7 +48,7 @@ func NewServer(cfg Config) *Server {
 	return &Server{
 		cfg:         cfg,
 		activeRuns:  make(map[string]context.CancelFunc),
-		activeCalls: make(map[string]contract.ToolCallRequest),
+		activeCalls: make(map[string]activeCall),
 	}
 }
 

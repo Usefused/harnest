@@ -219,7 +219,7 @@ function createProject(draft={}) {
   const directory=field(optionsHost,"Save in folder",draft.directory||state.workspace.path,{required:true,hint:"A new folder with the project name will be created here."});
   const browse=el("div");optionsHost.append(browse);
   const row=el("div","","dialog-grid");optionsHost.append(row);
-  const language=select(row,"Authoring style",[["zero-code","Zero-code (YAML + Markdown)"],["go","Go (agent.go)"]],draft.language||"zero-code");
+  const language=select(row,"Authoring style",[["zero-code","Zero-code (YAML + Markdown)"],["go","Go (agent.go)"],["python","Python (agent.py)"],["ts","TypeScript (agent.ts)"]],draft.language||"zero-code");
   const profile=select(row,"Starting point",[["minimal","Minimal · just the essentials"],["guided","Guided · folder guides"],["example","Examples · optional sample files"]],draft.profile||"minimal");
   let named=Boolean(draft.name);name.addEventListener("input",()=>{named=true;});prompt.addEventListener("input",()=>{if(!named)name.value=agentName(prompt.value);});
   const snapshot=()=>({name:name.value,language:language.value,profile:profile.value,prompt:prompt.value,directory:directory.value,model:model.value});
@@ -365,8 +365,8 @@ async function addComponent(kind,point) {
       const job=await command({action:"add",project:identity,kind,name:createdName,url:url?.value||"",token_env:tokenEnv?.value||"",metric:metric?.value||"response_match_score"});
       state.callbacks.set(job.id,async()=>{placeComponent(identity,kind,createdName,point);if(state.project?.id===identity)await refreshProject();});
     } else {
-      await api("component","POST",{project:identity,kind,name:createdName,options:options()});
-      placeComponent(identity,kind,createdName,point);
+      const created=await api("component","POST",{project:identity,kind,name:createdName,options:options()});
+      placeComponent(identity,kind,createdName,point,created.path);
       await refreshProject();status(`Created ${item.title.toLowerCase()}. Edit its source to customize it.`);
     }
   });
@@ -374,16 +374,17 @@ async function addComponent(kind,point) {
   if(kind==="mcp") {url=field(form,"MCP server URL","",{type:"url",required:true,placeholder:"https://your-server.example/mcp"});tokenEnv=field(form,"Token environment variable (optional)","",{placeholder:"MCP_API_TOKEN",hint:"Stores only the environment variable reference, never the secret."});}
   options=runtimeFields(kind,form,state.project.files);
   if(kind==="eval")metric=evaluationFields(form,metrics);
-  const notes={sandbox:"Assign this sandbox name in config.yaml or agent.go to grant isolated code execution.",node:"This creates a subagent folder and adds it to the workflow. Connect it in Workflow to include it in execution.",storage:"Only one provider may own each storage role. Replace an existing provider instead of creating duplicate authorities.",subagent:"Creates subagents/<name>/instructions.md; Harnest Loop discovers and attaches it automatically.",tool:"Creates a unit in Go, TypeScript, JavaScript, or Python (stdlib-only unit SDK)."};
+  const notes={sandbox:"Assign this sandbox name in config.yaml or your agent source to grant isolated code execution.",node:"This creates a subagent folder and adds it to the workflow. Connect it in Workflow to include it in execution.",storage:"Only one provider may own each storage role. Replace an existing provider instead of creating duplicate authorities.",subagent:"Creates subagents/<name>/instructions.md; Harnest Loop discovers and attaches it automatically.",tool:"Creates a unit in Go, TypeScript, JavaScript, or Python (stdlib-only unit SDK)."};
   if(notes[kind]) form.append(el("p",notes[kind],"empty-note"));
 }
 
 /** Remember drop coordinates only for the created component's visual source identity. */
-function placeComponent(project,kind,name,point) {
+function placeComponent(project,kind,name,point,sourcePath="") {
   if(!point) return;
   const directory={tool:"tools",subagent:"subagents",task:"tasks",lifecycle:"lifecycle",context:"lifecycle",mcp:"mcp",node:"subagents",library:"lib",model:"models",storage:"lifecycle","task-storage":"lifecycle","client-input":"tools",sandbox:"sandbox",cron:"cron"}[kind];
   const mode=$("canvas-mode").value;
-  const path=kind==="node"&&mode==="workflow"?name.replaceAll("-","_"):directory?`${directory}/${name.replaceAll("-","_")}.py`:null;
+  // The server knows which extension and folder the chosen SDK actually wrote.
+  const path=kind==="node"&&mode==="workflow"?name.replaceAll("-","_"):sourcePath||(directory?`${directory}/${name.replaceAll("-","_")}.py`:null);
   if(!path) return;
   const key=`layout:${project}:${mode}${mode==="architecture"?":categories":""}`,positions=preference(key)||{};
   positions[path]={x:point.x-110,y:point.y-52};preference(key,positions);

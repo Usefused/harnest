@@ -934,24 +934,35 @@ type AuthRuntimeSpec struct {
 	RequirePQ      bool              `json:"requirePQ,omitempty" yaml:"requirePQ,omitempty"`
 }
 
+// DecisionTemplate declares a reusable question with turn-specific input supplied by the caller.
+type DecisionTemplate struct {
+	Kind      string   `json:"kind" yaml:"kind"`
+	Prompt    string   `json:"prompt" yaml:"prompt"`
+	Choices   []string `json:"choices,omitempty" yaml:"choices,omitempty"`
+	MinScore  *float64 `json:"min_score,omitempty" yaml:"min_score,omitempty"`
+	MaxScore  *float64 `json:"max_score,omitempty" yaml:"max_score,omitempty"`
+	Threshold *float64 `json:"threshold,omitempty" yaml:"threshold,omitempty"`
+}
+
 // RuntimeSpec holds runtime-wide server, storage, Python packaging, telemetry, security, and card settings.
 type RuntimeSpec struct {
-	OutputPolicy       *OutputPolicySpec      `json:"outputPolicy,omitempty" yaml:"outputPolicy,omitempty"`
-	FeedbackConfig     *FeedbackSpec          `json:"feedbackConfig,omitempty" yaml:"feedbackConfig,omitempty"`
-	ProtectedStateKeys []string               `json:"protectedStateKeys,omitempty" yaml:"protectedStateKeys,omitempty"`
-	Bindings           map[string]BindingSpec `json:"bindings,omitempty" yaml:"bindings,omitempty"`
-	Server             ServerRuntimeSpec      `json:"server" yaml:"server"`
-	Storage            StorageRuntimeSpec     `json:"storage" yaml:"storage"`
-	Python             PythonRuntimeSpec      `json:"python" yaml:"python"`
-	Telemetry          TelemetryRuntimeSpec   `json:"telemetry" yaml:"telemetry"`
-	Permissions        *PermissionsSpec       `json:"permissions,omitempty" yaml:"permissions,omitempty"`
-	Secrets            []SecretBindingSpec    `json:"secrets,omitempty" yaml:"secrets,omitempty"`
-	Auth               *AuthRuntimeSpec       `json:"auth,omitempty" yaml:"auth,omitempty"`
-	Governance         *GovernanceRuntimeSpec `json:"governance,omitempty" yaml:"governance,omitempty"`
-	Hooks              map[string]HookList    `json:"hooks,omitempty" yaml:"hooks,omitempty"`
-	AgentCard          map[string]any         `json:"agentCard,omitempty" yaml:"agentCard,omitempty"`
-	ModelRoles         *ModelRolesSpec        `json:"modelRoles,omitempty" yaml:"modelRoles,omitempty"`
-	Features           map[string]FeatureSpec `json:"features,omitempty" yaml:"features,omitempty"`
+	Decisions          map[string]DecisionTemplate `json:"decisions,omitempty" yaml:"decisions,omitempty"`
+	OutputPolicy       *OutputPolicySpec           `json:"outputPolicy,omitempty" yaml:"outputPolicy,omitempty"`
+	FeedbackConfig     *FeedbackSpec               `json:"feedbackConfig,omitempty" yaml:"feedbackConfig,omitempty"`
+	ProtectedStateKeys []string                    `json:"protectedStateKeys,omitempty" yaml:"protectedStateKeys,omitempty"`
+	Bindings           map[string]BindingSpec      `json:"bindings,omitempty" yaml:"bindings,omitempty"`
+	Server             ServerRuntimeSpec           `json:"server" yaml:"server"`
+	Storage            StorageRuntimeSpec          `json:"storage" yaml:"storage"`
+	Python             PythonRuntimeSpec           `json:"python" yaml:"python"`
+	Telemetry          TelemetryRuntimeSpec        `json:"telemetry" yaml:"telemetry"`
+	Permissions        *PermissionsSpec            `json:"permissions,omitempty" yaml:"permissions,omitempty"`
+	Secrets            []SecretBindingSpec         `json:"secrets,omitempty" yaml:"secrets,omitempty"`
+	Auth               *AuthRuntimeSpec            `json:"auth,omitempty" yaml:"auth,omitempty"`
+	Governance         *GovernanceRuntimeSpec      `json:"governance,omitempty" yaml:"governance,omitempty"`
+	Hooks              map[string]HookList         `json:"hooks,omitempty" yaml:"hooks,omitempty"`
+	AgentCard          map[string]any              `json:"agentCard,omitempty" yaml:"agentCard,omitempty"`
+	ModelRoles         *ModelRolesSpec             `json:"modelRoles,omitempty" yaml:"modelRoles,omitempty"`
+	Features           map[string]FeatureSpec      `json:"features,omitempty" yaml:"features,omitempty"`
 }
 
 // FeedbackSpec configures application-wide feedback in portable SDK manifests.

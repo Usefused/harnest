@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Python and TypeScript models outside the OpenAI and OpenAI-compatible providers no longer inherit `OPENAI_MODEL`, `OPENAI_BASE_URL` or `OPENAI_API_KEY`. Set environment references explicitly if a custom provider uses them.
+- Embedded Go, Python and TypeScript hosts can serve the agent API, attach a local workspace, open compiled projects and write text, JSON or NDJSON output. Python and TypeScript also support standalone tasks, inline callbacks, ordered factories and budgeted judges.
+- All three SDKs now expose session leases, child-agent handles, named decisions, per-run token scopes, live interaction responders and online scoring and export. Unit callbacks preserve the originating turn and can read skill resources, MCP prompts and resources, and managed resource projections.
+- Embedded hosts can replay evaluation sets with the CLI’s trajectory checks and project judge. All SDK roots can invoke governed ADK and LangGraph runners through a Python unit in a compiled bundle.
+- `units sync` now emits Python model types alongside Go and TypeScript. Studio creates and recognizes projects in all three languages.
 - Go, Python and TypeScript can register custom models, storage, lifecycle callbacks, token policies, credentials, skills, telemetry exporters, sandboxes, HTTP routes and managed resources through the same IR. Embedded memory and evaluation callbacks now receive their own results and the caller’s identity. Dynamic schedules preserve zero retries.
 - `harnest extensions init --lang ts` creates TypeScript extension packages. The compiler bundles their entrypoints, tools and lifecycle callbacks with the Node SDK.
 - **Breaking change.** The Python SDK and Python units need Python 3.13 or newer. An older interpreter is refused with a message that names its version. If `python3` on the `PATH` is older, Harnest uses `python3.14` or `python3.13` when one is installed.

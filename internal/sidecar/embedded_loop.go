@@ -3,6 +3,7 @@ package sidecar
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -11,6 +12,7 @@ import (
 
 	"harnest.dev/harnest/cmd/harnest-agent/goappbridge"
 	"harnest.dev/harnest/internal/agentir"
+	"harnest.dev/harnest/internal/embeddedapp"
 	"harnest.dev/harnest/internal/goruntime"
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/hostops"
@@ -18,11 +20,17 @@ import (
 	"harnest.dev/harnest/internal/governance"
 )
 
-// handleLoopOp dispatches loop.init, loop.run, loop.resume, loop.cancel, and loop.host_call requests.
+// handleLoopOp dispatches embedded runtime operations and their reverse calls.
 func (s *Server) handleLoopOp(ctx context.Context, env Envelope) (any, *RPCError, bool) {
 	switch env.Op {
 	case "loop.init":
 		return wrapRPCResult(s.handleLoopInit(ctx, env.Params))
+	// Only an explicit serve request opens a network listener.
+	case "loop.serve":
+		return wrapRPCResult(s.handleLoopServe(env.Params))
+	// Offline cases run under an identity supplied by the embedding application.
+	case "loop.evaluate":
+		return wrapRPCResult(s.handleLoopEvaluate(ctx, env.Params))
 	case "loop.run":
 		return wrapRPCResult(s.handleLoopRun(ctx, env.ID, env.Params))
 	case "loop.resume":
@@ -40,12 +48,69 @@ func (s *Server) handleLoopOp(ctx context.Context, env Envelope) (any, *RPCError
 	}
 }
 
+// handleLoopEvaluate accepts JSON data only, never a client-supplied filesystem path.
+func (s *Server) handleLoopEvaluate(ctx context.Context, raw json.RawMessage) (any, error) {
+	var req goruntime.Evaluation
+	// Reject malformed requests before touching the agent.
+	if err := decodeParams(raw, &req); err != nil {
+		return nil, err
+	}
+	rt, err := s.requireLoopRuntime()
+	// No sidecar evaluation can run before initialization.
+	if err != nil {
+		return nil, err
+	}
+	return rt.Evaluate(ctx, req)
+}
+
+// handleLoopServe starts the common agent server without spawning a second runtime.
+func (s *Server) handleLoopServe(raw json.RawMessage) (string, error) {
+	var opts goruntime.ListenOptions
+	// Reject malformed bind options before acquiring the runtime.
+	if err := decodeParams(raw, &opts); err != nil {
+		return "", err
+	}
+	rt, err := s.requireLoopRuntime()
+	// The app must have completed validation and initialization.
+	if err != nil {
+		return "", err
+	}
+	return rt.Serve(opts, rt.Handler)
+}
+
 // handleLoopInit builds a live goruntime instance whose tools, tasks, crons, and hooks call back into the host process.
 func (s *Server) handleLoopInit(ctx context.Context, raw json.RawMessage) (HelloResult, error) {
 	var req LoopInitRequest
 	if err := decodeParams(raw, &req); err != nil {
 		return HelloResult{}, err
 	}
+	var opts goruntime.BuildOptions
+	// Only the embedding host can opt in to local development routes.
+	if err := req.Workspace.Configure(&opts); err != nil {
+		return HelloResult{}, err
+	}
+	if req.Bundle != "" {
+		return s.openLoopBundle(ctx, req, opts)
+	}
+	return s.openLiveLoop(ctx, req, opts)
+}
+
+// openLoopBundle starts an artifact without collecting unrelated live application registrations.
+func (s *Server) openLoopBundle(ctx context.Context, req LoopInitRequest, opts goruntime.BuildOptions) (HelloResult, error) {
+	// Never drop an external governance floor or substitute a new set of workers.
+	if len(s.cfg.PackDirs) > 0 || len(req.Units) > 0 || len(req.App) > 0 {
+		return HelloResult{}, fmt.Errorf("compile packs and registrations into the bundle")
+	}
+	rt, err := embeddedapp.OpenBundle(ctx, req.Bundle, opts)
+	if err != nil {
+		return HelloResult{}, err
+	}
+	s.replaceLoopRuntime(rt, "")
+	return s.handleHello(ctx)
+}
+
+// openLiveLoop builds reverse-call executors and applies any external pack policy.
+func (s *Server) openLiveLoop(ctx context.Context, req LoopInitRequest, opts goruntime.BuildOptions) (HelloResult, error) {
 	doc, hostTools, hostHooks, err := buildEmbeddedLoopDoc(req, s)
 	if err != nil {
 		return HelloResult{}, err
@@ -67,12 +132,11 @@ func (s *Server) handleLoopInit(ctx context.Context, raw json.RawMessage) (Hello
 		_ = os.RemoveAll(stageDir)
 		return HelloResult{}, err
 	}
-	rt, err := goruntime.BuildFull(ctx, doc, stageDir, goruntime.BuildOptions{
-		NativeGoTools:    hostTools,
-		BindProvider:     goappbridge.BindProvider,
-		EmbeddedIdentity: true,
-		HookUnits:        hostHooks,
-	})
+	opts.EmbeddedIdentity = true
+	opts.BindProvider = goappbridge.BindProvider
+	opts.NativeGoTools = hostTools
+	opts.HookUnits = hostHooks
+	rt, err := goruntime.BuildFull(ctx, doc, stageDir, opts)
 	if err != nil {
 		_ = os.RemoveAll(stageDir)
 		return HelloResult{}, err
@@ -156,7 +220,7 @@ func registerEmbeddedUnits(
 				hostTools[desc.Name] = &reverseUnitTool{srv: srv, mux: srv.mux, name: desc.Name, kind: "hook"}
 				continue
 			}
-			hostHooks[desc.Name] = &reverseUnitHook{mux: srv.mux, name: desc.Name}
+			hostHooks[desc.Name] = &reverseUnitHook{srv: srv, mux: srv.mux, name: desc.Name}
 		default:
 			registerEmbeddedTool(doc, desc, rtSpec)
 			hostTools[desc.Name] = &reverseUnitTool{srv: srv, mux: srv.mux, name: desc.Name, kind: "tool"}
@@ -238,15 +302,15 @@ func (s *Server) handleLoopRun(ctx context.Context, reqID string, raw json.RawMe
 	turnCtx, cleanup := s.trackRun(ctx, runID)
 	defer cleanup()
 
+	turn := contract.RunRequest{RunID: runID, SessionID: req.SessionID, Input: req.Input, State: req.State, Metadata: req.Metadata, Principal: req.Principal}
+	// Formatted requests carry complete output lines over the ordered event channel.
+	if req.Format != "" {
+		return rt.RunFormatted(turnCtx, turn, req.Format, func(line string) error {
+			return s.mux.WriteEvent(reqID, contract.StreamEvent{Type: "output.line", Data: map[string]any{"line": line}})
+		})
+	}
 	emit := s.buildEmitter(reqID, req.Stream)
-	return rt.Entrypoint.Run(turnCtx, contract.RunRequest{
-		RunID:     runID,
-		SessionID: req.SessionID,
-		Input:     req.Input,
-		State:     req.State,
-		Metadata:  req.Metadata,
-		Principal: req.Principal,
-	}, emit)
+	return rt.Entrypoint.Run(goruntime.WithTurnEvents(turnCtx, emit), turn, emit)
 }
 
 // handleLoopResume resumes a suspended embedded Harnest Loop turn.
@@ -274,6 +338,7 @@ func (s *Server) handleLoopResume(ctx context.Context, reqID string, raw json.Ra
 		payload["approved"] = *req.Approved
 	}
 	emit := s.buildEmitter(reqID, req.Stream)
+	turnCtx = goruntime.WithTurnEvents(turnCtx, emit)
 	return rt.Entrypoint.Resume(turnCtx, contract.ResumeRequest{
 		RunID:          runID,
 		SessionID:      req.SessionID,
@@ -352,7 +417,15 @@ func (s *Server) handleLoopHostCall(ctx context.Context, raw json.RawMessage) (L
 		return LoopHostCallReply{}, fmt.Errorf("embedded loop not initialized; call loop.init first")
 	}
 	active := s.resolveActiveCall(req)
-	out, errKind, errMsg := hostops.Dispatch(ctx, rt.Callbacks, active, nil, req.Op, req.Args)
+	// The private correlation ID carries the original run's policy, identity and sinks.
+	if active.ctx != nil {
+		ctx = active.ctx
+	} else if requiresActiveCall(req) {
+		// Never downgrade an expired callback to an unauthenticated synthetic call.
+		return LoopHostCallReply{ErrorKind: "invalid_call", ErrorMessage: "expired host callback"}, nil
+	}
+	active.CronWorker = (&reverseUnitTool{srv: s, mux: s.mux, name: contract.CronCallbackUnit, kind: "task"}).Execute
+	out, errKind, errMsg := hostops.Dispatch(ctx, rt.Callbacks, active.ToolCallRequest, nil, req.Op, req.Args)
 	// Return structured HostError fields instead of aborting the RPC when a host op fails or is missing.
 	if errKind != "" {
 		return LoopHostCallReply{OK: false, ErrorKind: errKind, ErrorMessage: errMsg}, nil
@@ -360,8 +433,28 @@ func (s *Server) handleLoopHostCall(ctx context.Context, raw json.RawMessage) (L
 	return LoopHostCallReply{OK: true, Value: out}, nil
 }
 
+// requiresActiveCall keeps the original standalone state APIs while rejecting forged turn context.
+func requiresActiveCall(req LoopHostCallRequest) bool {
+	// Private correlation IDs cannot be downgraded to unauthenticated callbacks.
+	if strings.HasPrefix(strings.TrimSpace(req.CallID), "host_") {
+		return true
+	}
+	// These operations depend on grants, identity or handles established by a live turn.
+	switch req.Op {
+	case "session.lease", "subagent.call", "skill.list", "skill.load_resource", "mcp.read_resource", "mcp.get_prompt", "resource.get":
+		return true
+	default:
+		return false
+	}
+}
+
+type activeCall struct {
+	ctx context.Context
+	contract.ToolCallRequest
+}
+
 // resolveActiveCall returns the in-flight ToolCallRequest matching req.CallID, or synthesizes one from req metadata.
-func (s *Server) resolveActiveCall(req LoopHostCallRequest) contract.ToolCallRequest {
+func (s *Server) resolveActiveCall(req LoopHostCallRequest) activeCall {
 	// Prefer the tracked in-flight ToolCallRequest so Principal and InvocationID remain authoritative.
 	if trimmed := strings.TrimSpace(req.CallID); trimmed != "" {
 		s.mu.Lock()
@@ -371,25 +464,25 @@ func (s *Server) resolveActiveCall(req LoopHostCallRequest) contract.ToolCallReq
 			return active
 		}
 	}
-	return contract.ToolCallRequest{
+	return activeCall{ToolCallRequest: contract.ToolCallRequest{
 		InvocationID: req.RunID,
 		CallID:       req.CallID,
 		SessionID:    req.SessionID,
 		Principal:    req.Principal,
-	}
+	}}
 }
 
 // trackToolCall assigns a private correlation ID without changing the application's tool call ID.
-func (s *Server) trackToolCall(call contract.ToolCallRequest) (map[string]any, func()) {
+func (s *Server) trackToolCall(ctx context.Context, call contract.ToolCallRequest) (map[string]any, func()) {
 	meta := buildReverseToolContext(call)
+	hostops.PopulateExtendedWireCtx(ctx, call, meta)
 	// Offline reverse-call tests do not install a server.
 	if s == nil {
 		return meta, func() {}
 	}
 	s.mu.Lock()
-	s.callSequence++
-	key := fmt.Sprintf("host_%d", s.callSequence)
-	s.activeCalls[key] = call
+	key := "host_" + rand.Text()
+	s.activeCalls[key] = activeCall{ctx, call}
 	s.mu.Unlock()
 	meta["host_call_id"] = key
 	// Never let one concurrent call release another call's identity.
@@ -413,7 +506,7 @@ type reverseUnitTool struct {
 
 // Execute sends unit.invoke back to the host process and maps output, effects, errors, or suspension.
 func (t *reverseUnitTool) Execute(ctx context.Context, call contract.ToolCallRequest) (contract.ToolCallResult, error) {
-	meta, cleanup := t.srv.trackToolCall(call)
+	meta, cleanup := t.srv.trackToolCall(ctx, call)
 	defer cleanup()
 	reply, err := t.mux.Call(ctx, ReverseCall{
 		Op:      "unit.invoke",
@@ -430,7 +523,7 @@ func (t *reverseUnitTool) Execute(ctx context.Context, call contract.ToolCallReq
 
 // Resume sends unit.resume back to the host process with the approval decision and opaque suspension state.
 func (t *reverseUnitTool) Resume(ctx context.Context, call contract.ToolCallRequest, approved bool, reason string, state map[string]any) (contract.ToolCallResult, error) {
-	meta, cleanup := t.srv.trackToolCall(call)
+	meta, cleanup := t.srv.trackToolCall(ctx, call)
 	defer cleanup()
 	reply, err := t.mux.Call(ctx, ReverseCall{
 		Op:   "unit.resume",
@@ -492,6 +585,7 @@ func parseReverseEffects(effects json.RawMessage) *contract.ToolEffects {
 
 // reverseUnitHook invokes a host-owned @lifecycle hook closure via SidecarProtocol reverse call.
 type reverseUnitHook struct {
+	srv  *Server
 	mux  *Mux
 	name string
 }
@@ -504,17 +598,15 @@ func (h *reverseUnitHook) HookCount(string) int {
 // RunPhase sends the normalized HookRequest payload back to the host hook and decodes HookResponse mutations.
 func (h *reverseUnitHook) RunPhase(ctx context.Context, req contract.HookRequest) (contract.HookResponse, error) {
 	input := encodeHookInput(req)
+	meta, cleanup := h.srv.trackToolCall(ctx, contract.ToolCallRequest{InvocationID: req.InvocationID, CallID: req.CallID, SessionID: req.SessionID, Principal: req.Principal})
+	defer cleanup()
+	meta["phase"] = req.Phase
 	reply, err := h.mux.Call(ctx, ReverseCall{
-		Op:    "unit.invoke",
-		Unit:  h.name,
-		Kind:  "hook",
-		Input: input,
-		Context: map[string]any{
-			"phase":      req.Phase,
-			"run_id":     req.InvocationID,
-			"call_id":    req.CallID,
-			"session_id": req.SessionID, "principal": req.Principal.UserID,
-		},
+		Op:      "unit.invoke",
+		Unit:    h.name,
+		Kind:    "hook",
+		Input:   input,
+		Context: meta,
 	})
 	if err != nil {
 		return contract.HookResponse{}, err

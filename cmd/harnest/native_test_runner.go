@@ -21,7 +21,6 @@ import (
 	"harnest.dev/harnest/engine"
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime"
-	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/evals"
 	"harnest.dev/harnest/internal/goruntime/llm"
 	"harnest.dev/harnest/internal/pythonhost"
@@ -299,8 +298,7 @@ func (a *application) executeNativeEvalRunners(
 	}
 	defer rt.Close()
 	rt.WriteFeatureStatus(command.ErrOrStderr())
-	runner.Executor = makeNativeEvalExecutor(rt)
-	runner.Evaluator = projectEvaluator(rt.Evaluator(), doc.Metadata.Name)
+	rt.BindEvalRunner(runner)
 	setResults, runErr := runNativeEvalSetFilesWithJudges(ctx, runner, files, judgeNames)
 	status := deriveNativeEvalOutcomeStatus(runner.BuildRunResult(setResults, runErr))
 	return setResults, buildEvalRunnerEntries(activeRunners, status, evalOutput, runErr), runErr
@@ -485,75 +483,6 @@ func mergeUniqueMetricNames(base, extra []string) []string {
 		}
 	}
 	return out
-}
-
-// makeNativeEvalExecutor adapts rt.Entrypoint into an evals.TurnExecutor capturing tool calls and outputs.
-func makeNativeEvalExecutor(rt *goruntime.WiredRuntime) evals.TurnExecutor {
-	return func(ctx context.Context, req evals.TurnRequest) (evals.Invocation, error) {
-		var toolUses []evals.ToolUse
-		var toolResponses []evals.ToolResponse
-		emit := func(ev contract.StreamEvent) {
-			collectEvalStreamEvent(ev, &toolUses, &toolResponses)
-		}
-		state := map[string]any{}
-		if req.SessionInput != nil && len(req.SessionInput.State) > 0 {
-			for k, v := range req.SessionInput.State {
-				state[k] = v
-			}
-		}
-		res, err := rt.Entrypoint.Run(ctx, contract.RunRequest{
-			RunID:     fmt.Sprintf("eval_%d_%d", time.Now().UnixNano(), req.TurnIndex),
-			SessionID: req.SessionID,
-			Input:     req.Invocation.UserContent.PlainText(),
-			State:     state,
-		}, emit)
-		if err != nil {
-			return evals.Invocation{}, err
-		}
-		if res.Status == contract.StatusFailed {
-			return evals.Invocation{}, fmt.Errorf("eval turn failed: %s", res.ErrorMessage)
-		}
-		return buildActualEvalInvocation(req.Invocation, res.Text, toolUses, toolResponses), nil
-	}
-}
-
-// collectEvalStreamEvent records loop tool.call and tool.result events for trajectory scoring.
-func collectEvalStreamEvent(ev contract.StreamEvent, uses *[]evals.ToolUse, responses *[]evals.ToolResponse) {
-	switch ev.Type {
-	case "tool.call":
-		callID, _ := ev.Data["call_id"].(string)
-		name, _ := ev.Data["name"].(string)
-		args, _ := ev.Data["input"].(map[string]any)
-		*uses = append(*uses, evals.ToolUse{ID: callID, Name: name, Args: args})
-	case "tool.result":
-		callID, _ := ev.Data["call_id"].(string)
-		name, _ := ev.Data["name"].(string)
-		out := map[string]any{"output": ev.Data["output"]}
-		if isErr, ok := ev.Data["is_error"].(bool); ok && isErr {
-			out["is_error"] = true
-		}
-		*responses = append(*responses, evals.ToolResponse{ID: callID, Name: name, Response: out})
-	}
-}
-
-// buildActualEvalInvocation wraps model reply text and captured tool events into an evals.Invocation.
-func buildActualEvalInvocation(expected evals.Invocation, text string, uses []evals.ToolUse, responses []evals.ToolResponse) evals.Invocation {
-	actual := evals.Invocation{
-		InvocationID: expected.InvocationID,
-		UserContent:  expected.UserContent,
-		FinalResponse: &evals.Content{
-			Role:  "model",
-			Parts: []evals.ContentPart{{Text: text}},
-		},
-	}
-	// Attach intermediate tool trajectory data whenever tools were invoked during the turn.
-	if len(uses) > 0 || len(responses) > 0 {
-		actual.IntermediateData = &evals.IntermediateData{
-			ToolUses:      uses,
-			ToolResponses: responses,
-		}
-	}
-	return actual
 }
 
 // finalizeNativeEvalResult writes EvalRunResult/runner summary JSON, delivers exports, and maps status to exit errors.

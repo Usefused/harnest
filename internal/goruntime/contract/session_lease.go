@@ -67,8 +67,9 @@ func AcquireSessionLease(ctx context.Context, store SessionStore, sessionID, use
 	return &StoreSessionLease{
 		store:     store,
 		sessionID: sessionID,
-		userID:    userID,
-		record:    cloneLeaseRecord(rec),
+		// Pin the observed owner, including anonymous sessions, across every mutation.
+		userID: rec.UserID,
+		record: cloneLeaseRecord(rec),
 	}, nil
 }
 
@@ -148,6 +149,10 @@ func (l *StoreSessionLease) mutate(ctx context.Context, edit func(*SessionRecord
 	if fresh == nil {
 		return nil, fmt.Errorf("session %q not found after update", l.sessionID)
 	}
+	// Returning a snapshot owned by another principal would leak the replacement session.
+	if fresh.UserID != l.userID {
+		return nil, errors.New("session owner changed")
+	}
 	l.mu.Lock()
 	l.record = cloneLeaseRecord(fresh)
 	l.mu.Unlock()
@@ -160,7 +165,8 @@ func (l *StoreSessionLease) applyLeaseEdit(edit func(*SessionRecord) error) func
 		if current == nil {
 			return nil, fmt.Errorf("session %q not found", l.sessionID)
 		}
-		if l.userID != "" && current.UserID != "" && current.UserID != l.userID {
+		// A session can be reassigned or recreated after the lease was acquired.
+		if current.UserID != l.userID {
 			return nil, fmt.Errorf("session %q does not belong to user", l.sessionID)
 		}
 		next := cloneLeaseRecord(current)

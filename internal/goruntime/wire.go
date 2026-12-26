@@ -3,6 +3,7 @@ package goruntime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -19,7 +20,8 @@ import (
 // WiredRuntime bundles a built Runtime with cleanup tracking for WASM, Python unit, and external loop handles.
 type WiredRuntime struct {
 	*Runtime
-	closers []io.Closer
+	closers  []io.Closer
+	listener embeddedListener
 }
 
 // Close drains the runtime while its provider workers can still receive callbacks.
@@ -29,9 +31,10 @@ func (w *WiredRuntime) Close() error {
 		return nil
 	}
 	// Resource shutdown and final telemetry can still call providers owned by workers.
-	var firstErr error
+	firstErr := w.listener.close()
+	// Shutdown still releases resources if draining the listener timed out.
 	if w.Runtime != nil {
-		firstErr = w.Runtime.Close()
+		firstErr = errors.Join(firstErr, w.Runtime.Close())
 	}
 	for _, closer := range w.closers {
 		if closer == nil {
@@ -42,6 +45,12 @@ func (w *WiredRuntime) Close() error {
 		}
 	}
 	return firstErr
+}
+
+// InteractionProvider answers inline unit requests in applications with a live responder.
+type InteractionProvider interface {
+	RequestApproval(context.Context, contract.ApprovalRequest) (contract.ApprovalDecision, error)
+	RequestClientTool(context.Context, contract.ClientToolRequest) (contract.ToolCallResult, error)
 }
 
 // BuildFull constructs a complete Runtime wired with WASM (wazero), process/Python units, and LoopProtocol support.
@@ -368,6 +377,10 @@ func (w *wiredCallbacks) RequestApproval(ctx context.Context, req contract.Appro
 	if w.custom != nil {
 		return w.custom.RequestApproval(ctx, req)
 	}
+	// A registered responder handles live requests. Ordinary suspensions retain the existing path.
+	if rt, err := w.runtime(); err == nil && rt.interaction != nil {
+		return rt.interaction.RequestApproval(ctx, req)
+	}
 	return contract.ApprovalDecision{}, fmt.Errorf("interactive approval for tool %q: %w", req.ToolName, contract.ErrSuspendPending)
 }
 
@@ -375,6 +388,10 @@ func (w *wiredCallbacks) RequestApproval(ctx context.Context, req contract.Appro
 func (w *wiredCallbacks) RequestClientTool(ctx context.Context, req contract.ClientToolRequest) (contract.ToolCallResult, error) {
 	if w.custom != nil {
 		return w.custom.RequestClientTool(ctx, req)
+	}
+	// A registered responder handles live requests. Ordinary suspensions retain the existing path.
+	if rt, err := w.runtime(); err == nil && rt.interaction != nil {
+		return rt.interaction.RequestClientTool(ctx, req)
 	}
 	return contract.ToolCallResult{}, fmt.Errorf("client tool %q: %w", req.Name, contract.ErrSuspendPending)
 }

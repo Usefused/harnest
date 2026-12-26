@@ -43,7 +43,10 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/parity" --no-audit --no-fund --no-save esbuild@0.25.12
           echo "$RUNNER_TEMP/parity/node_modules/.bin" >> "$GITHUB_PATH"
 
-      - name: Run quality gates including compiled and embedded SDK parity
+      - name: Verify feature coverage and all six SDK paths
+        run: make test-parity PYTHON=python3
+
+      - name: Run repository quality gates
         env:
           HARNEST_REQUIRE_PARITY: "1"
         run: make quality PYTHON=python3

@@ -58,13 +58,17 @@ type mcpConnectOptions struct {
 var attachMCPHeaders func(context.Context, map[string]string) context.Context
 var connectMCP func(context.Context, string, agentir.MCPServerSpec, *http.Client) (mcpClient, error)
 var connectMCPWithOptions func(context.Context, string, agentir.MCPServerSpec, *http.Client, mcpConnectOptions) (mcpClient, error)
-var readMCPResource func(context.Context, mcpClient, string) (any, error)
 
 // ToolFactory resolves non-native tool specs (WASM, Python unit, process unit, custom HTTP) into ToolExecutors.
 type ToolFactory func(ctx context.Context, id string, spec agentir.ToolSpec, baseDir string) (contract.ToolExecutor, error)
 
 // BuildOptions configures optional host extensions, custom clients, and server hooks for Runtime assembly.
 type BuildOptions struct {
+	// DevelopmentRoutes is supplied only by hosts that own an explicit workspace.
+	DevelopmentRoutes func(*agentir.Document) []httpserver.CustomRoute
+	OnlineEvaluator   evals.DeferredScorer
+	TokenScopes       map[string]TokenScope
+	Interaction       InteractionProvider
 	// BindProvider installs one resolved private executor before any dependent service starts.
 	BindProvider     func(*BuildOptions, agentir.BindingSpec, string, contract.ToolExecutor) error
 	TokenCallbacks   map[string]*contract.TokenPolicy
@@ -129,6 +133,9 @@ type BuildOptions struct {
 
 // Runtime holds all initialized Go runtime subsystems and exposes the top-level Entrypoint and HTTP Handler.
 type Runtime struct {
+	evaluator            *evals.EvaluationWorker
+	interaction          InteractionProvider
+	protectedKeys        []string
 	Document             *agentir.Document
 	BaseDir              string
 	stateDir             string
@@ -220,6 +227,8 @@ func Build(ctx context.Context, doc *agentir.Document, baseDir string, opts Buil
 		logger:             logger,
 	}
 	rt.self = rt
+	rt.interaction = opts.Interaction
+	rt.protectedKeys = append(append([]string{}, opts.ProtectedStateKeys...), doc.Runtime.ProtectedStateKeys...)
 	rt.Callbacks = opts.Callbacks
 	// Provide runtime-wired HarnessCallbacks when caller omitted an explicit Callbacks implementation.
 	if rt.Callbacks == nil {
@@ -303,6 +312,10 @@ func (r *Runtime) initCoreSubsystems(ctx context.Context, opts BuildOptions) err
 		return fmt.Errorf("init decision model: %w", err)
 	}
 	r.Decisions = decisions.NewDecisions(r.DecisionProvider, r.Telemetry)
+	// Reject invalid named questions at startup, before a tool can depend on them.
+	if err := r.registerDecisions(); err != nil {
+		return err
+	}
 	if features.Sandboxes {
 		r.Sandboxes = sandbox.NewDockerExecutor(r.Document.Sandboxes, opts.SandboxRunner)
 	}
@@ -430,6 +443,19 @@ func (r *Runtime) initDurableFeedbackStores(opts BuildOptions, fbStore contract.
 	}
 }
 
+// auditEvaluation emits a committed event only when a telemetry recorder is present.
+func (r *Runtime) auditEvaluation(event contract.AuditEvent) {
+	// Some test runtimes use no recorder.
+	if r.Telemetry != nil {
+		r.Telemetry.RecordAudit(event)
+	}
+}
+
+// needsEvaluationStore enables review for declared online evaluators and hooks.
+func (r *Runtime) needsEvaluationStore(opts BuildOptions) bool {
+	return opts.OnlineEvaluator != nil || opts.EvalExporter != nil || r.Document.Runtime.Server.OnlineEval || evalEnvEnabled() || r.recordsScores()
+}
+
 // initOnlineEvalStores wires eval policy, queue, capture, and exporter hooks while keeping r.Evals nil when unconfigured (WIRE022).
 func (r *Runtime) initOnlineEvalStores(ctx context.Context, storage agentir.StorageRuntimeSpec, opts BuildOptions) error {
 	r.EvalExporter = opts.EvalExporter
@@ -442,7 +468,7 @@ func (r *Runtime) initOnlineEvalStores(ctx context.Context, storage agentir.Stor
 		return r.ensureDefaultOnlineEvalHooks(firstNonEmptyStr(opts.StateDir, r.BaseDir))
 	}
 	// Leave r.Evals nil when neither storage.evals nor eval env flags opt in, so /evaluations/online returns 404.
-	if storage.Evals == nil && !evalEnvEnabled() && !r.recordsScores() {
+	if storage.Evals == nil && !r.needsEvaluationStore(opts) {
 		return nil
 	}
 	evalStore, err := newEvalCaptureStore(ctx, storage.Evals, firstNonEmptyStr(opts.StateDir, r.BaseDir))
@@ -633,6 +659,8 @@ func (r *Runtime) Close() error {
 	if r == nil {
 		return nil
 	}
+	// Drain scoring and export before closing callbacks and capture storage.
+	r.evaluator.Close()
 	firstErr := r.closeBackground(nil)
 	firstErr = closeAny(r.Telemetry, firstErr)
 	for _, client := range r.MCPClients {
@@ -1160,6 +1188,7 @@ func (r *Runtime) buildAgentRecursive(id string, llmClient llm.Client, opts Buil
 	if r.Document.Entrypoint.Kind == "agent" && r.Document.Entrypoint.ID == id {
 		r.outputPolicy = agentOutPolicy
 	}
+	policy := opts.agentTokenPolicy(id, spec.TokenPolicy)
 	agent, err := loop.NewAgent(loop.Config{
 		Agent:              spec,
 		Model:              baseModelCfg,
@@ -1171,7 +1200,7 @@ func (r *Runtime) buildAgentRecursive(id string, llmClient llm.Client, opts Buil
 		Hooks:              agentHooks,
 		Telemetry:          r.Telemetry,
 		OutputPolicy:       agentOutPolicy,
-		TokenPolicy:        bindTokenPolicy(spec.TokenPolicy, opts.TokenCallbacks[id]),
+		TokenPolicy:        policy,
 		Skills:             r.Skills,
 		SkillSelector:      r.agentSkillSelector(spec),
 		Tools:              r.agentBindings(id, spec, agentHooks),
@@ -1184,7 +1213,7 @@ func (r *Runtime) buildAgentRecursive(id string, llmClient llm.Client, opts Buil
 		return nil, err
 	}
 	// Always wrap with agentContextRunnable so WithAgentName enforces per-agent sandbox grants.
-	runnable := wrapWithAgentContext(firstNonEmptyStr(spec.Name, id), agent)
+	runnable := &agentContextRunnable{id: id, name: firstNonEmptyStr(spec.Name, id), inner: agent, scope: opts.TokenScopes[id], base: policy}
 	r.Agents[id] = runnable
 	return runnable, nil
 }
@@ -1411,7 +1440,13 @@ func (r *Runtime) initServer(opts BuildOptions) error {
 	if err != nil {
 		return fmt.Errorf("init auth: %w", err)
 	}
+	// Add project-only tooling to the existing mux when the host explicitly attached a workspace.
+	if opts.DevelopmentRoutes != nil {
+		opts.CustomRoutes = append(opts.CustomRoutes, opts.DevelopmentRoutes(r.Document)...)
+	}
+	r.evaluator = evals.NewEvaluationWorker(opts.OnlineEvaluator, r.Evals, r.EvalExporter, r.auditEvaluation)
 	srv, err := httpserver.New(httpserver.Config{
+		EvalExporter: r.EvalExporter, Evaluator: r.evaluator,
 		Document:               r.Document,
 		Runnable:               r.Entrypoint,
 		Store:                  r.Store,

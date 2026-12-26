@@ -28,6 +28,8 @@
     }
   },
   "runtime": {
+    "auth": {"mode": "header", "headerName": "X-User"},
+    "decisions": {"safe": {"kind": "predicate", "prompt": "Safe?"}},
     "features": {
       "memory": {
         "steps": {

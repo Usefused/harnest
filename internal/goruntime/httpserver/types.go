@@ -61,6 +61,7 @@ type CustomRoute struct {
 
 // Config configures the HTTP server around a compiled IR Document and entrypoint Runnable.
 type Config struct {
+	Evaluator              *evals.EvaluationWorker
 	Document               *agentir.Document
 	Runnable               contract.Runnable
 	Store                  contract.SessionStore
@@ -97,6 +98,7 @@ type Config struct {
 
 // Server serves the Fused Go runtime HTTP API over standard net/http.
 type Server struct {
+	evaluator              *evals.EvaluationWorker
 	doc                    *agentir.Document
 	runnable               contract.Runnable
 	store                  contract.SessionStore
@@ -176,6 +178,7 @@ func New(cfg Config) (*Server, error) {
 		evalDeferred:           cfg.DeferredQueue,
 		evalLocalCapture:       cfg.LocalCaptureStore,
 		evalExporter:           cfg.EvalExporter,
+		evaluator:              cfg.Evaluator,
 		work:                   cfg.Work,
 		telemetry:              cfg.Telemetry,
 		hooks:                  cfg.Hooks,

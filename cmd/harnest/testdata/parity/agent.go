@@ -15,6 +15,8 @@ import (
 // RootAgent exercises explicit limits and false values at the IR boundary.
 var RootAgent = harnest.NewAgent(harnest.AgentConfig{
 	Name: "review", Instruction: "Review", History: "turn", MaxSteps: 3, MaxTokens: 500, MaxToolConcurrency: 2, DoomLoopThreshold: 2,
+	Subagents:    []*harnest.Agent{harnest.NewAgent(harnest.AgentConfig{Name: "helper", Instruction: "Assist", Model: harnest.NewModel(harnest.ModelConfig{ID: "helper_model", Provider: "local", Model: "child"})})},
+	Tools:        []*harnest.ToolDef{harnest.Tool("probe", "Check service callbacks", probe)},
 	Model:        harnest.NewModel(harnest.ModelConfig{ID: "default", Provider: "local", Model: "echo", TopP: &topP, PromptCache: harnest.Bool(false)}),
 	TokenPolicy:  &harnest.TokenPolicy{MaxModelCalls: 2, Enforce: harnest.Bool(false), CountTokens: countTokens},
 	OutputPolicy: &harnest.OutputPolicy{ToolActivity: false},
@@ -29,6 +31,8 @@ var TracePath = "PARITY_TRACE"
 func init() {
 	harnest.AgentTurnCron("reminder").AgentManaged(true).MaxRetries(0)
 	harnest.ConfigureApp(harnest.AppConfig{Runtime: &harnest.AppRuntimeOptions{
+		Auth:               map[string]any{"mode": "header", "headerName": "X-User"},
+		Decisions:          map[string]harnest.DecisionTemplate{"safe": {Kind: "predicate", Prompt: "Safe?"}},
 		ProtectedStateKeys: []string{"owner"}, OutputPolicy: &harnest.IROutputPolicySpec{Thinking: harnest.Bool(false)},
 		FeedbackConfig: &harnest.AppFeedbackConfig{TTLSeconds: 25},
 	}})
@@ -47,6 +51,10 @@ func init() {
 	harnest.RegisterProvider("spanExporter", "default", provider)
 	harnest.RegisterProvider("sandboxProvider", "box", provider)
 	harnest.RegisterProvider("httpRoute", "/fixture", provider)
+	harnest.RegisterProvider("onlineEvaluator", "default", provider)
+	harnest.RegisterProvider("evalExporter", "default", provider)
+	harnest.RegisterProvider("interaction", "default", provider)
+	harnest.RegisterProvider("tokenScope", "review", provider)
 	harnest.RegisterProvider("resource", "state", provider)
 	harnest.RegisterProvider("tokenObserver", "review", provider)
 	harnest.RegisterProvider("toolSelector", "review", provider)
@@ -93,15 +101,91 @@ func record(op string) error {
 // ready tracks resource availability across provider callbacks.
 var ready atomic.Bool
 
+var probed atomic.Bool
+
+// probe exercises live reverse callbacks in both compiled and embedded Go.
+func probe(ctx *harnest.Ctx, _ struct{}) (any, error) {
+	approval, err := ctx.RequestApprovalLive(ctx.Context, "check", nil, nil)
+	// Check the decision and client response, not just delivery.
+	if err != nil || !approval.Approved {
+		return nil, fmt.Errorf("approval: %v", err)
+	}
+	answer, err := ctx.RequestClientTool(ctx.Context, "test", nil)
+	if err != nil || answer != "done" {
+		return nil, fmt.Errorf("client response: %v %v", answer, err)
+	}
+	catalog, err := ctx.Skills().List()
+	// The same provider must remain available across the whole turn.
+	if err != nil || len(catalog) != 1 {
+		return nil, fmt.Errorf("skills: %v %v", catalog, err)
+	}
+	text, err := ctx.Skills().LoadResource("sample", "readme.txt")
+	// A listed resource must resolve through the original SDK worker.
+	if err != nil || text != "note" {
+		return nil, fmt.Errorf("skill resource: %s %v", text, err)
+	}
+	resource, err := ctx.Resource("state")
+	if err != nil || resource.(map[string]any)["ready"] != true {
+		return nil, fmt.Errorf("resource: %v %v", resource, err)
+	}
+	// The UI event verifies that the original turn context survived the reverse call.
+	if err := ctx.EmitUI(ctx.Context, map[string]any{"type": "probe"}); err != nil {
+		return nil, err
+	}
+	// A successful probe also requires an isolated nested turn.
+	if err := probeTurn(ctx); err != nil {
+		return nil, err
+	}
+	return "verified", record("host.probe")
+}
+
+// probeTurn requires the original session lease and an authorized child call.
+func probeTurn(ctx *harnest.Ctx) error {
+	// Require unit metadata from both the in-process host and the packaged Go bridge.
+	if ctx.AgentName() != "review" || !ctx.IsRoot() || ctx.Framework() != "harnest" {
+		return fmt.Errorf("missing unit context")
+	}
+	snap, err := ctx.Lease().Snapshot()
+	// A child may never replace the parent lease.
+	if err != nil || snap.ID != ctx.SessionID() {
+		return fmt.Errorf("lease: %v", err)
+	}
+	child, err := ctx.StartSubagentWithTimeout("helper", 10)
+	// Reject missing context or a lost grant.
+	if err != nil {
+		return err
+	}
+	defer child.Close()
+	result, err := child.Run("help", nil)
+	// Require a response from the nested model.
+	if err != nil || result["status"] != "done" {
+		return fmt.Errorf("child: %v %v", result, err)
+	}
+	return record("child.done")
+}
+
 // stream needs both startup state and the outputs of model and memory callbacks.
 func stream(ctx *harnest.Ctx, req harnest.ProviderRequest) (any, error) {
 	// A resource belongs to the app and must be available to its model.
 	if !ready.Load() {
 		return nil, fmt.Errorf("missing app resource")
 	}
+	// A child turn does not load its parent’s memory.
+	if req.Input["model_id"] == "child" {
+		return map[string]any{"text": "child"}, record("child.stream")
+	}
 	// A response must incorporate both memory and the before-request callback.
 	if req.Input["prepared"] != true || !strings.Contains(fmt.Sprint(req.Input["messages"]), "remember-ada") {
 		return nil, fmt.Errorf("missing lifecycle input")
+	}
+	// Request a real tool once so failures in callbacks cannot pass the trace check.
+	if !probed.Swap(true) {
+		calls := []any{map[string]any{"id": "p", "name": "probe", "arguments": map[string]any{}}}
+		// Bundle fixtures additionally supply a governed Python framework unit.
+		if strings.Contains(fmt.Sprint(req.Input["tools"]), "governed") {
+			calls = append(calls, map[string]any{"id": "g", "name": "governed", "arguments": map[string]any{"prompt": "check"}})
+		}
+		return map[string]any{"tool_calls": calls}, nil
 	}
 	return map[string]any{"text": "answer"}, ctx.ModelDelta("answer", "text.delta")
 }
@@ -114,6 +198,17 @@ func provider(ctx *harnest.Ctx, req harnest.ProviderRequest) (any, error) {
 	}
 	// Keep the final answer dependent on the entire request pipeline.
 	switch req.Operation {
+	// These operations must reach the same private provider in all six runtimes.
+	case "eval.score":
+		return map[string]any{"passed": 1}, nil
+	case "token.scope":
+		return map[string]any{"max_model_calls": 3}, nil
+	case "approval.request":
+		return map[string]any{"approved": true}, nil
+	case "client_tool.request":
+		return map[string]any{"output": "done"}, nil
+	case "resource.get":
+		return map[string]any{"ready": ready.Load()}, nil
 	case "model.before":
 		req.Input["prepared"] = true
 	// Only an active resource is available to model requests.
@@ -163,6 +258,8 @@ func service(req harnest.ProviderRequest) (any, error) {
 		return map[string]any{"asset": map[string]any{"id": "asset"}}, nil
 	case "sandbox.run":
 		return map[string]any{"status": "ok", "stdout": "box"}, nil
+	case "skill.resource":
+		return map[string]any{"content": "note"}, nil
 	case "skill.list":
 		return map[string]any{"items": []any{map[string]any{"id": "sample", "name": "sample", "description": "Example"}}}, nil
 	case "store.durability.acquire_lease":

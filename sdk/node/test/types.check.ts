@@ -1,6 +1,6 @@
 // Compile-time checks for index.d.ts. Run: npx -p typescript@5 tsc -p test
 // Lines marked @ts-expect-error must fail to type-check; the rest must pass.
-import { agent, registerProvider, configureApp, cron, HostError, s, task, tool, type Infer, type Resumption, type SandboxResult } from "../index.js";
+import { Runtime, BoundJudge, DailyBudget, ChoicePolicy, ThresholdPolicy, registerFactory, agent, registerProvider, configureApp, cron, HostError, s, task, tool, type Infer, type Resumption, type SandboxResult } from "../index.js";
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 const assert = <T extends true>(_: T) => {};
@@ -10,6 +10,10 @@ const scheduledTask = task({ description: "Scheduled.", run: () => null });
 tool({
   description: "Create a job.",
   async run(ctx) {
+    const session = await ctx.lease.patchState({ count: 1 });
+    const child = await ctx.startSubagent("helper", 15);
+    await child.run(session.id);
+    await child.close();
     const created = await ctx.tasks.create({name: "report", target: scheduledTask, durable: true});
     await ctx.cron.create({ name: "bound", schedule: "0 9 * * *", target: created });
     await created.run();
@@ -162,3 +166,22 @@ configureApp({
 cron({ description: "Dynamic", dynamic: true, agentManaged: true, maxRetries: 0, run: () => null });
 // @ts-expect-error agent-managed dynamic jobs cannot provide a fixed schedule
 cron({ description: "Invalid", schedule: "0 0 * * *", dynamic: true, run: () => null });
+
+// Public hosting APIs must type-check without a cast or a framework dependency.
+const live = new Runtime(agent({ name: "review" }), { units: { scheduledTask } });
+const writing: Promise<void> = live.runTo("hello", line => line.trim(), { format: "ndjson" });
+const passed: Promise<number> = live.evaluate({}, { config: { trajectory: "strict" } }).then(report => report.summary.passedCases);
+// @ts-expect-error trajectories must use a supported comparison mode
+live.evaluate({}, { config: { trajectory: "loose" } });
+const mounted: Promise<string> = live.serve({ host: "localhost", port: 0 });
+const bundle: Runtime = Runtime.fromBundle("./out", { workspace: ".", editable: false });
+const canShip = new ThresholdPolicy(0.7).allows(0.9);
+const mode = new ChoicePolicy(["strict", "business"]).resolve("strict");
+const judge = new BoundJudge(async question => question.prompt, { prompt: "Safe?" }, new DailyBudget(2));
+const judged: Promise<string | undefined> = judge.evaluate("review");
+registerFactory("resource", () => null);
+registerProvider("onlineEvaluator", "default", async (_, request) => ({ ok: request.operation === "eval.score" }));
+// @ts-expect-error remote listeners require an explicit boolean opt-in
+live.serve({ allowRemote: "yes" });
+// @ts-expect-error factory phase names must come from the shared inventory
+registerFactory("unregistered", () => null);

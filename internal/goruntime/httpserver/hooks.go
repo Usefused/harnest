@@ -844,7 +844,7 @@ func sanitizeFeedbackErrorText(status int, errMsg string) string {
 
 // hasOnlineEvalTarget reports whether at least one online evaluation hook, policy registry, deferred queue, capture sink, or exporter is configured.
 func (s *Server) hasOnlineEvalTarget() bool {
-	return s.hooks != nil || s.evalPolicies != nil || s.evalDeferred != nil || s.evalLocalCapture != nil || s.evalExporter != nil
+	return s.evaluator != nil || s.hooks != nil || s.evalPolicies != nil || s.evalDeferred != nil || s.evalLocalCapture != nil || s.evalExporter != nil
 }
 
 // maybeRunOnlineEval honors env kill-switches, runs PhaseOnlineEval and PolicyRegistry, enqueues deferred work, and records local captures.
@@ -865,6 +865,8 @@ func (s *Server) maybeRunOnlineEvalWithObservations(ctx context.Context, princip
 	}
 	detached := context.WithoutCancel(ctx)
 	ev := s.buildOnlineEvalEvent(principal, runID, sessionID, res, observations)
+	// Submit only admitted terminal turns after checking the global kill switch.
+	s.evaluator.Submit(ev)
 	s.runOnlineEvalPolicies(detached, envCfg, ev, principal, runID, sessionID, res)
 	s.runOnlineEvalHook(detached, principal, runID, sessionID, input, res, ev.Outcome)
 }
@@ -1056,6 +1058,10 @@ func (s *Server) runOnlineEvalHook(ctx context.Context, principal contract.Princ
 			Metadata:   nonNilMapCopy(resp.Payload),
 			CreatedAt:  time.Now().UTC(),
 		})
+		// Export only committed scores, independently of the optional policy registry.
+		if saveErr == nil {
+			s.exportOnlineEvalCapture(ctx, evals.OnlineEvent{EventID: newRandomID("eval_"), ResponseID: runID, SessionID: sessionID, UserID: principal.UserID, Agent: s.doc.Metadata.Name, Outcome: outcome, OccurredAt: time.Now().UTC()}, map[string]any{"scores": resp.Scores})
+		}
 		if saveErr == nil && s.evalPolicies != nil {
 			s.evalPolicies.RecordPersisted()
 		}

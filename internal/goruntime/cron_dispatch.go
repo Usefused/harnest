@@ -157,6 +157,9 @@ func runInlineCron(ctx context.Context, effect contract.DeferTaskEffect, args ma
 // runCronHandler invokes the registered worker with session identity and only its declared payload.
 func (r *Runtime) runCronHandler(ctx context.Context, effect contract.DeferTaskEffect, spec agentir.CronSpec, principal contract.Principal, args map[string]any) (any, error) {
 	owner := effect.CronOwner
+	// A session-owned task can delegate only to its original agent's declared children.
+	ctx = WithAgentName(ctx, owner.AgentID)
+	ctx = context.WithValue(ctx, childScopeKey{}, &childScope{})
 	ctx = attachUnitCallMetadata(ctx, unitCallMeta{framework: "harnest", agentName: owner.AgentID, isRoot: true})
 	name := effect.Task
 	// Forward the real task ID to runtimes with several registered handlers.

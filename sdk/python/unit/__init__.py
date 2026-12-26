@@ -144,7 +144,19 @@ class StorageHandle:
 
 
 class AssetsProxy:
-    """Expose host asset get/put operations on UnitContext."""
+    """Expose session-scoped asset operations on UnitContext."""
+
+    async def stat(self, asset_id: str) -> Any:
+        """Read metadata without returning the payload."""
+        return await self._call_fn("asset.stat", {"asset_id": asset_id})
+
+    async def delete(self, asset_id: str) -> Any:
+        """Delete an asset owned by the current session."""
+        return await self._call_fn("asset.delete", {"asset_id": asset_id})
+
+    async def url(self, asset_id: str, ttl_seconds: int = 0) -> Any:
+        """Request a time-limited URL from a supporting store."""
+        return await self._call_fn("asset.url", {"asset_id": asset_id, "ttl_seconds": ttl_seconds})
 
     def __init__(self, call_fn: Callable[[str, dict[str, Any]], Any]) -> None:
         self._call_fn = call_fn
@@ -544,6 +556,58 @@ def _derive_idempotency_key(explicit: str, invocation_id: str, call_id: str) -> 
     return call_id or invocation_id
 
 
+class SessionLease:
+    """Bind state mutations to the current unit's owning session."""
+
+    def __init__(self, call: Callable[..., Any]) -> None:
+        """Retain this unit's reverse channel."""
+        self._call = call
+
+    async def snapshot(self) -> dict[str, Any]:
+        """Read the active lease without mutating the session."""
+        return await self._call("session.lease", {"action": "snapshot"})
+
+    async def patch_state(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Merge public state while rejecting protected keys."""
+        return await self._call("session.lease", {"action": "patch_state", "data": data})
+
+    async def replace_state(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Replace public state while preserving runtime keys."""
+        return await self._call("session.lease", {"action": "replace_state", "data": data})
+
+    async def replace_application_data(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Replace the application data visible to the caller."""
+        return await self._call("session.lease", {"action": "replace_application_data", "data": data})
+
+    async def patch_server_state(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Merge server-side state under the active lease."""
+        return await self._call("session.lease", {"action": "patch_server_state", "data": data})
+
+    async def replace_server_state(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Replace the trusted server-side state."""
+        return await self._call("session.lease", {"action": "replace_server_state", "data": data})
+
+
+class ChildAgent:
+    """Access an isolated child only during its parent turn."""
+
+    def __init__(self, call: Callable[..., Any], handle: str) -> None:
+        """Keep the opaque handle paired with the caller's host."""
+        self._call, self._handle = call, handle
+
+    async def run(self, input: Any, state: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Start an isolated child turn."""
+        return await self._call("subagent.call", {"action": "run", "handle": self._handle, "input": input, "state": state})
+
+    async def resume(self, payload: dict[str, Any], state: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Continue the current wait on this child only."""
+        return await self._call("subagent.call", {"action": "resume", "handle": self._handle, "payload": payload, "state": state})
+
+    async def close(self) -> None:
+        """Release the handle before the parent turn ends."""
+        await self._call("subagent.call", {"action": "close", "handle": self._handle})
+
+
 class UnitContext:
     """Carry per-call metadata, logging, effects, and host reverse-call helpers."""
 
@@ -569,6 +633,7 @@ class UnitContext:
         on_resume: Callable[[], None] | None = None,
         loop: asyncio.AbstractEventLoop | None = None,
     ) -> None:
+        """Bind unit services to this invocation and its reverse channel."""
         self.unit = unit
         self._request_id = request_id
         self.invocation_id = invocation_id
@@ -595,6 +660,7 @@ class UnitContext:
         self.sandboxes = SandboxesProxy(self._call_host)
         self.assets = AssetsProxy(self._call_host)
         self.credentials = CredentialsProxy(self._call_host)
+        self.lease = SessionLease(self._call_host)
         self.state = StateProxy(self._call_host)
         self.journal = JournalProxy(self._call_host)
         self.memory = MemoryProxy(self._call_host)
@@ -680,6 +746,11 @@ class UnitContext:
     def request_approval(self, message: str, state: Any = None) -> Suspension:
         """Suspend execution for human approval with opaque resume state."""
         return Suspension(message=str(message), state=state)
+
+    async def start_subagent(self, name: str, *, timeout_seconds: int = 0) -> ChildAgent:
+        """Start an authorized child within this turn."""
+        handle = await self._call_host("subagent.call", {"action": "start", "name": name, "timeout_seconds": timeout_seconds})
+        return ChildAgent(self._call_host, handle)
 
     async def request_approval_live(
         self,
@@ -1074,9 +1145,13 @@ from .app import END, LIFECYCLE_PHASES, START, Agent, Graph, Model, build_app_de
 # Alias legacy package names so `from unit import ...` and `from sdk.python.unit import ...` share one identity.
 sys.modules.setdefault("unit", sys.modules[__name__])
 sys.modules.setdefault("sdk.python.unit", sys.modules[__name__])
+# Keep authoring imports and the public harnest re-exports on the same registry.
+sys.modules.setdefault("unit.app", sys.modules[__name__ + ".app"])
+sys.modules.setdefault("sdk.python.unit.app", sys.modules[__name__ + ".app"])
 
 
-from .app import register_provider, configure_app
+from .app import register_provider, configure_app, register_factory, run_factory_phase, run_all_factory_phases
+from .decisions import BoundJudge, DailyBudget, ChoicePolicy, ThresholdPolicy
 from .portable import TokenPolicy, OutputPolicy, SkillSelection, Retry, Compaction, ProviderKind, RuntimeOptions, FeedbackConfig
 
 __all__ = [
@@ -1106,6 +1181,7 @@ __all__ = [
     "UnitContext",
     "UnitDefinition",
     "build_app_description",
+    "register_factory", "run_factory_phase", "run_all_factory_phases", "BoundJudge", "DailyBudget", "ChoicePolicy", "ThresholdPolicy",
     "configure_app", "register_provider", "TokenPolicy", "OutputPolicy", "SkillSelection", "Retry", "Compaction", "ProviderKind", "RuntimeOptions", "FeedbackConfig",
     "cron",
     "hook",

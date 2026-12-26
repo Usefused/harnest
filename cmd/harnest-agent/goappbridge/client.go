@@ -36,7 +36,7 @@ const (
 
 // Bridge manages a running `agent-app --serve-app` child process and its authenticated loopback HTTP client.
 type Bridge struct {
-	modelCalls   sync.Map
+	activeCalls  sync.Map
 	provider     *unitProvider
 	baseURL      string
 	token        string

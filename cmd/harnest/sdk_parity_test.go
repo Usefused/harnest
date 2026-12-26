@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"harnest.dev/harnest/cmd/harnest-agent/goappbridge"
+	"harnest.dev/harnest/embedded"
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime"
 	"harnest.dev/harnest/internal/goruntime/contract"
@@ -24,6 +25,9 @@ import (
 // TestSDKParity verifies real worker dispatch in addition to the language-neutral manifest.
 func TestSDKParity(t *testing.T) {
 	ensureTestEsbuildOnPath(t)
+	t.Setenv("HARNEST_EVAL_ONLINE", "on")
+	// A custom provider must keep its own model even on a configured developer machine.
+	t.Setenv("OPENAI_MODEL", "unrelated-provider-model")
 	for lang, ext := range map[string]string{"go": "go", "python": "py", "ts": "ts"} {
 		t.Run(lang, func(t *testing.T) {
 			requireParityTools(t, lang)
@@ -81,6 +85,7 @@ func checkCompiledSDK(t *testing.T, lang, ext, src string) {
 	src = strings.ReplaceAll(src, "PARITY_TRACE", filepath.ToSlash(trace))
 	project := initProjectForTest(t, "review", "--lang", lang, "--minimal")
 	writeE2EFile(t, filepath.Join(project, "agent."+ext), src, 0644)
+	addGovernedFixture(t, project, trace)
 	out := filepath.Join(t.TempDir(), "out")
 	// Compilation must succeed without external credentials or model access.
 	if _, stderr, err := executeForTest(t, defaultSystem(), "compile", project, "--output", out); err != nil {
@@ -92,6 +97,18 @@ func checkCompiledSDK(t *testing.T, lang, ext, src string) {
 		t.Fatal(err)
 	}
 	checkSDKManifest(t, doc)
+	// Open the compiled artifact from the public host only after closing the original workers.
+	t.Cleanup(func() {
+		// Preserve the first failure instead of re-running a broken fixture.
+		if !t.Failed() {
+			checkBundleHost(t, lang, out, project)
+			traceData, err := os.ReadFile(trace)
+			// Both the compiled worker and the embedded host must reach the governed tool.
+			if err != nil || strings.Count(string(traceData), "framework.invoke") != 2 {
+				t.Errorf("missing governed tool in %s bundle: %v", lang, err)
+			}
+		}
+	})
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	rt, err := goappbridge.BuildRuntime(ctx, doc, out, goruntime.BuildOptions{StateDir: project})
@@ -109,16 +126,113 @@ func checkCompiledSDK(t *testing.T, lang, ext, src string) {
 			checkSDKTrace(t, trace, true)
 		}
 	}()
-	var events []string
-	res, err := rt.Entrypoint.Run(ctx, contract.RunRequest{RunID: "r", SessionID: "s", Input: "hello", Principal: contract.Principal{UserID: "ada"}}, func(e contract.StreamEvent) { events = append(events, e.Type) })
-	// Final text is rewritten by the lifecycle after a streamed model response.
-	if err != nil || res.Text != "answer!" || !slices.Contains(events, "text.delta") {
-		t.Fatalf("turn: %+v %v events %v", res, err, events)
-	}
+	checkCompiledStream(t, ctx, rt)
 	checkSDKPlainRun(t, ctx, rt)
+	checkSDKEvaluation(t, ctx, rt)
 	checkSDKServices(t, ctx, rt)
 	checkSDKStorage(t, ctx, rt)
 	checkSDKCodec(t, ctx, out)
+}
+
+// addGovernedFixture packages a Python framework under a root of any language.
+func addGovernedFixture(t *testing.T, project, trace string) {
+	t.Setenv("HARNEST_PYTHON", parityPython(t))
+	cli := os.Getenv("HARNEST_CONTRACT_CLI")
+	// Prefer the same sidecar that serves the host SDK.
+	if cli == "" {
+		cli = buildTestHarnestCLI(t)
+	}
+	source := strings.NewReplacer("PARITY_TRACE", filepath.ToSlash(trace), "PARITY_BINARY", filepath.ToSlash(cli)).Replace(readParityFile(t, "governed.py"))
+	writeE2EFile(t, filepath.Join(project, "tools", "governed.py"), source, 0644)
+}
+
+// checkCompiledStream requires real UI, tool and model callbacks on the original stream.
+func checkCompiledStream(t *testing.T, ctx context.Context, rt *goruntime.WiredRuntime) {
+	var events []string
+	// Direct calls use the same event sink as the embedded SDKs.
+	stream := func(e contract.StreamEvent) { events = append(events, e.Type) }
+	res, err := rt.Entrypoint.Run(goruntime.WithTurnEvents(ctx, stream), contract.RunRequest{RunID: "r", SessionID: "s", Input: "hello", Principal: contract.Principal{UserID: "ada"}}, stream)
+	// Final text is rewritten by the lifecycle after a streamed model response.
+	if err != nil || res.Text != "answer!" || !slices.Contains(events, "text.delta") || !slices.Contains(events, "ui.event") {
+		t.Fatalf("turn: %+v %v events %v", res, err, events)
+	}
+}
+
+// checkBundleHost starts an actual compiled directory via each public embedding API.
+func checkBundleHost(t *testing.T, lang, dir, project string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	// Go owns its runtime directly. Python and TS own child sidecars.
+	if lang == "go" {
+		rt, err := embedded.StartBundle(ctx, dir, embedded.Options{BaseDir: project, Workspace: embedded.Workspace{Directory: project}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rt.Close()
+		checkBundleWorkspace(t, rt)
+		result, err := rt.Run(ctx, embedded.RunRequest{SessionID: "bundle", UserID: "ada", Input: "hello"}, nil)
+		// Require a real turn with working private providers.
+		if err != nil || result.OutputText != "answer!" {
+			t.Fatalf("bundle: %+v %v", result, err)
+		}
+		return
+	}
+	checkSidecarBundle(t, ctx, lang, dir, project)
+}
+
+// checkBundleWorkspace verifies that project inspection stays local, read-only and opt-in.
+func checkBundleWorkspace(t *testing.T, rt *embedded.Runtime) {
+	// A project directory must never imply permission to listen on all interfaces.
+	if _, err := rt.Serve(embedded.ListenOptions{Host: "0.0.0.0"}); err == nil {
+		t.Fatal("unexpected public listener")
+	}
+	for peer, status := range map[string]int{"127.0.0.1:1234": 200, "192.0.2.42:1234": 403} {
+		req := httptest.NewRequest("GET", "http://127.0.0.1/_harnest/authoring", nil)
+		req.RemoteAddr = peer
+		req.Header.Set("X-User", "ada")
+		rec := httptest.NewRecorder()
+		rt.Handler().ServeHTTP(rec, req)
+		// Even a valid identity cannot bypass the local peer restriction.
+		if rec.Code != status || status == 200 && !strings.Contains(rec.Body.String(), `"readOnly":true`) {
+			t.Fatalf("authoring %s: %d %s", peer, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+// checkSidecarBundle bypasses ambient inline registrations and attaches a read-only project.
+func checkSidecarBundle(t *testing.T, ctx context.Context, lang, dir, project string) {
+	root := sourceCheckoutRoot()
+	cli := os.Getenv("HARNEST_CONTRACT_CLI")
+	// A direct go test still needs the current checkout's sidecar.
+	if cli == "" {
+		cli = buildTestHarnestCLI(t)
+	}
+	var cmd *exec.Cmd
+	// Both clients must be able to launch workers from compiled IR.
+	if lang == "python" {
+		cmd = exec.CommandContext(ctx, parityPython(t), "-B", "-c", `import asyncio, sys
+from harnest import Runtime
+async def check():
+    """Run one compiled turn under the Python host."""
+    async with Runtime.from_bundle(sys.argv[1], binary=sys.argv[2], workspace=sys.argv[3]) as runtime:
+        result = await runtime.run("hello", user_id="ada", session_id="bundle")
+        assert result.text == "answer!", result
+asyncio.run(check())`, dir, cli, project)
+	} else {
+		cmd = exec.CommandContext(ctx, "node", "--input-type=module", "-e", `import assert from "node:assert/strict";
+const { Runtime } = await import(process.env.PARITY_NODE);
+const rt = Runtime.fromBundle(process.argv[1], {binary: process.argv[2], workspace: process.argv[3]});
+try {
+  const result = await rt.run("hello",{userId:"ada",sessionId:"bundle"});
+  assert.equal(result.text,"answer!");
+} finally { await rt.close(); }`, dir, cli, project)
+	}
+	cmd.Dir = project
+	cmd.Env = append(os.Environ(), "PYTHONPATH="+filepath.Join(root, "sdk/python"), "PARITY_NODE="+filepath.Join(root, "sdk/node/index.js"))
+	// A signaled or timed-out subprocess cannot be a successful run.
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("embedded bundle: %v %s", err, out)
+	}
 }
 
 // checkSDKCodec selects the builtin store because a custom durability store owns its serialization.
@@ -160,6 +274,26 @@ func checkSDKPlainRun(t *testing.T, ctx context.Context, rt *goruntime.WiredRunt
 	}
 }
 
+// checkSDKEvaluation checks both trajectory policies and isolates repeated runs of the same suite.
+func checkSDKEvaluation(t *testing.T, ctx context.Context, rt *goruntime.WiredRuntime) {
+	req := goruntime.Evaluation{Set: json.RawMessage(readParityFile(t, "set.json")), UserID: "ada"}
+	var previous string
+	for _, mode := range []string{"strict", "business"} {
+		req.Config.Trajectory = mode
+		report, err := rt.Evaluate(ctx, req)
+		// The fixture model checks that the host identity overrides the suite's untrusted user ID.
+		if err != nil || report.Summary.PassedCases != 1 || report.Trajectory != mode {
+			t.Fatalf("%s: %+v %v", mode, report, err)
+		}
+		result := report.EvalSetResults[0].EvalCaseResults[0]
+		// A new suite cannot inherit another suite's transcript or omit the project judge.
+		if result.SessionID == previous || result.UserID == nil || *result.UserID != "ada" || len(result.OverallEvalMetricResults) < 3 {
+			t.Fatalf("offline scores: %+v", result)
+		}
+		previous = result.SessionID
+	}
+}
+
 // checkSDKServices calls real service interfaces independently of the model turn.
 func checkSDKServices(t *testing.T, ctx context.Context, rt *goruntime.WiredRuntime) {
 	got, err := rt.CustomStores.Call(ctx, "records", "read", nil)
@@ -173,10 +307,26 @@ func checkSDKServices(t *testing.T, ctx context.Context, rt *goruntime.WiredRunt
 		t.Errorf("credential: %q %v", secret, err)
 	}
 	rec := httptest.NewRecorder()
-	rt.Handler.ServeHTTP(rec, httptest.NewRequest("GET", "/fixture", nil))
+	req := httptest.NewRequest("GET", "/fixture", nil)
+	req.Header.Set("X-User", "ada")
+	rt.Handler.ServeHTTP(rec, req)
 	// Check base64 decoding and HTTP status forwarding through the actual mux.
 	if rec.Code != 201 || rec.Body.String() != "ok" {
 		t.Errorf("route: %d %s", rec.Code, rec.Body.String())
+	}
+	checkServedTurn(t, rt)
+}
+
+// checkServedTurn exercises authenticated HTTP inference and the deferred evaluation worker.
+func checkServedTurn(t *testing.T, rt *goruntime.WiredRuntime) {
+	req := httptest.NewRequest("POST", "/responses", strings.NewReader(`{"sessionId":"s","input":"hello"}`))
+	req.Header.Set("X-User", "ada")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	rt.Handler.ServeHTTP(rec, req)
+	// Completion is required before the trace can assert evaluation and export.
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "answer!") {
+		t.Fatalf("HTTP turn: %d %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -220,10 +370,10 @@ func checkSDKTrace(t *testing.T, path string, compiled bool) {
 		t.Fatal(err)
 	}
 	ops := strings.Fields(string(raw))
-	want := []string{"memory.save", "evals_improvement.judge", "resource.start", "model.before", "model.stream", "model.after", "model.close", "resource.close", "token.count", "token.observe", "token.select", "token.transform", "store.session.get", "store.session.put", "telemetry.export", "telemetry.shutdown"}
+	want := []string{"child.done", "child.stream", "eval.score", "eval.export", "host.probe", "skill.resource", "resource.get", "client_tool.request", "approval.request", "token.scope", "http.request", "memory.save", "evals_improvement.judge", "resource.start", "model.before", "model.stream", "model.after", "model.close", "resource.close", "token.count", "token.observe", "token.select", "token.transform", "store.session.get", "store.session.put", "telemetry.export", "telemetry.shutdown"}
 	// Exercise services with direct calls available to the compiled runtime.
 	if compiled {
-		want = append(want, "credential.resolve", "http.request", "store.custom", "store.asset.get", "store.memory.get", "store.durability.acquire_lease", "store.durability.encode", "store.durability.decode", "sandbox.run", "skill.list")
+		want = append(want, "framework.invoke", "credential.resolve", "store.custom", "store.asset.get", "store.memory.get", "store.durability.acquire_lease", "store.durability.encode", "store.durability.decode", "sandbox.run", "skill.list")
 	}
 	for _, op := range want {
 		// Report the actual calls to make SDK drift diagnosable in CI.
@@ -242,6 +392,10 @@ func checkSDKManifest(t *testing.T, doc *agentir.Document) {
 		t.Fatal("invalid parity manifest")
 	}
 	matchSDKFields(t, "", want, got)
+	// A compiled application must retain mixed-language tools on its entry agent.
+	if !slices.Contains(doc.Agents["review"].Tools, "governed") {
+		t.Fatalf("governed unit not attached to root: %v, spec: %+v", doc.Agents["review"].Tools, doc.Tools["governed"])
+	}
 	var kinds []string
 	for _, b := range doc.Runtime.Bindings {
 		kinds = append(kinds, b.Kind)
@@ -300,7 +454,7 @@ func checkEmbeddedSDK(t *testing.T, lang, src string) {
 	case "python":
 		cmd = exec.CommandContext(ctx, parityPython(t), "-B", "-c", src+readParityFile(t, "host.py"))
 	}
-	cmd.Env = append(os.Environ(), "HARNEST_CONTRACT_CLI="+cli, "PYTHONPATH="+filepath.Join(root, "sdk/python"), "PARITY_NODE="+filepath.Join(root, "sdk/node/index.js"), "PARITY_TEMP="+t.TempDir(), "PARITY_TRACE="+trace)
+	cmd.Env = append(os.Environ(), "HARNEST_CONTRACT_CLI="+cli, "PYTHONPATH="+filepath.Join(root, "sdk/python"), "PARITY_NODE="+filepath.Join(root, "sdk/node/index.js"), "PARITY_SET="+readParityFile(t, "set.json"), "PARITY_TEMP="+t.TempDir(), "PARITY_TRACE="+trace)
 	// A hung sidecar or failed assertion fails the job even on a successful compiler run.
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("embedded: %v\n%s", err, out)

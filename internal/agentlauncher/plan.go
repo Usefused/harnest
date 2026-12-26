@@ -44,13 +44,19 @@ func planUnits(doc *agentir.Document) Plan {
 		"AGUI":            server.AGUI,
 		"OpenAPI":         server.OpenAPI,
 		"Feedback":        server.Feedback || storage.Feedback != nil || server.Playground,
-		"OnlineEval":      server.OnlineEval || storage.Evals != nil || server.Playground,
+		"OnlineEval":      requiresOnlineEval(doc),
 		"ExportTelemetry": doc.Runtime.Telemetry.Enabled,
 		"Responses":       models[llm.APIStyleResponses],
 		"ChatCompletions": models[llm.APIStyleChatCompletions],
 		"Anthropic":       models[llm.APIStyleAnthropicMessages],
 		"Gemini":          models[llm.APIStyleGemini],
 	}
+}
+
+// requiresOnlineEval keeps SDK scoring and export available in slim launchers.
+func requiresOnlineEval(doc *agentir.Document) bool {
+	server := doc.Runtime.Server
+	return server.OnlineEval || doc.Runtime.Storage.Evals != nil || server.Playground || doc.HasBinding("onlineEvaluator") || doc.HasBinding("evalExporter")
 }
 
 // requiresSkills includes sources discovered at runtime even without static skill declarations.

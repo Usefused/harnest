@@ -196,9 +196,28 @@ of host-supplied units and hooks. Replaces any previous embedded loop runtime.
     `tool` | `task` | `cron` | `hook`, `description`, `input_schema`,
     `options`: `approval`, `on_deny`, `permission`, `client_tool`,
     `private_input`, `durable`, `timeout_seconds`, `queue`, `schedule`).
-  - `base_dir`: optional base directory.
+  - `base_dir` is the optional runtime directory.
+  - `bundle` selects a trusted compiled directory instead of `app` and `units`.
+    Compile governance packs into that directory before loading it.
+  - `workspace` optionally supplies a project `directory` for local development
+    routes. Source writes require `editable: true` and a local caller.
 - **Result:** `HelloResult` reflecting the initialized runtime, packs, and
   pack-contributed tools.
+
+### `loop.serve`
+
+Starts the initialized runtime’s HTTP server. Returns its base URL. The default
+is an ephemeral loopback listener. A non-loopback `host` requires `allow_remote`
+set to true. The optional `port` and the project’s TLS settings apply before
+the server starts. Closing the runtime drains its listener.
+
+### `loop.evaluate`
+
+Replays `set` (an EvalSet object) with optional `config` containing `trajectory`
+(`business` or `strict`), `criteria` and `customMetrics`. The host’s `user_id`
+overrides any identity in the suite. Each replay has isolated sessions and
+skips live background learning. Real model and tool calls can still have side
+effects. Returns an `EvalRunResult` document including the project judge scores.
 
 ### `loop.run`
 
@@ -206,6 +225,9 @@ Executes one embedded Harnest Loop turn.
 
 - **Params (`LoopRunRequest`):** `run_id` (generated as `run_<unixnano>` if
   omitted), `session_id`, `input`, optional `state` and `metadata`, `stream` (boolean), `principal`.
+- The optional `format` field selects `text`, `json` or `ndjson`. Formatted calls
+  emit `output.line` events with the complete newline-terminated `data.line`.
+  NDJSON includes incremental stream events before the final JSON result.
 - **Streaming:** when `stream: true`, zero or more `event` envelopes
   (`{type, data}`) sharing the request `id` precede the terminal response.
 - **Result:** `contract.RunResult` (`status`, `text`, `output`, `state_delta`,

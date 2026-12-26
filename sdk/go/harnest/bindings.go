@@ -127,17 +127,28 @@ type AppConfig struct {
 	Runtime      *AppRuntimeOptions
 }
 
+// DecisionTemplate declares a reusable question with turn-specific input supplied by the caller.
+type DecisionTemplate struct {
+	Kind      string   `json:"kind"`
+	Prompt    string   `json:"prompt"`
+	Choices   []string `json:"choices,omitempty"`
+	MinScore  *float64 `json:"min_score,omitempty"`
+	MaxScore  *float64 `json:"max_score,omitempty"`
+	Threshold *float64 `json:"threshold,omitempty"`
+}
+
 // AppRuntimeOptions carries portable runtime settings alongside registered server and lifecycle callbacks.
 type AppRuntimeOptions struct {
-	ProtectedStateKeys []string            `json:"protectedStateKeys,omitempty"`
-	OutputPolicy       *IROutputPolicySpec `json:"outputPolicy,omitempty"`
-	FeedbackConfig     *AppFeedbackConfig  `json:"feedbackConfig,omitempty"`
-	Storage            map[string]any      `json:"storage,omitempty"`
-	Telemetry          map[string]any      `json:"telemetry,omitempty"`
-	Permissions        map[string]any      `json:"permissions,omitempty"`
-	Secrets            []map[string]any    `json:"secrets,omitempty"`
-	Auth               map[string]any      `json:"auth,omitempty"`
-	AgentCard          map[string]any      `json:"agentCard,omitempty"`
+	Decisions          map[string]DecisionTemplate `json:"decisions,omitempty"`
+	ProtectedStateKeys []string                    `json:"protectedStateKeys,omitempty"`
+	OutputPolicy       *IROutputPolicySpec         `json:"outputPolicy,omitempty"`
+	FeedbackConfig     *AppFeedbackConfig          `json:"feedbackConfig,omitempty"`
+	Storage            map[string]any              `json:"storage,omitempty"`
+	Telemetry          map[string]any              `json:"telemetry,omitempty"`
+	Permissions        map[string]any              `json:"permissions,omitempty"`
+	Secrets            []map[string]any            `json:"secrets,omitempty"`
+	Auth               map[string]any              `json:"auth,omitempty"`
+	AgentCard          map[string]any              `json:"agentCard,omitempty"`
 }
 
 // AppFeedbackConfig describes the feedback policy shared with external workers.

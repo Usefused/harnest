@@ -43,6 +43,7 @@ const state = createEmptyState();
 /** Allocate an empty in-memory app authoring state container. */
 function createEmptyState() {
   return {
+    factories: new Map(),
     models: new Map(),
     agents: new Map(),
     subagentIds: new Set(),
@@ -172,15 +173,20 @@ export function model(options = {}) {
       }
       return { ...out, ...connection() };
     },
+    /** Keep implicit OpenAI connection settings scoped to OpenAI models. */
     toIR() {
+      const provider = options.provider ?? "openai_compatible";
       const out = {
-        provider: options.provider ?? "openai_compatible",
-        model: options.model || "gpt-4o",
+        provider, model: options.model || "gpt-4o",
         apiStyle: options.apiStyle ?? "chat_completions",
-        baseUrlEnv: options.baseUrlEnv ?? "OPENAI_BASE_URL",
-        apiKeyEnv: options.apiKeyEnv ?? "OPENAI_API_KEY",
-        modelEnv: options.modelEnv ?? "OPENAI_MODEL",
       };
+      // Other providers opt into overrides explicitly, even when OPENAI_MODEL is set.
+      const useOpenAI = ["openai", "openai_compatible", "openai-compatible"].includes(provider.trim().toLowerCase());
+      const defaults = { baseUrlEnv: "OPENAI_BASE_URL", apiKeyEnv: "OPENAI_API_KEY", modelEnv: "OPENAI_MODEL" };
+      for (const [key, fallback] of Object.entries(defaults)) {
+        // Empty references deliberately disable a default.
+        if (options[key] != null || useOpenAI) out[key] = options[key] ?? fallback;
+      }
       return { ...out, ...connection() };
     },
   });
@@ -522,4 +528,50 @@ export function configureApp(options) {
       Object.defineProperty(target, name, { value: key === "crons" ? { ...item, name } : item, enumerable: true });
     }
   }
+}
+
+
+const factoryTargets = Object.freeze({
+  "session_store": "sessionStore",
+  "asset_store": "assetStore",
+  "credential_provider": "credentialProvider",
+  "http_routes": "httpRoute",
+  "output_policy": "outputPolicy",
+  "telemetry_exporter": "spanExporter",
+  "resource": "resource",
+  "custom_store": "customStore",
+  "memory_store": "memoryStore",
+  "durability_store": "durabilityStore",
+  "durability_codec": "durabilityCodec",
+  "skill_source": "skillSource"
+});
+
+/** Queue an ordered factory for the explicit application setup phase. */
+export function registerFactory(phase, factory, { name = "default", order = 0 } = {}) {
+  // Reject invalid phases before any resource is created.
+  if (!Object.hasOwn(factoryTargets, phase) || typeof factory !== "function") throw new TypeError("invalid factory " + phase);
+  const entries = state.factories.get(phase) ?? [];
+  entries.push({ name, order, factory });
+  state.factories.set(phase, entries);
+}
+
+/** Apply one phase in stable priority and registration order. */
+export function runFactoryPhase(phase) {
+  // Unknown phases must fail even when no callbacks are registered.
+  if (!Object.hasOwn(factoryTargets, phase)) throw new TypeError("invalid factory " + phase);
+  const results = [];
+  const entries = [...(state.factories.get(phase) ?? [])].sort((a, b) => a.order - b.order);
+  for (const { name, factory } of entries) {
+    const value = factory();
+    // Policies are declarative while the other phases produce live service handlers.
+    if (phase === "output_policy") configureApp({ runtime: { outputPolicy: value } });
+    else registerProvider(factoryTargets[phase], name, value);
+    results.push(value);
+  }
+  return results;
+}
+
+/** Apply all factory phases in Go registry order. */
+export function runAllFactoryPhases() {
+  for (const phase of Object.keys(factoryTargets)) runFactoryPhase(phase);
 }

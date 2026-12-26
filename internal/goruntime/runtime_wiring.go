@@ -15,6 +15,7 @@ import (
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/evals"
+	"harnest.dev/harnest/internal/goruntime/hostops"
 	"harnest.dev/harnest/internal/goruntime/httpserver"
 	"harnest.dev/harnest/internal/goruntime/sandbox"
 	"harnest.dev/harnest/internal/goruntime/security"
@@ -507,8 +508,21 @@ func wrapHTTPClientWithURLPolicy(hc *http.Client, checker func(string) error) *h
 	return &out
 }
 
-// agentContextRunnable attaches executing agent name onto ctx before delegating Run and Resume.
+// agentTokenPolicy shares the baseline policy between the loop and its scoped overrides.
+func (opts BuildOptions) agentTokenPolicy(id string, spec *agentir.TokenPolicySpec) *contract.TokenPolicy {
+	policy := bindTokenPolicy(spec, opts.TokenCallbacks[id])
+	// A trusted provider can supply all limits even without a static policy.
+	if policy == nil && opts.TokenScopes[id] != nil {
+		return &contract.TokenPolicy{}
+	}
+	return policy
+}
+
+// agentContextRunnable uses the IR ID for permissions and the loop name for token policy.
 type agentContextRunnable struct {
+	id    string
+	scope TokenScope
+	base  *contract.TokenPolicy
 	name  string
 	inner contract.Runnable
 }
@@ -521,14 +535,62 @@ func wrapWithAgentContext(name string, inner contract.Runnable) contract.Runnabl
 	return &agentContextRunnable{name: strings.TrimSpace(name), inner: inner}
 }
 
+// TokenScope resolves trusted per-call limits with no access to caller-controlled policy fields.
+type TokenScope func(context.Context, string, string, string, *contract.TokenPolicy) error
+
+// scopedContext copies the static policy so one caller cannot change a sibling's budget.
+func (a *agentContextRunnable) scopedContext(ctx context.Context, run, session, user string) (context.Context, error) {
+	ctx = WithAgentName(ctx, firstNonEmptyStr(a.id, a.name))
+	ctx = context.WithValue(ctx, childScopeKey{}, &childScope{})
+	// Apps without a provider preserve any surrounding trusted context.
+	if a.scope == nil {
+		return ctx, nil
+	}
+	// JSON decoding updates existing boolean pointers in place, so copy all optional flags.
+	policy := *a.base
+	policy.Enabled = cloneBoolPtr(policy.Enabled)
+	policy.Observe = cloneBoolPtr(policy.Observe)
+	policy.Enforce = cloneBoolPtr(policy.Enforce)
+	// Invalid overrides must never silently fall back to an unbounded run.
+	if err := a.scope(ctx, run, session, user, &policy); err != nil {
+		return nil, err
+	}
+	// Validate dynamic controls under the same rules as static policy.
+	if err := policy.Validate(); err != nil {
+		return nil, err
+	}
+	return contract.WithTokenPolicyScope(ctx, &policy, a.name), nil
+}
+
+// unitContext supplies the same agent hierarchy and metadata to all worker transports.
+func (a *agentContextRunnable) unitContext(ctx context.Context, metadata map[string]any) context.Context {
+	parent, nested := agentCallMetaFromContext(ctx)
+	meta := unitCallMeta{agentName: a.name, framework: "harnest", isRoot: true, metadata: metadata}
+	// Preserve a parent only when an agent is already executing on this call chain.
+	if nested && parent.agentName != "" {
+		meta.parentAgentName, meta.depth, meta.isRoot = parent.agentName, parent.depth+1, false
+	}
+	return attachUnitCallMetadata(ctx, meta)
+}
+
 // Run tags ctx with the executing agent name and delegates to inner.Run.
 func (a *agentContextRunnable) Run(ctx context.Context, req contract.RunRequest, emit contract.EmitFunc) (contract.RunResult, error) {
-	return a.inner.Run(WithAgentName(ctx, a.name), req, emit)
+	ctx, err := a.scopedContext(ctx, req.RunID, req.SessionID, req.Principal.UserID)
+	// Refuse inference if the trusted policy could not be resolved.
+	if err != nil {
+		return contract.RunResult{}, err
+	}
+	return a.inner.Run(a.unitContext(ctx, req.Metadata), req, emit)
 }
 
 // Resume tags ctx with the executing agent name and delegates to inner.Resume.
 func (a *agentContextRunnable) Resume(ctx context.Context, req contract.ResumeRequest, emit contract.EmitFunc) (contract.RunResult, error) {
-	return a.inner.Resume(WithAgentName(ctx, a.name), req, emit)
+	ctx, err := a.scopedContext(ctx, req.RunID, req.SessionID, req.Principal.UserID)
+	// Refuse inference if the trusted policy could not be resolved.
+	if err != nil {
+		return contract.RunResult{}, err
+	}
+	return a.inner.Resume(a.unitContext(ctx, nil), req, emit)
 }
 
 // effectiveMCPOnDeny selects per-server approval.onDeny over the runtime-wide default policy.
@@ -745,18 +807,18 @@ type unitCallMeta struct {
 	metadata        map[string]any
 }
 
-// unitCallMetaAttachers are registered by optional unit wiring files (WASM, process_unit, python_unit).
-var unitCallMetaAttachers []func(context.Context, unitCallMeta) context.Context
-
-// attachUnitCallMetadata stores meta in ctx and forwards it to every registered unit runtime attacher.
+// attachUnitCallMetadata populates the shared host protocol even in launchers without optional workers.
 func attachUnitCallMetadata(ctx context.Context, meta unitCallMeta) context.Context {
-	out := context.WithValue(ctx, unitCallMetaContextKey{}, meta)
-	for _, fn := range unitCallMetaAttachers {
-		if fn != nil {
-			out = fn(out, meta)
-		}
-	}
-	return out
+	ctx = context.WithValue(ctx, unitCallMetaContextKey{}, meta)
+	return hostops.WithCallMetadata(ctx, hostops.CallMetadata{
+		Framework:       meta.framework,
+		AgentName:       meta.agentName,
+		ParentAgentName: meta.parentAgentName,
+		Depth:           meta.depth,
+		IsRoot:          &meta.isRoot,
+		IdempotencyKey:  meta.idempotencyKey,
+		Metadata:        meta.metadata,
+	})
 }
 
 // agentCallMetaFromContext retrieves unitCallMeta previously attached to ctx.
@@ -775,7 +837,7 @@ func evalEnvConfig() evals.EnvConfig {
 
 // prepareAgentContext binds the agent name onto ctx and returns a no-op release callback.
 func (a *agentContextRunnable) prepareAgentContext(ctx context.Context, _ contract.EmitFunc) (context.Context, func()) {
-	return WithAgentName(ctx, a.name), func() {}
+	return WithAgentName(ctx, firstNonEmptyStr(a.id, a.name)), func() {}
 }
 
 // FilterAuthorizedMCPTools returns only the MCP tools principal is allowed to invoke on mcpID.

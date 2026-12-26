@@ -74,7 +74,7 @@ from .governance import (
     GovernanceCore,
     PolicyDeniedError,
 )
-from .runtime import RunResult, Runtime, govern
+from .runtime import RunResult, Runtime, govern, run_governed
 from .sidecar import SidecarClient, SidecarError, resolve_sidecar_binary
 
 
@@ -86,7 +86,8 @@ def __getattr__(name: str) -> Any:
         return getattr(_pack_mod, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
-from unit.app import register_provider, configure_app
+from unit.app import register_provider, configure_app, register_factory, run_factory_phase, run_all_factory_phases
+from unit.decisions import BoundJudge, DailyBudget, ChoicePolicy, ThresholdPolicy
 from unit.portable import TokenPolicy, OutputPolicy, SkillSelection, Retry, Compaction, ProviderKind, RuntimeOptions, FeedbackConfig
 
 __all__ = [
@@ -131,9 +132,11 @@ __all__ = [
     "UnitContext",
     "UnitDefinition",
     "build_app_description",
+    "register_factory", "run_factory_phase", "run_all_factory_phases", "BoundJudge", "DailyBudget", "ChoicePolicy", "ThresholdPolicy",
     "configure_app", "register_provider", "TokenPolicy", "OutputPolicy", "SkillSelection", "Retry", "Compaction", "ProviderKind", "RuntimeOptions", "FeedbackConfig",
     "cron",
     "govern",
+    "run_governed",
     "hook",
     "lifecycle",
     "reset_app_registry",

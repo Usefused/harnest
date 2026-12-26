@@ -76,6 +76,10 @@ func isProtectedStateKeyForRuntime(rt *Runtime, key string) bool {
 		return false
 	}
 	trimmed := strings.TrimSpace(key)
+	// Application keys are protected even when no prefix is configured.
+	if slices.Contains(rt.protectedKeys, trimmed) {
+		return true
+	}
 	for _, prefix := range rt.Document.Runtime.Server.ProtectedStatePrefixes {
 		norm := strings.TrimSpace(prefix)
 		// Skip blank entries defensively so they cannot accidentally block every key.
@@ -417,7 +421,73 @@ func (w *wiredCallbacks) MCPCall(ctx context.Context, server, tool string, args 
 	return res.Output, nil
 }
 
-// Resource resolves a resource URI across connected MCP servers or returns an explicit not-found error.
+// Discover projects visible skills and authorized MCP capabilities to unit callers.
+func (w *wiredCallbacks) Discover(ctx context.Context, op string, args map[string]any) (any, error) {
+	rt, err := w.runtime()
+	// Host services are unavailable while assembling the runtime.
+	if err != nil {
+		return nil, err
+	}
+	server, _ := args["server"].(string)
+	// Keep MCP arguments distinct from routing metadata that the caller cannot rewrite.
+	switch op {
+	case "mcp.read_resource":
+		return rt.discoverMCP(ctx, server, "read_resource", map[string]any{"uri": args["uri"]})
+	case "mcp.get_prompt":
+		return rt.discoverMCP(ctx, server, "get_prompt", map[string]any{"name": args["name"], "arguments": args["args"]})
+	}
+	return rt.discoverSkill(ctx, op, args)
+}
+
+// discoverSkill restricts static files to the agent's skill index, including dynamic sources.
+func (r *Runtime) discoverSkill(ctx context.Context, op string, args map[string]any) (any, error) {
+	skills := []contract.SkillDescriptor{}
+	id, _ := args["id"].(string)
+	agent := r.Document.Agents[agentNameFromContext(ctx)]
+	// Slim builds and apps without skills still have a valid empty catalog.
+	if features.Skills && r.Skills != nil {
+		for _, item := range r.Skills.AgentSummaries(ctx, agent.Skills) {
+			skills = append(skills, contract.SkillDescriptor{ID: item.Name, Name: item.Name, Description: item.Description, Resources: item.Resources})
+			// The loader checks path traversal, declared resources and source versions.
+			if op == "skill.load_resource" && item.Name == id {
+				path, _ := args["path"].(string)
+				version, _ := args["version"].(string)
+				resource, err := r.Skills.LoadSkillResource(ctx, id, path, version)
+				return resource.Content, err
+			}
+		}
+	}
+	// A hidden skill and an unknown skill must produce the same error.
+	if op == "skill.list" {
+		return skills, nil
+	}
+	return nil, fmt.Errorf("skill %q not found", id)
+}
+
+// discoverMCP uses the linked client's own capability names, hooks and allowlists.
+func (r *Runtime) discoverMCP(ctx context.Context, server, action string, args map[string]any) (any, error) {
+	client := r.MCPClients[server]
+	agent := agentNameFromContext(ctx)
+	// Reject cross-agent access before contacting the server.
+	if client == nil || mcpCapabilityTools == nil || (agent != "" && !slices.Contains(r.Document.Agents[agent].MCP, server)) {
+		return nil, fmt.Errorf("mcp server %q unavailable", server)
+	}
+	for _, tool := range mcpCapabilityTools(client) {
+		// Each server can override its namespace prefix.
+		if tool.Name != action && !strings.HasSuffix(tool.Name, "_"+action) {
+			continue
+		}
+		result, err := executeMCPCapabilityWithHooks(ctx, r.Hooks, server, client, tool.Name, contract.ToolCallRequest{Name: tool.Name, Input: args})
+		// A policy denial must not be returned as successful tool output.
+		if result.IsErr {
+			return nil, fmt.Errorf("mcp %s: %s", action, result.Error)
+		}
+		return result.Output, err
+	}
+	return nil, fmt.Errorf("mcp capability %q disabled", action)
+}
+
+// Resource resolves an explicitly readable application resource or authorized MCP URI.
 func (w *wiredCallbacks) Resource(ctx context.Context, uri string) (any, error) {
 	if ext, ok := w.custom.(contract.ResourceCallbacks); ok {
 		return ext.Resource(ctx, uri)
@@ -426,16 +496,22 @@ func (w *wiredCallbacks) Resource(ctx context.Context, uri string) (any, error) 
 	if err != nil {
 		return nil, err
 	}
-	// Query connected MCP servers when the optional MCP resource reader is linked.
-	if readMCPResource != nil {
-		for _, client := range rt.MCPClients {
-			if client == nil {
-				continue
-			}
-			contents, err := readMCPResource(ctx, client, uri)
-			if err == nil && contents != nil {
-				return contents, nil
-			}
+	// Managed handles stay private. Only the provider's explicit JSON projection may cross the wire.
+	for _, item := range rt.startedResources {
+		// Native resources without a public read method are intentionally opaque.
+		if reader, ok := item.(interface {
+			ResourceName() string
+			ReadResource(context.Context) (any, error)
+		}); ok && reader.ResourceName() == uri {
+			return reader.ReadResource(ctx)
+		}
+	}
+	// Generic URI reads obey the same capability flags and allowlists as named reads.
+	for server := range rt.MCPClients {
+		out, err := rt.discoverMCP(ctx, server, "read_resource", map[string]any{"uri": uri})
+		// Try the next server only when this one cannot resolve the URI.
+		if err == nil && out != nil {
+			return out, nil
 		}
 	}
 	return nil, fmt.Errorf("resource %q not found", uri)

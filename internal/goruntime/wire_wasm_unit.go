@@ -13,24 +13,9 @@ import (
 	"harnest.dev/harnest/internal/goruntime/wasm"
 )
 
-// init registers the executor and call metadata attacher only in launchers that include this worker.
+// init registers the executor only in launchers that include this worker.
 func init() {
 	unitBuilders["wasm"] = buildWasmToolExecutor
-	unitCallMetaAttachers = append(unitCallMetaAttachers, attachWasmCallMeta)
-}
-
-// attachWasmCallMeta forwards runtime agent call metadata into WASI stdin ctx encoding.
-func attachWasmCallMeta(ctx context.Context, meta unitCallMeta) context.Context {
-	isRoot := meta.isRoot
-	return wasm.WithCallMetadata(ctx, wasm.CallMetadata{
-		Framework:       meta.framework,
-		AgentName:       meta.agentName,
-		ParentAgentName: meta.parentAgentName,
-		Depth:           meta.depth,
-		IsRoot:          &isRoot,
-		IdempotencyKey:  meta.idempotencyKey,
-		Metadata:        meta.metadata,
-	})
 }
 
 // buildWasmToolExecutor compiles a wazero WASM unit executor and registers its closer.

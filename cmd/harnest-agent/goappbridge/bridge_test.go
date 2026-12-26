@@ -188,6 +188,7 @@ func (bridgeReverseCallbacks) PutJournal(context.Context, string, string, any) e
 func TestReverseCallbackHandlerDispatchesHostOps(t *testing.T) {
 	b := &Bridge{callbacks: func() contract.HarnessCallbacks { return bridgeReverseCallbacks{} }}
 	h := b.reverseCallbackHandler("cb-tok")
+	b.activeCalls.Store("first", activeCallback{context.Background(), contract.ToolCallRequest{SessionID: "s1", Principal: contract.Principal{UserID: "u1"}}})
 
 	unauthReq := httptest.NewRequest(http.MethodPost, "/callback", bytes.NewBufferString(`{"op":"state.get"}`))
 	unauthRec := httptest.NewRecorder()
@@ -197,8 +198,8 @@ func TestReverseCallbackHandlerDispatchesHostOps(t *testing.T) {
 		t.Fatalf("expected 401 for missing callback token, got %d", unauthRec.Code)
 	}
 
-	okBody := `{"op":"state.get","session_id":"s1","principal":{"user_id":"u1"}}`
-	okReq := httptest.NewRequest(http.MethodPost, "/callback", bytes.NewBufferString(okBody))
+	okBody := `{"op":"state.get","session_id":"spoof","principal":{"user_id":"u1"}}`
+	okReq := httptest.NewRequest(http.MethodPost, "/callback?id=first", bytes.NewBufferString(okBody))
 	okReq.Header.Set("Authorization", "Bearer cb-tok")
 	okRec := httptest.NewRecorder()
 	h.ServeHTTP(okRec, okReq)
@@ -210,7 +211,7 @@ func TestReverseCallbackHandlerDispatchesHostOps(t *testing.T) {
 	}
 
 	crossBody := `{"op":"state.get","session_id":"s1","args":{"session_id":"s2"}}`
-	crossReq := httptest.NewRequest(http.MethodPost, "/callback", bytes.NewBufferString(crossBody))
+	crossReq := httptest.NewRequest(http.MethodPost, "/callback?id=first", bytes.NewBufferString(crossBody))
 	crossReq.Header.Set("Authorization", "Bearer cb-tok")
 	crossRec := httptest.NewRecorder()
 	h.ServeHTTP(crossRec, crossReq)
@@ -220,5 +221,16 @@ func TestReverseCallbackHandlerDispatchesHostOps(t *testing.T) {
 	// Confirm cross-session access preserves hostops' canonical "forbidden" error kind.
 	if errMap["kind"] != "forbidden" {
 		t.Fatalf("expected forbidden cross-session kind, got %#v", crossReply)
+	}
+}
+
+// TestSDKParityLocalCallbacks keeps standalone Go tools on their own handlers without a host.
+func TestSDKParityLocalCallbacks(t *testing.T) {
+	bridge := &Bridge{}
+	url, token, release := bridge.bindCallback(t.Context(), contract.ToolCallRequest{})
+	defer release()
+	// A query string with no origin still appears to be a callback URL to the SDK.
+	if url != "" || token != "" {
+		t.Error("bridge advertised an unavailable callback")
 	}
 }

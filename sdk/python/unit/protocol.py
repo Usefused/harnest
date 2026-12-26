@@ -318,6 +318,26 @@ class HostClient:
         self._pending.clear()
 
 
+async def invoke_cron_callback(callbacks: dict[str, Any], ctx: UnitContext, data: dict[str, Any]) -> bool | dict[str, Any]:
+    """Dispatch an opaque handle only within the original worker and session."""
+    key = data.get("callback_id")
+    entry = callbacks.get(key)
+    # Unknown handles after restart must never fall through to an ordinary unit.
+    if not entry or not ctx.invocation_id.startswith("cron_task_"):
+        return False
+    session, user, fn = entry
+    # A handle alone grants no access to a different session.
+    if (ctx.session_id, ctx.principal) != (session, user):
+        return False
+    # Reclaim captures without invoking the callback when a job stops.
+    if data.get("release"):
+        callbacks.pop(key, None)
+        return True
+    output = await _call_maybe_async(fn, ctx, data.get("arguments", {}))
+    # Scheduled runs acknowledge liveness without returning callback data.
+    return {"output": output} if data.get("return_output") else True
+
+
 class Dispatcher:
     """Route decoded protocol v1 requests to registered Python units."""
 
@@ -401,23 +421,8 @@ class Dispatcher:
         return {"v": PROTOCOL_VERSION, "id": req_id, "describe": {"units": descriptors}}
 
     async def _cron_callback(self, ctx: UnitContext, data: dict[str, Any]) -> bool | dict[str, Any]:
-        """Dispatch an opaque handle only within the original worker and session."""
-        key = data.get("callback_id")
-        entry = self._cron_callbacks.get(key)
-        # Unknown handles after restart must never fall through to an ordinary unit.
-        if not entry or not ctx.invocation_id.startswith("cron_task_"):
-            return False
-        session, user, fn = entry
-        # A handle alone grants no access to a different session.
-        if (ctx.session_id, ctx.principal) != (session, user):
-            return False
-        # Reclaim captures without invoking the callback when a job stops.
-        if data.get("release"):
-            self._cron_callbacks.pop(key, None)
-            return True
-        output = await _call_maybe_async(fn, ctx, data.get("arguments", {}))
-        # Scheduled runs acknowledge liveness without returning callback data.
-        return {"output": output} if data.get("return_output") else True
+        """Resolve private scheduled callbacks in this worker's own registry."""
+        return await invoke_cron_callback(self._cron_callbacks, ctx, data)
 
     async def _execute(
         self,

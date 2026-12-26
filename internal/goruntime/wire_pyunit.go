@@ -12,24 +12,9 @@ import (
 	"harnest.dev/harnest/internal/goruntime/pyunit"
 )
 
-// init registers the executor and call metadata attacher only in launchers that include this worker.
+// init registers the executor only in launchers that include this worker.
 func init() {
 	unitBuilders["python_unit"] = buildPythonUnitExecutor
-	unitCallMetaAttachers = append(unitCallMetaAttachers, attachPyUnitCallMeta)
-}
-
-// attachPyUnitCallMeta forwards runtime agent call metadata into pyunit wire ctx encoding.
-func attachPyUnitCallMeta(ctx context.Context, meta unitCallMeta) context.Context {
-	isRoot := meta.isRoot
-	return pyunit.WithCallMetadata(ctx, pyunit.CallMetadata{
-		Framework:       meta.framework,
-		AgentName:       meta.agentName,
-		ParentAgentName: meta.parentAgentName,
-		Depth:           meta.depth,
-		IsRoot:          &isRoot,
-		IdempotencyKey:  meta.idempotencyKey,
-		Metadata:        meta.metadata,
-	})
 }
 
 // buildPythonUnitExecutor constructs a supervised Python unit executor and registers its closer.

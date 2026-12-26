@@ -1,11 +1,11 @@
 // Embedded native Harnest Loop Runtime executing Go goruntime inside `harnest sidecar` with live JS/TS closures.
 
 import { buildNodeAppWorker } from "./app.js";
-import { describe, Ctx, HostError, Suspension } from "./protocol.js";
+import { describe, Ctx, HostError, Suspension, invokeCronCallback } from "./protocol.js";
 import { SidecarClient } from "./sidecar.js";
 
 /** Build a full Ctx bound to loop.host_call so embedded closures access state, memory, journal, credentials, and requestApproval. */
-function makeEmbeddedCtx(client, unitName, unit, meta = {}) {
+function makeEmbeddedCtx(client, unitName, unit, registry, meta = {}) {
   const runId = String(meta.run_id || "");
   const callId = String(meta.call_id || "");
   const sessionId = String(meta.session_id || "");
@@ -37,13 +37,20 @@ function makeEmbeddedCtx(client, unitName, unit, meta = {}) {
         invocation_id: runId,
         call_id: callId,
         session_id: sessionId,
-        framework: "harnest",
+        framework: meta.framework || "harnest",
+        agent_name: meta.agent_name,
+        parent_agent_name: meta.parent_agent_name,
+        depth: meta.depth,
+        is_root: meta.is_root,
+        idempotency_key: meta.idempotency_key,
+        metadata: meta.metadata,
         principal: meta.principal,
       },
     },
     unit,
     unitName,
     host,
+    registry,
   );
 }
 
@@ -56,8 +63,11 @@ function wrapSuspended(susp) {
 
 /** Runs a native Harnest agent() or graph() inside `harnest sidecar` while keeping JS/TS closures live. */
 export class Runtime {
+  /** Retain explicitly supplied tasks and crons alongside the app's inline units. */
   constructor(appRoot, options = {}) {
+    this.units = Object.entries(options.units ?? {});
     this.appRoot = appRoot;
+    this.workspace = { directory: options.workspace ?? "", editable: options.editable ?? false };
     this.client = new SidecarClient({
       pack: options.pack,
       binary: options.binary,
@@ -69,6 +79,15 @@ export class Runtime {
     this.initialized = false;
   }
 
+  /** Construct a host for a trusted compiled directory without importing ambient units. */
+  static fromBundle(directory, options = {}) {
+    // Compiled workers must remain the only registration source.
+    if (!directory || Object.keys(options.units ?? {}).length) throw new TypeError("a bundle needs a directory and its own units");
+    const runtime = new Runtime(null, options);
+    runtime.bundle = directory;
+    return runtime;
+  }
+
   /** Construct and immediately initialize an embedded Runtime instance. */
   static async start(appRoot, options = {}) {
     const rt = new Runtime(appRoot, options);
@@ -76,19 +95,31 @@ export class Runtime {
     return rt;
   }
 
-  /** Spawn the sidecar and initialize the embedded loop with app IR and in-memory unit descriptors. */
-  async start() {
-    if (this.initialized) return {};
+  /** Describe only the live root and its registered handlers. */
+  _describeLive() {
     const worker = buildNodeAppWorker([], this.appRoot);
     this.handlers = new Map(worker.units);
+    for (const [name, definition] of this.units) {
+      // Never let a supplemental task replace another handler or invent an unnamed unit.
+      if (!name || this.handlers.has(name)) throw new TypeError("missing or duplicate embedded unit " + name);
+      this.handlers.set(name, definition);
+    }
     const result = describe(this.handlers, "embedded");
     // Reject invalid declarations before opening a sidecar.
     if (result.failed) throw new TypeError(result.failed.message);
     const app = typeof worker.appDescription === "function" ? worker.appDescription() : null;
+    return { app, units: result.describe.units };
+  }
+
+  /** Initialize one sidecar from either a live app or a compiled directory. */
+  async start() {
+    // A running host keeps its existing workers and stores.
+    if (this.initialized) return {};
+    const params = this.bundle ? { bundle: this.bundle } : this._describeLive();
     await this.client.start();
     let hello;
     try {
-      hello = await this.client.request("loop.init", { app, units: result.describe.units });
+      hello = await this.client.request("loop.init", { ...params, workspace: this.workspace });
     } catch (error) {
       // An invalid IR must not leave the sidecar running.
       await this.client.close();
@@ -98,13 +129,47 @@ export class Runtime {
     return hello || {};
   }
 
+  /** Serve this runtime's HTTP routes until close and return the bound base URL. */
+  async serve({ host = "127.0.0.1", port = 0, allowRemote = false } = {}) {
+    await this.start();
+    return this.client.request("loop.serve", { host, port, allow_remote: allowRemote });
+  }
+
+  /** Replay one EvalSet under the host identity and return a structured report. */
+  async evaluate(set, { userId = "", config = {} } = {}) {
+    await this.start();
+    return this.client.request("loop.evaluate", { set, user_id: userId, config });
+  }
+
+  /** Stream CLI-compatible output to a synchronous line writer. */
+  async runTo(input, write, { format = "text", ...options } = {}) {
+    // Fail before any tools run if the caller cannot consume the selected format.
+    if (typeof write !== "function" || !["text", "json", "ndjson"].includes(format)) throw new TypeError("invalid output writer or format");
+    let failure;
+    /** Preserve write errors without interrupting the shared protocol reader. */
+    const onEvent = event => {
+      // Do not append output after a failed write.
+      if (!failure) {
+        try { write(event.data.line); } catch (error) { failure = error; }
+      }
+    };
+    await this._run(input, { ...options, onEvent }, format);
+    // Surface sink errors to the owner of this run only.
+    if (failure) throw failure;
+  }
+
   /** Execute one embedded Harnest Loop turn and return the terminal RunResult object. */
   async run(input, options = {}) {
+    return this._run(input, options);
+  }
+
+  /** Share all identity and session handling between structured and formatted calls. */
+  async _run(input, options, format) {
     await this.start();
     return this.client.request(
       "loop.run",
       {
-        input,
+        input, format,
         state: options.state,
         metadata: options.metadata,
         principal: { user_id: options.userId ?? options.user_id ?? "", claims: options.claims },
@@ -177,6 +242,7 @@ export class Runtime {
       if (this.initialized) await this.client.request("loop.close", {});
     } finally {
       this.initialized = false;
+      this.handlers = new Map();
       await this.client.close();
     }
   }
@@ -189,11 +255,15 @@ export class Runtime {
   /** Dispatch one reverse `unit.invoke` or `unit.resume` call back into the live JS/TS unit closure. */
   async _handleReverseCall(call) {
     const unitName = String(call.unit || "");
-    const unit = this.handlers.get(unitName);
+    let unit = this.handlers.get(unitName);
+    // Dispatch scheduler handles privately using the compiled worker's owner checks.
+    if (unitName === "__harnest_cron_callback__" && call.op === "unit.invoke") {
+      unit = { run: (ctx, data) => invokeCronCallback(this.handlers, ctx, data) };
+    }
     if (!unit) {
       return { ok: false, error: { message: `unknown embedded unit ${unitName}` } };
     }
-    const ctx = makeEmbeddedCtx(this.client, unitName, unit, call.context || {});
+    const ctx = makeEmbeddedCtx(this.client, unitName, unit, this.handlers, call.context || {});
     const rawInput = call.input && typeof call.input === "object" ? call.input : {};
     try {
       let output;

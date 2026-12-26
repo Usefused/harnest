@@ -12,15 +12,18 @@ function svg(tag, attributes = {}, text = "") {
   node.textContent = text; return node;
 }
 
-/** Resolve the project root node without hardcoding a Python entrypoint. */
+const agentRoots = ["agent.go", "agent.py", "agent.ts", "agent.js", "agent.mts", "agent.mjs"];
+
+/** Resolve the compiler entry module even before Studio returns ownership metadata. */
 export function projectRoot(project) {
-  if(project?.root) return project.root;
-  return project?.files?.includes("agent.go") ? "agent.go" : "config.yaml";
+  return project?.root || agentRoots.find(name => project?.files?.includes(name)) || "config.yaml";
 }
 
 /** Classify authored paths without pretending every folder defines execution order. */
 export function kindOf(path) {
-  const core = {"agent.go":"agent", "instructions.md":"instructions", "config.yaml":"config", "agent-card.yaml":"card", "go.mod":"dependencies"};
+  // Root modules must all appear as the owning agent on the canvas.
+  if (agentRoots.includes(path)) return "agent";
+  const core = { "instructions.md":"instructions", "config.yaml":"config", "agent-card.yaml":"card", "go.mod":"dependencies"};
   const groups = {tools:"tool", subagents:"subagent", tasks:"task", hooks:"hook", mcp:"mcp", skills:"skill", "agent-plugins":"plugin", extensions:"extension", sandbox:"sandbox", cron:"cron", lifecycle:"lifecycle", models:"model", lib:"library", tests:"test"};
   if (path.startsWith("tests/evals/")) return "eval";
   return core[path] || groups[path.split("/")[0]] || "source";

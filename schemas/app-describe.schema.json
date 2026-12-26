@@ -2372,6 +2372,45 @@
             }
           }
         },
+        "decisions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "predicate",
+                  "choice",
+                  "score"
+                ]
+              },
+              "prompt": {
+                "type": "string",
+                "minLength": 1
+              },
+              "choices": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "min_score": {
+                "type": "number"
+              },
+              "max_score": {
+                "type": "number"
+              },
+              "threshold": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "kind",
+              "prompt"
+            ],
+            "additionalProperties": false
+          }
+        },
         "bindings": {
           "type": "object",
           "additionalProperties": {
@@ -2402,7 +2441,11 @@
                   "tokenCounter",
                   "tokenObserver",
                   "toolSelector",
-                  "requestTransform"
+                  "requestTransform",
+                  "tokenScope",
+                  "interaction",
+                  "onlineEvaluator",
+                  "evalExporter"
                 ]
               },
               "name": {

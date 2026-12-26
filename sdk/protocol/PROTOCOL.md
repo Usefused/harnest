@@ -129,6 +129,8 @@ only valid until the unit sends its final response.
 | `tool.call` | `name`, `input` (object) | The tool's result. Any of the agent's root tools, in any language; approvals apply |
 | `sandbox.run` | `name`, `code`, `files` (list of `{name, content_base64, mime_type}`) | `{status, exit_code, stdout, stderr, files}` from one of the agent's sandboxes |
 | `storage.call` | `name`, `method`, `args` (object) | The result of calling the public method on one of the agent's custom stores, with `args` as keyword arguments |
+| `session.lease` | `action` and a `data` object for writes | Current owner’s detached `{id, state, server_state}`. Actions are `snapshot`, `patch_state`, `replace_state`, `replace_application_data`, `patch_server_state` and `replace_server_state`. |
+| `subagent.call` | `action`, `name` and optional `timeout_seconds` on start, then `handle` | `start` returns a turn-local handle for a declared child. `run` takes `input` and optional `state`, `resume` takes `payload` and optional `state`, and `close` releases the handle. |
 | `state.get` | `{}` | Public session state snapshot map |
 | `state.set` | `key`, `value` | `{"saved": true}` after writing one public session state key |
 | `state.update` | `updates` (object) | `{"saved": true}` after merging multiple public session state entries |
@@ -201,6 +203,12 @@ enforce from `deadline_ms`. In serve mode a waiting call does not hold one of
 the `maxConcurrency` slots. Only framework control flow that unwinds the
 outer tool (a durable framework interrupt) abandons the call: Harnest replies
 `cancelled`, and the framework runs the tool again when it resumes.
+
+### Embedded entry points
+
+An embedding host can supply live units or load a trusted compiled directory with `embedded.StartBundle`, `Runtime.from_bundle` or `Runtime.fromBundle`. The bundle keeps its own registrations and governance. Standalone Python tasks use `units=[task]`. Node uses `{units: {task}}`. The Go registry owns its tasks directly.
+
+`loop.serve` starts a listener for the same runtime until `loop.close`. The default is `127.0.0.1` on an ephemeral port. Remote binds require explicit permission. An explicit `workspace` enables local authoring and connector routes, with writes requiring `editable`. A host must keep its event loop available for reverse calls while waiting for HTTP responses.
 
 ## Lifecycle steps
 
@@ -344,6 +352,10 @@ Use external storage for state that must survive a worker restart or cross proce
 | `modelLifecycle` | Model ID | `model.before` and `model.after` may return a replacement request or result. `model.error` and `model.close` are notifications. |
 | `tokenCounter`, `tokenObserver` | Agent ID | `token.count` returns `{tokens, estimated?}`. `token.observe` receives an accounting report. |
 | `toolSelector`, `requestTransform` | Agent ID | `token.select` returns a list of tool schemas. `token.transform` returns `{messages?, tools?}`. |
+| `tokenScope` | Agent ID | `token.scope` receives `run_id`, `session_id` and `user_id`. Return per-call token policy fields in snake case, such as `max_model_calls`. |
+| `interaction` | `default` | `approval.request` returns `{approved, reason?}`. `client_tool.request` returns `{output}` or `{is_error, error}`. |
+| `onlineEvaluator` | `default` | `eval.score` receives a leased, redacted evaluation assignment and returns a map of scores. Failed attempts are retried up to twice. |
+| `evalExporter` | `default` | `eval.export` receives a committed evaluation event with a redacted payload. |
 | `sessionStore` | `default` | `store.session.get`, `put`, `list`, `delete`, `get_journal`, `put_journal`. Reads must see a completed write immediately. |
 | `assetStore`, `memoryStore` | `default` | `store.asset.*` and `store.memory.*` provide get, put and delete. Memory also supports search. |
 | `durabilityStore`, `durabilityCodec` | `default` | `store.durability.*` handles run statuses, waits, leases and A2A tasks. Built-in stores call `encode` and `decode` with `{value}` and `{data}` respectively. Binary data uses base64. |
@@ -353,7 +365,7 @@ Use external storage for state that must survive a worker restart or cross proce
 | `sandboxProvider` | Sandbox name | `sandbox.run` returns status, exit code, output and files. |
 | `spanExporter` | `default` | `telemetry.export` receives `{spans}` and `telemetry.shutdown` flushes the exporter. |
 | `httpRoute` | HTTP pattern | `http.request` takes `{method, url, headers, body}` and returns `{status, headers?, body?}`. Bodies are base64. Header values are arrays of strings. |
-| `resource` | Resource name | `resource.start` and `resource.close` follow runtime ownership. |
+| `resource` | Resource name | `resource.start` and `resource.close` follow runtime ownership. `resource.get` returns the provider’s explicit JSON projection. |
 
 The [store adapters](../../cmd/harnest-agent/goappbridge/stores.go) and
 [service adapters](../../cmd/harnest-agent/goappbridge/proxies.go) define the

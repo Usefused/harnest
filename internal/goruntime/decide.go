@@ -54,6 +54,25 @@ func (r *Runtime) decide(ctx context.Context, input any, questions []contract.De
 	return answers, nil
 }
 
+// registerDecisions validates templates with the same rules as ad hoc questions.
+func (r *Runtime) registerDecisions() error {
+	for name, t := range r.Document.Runtime.Decisions {
+		// Reject empty or ambiguous names and recursive name-only definitions.
+		if strings.TrimSpace(name) != name || strings.TrimSpace(t.Prompt) == "" {
+			return fmt.Errorf("invalid named decision %q", name)
+		}
+		q := contract.DecisionRequest{Name: name, Prompt: t.Prompt, Kind: contract.DecisionKind(t.Kind), Choices: t.Choices, MinScore: t.MinScore, MaxScore: t.MaxScore, Threshold: t.Threshold}
+		// Score ranges and allowed choices are validated before registration.
+		if err := decisions.CheckQuestions([]contract.DecisionRequest{q}); err != nil {
+			return err
+		}
+		if err := r.Decisions.Register(name, q); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // registeredDecisions answers the questions that only have a name, which stands for a decision that the host application
 // registered. It returns the others.
 func (r *Runtime) registeredDecisions(ctx context.Context, input any, questions []contract.DecisionRequest) (map[string]contract.DecisionResult, []contract.DecisionRequest, error) {

@@ -54,7 +54,7 @@ function fusedSettings(host,api,connection,project,applied) {
 function destination(form,project){
   const rootId=projectRoot(project);
   const resource=field(form,'Resource name','fused',{required:true,pattern:'[a-z][a-z0-9_]{0,62}'});
-  const candidates=[rootId,...project.files.filter(path=>/^subagents\/[^/]+\/(config\.yaml|agent\.go|instructions\.md)$/.test(path)||/^subagents\/[^/]+\.yaml$/.test(path))];
+  const candidates=[rootId,...project.files.filter(path=>/^subagents\/[^/]+\/(config\.yaml|agent\.(go|py|ts|js|mts|mjs)|instructions\.md)$/.test(path)||/^subagents\/[^/]+\.yaml$/.test(path))];
   const unique=[...new Set(candidates)];
   const owner=select(form,'Agent owner',unique.map(path=>[path,path]),rootId);
   return ()=>({project:project.id,resource:resource.value,owner:owner.value});

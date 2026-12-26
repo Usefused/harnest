@@ -1,4 +1,4 @@
-// Package agentir generates Go structs and TypeScript interfaces from IR JSON Schema dataModels.
+// Package agentir generates Go structs, Python model types and TypeScript interfaces from IR JSON Schema dataModels.
 package agentir
 
 import (
@@ -19,7 +19,7 @@ var goInitialisms = map[string]string{
 	"uuid": "UUID",
 }
 
-// GenerateModels writes Go structs (models.go) and TypeScript interfaces (models.ts) into outDir.
+// GenerateModels emits the three SDK model modules from the same IR schemas.
 func GenerateModels(dataModels map[string]map[string]any, outDir string) error {
 	// Skip directory creation and output files when no data models are declared.
 	if len(dataModels) == 0 {
@@ -41,6 +41,10 @@ func GenerateModels(dataModels map[string]map[string]any, outDir string) error {
 	}
 	if err := os.WriteFile(filepath.Join(outDir, "models.ts"), []byte(tsSrc), 0o644); err != nil {
 		return fmt.Errorf("write models.ts: %w", err)
+	}
+	// Keep Python output beside Go and TypeScript.
+	if err := os.WriteFile(filepath.Join(outDir, "models.py"), []byte(GeneratePythonModels(dataModels)), 0o644); err != nil {
+		return fmt.Errorf("write models.py: %w", err)
 	}
 	return nil
 }

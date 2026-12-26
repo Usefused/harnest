@@ -129,6 +129,12 @@ func (p *unitProvider) bindTokens(o *goruntime.BuildOptions) {
 	}
 	policy := o.TokenCallbacks[p.Name]
 	switch p.Kind {
+	// A token scope supplies a patch for this run only, retaining static provider callbacks.
+	case "tokenScope":
+		if o.TokenScopes == nil {
+			o.TokenScopes = map[string]goruntime.TokenScope{}
+		}
+		o.TokenScopes[p.Name] = p.scope
 	case "tokenCounter":
 		policy.CountTokens = p.count
 	case "tokenObserver":
@@ -167,4 +173,9 @@ func (p *unitProvider) transform(ctx context.Context, m []contract.Message, t []
 	}{m, t}
 	err := p.invoke(ctx, "token.transform", map[string]any{"messages": m, "tools": t}, &out, nil)
 	return out.Messages, out.Tools, err
+}
+
+// scope passes trusted identity fields to the provider and decodes only token policy fields.
+func (p *unitProvider) scope(ctx context.Context, run, session, user string, policy *contract.TokenPolicy) error {
+	return p.invoke(ctx, "token.scope", map[string]any{"run_id": run, "session_id": session, "user_id": user}, policy, nil)
 }

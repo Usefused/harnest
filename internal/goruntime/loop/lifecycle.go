@@ -253,8 +253,19 @@ func contextLimit(cfg Config, maxTokens int) int {
 	return compactionCharBudget(cfg, maxTokens)
 }
 
+type evaluationKey struct{}
+
+// WithOfflineEvaluation keeps test cases out of live learning and score pipelines.
+func WithOfflineEvaluation(ctx context.Context) context.Context {
+	return context.WithValue(ctx, evaluationKey{}, true)
+}
+
 // finishRun hands a saved run to background work, by reference only.
 func (a *Agent) finishRun(ctx context.Context, st *turnState) {
+	// Embedded evaluations share the runtime with live requests and must stay isolated.
+	if ctx.Value(evaluationKey{}) == true {
+		return
+	}
 	// Without a stored session there is nothing that a later job could read.
 	if a.cfg.Lifecycle.Finished == nil || a.cfg.Store == nil || st.sessionID == "" || st.savedMessages == 0 {
 		return

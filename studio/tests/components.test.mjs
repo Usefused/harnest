@@ -60,3 +60,13 @@ test('evaluation choices come from CLI metadata and storage starts with explicit
   assert.deepEqual(read(),{provider:'memory'});
   controls(storage)[0].value='postgres';assert.deepEqual(read(),{provider:'postgres'});
 });
+
+// Match the default scaffold to the SDK, including explicit overrides.
+test("unit forms preserve the project language and allow mixed units",()=>{
+  for(const lang of ["go","py","ts"]) {
+    const form=new Element("form"), read=runtimeFields("tool",form,["agent."+lang]);
+    assert.equal(read().lang,lang);
+    controls(form)[0].value="js";
+    assert.equal(read().lang,"js");
+  }
+});

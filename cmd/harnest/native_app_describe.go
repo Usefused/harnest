@@ -19,12 +19,12 @@ import (
 	unitpy "harnest.dev/harnest/sdk/python/unit"
 )
 
-// extractPythonUnitAndHarnestSDK writes sdk/python/unit plus the native-only sdk/python/harnest package (omitting adk/langgraph shims).
+// extractPythonUnitAndHarnestSDK keeps lazy governance adapters available to mixed-language units.
 func extractPythonUnitAndHarnestSDK(sdkPythonRoot string) error {
 	if err := unitpy.ExtractTo(filepath.Join(sdkPythonRoot, "unit")); err != nil {
 		return err
 	}
-	return harnestpy.ExtractNativeOnlyTo(filepath.Join(sdkPythonRoot, "harnest"))
+	return harnestpy.ExtractAllTo(filepath.Join(sdkPythonRoot, "harnest"))
 }
 
 // hasPythonAppOrLifecycle reports whether the bundle defines a Python root entrypoint or lifecycle/*.py hooks.

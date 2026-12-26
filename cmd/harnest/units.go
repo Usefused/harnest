@@ -53,7 +53,7 @@ func syncNativeUnitSDKs(bundle engine.Bundle, command *cobra.Command) error {
 	if err := extractPythonUnitAndHarnestSDK(filepath.Join(sdkRoot, "python")); err != nil {
 		return fmt.Errorf("sync Python unit SDK: %w", err)
 	}
-	// Emit typed Go and TypeScript model bindings when the declarative bundle declares dataModels.
+	// Emit typed Go, Python and TypeScript model bindings when the declarative bundle declares dataModels.
 	if err := emitNativeDataModels(bundle, filepath.Join(sdkRoot, "models")); err != nil {
 		return err
 	}
@@ -61,7 +61,7 @@ func syncNativeUnitSDKs(bundle engine.Bundle, command *cobra.Command) error {
 	return nil
 }
 
-// emitNativeDataModels loads declarative IR dataModels and generates Go/TS bindings when present.
+// emitNativeDataModels loads declarative IR dataModels and generates Go/Python/TS bindings when present.
 func emitNativeDataModels(bundle engine.Bundle, outDir string) error {
 	// Skip declarative bundle discovery when instructions.md is absent (e.g. inline agent.go only).
 	if !fileExists(filepath.Join(bundle.Directory, "instructions.md")) {

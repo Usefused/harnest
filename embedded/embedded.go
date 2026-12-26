@@ -1,4 +1,4 @@
-// Package embedded boots Go-authored Harnest Loop applications directly in-process with zero subprocesses or TCP ports.
+// Package embedded hosts live Go agents and compiled Harnest bundles with optional HTTP serving.
 package embedded
 
 import (
@@ -17,8 +17,10 @@ import (
 	"github.com/usefused/harnest/sdk/go/harnest"
 	"harnest.dev/harnest/cmd/harnest-agent/goappbridge"
 	"harnest.dev/harnest/internal/agentir"
+	"harnest.dev/harnest/internal/embeddedapp"
 	"harnest.dev/harnest/internal/goruntime"
 	"harnest.dev/harnest/internal/goruntime/contract"
+	"harnest.dev/harnest/internal/goruntime/evals"
 	"harnest.dev/harnest/internal/governance"
 )
 
@@ -29,8 +31,12 @@ const (
 	defaultAgentName      = "embedded-agent"
 )
 
+// Workspace enables the local Playground, project authoring and connector tools.
+type Workspace = embeddedapp.Workspace
+
 // Options configures an in-process embedded Harnest Loop runtime.
 type Options struct {
+	Workspace              Workspace
 	Registry               *harnest.Registry
 	Name                   string
 	BaseDir                string
@@ -49,7 +55,7 @@ type RunRequest struct {
 	RunID     string
 	SessionID string
 	UserID    string
-	Input     string
+	Input     any
 	State     map[string]any
 	Metadata  map[string]any
 }
@@ -66,6 +72,39 @@ type ResumeRequest struct {
 	Approved       *bool
 }
 
+// SuspendInfo describes the wait and continuation returned to a direct caller.
+type SuspendInfo = contract.SuspendInfo
+
+// ListenOptions configures an optional listener on an ephemeral loopback port by default.
+type ListenOptions = goruntime.ListenOptions
+
+// Serve starts the same handler used by Handler and returns its base URL.
+func (r *Runtime) Serve(opts ListenOptions) (string, error) {
+	// A failed startup cannot serve a partially constructed app.
+	if r == nil || r.wired == nil {
+		return "", errors.New("embedded agent runtime is not initialized")
+	}
+	return r.wired.Serve(opts, r.Handler())
+}
+
+// Evaluation contains EvalSet JSON, optional metric settings and the trusted user ID.
+type Evaluation = goruntime.Evaluation
+
+// EvaluationConfig configures business or strict matching and metric thresholds.
+type EvaluationConfig = evals.TestConfig
+
+// EvaluationResult is the same structured report produced by the project test runner.
+type EvaluationResult = evals.EvalRunResult
+
+// Evaluate replays an offline suite using the same models, tools and judges as this application.
+func (r *Runtime) Evaluate(ctx context.Context, req Evaluation) (EvaluationResult, error) {
+	// Refuse a partially initialized host.
+	if r == nil || r.wired == nil {
+		return EvaluationResult{}, errors.New("embedded agent runtime is not initialized")
+	}
+	return r.wired.Evaluate(ctx, req)
+}
+
 // RunResult holds the terminal outcome returned by direct Run or Resume calls.
 type RunResult struct {
 	RunID        string
@@ -75,6 +114,10 @@ type RunResult struct {
 	Output       any
 	ErrorCode    string
 	ErrorMessage string
+	Suspend      *SuspendInfo
+	StateDelta   map[string]any
+	Metadata     map[string]any
+	Retryable    bool
 }
 
 // StreamEvent carries incremental streaming events emitted during Run or Resume.
@@ -97,6 +140,41 @@ func NewHandlerRoundTripper(h http.Handler) http.RoundTripper {
 	return goappbridge.NewHandlerRoundTripper(h)
 }
 
+// buildOptions applies the same request limits to live roots and compiled bundles.
+func (o Options) buildOptions() (goruntime.BuildOptions, error) {
+	opts := goruntime.BuildOptions{MaxConcurrency: o.MaxConcurrency, EmbeddedIdentity: true, MaxBodyBytes: o.MaxBodyBytes, RequestTimeout: o.RequestTimeout, Logger: o.Logger, HTTPClient: o.HTTPClient, StateDir: o.BaseDir}
+	err := o.Workspace.Configure(&opts)
+	return opts, err
+}
+
+// StartBundle embeds the trusted output of harnest compile with its own worker and pack declarations.
+func StartBundle(ctx context.Context, dir string, options Options) (*Runtime, error) {
+	opts := normalizeOptions(options)
+	// A bundle already owns its registry and pack policy. Never silently replace either.
+	if len(opts.Packs) > 0 || opts.Registry != nil {
+		return nil, errors.New("compile packs and registrations into the bundle")
+	}
+	build, err := opts.buildOptions()
+	if err != nil {
+		return nil, err
+	}
+	wired, err := embeddedapp.OpenBundle(ctx, dir, build)
+	// Never publish an incomplete runtime to the caller.
+	if err != nil {
+		return nil, err
+	}
+	return &Runtime{wired: wired, handler: wrapEmbeddedHandler(wired.Handler, opts.RequestTimeout, opts.MaxBodyBytes)}, nil
+}
+
+// registry honors an explicitly isolated registry before consulting package defaults.
+func (o Options) registry() *harnest.Registry {
+	// A supplied registry must never inherit global registrations.
+	if o.Registry != nil {
+		return o.Registry
+	}
+	return harnest.DefaultRegistry()
+}
+
 // Start initializes root inside an isolated or default harnest.Registry and returns a live in-process Runtime.
 func Start(ctx context.Context, root any, opts Options) (*Runtime, error) {
 	// Refuse nil root agents or graphs before starting managed resources.
@@ -104,16 +182,17 @@ func Start(ctx context.Context, root any, opts Options) (*Runtime, error) {
 		return nil, errors.New("embedded agent root must not be nil")
 	}
 	norm := normalizeOptions(opts)
+	build, err := norm.buildOptions()
+	// Validate the workspace before creating workers or staging packs.
+	if err != nil {
+		return nil, err
+	}
 	composed, artifactDir, packStageDir, err := prepareEmbeddedPacks(norm)
 	// Fail fast on invalid or conflicting governance packs before starting user resources.
 	if err != nil {
 		return nil, err
 	}
-	reg := norm.Registry
-	// Default to Harnest's package registry when callers do not supply an isolated registry.
-	if reg == nil {
-		reg = harnest.DefaultRegistry()
-	}
+	reg := norm.registry()
 	starter := func(startCtx context.Context, cbTransport http.RoundTripper) (http.Handler, json.RawMessage, json.RawMessage, func(context.Context) error, error) {
 		handler, manifest, cleanup, err := reg.StartInProcess(startCtx, root, cbTransport)
 		// Surface registry startup or manifest validation errors directly.
@@ -144,13 +223,7 @@ func Start(ctx context.Context, root any, opts Options) (*Runtime, error) {
 			}
 			return nil
 		},
-		goruntime.BuildOptions{
-			MaxConcurrency: norm.MaxConcurrency, EmbeddedIdentity: true,
-			MaxBodyBytes:   norm.MaxBodyBytes,
-			RequestTimeout: norm.RequestTimeout,
-			Logger:         norm.Logger,
-			HTTPClient:     norm.HTTPClient,
-		},
+		build,
 	)
 	// Abort cleanly and discard any temporary pack staging directory when runtime assembly fails.
 	if err != nil {
@@ -261,20 +334,34 @@ func (r *Runtime) ToolNames() []string {
 	return names
 }
 
+// RunTo writes text, JSON or streamed NDJSON in the same format as harnest run.
+func (r *Runtime) RunTo(ctx context.Context, req RunRequest, format string, out io.Writer) error {
+	// Reject a missing output sink before executing any agent work.
+	if r == nil || r.wired == nil || out == nil {
+		return errors.New("RunTo requires an initialized agent and writer")
+	}
+	_, err := r.wired.RunFormatted(ctx, req.internal(), format, func(line string) error {
+		_, err := io.WriteString(out, line)
+		return err
+	})
+	return err
+}
+
+// internal passes host identity and structured inputs verbatim to both run paths.
+func (req RunRequest) internal() contract.RunRequest {
+	return contract.RunRequest{RunID: req.RunID, SessionID: req.SessionID, Input: req.Input, State: req.State, Metadata: req.Metadata,
+		Principal: contract.Principal{UserID: req.UserID, Claims: req.Claims}}
+}
+
 // Run invokes the embedded runtime entrypoint directly in-process without HTTP framing.
 func (r *Runtime) Run(ctx context.Context, req RunRequest, emit func(StreamEvent)) (RunResult, error) {
 	// Reject calls against nil or uninitialized runtimes.
 	if r == nil || r.wired == nil || r.wired.Entrypoint == nil {
 		return RunResult{}, errors.New("embedded agent runtime is not initialized")
 	}
-	res, err := r.wired.Entrypoint.Run(ctx, contract.RunRequest{
-		RunID:     req.RunID,
-		SessionID: req.SessionID,
-		Input:     req.Input,
-		State:     req.State,
-		Metadata:  req.Metadata,
-		Principal: contract.Principal{UserID: req.UserID, Claims: req.Claims},
-	}, wrapEmitter(emit))
+	stream := wrapEmitter(emit)
+	ctx = goruntime.WithTurnEvents(ctx, stream)
+	res, err := r.wired.Entrypoint.Run(ctx, req.internal(), stream)
 	if err != nil {
 		return RunResult{}, err
 	}
@@ -286,6 +373,7 @@ func (r *Runtime) Run(ctx context.Context, req RunRequest, emit func(StreamEvent
 		Output:       res.Output,
 		ErrorCode:    res.ErrorCode,
 		ErrorMessage: res.ErrorMessage,
+		Suspend:      res.Suspend, StateDelta: res.StateDelta, Metadata: res.Metadata, Retryable: res.Retryable,
 	}, nil
 }
 
@@ -304,6 +392,8 @@ func (r *Runtime) Resume(ctx context.Context, req ResumeRequest, emit func(Strea
 	} else if req.ToolOutput != nil {
 		payload["output"] = req.ToolOutput
 	}
+	stream := wrapEmitter(emit)
+	ctx = goruntime.WithTurnEvents(ctx, stream)
 	res, err := r.wired.Entrypoint.Resume(ctx, contract.ResumeRequest{
 		RunID:          req.RunID,
 		SessionID:      req.SessionID,
@@ -312,7 +402,7 @@ func (r *Runtime) Resume(ctx context.Context, req ResumeRequest, emit func(Strea
 		Reason:         reason,
 		Payload:        payload,
 		Principal:      contract.Principal{UserID: req.UserID, Claims: req.Claims},
-	}, wrapEmitter(emit))
+	}, stream)
 	if err != nil {
 		return RunResult{}, err
 	}
@@ -324,6 +414,7 @@ func (r *Runtime) Resume(ctx context.Context, req ResumeRequest, emit func(Strea
 		Output:       res.Output,
 		ErrorCode:    res.ErrorCode,
 		ErrorMessage: res.ErrorMessage,
+		Suspend:      res.Suspend, StateDelta: res.StateDelta, Metadata: res.Metadata, Retryable: res.Retryable,
 	}, nil
 }
 

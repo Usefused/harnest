@@ -6,7 +6,8 @@ export function commandText(argv) {
 /** Mirror the server-owned CLI prefix and Harnest Loop initialization options. */
 export function initCommand(cli, {directory,name,language,profile}) {
   const args=[...(cli?.command||["harnest"]),"init",`${directory.replace(/\/$/,"")}/${name||"my-agent"}`];
-  if(language==="go")args.push("--lang","go");
+  // Declarative projects are the only selection without a language flag.
+  if(["go","python","ts"].includes(language))args.push("--lang",language);
   if(profile&&profile!=="guided")args.push(`--${profile}`);
   return commandText([...args,...(cli?.init_args||[])]);
 }

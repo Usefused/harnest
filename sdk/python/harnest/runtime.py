@@ -5,12 +5,12 @@ from __future__ import annotations
 import asyncio
 import os
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Callable
 
 from unit import HostError, ResumeDecision, RetryableError, Suspension, UnitContext, UnitDefinition, build_app_description
 from unit.app import Agent, Graph, get_app_registry
 from unit.loader import _coerce_unit_object
-from unit.protocol import _call_maybe_async, _unit_descriptor
+from unit.protocol import _call_maybe_async, _unit_descriptor, invoke_cron_callback
 
 from .governance import ApprovalHandler, GovernanceCore
 from .sidecar import EventCallback, SidecarClient
@@ -80,12 +80,18 @@ class _EmbeddedHostInvoker:
         return reply.get("value")
 
 
-def _collect_units_and_handlers() -> tuple[list[dict[str, Any]], dict[str, UnitDefinition]]:
+def _collect_units_and_handlers(units: tuple[UnitDefinition, ...] = ()) -> tuple[list[dict[str, Any]], dict[str, UnitDefinition]]:
     """Convert all registered in-memory UnitDefinitions into descriptors and live callable units."""
     registry = get_app_registry()
     descriptors: list[dict[str, Any]] = []
     handlers: dict[str, UnitDefinition] = {}
-    for name, raw_unit in registry.units.items():
+    declared = dict(registry.units)
+    for unit in units:
+        # Explicit worker units must never replace a registered application handler.
+        if not unit.name or unit.name in declared:
+            raise ValueError(f"missing or duplicate embedded unit name: {unit.name!r}")
+        declared[unit.name] = unit
+    for name, raw_unit in declared.items():
         unit_def = _coerce_unit_object(raw_unit, fallback_name=name)
         # Invalid declarations fail before the sidecar can start with an incomplete set of units.
         if unit_def is None or unit_def.run is None:
@@ -152,6 +158,33 @@ def govern(
     raise TypeError("Use Runtime(agent, pack=...) for native Harnest Agents and Graphs.")
 
 
+async def run_governed(
+    ctx: UnitContext,
+    factory: Callable[[], Any],
+    prompt: str,
+    *,
+    pack: str | os.PathLike[str] | list[str | os.PathLike[str]] | None = None,
+    approval_handler: ApprovalHandler | None = None,
+    binary: str | None = None,
+) -> str:
+    """Run an ADK or LangGraph turn inside a Python unit under any SDK root.
+
+    The factory must return a fresh runner or graph. Policy settings come
+    from the application and session ownership comes from the host.
+    """
+    target = factory()
+    # Never recursively start a native app through the external framework bridge.
+    if detect_target_framework(target) == "harnest":
+        raise TypeError("run_governed requires an ADK runner or LangGraph graph")
+    runtime = Runtime(target, pack=pack, approval_handler=approval_handler, binary=binary)
+    try:
+        result = await runtime.run(prompt, session_id=ctx.session_id, user_id=ctx.principal or "")
+        return result.text
+    finally:
+        # A failed handshake or policy denial still owns its sidecar.
+        await runtime.close()
+
+
 def _extract_adk_event_text(event: Any) -> str:
     """Extract visible non-thought text from an ADK Event."""
     parts = getattr(getattr(event, "content", None), "parts", None) or []
@@ -177,6 +210,13 @@ def _extract_langgraph_text(output: Any) -> str:
     return ""
 
 
+@dataclass(frozen=True)
+class _Bundle:
+    """Identify an explicit compiled root independently of framework detection."""
+
+    directory: str
+
+
 class Runtime:
     """Unified runtime for native Harnest Agents/Graphs and governed existing ADK/LangGraph apps."""
 
@@ -184,6 +224,9 @@ class Runtime:
         self,
         app_root: Any,
         *,
+        workspace: str | os.PathLike[str] | None = None,
+        editable: bool = False,
+        units: list[UnitDefinition] | tuple[UnitDefinition, ...] = (),
         pack: str | os.PathLike[str] | list[str | os.PathLike[str]] | None = None,
         approval_handler: ApprovalHandler | None = None,
         expose_pack_tools: bool = True,
@@ -191,7 +234,13 @@ class Runtime:
         cwd: str | os.PathLike[str] | None = None,
         env: dict[str, str] | None = None,
     ) -> None:
-        framework = detect_target_framework(app_root)
+        """Keep task registrations and private scheduled callbacks local to this instance."""
+        self._units = tuple(units)
+        self._cron_callbacks: dict[str, Any] = {}
+        self._workspace = {"directory": os.fspath(workspace or ""), "editable": editable}
+        # Only an explicit bundle wrapper permits loading executable artifacts.
+        self._bundle = app_root.directory if isinstance(app_root, _Bundle) else None
+        framework = "harnest" if self._bundle is not None else detect_target_framework(app_root)
         self._framework = framework
         self._app_root = app_root
         self._handlers: dict[str, UnitDefinition] = {}
@@ -268,6 +317,11 @@ class Runtime:
     async def __aexit__(self, _exc_type: Any, _exc: Any, _tb: Any) -> None:
         await self.close()
 
+    @classmethod
+    def from_bundle(cls, directory: str | os.PathLike[str], **options: Any) -> Runtime:
+        """Embed a trusted compiled project and all its worker declarations."""
+        return cls(_Bundle(os.fspath(directory)), **options)
+
     async def start(self) -> dict[str, Any]:
         """Start the sidecar subprocess and initialize the embedded Go loop or framework governance handshake."""
         loop = asyncio.get_running_loop()
@@ -294,12 +348,18 @@ class Runtime:
             self._initialized = True
             self._init_loop = loop
             return hello if isinstance(hello, dict) else {}
-        descriptors, handlers = _collect_units_and_handlers()
-        app_desc = build_app_description(self._app_root)
-        self._handlers = handlers
+        params: dict[str, Any] = {"workspace": self._workspace}
+        # The bundle's private workers must never mix with ambient handlers.
+        if self._bundle is not None:
+            if not self._bundle or self._units:
+                raise ValueError("a bundle needs a directory and its own units")
+            params["bundle"] = self._bundle
+        else:
+            descriptors, self._handlers = _collect_units_and_handlers(self._units)
+            params.update(app=build_app_description(self._app_root), units=descriptors)
         await self._client.start()
         try:
-            hello = await self._client.request("loop.init", {"app": app_desc, "units": descriptors})
+            hello = await self._client.request("loop.init", params)
         except BaseException:
             # Invalid IR and cancellation must not leave a sidecar behind.
             await self._client.close()
@@ -307,6 +367,61 @@ class Runtime:
         self._initialized = True
         self._init_loop = loop
         return hello if isinstance(hello, dict) else {}
+
+    async def serve(self, host: str = "127.0.0.1", port: int = 0, *, allow_remote: bool = False) -> str:
+        """Start this native agent's HTTP server and return its URL until close()."""
+        # External framework runners have their own transport and authentication.
+        if self._framework != "harnest":
+            raise ValueError("serve requires a native Harnest app")
+        await self.start()
+        return await self._client.request("loop.serve", {"host": host, "port": port, "allow_remote": allow_remote})
+
+    async def _cron_callback(self, ctx: UnitContext, data: dict[str, Any]) -> Any:
+        """Share the scheduler's creator and session checks with compiled agents."""
+        return await invoke_cron_callback(self._cron_callbacks, ctx, data)
+
+    async def evaluate(
+        self, eval_set: dict[str, Any], *, user_id: str = "", config: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Replay an EvalSet and return the CLI-compatible EvalRunResult document."""
+        # Third-party framework objects own their own test runners.
+        if self._framework != "harnest":
+            raise TypeError("evaluation requires a Harnest root")
+        await self.start()
+        return await self._client.request("loop.evaluate", {"set": eval_set, "config": config or {}, "user_id": user_id})
+
+    async def run_to(
+        self, input: Any, write: Callable[[str], Any], *, format: str = "text",
+        session_id: str = "", run_id: str = "", user_id: str = "", claims: dict[str, Any] | None = None,
+        state: dict[str, Any] | None = None, metadata: dict[str, Any] | None = None,
+    ) -> None:
+        """Write text, JSON or NDJSON lines in the same format as harnest run."""
+        # A missing sink or unsupported format cannot safely execute tools.
+        if self._framework != "harnest" or not callable(write) or format not in ("text", "json", "ndjson"):
+            raise ValueError("expected a Harnest root, output writer and supported format")
+        errors: list[Exception] = []
+
+        async def receive(event: dict[str, Any]) -> None:
+            """Keep writer errors local to the run without disrupting the protocol reader."""
+            # Do not append output after a failed write.
+            if errors:
+                return
+            try:
+                result = write(event["data"]["line"])
+                # Support asynchronous sinks in addition to file.write.
+                if asyncio.iscoroutine(result):
+                    await result
+            except Exception as exc:
+                errors.append(exc)
+
+        await self.start()
+        await self._client.request("loop.run", {
+            "input": input, "format": format, "state": state, "metadata": metadata,
+            "principal": {"user_id": user_id, "claims": claims}, "session_id": session_id, "run_id": run_id,
+        }, on_event=receive)
+        # Report the first sink error to the caller after the sidecar replies.
+        if errors:
+            raise errors[0]
 
     async def run(
         self,
@@ -479,6 +594,7 @@ class Runtime:
             finally:
                 self._initialized = False
                 self._init_loop = None
+                self._cron_callbacks.clear()
                 await self._client.close()
             return
         self._initialized = False
@@ -496,6 +612,9 @@ class Runtime:
         """Dispatch a Go sidecar reverse unit.invoke or unit.resume call to the live in-memory Python closure."""
         unit_name = str(call.get("unit") or "")
         unit_def = self._handlers.get(unit_name)
+        # Resolve private handles only on scheduler invocations, never through describe.
+        if unit_name == "__harnest_cron_callback__" and call.get("op") == "unit.invoke":
+            unit_def = UnitDefinition(name=unit_name, kind="task", description="Cron callback", run=self._cron_callback)
         if unit_def is None or unit_def.run is None:
             return {"ok": False, "error": {"message": f"unknown embedded unit {unit_name!r}"}}
         meta = call.get("context") if isinstance(call.get("context"), dict) else {}
@@ -511,11 +630,18 @@ class Runtime:
             invocation_id=run_id,
             call_id=call_id,
             session_id=session_id,
-            framework="harnest",
+            framework=meta.get("framework") or "harnest",
+            agent_name=meta.get("agent_name", ""),
+            parent_agent_name=meta.get("parent_agent_name", ""),
+            depth=meta.get("depth", 0),
+            is_root=meta.get("is_root"),
+            idempotency_key=meta.get("idempotency_key", ""),
+            metadata=meta.get("metadata"),
             principal=meta.get("principal"),
             host=host,
             loop=asyncio.get_running_loop(),
         )
+        ctx.cron._callbacks = self._cron_callbacks
         raw_input = call.get("input") if isinstance(call.get("input"), dict) else {}
         try:
             if call.get("op") == "unit.resume":

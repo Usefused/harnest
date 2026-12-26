@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 
 	"harnest.dev/harnest/internal/agentir"
+	"harnest.dev/harnest/internal/embeddedapp"
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/procunit"
 )
@@ -213,13 +214,16 @@ type PackToolCallRequest struct {
 
 // LoopInitRequest compiles a host-supplied describe.app manifest and unit descriptors into a live Runtime.
 type LoopInitRequest struct {
-	App     json.RawMessage           `json:"app"`
-	Units   []procunit.UnitDescriptor `json:"units,omitempty"`
-	BaseDir string                    `json:"base_dir,omitempty"`
+	Workspace embeddedapp.Workspace     `json:"workspace,omitempty"`
+	Bundle    string                    `json:"bundle,omitempty"`
+	App       json.RawMessage           `json:"app"`
+	Units     []procunit.UnitDescriptor `json:"units,omitempty"`
+	BaseDir   string                    `json:"base_dir,omitempty"`
 }
 
 // LoopRunRequest starts one embedded Harnest Loop turn.
 type LoopRunRequest struct {
+	Format    string             `json:"format,omitempty"`
 	State     map[string]any     `json:"state,omitempty"`
 	Metadata  map[string]any     `json:"metadata,omitempty"`
 	RunID     string             `json:"run_id,omitempty"`

@@ -135,7 +135,7 @@ func (s *Server) buildProjectCommandArgs(action, project, input string) ([]strin
 	}
 }
 
-// buildInitArgs constructs Loop-native `harnest init` arguments.
+// buildInitArgs preserves the authoring language and profile selected in Studio.
 func buildInitArgs(workspace, directory, name, language, profile string) ([]string, string, bool, error) {
 	if strings.TrimSpace(name) == "" {
 		return nil, "", false, fmt.Errorf("project name is required")
@@ -146,8 +146,13 @@ func buildInitArgs(workspace, directory, name, language, profile string) ([]stri
 	}
 	target := filepath.Join(parent, name)
 	args := []string{"init", target}
-	if language == "go" {
-		args = append(args, "--lang", "go")
+	// Keep the implicit declarative scaffold while accepting every supported code root.
+	switch language {
+	case "", "zero-code":
+	case "go", "python", "ts":
+		args = append(args, "--lang", language)
+	default:
+		return nil, "", false, fmt.Errorf("unsupported authoring language %q", language)
 	}
 	if profile == "minimal" || profile == "example" {
 		args = append(args, "--"+profile)

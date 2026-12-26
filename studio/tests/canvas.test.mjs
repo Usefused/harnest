@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {architectureNodes, resourcesForNode, Canvas} from '../../internal/studio/assets/ui_packs/default/assets/canvas.js';
+import {architectureNodes, resourcesForNode, Canvas, projectRoot, kindOf} from '../../internal/studio/assets/ui_packs/default/assets/canvas.js';
 
 const project = {
   id:'sample', root:'agent.go', config:{name:'Sample'},
@@ -135,4 +135,12 @@ test('short forward edges keep their curve control points ordered',()=>{
   const points=Canvas.prototype.curve(start,end).match(/[\d.]+/g).map(Number);
   assert.ok(points[2]>start.x && points[4]<end.x);
   assert.ok(points[2]<points[4]);
+});
+
+// Entry modules must not create a duplicate source node.
+test("all SDK roots own the canvas",()=>{
+  for(const root of ["agent.go","agent.py","agent.ts","agent.js","agent.mts","agent.mjs"]) {
+    assert.equal(projectRoot({files:["config.yaml",root]}),root);
+    assert.equal(kindOf(root),"agent");
+  }
 });

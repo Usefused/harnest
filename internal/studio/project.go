@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -45,11 +46,12 @@ func (s *Server) handleProject(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// resolveProjectRootFile picks agent.go when present, falling back to config.yaml for zero-code projects.
+// resolveProjectRootFile recognizes each code-first root before using the declarative fallback.
 func resolveProjectRootFile(files []string) string {
-	for _, f := range files {
-		if f == "agent.go" {
-			return "agent.go"
+	for _, file := range []string{"agent.go", "agent.py", "agent.ts", "agent.js", "agent.mts", "agent.mjs"} {
+		// Prefer the actual entry module so Studio edits the source of truth.
+		if slices.Contains(files, file) {
+			return file
 		}
 	}
 	return "config.yaml"
@@ -81,14 +83,16 @@ type subagentEntry struct {
 	id, folder, name string
 }
 
-// detectFolderSubagent identifies folder-scoped subagents at subagents/<name>/(config.yaml|agent.go|instructions.md).
+// detectFolderSubagent recognizes the same entry filenames as the project root.
 func detectFolderSubagent(rel string) (subagentEntry, bool) {
 	parts := strings.Split(rel, "/")
-	if len(parts) < 3 || parts[0] != "subagents" {
+	// Only direct entry modules establish a child scope.
+	if len(parts) != 3 || parts[0] != "subagents" {
 		return subagentEntry{}, false
 	}
 	leaf := parts[2]
-	if leaf != "config.yaml" && leaf != "agent.go" && leaf != "instructions.md" {
+	// Ignore helper modules when enumerating child agents.
+	if leaf != "instructions.md" && leaf != resolveProjectRootFile([]string{leaf}) {
 		return subagentEntry{}, false
 	}
 	folder := "subagents/" + parts[1] + "/"

@@ -121,6 +121,8 @@ export interface Ctx {
   deferTask(task: string, input?: Record<string, unknown>): void;
   /** Pause a tool until a human decides. Return the result from run(). */
   requestApproval(message: string, state?: unknown): Suspension;
+  /** Ask an inline responder for a decision. */
+  requestApprovalLive(message: string, options?: { input?: Record<string, unknown>; state?: unknown }): Promise<{approved: boolean; reason?: string}>;
   /** Call any of the agent's tools (Python, Go, or JS) through Harnest; approvals still apply. */
   readonly tools: {
     call<Result = unknown>(name: string, input?: Record<string, unknown>): Promise<Result>;
@@ -134,6 +136,8 @@ export interface Ctx {
    */
   storage(name: string): Store;
   /** Public and server-private session state helpers. */
+  readonly lease: SessionLease;
+  startSubagent(name: string, timeoutSeconds?: number): Promise<ChildAgent>;
   readonly state: SessionStateHelper;
   /** Durable session-scoped journal read/write helpers. */
   readonly journal: JournalHelper;
@@ -191,6 +195,33 @@ export interface TaskHandle {
 export type TaskTarget = string | TaskDefinition | ((ctx: Ctx, args: Record<string, unknown>) => Awaitable<unknown>);
 
 /** Public and server-private session state operations. */
+export interface SessionSnapshot {
+  id: string;
+  state: Record<string, unknown> | null;
+  server_state: Record<string, unknown> | null;
+}
+
+export interface SessionLease {
+  /** Read the active lease without mutating the session. */
+  snapshot(): Promise<SessionSnapshot>;
+  /** Merge public state while rejecting protected keys. */
+  patchState(data: Record<string, unknown>): Promise<SessionSnapshot>;
+  /** Replace public state while preserving runtime keys. */
+  replaceState(data: Record<string, unknown>): Promise<SessionSnapshot>;
+  /** Replace the application data visible to the caller. */
+  replaceApplicationData(data: Record<string, unknown>): Promise<SessionSnapshot>;
+  /** Merge server-side state under the active lease. */
+  patchServerState(data: Record<string, unknown>): Promise<SessionSnapshot>;
+  /** Replace the trusted server-side state. */
+  replaceServerState(data: Record<string, unknown>): Promise<SessionSnapshot>;
+}
+
+export interface ChildAgent {
+  run(input: unknown, state?: Record<string, unknown>): Promise<EmbeddedRunResult>;
+  resume(payload: Record<string, unknown>, state?: Record<string, unknown>): Promise<EmbeddedRunResult>;
+  close(): Promise<void>;
+}
+
 export interface SessionStateHelper {
   namespace(prefix: string): SessionStateHelper;
   get<Result = unknown>(key?: string): Promise<Result>;
@@ -607,11 +638,34 @@ declare global {
   }
 }
 
+export interface EmbeddedRuntimeOptions extends SidecarOptions {
+  workspace?: string;
+  editable?: boolean;
+  units?: Record<string, UnitDefinition>;
+}
+
+export interface EvaluationOptions {
+  userId?: string;
+  config?: { trajectory?: "strict" | "business"; criteria?: Record<string, unknown>; customMetrics?: string[] };
+}
+export interface EvaluationResult {
+  kind: "EvalRunResult";
+  status: string;
+  trajectory: "strict" | "business";
+  summary: { suiteCount: number; caseCount: number; passedCases: number; failedCases: number; notEvaluatedCases: number };
+  evalSetResults: Record<string, unknown>[];
+  error?: { type: string; message: string };
+}
 export declare class Runtime {
   readonly client: SidecarClient;
-  constructor(appRoot: unknown, options?: SidecarOptions);
-  static start(appRoot: unknown, options?: SidecarOptions): Promise<Runtime>;
+  constructor(appRoot: unknown, options?: EmbeddedRuntimeOptions);
+  static fromBundle(directory: string, options?: EmbeddedRuntimeOptions): Runtime;
+  static start(appRoot: unknown, options?: EmbeddedRuntimeOptions): Promise<Runtime>;
   start(): Promise<Record<string, unknown>>;
+  /** Start the runtime HTTP listener, bound to loopback by default. */
+  serve(options?: { host?: string; port?: number; allowRemote?: boolean }): Promise<string>;
+  evaluate(set: Record<string, unknown>, options?: EvaluationOptions): Promise<EvaluationResult>;
+  runTo(input: unknown, write: (line: string) => void, options?: Omit<EmbeddedRunOptions, "onEvent"> & {format?: "text" | "json" | "ndjson"}): Promise<void>;
   run(input: unknown, options?: EmbeddedRunOptions): Promise<EmbeddedRunResult>;
   stream(input: unknown, options?: EmbeddedRunOptions): AsyncGenerator<StreamEventFrame, void, unknown>;
   resume(continuationId: string, options?: EmbeddedResumeOptions): Promise<EmbeddedRunResult>;
@@ -906,7 +960,7 @@ export function score(name: string, prompt: string, min?: number, max?: number):
  * hook or tool, and needs only the model that registerDecisionModel connects. The model treats input as data, so put
  * text from users there and not into a question.
  */
-export function decide(ctx: Ctx, input: unknown, ...questions: Question[]): Promise<Record<string, DecisionAnswer>>;
+export function decide(ctx: Ctx, input: unknown, ...questions: (Question | { name: string })[]): Promise<Record<string, DecisionAnswer>>;
 
 /** Look for memories after this many user messages, and when a conversation goes idle. */
 export function everyTurns(turns: number): LifecycleStep<MemoryProgress, boolean>;
@@ -931,3 +985,27 @@ export function saveProposal(ctx: Ctx, proposal: SkillProposal): Promise<void>;
  * version of the same name.
  */
 export function releaseSkill(ctx: Ctx, proposal: SkillProposal): Promise<void>;
+
+export type FactoryPhase = "session_store" | "asset_store" | "credential_provider" | "http_routes" | "output_policy" | "telemetry_exporter" | "resource" | "custom_store" | "memory_store" | "durability_store" | "durability_codec" | "skill_source";
+export function registerFactory(phase: FactoryPhase, factory: () => unknown, options?: {name?: string; order?: number}): void;
+export function runFactoryPhase(phase: FactoryPhase): unknown[];
+export function runAllFactoryPhases(): void;
+export class ThresholdPolicy {
+  constructor(minimum: number, inclusive?: boolean);
+  allows(score: number): boolean;
+}
+export class ChoicePolicy {
+  constructor(allowed?: readonly string[], fallback?: string);
+  resolve(choice: string): string;
+}
+export class DailyBudget {
+  constructor(maxCalls: number, now?: () => Date);
+  allow(): boolean;
+  remaining(): number;
+}
+export type JudgeRequest = Partial<Question> & {input?: unknown; threshold?: number; metadata?: Record<string, unknown>};
+export class BoundJudge<T = DecisionAnswer> {
+  constructor(provider: (request: JudgeRequest) => Awaitable<T>, template: JudgeRequest, budget?: DailyBudget);
+  decide(request: JudgeRequest): Promise<T>;
+  evaluate(input: unknown): Promise<T>;
+}

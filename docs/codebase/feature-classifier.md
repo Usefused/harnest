@@ -15,7 +15,7 @@ This inventory classifies behavior across Go, Python and TypeScript. A row can c
 
 - [Agent Loop](#agent-loop) — [Prepare](#1-prepare-the-turn) · [Decide and act](#2-decide-and-act) · [Pause, resume and finish](#3-pause-resume-and-finish)
 - [Agent Harness](#agent-harness) — [Build](#1-authoring-compilation-and-distribution) · [Capabilities](#2-models-tools-and-external-capabilities) · [State](#3-state-memory-and-durability) · [Orchestration](#4-orchestration-and-background-work) · [Governance](#5-identity-safety-and-governance) · [Serving](#6-serving-embedding-and-extensibility) · [Evaluation](#7-evaluation-feedback-and-learning) · [Developer tools](#8-observability-and-developer-tools)
-- [Where the categories meet](#where-the-categories-meet) — [Lifecycle features](#the-four-lifecycle-features) · [Application providers](#application-providers) · [Unit host operations](#unit-host-operations) · [Hook phases](#hook-phases) · [Go resource factories](#go-resource-factories)
+- [Where the categories meet](#where-the-categories-meet) — [Lifecycle features](#the-four-lifecycle-features) · [Application providers](#application-providers) · [Unit host operations](#unit-host-operations) · [Hook phases](#hook-phases) · [Resource factories](#resource-factories)
 
 ## Agent Loop
 
@@ -85,7 +85,7 @@ The Harness supplies the environment in which a Loop runs. It can also coordinat
 | Project lifecycle | Initialize, scaffold, upgrade and diagnose projects. Add tools, tasks, cron jobs, subagents, MCP servers, lifecycle files and evals. Install authoring guidance separately from runtime skills. |
 | Agent definitions | Discover YAML, Markdown, agent cards, instructions, typed data models and code-defined agents or graphs. Merge folder contributions with explicit registrations. |
 | SDKs and units | Discover Go, Python and TypeScript/JavaScript applications and combine units written in different languages. Install bundled Python and Node SDKs offline or export SDK files. |
-| Editor support and type generation | Use `units sync` to write version-matched SDK files for editors and generate Go structs and TypeScript interfaces from declared `dataModels`. |
+| Editor support and type generation | Use `units sync` to write version-matched SDK files for editors and generate Go structs, Python typed dictionaries and TypeScript interfaces from declared `dataModels`. |
 | Intermediate representation | Compile to `agent-ir.json`. Validate schemas, references, policies, service bindings and lifecycle steps. Keep executable callbacks behind unit references. |
 | Artifacts | Build runnable bundles or native executables, include required assets and workers, track digests and report runtime components and sizes. Python and Node workers still need their host interpreters. |
 | Local operation | Run prompts with text, JSON or NDJSON output, reuse sessions, serve projects and launch compiled artifacts. |
@@ -165,9 +165,9 @@ The Harness supplies the environment in which a Loop runs. It can also coordinat
 | Interactive UI | Forward application UI events, client-tool requests and approval decisions between the running agent and its client. |
 | Server customization | Register routes and HTTP hooks. Configure TLS, CORS, remote binding, request limits and timeouts. |
 | Embedding | Run, stream, cancel, resume and shut down in a Go host or through the Python and Node sidecar. Go also exposes tool names, an HTTP handler and an in-memory HTTP transport. |
-| Framework governance | Apply policies to existing Python ADK and LangGraph applications while their own runners retain control of execution. |
+| Framework governance | Apply policies to existing Python ADK and LangGraph applications while their own runners retain control of execution. Use a direct Python host or a Python unit under any project root. |
 | Lifecycle hooks | Order invocation, model, tool, MCP, HTTP, session, identity, feedback and evaluation callbacks. Pass supported rewrites and redactions forward to later callbacks in the same phase. |
-| Go resource factories | Let a Go application run [ordered factories](#go-resource-factories) and register the returned stores, policies, routes and services. |
+| Resource factories | Let an application run [ordered factories](#resource-factories) and register the returned stores, policies, routes and services. |
 | Extensions and plugins | Compose reusable extension packages with dependencies, capabilities and contributions. Install Agent Plugins that supply skills and MCP servers. |
 | Packs | Distribute governance, skills, resources, project initialization, migrations and custom commands. Validate packs, track versions and build branded CLI binaries. |
 
@@ -178,7 +178,7 @@ The Harness supplies the environment in which a Loop runs. It can also coordinat
 | Feature | Harness responsibility |
 | --- | --- |
 | Project tests | Validate a project and run unit, smoke and offline evaluation suites with `harnest test`. |
-| Offline evaluation | Run evaluation sets, compare answers and tool trajectories in `business` or `strict` mode, reuse the live evaluator and export structured JSON results. |
+| Offline evaluation | Run evaluation sets, compare answers and tool trajectories in `business` or `strict` mode, reuse the live evaluator and export structured JSON results from the CLI or embedded host. |
 | Evaluators and judges | Score deterministic metrics and rubrics or use custom and model-backed judges. Map typed decisions to scores with thresholds, allowed choices and fallbacks. Track budgets, versions and reasons for missing scores. |
 | Online evaluation | Select, sample, capture or skip observations. Score immediately or queue metrics for leased processing with retries. Store scores and export results. |
 | Post-run evaluation | The `evals_improvement` lifecycle feature samples completed runs, applies a daily limit to live evaluator calls and delivers results to the configured callback. |
@@ -188,7 +188,7 @@ The Harness supplies the environment in which a Loop runs. It can also coordinat
 | Skill learning | Group repeated workflows by tool sequence or decision. Exclude scheduled runs, failures and negative outcomes from automatic learning. Units can explicitly record an outcome or request a proposal. |
 | Skill review | Scope drafts to an agent or user. Withhold them until approval unless the project explicitly releases them. Support rejection, retirement, rollback and permission checks on use. |
 
-[Project tests](../../cmd/harnest/commands.go) · [Offline evaluator](../../cmd/harnest/native_evaluator.go) · [Online evaluation](../../internal/goruntime/evals/) · [Post-run evaluation](../../internal/goruntime/lifecycle/evals.go) · [Judges](../../internal/goruntime/decisions/) · [Feedback](../../internal/goruntime/feedback/) · [Review API](../../internal/goruntime/httpserver/routes_online_eval.go) · [Regression cases](../../internal/playground/builder.js) · [Skill learning](../../internal/goruntime/lifecycle/skills.go) · [Skill review](../../internal/goruntime/skills/learning_catalog.go)
+[Project tests](../../cmd/harnest/commands.go) · [Offline evaluator](../../internal/goruntime/offline.go) · [Online evaluation](../../internal/goruntime/evals/) · [Post-run evaluation](../../internal/goruntime/lifecycle/evals.go) · [Judges](../../internal/goruntime/decisions/) · [Feedback](../../internal/goruntime/feedback/) · [Review API](../../internal/goruntime/httpserver/routes_online_eval.go) · [Regression cases](../../internal/playground/builder.js) · [Skill learning](../../internal/goruntime/lifecycle/skills.go) · [Skill review](../../internal/goruntime/skills/learning_catalog.go)
 
 ### 8. Observability and developer tools
 
@@ -225,12 +225,14 @@ Units can use the [host operations](../../internal/goruntime/hostops/) `skill.re
 
 ### Application providers
 
-The Harness binds these 18 provider kinds to application code. For example, a token counter reports the size of the request. The Loop uses that count to decide whether another model call can proceed.
+The Harness binds these 22 provider kinds to application code. For example, a token counter reports the size of the request. The Loop uses that count to decide whether another model call can proceed.
 
 | Capability | Provider kinds | Effect |
 | --- | --- | --- |
 | Inference | `modelProvider`, `modelLifecycle` | Supply a model stream and prepare, inspect or revise model calls. |
-| Request and budget controls | `tokenCounter`, `tokenObserver`, `toolSelector`, `requestTransform` | Count and report usage, select tools and shape a model request. The Loop enforces the limits. |
+| Interactive decisions | `interaction` | Answer live approvals and client-tool requests. |
+| Online evaluation | `onlineEvaluator`, `evalExporter` | Score leased assignments and deliver committed results. |
+| Request and budget controls | `tokenScope`, `tokenCounter`, `tokenObserver`, `toolSelector`, `requestTransform` | Count and report usage, select tools and shape a model request. The Loop enforces the limits. |
 | Conversation and application data | `sessionStore`, `memoryStore`, `assetStore`, `customStore` | Supply history, memory entries, attachments and application data. |
 | Recovery | `durabilityStore`, `durabilityCodec` | Retain and encode execution state that a later invocation can restore. |
 | External capabilities | `credentialProvider`, `skillSource`, `sandboxProvider` | Resolve credentials, supply skills and execute isolated work. |
@@ -240,31 +242,22 @@ The Harness binds these 18 provider kinds to application code. For example, a to
 
 ### Unit host operations
 
-The [unit protocol](../../sdk/protocol/PROTOCOL.md#calls-back-into-harnest) names 40 calls that a unit can make back into the Harness. The shared [core dispatcher](../../internal/goruntime/hostops/dispatch.go) and [extended dispatcher](../../internal/goruntime/hostops/dispatch_ext.go) recognize these 36. Each call also depends on permissions, the active invocation and the configured callbacks.
+The [unit protocol](../../sdk/protocol/PROTOCOL.md#calls-back-into-harnest) names 42 calls that a unit can make back into the Harness. The shared [core dispatcher](../../internal/goruntime/hostops/dispatch.go) and [extended dispatcher](../../internal/goruntime/hostops/dispatch_ext.go) route all 42. Each call also depends on permissions, the active invocation and the configured callbacks.
 
 | Harness capability | Routed operations |
 | --- | --- |
-| Tools and services | `tool.call`, `sandbox.run`, `mcp.call`, `credential.get`, `resource.get` |
+| Tools and services | `tool.call`, `sandbox.run`, `mcp.call`, `mcp.read_resource`, `mcp.get_prompt`, `credential.get`, `resource.get` |
+| Session leases and delegation | `session.lease`, `subagent.call` |
 | Public state | `state.get`, `state.set`, `state.update`, `state.delete` |
 | Server-private state | `state.server_get`, `state.server_set`, `state.server_delete`, `state.server_snapshot` |
 | Storage and memory | `storage.call`, `journal.get`, `journal.put`, `memory.search`, `memory.store` |
 | Assets | `asset.get`, `asset.put`, `asset.stat`, `asset.delete`, `asset.url` |
 | Background work | `task.create`, `task.run`, `task.defer`, `cron.create` |
 | Interaction | `approval.request`, `client_tool.request`, `ui.emit` |
-| Skills and learning | `skill.load`, `skill.record_outcome`, `skill.propose` |
+| Skills and learning | `skill.list`, `skill.load`, `skill.load_resource`, `skill.record_outcome`, `skill.propose` |
 | Decisions, model streams and lifecycle steps | `decision.evaluate`, `model.delta`, `step.run` |
 
-**Four SDK calls lack a route in the shared dispatcher.** This affects [process](../../internal/goruntime/procunit/callbacks.go), [Python](../../internal/goruntime/pyunit/callbacks.go) and [WASI](../../internal/goruntime/wasm/host.go) workers that use it.
-
-| Unrouted operations | Where related behavior is implemented |
-| --- | --- |
-| `skill.list`, `skill.load_resource` | The [Loop](../../internal/goruntime/loop/context.go) builds a skill index and its [built-in tools](../../internal/goruntime/loop/tools.go) can load a skill resource. |
-| `mcp.read_resource`, `mcp.get_prompt` | The [Harness MCP client](../../internal/goruntime/mcp/capabilities.go) reads resources and renders prompts directly. |
-
-The [Go](../../sdk/go/unit/ctx_ext.go), [Python](../../sdk/python/unit/__init__.py) and [TypeScript/Node](../../sdk/node/protocol.js) unit helpers expose all four unrouted calls. They also differ on two routed capabilities.
-
-- Go and Node provide asset metadata, deletion and URL helpers. Python’s `AssetsProxy` exposes get and put.
-- Go and Python offer inline approval requests when the host supports them. Node’s `requestApproval` returns a suspension for later resumption.
+The [Go](../../sdk/go/unit/ctx_ext.go), [Python](../../sdk/python/unit/__init__.py) and [TypeScript](../../sdk/node/protocol.js) helpers use these routes. Leases and programmatic delegation share [turn ownership](../../internal/goruntime/turn_operations.go). Live interactions require an application responder. A later approval uses the Loop’s suspension and continuation APIs.
 
 ### Hook phases
 
@@ -284,9 +277,9 @@ The Harness registers and orders the callbacks. The Loop applies the results of 
 
 [Runtime phase definitions](../../internal/goruntime/contract/types.go) · [Loop hook handling](../../internal/goruntime/loop/hooks.go) · [Hook rewrites](../../internal/goruntime/contract/hook_rewrites.go) · [Pack hook validation](../../internal/governance/schema.go)
 
-### Go resource factories
+### Resource factories
 
-The [Go SDK registry](../../sdk/go/harnest/factory_phases.go) provides 12 factory phases. The application calls `RunFactoryPhase` or `RunAllFactoryPhases` to build and register typed resources. These phases are separate from the runtime hooks and the IR provider kinds above.
+The [Go](../../sdk/go/harnest/factory_phases.go), [Python](../../sdk/python/unit/app.py) and [TypeScript](../../sdk/node/app.js) registries expose 12 ordered factory phases. Run one or all during setup. Go accepts native service objects. Python and TypeScript factories yield portable provider callbacks or a declarative output policy.
 
 | Resource group | Factory phases |
 | --- | --- |
@@ -296,4 +289,4 @@ The [Go SDK registry](../../sdk/go/harnest/factory_phases.go) provides 12 factor
 
 ## Repository verification
 
-SDK conformance checks cover both categories. The [SDK parity tests](../../cmd/harnest/sdk_parity_test.go) exercise compiled and embedded agents, provider callbacks, worker isolation and extension loading. The [schema checks](../../schemas/sdk_parity_test.go) and [wire contracts](../../contracts/wire/) cover shared definitions and protocol behavior. A passing suite does not establish end-to-end support for every [unit host operation](#unit-host-operations).
+SDK conformance checks cover both categories. The [SDK parity tests](../../cmd/harnest/sdk_parity_test.go) exercise compiled and embedded agents, provider callbacks, worker isolation and extension loading. The [schema checks](../../schemas/sdk_parity_test.go) and [wire contracts](../../contracts/wire/) cover shared definitions and protocol behavior. [Matrix checks](../../scripts/check_feature_parity.py) compare the classifier, capability inventories and minimum support per path. Behavioral tests exercise representative operations.
