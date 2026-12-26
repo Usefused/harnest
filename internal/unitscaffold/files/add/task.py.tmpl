@@ -1,0 +1,7 @@
+from unit import task
+
+
+@task(queue="default", max_retries=3)
+async def {{.Name}}(payload: str) -> dict[str, str]:
+    """Perform one {{words .Name}} operation."""
+    return {"payload": payload, "status": "completed"}

@@ -1,0 +1,27 @@
+// Connects your own memory. You say what a memory is, and your functions store and return it. Harnest keeps nothing.
+// Idle until you connect Save or Load. Delete this file to turn it off.
+package lifecycle
+
+import "github.com/usefused/harnest/sdk/go/harnest"
+
+func init() {
+	harnest.RegisterMemory(harnest.MemoryConfig{
+		// What should become a memory, in your own words. The small model looks for nothing else.
+		Capture: map[string]string{
+			// "preferences": "Lasting preferences the user stated",
+		},
+
+		When:    harnest.EveryTurns(10), // also when a conversation goes idle
+		Extract: harnest.ExtractMemory,  // small model; wrap it to choose what reaches Save (see _README.md)
+
+		// Output: receives what was found. Write by s.ID, because a retry sends the same snapshot again.
+		// Save: func(ctx context.Context, s harnest.MemorySnapshot) error {
+		// 	return db.SaveMemory(ctx, s.ID, s.UserID, s.Fields)
+		// },
+
+		// Input: returns what the agent should know about this user. It is added next to the user's message.
+		// Load: func(ctx context.Context, q harnest.MemoryQuery) (any, error) {
+		// 	return db.MemoriesOf(ctx, q.UserID)
+		// },
+	})
+}

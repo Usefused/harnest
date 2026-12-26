@@ -1,9 +1,28 @@
 // Compile-time checks for index.d.ts. Run: npx -p typescript@5 tsc -p test
 // Lines marked @ts-expect-error must fail to type-check; the rest must pass.
-import { cron, HostError, s, task, tool, type Infer, type Resumption, type SandboxResult } from "../index.js";
+import { Runtime, BoundJudge, DailyBudget, ChoicePolicy, ThresholdPolicy, registerFactory, agent, registerProvider, configureApp, cron, HostError, s, task, tool, type Infer, type Resumption, type SandboxResult } from "../index.js";
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 const assert = <T extends true>(_: T) => {};
+
+// Registered definitions and inline functions are both valid scheduled targets.
+const scheduledTask = task({ description: "Scheduled.", run: () => null });
+tool({
+  description: "Create a job.",
+  async run(ctx) {
+    const session = await ctx.lease.patchState({ count: 1 });
+    const child = await ctx.startSubagent("helper", 15);
+    await child.run(session.id);
+    await child.close();
+    const created = await ctx.tasks.create({name: "report", target: scheduledTask, durable: true});
+    await ctx.cron.create({ name: "bound", schedule: "0 9 * * *", target: created });
+    await created.run();
+    await scheduledTask.run(ctx, {});
+    await ctx.cron.create({ name: "a", schedule: "0 9 * * *", target: scheduledTask });
+    await ctx.cron.create({ name: "b", schedule: "0 9 * * *", target: () => {} });
+    return null;
+  },
+});
 
 const shape = {
   ticket_id: s.string("Ticket"),
@@ -101,3 +120,68 @@ tool({
     return { customer: ticket.customer, status: run.status, notes: notes.length };
   },
 });
+
+import { choice, decide, everyTurns, extractMemory, model, predicate, registerMemory, registerSmallModel } from "../index.js";
+
+registerSmallModel(model({ name: "small", modelEnv: "SMALL_MODEL", headersEnv: { "X-Team": "TEAM" }, caFile: "ca.pem" }));
+registerMemory({
+  when: everyTurns(10),
+  async save(ctx, snapshot) {
+    const owner: string = snapshot.user_id;
+    await ctx.storage("crm").put({ id: snapshot.id, owner, fields: snapshot.fields });
+  },
+  // @ts-expect-error extract must return the fields that were found
+  extract: async () => "nothing",
+});
+registerMemory({
+  capture: { decisions: "Choices" },
+  async extract(ctx, input) {
+    const found = await extractMemory(ctx, input);
+    const answers = await decide(ctx, found.fields, predicate("keep", "Keep it?"), choice("type", "What is it?", "a", "b"));
+    const keep: boolean | undefined = answers.keep?.predicate;
+    const type: string | undefined = answers.type?.choice;
+    return keep && type === "a" ? found : { fields: {} };
+  },
+});
+
+// Schema-generated settings and typed streaming providers are part of the public SDK.
+agent({
+  name: "review", history: "turn", maxTokens: 500, maxToolConcurrency: 2,
+  model: model({ providerPackage: "fixture", topP: 0.7, retry: { maxAttempts: 2 } }),
+  tokenPolicy: { enforce: false, onExceed: "warn" }, outputPolicy: { toolActivity: false },
+});
+registerProvider("modelProvider", "fixture", async (ctx, request) => {
+  await ctx.modelDelta(request.operation);
+  return { text: "answer" };
+});
+// @ts-expect-error providers cannot silently fall back on an unknown kind
+registerProvider("unsupported", "fixture", () => null);
+// @ts-expect-error onExceed must be one of the IR modes
+agent({ name: "review", tokenPolicy: { onExceed: "ignore" } });
+
+configureApp({
+  runtime: { outputPolicy: { thinking: false }, protectedStateKeys: ["owner"], feedbackConfig: { enabled: false, ttlSeconds: 25 } },
+  crons: { reminder: { dynamic: true, agentManaged: true, agentTurn: true, maxRetries: 0 } },
+});
+cron({ description: "Dynamic", dynamic: true, agentManaged: true, maxRetries: 0, run: () => null });
+// @ts-expect-error agent-managed dynamic jobs cannot provide a fixed schedule
+cron({ description: "Invalid", schedule: "0 0 * * *", dynamic: true, run: () => null });
+
+// Public hosting APIs must type-check without a cast or a framework dependency.
+const live = new Runtime(agent({ name: "review" }), { units: { scheduledTask } });
+const writing: Promise<void> = live.runTo("hello", line => line.trim(), { format: "ndjson" });
+const passed: Promise<number> = live.evaluate({}, { config: { trajectory: "strict" } }).then(report => report.summary.passedCases);
+// @ts-expect-error trajectories must use a supported comparison mode
+live.evaluate({}, { config: { trajectory: "loose" } });
+const mounted: Promise<string> = live.serve({ host: "localhost", port: 0 });
+const bundle: Runtime = Runtime.fromBundle("./out", { workspace: ".", editable: false });
+const canShip = new ThresholdPolicy(0.7).allows(0.9);
+const mode = new ChoicePolicy(["strict", "business"]).resolve("strict");
+const judge = new BoundJudge(async question => question.prompt, { prompt: "Safe?" }, new DailyBudget(2));
+const judged: Promise<string | undefined> = judge.evaluate("review");
+registerFactory("resource", () => null);
+registerProvider("onlineEvaluator", "default", async (_, request) => ({ ok: request.operation === "eval.score" }));
+// @ts-expect-error remote listeners require an explicit boolean opt-in
+live.serve({ allowRemote: "yes" });
+// @ts-expect-error factory phase names must come from the shared inventory
+registerFactory("unregistered", () => null);

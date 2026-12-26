@@ -51,7 +51,8 @@ func collectDigestFile(root string, files *[]string) fs.WalkDirFunc {
 		if walkErr != nil {
 			return walkErr
 		}
-		if entry.IsDir() && path != root && ignoredDirectories[entry.Name()] {
+		// Exclude ignored caches/dotfiles and nested compiled bundle directories from source digests.
+		if entry.IsDir() && path != root && (ignoredDirectories[entry.Name()] || hasCompiledBundleReport(path)) {
 			return filepath.SkipDir
 		}
 		if entry.Type().IsRegular() && !ignoredBundleFile(entry.Name()) {
@@ -59,6 +60,12 @@ func collectDigestFile(root string, files *[]string) fs.WalkDirFunc {
 		}
 		return nil
 	}
+}
+
+// hasCompiledBundleReport identifies nested `harnest compile --output` folders so they do not drift source digests.
+func hasCompiledBundleReport(dirPath string) bool {
+	info, err := os.Stat(filepath.Join(dirPath, "harnest-build-report.json"))
+	return err == nil && !info.IsDir()
 }
 
 func hashBundleFile(hash io.Writer, root, path string) error {

@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { test } = require("node:test");
-const assets = path.resolve(__dirname, "../../src/harnest/_playground");
+const assets = path.resolve(__dirname, "../../internal/playground");
 
 class Element {
   constructor(tag = "div") {
@@ -79,10 +79,12 @@ function browser() {
 
 function descendants(node) { return [node, ...node.children.flatMap(descendants)]; }
 
+/** Load the workspace with its real chat dependencies in the same order as index.html. */
 function workspacePage() {
   const page = browser();
   const code = fs.readFileSync(path.join(assets, "playground.js"), "utf8").replace(/initialize\(\);\s*$/, "");
   vm.runInContext(fs.readFileSync(path.join(assets, "agui.js"), "utf8"), page.context);
+  vm.runInContext(fs.readFileSync(path.join(assets, "attachments.js"), "utf8"), page.context);
   vm.runInContext(code, page.context);
   page.run('runtime.sessionId = "session-kept"; runtime.evalCatalog = {suites: []}; ui.token.value = "";');
   return page;
@@ -187,20 +189,27 @@ for (const change of ["session", "credentials"]) test(`reload recovery preserves
     announce();
     return refresh;
   };
-  page.run(`ui.sessionSelect.selectedOptions = []; ui.input.value = "my draft";
+  page.run(`bindEvents(); ui.sessionSelect.selectedOptions = []; ui.input.value = "my draft";
     let viewLoads = 0;
     // Stale recovery must not start loading state, messages, or traces for the abandoned selection.
     loadSessionState = loadSessionMessages = loadTraces = async () => { viewLoads++; };`);
+  const picker = page.get("#file-input");
+  picker.files = [new File(["private"], "draft.csv", {type: "text/csv"})];
+  picker.listeners.change();
   const recovery = page.run('replaceMissingSession("session-kept", "")');
   await started;
-  // Exercise identity and credential changes independently because both invalidate the old request.
-  page.run(change === "session" ? 'setActiveSession("user-selected")' : 'ui.token.value = "new-token"');
+  // Automatic replacement preserves the local draft until the user changes its owner.
+  assert.equal(page.run("harnestAttachments.hasFiles()"), true);
+  // Exercise the same session and credential paths used by the picker and token field.
+  page.run(change === "session" ? 'setActiveSession("user-selected")' : 'ui.token.value = "new-token"; ui.token.listeners.input()');
   release({ok: true, json: async () => ({sessions: [{id: "replacement"}, {id: "user-selected"}]})});
   await recovery;
   assert.equal(page.run("runtime.sessionId"), change === "session" ? "user-selected" : "replacement");
   assert.equal(page.run("ui.token.value"), change === "credentials" ? "new-token" : "");
   assert.equal(page.run("viewLoads"), 0);
   assert.equal(page.run("ui.input.value"), "my draft");
+  assert.equal(page.run("harnestAttachments.hasFiles()"), false);
+  assert.equal(page.get("#attachments").children.length, 0);
 });
 
 // Every asynchronous session view must discard a response after its owner changes.
@@ -463,6 +472,26 @@ test("themed option menus fit mobile edges and open upwards near the bottom", ()
   assert.ok(bounds.height <= 280);
 });
 
+
+// An early EOF between valid SSE frames must never label a partial answer complete.
+test("native streaming requires response.completed before reporting success", async function verifyTerminalFrame() {
+  const page = workspacePage();
+  page.context.TextDecoderStream = TextDecoderStream;
+  const chunks = [{type:"response.created"}, {type:"response.text.delta", delta:"partial"}];
+  /** Simulate a clean close immediately after the current final event. */
+  page.context.fetch = async function stream() {
+    return new Response(chunks.map(formatFrame).join(""));
+  };
+  /** Encode the same frame format used by the HTTP server. */
+  function formatFrame(data) { return "data: " + JSON.stringify(data) + "\n\n"; }
+  // Observe the renderer without requiring a browser layout engine.
+  page.run("let rendered = ''; appendStreamingText = text => { rendered += text; }; clearTypingIndicator = () => {};");
+  await assert.rejects(page.run('sendResponse("test")'), /incomplete/);
+  assert.equal(page.run("rendered"), "partial");
+  chunks.push({type:"response.completed", status:"completed"});
+  await page.run('sendResponse("test")');
+  assert.equal(page.run("rendered"), "partialpartial");
+});
 
 test("AG-UI renders streaming tools and output without replaying a transcript", async () => {
   const page=workspacePage();

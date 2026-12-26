@@ -1,0 +1,42 @@
+// Turns workflows the agent keeps repeating into skills. Delete this file to turn it off, including skills it already learned.
+//
+// The steps run after the user has their answer. Drafts are stored in your own database (spec.storage.skills) with
+// a withheld flag, and no agent or subagent sees them until you clear it, for example with
+// `harnest skills learning approve`. Swap any step for your own function, or for the name of another file in
+// lifecycle/, in any language.
+import {
+  captureWorkflow,
+  {{if .SameTools}}sameToolSequence{{else}}decideSkill{{end}},
+  draftSkill,
+  registerSkillsImprovement,
+  saveProposal,
+} from "@harnest/sdk";
+
+registerSkillsImprovement({
+{{- if eq .Scope "user"}}
+  // Skills are separate for each signed-in user. "agent" shares them with everyone.
+{{- else}}
+  // Everyone who uses the agent shares its skills. "user" keeps them separate for each signed-in user.
+{{- end}}
+  scope: {{quote .Scope}},
+  // Which finished runs count: every tool worked, and there were at least two. Your own function can also
+  // record facts about a run, for a decide with your own reason. _README.md has an example.
+{{- if .RequireOutcome}}
+  // This project also needs a tool to mark the run as successful with ctx.skills.recordOutcome(true).
+  capture: (ctx, run) => (run.outcome === "succeeded" ? captureWorkflow(ctx, run) : null),
+{{- else}}
+  capture: captureWorkflow,
+{{- end}}
+{{- if .SameTools}}
+  // Runs with the same tools in the same order. decideSkill also spots similar work, using the decision model.
+  decide: sameToolSequence({{.Runs}}),
+{{- else}}
+  // The decision model groups similar runs and says if they deserve a skill after {{.Runs}} of them.
+  decide: decideSkill({{.Runs}}),
+{{- end}}
+  // The small model writes the skill and leaves out details of individual users.
+  draft: draftSkill,
+  // The draft is stored, withheld until a person releases it. releaseSkill gives it to the agent at once;
+  // _README.md shows a rule of your own that chooses between the two.
+  onProposal: saveProposal,
+});

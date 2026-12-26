@@ -1,0 +1,24 @@
+apiVersion: harnest.dev/v1alpha1
+kind: Agent
+metadata:
+  name: contract-loop
+  displayName: Contract Loop Agent
+spec:
+  framework:
+    name: harnest
+    mode: managed
+  interfaces:
+    cli: true
+  environment:
+    OPENAI_MODEL: gpt-4o-mini
+server:
+  a2a: true
+  agui: true
+  live: true
+  openapi: true
+  playground:
+    enabled: true
+  limits:
+    maxRequestBytes: 65536
+  http:
+    port: 1907

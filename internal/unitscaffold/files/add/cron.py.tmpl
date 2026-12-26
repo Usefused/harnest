@@ -1,0 +1,7 @@
+from unit import cron
+
+
+@cron({{if .Dynamic}}dynamic=True, {{if .AgentManaged}}agent_managed=True, {{end}}{{else}}schedule={{quote .Schedule}}, {{end}}queue="default", max_retries=3)
+async def {{.Name}}(ctx, data) -> dict[str, str]:
+    """Perform the scheduled work and return a serializable result."""
+    return {"status": "completed"}

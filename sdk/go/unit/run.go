@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"os"
 	"sync"
 )
 
@@ -15,11 +14,7 @@ import (
 // entry point calls it. Exec and serve mode share this loop: in exec mode
 // Harnest sends one request and closes stdin after the answer.
 func Run(units ...Registration) {
-	dispatcher := newDispatcher(units, os.Stderr)
-	if err := serve(dispatcher, os.Stdin, os.Stdout); err != nil {
-		os.Stderr.WriteString("harnest unit: " + err.Error() + "\n")
-		os.Exit(1)
-	}
+	RunWith(nil, units...)
 }
 
 // serve answers newline-delimited requests concurrently until stdin closes,
@@ -43,9 +38,13 @@ func serve(d *dispatcher, in io.Reader, out io.Writer) error {
 			}(line)
 		}
 		if errors.Is(err, io.EOF) {
+			// Cancel in-flight reverse host calls so waiting handlers exit instead of deadlocking.
+			d.host.cancelAll("stdin closed before host reply arrived")
 			return nil
 		}
 		if err != nil {
+			// Unblock pending reverse calls if stdin fails with an unexpected I/O error.
+			d.host.cancelAll("stdin read failed before host reply arrived: " + err.Error())
 			return err
 		}
 	}

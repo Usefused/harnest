@@ -1,0 +1,9 @@
+"""Lifecycle hook {{.Name}} for this Harnest agent."""
+
+from harnest import lifecycle
+
+
+@lifecycle.before_model
+def {{.Name}}(ctx, request):
+    """Run before every model call. Return {"system_directives": ["..."]} to add instructions."""
+    return {}

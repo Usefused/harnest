@@ -1,5 +1,4 @@
-// Copies a local package tree (plugin or extension) into an agent safely: no links, no paths outside the tree.
-
+// Copies local plugin and extension packages into an agent while enforcing directory boundaries.
 package main
 
 import (
@@ -31,7 +30,7 @@ func validatedLocalPackageSource(source, label string) (string, error) {
 	return absolute, nil
 }
 
-// isLocalAuthoringStateEntry identifies top-level IDE/env state created by `harnest env sync` that must not be installed.
+// isLocalAuthoringStateEntry identifies editor and environment files that stay with the author.
 func isLocalAuthoringStateEntry(root, path string) bool {
 	if filepath.Dir(path) != root {
 		return false
@@ -50,7 +49,7 @@ func rejectLocalPackageTreeLinks(root, label string) error {
 		if walkErr != nil {
 			return fmt.Errorf("inspect %s source %s: %w", label, path, walkErr)
 		}
-		// Skip top-level local authoring environment and editor state created by `harnest env sync`.
+		// Leave local environment and editor directories out of the installed package.
 		if path != root && isLocalAuthoringStateEntry(root, path) {
 			if entry.IsDir() {
 				return filepath.SkipDir

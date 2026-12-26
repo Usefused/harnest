@@ -1,0 +1,802 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://harnest.dev/schemas/lifecycle-steps.schema.json",
+  "title": "Harnest lifecycle steps v1",
+  "description": "What each lifecycle step receives and returns, whether a Harnest builtin or a project's unit runs it. Fields may be added, so units must ignore names they do not know.",
+  "type": "object",
+  "properties": {
+    "memory.when": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "session_id",
+            "user_id",
+            "turns",
+            "idle"
+          ],
+          "properties": {
+            "session_id": {
+              "type": "string"
+            },
+            "user_id": {
+              "type": "string"
+            },
+            "turns": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "How often the user wrote. Scheduled prompts are left out."
+            },
+            "idle": {
+              "type": "boolean"
+            }
+          }
+        },
+        "output": {
+          "type": "boolean"
+        }
+      }
+    },
+    "memory.extract": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "session_id",
+            "user_id",
+            "capture",
+            "messages"
+          ],
+          "properties": {
+            "session_id": {
+              "type": "string"
+            },
+            "user_id": {
+              "type": "string"
+            },
+            "capture": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "messages": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/message"
+              }
+            },
+            "known": {},
+            "previous_summary": {
+              "type": "string"
+            }
+          }
+        },
+        "output": {
+          "type": "object",
+          "required": [
+            "fields"
+          ],
+          "properties": {
+            "fields": {
+              "type": "object",
+              "additionalProperties": {}
+            },
+            "summary": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "memory.save": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "id",
+            "session_id",
+            "user_id",
+            "fields",
+            "created_at"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "A retry repeats the same ID."
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "user_id": {
+              "type": "string"
+            },
+            "fields": {
+              "type": "object",
+              "additionalProperties": {}
+            },
+            "created_at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        },
+        "output": {
+          "description": "Ignored. Only success or failure counts."
+        }
+      }
+    },
+    "memory.load": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "session_id",
+            "user_id",
+            "text",
+            "max_bytes"
+          ],
+          "properties": {
+            "session_id": {
+              "type": "string"
+            },
+            "user_id": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "max_bytes": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "output": {
+          "description": "Any JSON value. It is cut to max_bytes and given to the model as data. null adds nothing."
+        }
+      }
+    },
+    "compaction.when": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "session_id",
+            "messages",
+            "characters",
+            "limit"
+          ],
+          "properties": {
+            "session_id": {
+              "type": "string"
+            },
+            "messages": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "characters": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "output": {
+          "type": "boolean"
+        }
+      }
+    },
+    "compaction.summarize": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "session_id",
+            "messages"
+          ],
+          "properties": {
+            "session_id": {
+              "type": "string"
+            },
+            "messages": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/message"
+              }
+            },
+            "previous_summary": {
+              "type": "string"
+            }
+          }
+        },
+        "output": {
+          "type": "object",
+          "required": [
+            "summary"
+          ],
+          "properties": {
+            "summary": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
+    "evals_improvement.select": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "run_id",
+            "session_id",
+            "user_id",
+            "agent",
+            "scheduled"
+          ],
+          "properties": {
+            "run_id": {
+              "type": "string"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "user_id": {
+              "type": "string"
+            },
+            "agent": {
+              "type": "string"
+            },
+            "scheduled": {
+              "type": "boolean",
+              "description": "True when a schedule started the run instead of a user."
+            }
+          }
+        },
+        "output": {
+          "type": "boolean"
+        }
+      }
+    },
+    "evals_improvement.judge": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "run_id",
+            "session_id",
+            "user_id",
+            "agent",
+            "scheduled",
+            "checks",
+            "messages",
+            "source",
+            "request",
+            "answer"
+          ],
+          "properties": {
+            "run_id": {
+              "type": "string"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "user_id": {
+              "type": "string"
+            },
+            "agent": {
+              "type": "string"
+            },
+            "scheduled": {
+              "type": "boolean",
+              "description": "True when a schedule started the run instead of a user."
+            },
+            "checks": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "messages": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/message"
+              }
+            },
+            "source": {
+              "enum": [
+                "run",
+                "test"
+              ],
+              "type": "string",
+              "description": "run is a finished conversation turn, test is a case of `harnest test --evals`."
+            },
+            "request": {
+              "type": "string"
+            },
+            "answer": {
+              "type": "string"
+            },
+            "expected": {
+              "type": "string",
+              "description": "The reference answer of a test case, when it has one."
+            }
+          }
+        },
+        "output": {
+          "type": "object",
+          "required": [
+            "scores"
+          ],
+          "properties": {
+            "scores": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              }
+            },
+            "reasons": {
+              "type": "object",
+              "description": "Why a check got its score. Shown by `harnest test --evals` and never stored for live runs.",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "evals_improvement.on_result": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "run_id",
+            "session_id",
+            "user_id",
+            "agent",
+            "scheduled",
+            "scores",
+            "versions",
+            "pass_score"
+          ],
+          "properties": {
+            "run_id": {
+              "type": "string"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "user_id": {
+              "type": "string"
+            },
+            "agent": {
+              "type": "string"
+            },
+            "scheduled": {
+              "type": "boolean",
+              "description": "True when a schedule started the run instead of a user."
+            },
+            "scores": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              }
+            },
+            "versions": {
+              "type": "object",
+              "description": "Which version of the evaluator produced each score.",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "pass_score": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          }
+        },
+        "output": {
+          "description": "Ignored. Only success or failure counts."
+        }
+      }
+    },
+    "skills_improvement.capture": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/workflowRun"
+        },
+        "output": {
+          "$ref": "#/$defs/workflow",
+          "description": "null skips the run."
+        }
+      }
+    },
+    "skills_improvement.decide": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "workflow",
+            "groups",
+            "skills"
+          ],
+          "properties": {
+            "workflow": {
+              "$ref": "#/$defs/workflow"
+            },
+            "groups": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/workflowGroup"
+              }
+            },
+            "skills": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "name",
+                  "description"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "output": {
+          "type": "object",
+          "required": [
+            "group",
+            "create"
+          ],
+          "properties": {
+            "group": {
+              "type": "string",
+              "description": "The group's name. Empty ignores the workflow."
+            },
+            "create": {
+              "type": "boolean"
+            },
+            "reason": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "skills_improvement.draft": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "group",
+            "runs"
+          ],
+          "properties": {
+            "group": {
+              "$ref": "#/$defs/workflowGroup"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "runs": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/workflowRun"
+              }
+            }
+          }
+        },
+        "output": {
+          "$ref": "#/$defs/skillDraft",
+          "description": "null writes no skill."
+        }
+      }
+    },
+    "skills_improvement.on_proposal": {
+      "type": "object",
+      "properties": {
+        "input": {
+          "type": "object",
+          "required": [
+            "id",
+            "name",
+            "description",
+            "instructions",
+            "group",
+            "tools",
+            "runs"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "A retry repeats the same ID."
+            },
+            "user_id": {
+              "type": "string",
+              "description": "The only user the skill is for. Missing when everyone shares the agent's skills."
+            },
+            "name": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "instructions": {
+              "type": "string"
+            },
+            "group": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            },
+            "tools": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "runs": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "requested": {
+              "type": "boolean"
+            }
+          }
+        },
+        "output": {
+          "description": "Ignored. Only success or failure counts."
+        }
+      }
+    }
+  },
+  "$defs": {
+    "message": {
+      "type": "object",
+      "description": "One line of a conversation. Tool calls and results are rendered as text. The role \"schedule\" marks a prompt that a schedule sent instead of the user.",
+      "required": [
+        "role",
+        "text"
+      ],
+      "properties": {
+        "role": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        }
+      }
+    },
+    "workflowRun": {
+      "type": "object",
+      "description": "One completed run, rebuilt from the agent's own record.",
+      "required": [
+        "run_id",
+        "session_id",
+        "agent",
+        "status",
+        "request",
+        "answer",
+        "tool_calls"
+      ],
+      "properties": {
+        "run_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "user_id": {
+          "type": "string"
+        },
+        "agent": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "succeeded",
+            "failed"
+          ],
+          "description": "Set when a tool reported whether the run did what the user needed."
+        },
+        "request": {
+          "type": "string"
+        },
+        "answer": {
+          "type": "string"
+        },
+        "tool_calls": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "step",
+              "name",
+              "ok"
+            ],
+            "properties": {
+              "step": {
+                "type": "integer",
+                "description": "Calls with the same step number ran in parallel."
+              },
+              "name": {
+                "type": "string"
+              },
+              "arguments": {
+                "type": "object",
+                "additionalProperties": {}
+              },
+              "output": {
+                "type": "string"
+              },
+              "ok": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    "workflow": {
+      "type": "object",
+      "required": [
+        "run_id",
+        "session_id",
+        "request",
+        "steps"
+      ],
+      "properties": {
+        "run_id": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "request": {
+          "type": "string"
+        },
+        "steps": {
+          "type": "array",
+          "description": "Tool names in order. Tools in the same step ran in parallel.",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "facts": {
+          "type": "object",
+          "description": "Whatever the project wants to decide on, up to 2000 bytes of JSON. Stored with the run; Harnest never reads it."
+        }
+      }
+    },
+    "workflowGroup": {
+      "type": "object",
+      "description": "Runs that did the same kind of work.",
+      "required": [
+        "name",
+        "steps",
+        "runs",
+        "count",
+        "status"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "steps": {
+          "type": "array",
+          "description": "Tool names in order. Tools in the same step ran in parallel.",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "runs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "run_id",
+              "session_id"
+            ],
+            "properties": {
+              "run_id": {
+                "type": "string"
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "facts": {
+                "type": "object",
+                "description": "What the project's capture step recorded about the run."
+              }
+            }
+          }
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "open",
+            "proposed",
+            "published",
+            "rejected",
+            "retired"
+          ]
+        },
+        "proposal_id": {
+          "type": "string"
+        },
+        "last_seen": {
+          "type": "integer"
+        }
+      }
+    },
+    "skillDraft": {
+      "type": "object",
+      "required": [
+        "name",
+        "description",
+        "instructions"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "instructions": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

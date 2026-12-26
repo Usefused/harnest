@@ -23,13 +23,22 @@ type request struct {
 	Input    json.RawMessage `json:"input"`
 	State    json.RawMessage `json:"state"`
 	Decision struct {
-		Approved bool `json:"approved"`
+		Approved bool   `json:"approved"`
+		Reason   string `json:"reason"`
 	} `json:"decision"`
 	Ctx struct {
-		InvocationID string `json:"invocation_id"`
-		CallID       string `json:"call_id"`
-		Principal    string `json:"principal"`
-		DeadlineMS   int64  `json:"deadline_ms"`
+		InvocationID    string         `json:"invocation_id"`
+		CallID          string         `json:"call_id"`
+		SessionID       string         `json:"session_id"`
+		Framework       string         `json:"framework"`
+		AgentName       string         `json:"agent_name"`
+		ParentAgentName string         `json:"parent_agent_name"`
+		Depth           int            `json:"depth"`
+		IsRoot          *bool          `json:"is_root,omitempty"`
+		IdempotencyKey  string         `json:"idempotency_key"`
+		Metadata        map[string]any `json:"metadata,omitempty"`
+		Principal       string         `json:"principal"`
+		DeadlineMS      int64          `json:"deadline_ms"`
 	} `json:"ctx"`
 }
 
@@ -66,10 +75,16 @@ type suspended struct {
 type failure struct {
 	Message   string `json:"message"`
 	Retryable bool   `json:"retryable"`
+	// Kind is an optional machine-readable class such as "unsupported_op".
+	Kind string `json:"kind,omitempty"`
 }
 
+// catalogue is the body of a describe or describe.app response. App stays nil
+// (and is omitted) for plain describe; for describe.app it holds the raw JSON
+// of the app description, or the literal null for unit-only workers.
 type catalogue struct {
-	Units []descriptor `json:"units"`
+	Units []descriptor     `json:"units"`
+	App   *json.RawMessage `json:"app,omitempty"`
 }
 
 type descriptor struct {
@@ -83,15 +98,19 @@ type descriptor struct {
 
 // dispatcher answers requests for one set of registered units.
 type dispatcher struct {
-	units map[string]Registration
-	order []string
-	logs  io.Writer
-	logMu sync.Mutex
+	units         map[string]Registration
+	cronCallbacks sync.Map
+	order         []string
+	logs          io.Writer
+	logMu         sync.Mutex
 	// host is set by the run loop; without it calls back into Harnest fail.
 	host *hostClient
+	// appDescription answers describe.app; nil means a unit-only worker.
+	appDescription func() (any, error)
 }
 
-func newDispatcher(registrations []Registration, logs io.Writer) *dispatcher {
+// newDispatcher indexes registrations by name and applies the run options.
+func newDispatcher(registrations []Registration, logs io.Writer, options ...Option) *dispatcher {
 	units := make(map[string]Registration, len(registrations))
 	for _, registration := range registrations {
 		units[registration.name] = registration
@@ -101,7 +120,14 @@ func newDispatcher(registrations []Registration, logs io.Writer) *dispatcher {
 		order = append(order, name)
 	}
 	sort.Strings(order)
-	return &dispatcher{units: units, order: order, logs: logs}
+	d := &dispatcher{units: units, order: order, logs: logs}
+	for _, option := range options {
+		// Tolerate nil options so callers can build option lists conditionally.
+		if option != nil {
+			option(d)
+		}
+	}
+	return d
 }
 
 // handle decodes one raw request and always produces a response.
@@ -111,16 +137,19 @@ func (d *dispatcher) handle(raw []byte) response {
 		return failedResponse("", fmt.Errorf("malformed request: %w", err), false)
 	}
 	if req.V != protocolVersion {
-		return failedResponse(req.ID, fmt.Errorf(
-			"unsupported protocol version %d; this library speaks version %d", req.V, protocolVersion), false)
+		return failedKind(req.ID, fmt.Errorf(
+			"unsupported protocol version %d; this library speaks version %d", req.V, protocolVersion), KindUnsupportedVersion)
 	}
 	switch req.Op {
 	case "describe":
 		return d.describe(req.ID)
+	case "describe.app":
+		return d.describeApp(req.ID)
 	case "invoke", "resume":
 		return d.call(req)
 	}
-	return failedResponse(req.ID, fmt.Errorf("unknown operation %q", req.Op), false)
+	// Unknown ops get a stable kind so hosts can fall back instead of parsing text.
+	return failedKind(req.ID, fmt.Errorf("unknown operation %q", req.Op), KindUnsupportedOp)
 }
 
 // describe reports every unit, or the declaration problems that block them.
@@ -141,6 +170,11 @@ func (d *dispatcher) describe(id string) response {
 // call runs invoke or resume for one unit with panic and deadline handling.
 func (d *dispatcher) call(req request) response {
 	registration, ok := d.units[req.Unit]
+	// Worker callbacks are deliberately absent from describe and ordinary tool discovery.
+	if req.Unit == cronCallbackUnit && req.Op == "invoke" {
+		registration = Named(req.Unit, &Definition{kind: KindTask, handler: d.invokeCronCallback})
+		ok = true
+	}
 	if !ok || registration.definition == nil {
 		return failedResponse(req.ID, fmt.Errorf("no unit named %q in this binary", req.Unit), false)
 	}
@@ -162,7 +196,7 @@ func (d *dispatcher) run(ctx *Ctx, req request, definition *Definition) (result 
 		if definition.resume == nil {
 			return nil, fmt.Errorf("unit %q cannot be resumed: it has no OnResume handler", req.Unit)
 		}
-		return definition.resume(ctx, Resumption{Approved: req.Decision.Approved, state: req.State})
+		return definition.resume(ctx, Resumption{Approved: req.Decision.Approved, Reason: req.Decision.Reason, state: req.State})
 	}
 	return definition.handler(ctx, req.Input)
 }
@@ -171,15 +205,49 @@ func (d *dispatcher) run(ctx *Ctx, req request, definition *Definition) (result 
 func (d *dispatcher) newCtx(req request, registration Registration) (*Ctx, context.CancelFunc) {
 	base, cancel := context.WithCancelCause(context.Background())
 	limit := newDeadline(time.Duration(req.Ctx.DeadlineMS)*time.Millisecond, cancel)
+	isRoot := req.Ctx.Depth == 0
+	// Respect explicit host is_root flag when supplied instead of inferring from depth.
+	if req.Ctx.IsRoot != nil {
+		isRoot = *req.Ctx.IsRoot
+	}
 	ctx := &Ctx{
-		Context: base, unit: req.Unit, invocationID: req.Ctx.InvocationID, callID: req.Ctx.CallID,
-		principal: req.Ctx.Principal, requestID: req.ID, host: d.host, deadline: limit,
-		logs: d.logs, logMu: &d.logMu,
+		Context:         base,
+		unit:            req.Unit,
+		invocationID:    req.Ctx.InvocationID,
+		callID:          req.Ctx.CallID,
+		sessionID:       req.Ctx.SessionID,
+		framework:       req.Ctx.Framework,
+		agentName:       req.Ctx.AgentName,
+		parentAgentName: req.Ctx.ParentAgentName,
+		depth:           req.Ctx.Depth,
+		isRoot:          isRoot,
+		idempotencyKey:  req.Ctx.IdempotencyKey,
+		metadata:        cloneMetadataMap(req.Ctx.Metadata),
+		principal:       req.Ctx.Principal,
+		requestID:       req.ID,
+		host:            d.host,
+		dispatcher:      d,
+		deadline:        limit,
+		logs:            d.logs,
+		logMu:           &d.logMu,
 	}
 	return ctx, func() {
 		limit.stop()
 		cancel(context.Canceled)
 	}
+}
+
+// cloneMetadataMap returns a shallow copy of host-supplied invocation metadata.
+func cloneMetadataMap(src map[string]any) map[string]any {
+	// Skip allocation when no metadata map was supplied.
+	if len(src) == 0 {
+		return nil
+	}
+	cp := make(map[string]any, len(src))
+	for k, v := range src {
+		cp[k] = v
+	}
+	return cp
 }
 
 // outcome maps a handler's return values onto done, suspend, or failed.
@@ -239,25 +307,52 @@ func options(definition *Definition) map[string]any {
 		values["durable"] = true
 	}
 	if definition.timeout > 0 {
-		values["timeout_seconds"] = int(definition.timeout.Round(time.Second) / time.Second)
+		// Ceiling positive sub-second durations to 1s so short timeouts never collapse to 0s.
+		values["timeout_seconds"] = int((definition.timeout + time.Second - 1) / time.Second)
 	}
 	// Private hooks do not use approvals, queues, or schedules.
 	if definition.kind == KindHook {
 		return values
 	}
 	if definition.kind == KindTool {
-		if definition.approval != "" {
-			values["approval"] = definition.approval
-			// The default stays implicit so older runtimes accept the declaration.
-			if definition.endOnDeny {
-				values["on_deny"] = "end_run"
-			}
-		}
-		return values
+		return toolOptions(definition, values)
 	}
 	values["queue"], values["max_retries"] = definition.queue, definition.maxRetries
 	if definition.kind == KindCron {
 		values["schedule"] = definition.schedule
+	}
+	return values
+}
+
+// toolOptions populates tool-specific descriptor options including client tools, permissions, and wait TTLs.
+func toolOptions(definition *Definition, values map[string]any) map[string]any {
+	// Emit client_tool only when explicitly declared so existing descriptors stay minimal.
+	if definition.clientTool {
+		values["client_tool"] = true
+	}
+	// Emit permission gating token when configured on the tool definition.
+	if definition.permission != "" {
+		values["permission"] = definition.permission
+	}
+	// Emit private_input marker for one-shot secret-excluded client input tools.
+	if definition.privateInput {
+		values["private_input"] = true
+	}
+	// Emit approval wait timeout override when positive.
+	if definition.approvalTimeoutSeconds > 0 {
+		values["approval_timeout_seconds"] = definition.approvalTimeoutSeconds
+	}
+	// Emit client-tool wait timeout override when positive.
+	if definition.clientToolTimeoutSecs > 0 {
+		values["client_tool_timeout_seconds"] = definition.clientToolTimeoutSecs
+	}
+	// Include approval prompt and non-default deny behavior when approval is configured.
+	if definition.approval != "" {
+		values["approval"] = definition.approval
+		// The default stays implicit so older runtimes accept the declaration.
+		if definition.endOnDeny {
+			values["on_deny"] = "end_run"
+		}
 	}
 	return values
 }

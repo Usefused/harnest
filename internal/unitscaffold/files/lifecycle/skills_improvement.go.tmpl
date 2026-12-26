@@ -1,0 +1,52 @@
+// Turns workflows the agent keeps repeating into skills. Delete this file to turn it off, including skills it already learned.
+//
+// The steps run after the user has their answer. Drafts are stored in your own database (spec.storage.skills) with
+// a withheld flag, and no agent or subagent sees them until you clear it, for example with
+// `harnest skills learning approve`. Swap any step for your own function, or name a hook in another language:
+// Units: map[string]string{"capture": "file_name"}.
+package lifecycle
+
+{{if .RequireOutcome}}import (
+	"context"
+
+	"github.com/usefused/harnest/sdk/go/harnest"
+)
+{{- else}}import "github.com/usefused/harnest/sdk/go/harnest"
+{{- end}}
+
+func init() {
+	harnest.RegisterSkillsImprovement(harnest.SkillsImprovementConfig{
+{{- if eq .Scope "user"}}
+		// Skills are separate for each signed-in user. ScopeAgent shares them with everyone.
+		Scope: harnest.ScopeUser,
+{{- else}}
+		// Everyone who uses the agent shares its skills. ScopeUser keeps them separate for each signed-in user.
+		Scope: harnest.ScopeAgent,
+{{- end}}
+		// Which finished runs count: every tool worked, and there were at least two. Your own function can also
+		// record facts about a run, for a Decide with your own reason. _README.md has an example.
+{{- if .RequireOutcome}}
+		// This project also needs a tool to mark the run as successful with ctx.Skills().RecordOutcome(true).
+		Capture: func(ctx context.Context, run harnest.WorkflowRun) (*harnest.Workflow, error) {
+			if run.Outcome != "succeeded" {
+				return nil, nil
+			}
+			return harnest.CaptureWorkflow(ctx, run)
+		},
+{{- else}}
+		Capture: harnest.CaptureWorkflow,
+{{- end}}
+{{- if .SameTools}}
+		// {{.Runs}} runs with the same tools in the same order. DecideSkill({{.Runs}}) also spots similar work, using the decision model.
+		Decide: harnest.SameToolSequence({{.Runs}}),
+{{- else}}
+		// The decision model groups similar runs and says if they deserve a skill after {{.Runs}} of them.
+		Decide: harnest.DecideSkill({{.Runs}}),
+{{- end}}
+		// The small model writes the skill and leaves out details of individual users.
+		Draft: harnest.DraftSkill,
+		// The draft is stored, withheld until a person releases it. ReleaseSkill gives it to the agent at once;
+		// _README.md shows a rule of your own that chooses between the two.
+		OnProposal: harnest.SaveProposal,
+	})
+}

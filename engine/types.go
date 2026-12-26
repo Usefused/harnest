@@ -33,15 +33,29 @@ type AgentConfig struct {
 // Scalar values retain exact environment references; the server decoder owns
 // their type/range validation and resolves references only at runtime startup.
 type AgentServerSettings struct {
-	A2A             any                      `yaml:"a2a,omitempty" json:"a2a,omitempty"`
-	AGUI            any                      `yaml:"agui,omitempty" json:"agui,omitempty"`
-	FrameworkServer any                      `yaml:"frameworkServer,omitempty" json:"frameworkServer,omitempty"`
-	OpenAPI         any                      `yaml:"openapi,omitempty" json:"openapi,omitempty"`
-	Live            any                      `yaml:"live,omitempty" json:"live,omitempty"`
-	AgentPrincipal  any                      `yaml:"agentPrincipal,omitempty" json:"agentPrincipal,omitempty"`
-	HTTP            *AgentHTTPSettings       `yaml:"http,omitempty" json:"http,omitempty"`
-	Limits          *AgentServerLimits       `yaml:"limits,omitempty" json:"limits,omitempty"`
-	Playground      *AgentPlaygroundSettings `yaml:"playground,omitempty" json:"playground,omitempty"`
+	A2A                   any                      `yaml:"a2a,omitempty" json:"a2a,omitempty"`
+	AGUI                  any                      `yaml:"agui,omitempty" json:"agui,omitempty"`
+	FrameworkServer       any                      `yaml:"frameworkServer,omitempty" json:"frameworkServer,omitempty"`
+	OpenAPI               any                      `yaml:"openapi,omitempty" json:"openapi,omitempty"`
+	Live                  any                      `yaml:"live,omitempty" json:"live,omitempty"`
+	AgentPrincipal        any                      `yaml:"agentPrincipal,omitempty" json:"agentPrincipal,omitempty"`
+	Host                  any                      `yaml:"host,omitempty" json:"host,omitempty"`
+	Port                  any                      `yaml:"port,omitempty" json:"port,omitempty"`
+	AllowRemote           any                      `yaml:"allowRemote,omitempty" json:"allowRemote,omitempty"`
+	MaxConcurrentRequests any                      `yaml:"maxConcurrentRequests,omitempty" json:"maxConcurrentRequests,omitempty"`
+	HTTP                  *AgentHTTPSettings       `yaml:"http,omitempty" json:"http,omitempty"`
+	Limits                *AgentServerLimits       `yaml:"limits,omitempty" json:"limits,omitempty"`
+	Playground            *AgentPlaygroundSettings `yaml:"playground,omitempty" json:"playground,omitempty"`
+	TLS                   *ServerTLSSpec           `yaml:"tls,omitempty" json:"tls,omitempty"`
+}
+
+// ServerTLSSpec carries optional server TLS certificate, key, and mTLS settings.
+// Scalar fields preserve exact environment references for runtime resolution.
+type ServerTLSSpec struct {
+	CertFile   any `yaml:"certFile,omitempty" json:"certFile,omitempty"`
+	KeyFile    any `yaml:"keyFile,omitempty" json:"keyFile,omitempty"`
+	CACerts    any `yaml:"caCerts,omitempty" json:"caCerts,omitempty"`
+	ClientAuth any `yaml:"clientAuth,omitempty" json:"clientAuth,omitempty"`
 }
 
 type AgentHTTPSettings struct {
@@ -69,15 +83,53 @@ type AgentMetadata struct {
 type AgentConfigSpec struct {
 	Evaluation  *AgentEvaluation  `yaml:"evaluation,omitempty" json:"evaluation,omitempty"`
 	Enabled     *bool             `yaml:"enabled,omitempty" json:"enabled,omitempty"`
-	Entrypoint  string            `yaml:"entrypoint" json:"entrypoint"`
-	Framework   AgentFramework    `yaml:"framework" json:"framework"`
+	Entrypoint  string            `yaml:"entrypoint,omitempty" json:"entrypoint,omitempty"`
+	Framework   AgentFramework    `yaml:"framework,omitempty" json:"framework,omitempty"`
 	Interfaces  AgentInterfaces   `yaml:"interfaces,omitempty" json:"interfaces,omitempty"`
-	Runtime     PythonRuntime     `yaml:"runtime" json:"runtime"`
+	Runtime     PythonRuntime     `yaml:"runtime,omitempty" json:"runtime,omitempty"`
 	Environment map[string]string `yaml:"environment,omitempty" json:"environment,omitempty"`
 	Secrets     []SecretBinding   `yaml:"secrets,omitempty" json:"secrets,omitempty"`
 	Permissions Permissions       `yaml:"permissions,omitempty" json:"permissions,omitempty"`
 	Learning    *AgentLearning    `yaml:"learning,omitempty" json:"learning,omitempty"`
 	Units       CompiledUnits     `yaml:"units,omitempty" json:"units,omitempty"`
+	Storage     *StorageSettings  `yaml:"storage,omitempty" json:"storage,omitempty"`
+	Telemetry   *TelemetryConfig  `yaml:"telemetry,omitempty" json:"telemetry,omitempty"`
+	Auth        *AuthSettings     `yaml:"auth,omitempty" json:"auth,omitempty"`
+}
+
+// StorageSettings declares language-neutral storage backends directly in config.yaml.
+type StorageSettings struct {
+	Sessions   *StorageBackendConfig           `yaml:"sessions,omitempty" json:"sessions,omitempty"`
+	Durability *StorageBackendConfig           `yaml:"durability,omitempty" json:"durability,omitempty"`
+	Assets     *StorageBackendConfig           `yaml:"assets,omitempty" json:"assets,omitempty"`
+	Memory     *StorageBackendConfig           `yaml:"memory,omitempty" json:"memory,omitempty"`
+	Feedback   *StorageBackendConfig           `yaml:"feedback,omitempty" json:"feedback,omitempty"`
+	Evals      *StorageBackendConfig           `yaml:"evals,omitempty" json:"evals,omitempty"`
+	Skills     *StorageBackendConfig           `yaml:"skills,omitempty" json:"skills,omitempty"`
+	Custom     map[string]StorageBackendConfig `yaml:"custom,omitempty" json:"custom,omitempty"`
+}
+
+// StorageBackendConfig configures one declarative storage backend without requiring Python.
+type StorageBackendConfig struct {
+	Kind   string `yaml:"kind" json:"kind"`
+	URLEnv string `yaml:"urlEnv,omitempty" json:"urlEnv,omitempty"`
+	Path   string `yaml:"path,omitempty" json:"path,omitempty"`
+}
+
+// TelemetryConfig enables OpenTelemetry export using an env-referenced OTLP endpoint.
+type TelemetryConfig struct {
+	Enabled     bool   `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	EndpointEnv string `yaml:"endpointEnv,omitempty" json:"endpointEnv,omitempty"`
+}
+
+// AuthSettings configures built-in authentication on the native HTTP server.
+type AuthSettings struct {
+	Mode           string            `yaml:"mode,omitempty" json:"mode,omitempty"`
+	TokenEnv       string            `yaml:"tokenEnv,omitempty" json:"tokenEnv,omitempty"`
+	HeaderName     string            `yaml:"headerName,omitempty" json:"headerName,omitempty"`
+	JWKSURLEnv     string            `yaml:"jwksUrlEnv,omitempty" json:"jwksUrlEnv,omitempty"`
+	RequiredClaims map[string]string `yaml:"requiredClaims,omitempty" json:"requiredClaims,omitempty"`
+	RequirePQ      bool              `yaml:"requirePQ,omitempty" json:"requirePQ,omitempty"`
 }
 
 // CompiledUnits configures how Harnest runs tools, tasks, and cron jobs written
@@ -95,7 +147,9 @@ type CompiledUnitProcess struct {
 	SourceDir string   `yaml:"sourceDir,omitempty" json:"sourceDir,omitempty"`
 	// Mode is exec (one process per call) or serve (one long-lived process
 	// shared by calls). Go defaults to exec and Node to serve.
-	Mode           string `yaml:"mode,omitempty" json:"mode,omitempty"`
+	Mode string `yaml:"mode,omitempty" json:"mode,omitempty"`
+	// Target selects OS subprocess execution (process) or in-process wazero (wasm).
+	Target         string `yaml:"target,omitempty" json:"target,omitempty"`
 	TimeoutSeconds int    `yaml:"timeoutSeconds,omitempty" json:"timeoutSeconds,omitempty"`
 	MaxConcurrency int    `yaml:"maxConcurrency,omitempty" json:"maxConcurrency,omitempty"`
 }
@@ -114,6 +168,15 @@ type AgentFramework struct {
 	Package string `yaml:"package,omitempty" json:"package,omitempty"`
 }
 
+// LoopFrameworkName is the canonical spec.framework.name for the built-in Go Harnest loop engine.
+const LoopFrameworkName = "harnest"
+
+// IsLoopEngine reports whether config.yaml selects the built-in Go Harnest loop engine (empty defaults to harnest).
+func (f AgentFramework) IsLoopEngine() bool {
+	// Empty framework names default to the native loop engine in this Go-only CLI.
+	return f.Name == "" || f.Name == LoopFrameworkName
+}
+
 func (f AgentFramework) EffectiveMode() string {
 	if f.Mode == "" {
 		return "managed"
@@ -124,8 +187,9 @@ func (f AgentFramework) EffectiveMode() string {
 func (s AgentConfigSpec) IsEnabled() bool { return s.Enabled == nil || *s.Enabled }
 
 type PythonRuntime struct {
-	Version        string `yaml:"version" json:"version"`
+	Version        string `yaml:"version,omitempty" json:"version,omitempty"`
 	DependencyFile string `yaml:"dependencyFile,omitempty" json:"dependencyFile,omitempty"`
+	Packaging      string `yaml:"packaging,omitempty" json:"packaging,omitempty"`
 }
 
 type SecretBinding struct {
@@ -216,93 +280,5 @@ type Bundle struct {
 	Card             AgentCard
 	Labels           map[string]string
 	Digest           string
-	Compiled         *CompiledArtifact
 	LoadedAt         time.Time
-}
-
-type CompiledArtifact struct {
-	Directory    string
-	ManifestPath string
-	Manifest     CompiledManifest
-}
-
-type CompiledManifest struct {
-	APIVersion          string              `json:"apiVersion"`
-	Kind                string              `json:"kind"`
-	Name                string              `json:"name"`
-	Entrypoint          string              `json:"entrypoint"`
-	SourceEntrypoint    string              `json:"sourceEntrypoint"`
-	SourceDirectory     string              `json:"sourceDirectory"`
-	HarnestVersion      string              `json:"harnestVersion"`
-	Framework           CompiledFramework   `json:"framework"`
-	Interfaces          CompiledInterfaces  `json:"interfaces"`
-	Checkpoint          CompiledCheckpoint  `json:"checkpoint"`
-	Extensions          []CompiledExtension `json:"extensions"`
-	Tasks               []CompiledTask      `json:"tasks"`
-	Crons               []CompiledCron      `json:"crons"`
-	RuntimeDependencies []string            `json:"runtimeDependencies"`
-	Digest              string              `json:"digest"`
-	Files               []CompiledFile      `json:"files"`
-}
-
-// CompiledInterfaces freezes authoring opt-ins into the standalone artifact.
-type CompiledInterfaces struct {
-	CLI bool `json:"cli"`
-}
-
-// CompiledTask records stable queue policy without executable or customer data.
-type CompiledTask struct {
-	Name       string `json:"name"`
-	Source     string `json:"source"`
-	Queue      string `json:"queue"`
-	MaxRetries int    `json:"maxRetries"`
-}
-
-// CompiledCron records public schedule policy while static task arguments stay
-// inside compiled source and the persisted task runtime.
-type CompiledCron struct {
-	Name     string `json:"name"`
-	Source   string `json:"source"`
-	Schedule string `json:"schedule"`
-	Timezone string `json:"timezone"`
-	Task     string `json:"task"`
-}
-
-// CompiledExtension records one extension in resolved dependency order. Extension code
-// remains inside the agent source and therefore shares its runtime and digest.
-type CompiledExtension struct {
-	Name         string   `json:"name"`
-	Version      string   `json:"version"`
-	Digest       string   `json:"digest"`
-	Requires     []string `json:"requires"`
-	Capabilities []string `json:"capabilities"`
-	Dependencies []string `json:"dependencies"`
-}
-
-// CompiledCheckpoint records the immutable authority selected while Python
-// source is compiled, allowing the Go engine to validate it without loading it.
-type CompiledCheckpoint struct {
-	Owner     string `json:"owner"`
-	Framework string `json:"framework"`
-	Schema    string `json:"schema"`
-}
-
-type CompiledFramework struct {
-	Name         string `json:"name"`
-	Mode         string `json:"mode"`
-	Distribution string `json:"distribution"`
-	Version      string `json:"version"`
-}
-
-func (f CompiledFramework) EffectiveMode() string {
-	if f.Mode == "" {
-		return "managed"
-	}
-	return f.Mode
-}
-
-type CompiledFile struct {
-	Path   string `json:"path"`
-	SHA256 string `json:"sha256"`
-	Size   int64  `json:"size"`
 }

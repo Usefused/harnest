@@ -8,15 +8,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-
-	"harnest.dev/harnest/internal/pysource"
 )
 
 // addEvalResource applies the same root, naming, and no-overwrite rules as other resources.
 func addEvalResource(project, requested string, choice evalScaffold, scoped bool) (string, error) {
 	if choice.ID == "custom" {
 		path, _, err := addAgentResource(project, requested, agentResourceScaffold{
-			Kind: "eval", Directory: "lib", Source: customEvalSource,
+			Kind: "eval", Directory: "lib", Extension: ".go", Source: customEvalSource,
 		})
 		return path, err
 	}
@@ -163,9 +161,19 @@ func publishEvalConfig(path string, previous, updated []byte) error {
 	return replaceRegularFileMode(path, updated, info.Mode().Perm())
 }
 
-// customEvalSource leaves scoring and registration to the author, with no passing placeholder.
+// customEvalSource emits a Go-native custom eval scorer stub.
 func customEvalSource(name string) string {
-	return pysource.Render("add/metric.py.tmpl", map[string]any{"Name": name})
+	return fmt.Sprintf(`// Custom evaluation metric %s for this Fused Harnest bundle.
+package lib
+
+// Score%s returns a score in [0, 1] for one evaluated response.
+func Score%s(expected, actual string) float64 {
+	if expected == actual {
+		return 1.0
+	}
+	return 0.0
+}
+`, name, snakeToGoIdent(name), snakeToGoIdent(name))
 }
 
 // evalSetSource chooses evidence appropriate to static, multi-turn, or simulated metrics.

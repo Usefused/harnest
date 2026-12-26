@@ -1,29 +1,21 @@
-// Tests the boolean shortcut and publication gates in agent configuration.
+// Tests that the retired learning block names its replacement.
 package engine
 
 import (
+	"strings"
 	"testing"
-
-	"gopkg.in/yaml.v3"
 )
 
-func TestLearningPolicy(t *testing.T) {
-	for input, valid := range map[string]bool{
-		"true":  true,
-		"false": true,
-		"{enabled: true, requireOutcome: true, scope: user, minSuccessfulRuns: 2, approval: required, evaluation: required}": true,
-		"{scope: public}":                             false,
-		"{minSuccessfulRuns: 1}":                      false,
-		"{enabled: 'false'}":                          false,
-		"{approval: automatic, evaluation: optional}": false,
-		"{unreviewed: true}":                          false,
-	} {
-		var policy AgentLearning
-		if err := yaml.Unmarshal([]byte("skills: "+input), &policy); err != nil {
-			t.Fatal(err)
-		}
-		if err := policy.validate(); (err == nil) != valid {
-			t.Errorf("skills %s: %v", input, err)
+// TestRetiredLearningNamesUpgrade keeps older projects from silently losing the feature.
+func TestRetiredLearningNamesUpgrade(t *testing.T) {
+	var absent *AgentLearning
+	if err := absent.validate(); err != nil {
+		t.Fatalf("a project without the block must load: %v", err)
+	}
+	for _, value := range []any{true, false, map[string]any{"enabled": true}} {
+		err := (&AgentLearning{Skills: value}).validate()
+		if err == nil || !strings.Contains(err.Error(), "harnest upgrade") {
+			t.Errorf("skills %v: expected the upgrade command, got %v", value, err)
 		}
 	}
 }

@@ -19,11 +19,11 @@ func TestParseOptionsWatchStdinFlag(t *testing.T) {
 		t.Fatalf("unexpected options: %+v", opts)
 	}
 
-	combined, err := parseOptions([]string{"--runtime", "/rt", "--watch-stdin", "--server-config=/srv.yaml", "run"})
+	combined, err := parseOptions([]string{"--watch-stdin", "--server-config=/srv.yaml", "run"})
 	if err != nil {
 		t.Fatalf("combined flags failed: %v", err)
 	}
-	if combined.runtime != "/rt" || combined.server != "/srv.yaml" || !combined.watchStdin {
+	if combined.server != "/srv.yaml" || !combined.watchStdin {
 		t.Fatalf("unexpected combined options: %+v", combined)
 	}
 	if !reflect.DeepEqual(combined.args, []string{"run"}) {
@@ -46,5 +46,20 @@ func TestParseOptionsWatchStdinEnvAndErrors(t *testing.T) {
 	}
 	if _, err = parseOptions([]string{"--watch-stdin=maybe", "serve"}); err == nil {
 		t.Fatal("invalid boolean value for --watch-stdin was accepted")
+	}
+}
+
+// TestParseNativeServeAndRunFlags verifies help handling, -- separator, and extra positional rejection.
+func TestParseNativeServeAndRunFlags(t *testing.T) {
+	serveCfg, err := parseNativeServeFlags([]string{"--help"})
+	if err != nil || !serveCfg.help {
+		t.Fatalf("expected serve --help flag, got (%+v, %v)", serveCfg, err)
+	}
+	runCfg, err := parseNativeRunFlags([]string{"--session", "s1", "--", "-literal-message"})
+	if err != nil || runCfg.session != "s1" || runCfg.message != "-literal-message" {
+		t.Fatalf("unexpected run flags after --: (%+v, %v)", runCfg, err)
+	}
+	if _, err := parseNativeRunFlags([]string{"first", "second"}); err == nil {
+		t.Fatal("expected extra positional argument in run to fail")
 	}
 }

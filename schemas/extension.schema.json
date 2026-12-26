@@ -42,10 +42,19 @@
         "entrypoint"
       ],
       "properties": {
+        "language": {
+          "type": "string",
+          "enum": ["python", "go", "typescript"]
+        },
         "entrypoint": {
-          "const": "extension:extension"
+          "type": "string"
         }
-      }
+      },
+      "oneOf": [
+        { "properties": { "language": { "const": "go" }, "entrypoint": { "const": "extension.go" } } },
+        { "properties": { "language": { "const": "python" }, "entrypoint": { "const": "extension:extension" } } },
+        { "properties": { "language": { "const": "typescript" }, "entrypoint": { "const": "extension.ts" } } }
+      ]
     },
     "requires": {
       "type": "object",
@@ -129,7 +138,7 @@
       "uniqueItems": true,
       "items": {
         "type": "string",
-        "pattern": "^(?!(?:README\\.md|extension\\.py|extension\\.yaml|lib|pyproject\\.toml)(?:/|$))[A-Za-z0-9][A-Za-z0-9_.-]*(?:/[A-Za-z0-9][A-Za-z0-9_.-]*)*/?$"
+        "pattern": "^(?!(?:README\\.md|extension\\.py|extension\\.go|extension\\.yaml|go\\.mod|go\\.sum|lib|pyproject\\.toml)(?:/|$))[A-Za-z0-9][A-Za-z0-9_.-]*(?:/[A-Za-z0-9][A-Za-z0-9_.-]*)*/?$"
       }
     }
   }

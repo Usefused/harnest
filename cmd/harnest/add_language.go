@@ -12,7 +12,7 @@ import (
 	"sort"
 	"strings"
 
-	"harnest.dev/harnest/internal/pysource"
+	"harnest.dev/harnest/internal/unitscaffold"
 )
 
 // unitLanguage describes one compiled language `harnest add --lang` supports.
@@ -46,7 +46,7 @@ var unitLanguages = map[string]unitLanguage{
 
 // unitSourceExtensions lists every language a tool, task, or cron may use, so
 // a name cannot be claimed twice in one folder.
-var unitSourceExtensions = []string{".py", ".go", ".ts", ".js"}
+var unitSourceExtensions = []string{".py", ".go", ".ts", ".js", ".yaml", ".wasm"}
 
 var packageNameUnsafe = regexp.MustCompile(`[^a-z0-9._-]+`)
 
@@ -82,7 +82,7 @@ func scaffoldForLanguage(scaffold agentResourceScaffold, language string) (agent
 
 // renderUnitTemplate fills one compiled-language template.
 func renderUnitTemplate(kind string, language unitLanguage, name, schedule string) string {
-	return pysource.Render("add/"+kind+language.Template, map[string]any{"Name": name, "Schedule": schedule})
+	return unitscaffold.Render("add/"+kind+language.Template, map[string]any{"Name": name, "Schedule": schedule})
 }
 
 // addUnitResource creates the unit file and, for a language's first unit, its
@@ -98,9 +98,14 @@ func addUnitResource(
 		if language.Extension != scaffold.Extension {
 			continue
 		}
-		manifests, err := ensureFiles(filepath.Dir(filepath.Dir(created)), language.Manifests)
+		root := filepath.Dir(filepath.Dir(created))
+		manifests, err := ensureFiles(root, language.Manifests)
 		for _, manifest := range manifests {
 			fmt.Fprintf(out, "Created %s for the agent's %s units\n", manifest, strings.TrimPrefix(language.Extension, "."))
+		}
+		// Extract the embedded Go SDK when scaffolding Go code so editors resolve imports offline immediately.
+		if err == nil && language.Extension == ".go" {
+			err = ensureNativeGoSDKExtracted(root)
 		}
 		return created, name, err
 	}
@@ -123,7 +128,7 @@ func ensureFiles(root string, files map[string]string) ([]string, error) {
 		} else if !os.IsNotExist(err) {
 			return created, fmt.Errorf("inspect %s: %w", name, err)
 		}
-		source := pysource.Render(files[name], map[string]any{"Module": packageName(filepath.Base(root))})
+		source := unitscaffold.Render(files[name], map[string]any{"Module": packageName(filepath.Base(root))})
 		if err := createScaffoldFile(path, source); err != nil {
 			return created, err
 		}

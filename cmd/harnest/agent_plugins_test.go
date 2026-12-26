@@ -189,7 +189,7 @@ func TestAgentPluginAndExtensionCommandsAreDistinct(t *testing.T) {
 	if !strings.Contains(pluginHelp, "Install portable Agent Plugins") || !strings.Contains(pluginHelp, "install") || strings.Contains(pluginHelp, "Search Harnest Extension") {
 		t.Fatalf("unexpected agent-plugins help:\n%s", pluginHelp)
 	}
-	if !strings.Contains(extensionHelp, "Discover Harnest Extensions") || !strings.Contains(extensionHelp, "search") || strings.Contains(extensionHelp, "Install portable") {
+	if !strings.Contains(extensionHelp, "Create a local Go Harnest Extension") || !strings.Contains(extensionHelp, "install") || strings.Contains(extensionHelp, "Install portable") {
 		t.Fatalf("unexpected extensions help:\n%s", extensionHelp)
 	}
 }

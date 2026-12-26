@@ -1,257 +1,123 @@
-# Multimodal Pydantic content
+# Multimodal content and assets
 
-Harnest uses portable Pydantic parts for multimodal agent input, output, and
-tool results. Keep the application contracts in the root `models/` folder so
-agents, tools, client tools, extensions, and subagents import one definition
-through `harnest.models.*`.
+Harnest handles multimodal agent input, tool output, and durable session-scoped
+binary assets directly in the pure-Go runtime (`internal/goruntime/assets`,
+`internal/goruntime/httpserver`, and `internal/goruntime/llm`).
 
-```python
-# models/vision.py
-from typing import Annotated
+## Supported media types & transient defaults
 
-from pydantic import BaseModel
-
-from harnest.content import Image, ImageConstraints
-
-
-Screenshot = Annotated[
-    Image,
-    ImageConstraints(
-        media_types=frozenset({"image/jpeg", "image/png"}),
-        max_bytes=500 * 1024,
-        max_width=1920,
-        max_height=1080,
-        max_pixels=2_073_600,
-        animated=False,
-    ),
-]
-
-
-class VisionRequest(BaseModel):
-    question: str
-    screenshot: Screenshot
-
-
-class VisionResult(BaseModel):
-    answer: str
-```
-
-Use the model on the agent boundary:
-
-```python
-# agent.py
-from harnest.agent import Agent
-from harnest.models.vision import VisionRequest, VisionResult
-from harnest.model import LiteLLMModel
-
-
-root_agent = Agent(
-    name="vision",
-    model=LiteLLMModel("provider/vision-model"),
-    input_schema=VisionRequest,
-    output_schema=VisionResult,
-)
-```
-
-The same contracts apply to JSON and SSE requests, `/live` WebSocket frames,
-structured responses, and `GET /sessions/{sessionId}/messages` projections.
-`@tool(output_schema=...)` and `@client_tool(output_schema=...)` use the same
-Pydantic models, including when a client-tool result resumes a subagent in the
-middle of a turn.
-
-`Text`, `Image`, `Audio`, `Video`, `File`, `AssetRef`, and typed `Data[T]` are
-available from `harnest.content`. Their corresponding `Annotated` constraints
-configure accepted MIME types, decoded byte size, dimensions, pixels,
-animation, duration, sample rate, channels, pages, and other applicable limits.
-These are field contracts, not `server.yaml` settings. Harnest validates
-decoded bytes and trusted inspected metadata rather than trusting values
-claimed by a client.
-
-The authored field decides who reads a file:
-
-| Field | Reader | Formats | Fixed limits |
-|---|---|---|---|
-| `Image` | Model | JPEG, PNG, GIF, WebP | 16 million pixels |
-| `Audio` | Model | WAV, M4A, MP3, WebM | 5 minutes for WAV and M4A |
-| `Video` | Model | MP4, WebM | 5 minutes for MP4 |
-| `File` | Model for PDFs and images, otherwise an authored tool | Any | |
-
-Every file may have up to 10 MB. Known formats must match their declared type and
-pass the fixed limits, also in a `File` field. `application/octet-stream` means
-that the sender does not know the type: inspection names the file if it can, and
-otherwise accepts it as it is. A type outside the table gets no metadata, and a
-download of it carries `Content-Disposition: attachment`, because the uploader
-chose the type and a browser could otherwise run it as a page.
-
-A model call receives a text note in place of a file that only a tool can read.
-The note names the media type, the size, and the `assetId`, which the tool passes
-to `context.assets.get(asset_id)`. It stays the same on later calls. A `File`
-inside a message without `Stored` is not saved, so no tool can open it: the note
-says that the content is unavailable, and the server logs
-`stored_media.unreadable` with a hint. `stored_media_delivery.py` holds this rule.
-
-Inspection cannot establish the duration of MP3 and WebM. They are accepted, but
-any authored duration limit refuses them. PDF pages are counted from the page tree
-in `_pdf_pages.py`. The count stays empty for a damaged or misleading file and for
-an encrypted one that hides its structure, so `max_pages` refuses it. Frame rate,
-audio tracks in video, and archive contents are not inspected: setting
-`min_frame_rate`, `max_frame_rate`, `audio_allowed`, `archives_allowed`, or
-`max_expanded_bytes` refuses every file.
-
-## Transient media is the default
-
-With no storage annotation, media is inline base64 for the current turn:
+Default chat agents on `/responses`, `/live`, and `/agui` accept structured
+content parts for `text`, `image`, `audio`, `video`, and `file`. By default,
+inline base64 media is **transient** for the current turn:
 
 ```json
 {
   "sessionId": "demo",
-  "input": {
-    "question": "What is visible?",
-    "screenshot": {
-      "type": "image",
-      "mediaType": "image/jpeg",
-      "data": "<base64>"
-    }
-  }
+  "input": [
+    { "type": "text", "text": "What is visible in this screenshot?" },
+    { "type": "image", "mediaType": "image/png", "data": "<base64>" }
+  ]
 }
 ```
 
-Harnest validates and leases the decoded bytes before a framework can persist
-the value. The ADK or LangGraph model adapter injects those bytes only into the
-immediate model call. This applies to top-level input, ordinary typed tool
-output, and mid-turn typed client-tool output, including client tools called by
-subagents. A provider retry may reuse the private lease; a successful model
-call consumes it, and terminal failure or cancellation clears it.
+Supported media stays available to model calls throughout the current request,
+including steps after tool calls. Each step can send the media to the configured
+model and incur input tokens. History, traces and approval checkpoints retain
+ordered attachment metadata without the bytes. A resumed request or later turn
+needs a fresh attachment reference to access the data again.
 
-Transient input and tool-result base64 stays in a private invocation lease.
-Neither those bytes nor the lease identifier enters native ADK/LangGraph
-checkpoints, session history, logs, traces, audit records, or intermediate
-public events. Framework-visible history contains only a non-secret attachment
-placeholder. Public streams and `/messages` retain ordering without retaining
-the content, for example:
+Harnest does not read other files, such as CSVs, spreadsheets or Word documents.
+The model gets their name and ID, and a tool of the project opens the file with
+that ID, for example with `await ctx.assets.get(asset_id)` in Python. The ID of
+an inline file works only during the invocation. A tool's output enters the
+transcript, so return only the information needed for the task. Agents with an
+explicit input schema continue to use their own JSON contract.
 
-```json
-{
-  "type": "image",
-  "mediaType": "image/jpeg",
-  "content": "attached"
-}
-```
+| Part kind | Typical reader | Notes |
+| --- | --- | --- |
+| `image` | Model | JPEG, PNG, GIF, WebP |
+| `audio` | Model | WAV, M4A, MP3, WebM |
+| `video` | Model | MP4, WebM |
+| `file` | Model (PDF/images), authored tool for everything else | Arbitrary MIME types download with `Content-Disposition: attachment` |
 
-Because transient media is deliberately not durable, it has no later asset to
-fetch through `context.assets`.
+## Uploading and referencing durable assets
 
-When inline media is deliberately part of the agent's final `output_schema`,
-the authenticated JSON, SSE, or WebSocket response returns that authored data
-once. It is not durable or replayable through session messages. Use
-`Stored(...)` when output must remain retrievable by reference after the
-response.
+For files larger than the inline request limit (1 MB default via
+`limits.maxRequestBytes`), upload bytes through the HTTP asset endpoints:
 
-## Durable media is explicit
+- `POST /sessions/{sessionId}/assets` accepts raw bytes with a `Content-Type`
+  header and returns a session-scoped `assetId`. Supply `X-Asset-Filename` or a
+  `Content-Disposition` filename to preserve the basename.
+- `GET /sessions/{sessionId}/assets/{assetId}` — downloads the asset (supports
+  bounded range requests).
+- `HEAD /sessions/{sessionId}/assets/{assetId}` — returns asset metadata.
+- `DELETE /sessions/{sessionId}/assets/{assetId}` — deletes the asset.
 
-Add `Stored(...)` to a media field only when the application needs durable
-storage and a later reference:
+Pass `{"type":"file","assetId":"<assetId>"}` as an input part in the same
+session. Harnest resolves the stored type and filename. To show the media
+again, include its ID explicitly on the next turn. The Playground uploads
+selected files when you send a message and uses these references.
 
-```python
-# models/capture.py
-from datetime import timedelta
-from typing import Annotated
+## Custom `AssetStore` in Go (`sdk/go/harnest`)
 
-from pydantic import BaseModel
+By default, standalone runtimes install a bounded process-local asset store.
+For durable production media storage (S3, GCS, Azure Blob, database), implement
+`harnest.AssetStore` and register it in `agent.go` or `lifecycle/*.go`:
 
-from harnest.assets import Stored
-from harnest.content import Image, ImageConstraints
+```go
+package main
 
+import (
+    "context"
 
-class CaptureResult(BaseModel):
-    screenshot: Annotated[
-        Image,
-        ImageConstraints(max_bytes=5 * 1024 * 1024),
-        Stored(
-            store="media",
-            path="screenshots",
-            expires_in=60,
-            retention=timedelta(days=7),
-        ),
-    ]
-```
+    "github.com/usefused/harnest/sdk/go/harnest"
+)
 
-`store` selects a named root `AssetStorage`. `path` is a storage hint,
-`retention` controls the stored bytes, and `expires_in` controls the lifetime
-of the model-facing URL; URL lifetime and storage retention are independent.
-The durable public value is an opaque, user-and-session-scoped reference with
-`assetId` and `store`, never a storage credential or permanent URL.
+type customAssetStore struct{}
 
-Configure each storage implementation through the existing extension
-lifecycle:
-
-```python
-# lifecycle/assets.py
-from harnest import lifecycle
-from harnest.assets import AssetStorage
-from harnest.lib.assets import S3AssetStorage
-
-
-@lifecycle.storage.assets(name="media")
-def media_assets() -> AssetStorage:
-    return S3AssetStorage(bucket="agent-media")
-```
-
-An inline value accepted by a `Stored(...)` field is inspected and saved to
-that named store before it becomes framework-visible. At the immediate model
-boundary, Harnest resolves the scoped reference in one of three ways:
-
-- A storage with `signed_url` creates a fresh link using `expires_in`. Links are
-  not created when the media is captured and are not persisted in history.
-- Any other storage sends the bytes, up to 3 MB for images and 20 MB for other
-  files. They never enter history.
-- A larger file, or one that no longer exists, becomes a short text note, so an
-  expired file does not fail later messages of the conversation.
-
-The framework adapter then lowers the result to the provider's media shape.
-
-The model receives each file once, in the first call after it appears. Later
-calls keep only its `assetId`, because providers charge for a file every time it
-is sent, as a link or as bytes. Harnest adds the `view_stored_file` tool to agents
-with `Stored` fields, so that the model can open a file again. It is not added to
-an agent that returns a structured answer and has no other tools. Without the
-tool, for example when a principal lacks access to it, the model keeps receiving
-the file. `Stored(show="always")` adds no tool and sends the file with every call.
-
-An ordinary `@tool` whose output model contains `Stored(...)` must be declared
-with `async def`, because Harnest awaits the selected storage before returning
-the tool result. Harnest rejects a synchronous declaration instead of silently
-changing its call semantics. A `@client_tool` remains a client-executed stub;
-Harnest performs its awaited storage pass when the client submits the result.
-
-Managed agent code accesses a stored reference through the invocation-scoped
-capability rather than the backend object:
-
-```python
-from harnest import context
-
-
-record = await context.assets.stat(result.screenshot)
-payload = await context.assets.get(result.screenshot, max_bytes=5 * 1024 * 1024)
-async for chunk in context.assets.open(result.screenshot):
+func (s *customAssetStore) Put(ctx context.Context, req harnest.AssetPutRequest) (*harnest.AssetRecord, error) {
+    // Store req.Data scoped to req.UserID and req.SessionID and return metadata.
     ...
-temporary_url = await context.assets.url(result.screenshot, expires_in=60)
+}
+
+func (s *customAssetStore) Get(ctx context.Context, assetID string) (*harnest.AssetRecord, error) {
+    ...
+}
+
+func (s *customAssetStore) Delete(ctx context.Context, assetID string) error {
+    ...
+}
+
+func init() {
+    harnest.RegisterAssetStore(&customAssetStore{})
+}
 ```
 
-`context.assets` supplies the current authenticated user and session. It also
-offers scoped `delete(...)`. Calls outside an active Harnest invocation fail.
-Application code outside that boundary must apply equivalent user-and-session
-ownership checks through its own storage API.
+`AssetRecord` carries `ID`, `SessionID`, `UserID`, `Filename`, `MimeType`,
+`SizeBytes`, `Data`, and `CreatedAt`. Production implementations must enforce
+user-and-session ownership checks on every read and delete so an `assetId` can
+never cross tenant or session boundaries.
 
-## Uploads
+## Accessing assets from polyglot units
 
-A message may have 1 MB by default (`limits.maxRequestBytes`), which is enough for
-a file of about 750 KB. Clients send larger ones to
-`POST /sessions/{sessionId}/assets`, with the bytes as the body and their type in
-`Content-Type`, and put the returned object into the message unchanged.
+Tools, tasks, and hooks access session-scoped assets through the unit context
+(backed by reverse host callbacks in `internal/goruntime/hostops`):
 
-The model sees an uploaded file once. In a field with `Stored` it can open the file
-again; in a plain media field it cannot, although the file stays in the store. A
-picture that the model itself produced remains visible to it. `GET`, `HEAD`, and `DELETE
-/sessions/{sessionId}/assets/{assetId}` remain the neutral asset endpoints for
-the default store, including bounded range downloads.
+- **Go unit (`sdk/go/unit`):** `ctx.Assets`
+- **TypeScript / JS (`@harnest/unit`):** `ctx.assets`
+- **Python stdlib unit (`unit`):** `ctx.assets`
+
+Every call is automatically scoped to the active authenticated user and session;
+calls outside an active invocation fail closed.
+
+## Schema validation for tool inputs & outputs
+
+Declare typed media/asset parameters using JSON Schema on your tool definitions:
+
+- **Go:** struct tags / `harnest.Tool[In](name, desc, fn)`
+- **TypeScript / JS (`@harnest/unit`):** `s.object({ ... })` schema builder
+- **Python stdlib unit (`unit`):** type annotations inspected by the AST
+  `describe` loader
+
+Tools return lightweight asset references (`assetId`, `mime_type`, metadata)
+rather than embedding large base64 blobs in model-facing JSON responses.

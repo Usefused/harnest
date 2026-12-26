@@ -1,5 +1,4 @@
-// `harnest run`: sends one message to an agent and prints the reply.
-
+// `harnest run`: sends one message to a native Harnest agent and prints the reply.
 package main
 
 import (
@@ -15,10 +14,11 @@ import (
 
 const maxRunMessageBytes = 4 * 1024 * 1024
 
-// newRunCommand invokes a compiled agent locally without introducing an HTTP boundary.
+// newRunCommand invokes a compiled native agent locally without introducing an HTTP boundary.
 func (a *application) newRunCommand() *cobra.Command {
 	var session string
 	var output string
+	var packs []string
 	command := &cobra.Command{
 		Use:   "run AGENT_DIR [MESSAGE]",
 		Short: "Compile an agent and invoke it locally",
@@ -28,7 +28,7 @@ func (a *application) newRunCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			options := runOptions{session: session, output: output}
+			options := runOptions{session: session, output: output, packs: packs}
 			if err := options.validate(command.Flags().Changed("session")); err != nil {
 				return err
 			}
@@ -36,26 +36,28 @@ func (a *application) newRunCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// Enforce explicit opt-in before exposing local CLI invocation.
 			if !bundle.Config.Spec.Interfaces.CLI {
-				return fmt.Errorf(
-					"agent CLI is disabled; set spec.interfaces.cli: true in config.yaml",
-				)
+				return fmt.Errorf("agent CLI is disabled; set spec.interfaces.cli: true in config.yaml")
 			}
 			return a.runBundle(command, bundle, message, options)
 		},
 	}
 	command.Flags().StringVar(&session, "session", "", "persistent session identifier")
 	command.Flags().StringVar(&output, "output", "text", "output format: text, json, or ndjson")
+	command.Flags().StringSliceVar(&packs, "pack", nil, "pack directory providing non-relaxable governance rules and hooks (repeatable)")
 	return command
 }
 
 type runOptions struct {
 	session string
 	output  string
+	packs   []string
 }
 
-// validate rejects ambiguous values before compilation creates an artifact.
+// validate rejects ambiguous session or format values before compilation begins.
 func (o runOptions) validate(sessionChanged bool) error {
+	// Reject an explicit empty --session flag so session identity stays unambiguous.
 	if sessionChanged && strings.TrimSpace(o.session) == "" {
 		return fmt.Errorf("--session cannot be empty")
 	}
@@ -67,21 +69,14 @@ func (o runOptions) validate(sessionChanged bool) error {
 	}
 }
 
-// arguments keeps the prompt off argv so local process inspection cannot expose it.
-func (o runOptions) arguments(launcher string) []string {
-	arguments := []string{launcher, "run"}
-	if strings.TrimSpace(o.session) != "" {
-		arguments = append(arguments, "--session", o.session)
-	}
-	return append(arguments, "--output", o.output)
-}
-
 // resolveRunMessage accepts exactly one input source while treating terminal stdin as absent.
 func resolveRunMessage(positional []string, stdin io.Reader) (string, error) {
+	// Fall back to stdin when no positional prompt argument was supplied.
 	if len(positional) == 0 {
 		return readRequiredRunMessage(stdin)
 	}
 	message := positional[0]
+	// Reject blank positional messages rather than calling the model with empty input.
 	if strings.TrimSpace(message) == "" {
 		return "", fmt.Errorf("MESSAGE cannot be empty")
 	}
@@ -89,20 +84,21 @@ func resolveRunMessage(positional []string, stdin io.Reader) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// Disallow combining positional MESSAGE with redirected file input.
 	if provided {
 		return "", fmt.Errorf("MESSAGE and stdin are mutually exclusive")
 	}
 	return message, nil
 }
 
-// stdinHasRunMessage reads only input that cannot block. CI jobs and cron keep a
-// pipe open without writing to it, so with a MESSAGE argument a pipe is ignored.
+// stdinHasRunMessage inspects only regular files so open CI pipes never block.
 func stdinHasRunMessage(stdin io.Reader) (bool, error) {
 	if file, ok := stdin.(*os.File); ok {
 		info, err := file.Stat()
 		if err != nil {
 			return false, fmt.Errorf("inspect stdin: %w", err)
 		}
+		// Ignore non-regular stdin streams (pipes/TTYs) when a positional message was provided.
 		if !info.Mode().IsRegular() {
 			return false, nil
 		}
@@ -121,6 +117,7 @@ func readRequiredRunMessage(stdin io.Reader) (string, error) {
 		return "", fmt.Errorf("read MESSAGE from stdin: %w", err)
 	}
 	message := string(contents)
+	// Require non-whitespace input when no positional prompt argument was supplied.
 	if strings.TrimSpace(message) == "" {
 		return "", fmt.Errorf("MESSAGE is required as an argument or on stdin")
 	}
@@ -128,45 +125,20 @@ func readRequiredRunMessage(stdin io.Reader) (string, error) {
 	return strings.TrimSuffix(message, "\r"), nil
 }
 
-// readBoundedRunMessage applies the same local-input ceiling as the generated runtime.
+// readBoundedRunMessage caps local prompt input at 4 MiB.
 func readBoundedRunMessage(stdin io.Reader) ([]byte, error) {
 	contents, err := io.ReadAll(io.LimitReader(stdin, maxRunMessageBytes+1))
 	if err != nil {
 		return nil, err
 	}
+	// Fail fast before allocating unbounded prompt strings.
 	if len(contents) > maxRunMessageBytes {
 		return nil, fmt.Errorf("MESSAGE exceeds the 4 MiB limit")
 	}
 	return contents, nil
 }
 
-// runBundle compiles ephemerally and invokes the same generated runtime used by deployments.
-func (a *application) runBundle(
-	command *cobra.Command, bundle engine.Bundle, message string, options runOptions,
-) error {
-	python, err := a.agentPython(command, bundle, runtimeEnvironmentProfile)
-	if err != nil {
-		return err
-	}
-	defer python.releaseLease()
-	artifact, cleanup, err := compiledArtifactDirectory("", bundle.Config.Metadata.Name, "harnest-run-")
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	if err := a.compileBundle(command, python, bundle, artifact, strings.NewReader("")); err != nil {
-		return err
-	}
-	launcher, err := compiledLauncher(artifact)
-	if err != nil {
-		return err
-	}
-	runner := a.system.commandContext(command.Context(), python.Executable, options.arguments(launcher)...)
-	runner.Env = configuredEnvironment(bundle)
-	if err := runCommand(
-		runner, strings.NewReader(message), command.OutOrStdout(), command.ErrOrStderr(),
-	); err != nil {
-		return fmt.Errorf("run generated harnest-agent: %w", err)
-	}
-	return nil
+// runBundle executes a native Harnest loop bundle directly in-process.
+func (a *application) runBundle(command *cobra.Command, bundle engine.Bundle, message string, options runOptions) error {
+	return a.runNativeBundle(command, bundle, message, options)
 }

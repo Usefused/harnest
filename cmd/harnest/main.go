@@ -17,6 +17,8 @@ var version = "dev"
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// The first signal ends the work in progress. From then on, a second one stops the process at once.
+	context.AfterFunc(ctx, stop)
 
 	sys := defaultSystem()
 	embedded, err := loadEmbeddedPack(sys)

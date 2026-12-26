@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fused-unit"
+version = "0.1.0"
+description = "Stdlib-only Fused Python unit SDK speaking Harnest unit protocol v1"
+requires-python = ">=3.13"
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = [".."]
+include = ["unit*"]

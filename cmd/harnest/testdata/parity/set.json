@@ -1,0 +1,12 @@
+{
+  "evalSetId": "parity",
+  "evalCases": [{
+    "evalId": "first",
+    "sessionInput": {"userId": "untrusted"},
+    "conversation": [{
+      "invocationId": "answer",
+      "userContent": {"role":"user","parts":[{"text":"hello"}]},
+      "finalResponse": {"role":"model","parts":[{"text":"answer!"}]}
+    }]
+  }]
+}

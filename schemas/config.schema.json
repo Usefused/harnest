@@ -41,8 +41,24 @@
           "enum": ["exec", "serve"],
           "description": "exec starts one process per call; serve keeps one process running for all calls."
         },
+        "target": {
+          "enum": ["process", "wasm"],
+          "description": "process runs an OS subprocess over sdk/protocol; wasm runs an in-process wazero module."
+        },
         "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 60 },
         "maxConcurrency": { "type": "integer", "minimum": 1, "maximum": 256, "default": 8 }
+      }
+    },
+    "storageBackend": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "enum": ["none", "memory", "sqlite", "postgres", "redis", "filesystem", "s3"]
+        },
+        "urlEnv": { "type": "string", "minLength": 1 },
+        "path": { "type": "string", "minLength": 1 }
       }
     }
   },
@@ -69,34 +85,24 @@
       "patternProperties": {
         "^(resources|scaling)$": { "description": "Ignored legacy settings; omitted from new projects." }
       },
-      "required": ["entrypoint", "framework", "runtime"],
       "properties": {
         "enabled": { "type": "boolean", "default": true },
         "entrypoint": {
           "$ref": "#/$defs/entrypoint",
-          "description": "Importable Python module and exported managed Agent/Graph or Agent.advanced definition, in module:symbol form."
+          "description": "Importable Go or Python module and exported managed Agent/Graph or Agent.advanced definition in module:symbol form, or omitted for zero-code native bundles."
         },
         "framework": {
           "type": "object",
-          "description": "Agent framework and managed or advanced authoring mode. Default frameworks ship with Harnest; any other name is a plugin framework installed from package.",
+          "description": "Built-in Go Harnest loop engine selection. Defaults to harnest when omitted.",
           "additionalProperties": false,
-          "required": ["name"],
           "properties": {
             "name": {
-              "type": "string",
-              "anyOf": [{ "enum": ["adk", "langgraph"] }, { "pattern": "^[a-z][a-z0-9_-]{0,62}$" }],
-              "description": "A default framework, or the entry-point name of a plugin framework."
+              "const": "harnest",
+              "default": "harnest",
+              "description": "Selects the built-in Go Harnest loop engine."
             },
-            "mode": { "enum": ["managed", "advanced"], "default": "managed" },
-            "package": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9][^\\u0000-\\u001f\\u007f]{0,511}$",
-              "description": "Python requirement that installs a plugin framework's adapter, for example harnest-crewai>=0.1,<1. Only for plugin frameworks."
-            }
-          },
-          "if": { "properties": { "name": { "enum": ["adk", "langgraph"] } } },
-          "then": { "not": { "required": ["package"] } },
-          "else": { "required": ["package"] }
+            "mode": { "const": "managed", "default": "managed" }
+          }
         },
         "evaluation": {
           "type": "object", "additionalProperties": false,
@@ -122,10 +128,10 @@
               "items": {
                 "oneOf": [
                   {"type": "object", "additionalProperties": false, "required": ["name"],
-                   "properties": {"name": {"const": "adk"}}},
+                   "properties": {"name": {"const": "harnest"}}},
                   {"type": "object", "additionalProperties": false, "required": ["name", "entrypoint"],
                    "properties": {
-                     "name": {"$ref": "#/$defs/componentName", "not": {"const": "adk"}},
+                     "name": {"$ref": "#/$defs/componentName", "not": {"const": "harnest"}},
                      "entrypoint": {"$ref": "#/$defs/entrypoint"},
                      "options": {"type": "object"}
                    }}
@@ -161,12 +167,15 @@
         "runtime": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["version", "dependencyFile"],
           "properties": {
             "version": { "enum": ["3.11", "3.12", "3.13", "3.14"] },
             "dependencyFile": {
               "const": "pyproject.toml",
               "description": "Agent dependency project synchronized into its isolated environment."
+            },
+            "packaging": {
+              "enum": ["none", "host", "embedded", "container"],
+              "description": "Runtime packaging mode for optional Python execution."
             }
           }
         },
@@ -191,34 +200,6 @@
             }
           }
         },
-        "learning": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["skills"],
-          "properties": {
-            "skills": {
-              "oneOf": [
-                {"type": "boolean"},
-                {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "enabled": {"type": "boolean", "default": true},
-                    "requireOutcome": {"type": "boolean", "default": false},
-                    "minSuccessfulRuns": {"type": "integer", "minimum": 2, "maximum": 100, "default": 5},
-                    "scope": {"enum": ["agent", "user", "team", "organization"], "default": "agent"},
-                    "approval": {"enum": ["required", "automatic"], "default": "required"},
-                    "evaluation": {"enum": ["required", "optional"], "default": "required"}
-                  },
-                  "not": {
-                    "required": ["approval", "evaluation"],
-                    "properties": {"approval": {"const": "automatic"}, "evaluation": {"const": "optional"}}
-                  }
-                }
-              ]
-            }
-          }
-        },
         "units": {
           "type": "object",
           "description": "Built-in process settings and user-supplied compiled-unit programs.",
@@ -237,6 +218,46 @@
               "x-suffixes": [".ts", ".js"],
               "x-defaultMode": "serve"
             }
+          }
+        },
+        "storage": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "sessions": { "$ref": "#/$defs/storageBackend" },
+            "durability": { "$ref": "#/$defs/storageBackend" },
+            "assets": { "$ref": "#/$defs/storageBackend" },
+            "memory": { "$ref": "#/$defs/storageBackend" },
+            "feedback": { "$ref": "#/$defs/storageBackend" },
+            "evals": { "$ref": "#/$defs/storageBackend" },
+            "skills": { "$ref": "#/$defs/storageBackend" },
+            "custom": {
+              "type": "object",
+              "additionalProperties": { "$ref": "#/$defs/storageBackend" }
+            }
+          }
+        },
+        "telemetry": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "endpointEnv": { "type": "string", "minLength": 1 }
+          }
+        },
+        "auth": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": { "enum": ["anonymous", "bearer_env", "header", "jwt_jwks"] },
+            "tokenEnv": { "type": "string", "minLength": 1 },
+            "headerName": { "type": "string", "minLength": 1 },
+            "jwksUrlEnv": { "type": "string", "minLength": 1 },
+            "requiredClaims": {
+              "type": "object",
+              "additionalProperties": { "type": "string" }
+            },
+            "requirePQ": { "type": "boolean" }
           }
         },
         "permissions": {

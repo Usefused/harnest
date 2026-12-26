@@ -1,135 +1,172 @@
-# Scheduling, private input, evaluation, and AG-UI
+# Lifecycle features, scheduling, evaluations, and AG-UI
 
-Read this alongside [python-api.md](python-api.md) for current runtime authoring.
-These contracts apply to ADK and LangGraph unless a project uses explicit native
-wiring in advanced mode.
+These runtime contracts apply to all Harnest Loop agents.
+
+## Memory, compaction, online evals, and learned skills
+
+`harnest init` writes `models`, `memory`, `compaction`, `evals_improvement`, and
+`skills_improvement` into `lifecycle/` (Go, or Python/TypeScript with `--lang`;
+none with `--minimal`).
+
+- A file is the switch: delete it to turn the feature off. `harnest add
+  lifecycle NAME` restores the default. `harnest upgrade` never adds one.
+- Each feature stays idle until its model has a name and an address: set
+  `SMALL_MODEL` or `DECISION_MODEL` with its own `_BASE_URL` and `_API_KEY`.
+  Never point these at the agent's variables. Only providers with a public
+  address of their own, such as `openai` or `anthropic`, work without a URL. `harnest serve` prints what is on and what is idle.
+- Each step (`When`, `Extract`, `Save`, ...) names one function. Replace it, or
+  wrap it by calling Harnest's version inside your function with the same
+  context. Python and TypeScript steps take `(ctx, value)`.
+- Any hook or tool can ask the decision model with `harnest.Decide(ctx, input,
+  harnest.Predicate(name, question))`, also `Choice` and `Score` (`decide`,
+  `predicate`, `choice`, `score` in Python and TypeScript). Put users' text in
+  the input, never in a question.
+- Harnest stores no memory. `Capture` says what a memory is, `Save` writes it to
+  the project's own store, and `Load` returns what the agent should know. Connect
+  either one or both; without them the feature is idle. Both need `spec.auth` to
+  identify the user. To judge what is saved, wrap `ExtractMemory` in `Extract`.
+- Prompts sent by a schedule have the role `schedule` in every step's messages.
+  Memory takes no facts from them and does not count them as turns.
 
 ## Scheduled tasks
 
-Scaffold a fixed schedule with `harnest add cron daily-report --schedule "0 9 * * 1-5"`,
-or a dynamic target with `harnest add cron reminder --dynamic`. Both create only
-`cron/<name>.py`. Configure persistent storage for schedules that must survive a restart.
+Scaffold a fixed schedule with `harnest add cron daily-report --schedule "0 9 * * 1-5"`.
+Cron expressions use five numeric UTC fields (wildcards, lists, ranges, steps).
+Cron units run under `cron/<name>.{go,ts,js,py}` and execute through the loop
+runtime worker when serving. Configure persistent storage in `config.yaml` for
+schedules that must survive restart, and keep task side effects idempotent.
 
-For new work, put one same-named function in `cron/daily_report.py`:
+### Dynamic jobs
+
+For jobs without an LLM, use a graph with only unit nodes. Start a run with a
+session ID and create tasks or schedules inside a unit. The graph session
+owns its jobs. Deleting it removes them. Keep the runtime running for cron
+ticks. Fixed cron handlers can also run independently of graph requests.
+
+In a custom tool, validate the request and choose a task, schedule and limits.
+A task needs only its ordinary registration. Pass its IR ID as a string or
+pass the task object directly. A Node tool can schedule a Python task by ID.
 
 ```python
-from harnest.cron import cron
-
-
-@cron("0 9 * * 1-5", arguments={"account_id": "acct_123"}, queue="reports", max_retries=3)
-async def daily_report(account_id: str):
-    """Generate an idempotent report for this account."""
-    # Replace with the application's real report operation.
-    raise NotImplementedError("Implement report generation")
+await ctx.cron.create(
+    name="payment-reminder", target=send_reminder, schedule="0 9 * * *",
+    arguments={"email": email, "message": message}, max_runs=1,
+)
 ```
 
-The decorator creates the task; never stack `@task`. Direct calls execute inline.
-For a dynamic target, use `@cron(queue="reports")` without a schedule or arguments.
-Within runtime code, create a user-owned schedule with
-`await harnest.cron.create(key="daily", expression="0 9 * * *", task="daily_report", arguments={"account_id": "acct_123"})`.
-Named targets must be deployed cron functions. `get(id)`, `list(after=..., limit=...)`,
-`update(id, expression=..., arguments=...)`, `pause(id)`, `resume(id)`, and `cancel(id)`
-are async APIs scoped to the active user. They require a serving runtime, not a
-compiler import or Studio process. Static schedules remain application-owned.
+To reuse a task with bound inputs, create it once. Creation never runs the
+handler. Attach it to one or more schedules, or use `await reminder.run()`
+to execute it explicitly and get the result. Each schedule keeps its own
+run limit. Use `ctx.tasks.defer` for fire-and-forget work by task ID.
 
-Expressions have five numeric UTC fields. Tasks and cron run locally by default.
-Import `durable` from `harnest` and use `@durable.task`, `@durable.tool` or
-`@durable.cron` for independent replay. For restart recovery, return a
-persistent provider from `@lifecycle.storage.durability`. Use `durable.Agent`
-or `durable.Graph` for whole-run recovery. Read URLs from environment variables
-and ensure task side effects are idempotent because delivery can retry.
+```python
+reminder = await ctx.tasks.create(
+    name="payment-reminder", target=send_reminder,
+    arguments={"email": email, "message": message},
+    durable=True, idempotency_key=f"payment-{payment_id}",
+)
+await ctx.cron.create(
+    name="morning", target=reminder, schedule="0 9 * * *", max_runs=1,
+)
+```
 
-Existing `Cron(...)` declarations targeting `@task` remain valid. Do not migrate
-them automatically: replacing the task with a cron function changes its identity.
+The Node helper also returns a handle with `.run()`. Go uses
+`ctx.TaskCreate(ctx, harnest.TaskRequest{...})`, `handle.Run(ctx)` and
+`harnest.CronRequest{Target: handle, ...}`. For declared tasks, call their
+existing handler directly with the context and inputs.
+Durable bindings require a registered handler, persistent sessions and
+a configured work storage path. Bound inputs are saved locally. Keep
+secrets out of them. A run interrupted after an external effect can replay
+with the same invocation ID. Use that ID to deduplicate effects.
 
-## Private client input
+Python accepts an `@task` object or a sync or async function with `()`,
+`(ctx)` or `(ctx, args)`. Node takes the same options as an object and
+supports a task definition or `(ctx, args) => ...`. In Go use
+`ctx.CronCreate(ctx, harnest.CronRequest{Name: "daily", Target: sendReminder, Schedule: "0 9 * * *", MaxRuns: 1})`.
+A Go target can be a task ID, registered `*harnest.TaskDef`, `func()` or
+`func(*harnest.Ctx, map[string]any) error`. Use `harnest.NewTask(fn)` for
+a local callback with a typed input.
 
-Use `from harnest.agent import client_input` and decorate an async function
-in `tools/<name>.py` with
-`@client_input(input_schema=PrivateInput, response={"status": "accepted"})`.
-`PrivateInput` must be a Pydantic model. The handler's first positional parameter
-receives its validated value and is excluded from the public tool signature;
-remaining parameters are public arguments. The handler returns `None`. Only the
-authored static JSON `response` reaches the model after success.
+An inline function stays in the current serving worker. Use the new tick
+context inside it. Worker exit or restart loses the job, including with
+durability enabled. For restarts use registered tasks and persistent storage.
+Per-call exec workers must use named targets.
 
-Implement the consuming operation before serving. Never put private values in
-tool results, logs, exceptions, session state, task arguments, or schema defaults.
-Do not combine this decorator with a durable tool. The pending continuation is
-process-local, with `timeout_seconds=300` by default. The client receives a
-`client_tool` action with `privateInput: true` and `inputSchema`; submit its value
-through the existing client-tool result transport. Schema metadata itself is public.
+Model access is off by default. Use `harnest add cron digest --dynamic --task send_digest --agent-managed`
+to expose a task through `manage_cron`. Use `--dynamic --agent-turn` to
+schedule a future prompt in the original conversation, and add `--agent-managed`
+to allow the model to schedule one. Custom tools can use the same declarations
+without `--agent-managed`. Set `prompt` for future turns and `arguments` for tasks.
+
+The model can create, list, inspect, pause, resume, update limits or timing,
+and cancel its own jobs in this session. Grant `cron.manage` when enforcing
+agent principal permissions. Tool-created jobs remain separate. Scheduled turns
+run without saved credentials or claims, cannot pause for approval and append
+their answer to the originating session. Persist both session storage and the
+durability path for restarts. Keep secrets out of prompts and arguments.
 
 ## Evaluation metrics
 
-`harnest add eval NAME --metric ID` scaffolds an EvalSet and merges the selected
-criterion into `tests/evals/test_config.json`, preserving existing criteria. Use
-`--list-metrics` for the current preset catalog or `--i` for interactive selection.
-Presets are authoring shortcuts, not a runtime metric allowlist. They work with
-ADK and LangGraph. Judge/simulator presets need a model; Vertex presets need the
-Vertex evaluation service. Scoring does not remove the agent's own model calls.
+`harnest add eval NAME --metric ID` scaffolds an EvalSet in `tests/evals/` and
+merges the criterion into `tests/evals/test_config.json`. Run with
+`harnest test . --evals`; use `--eval-trajectory strict` for exact call order
+or `--eval-output FILE` to save the structured JSON report.
 
-`--metric custom` creates a bare scorer in `lib/NAME.py`. Import `MetricContext`,
-`MetricScore`, and `metric` from `harnest.evals`. A sync or async `@metric`
-function accepts `MetricContext` (`actual`, `expected`, `scenario`, `metric`,
-`threshold`) and returns `MetricScore(score, evidence)`, one score per actual
-invocation, or a native ADK EvaluationResult. `score=None` means unscored.
-Register its `harnest.lib.NAME.NAME` import in `customMetrics` and add its ID to
-`criteria`. Never use a constant passing score as an implemented evaluator.
-Run with `harnest test . --evals`; see [workflows.md](workflows.md) for result files
-and business versus strict trajectory matching.
+`Judge` in `lifecycle/evals_improvement` is the evaluator for live runs and for
+`--evals`. Keep `JudgeRun` to use Harnest's, or call the project's own package
+there and return `scores` from 0 to 1, with optional `reasons`. `source` is `run`
+or `test`; tests also have `expected`. `PassScore` decides what fails a case. For
+a language without an SDK, set `Units: {"judge": "hook_name"}` and serve the hook
+from `spec.units`. Packages named under `spec.evaluation` cannot be loaded.
+
+`DailyLimit` caps evaluator calls for live runs per agent and UTC day, across
+servers that share the scores database. Raise `Version` when your own evaluator
+changes; it is stored with every score. Runs started by a schedule are scored
+too, with `scheduled` set in the step inputs, the stored score and the export;
+return false from `Select` to skip them. A selected run without scores is stored
+with `status` `error`, `timeout` or `budget` and a reason. Scores live in
+`spec.storage.evals`: `sqlite`, or `postgres` with `urlEnv` for compiled agents.
 
 ## AG-UI clients
 
-The serving runtime exposes `POST /agui` as an SSE bridge to the same invocation
-coordinator used by native transports. Send `threadId`, `runId`, `messages`,
-`state`, `tools`, and `context` in the AG-UI envelope. A new text run ends with a
-user message; an empty `messages` list initializes a thread without invoking a
-model. Consume typed lifecycle, message, tool-call, and state events.
+The serving runtime exposes `POST /agui` as an SSE bridge to the same
+invocation coordinator used by `/responses`. Send `threadId`, `runId`,
+`messages`, `state`, `tools`, and `context`. Set `server.agui: true` or `false`
+in `config.yaml` to control the transport. Rebuild and restart after changing
+server configuration.
 
-Client tool descriptors and forwarded properties never grant execution authority;
-authentication and declared server tools remain authoritative. Follow the shared
-approval/client-tool continuation contracts; do not resubmit client transcripts as
-trusted history. Select AG-UI in Playground to test the protocol and complete
-batched approvals/client inputs. Private resumes omit messages and state.
+## Learned skills
 
-Set `server.agui: true` or `false` in `config.yaml`; it defaults to true for
-compatibility. Studio's AG-UI transport component proposes the same setting.
-Rebuild and restart after applying configuration changes.
+`lifecycle/skills_improvement.{go,py,ts}` turns repeated workflows into skill
+drafts after each run. Deleting the file turns it off. It uses the models in
+`lifecycle/models`, never the agent's own, and is idle until they are set.
 
-Use `from harnest import ui` and `await ui.emit("app.progress", {"step": 1})`
-inside an async tool or graph node to send an application-owned UI event. It
-becomes AG-UI `CUSTOM` with the exact name/value, or native `ui_event` output.
-Names are 1–128 characters; `harnest.*` and runtime control names are reserved.
-Values must be finite JSON, at most 64 KiB each, with 128 events and 512 KiB per
-invocation. Emit public display data only; events are transient and do not enter
-model history. Streamed emissions apply backpressure and arrive during tool work.
-Use `Event(state_delta={...})` for authored graph state; UI events do not mutate
-session state. Playground displays JSON safely; application frontends own widgets.
-Studio's Custom UI event component scaffolds an async tool using this contract.
+- Replace a step (`Capture`, `Decide`, `Draft`, `OnProposal`) with a function,
+  or name a hook in another lifecycle file. To add to Harnest's version instead,
+  call it from yours: `harnest.CaptureWorkflow(ctx, run)` in Go,
+  `await capture_workflow(ctx, run)` in Python and TypeScript (`captureWorkflow`).
+- To create a skill for another reason than repetition, return `Facts` (`facts`)
+  from `Capture`, up to 2000 bytes of JSON and no personal data. `Decide` gets
+  them in `in.Workflow` and in the latest 20 runs of each group, and sets `Create`.
+- A tool can call `ctx.skills.record_outcome(False)` so its run does not count.
+  Runs started by a schedule never count.
+- Drafts are stored in `spec.storage.skills` (`sqlite`, `postgres`, `redis`), or
+  in the sessions' database. No agent or subagent sees a draft while its
+  `withheld` flag is set. Clear the flag in `harnest_learned_skills`, or run
+  `harnest skills learning list`, then `approve VERSION`.
+- `OnProposal: harnest.ReleaseSkill` gives a draft to the agent from the next turn
+  without a person. Prefer a function that calls `ReleaseSkill` only when the
+  project's rule allows it and `SaveProposal` otherwise (`release_skill`,
+  `save_proposal` in Python; `releaseSkill`, `saveProposal` in TypeScript).
+- `Scope` is `agent` (everyone shares the skills) or `user` (each signed-in user
+  has their own, with their `user_id` in the row; needs `spec.auth`). Add
+  `--user` to the CLI when several users have the same version.
 
-## Session TTL, visibility, and protected state
+## Hooks and TLS
 
-Built-in session stores (`MemoryStore`, `SQLiteStore`, `PostgresStore`, `RedisStore`) accept
-`default_ttl_seconds`, `reap_interval_seconds`, `protected_state_keys`, and
-`protected_state_prefixes`. Per-session `ttl_seconds` (sliding idle expiry),
-`hidden` visibility (filtered in the datastore on `GET /sessions`), and
-client-unwritable/hidden `server_state` can be set via
-`@lifecycle.session.before_create` / `@lifecycle.session.before_list` or
-`POST /sessions` (`ttlSeconds`, `hidden`). Client state keys starting with
-`_harnest` are rejected with HTTP 400. Local stores start their background
-reaper lazily when an expiring session or default TTL exists.
-
-## Embedded serving, TLS, pruning, and native hooks
-
-- `create_fastapi_app(artifact)` inherits omitted settings from compiled
-  `server.yaml` while deferring unresolved listener-only env vars (`http.port`,
-  `http.allowRemote`, `tls.*`).
-- Enable HTTPS or mutual TLS via `server.tls` (`certFile`, `keyFile`,
-  `caCerts`, `clientAuth`) or `--ssl-certfile`/`--ssl-keyfile`/`--ssl-ca-certs`/`--ssl-client-auth` on `harnest.runtime serve`.
-- Pass `--watch-stdin` (or `HARNEST_WATCH_STDIN=1`) to `harnest-agent serve` or
-  `harnest.runtime serve` so the embedded runtime terminates cleanly on stdin EOF.
-- Run `harnest runtime build --prune headless` to strip desktop/dev/UI bloat
-  from portable runtimes while preserving package metadata.
-- Declare private non-model-visible callbacks in compiled units using
-  `kind: "hook"` (`unit.Hook` in Go `hooks/` or `hooks/*.unit`) and invoke them
-  from Python via `harnest.units`.
+- Declare private non-model-visible callbacks in `lifecycle/` (`kind: "hook"` via
+  `harnest.NewHook` in Go or `from unit import hook` in Python units).
+- Enable HTTPS or mutual TLS via `server.tls` (`certFile`, `keyFile`, `caCerts`,
+  `clientAuth`) in `config.yaml`.
+- Pass `--watch-stdin` (or `HARNEST_WATCH_STDIN=1`) to `harnest-agent serve` so
+  an embedded runtime exits cleanly on stdin EOF.

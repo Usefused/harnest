@@ -1,4 +1,4 @@
-// Agent evaluation settings and package validation before any Python code runs.
+// Agent evaluation settings and package validation for native Harnest bundles.
 package engine
 
 import (
@@ -9,8 +9,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// BuiltinEvaluationRunner is the default suite engine when runners are omitted.
-const BuiltinEvaluationRunner = "adk"
+// BuiltinEvaluationRunner is the default native suite engine when runners are omitted.
+const BuiltinEvaluationRunner = "harnest"
 
 var judgeNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 
@@ -59,13 +59,6 @@ func (e *AgentEvaluation) UsesBuiltinRunner() bool {
 		}
 	}
 	return false
-}
-
-// UsesADK is the earlier name of UsesBuiltinRunner.
-//
-// Deprecated: use UsesBuiltinRunner.
-func (e *AgentEvaluation) UsesADK() bool {
-	return e.UsesBuiltinRunner()
 }
 
 // validate rejects ambiguous registrations before resolving the evaluation environment.

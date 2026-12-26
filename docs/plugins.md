@@ -1,73 +1,47 @@
-# Plugins
+# Agent Plugins
 
-`plugins/` contains reusable MCP capability bundles. A plugin keeps MCP client
-connections together with the progressive skills that tell the host agent when
-and how to use the tools exposed by those connections. A plugin never contains
-or creates another agent, and it does not run lifecycle callbacks.
+Harnest supports **Agent Plugins 1.0** in `agent-plugins/<name>/` (containing
+`plugin.json`, optional `mcp.json`, and optional `skills/`).
 
-Each plugin is a directory with this shape:
+## Layout: `agent-plugins/<name>/`
 
 ```text
-plugins/
+agent-plugins/
 └── warehouse/
-    ├── mcp/
-    │   └── bigquery.py
-    └── skills/
+    ├── plugin.json
+    ├── mcp.json          # optional MCP server definitions
+    └── skills/           # optional progressive-disclosure skills
         └── query-warehouse/
             ├── SKILL.md
-            └── references/       # optional
+            └── references/
 ```
 
-Files under `mcp/` use the same contract as direct MCP resources. For example,
-`plugins/warehouse/mcp/bigquery.py` exports a literally zero-parameter
-`client()` factory; optional parameters, `*args`, and `**kwargs` are rejected.
-The filename supplies the local identity `bigquery`:
+Direct MCP servers live under `mcp/<name>.yaml` (declarative YAML; supports
+`stdio`, `streamable_http`, and `sse` with `${NAME}` environment references):
 
-```python
-import os
-
-from harnest.mcp import MCPClient
-
-
-def client():
-    return MCPClient.streamable_http(
-        os.environ["BIGQUERY_MCP_URL"],
-        prefix="bigquery",
-    )
+```yaml
+transport: streamable_http
+url: ${BIGQUERY_MCP_URL}
+prefix: bigquery
+headersEnv:
+  Authorization: BIGQUERY_MCP_TOKEN
+allowTools:
+  - run_query
 ```
 
-Both current Streamable HTTP and legacy SSE clients are supported. The factory
-is ordinary Python and may use `os.environ`, `os.getenv`, a credential provider,
-or third-party code. Credentials and provider dependencies belong in deployment
-configuration and `pyproject.toml`; they are not embedded in the plugin.
-Factory diagnostics redact exception messages because those values may contain
-credentials. A selective `@require_human_approval(tools=[...])` policy names
-the server's original tools before any prefix; ADK and LangGraph validate every
-name after discovery and fail closed on a typo. In managed LangGraph, Harnest
-uses the MCP adapter's native interceptor at the network-call boundary and
-routes approval by server plus original tool name; local tools are unaffected.
+In Go-authored agents (`agent.go`), declare MCP servers with
+`harnest.NewMCPServer(name, harnest.MCPConfig{...})`.
 
-Skill directories under `skills/` follow the Agent Skills layout. The
-`SKILL.md` frontmatter `name` must match its directory. Its instructions should
-teach the host agent how to select the plugin's MCP tools, provide their inputs,
-interpret their results, and handle a connection failure. Skills
-may include the usual `references/`, `assets/`, and `scripts/` resources.
+## Discovery and composition rules
 
-Plugin MCP clients join direct clients from `mcp/`, and plugin skills join
-direct skills from `skills/`. Discovery is deterministic by plugin name.
-Identical MCP connection configurations and duplicate skill names fail
-compilation instead of silently shadowing one another. Connection equality
-deliberately ignores compiler identity and approval metadata, so declaring one
-configured server twice still fails. Harnest separately assigns a deterministic
-path-scoped capability identity, allowing same-named direct and plugin clients
-to remain distinct when their configurations differ.
-
-An entirely empty plugin directory is skipped. Once it contains a public
-resource, it must contain at least one MCP client module and at least one skill;
-an incomplete capability fails compilation instead of silently becoming a
-different kind of resource. Plugin source is copied into the compiled artifact
-and included in its digest.
-
-Use [extensions](extensions.md) for lifecycle behavior such as persistence,
-guardrails, auditing, or framework-specific middleware. Use `subagents/` for
-additional agent definitions; subagents are deliberately not plugin content.
+- `internal/agentir` discovers `agent-plugins/*/mcp.json` and
+  `agent-plugins/*/skills/` alongside direct `mcp/*.yaml` and `skills/`
+  folders in deterministic order.
+- Each skill directory's `SKILL.md` frontmatter `name` must match its folder
+  name.
+- Duplicate skill names or conflicting identical MCP server configurations fail
+  compilation instead of silently shadowing one another.
+- Underscore-prefixed files (such as `mcp/_example.yaml`) are ignored as
+  inactive examples.
+- Use [extensions.md](extensions.md) for lifecycle hooks, storage providers,
+  and reusable Go extensions. Use `subagents/` for additional agent definitions.

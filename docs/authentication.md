@@ -1,143 +1,126 @@
 # Authentication and downstream credentials
 
-Harnest keeps request authentication, agent identity, and downstream credentials
-connected without making secrets part of agent state.
+Harnest keeps request authentication, verified caller identity, and downstream
+credentials connected without leaking secrets into prompts, session state,
+checkpoints, logs, or model-visible tool arguments.
 
 ```text
-HTTP/WebSocket connection
-  -> @lifecycle.authenticate
-  -> AuthPrincipal
-  -> CredentialRequest.principal
-  -> CredentialProvider
-  -> context.credentials.resolve(...)
+HTTP/WebSocket request
+  -> OnAuthenticate (Go lifecycle hook) / pack auth floor
+  -> AuthPrincipal (user_id, claims, opaque Credentials)
+  -> CredentialRequest.Principal
+  -> RegisterCredentialProvider / RegisterScopedCredentialProvider
   -> trusted outbound client
 ```
 
-## Authenticate a request
+## Declarative auth & pack floors
 
-An authentication listener receives a read-only `ConnectionContext`. It can
-inspect the transport, method, path, headers, cookies, and query parameters.
-The request body is never provided. Return one validated `AuthPrincipal`:
+Zero-code agents configure server auth mode and environment variable names in
+`config.yaml` / `server.yaml` using exact `${NAME}` references. Company packs
+can enforce non-relaxable authentication floors in `pack.yaml`:
 
-```python
-# lifecycle/authentication.py
-from harnest import lifecycle
-from harnest.credentials import Credential
-from harnest.auth import AuthPrincipal, AuthenticationError
-from harnest.lib.identity import verify_browser_token
-
-
-@lifecycle.authenticate
-async def authenticate(connection, principal):
-    if principal is not None:
-        return None
-
-    authorization = connection.headers.get("authorization")
-    claims = await verify_browser_token(authorization)
-    if claims is None:
-        raise AuthenticationError()
-
-    return AuthPrincipal(
-        user_id=claims.subject,
-        claims={"tenant_id": claims.tenant_id},
-        credentials={"browser": Credential(authorization)},
-    )
+```yaml
+governance:
+  auth:
+    mode: jwt
+    requirePQ: true
+    requiredClaims:
+      tenant_id: "*"
 ```
 
-`claims` is for selected, non-secret authorization facts. Put tokens, signed
-headers, or other secret-bearing values in the `credentials` mapping as opaque
-`Credential` objects. Harnest does not copy the original connection into the
-principal; the listener deliberately promotes only what its policy validates.
+When a pack specifies a non-anonymous auth mode, `governance.ApplyToDocument`
+([apply.go](../internal/governance/apply.go)) installs it when omitted and
+rejects any agent configuring a weaker or incompatible mode.
 
-Authentication listeners form an ordered pipeline. A later listener receives
-the current principal and may return a replacement with the same `user_id`.
-Changing an established identity fails closed.
+## Authenticate requests in Go (`sdk/go/harnest`)
 
-To read verified caller identity inside lifecycle hooks or custom `SessionStore`
-implementations where no HTTP connection is passed, call
-`harnest.auth.active_principal()`. Unlike `principal_for(connection)` (which
-defaults to `ANONYMOUS_USER_ID` and carries the route principal),
-`active_principal()` returns `None` outside an active authenticated
-request/continuation and returns a credential-stripped `AuthPrincipal`
-containing only `user_id` and frozen `claims` so secret `Credential` objects
-remain scoped to `CredentialProvider` and `context.credentials`.
+In a Go-authored agent (`agent.go` or `lifecycle/*.go`), register an
+authentication listener with `harnest.OnAuthenticate`:
 
-## Resolve a downstream credential
+```go
+package main
 
-Declare one optional root provider:
+import (
+    "context"
+    "errors"
 
-```python
-# lifecycle/credentials.py
-from harnest import lifecycle
-from harnest.credentials import CredentialProvider
-from harnest.lib.identity import exchange_for_engine
+    "github.com/usefused/harnest/sdk/go/harnest"
+)
 
-
-class ThreadifyCredentials(CredentialProvider):
-    async def resolve(self, request):
-        browser = request.principal.credentials["browser"]
-        return await exchange_for_engine(
-            browser,
-            principal=request.principal,
-            audience=request.audience,
-            scopes=request.scopes,
-        )
-
-
-@lifecycle.credential_provider
-def credential_provider():
-    return ThreadifyCredentials()
+func init() {
+    harnest.OnAuthenticate(func(ctx context.Context, req harnest.AuthRequest) (*harnest.AuthPrincipal, error) {
+        token := req.Headers["authorization"]
+        claims, err := verifyToken(ctx, token)
+        if err != nil {
+            return nil, errors.New("unauthorized")
+        }
+        return &harnest.AuthPrincipal{
+            UserID: claims.Subject,
+            Claims: map[string]any{"tenant_id": claims.TenantID},
+        }, nil
+    }, harnest.WithOrder(10))
+}
 ```
 
-`CredentialRequest` contains `principal`, `audience`, `scopes`, `framework`,
-`agent_name`, `invocation_id`, and `session_id`. It has no copied `user_id`
-field and never contains the original headers, cookies, query, body, prompt, or
-request metadata. Carrying the complete principal means every intentionally
-added principal claim or credential is available to the provider.
+Multiple `OnAuthenticate` listeners form an ordered pipeline (`WithOrder`). A
+later listener may enrich or replace the principal with the same `UserID`;
+changing an established identity fails closed.
 
-A provider may forward an incoming credential only when its audience policy
-allows that, or exchange it for a narrower downstream credential. Harnest does
-not make that security decision automatically.
+For HTTP agent-level identity resolution, register
+`harnest.HTTPAgentPrincipal` or `harnest.HTTPAgentRuntimePrincipal`.
 
-## Use credentials from trusted code
+## Opaque `Credential` & downstream providers
 
-Tools, graph nodes, and functions under `lib/` use the same non-enumerable
-invocation capability:
+`harnest.Credential` wraps a raw secret string so `String()`, `GoString()`, and
+`MarshalJSON()` always emit `"[REDACTED]"`. Only explicit `cred.Reveal()`
+returns the underlying secret value when constructing an outbound request.
 
-```python
-# lib/threadify_engine.py
-from harnest import context
+Register a scoped provider using `harnest.RegisterScopedCredentialProvider`
+(recommended) or `harnest.RegisterCredentialProvider`:
 
+```go
+package main
 
-async def execute(payload):
-    credential = await context.credentials.resolve(
-        "threadify-engine", scopes=("engine:execute",)
-    )
-    return await engine.execute(
-        payload,
-        headers={"Authorization": credential.reveal()},
-    )
+import (
+    "context"
+
+    "github.com/usefused/harnest/sdk/go/harnest"
+)
+
+func init() {
+    harnest.RegisterScopedCredentialProvider(func(ctx context.Context, req harnest.CredentialRequest) (harnest.Credential, error) {
+        token, err := exchangeToken(ctx, req.Principal, req.Audience, req.Scopes)
+        if err != nil {
+            return harnest.Credential{}, err
+        }
+        return harnest.NewCredential(token), nil
+    })
+}
 ```
 
-The resolver works only during an active compiled invocation. Root agents and
-subagents inherit the same binding; late child tasks fail after revocation.
-Do not accept an audience or token as a model-generated tool argument.
+`CredentialRequest` carries `Name`, `Audience`, `Scopes`, `Framework`,
+`AgentName`, `InvocationID`, `SessionID`, and `Principal` (`AuthPrincipal`). It
+never contains raw request headers, cookies, prompts, or bodies.
+
+## Accessing credentials from polyglot units
+
+Polyglot folder units resolve scoped credentials through the runtime's reverse
+host callback (`internal/goruntime/hostops`) instead of reading ambient secrets:
+
+- **Go unit (`sdk/go/unit`):** `ctx.Credentials.Resolve(...)`
+- **TypeScript / JS (`@harnest/unit`):** `await ctx.credentials.resolve(...)`
+- **Python stdlib unit (`unit`):** `ctx.credentials.resolve(...)`
+
+Never accept an audience or token as a model-generated tool argument.
 
 ## Secret and persistence boundary
 
-Harnest does not copy principal claims, the principal credential map, or
-resolved credential material into public context resources, prompts,
-application state, session state, checkpoints, task payloads, traces, events,
-or its own logs. A principal's stable `user_id` still scopes the invocation and
-may appear as identity metadata. Secret-bearing representations are redacted,
-provider failures are sanitized, and private bindings are revoked after each
-request and invocation.
-
-After trusted code calls `Credential.reveal()`, Harnest cannot prevent that
-code, an HTTP client, or another library from logging the returned value. Reveal
-only while constructing the outbound request and configure client logging to
-redact authorization headers.
-
-Queued work must store authorization intent or an application-owned grant
-reference, not a resolved credential. Resolve a fresh credential when the task
-executes.
+- Harnest never copies principal credential maps or resolved credential values
+  into prompts, session state, checkpoints, task payloads, traces, events, or
+  logs.
+- Private invocation bindings are revoked when each request or turn ends.
+- Queued background tasks and cron jobs store authorization intent or grant
+  references, not resolved credentials; resolve a fresh credential when the
+  task executes.
+- After trusted code calls `Reveal()`, configure HTTP client logging to redact
+  `Authorization` headers.

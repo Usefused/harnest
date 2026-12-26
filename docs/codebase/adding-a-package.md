@@ -1,100 +1,109 @@
 # Shipping your own code in a Harnest build
 
-There are three ways to add your own Python code to a Harnest fork. Pick by
-how agents should receive it.
+Harnest is a pure-Go CLI, compiler, native turn-loop runtime, and visual Studio.
+Depending on whether your addition belongs in the core runtime, as an optional
+dependency, as a reusable agent capability, or inside a host language app, pick
+one of these four extension points:
 
-| Way | How agents get it | Use it when |
+| Way | Where it lives | Use it when |
 | --- | --- | --- |
-| [In-tree module](#1-an-in-tree-module) in `src/` | Automatically: it is inside the wheel your CLI embeds | Everyone using your build needs it: an internal auth integration, a storage backend, a transport |
-| [Companion package](#2-a-companion-package) in `packages/` | When an agent lists it in its `pyproject.toml` | It is optional and should be versioned and released on its own |
-| [Harnest Extension](#3-a-harnest-extension) | When an agent installs it with `harnest extensions install` | It plugs into an agent's lifecycle: storage, sandboxes, hooks |
+| [Internal Go package](#1-an-internal-go-package) | `internal/<name>/` | Everyone running the `harnest` binary needs it (IR, runtime, Studio, sidecar, governance) |
+| [Opt-in Go store module](#2-an-opt-in-go-store-module) | `sdk/go/stores/<name>/` | It pulls in heavy database drivers that must stay out of the default ~24 MB CLI binary |
+| [Go Harnest Extension](#3-a-go-harnest-extension) | `extensions/<name>/` | It plugs reusable tools, MCP servers, subagents, or lifecycle hooks into Go-authored agents |
+| [Embedded offline SDK](#4-embedded-offline-sdks) | `sdk/{go,node,python}/` | Host apps author polyglot units, run an embedded `Runtime`, or govern ADK / LangGraph in-app |
 
-To change the CLI itself (new subcommands, new scaffolds), see
-[README.md](README.md#common-changes). To ship a standalone branded CLI binary
-with company defaults, coding-IDE skills, protected wheels/requirements, and
-auto-loaded extensions without forking Harnest, see [packs.md](packs.md).
+To bundle company defaults, declarative governance rules, pack hooks, and a
+branded CLI executable without forking Harnest, see [packs.md](packs.md).
 
-## How Python reaches an agent
+## 1. An internal Go package
 
-The `harnest` CLI does not install Harnest from PyPI. Release builds embed one
-Harnest wheel ([internal/runtimewheel](../../internal/runtimewheel/wheel.go)),
-built from this repository by `scripts/build_runtime_wheel.py`. Each agent gets
-its own environment that installs that wheel with the extras its command needs
-(`environmentProfile.wheelExtras` in
-[environment_profile.go](../../cmd/harnest/environment_profile.go)), plus the
-agent's own dependencies from its `pyproject.toml`. Everything is pinned in a
-hashed lock and installed with uv.
+Core packages live under `internal/`:
 
-So code inside the wheel is always present, while anything else must be named
-by the agent.
+- `internal/agentir/` — `agent-ir.json` schema, declarative bundle discovery,
+  and validation.
+- `internal/goruntime/` — native Go turn loop (`loop`), graph engine (`graph`),
+  HTTP/SSE/WS/AG-UI/A2A server (`httpserver`), MCP client (`mcp`), unit runners
+  (`procunit`, `pyunit`, `wasm`), sandboxes (`sandbox`), stores (`store`,
+  `assets`, `durability`), telemetry, and governance wiring.
+- `internal/governance/` — pure-Go `pack.yaml` loader, non-relaxable composer,
+  IR applier, and policy evaluator.
+- `internal/sidecar/` — bidirectional `SidecarProtocol v1` NDJSON server for
+  in-app governance and embedded loops.
+- `internal/agentlauncher/` — single-binary `agent serve` / `agent run` launcher
+  emitted by `harnest compile --format executable`.
+- `internal/packbinary/` — payload stamping and extraction for branded pack
+  binaries.
+- `internal/studio/` — Go-native Harnest Studio backend and UI assets.
 
-## 1. An in-tree module
+To add a package:
 
-1. **Add the file.** Put it in `src/harnest/<name>.py` (or a subpackage). Start
-   it with a module docstring whose first sentence says what it owns; that
-   sentence becomes its line in [files.md](files.md). Prefix the name with `_`
-   if agents must not import it. If no area in `scripts/codebase_map.py`
-   `AREAS` fits the name, add a pattern there. Then run
-   `python scripts/codebase_map.py`.
+1. Create `internal/<name>/` with a concise package doc comment and focused
+   `*_test.go` tests.
+2. Keep optional heavy drivers (Postgres, Redis, cloud SDKs) out of `internal/`
+   unless guarded behind opt-in modules or build tags — the default `harnest`
+   binary stays lean.
+3. Run `python3 scripts/codebase_map.py` (add an entry to `AREAS` if it is a new
+   top-level area) so [files.md](files.md) stays accurate.
+4. Verify with `go test ./internal/<name>/...`.
 
-   A new top-level package (like `src/harnest_postgres`) also needs adding to
-   `packages` under `[tool.hatch.build.targets.wheel]` in `pyproject.toml`, or
-   it is left out of the wheel.
+## 2. An opt-in Go store module
 
-2. **Keep third-party imports lazy.** Importing `harnest` must stay cheap and
-   must not need optional packages. Import optional libraries inside the
-   function that uses them, and raise a clear error naming the missing package.
+Heavy database drivers live in independent Go modules under `sdk/go/stores/`
+so agents opt in without bloating the default CLI binary:
 
-3. **Declare its dependencies.**
-   - Needed by every agent: add them to `[project] dependencies`.
-   - Needed only by agents that use your module: add an extra under
-     `[project.optional-dependencies]`. Then teach the CLI when to install it.
-     Add the condition to `runtimeDependencyPlan`
-     ([runtime_dependency_plan.go](../../cmd/harnest/runtime_dependency_plan.go))
-     and append the extra in `wheelExtras`, the same way `HasMCP` selects the
-     framework's MCP extra.
-   - Framework packages never go here. They live in each adapter's
-     `framework.json` (see [../frameworks.md](../frameworks.md)).
+- `sdk/go/stores/postgres/` (`github.com/usefused/harnest/sdk/go/stores/postgres`) —
+  `pgx/v5`-backed `harnest.SessionStore` with `postgres.New(ctx, postgres.Config{DSN, TablePrefix, CreateSchema})`.
+- `sdk/go/stores/redis/` (`github.com/usefused/harnest/sdk/go/stores/redis`) —
+  `go-redis/v9`-backed `harnest.SessionStore` with `redis.New(dsn, prefix)` or
+  `redis.NewWithClient(client, prefix)`.
 
-4. **Expose it, if authors import it.** Public names are a contract. List them
-   in the module's `__all__`, and add the module to the public domains in
-   `src/harnest/__init__.py` if it is a new top-level domain. Then record them
-   in `tests/fixtures/public-api.json`. The typing gate (`make typing-quality`)
-   requires full annotations on everything in the package.
+To add another store module:
 
-5. **Test it.** Add `tests/python/test_<name>.py` and register it in
-   `tests/python/suites.json`: use `unit` for pure Python, `integration` when
-   it needs processes, databases, or a framework.
+1. Create `sdk/go/stores/<name>/go.mod` referencing
+   `github.com/usefused/harnest/sdk/go`.
+2. Implement `harnest.SessionStore` (and optionally `DurabilityStore`,
+   `AssetStore`, or `MemoryStore`) with a compile-time interface assertion:
+   `var _ harnest.SessionStore = (*Store)(nil)`.
+3. Keep tests self-contained in `sdk/go/stores/<name>/*_test.go` and verify with
+   `cd sdk/go/stores/<name> && go test ./...`.
 
-6. **Build your CLI.**
-   - **During development:** `go build -o bin/harnest ./cmd/harnest`, then
-     point the CLI at a Python with your checkout installed in editable mode:
-     `HARNEST_PYTHON=$PWD/.venv/bin/python bin/harnest serve my-agent`. Source
-     builds have no embedded wheel, so they use that interpreter directly.
-   - **For release:** `.goreleaser.yaml` builds the wheel, uv, and agent
-     launchers, then compiles the CLI with the `harnest_release` tag so it
-     embeds them. Run it with your own version and distribution settings.
+## 3. A Go Harnest Extension
 
-## 2. A companion package
+Reusable agent extensions live under `extensions/<name>/` (with
+`extension.go` and `extension.yaml`) and construct a `*harnest.Extension` using
+`sdk/go/harnest`:
 
-Use a separate distribution for standalone libraries. For agent integrations
-that need lifecycle hooks or scoped imports, follow the Threadify
-example under `official-extensions/`.
+```go
+package myext
 
-To add another package to this repository, give it its own
-`packages/<name>/pyproject.toml` with a `harnest` range that includes the
-version your CLI embeds. Then add `packages/<name>/src` to `pythonpath` under
-`[tool.pytest.ini_options]` in the root `pyproject.toml` and to the paths in
-`scripts/run_python_tests.py`, and register its tests in
-`tests/python/suites.json`. Agents use it by listing it in their own
-`pyproject.toml`. Templates supply default dependencies before
-[pack initialization](packs.md#dependency-ownership).
+import "github.com/usefused/harnest/sdk/go/harnest"
 
-## 3. A Harnest Extension
+func New() *harnest.Extension {
+	return harnest.NewExtension("my_ext", "0.1.0").
+		Capabilities("content.tools").
+		ContributeTools(/* *harnest.ToolDef */)
+}
+```
 
-Extensions are covered by the public docs:
-[Create a Harnest Extension](https://usefused.com/docs/harnest/build/extensions/create),
-[Use a Harnest Extension](https://usefused.com/docs/harnest/build/extensions/use),
-and [Extension lifecycle](https://usefused.com/docs/harnest/build/extensions/lifecycle).
-The repository-side contract is in [../extensions.md](../extensions.md), and
-`official-extensions/` holds working examples.
+Register extensions with `harnest.RegisterExtension(myext.New())`. See
+[../extensions.md](../extensions.md) for the full extension and lifecycle
+contract.
+
+## 4. Embedded offline SDKs
+
+The `harnest` binary embeds pure-source SDK packages directly using Go `embed`:
+
+- `sdk/go/` (`embed.go`) — Go authoring SDK (`sdk/go/harnest`) and folder-unit
+  SDK (`sdk/go/unit`).
+- `sdk/node/` (`embed.go`) — `@harnest/unit` and `@harnest/sdk` JS/TS libraries,
+  including embedded `Runtime` and `SidecarClient`.
+- `sdk/python/unit/` — stdlib-only Python unit SDK (`unit`).
+- `sdk/python/harnest/` (`embed.go`) — Python `harnest` SDK, including embedded
+  `Runtime`, `SidecarClient`, `GovernanceCore`, `harnest.adk`, and
+  `harnest.langgraph`.
+
+Any file added to those embedded trees automatically ships inside the compiled
+`harnest` binary and reaches users offline via `harnest units sync` or
+`harnest sdk install|export python|node`. Keep `sdk/python/harnest` free of
+mandatory third-party dependencies — lazy-import optional packages like
+`google-adk` and `langgraph` only inside the functions that use them.

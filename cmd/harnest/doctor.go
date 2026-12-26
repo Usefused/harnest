@@ -1,10 +1,7 @@
-// `harnest doctor`: checks Python, the agent's managed environment, and the framework packages it needs.
-
+// `harnest doctor`: checks the native Go toolchain, embedded unit SDKs, optional host unit runtimes, and project IR.
 package main
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -13,213 +10,191 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"harnest.dev/harnest/internal/frameworks"
-	"harnest.dev/harnest/internal/pysource"
+	sdkgo "github.com/usefused/harnest/sdk/go"
+	"harnest.dev/harnest/internal/agentir"
+	sdknode "harnest.dev/harnest/sdk/node"
+	unitpy "harnest.dev/harnest/sdk/python/unit"
 )
 
-// doctorProbe reports interpreter details and which runtime packages import.
-var doctorProbe = pysource.File("probes/doctor.py")
-
-type doctorResult struct {
-	Executable string          `json:"executable"`
-	Python     string          `json:"python"`
-	Supported  bool            `json:"supported"`
-	Packages   []doctorPackage `json:"packages"`
-}
-
-type doctorPackage struct {
-	Name    string `json:"name"`
-	OK      bool   `json:"ok"`
-	Version string `json:"version"`
-	Error   string `json:"error"`
-}
-
-// newDoctorCommand inspects core packages or an agent's existing environment.
+// newDoctorCommand inspects the local Go toolchain, embedded SDKs, and an optional agent directory.
 func (a *application) newDoctorCommand() *cobra.Command {
-	var framework string
-	command := &cobra.Command{
+	return &cobra.Command{
 		Use:   "doctor [AGENT_DIR]",
-		Short: "Diagnose the Go CLI, Python runtime, and required packages",
+		Short: "Diagnose the Harnest CLI, Go toolchain, unit SDKs, and optional agent bundle",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(command *cobra.Command, arguments []string) error {
-			return a.runDoctor(command, arguments, framework)
+			return a.runDoctor(command, arguments)
 		},
 	}
-	command.Flags().StringVar(&framework, "framework", "", "framework dependencies: "+frameworks.Choices()+" (default: agent framework, otherwise core only)")
-	return command
 }
 
-// runDoctor reports the selected environment without installing dependencies.
-func (a *application) runDoctor(command *cobra.Command, arguments []string, framework string) error {
-	if framework != "" && !frameworks.Known(framework) {
-		return fmt.Errorf("--framework must be %s", frameworks.Choices())
-	}
+// runDoctor reports readiness of the native Go Harnest environment without installing dependencies.
+func (a *application) runDoctor(command *cobra.Command, arguments []string) error {
 	writer := command.OutOrStdout()
 	fmt.Fprintf(writer, "[ok] Go CLI: harnest %s\n", a.version)
-	python, framework, err := a.doctorPython(arguments, framework)
-	if err != nil {
-		fmt.Fprintf(writer, "[fail] Python runtime: %v\n", err)
-		return fmt.Errorf("doctor found a Python runtime problem")
+	fmt.Fprintf(writer, "[ok] Framework: %s (native Go runtime)\n", nativeFrameworkName)
+	problems := a.checkDoctorGoToolchain(command, writer)
+	problems += checkDoctorEmbeddedSDKs(writer)
+	directory, _ := doctorProjectDirectory(arguments)
+	// Validate the target or auto-detected agent bundle when present.
+	if directory != "" {
+		problems += a.checkDoctorLoopProject(directory, writer)
 	}
-	if framework == "" {
-		fmt.Fprintln(writer, "Checking core runtime only; use doctor AGENT_DIR to check an agent.")
-	} else {
-		fmt.Fprintf(writer, "Checking %s framework dependencies.\n", framework)
-	}
-	modules, metadataErr := doctorFrameworkModules(arguments, framework)
-	result, err := a.probePython(command, python, modules)
-	if err != nil {
-		return err
-	}
-	problems := writeDoctorResult(writer, python, result)
-	// A plugin without recorded metadata still gets its core checks; the
-	// missing metadata is reported as one more problem to fix with env sync.
-	if metadataErr != nil {
-		problems++
-		fmt.Fprintf(writer, "[fail] Framework %s: %v\n", framework, metadataErr)
-	}
-	if problems != 0 {
-		fmt.Fprintln(writer, "For an agent, run harnest env sync AGENT_DIR, then harnest doctor AGENT_DIR.")
+	a.checkDoctorModelEnv(writer)
+	// Fail with a non-zero status summary whenever any required check failed.
+	if problems > 0 {
 		return fmt.Errorf("doctor found %d problem(s)", problems)
 	}
-	fmt.Fprintln(writer, "Harnest is ready.")
+	fmt.Fprintln(writer, "Fused is ready.")
 	return nil
 }
 
-// doctorPython detects the project while preserving explicit interpreter choices.
-func (a *application) doctorPython(arguments []string, framework string) (pythonSelection, string, error) {
-	directory, err := doctorProjectDirectory(arguments)
-	if err != nil {
-		return pythonSelection{}, framework, err
-	}
-	if directory != "" {
-		bundle, err := loadAgentBundle(directory)
-		if err != nil {
-			return pythonSelection{}, framework, err
-		}
-		if framework == "" {
-			framework = bundle.Config.Spec.Framework.Name
-		}
-	}
-	if directory == "" || strings.TrimSpace(a.pythonFlag) != "" || strings.TrimSpace(a.system.getenv("HARNEST_PYTHON")) != "" {
-		python, err := a.resolvePython()
-		return python, framework, err
-	}
-	python, err := existingDoctorEnvironment(directory)
-	return python, framework, err
-}
-
-// doctorProjectDirectory treats an explicit target as mandatory and auto-detects cwd.
+// doctorProjectDirectory treats an explicit argument as mandatory and auto-detects config.yaml in cwd.
 func doctorProjectDirectory(arguments []string) (string, error) {
+	// Resolve explicit target directory arguments directly.
 	if len(arguments) != 0 {
 		return filepath.Abs(arguments[0])
 	}
-	directory, err := os.Getwd()
+	cwd, err := os.Getwd()
 	if err != nil {
 		return "", err
 	}
-	if _, err := os.Stat(filepath.Join(directory, "config.yaml")); os.IsNotExist(err) {
-		return "", nil
-	} else if err != nil {
-		return "", err
+	// Auto-detect an agent bundle only when config.yaml exists in the current directory.
+	if fileExists(filepath.Join(cwd, "config.yaml")) {
+		return cwd, nil
 	}
-	return directory, nil
+	return "", nil
 }
 
-// existingDoctorEnvironment reads the published runtime without syncing or pruning it.
-func existingDoctorEnvironment(directory string) (pythonSelection, error) {
-	root := filepath.Join(directory, ".harnest")
-	// Serve and eval may have synced their own profile before runtime was used.
-	for _, profile := range environmentProfiles {
-		paths := environmentPaths{root: root, state: filepath.Join(root, profile.stateFile())}
-		if python, found := publishedDoctorEnvironment(paths); found {
-			python.Source = fmt.Sprintf("agent %s environment", profile)
-			return python, nil
-		}
+// checkDoctorGoToolchain confirms the go compiler binary is available on PATH and reports its version.
+func (a *application) checkDoctorGoToolchain(command *cobra.Command, writer io.Writer) int {
+	goBin, err := a.system.lookPath("go")
+	if err != nil || strings.TrimSpace(goBin) == "" {
+		fmt.Fprintln(writer, "[fail] Go toolchain: not found on PATH")
+		return 1
 	}
-	return pythonSelection{}, fmt.Errorf("agent environment unavailable; run harnest env sync %q, then retry doctor", directory)
+	proc := a.system.commandContext(command.Context(), goBin, "version")
+	out, err := proc.Output()
+	if err != nil {
+		fmt.Fprintf(writer, "[fail] Go toolchain (%s): %v\n", goBin, err)
+		return 1
+	}
+	fmt.Fprintf(writer, "[ok] Go toolchain: %s (%s)\n", strings.TrimSpace(string(out)), goBin)
+	return 0
 }
 
-// publishedDoctorEnvironment validates a saved pointer before probing its interpreter.
-func publishedDoctorEnvironment(paths environmentPaths) (pythonSelection, bool) {
-	contents, err := readRegularDependencyFile(paths.state)
-	var state environmentState
-	if err == nil && json.Unmarshal(contents, &state) == nil && state.Fingerprint != "" {
-		return cachedAgentPython(paths, state.Fingerprint)
+// checkDoctorEmbeddedSDKs verifies embedded Go, Node, and Python unit SDK assets extract cleanly.
+func checkDoctorEmbeddedSDKs(writer io.Writer) int {
+	tmp, err := os.MkdirTemp("", "harnest-doctor-sdk-*")
+	if err != nil {
+		fmt.Fprintf(writer, "[fail] Embedded unit SDKs: %v\n", err)
+		return 1
 	}
-	return pythonSelection{}, false
-}
-
-// probePython imports packages in the interpreter selected for this diagnostic.
-func (a *application) probePython(command *cobra.Command, python pythonSelection, modules []frameworks.DoctorModule) (doctorResult, error) {
-	probe := a.system.commandContext(command.Context(), python.Executable, "-c", doctorProbe, doctorModulesArgument(modules))
-	var stdout, stderr bytes.Buffer
-	probe.Stdout, probe.Stderr = &stdout, &stderr
-	if err := probe.Run(); err != nil {
-		detail := strings.TrimSpace(stderr.String())
-		if detail == "" {
-			detail = err.Error()
-		}
-		fmt.Fprintf(command.OutOrStdout(), "[fail] Python runtime (%s): %s\n", python.Executable, detail)
-		return doctorResult{}, fmt.Errorf("doctor could not inspect the Python runtime")
-	}
-	var result doctorResult
-	decoder := json.NewDecoder(&stdout)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&result); err != nil {
-		return doctorResult{}, fmt.Errorf("decode Python doctor response: %w", err)
-	}
-	return result, nil
-}
-
-// writeDoctorResult reports unsupported interpreters and missing runtime dependencies.
-func writeDoctorResult(writer io.Writer, python pythonSelection, result doctorResult) int {
+	defer os.RemoveAll(tmp)
 	problems := 0
-	if result.Supported {
-		fmt.Fprintf(writer, "[ok] Python: %s (%s, selected from %s)\n", result.Python, result.Executable, python.Source)
-	} else {
-		problems++
-		fmt.Fprintf(writer, "[fail] Python: %s; Harnest requires Python 3.11 or newer\n", result.Python)
-	}
-	for _, dependency := range result.Packages {
-		if dependency.OK {
-			fmt.Fprintf(writer, "[ok] Python package: %s %s\n", dependency.Name, dependency.Version)
-		} else {
-			problems++
-			fmt.Fprintf(writer, "[fail] Python package: %s (%s)\n", dependency.Name, dependency.Error)
-		}
-	}
+	problems += verifyEmbeddedSDK(writer, "Go", func() error { return sdkgo.ExtractTo(filepath.Join(tmp, "go")) })
+	problems += verifyEmbeddedSDK(writer, "Node", func() error { return sdknode.ExtractTo(filepath.Join(tmp, "node")) })
+	problems += verifyEmbeddedSDK(writer, "Python", func() error { return unitpy.ExtractTo(filepath.Join(tmp, "py")) })
 	return problems
 }
 
-// doctorFrameworkModules returns the importable modules doctor checks for the
-// selected framework: catalogue modules for a default framework, or the modules
-// a plugin's adapter declared, read from the agent's harnest.lock.
-func doctorFrameworkModules(arguments []string, framework string) ([]frameworks.DoctorModule, error) {
-	if selected, known := frameworks.Lookup(framework); known || framework == "" {
-		return selected.DoctorModules, nil
+// verifyEmbeddedSDK extracts one embedded unit SDK and reports [ok] or [fail].
+func verifyEmbeddedSDK(writer io.Writer, label string, extract func() error) int {
+	if err := extract(); err != nil {
+		fmt.Fprintf(writer, "[fail] Embedded %s unit SDK: %v\n", label, err)
+		return 1
 	}
-	directory, err := doctorProjectDirectory(arguments)
-	if err != nil {
-		return nil, err
-	}
-	bundle, err := loadAgentBundle(directory)
-	if err != nil {
-		return nil, err
-	}
-	selected, err := frameworkMetadataForBundle(bundle)
-	return selected.DoctorModules, err
+	fmt.Fprintf(writer, "[ok] Embedded %s unit SDK: available\n", label)
+	return 0
 }
 
-// doctorModulesArgument passes the framework's importable modules to the probe
-// as JSON; no modules checks only core dependencies.
-func doctorModulesArgument(modules []frameworks.DoctorModule) string {
-	if modules == nil {
-		modules = []frameworks.DoctorModule{}
-	}
-	encoded, err := json.Marshal(modules)
+// checkDoctorLoopProject validates config.yaml, declarative IR (when applicable), and optional host unit runtimes.
+func (a *application) checkDoctorLoopProject(directory string, writer io.Writer) int {
+	bundle, err := loadAgentBundle(directory)
 	if err != nil {
-		return "[]"
+		fmt.Fprintf(writer, "[fail] Config: %v\n", err)
+		return 1
 	}
-	return string(encoded)
+	fmt.Fprintf(writer, "[ok] Config: %s (%s)\n", bundle.Config.Metadata.Name, directory)
+	problems := checkDoctorLoopIR(bundle.Directory, bundle.Config.Metadata.Name, writer)
+	problems += a.checkOptionalUnitRuntime(bundle.Directory, writer, "Python", []string{".py"}, []string{"python3", "python"})
+	problems += a.checkOptionalUnitRuntime(bundle.Directory, writer, "Node.js", []string{".ts", ".js"}, []string{"node"})
+	return problems
+}
+
+// checkDoctorLoopIR validates zero-code declarative agent IR deeply when agent.go is absent.
+func checkDoctorLoopIR(bundleDir, agentName string, writer io.Writer) int {
+	if hasNativeGoApp(bundleDir) {
+		fmt.Fprintln(writer, "[ok] Agent entrypoint: Go app (agent.go)")
+		return 0
+	}
+	if !fileExists(filepath.Join(bundleDir, "instructions.md")) {
+		fmt.Fprintln(writer, "[fail] Agent IR: missing instructions.md or agent.go")
+		return 1
+	}
+	doc, err := agentir.LoadDeclarativeBundle(bundleDir, agentName)
+	if err != nil {
+		fmt.Fprintf(writer, "[fail] Agent IR: %v\n", err)
+		return 1
+	}
+	if err := doc.ValidateDeep(); err != nil {
+		fmt.Fprintf(writer, "[fail] Agent IR validation: %v\n", err)
+		return 1
+	}
+	fmt.Fprintln(writer, "[ok] Agent IR: valid declarative bundle")
+	return 0
+}
+
+// checkOptionalUnitRuntime checks for a host interpreter only when matching unit files exist in the project.
+func (a *application) checkOptionalUnitRuntime(bundleDir string, writer io.Writer, label string, suffixes, candidates []string) int {
+	if !hasUnitFilesWithSuffixes(bundleDir, suffixes) {
+		fmt.Fprintf(writer, "[ok] %s unit runtime: not required\n", label)
+		return 0
+	}
+	for _, name := range candidates {
+		// Accept the first matching host executable discovered on PATH.
+		if path, err := a.system.lookPath(name); err == nil && strings.TrimSpace(path) != "" {
+			fmt.Fprintf(writer, "[ok] %s unit runtime: %s\n", label, path)
+			return 0
+		}
+	}
+	fmt.Fprintf(writer, "[fail] %s unit runtime: units detected (%s) but %s not found on PATH\n", label, strings.Join(suffixes, ","), strings.Join(candidates, "/"))
+	return 1
+}
+
+// hasUnitFilesWithSuffixes reports whether tools, tasks, cron, or lifecycle contain any file matching suffixes.
+func hasUnitFilesWithSuffixes(bundleDir string, suffixes []string) bool {
+	for _, sub := range []string{"tools", "tasks", "cron", "lifecycle"} {
+		dir := filepath.Join(bundleDir, sub)
+		if hasMatchingFiles(dir, func(name string) bool { return matchesAnySuffix(name, suffixes) }) {
+			return true
+		}
+	}
+	return false
+}
+
+// matchesAnySuffix reports whether name ends with any suffix in suffixes.
+func matchesAnySuffix(name string, suffixes []string) bool {
+	for _, suffix := range suffixes {
+		if strings.HasSuffix(name, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// checkDoctorModelEnv warns when no standard model provider environment variable is configured.
+func (a *application) checkDoctorModelEnv(writer io.Writer) {
+	keys := []string{"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_BASE_URL"}
+	var present []string
+	for _, key := range keys {
+		if strings.TrimSpace(a.system.getenv(key)) != "" {
+			present = append(present, key)
+		}
+	}
+	if len(present) > 0 {
+		fmt.Fprintf(writer, "[ok] Model environment: %s\n", strings.Join(present, ", "))
+		return
+	}
+	fmt.Fprintln(writer, "[warn] Model environment: none of OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, GOOGLE_API_KEY, OPENAI_BASE_URL are set")
 }

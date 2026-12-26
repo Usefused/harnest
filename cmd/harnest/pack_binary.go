@@ -1,10 +1,8 @@
 // Builds and loads standalone branded pack binaries that embed Harnest plus company pack payloads.
-
 package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"debug/macho"
 	"encoding/json"
 	"fmt"
@@ -16,19 +14,15 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"harnest.dev/harnest/engine"
 	"harnest.dev/harnest/internal/agentpack"
 	"harnest.dev/harnest/internal/packbinary"
-	"harnest.dev/harnest/internal/runtimewheel"
-	"harnest.dev/harnest/internal/uvbootstrap"
+	"harnest.dev/harnest/internal/packengine"
 )
 
 const (
-	packCoreInitEnv      = "HARNEST_PACK_CORE_INIT"
 	packExtensionsEnv    = "HARNEST_PACK_EXTENSIONS"
 	packCacheOverrideEnv = "HARNEST_PACK_CACHE"
 	cliNameEnv           = "HARNEST_CLI_NAME"
-	packWheelsLockMarker = "__HARNEST_PACK_WHEELS_URI__"
 )
 
 // sanitizeCLIName accepts only a valid kebab-case CLI token to block control-character injection from env vars.
@@ -47,7 +41,7 @@ func (a *application) cliName() string {
 	if a.embeddedPack != nil && strings.TrimSpace(a.embeddedPack.Manifest.Command) != "" {
 		return strings.TrimSpace(a.embeddedPack.Manifest.Command)
 	}
-	// Wheel-launched wrappers forward to harnest and propagate the branded command through HARNEST_CLI_NAME.
+	// Forwarded subprocesses inherit the branded command through HARNEST_CLI_NAME.
 	if a.system.getenv != nil {
 		if override := sanitizeCLIName(a.system.getenv(cliNameEnv)); override != "" {
 			return override
@@ -103,7 +97,7 @@ func packBinaryCacheRoot(sys system) (string, error) {
 	return sys.userCacheDir()
 }
 
-// registerEmbeddedPackCommands rebrands the root CLI and attaches pack-defined subcommands.
+// registerEmbeddedPackCommands rebrands the root CLI and attaches custom pack.go commands.
 func (a *application) registerEmbeddedPackCommands(root *cobra.Command) {
 	if a.embeddedPack == nil {
 		return
@@ -115,25 +109,41 @@ func (a *application) registerEmbeddedPackCommands(root *cobra.Command) {
 	}
 	root.Version = fmt.Sprintf("%s (harnest %s)", manifest.Version, a.version)
 	for _, entry := range manifest.Commands {
-		cmd := entry
-		root.AddCommand(&cobra.Command{
-			Use:                cmd.Name,
-			Short:              cmd.Help,
-			DisableFlagParsing: true,
-			RunE: func(command *cobra.Command, arguments []string) error {
-				args := append([]string{"pack", "run", a.embeddedPack.PackDir(), cmd.Name}, arguments...)
-				return a.runPackPython(command, args)
-			},
-		})
+		// Never shadow reserved built-in Harnest subcommands even if a tampered manifest requests it.
+		if reservedRootCommands[entry.Name] {
+			continue
+		}
+		root.AddCommand(a.newEmbeddedPackSubcommand(entry))
+	}
+}
+
+// newEmbeddedPackSubcommand wraps one custom pack.go command for direct execution on a branded CLI binary.
+func (a *application) newEmbeddedPackSubcommand(entry packbinary.CommandEntry) *cobra.Command {
+	help := entry.Help
+	if help == "" {
+		help = fmt.Sprintf("Run %s command", entry.Name)
+	}
+	return &cobra.Command{
+		Use:                entry.Name,
+		Short:              help,
+		DisableFlagParsing: true,
+		RunE: func(command *cobra.Command, args []string) error {
+			return packengine.RunCommand(
+				command.Context(),
+				a.embeddedPack.PackDir(),
+				entry.Name,
+				args,
+				command.InOrStdin(),
+				command.OutOrStdout(),
+				command.ErrOrStderr(),
+			)
+		},
 	}
 }
 
 // prependEmbeddedPack attaches the embedded pack folder once ahead of explicit --pack flags.
-func (a *application) prependEmbeddedPack(packs []string, requireProjectHooks bool) []string {
+func (a *application) prependEmbeddedPack(packs []string) []string {
 	if a.embeddedPack == nil {
-		return packs
-	}
-	if requireProjectHooks && !a.embeddedPack.Manifest.HasProjectHooks {
 		return packs
 	}
 	embeddedDir := a.embeddedPack.PackDir()
@@ -145,7 +155,7 @@ func (a *application) prependEmbeddedPack(packs []string, requireProjectHooks bo
 	return append([]string{embeddedDir}, packs...)
 }
 
-// packSubprocessEnv appends pack extension and CLI-branding variables for Python subprocesses.
+// packSubprocessEnv appends pack extension and CLI-branding variables for child subprocesses.
 func (a *application) packSubprocessEnv(base []string) []string {
 	env := base
 	// Attach embedded pack extensions when the standalone binary bundles them.
@@ -155,155 +165,29 @@ func (a *application) packSubprocessEnv(base []string) []string {
 	return withCLINameEnv(env, a.cliName())
 }
 
-// loadCompiledArtifact validates a compiled artifact while recognizing embedded pack extensions.
-func (a *application) loadCompiledArtifact(artifact string, bundle engine.Bundle) (engine.CompiledArtifact, error) {
-	if a.embeddedPack != nil && len(a.embeddedPack.Manifest.Extensions) > 0 {
-		return engine.LoadCompiledArtifactWithPackExtensions(artifact, bundle, a.embeddedPack.ExtensionsDir())
-	}
-	return a.system.loadCompiledArtifact(artifact, bundle)
-}
-
-// packPython returns an interpreter with Harnest installed, bootstrapping from release assets when needed.
-func (a *application) packPython(command *cobra.Command) (pythonSelection, error) {
-	if strings.TrimSpace(a.pythonFlag) != "" || strings.TrimSpace(a.system.getenv("HARNEST_PYTHON")) != "" {
-		return a.resolvePython()
-	}
-	wheel, err := a.system.embeddedWheel(a.version)
-	if err != nil {
-		// Contributor source builds lack an embedded wheel and fall back to host Python.
-		if !releaseVersionPattern.MatchString(a.version) {
-			return a.resolvePython()
-		}
-		return pythonSelection{}, fmt.Errorf("load bundled CLI runtime: %w", err)
-	}
-	directory, err := a.runtimeDirectory("")
-	if err != nil {
-		return pythonSelection{}, err
-	}
-	return a.preparePackCLIEnvironment(command, filepath.Join(filepath.Dir(directory), "cli"), wheel)
-}
-
-// preparePackCLIEnvironment caches a lightweight wheel-only CLI runtime for standalone pack binaries.
-func (a *application) preparePackCLIEnvironment(
-	command *cobra.Command, root string, wheel runtimewheel.Artifact,
-) (pythonSelection, error) {
-	if err := ensureRegularEnvironmentDirectory(root); err != nil {
-		return pythonSelection{}, err
-	}
-	paths := environmentPaths{root: root, state: filepath.Join(root, "environment.json"), lock: filepath.Join(root, "install.lock")}
-	fingerprint := fmt.Sprintf("%x", sha256.Sum256(wheel.Contents))
-	unlock, err := lockEnvironment(paths.lock)
-	if err != nil {
-		return pythonSelection{}, fmt.Errorf("prepare CLI runtime: %w", err)
-	}
-	defer unlock()
-	if selected, found := cachedAgentPython(paths, fingerprint); found {
-		selected.Source = "CLI runtime"
-		return selected, nil
-	}
-	relative := environmentRelativePath(fingerprint)
-	directory := filepath.Join(root, filepath.FromSlash(relative))
-	if err := ensureRegularEnvironmentDirectory(directory); err != nil {
-		return pythonSelection{}, err
-	}
-	if err := a.installPackCLIEnvironment(command, directory, wheel); err != nil {
-		return pythonSelection{}, err
-	}
-	if err := writeEnvironmentState(paths.state, environmentState{Fingerprint: fingerprint, Directory: relative}); err != nil {
-		return pythonSelection{}, err
-	}
-	return pythonSelection{Executable: runtimePythonPath(directory), Source: "CLI runtime"}, nil
-}
-
-// installPackCLIEnvironment installs only the embedded Harnest wheel using system or embedded uv.
-func (a *application) installPackCLIEnvironment(
-	command *cobra.Command, directory string, wheel runtimewheel.Artifact,
-) error {
-	target, err := absoluteRuntimeTarget(directory)
-	// Resolve relative paths before setting process.Dir so uv creates the CLI venv at the intended location.
+// buildPackBinary stages a pure-Go pack payload and stamps it onto a Harnest binary.
+func (a *application) buildPackBinary(command *cobra.Command, packDir, outputDir, baseBinaryPath string) error {
+	manifest, err := loadPackYAML(packDir)
 	if err != nil {
 		return err
 	}
-	// Prefer a system-installed uv binary before falling back to embedded uv.
-	uv, cleanupUV, err := a.resolveUV()
-	if err != nil {
-		return fmt.Errorf("load CLI Python bootstrap: %w", err)
-	}
-	defer cleanupUV()
-	wheelPath, cleanupWheel, err := stageRuntimeWheel(wheel)
-	// Abort if the embedded Harnest wheel cannot be staged for installation.
-	if err != nil {
-		return err
-	}
-	defer cleanupWheel()
-	environment := a.uvEnvironment(nil)
-	workingDirectory := runtimeCommandWorkingDirectory(target, uv)
-	// Prefer any supported system Python (3.11-3.14) before falling back to a uv-managed 3.14 download;
-	// pin process.Dir outside target so --clear never deletes uv's CWD and unlinked shell CWDs cannot fail bootstrap.
-	if err := a.runRuntimeCommandInDirectory(command, workingDirectory, environment, uv, "venv", "--python", uvbootstrap.SupportedPythonSpec, "--python-preference", "system", "--clear", target); err != nil {
-		return fmt.Errorf("create CLI runtime environment: %w", err)
-	}
-	python := runtimePythonPath(target)
-	// Run pip install in the same existing working directory to avoid inheriting an unlinked shell CWD.
-	if err := a.runRuntimeCommandInDirectory(command, workingDirectory, environment, uv, "pip", "install", "--python", python, wheelPath); err != nil {
-		return fmt.Errorf("install bundled CLI runtime: %w", err)
-	}
-	return os.Chmod(target, 0o700)
-}
-
-// buildPackBinary stages a validated pack payload in Python and stamps it onto a Harnest binary.
-func (a *application) buildPackBinary(
-	command *cobra.Command, packDir, outputDir, baseBinaryPath string,
-) error {
 	stage, err := os.MkdirTemp("", "harnest-pack-binary-stage-*")
 	if err != nil {
 		return fmt.Errorf("create pack binary staging directory: %w", err)
 	}
 	defer os.RemoveAll(stage)
-	if err := a.preparePackBinaryStage(command, packDir, stage); err != nil {
+	if err := stageNativePackPayload(packDir, stage, manifest); err != nil {
 		return err
 	}
 	baseBytes, err := a.loadPackBaseBinary(command.Context(), baseBinaryPath)
 	if err != nil {
 		return err
 	}
-	target, manifest, err := a.stampPackBinary(command, outputDir, baseBytes, stage)
+	target, stamped, err := a.stampPackBinary(command, outputDir, baseBytes, stage)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(
-		command.OutOrStdout(),
-		"Built %s\nCommand: %s (%s %s)\nDigest: %s\nSkills: %d, Wheels: %d, Requirements: %d, Extensions: %d\n",
-		target, manifest.Command, manifest.Name, manifest.Version, manifest.Digest,
-		len(manifest.Skills), len(manifest.Wheels), len(manifest.Requirements), len(manifest.Extensions),
-	)
-	return nil
-}
-
-// preparePackBinaryStage runs Python validation, wheel builds, and deterministic payload staging.
-func (a *application) preparePackBinaryStage(command *cobra.Command, packDir, stage string) error {
-	args := []string{"pack", "prepare-binary", packDir, "--staging", stage}
-	if uv, cleanup, err := a.packUV(); err == nil && uv != "" {
-		defer cleanup()
-		args = append(args, "--uv", uv)
-	}
-	python, err := a.packPython(command)
-	if err != nil {
-		return err
-	}
-	var stdout strings.Builder
-	err = runPythonCLI(
-		command.Context(), a, python, args, nil,
-		command.InOrStdin(), &stdout, command.ErrOrStderr(),
-	)
-	if err != nil {
-		return err
-	}
-	// Verify Python produced a parseable manifest before stamping the executable.
-	var check map[string]any
-	if err := json.Unmarshal([]byte(stdout.String()), &check); err != nil {
-		return fmt.Errorf("read staged pack binary summary: %w", err)
-	}
+	fmt.Fprintf(command.OutOrStdout(), "Built %s\nCommand: %s (%s %s)\nDigest: %s\n", target, stamped.Command, stamped.Name, stamped.Version, stamped.Digest)
 	return nil
 }
 
@@ -385,7 +269,6 @@ func (a *application) signStampedPackBinary(command *cobra.Command, target strin
 	}
 	file, err := macho.Open(target)
 	if err != nil {
-		// Cross-stamped ELF/PE binaries or synthetic test stubs are not Mach-O images.
 		return nil
 	}
 	_ = file.Close()

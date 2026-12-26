@@ -1,9 +1,0 @@
-{
-  "schema_version": 2,
-  "default_framework": "adk",
-  "shared_runtime_requirements": [],
-  "default_adapters": [
-    "harnest.frameworks.adk.adapter:ADKFramework",
-    "harnest.frameworks.langgraph.adapter:LangGraphFramework"
-  ]
-}
