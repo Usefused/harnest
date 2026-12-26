@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -215,12 +216,25 @@ func finalizeDecodedDocument(doc *Document, baseDir string) (*Document, error) {
 		}
 		doc.Digest = digest
 	}
+	doc.unbuiltTasks = hasUnbuiltTasks(baseDir)
 	// Enforce full structural, cross-reference, and graph invariants before returning.
 	if err := doc.ValidateDeep(); err != nil {
 		return nil, err
 	}
 	return doc, nil
 }
+
+// hasUnbuiltTasks reports whether tasks/ contains files that must be built before their names are known.
+func hasUnbuiltTasks(baseDir string) bool {
+	entries, _, _ := readContainedSubdir(baseDir, "tasks")
+	return slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
+		extension := strings.ToLower(filepath.Ext(entry.Name()))
+		return isPublicEntryName(entry.Name()) && slices.Contains([]string{".go", ".ts", ".mts", ".js", ".mjs", ".wasm"}, extension)
+	})
+}
+
+// UnitsBuilt ends the time in which a schedule may name a task that is not known yet.
+func (d *Document) UnitsBuilt() { d.unbuiltTasks = false }
 
 // loadSiblingAgentCard loads optional agent-card.yaml into doc.Runtime.AgentCard when present in baseDir.
 func loadSiblingAgentCard(doc *Document, baseDir string) error {

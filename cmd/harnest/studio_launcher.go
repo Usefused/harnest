@@ -3,8 +3,10 @@ package main
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -34,6 +36,10 @@ func (a *application) newStudioCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			guides, err := fs.Sub(authoringSkill, "authoring_skill")
+			if err != nil {
+				return err
+			}
 			srv, err := studio.New(studio.Config{
 				Workspace:      directory,
 				Port:           port,
@@ -43,6 +49,8 @@ func (a *application) newStudioCommand() *cobra.Command {
 				Options:        parsedOptions,
 				Stdout:         command.OutOrStdout(),
 				Stderr:         command.ErrOrStderr(),
+				Guides:         guides,
+				Samples:        studioSamples,
 			})
 			if err != nil {
 				return err
@@ -56,6 +64,25 @@ func (a *application) newStudioCommand() *cobra.Command {
 	command.Flags().StringArrayVar(&options, "option", nil, "pack option as key=value (repeatable)")
 	command.Flags().StringArrayVar(&trustedUI, "trust-ui-pack", nil, "allow a named pack's studio UI full JavaScript access (repeatable)")
 	return command
+}
+
+// studioSamples returns a project's language and the files that `harnest add` would create in it.
+func studioSamples(project string) (string, map[string]string) {
+	language, samples := projectLanguage(project), map[string]string{}
+	scaffolds := append(agentResourceScaffolds(), agentResourceScaffold{Kind: "cron", Directory: "cron"})
+	for _, scaffold := range scaffolds {
+		// Only tools, tasks and cron jobs have the same shape in every language.
+		if !slices.Contains([]string{"tool", "task", "cron"}, scaffold.Kind) {
+			continue
+		}
+		unit := unitScaffold(scaffold, language, unitOptions{Schedule: "0 9 * * *"})
+		extension := unit.Extension
+		if extension == "" {
+			extension = ".py"
+		}
+		samples[scaffold.Directory+"/sample"+extension] = unit.Source("sample")
+	}
+	return language, samples
 }
 
 // studioWorkspace validates workspace directory and port before starting Studio.

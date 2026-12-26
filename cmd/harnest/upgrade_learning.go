@@ -142,7 +142,7 @@ func decodeRetiredLearning(node *yaml.Node) (retiredLearning, bool, error) {
 
 // learningReplacementFiles returns the lifecycle files that keep the old behavior, leaving existing ones alone.
 func learningReplacementFiles(agentDir string, policy retiredLearning) (map[string]string, error) {
-	lang := detectNativeProjectUnitLanguage(agentDir)
+	lang := projectLanguage(agentDir)
 	extension := lifecycleExtension(lang)
 	files := map[string]string{}
 	opts := skillsImprovementOptions{Runs: agentir.DefaultSkillRuns, SameTools: true, RequireOutcome: policy.RequireOutcome}

@@ -253,8 +253,13 @@ func (s *service) pinnedURL(ctx context.Context, sessionID, name, version string
 	if err != nil {
 		return "", err
 	}
+	return activeEndpoint(listed.Items, name, version)
+}
+
+// activeEndpoint returns the address of the one active version with this name.
+func activeEndpoint(items []serverWireItem, name, version string) (string, error) {
 	var active []serverWireItem
-	for _, item := range listed.Items {
+	for _, item := range items {
 		// Match only active versions carrying both the exact server name and version string.
 		if item.Name == name && item.Version == version && item.Active {
 			active = append(active, item)

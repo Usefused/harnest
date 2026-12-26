@@ -159,9 +159,10 @@ type GraphConfig struct {
 	Name           string
 	Description    string
 	MaxConcurrency int
-	Nodes          map[string]any
-	Edges          []GraphEdge
-	OutputSchema   map[string]any
+	// Nodes holds agents, tools and joins. A text names an agent outside this file, such as one in subagents/.
+	Nodes        map[string]any
+	Edges        []GraphEdge
+	OutputSchema map[string]any
 }
 
 // Graph represents a deterministic workflow graph runnable as a root entrypoint.

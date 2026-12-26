@@ -294,6 +294,11 @@ func hasRawJSONValue(raw json.RawMessage) bool {
 
 // deployServer deploys a new Engine-hosted MCP server from a declarative `kind: mcp` config map.
 func (c *fusedAdminClient) deployServer(ctx context.Context, config map[string]any) (mcpServer, error) {
+	return c.deployServerFor(ctx, config, "")
+}
+
+// deployServerFor deploys the server for a team. Without a team the Engine chooses the owner.
+func (c *fusedAdminClient) deployServerFor(ctx context.Context, config map[string]any, ownerTeam string) (mcpServer, error) {
 	query := fmt.Sprintf(`
         mutation DeployMcpServer($config: EngineJSON!, $ownerTeam: String) {
           deployMcpServer(config: $config, owner_team: $ownerTeam) { %s }
@@ -302,7 +307,11 @@ func (c *fusedAdminClient) deployServer(ctx context.Context, config map[string]a
 	var data struct {
 		DeployMCPServer mcpServer `json:"deployMcpServer"`
 	}
-	err := c.graphql(ctx, query, map[string]any{"config": config, "ownerTeam": nil}, &data)
+	variables := map[string]any{"config": config, "ownerTeam": nil}
+	if ownerTeam != "" {
+		variables["ownerTeam"] = ownerTeam
+	}
+	err := c.graphql(ctx, query, variables, &data)
 	// Propagate deployment validation or Engine GraphQL errors directly.
 	if err != nil {
 		return mcpServer{}, err

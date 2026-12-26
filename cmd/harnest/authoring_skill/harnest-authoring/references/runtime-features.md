@@ -110,7 +110,8 @@ durability path for restarts. Keep secrets out of prompts and arguments.
 `harnest add eval NAME --metric ID` scaffolds an EvalSet in `tests/evals/` and
 merges the criterion into `tests/evals/test_config.json`. Run with
 `harnest test . --evals`; use `--eval-trajectory strict` for exact call order
-or `--eval-output FILE` to save the structured JSON report.
+or `--eval-output FILE` to save the structured JSON report. `--metric custom`
+writes a scorer to `lib/` in the project's language, for `Judge` to call.
 
 `Judge` in `lifecycle/evals_improvement` is the evaluator for live runs and for
 `--evals`. Keep `JudgeRun` to use Harnest's, or call the project's own package

@@ -1,0 +1,6 @@
+"""Custom evaluation metric {{.Name}}."""
+
+
+def score_{{.Name}}(expected: str, actual: str) -> float:
+    """Return a score from 0 to 1 for one answer."""
+    return 1.0 if expected == actual else 0.0

@@ -3,27 +3,18 @@ package main
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/spf13/cobra"
 	"harnest.dev/harnest/internal/unitscaffold"
 )
 
-// runAddLifecycleResource scaffolds lifecycle/<name>.{go,py,ts,js}, following the project's language unless --lang is given.
+// runAddLifecycleResource scaffolds lifecycle/<name>.{go,py,ts,js} in the project's language.
 func runAddLifecycleResource(
 	command *cobra.Command,
 	scaffold agentResourceScaffold,
-	project, language, requestedName string,
+	project, requestedName string,
 ) error {
-	// Match the project so a Python or TypeScript agent never receives an unexpected Go file.
-	if !command.Flags().Changed("lang") {
-		language = detectNativeProjectUnitLanguage(project)
-	}
-	language, err := normalizeLifecycleLanguage(language)
-	// Reject unsupported --lang selections before filesystem writes.
-	if err != nil {
-		return err
-	}
+	language := projectLanguage(project)
 	chosen := lifecycleScaffoldFor(scaffold, language)
 	created, normalized, err := addUnitResource(command.OutOrStdout(), project, requestedName, chosen)
 	// Propagate validation or duplicate-file errors directly.
@@ -40,21 +31,6 @@ func runAddLifecycleResource(
 	}
 	fmt.Fprintf(command.OutOrStdout(), "Next: %s\n", next)
 	return nil
-}
-
-// normalizeLifecycleLanguage accepts the language names of `harnest init` and keeps .ts and .js apart.
-func normalizeLifecycleLanguage(language string) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(language)) {
-	case "js", "javascript":
-		return "js", nil
-	case "":
-		return "go", nil
-	}
-	normalized, err := validateInitLanguage(language)
-	if err != nil {
-		return "", fmt.Errorf("--lang for lifecycle must be go, python, ts, or js, got %q", language)
-	}
-	return normalized, nil
 }
 
 // lifecycleScaffoldFor selects the template, extension and next step for one lifecycle language.

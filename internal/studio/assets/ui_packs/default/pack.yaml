@@ -8,6 +8,14 @@ studio:
     assets:
     - assets/agui.js
     - assets/app.js
+    - assets/builder.js
+    - assets/capabilities.js
+    - assets/extensions.js
+    - assets/ownership.js
+    - assets/packs.js
+    - assets/projects.js
+    - assets/terminal.js
+    - assets/workflow.js
     - assets/canvas.js
     - assets/components.js
     - assets/commands.js

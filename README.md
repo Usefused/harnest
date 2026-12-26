@@ -26,7 +26,7 @@ harnest init support-agent
 cd support-agent
 ```
 
-`harnest init` creates a Harnest Loop agent from `config.yaml` and `instructions.md`, with compaction, online evals, learned skills and hooks for your own memory as short Go files in `lifecycle/`. They stay off until you connect a small and a decision model with `SMALL_MODEL`, `DECISION_MODEL` and their `_BASE_URL`. Harnest stores no memory itself: you say what a memory is, and your own `Save` and `Load` keep it. Use `--lang py` or `--lang ts` for another language, or `--minimal` for no code. Add `--lang go` to scaffold `agent.go` and `go.mod`.
+`harnest init` creates a Harnest Loop agent from `config.yaml` and `instructions.md`, with compaction, online evals, learned skills and hooks for your own memory as short Go files in `lifecycle/`. They stay off until you connect a small and a decision model with `SMALL_MODEL`, `DECISION_MODEL` and their `_BASE_URL`. Harnest stores no memory itself: you say what a memory is, and your own `Save` and `Load` keep it. Use `--lang py` or `--lang ts` for another language, or `--minimal` for no code. Add `--lang go` to scaffold `agent.go` and `go.mod`. You choose the language once: every `harnest add` command and `harnest extensions init` follow it.
 
 Set `OPENAI_MODEL` and `OPENAI_BASE_URL` in `config.yaml` to your OpenAI-compatible model and endpoint, and supply `OPENAI_API_KEY` via your runtime environment when required. Add tools, tasks, cron jobs, subagents, skills, MCP servers, or evaluations with `harnest add`.
 

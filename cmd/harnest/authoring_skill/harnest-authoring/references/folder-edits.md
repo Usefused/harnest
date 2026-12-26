@@ -22,7 +22,8 @@ Move detailed schemas and examples into that skill's linked `references/` files.
 ## Route the change
 
 Prefer `harnest add tool|subagent|task|cron|eval|mcp NAME` from the agent root
-(or pass `--project AGENT_DIR`).
+(or pass `--project AGENT_DIR`). New files use the language chosen with
+`harnest init --lang`.
 
 | Intent | Location | Notes |
 | --- | --- | --- |

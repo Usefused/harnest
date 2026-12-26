@@ -8,7 +8,8 @@ Harnest provides two complementary mechanisms for cross-cutting behavior:
    (`extension.yaml` with `extension.go` or `extension.py`) that bundle tools, MCP servers,
    subagents, capabilities, and lifecycle hooks.
 
-`harnest extensions init` defaults to Go. With `--lang python`, the scaffold
+`harnest extensions init` uses the language of the project it runs in, and Go
+in a folder without code, such as a new pack. A Python scaffold
 exports `extension:extension` from `extension.py`. The Go compiler reads the
 manifest and discovers the declared contribution folders without importing
 the Python module. Python units use the host interpreter.
@@ -66,8 +67,9 @@ side by side, and none of them has to match the root agent's language:
 - **TypeScript / JS (`@harnest/unit`):** `export default lifecycle.beforeModel(fn)`
 - **Python (`harnest`):** `@lifecycle.before_model`
 
-`harnest add lifecycle NAME` creates one in the project's language. Pass
-`--lang go|python|ts|js` to choose another.
+Choose the project's language once, with `harnest init --lang`. Every
+`harnest add` command then writes that language. Files in another language are
+yours to write by hand.
 
 The folder also accepts private hooks that no phase calls by itself; the host
 invokes them by name. Declare them with `harnest.NewHook` or

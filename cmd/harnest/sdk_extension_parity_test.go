@@ -17,8 +17,10 @@ func TestSDKParityTypeScriptExtension(t *testing.T) {
 	ensureTestEsbuildOnPath(t)
 	requireParityTools(t, "ts")
 	source := filepath.Join(t.TempDir(), "audit")
+	author := initProjectForTest(t, "author", "--lang", "ts", "--minimal")
+	t.Chdir(author)
 	// Validate the canonical scaffold and its manifest through the real install command.
-	if _, _, err := executeForTest(t, defaultSystem(), "extensions", "init", "audit", "--output", source, "--lang", "ts", "--contribute", "tools"); err != nil {
+	if _, _, err := executeForTest(t, defaultSystem(), "extensions", "init", "audit", "--output", source, "--contribute", "tools"); err != nil {
 		t.Fatal(err)
 	}
 	assertFilesContain(t, source, map[string]string{"extension.yaml": "entrypoint: extension.ts", "extension.ts": "export const extension"})

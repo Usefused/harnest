@@ -20,25 +20,29 @@ export interface Job {
   started: number;
 }
 export interface CommandRequest {
-  action: 'init' | 'add' | 'compile' | 'test' | 'smoke' | 'eval' | 'sync' | 'serve' | 'run' | 'install-extension' | 'search-extensions';
+  action: 'init' | 'add' | 'compile' | 'test' | 'smoke' | 'eval' | 'sync' | 'serve' | 'run' | 'install-extension';
   project?: string;
+  /** init: the parent folder, the name of the new agent, its language and starting point. */
   directory?: string;
   name?: string;
+  language?: 'zero-code' | 'go' | 'python' | 'ts';
+  profile?: 'minimal' | 'guided' | 'example';
+  /** add: the component kind, then only the options of that kind. The project decides the language. */
   kind?: string;
-  metric?: string;
-  framework?: string;
-  mode?: string;
-  profile?: string;
-  environment_profile?: 'runtime' | 'compile' | 'development' | 'eval';
-  eval_trajectory?: 'business' | 'strict';
   url?: string;
   token_env?: string;
+  metric?: string;
+  schedule?: string;
+  target?: 'schedule' | 'prompt' | 'task' | 'function';
+  task?: string;
+  agent_managed?: boolean;
+  eval_trajectory?: 'business' | 'strict';
   port?: number;
   input?: string;
 }
 export interface ProjectDraft {
   prompt?: string; model?: string; name?: string; directory?: string;
-  framework?: string; mode?: string; profile?: string;
+  language?: string; profile?: string;
 }
 export interface FileChange { path: string; text: string; revision: string; before?: string }
 export interface Proposal { summary: string; files: FileChange[]; kind?: 'message'; model?: string }

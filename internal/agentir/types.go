@@ -38,6 +38,9 @@ type Document struct {
 	MCPServers   map[string]MCPServerSpec   `json:"mcpServers,omitempty" yaml:"mcpServers,omitempty"`
 	Skills       map[string]SkillSpec       `json:"skills,omitempty" yaml:"skills,omitempty"`
 	Runtime      RuntimeSpec                `json:"runtime" yaml:"runtime"`
+
+	// unbuiltTasks is true while tasks/ holds Go, Node or WASM files whose names only a build can tell.
+	unbuiltTasks bool
 }
 
 // Metadata identifies the compiled agent bundle.

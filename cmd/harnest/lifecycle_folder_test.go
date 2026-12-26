@@ -191,18 +191,16 @@ var SendReceipt = harnest.NewHookFunc(func(ctx *harnest.Ctx) (any, error) { retu
 	}
 }
 
-// TestAddLifecycleFollowsProjectLanguage checks default and explicit languages, and that each scaffold compiles.
+// TestAddLifecycleFollowsProjectLanguage checks each project language, and that each scaffold compiles.
 func TestAddLifecycleFollowsProjectLanguage(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		initArgs []string
-		addArgs  []string
 		want     string
 	}{
-		{"declarative project", nil, nil, "lifecycle/audit.go"},
-		{"python project", []string{"--lang", "py"}, nil, "lifecycle/audit.py"},
-		{"typescript project", []string{"--lang", "ts"}, nil, "lifecycle/audit.ts"},
-		{"explicit language", nil, []string{"--lang", "python"}, "lifecycle/audit.py"},
+		{"declarative project", nil, "lifecycle/audit.go"},
+		{"python project", []string{"--lang", "py"}, "lifecycle/audit.py"},
+		{"typescript project", []string{"--lang", "ts"}, "lifecycle/audit.ts"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if strings.HasSuffix(tc.want, ".ts") {
@@ -210,7 +208,7 @@ func TestAddLifecycleFollowsProjectLanguage(t *testing.T) {
 			}
 			dir := filepath.Join(t.TempDir(), "demo-agent")
 			runCLICommand(t, append([]string{"init", dir}, tc.initArgs...)...)
-			runCLICommand(t, append([]string{"add", "lifecycle", "audit", "--project", dir}, tc.addArgs...)...)
+			runCLICommand(t, "add", "lifecycle", "audit", "--project", dir)
 			source := string(mustReadTestFile(t, filepath.Join(dir, filepath.FromSlash(tc.want))))
 			// Hooks that can replace the answer switch off streaming, so no scaffold may register one.
 			for _, blocked := range []string{"AfterAgent", "AfterModel", "after_invoke", "afterInvoke", "after_model", "afterModel"} {

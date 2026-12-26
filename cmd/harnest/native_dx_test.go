@@ -1,4 +1,4 @@
-// Tests native CLI developer experience parity: Playground serve defaults, reload generation tokens, clean init, smart add --lang, and demo bundle loading.
+// Tests native CLI developer experience parity: Playground serve defaults, reload generation tokens, clean init, add following the project language, and demo bundle loading.
 package main
 
 import (
@@ -241,7 +241,7 @@ func assertStarterSynthesizedAgentAndModel(t *testing.T, doc *agentir.Document, 
 	}
 }
 
-// TestAddUnitAutoDetectsLanguageForNativeProjects checks Go, TypeScript, and Python auto-detection when --lang is omitted.
+// TestAddUnitAutoDetectsLanguageForNativeProjects checks Go, TypeScript, and Python projects that init did not write.
 func TestAddUnitAutoDetectsLanguageForNativeProjects(t *testing.T) {
 	// Case 1: Pure native Go project defaults tool, task, and cron scaffolds to Go.
 	goProj := filepath.Join(t.TempDir(), "pure-native")
@@ -251,7 +251,7 @@ func TestAddUnitAutoDetectsLanguageForNativeProjects(t *testing.T) {
 	runCLICommand(t, "add", "cron", "hourly_audit", "--project", goProj)
 
 	goTool := string(mustReadTestFile(t, filepath.Join(goProj, "tools", "lookup_order.go")))
-	// Verify omitted --lang created a native harnest Go tool file and go.mod manifest without importing sdk/go/unit.
+	// Verify add created a native harnest Go tool file and go.mod manifest without importing sdk/go/unit.
 	if !strings.Contains(goTool, "var LookupOrder = harnest.NewTool(") || strings.Contains(goTool, "sdk/go/unit") || !fileExists(filepath.Join(goProj, "go.mod")) {
 		t.Fatalf("expected native Go tool and go.mod, got:\n%s", goTool)
 	}
@@ -263,7 +263,7 @@ func TestAddUnitAutoDetectsLanguageForNativeProjects(t *testing.T) {
 	// Case 2: Native project with package.json (and no go.mod) defaults to TypeScript.
 	tsProj := filepath.Join(t.TempDir(), "ts-native")
 	runCLICommand(t, "init", tsProj, "--framework", "harnest", "--minimal")
-	// Seed package.json before running `harnest add tool` without --lang.
+	// Seed package.json before running `harnest add tool`.
 	if err := os.WriteFile(filepath.Join(tsProj, "package.json"), []byte(`{"name":"ts-native","type":"module"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +276,7 @@ func TestAddUnitAutoDetectsLanguageForNativeProjects(t *testing.T) {
 	// Case 3: Native project with pyproject.toml defaults to Python.
 	pyProj := filepath.Join(t.TempDir(), "py-native")
 	runCLICommand(t, "init", pyProj, "--framework", "harnest", "--minimal")
-	// Seed pyproject.toml before running `harnest add tool` without --lang.
+	// Seed pyproject.toml before running `harnest add tool`.
 	if err := os.WriteFile(filepath.Join(pyProj, "pyproject.toml"), []byte("[project]\nname = \"py-native\"\nversion = \"0.1.0\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

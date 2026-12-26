@@ -4,6 +4,7 @@ package agentir
 import (
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -338,8 +339,8 @@ func validateCronTarget(d *Document, id string, cron CronSpec) error {
 	if !hasTask && !hasRuntime {
 		return fmt.Errorf("cron %q: must specify task or runtime", id)
 	}
-	// Resolve named task targets against d.Tasks when supplied.
-	if hasTask {
+	// Resolve named task targets against d.Tasks. Before the build it lacks the tasks written in Go or Node.
+	if hasTask && !d.unbuiltTasks {
 		if _, ok := d.Tasks[taskRef]; !ok {
 			return fmt.Errorf("cron %q: references unknown task %q", id, taskRef)
 		}
@@ -782,6 +783,35 @@ func validateGraphEdges(graphID string, nodes map[string]GraphNodeSpec, edges []
 	return validateJoinIncomingEdges(graphID, nodes, incoming)
 }
 
+// CheckGraphEdges applies the rules that hold while someone still edits a graph: known ends, no duplicates, no cycles.
+func CheckGraphEdges(graph GraphSpec) error {
+	connected := make(map[string]GraphNodeSpec, len(graph.Nodes))
+	for id := range graph.Nodes {
+		// A join may wait for its first connection until the graph is complete.
+		connected[id] = GraphNodeSpec{Kind: "agent"}
+	}
+	if err := validateGraphEdges(graph.Name, connected, graph.Edges); err != nil {
+		return err
+	}
+	return validateGraphCycles(graph.Name, connected, graph.Edges)
+}
+
+// UnreachableNodes returns the nodes that never run, in alphabetical order.
+func UnreachableNodes(graph GraphSpec) []string {
+	adj := make(map[string][]string, len(graph.Nodes)+1)
+	for _, edge := range graph.Edges {
+		adj[edge.Source] = append(adj[edge.Source], edge.Target)
+	}
+	visited, missing := bfsReachable(adj, len(graph.Nodes)), []string{}
+	for id := range graph.Nodes {
+		if !visited[id] {
+			missing = append(missing, id)
+		}
+	}
+	slices.Sort(missing)
+	return missing
+}
+
 // validateGraphEdgeEndpoints checks that edge source and target point to valid nodes, START, or END.
 func validateGraphEdgeEndpoints(graphID string, nodes map[string]GraphNodeSpec, edge GraphEdgeSpec) error {
 	// Edge source must be START or a declared graph node.
@@ -856,16 +886,8 @@ func validateJoinIncomingEdges(graphID string, nodes map[string]GraphNodeSpec, i
 
 // validateGraphReachability checks that every node in the graph is reachable from START.
 func validateGraphReachability(graphID string, nodes map[string]GraphNodeSpec, edges []GraphEdgeSpec) error {
-	adj := make(map[string][]string, len(nodes)+1)
-	for _, edge := range edges {
-		adj[edge.Source] = append(adj[edge.Source], edge.Target)
-	}
-	visited := bfsReachable(adj, len(nodes))
-	for nodeID := range nodes {
-		// Fail when any declared node cannot be reached from START.
-		if !visited[nodeID] {
-			return fmt.Errorf("graph %q: node %q is unreachable from START", graphID, nodeID)
-		}
+	if missing := UnreachableNodes(GraphSpec{Nodes: nodes, Edges: edges}); len(missing) > 0 {
+		return fmt.Errorf("graph %q: node %q is unreachable from START", graphID, missing[0])
 	}
 	return nil
 }

@@ -77,7 +77,8 @@ func (a *application) compileNativeBuildUnits(
 	}
 	changed = changed || subBuilt
 
-	// Every unit is known now, so a step that names a missing hook is an error.
+	// Every unit is known now, so a step that names a missing hook or task is an error.
+	doc.UnitsBuilt()
 	if err := doc.ValidateDeep(); err != nil {
 		return err
 	}
@@ -414,6 +415,10 @@ func resolveNativeRootAgentID(doc *agentir.Document) string {
 		if _, ok := doc.Agents[doc.Entrypoint.ID]; ok {
 			return doc.Entrypoint.ID
 		}
+	}
+	// In a workflow, the project's folders belong to the step with the workflow's name.
+	if _, ok := doc.Agents[doc.Entrypoint.ID]; ok && doc.Entrypoint.Kind == "graph" {
+		return doc.Entrypoint.ID
 	}
 	if len(doc.Agents) == 1 {
 		for id := range doc.Agents {

@@ -44,7 +44,7 @@ func (a *application) newInitCommand() *cobra.Command {
 		},
 	}
 	command.Flags().StringVar(&framework, "framework", frameworks.LoopName, "agent runtime engine (built-in: "+frameworks.LoopName+")")
-	command.Flags().StringVar(&language, "lang", "", "language of the agent and its lifecycle files: go, python, or ts (omit for config.yaml + instructions.md with Go lifecycle files)")
+	command.Flags().StringVar(&language, "lang", "", "language of the project, which harnest add then follows: go, python, or ts (omit for config.yaml + instructions.md with Go files)")
 	command.Flags().BoolVar(&example, "example", false, "include starter skills, plugin, evalset, and _example snippets")
 	command.Flags().BoolVar(&minimal, "minimal", false, "create only files required to validate and run the agent")
 	command.Flags().StringSliceVar(&packs, "pack", nil, "pack directory providing pack.go Initialize hooks (repeatable)")

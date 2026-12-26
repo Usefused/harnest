@@ -1,0 +1,10 @@
+// Custom evaluation metric {{.Name}} for this Fused Harnest bundle.
+package lib
+
+// Score{{pascal .Name}} returns a score from 0 to 1 for one answer.
+func Score{{pascal .Name}}(expected, actual string) float64 {
+	if expected == actual {
+		return 1.0
+	}
+	return 0.0
+}

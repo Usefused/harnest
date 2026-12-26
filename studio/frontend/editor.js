@@ -8,6 +8,7 @@ import {yaml} from '@codemirror/lang-yaml';
 import {javascript} from '@codemirror/lang-javascript';
 import {markdown} from '@codemirror/lang-markdown';
 import {StreamLanguage} from '@codemirror/language';
+import {go} from '@codemirror/legacy-modes/mode/go';
 import {toml} from '@codemirror/legacy-modes/mode/toml';
 import {oneDark} from '@codemirror/theme-one-dark';
 import {lintGutter,lintKeymap,setDiagnostics,openLintPanel} from '@codemirror/lint';
@@ -16,9 +17,14 @@ import {editorDiagnostics} from './positions.mjs';
 /** Select local parsers without downloading language code at runtime. */
 function language(path) {
   const extension=path.split('.').at(-1);
-  const parsers={py:python,json,yaml,yml:yaml,js:javascript,md:markdown,mdx:markdown,toml:()=>StreamLanguage.define(toml)};
+  const typescript=()=>javascript({typescript:true});
+  const parsers={py:python,json,yaml,yml:yaml,js:javascript,mjs:javascript,ts:typescript,mts:typescript,md:markdown,mdx:markdown,
+    go:()=>StreamLanguage.define(go),toml:()=>StreamLanguage.define(toml)};
   return parsers[extension]?.()||[];
 }
+
+/** Name the languages that the server checks for syntax errors. */
+const checked={go:'Go',py:'Python',yaml:'YAML',yml:'YAML',json:'JSON'};
 
 /** Keep the native save contract while providing structured editing and local draft checks. */
 export class StudioEditor {
@@ -59,8 +65,9 @@ export class StudioEditor {
     clearTimeout(this.timer);
     const generation=++this.generation;
     this.status.disabled=true;this.status.title='';
-    if(!this.path.endsWith('.py')||!this.project){this.status.textContent='';return;}
-    this.status.textContent='Checking Python…';
+    this.language=checked[this.path.split('.').at(-1)];
+    if(!this.language||!this.project){this.status.textContent='';return;}
+    this.status.textContent=`Checking ${this.language}…`;
     queueMicrotask(()=>{if(generation===this.generation)this.view.dispatch(setDiagnostics(this.view.state,[]));});
     this.timer=setTimeout(()=>this.lint(generation),400);
   }
@@ -73,11 +80,11 @@ export class StudioEditor {
       if(generation!==this.generation)return;
       this.view.dispatch(setDiagnostics(this.view.state,editorDiagnostics(text,result.diagnostics)));
       const count=result.diagnostics.length;
-      this.status.textContent=count?`${count}${result.truncated?'+':''} issue${count===1?'':'s'}`:'No Python issues';
-      this.status.disabled=!count;this.status.title=count?'Show Python diagnostics':'Ruff correctness checks passed';
+      this.status.textContent=count?`${count}${result.truncated?'+':''} issue${count===1?'':'s'}`:`No ${this.language} errors`;
+      this.status.disabled=!count;this.status.title=count?'Show the errors':'The syntax is valid';
     } catch(error) {
       if(generation!==this.generation)return;
-      this.status.textContent='Lint unavailable';this.status.title=error.message;
+      this.status.textContent='Check unavailable';this.status.title=error.message;
     }
   }
 

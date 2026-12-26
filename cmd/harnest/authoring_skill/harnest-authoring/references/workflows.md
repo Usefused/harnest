@@ -16,10 +16,10 @@ Python units) and runtime status.
 ```bash
 harnest init support-agent                   # config.yaml + instructions.md + Go lifecycle files
 harnest init support-agent --lang go         # Go agent: adds agent.go + go.mod
+harnest init support-agent --lang py         # or ts: every `harnest add` then writes that language
 harnest init minimal-agent --minimal
 cd minimal-agent
 harnest add tool lookup-ticket
-harnest add tool fetch-order --lang py       # stdlib-only unit SDK (from unit import tool)
 harnest add subagent researcher
 harnest add cron daily-report --schedule "0 9 * * 1-5"
 harnest units sync

@@ -20,10 +20,12 @@ func TestLifecycleFeaturesMixLanguages(t *testing.T) {
 			if err := os.Remove(filepath.Join(project, "lifecycle", "memory"+mix.own)); err != nil {
 				t.Fatal(err)
 			}
-			stdout, stderr, err := executeForTest(t, defaultSystem(), "add", "lifecycle", "memory", "--lang", mix.feature, "--project", project)
-			// The models file exists in the project's own language, so no hint may ask for another one.
-			if err != nil || strings.Contains(stdout, "add lifecycle models") {
-				t.Fatalf("add lifecycle memory: %v\n%s%s", err, stdout, stderr)
+			// Teams write such a file by hand; a Go file also needs the module.
+			writeTestFile(t, project, "lifecycle/memory"+lifecycleExtension(mix.feature), renderLifecycleDefault("memory", mix.feature))
+			if mix.feature == "go" {
+				if err := ensureNativeGoProjectManifestAndSDK(project); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if got := compileProjectForTest(t, project).Runtime.Features; !reflect.DeepEqual(got, want) {
 				t.Fatalf("features = %+v, want %+v", got, want)

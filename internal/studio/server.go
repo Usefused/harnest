@@ -2,15 +2,9 @@
 package studio
 
 import (
-	"bytes"
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -46,6 +40,10 @@ type Config struct {
 	Token          string
 	Stdout         io.Writer
 	Stderr         io.Writer
+	// Guides holds the Harnest documentation that Build with AI can open.
+	Guides fs.FS
+	// Samples returns a project's language and starter files in it.
+	Samples func(project string) (string, map[string]string)
 }
 
 // Server owns Studio's authenticated HTTP surface, UI packs, supervised jobs, previews, and AI builder.
@@ -60,17 +58,20 @@ type Server struct {
 	static     fs.FS
 	mux        *http.ServeMux
 
-	packs        []*loadedPack
-	uiPacks      []*uiPack
-	defaultPack  *uiPack
-	packReviews  map[string]packReview
-	mcpState     mcpManager
-	jobs         jobManager
-	previews     previewManager
-	mu           sync.Mutex
-	extraOpened  []string
-	deletedStore map[string][]deletedCapability
-	httpServer   *http.Server
+	packs       []*loadedPack
+	uiPacks     []*uiPack
+	defaultPack *uiPack
+	builder     builderConfig
+	fused       *fusedConnection
+	packReviews reviewStore[packReview]
+	mcpReviews  reviewStore[*mcpReview]
+	jobs        *jobManager
+	previews    previewManager
+	// changes keeps two edits of project files from overlapping.
+	changes     sync.Mutex
+	mu          sync.Mutex
+	extraOpened []string
+	httpServer  *http.Server
 }
 
 // New constructs and validates a Studio server rooted at cfg.Workspace without opening a socket.
@@ -95,6 +96,12 @@ func New(cfg Config) (*Server, error) {
 	if err := s.loadPacksAndUI(); err != nil {
 		return nil, err
 	}
+	if s.builder, err = newBuilderConfig(s.packs); err != nil {
+		return nil, err
+	}
+	if s.fused, err = newFusedConnection(); err != nil {
+		return nil, err
+	}
 	s.registerRoutes()
 	return s, nil
 }
@@ -104,21 +111,17 @@ func newServerState(
 	cfg Config, ws string, port int, token, nonce string, key []byte, static fs.FS,
 ) *Server {
 	s := &Server{
-		cfg:          cfg,
-		workspace:    ws,
-		port:         port,
-		token:        token,
-		styleNonce:   nonce,
-		cookieKey:    key,
-		cookieName:   "harnest-studio-" + strconv.Itoa(port),
-		static:       static,
-		mux:          http.NewServeMux(),
-		packReviews:  map[string]packReview{},
-		deletedStore: map[string][]deletedCapability{},
+		cfg:        cfg,
+		workspace:  ws,
+		port:       port,
+		token:      token,
+		styleNonce: nonce,
+		cookieKey:  key,
+		cookieName: "harnest-studio-" + strconv.Itoa(port),
+		static:     static,
+		mux:        http.NewServeMux(),
 	}
 	s.jobs = newJobManager(s)
-	s.previews = newPreviewManager(s)
-	s.mcpState = newMCPManager()
 	return s
 }
 
@@ -242,9 +245,8 @@ func (s *Server) Run(ctx context.Context) error {
 	return s.Close()
 }
 
-// Close shuts down supervised preview processes, running jobs, and the HTTP server gracefully.
+// Close stops every command, the preview included, and then the HTTP server.
 func (s *Server) Close() error {
-	s.previews.stopAll()
 	s.jobs.stopAll()
 	s.mu.Lock()
 	srv := s.httpServer
@@ -256,241 +258,4 @@ func (s *Server) Close() error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	return srv.Shutdown(shutdownCtx)
-}
-
-// registerRoutes binds every Studio static, workspace, authoring, job, preview, MCP, and AI endpoint.
-func (s *Server) registerRoutes() {
-	s.mux.HandleFunc("GET /", s.handleIndex)
-	s.mux.HandleFunc("GET /assets/{filename}", s.handleStaticAsset)
-	s.mux.HandleFunc("GET /api/ui", s.handleUICatalog)
-	s.mux.HandleFunc("GET /ui-assets/{identity}/{revision}/{relative...}", s.handleUIAsset)
-	s.mux.HandleFunc("GET /api/packs", s.handlePacksList)
-	s.mux.HandleFunc("POST /api/packs/preview", s.handlePacksPreview)
-	s.mux.HandleFunc("POST /api/packs/apply", s.handlePacksApply)
-
-	s.mux.HandleFunc("GET /api/workspace", s.handleWorkspace)
-	s.mux.HandleFunc("GET /api/folders", s.handleFolders)
-	s.mux.HandleFunc("POST /api/project/open", s.handleProjectOpen)
-	s.mux.HandleFunc("GET /api/file", s.handleFileGet)
-	s.mux.HandleFunc("PUT /api/files", s.handleFilesPut)
-	s.mux.HandleFunc("POST /api/diagnostics", s.handleDiagnostics)
-
-	s.mux.HandleFunc("GET /api/project", s.handleProject)
-	s.mux.HandleFunc("GET /api/evaluation-metrics", s.handleEvaluationMetrics)
-	s.mux.HandleFunc("GET /api/extensions", s.handleExtensions)
-	s.mux.HandleFunc("GET /api/transports", s.handleTransportsGet)
-	s.mux.HandleFunc("POST /api/transports/preview", s.handleTransportsPreview)
-
-	s.mux.HandleFunc("POST /api/component", s.handleComponentCreate)
-	s.mux.HandleFunc("POST /api/capabilities/delete-preview", s.handleCapabilityDeletePreview)
-	s.mux.HandleFunc("POST /api/capabilities/delete", s.handleCapabilityDelete)
-	s.mux.HandleFunc("GET /api/capabilities/deleted", s.handleCapabilitiesDeleted)
-	s.mux.HandleFunc("POST /api/capabilities/restore", s.handleCapabilityRestore)
-	s.mux.HandleFunc("POST /api/ownership/preview", s.handleOwnershipPreview)
-	s.mux.HandleFunc("PUT /api/ownership", s.handleOwnershipUpdate)
-	s.mux.HandleFunc("PUT /api/graph", s.handleGraphUpdate)
-	s.mux.HandleFunc("POST /api/graph/convert", s.handleGraphConvert)
-
-	s.mux.HandleFunc("GET /api/jobs", s.handleJobsList)
-	s.mux.HandleFunc("POST /api/command", s.handleCommand)
-	s.mux.HandleFunc("POST /api/jobs/{id}/stop", s.handleJobStop)
-
-	s.mux.HandleFunc("POST /api/preview/start", s.handlePreviewStart)
-	s.mux.HandleFunc("GET /api/preview", s.handlePreviewGet)
-	s.mux.HandleFunc("POST /api/preview/message", s.handlePreviewMessage)
-
-	s.mux.HandleFunc("GET /api/mcp/status", s.handleMCPStatus)
-	s.mux.HandleFunc("POST /api/mcp/connect", s.handleMCPConnect)
-	s.mux.HandleFunc("GET /api/mcp/callback", s.handleMCPCallback)
-	s.mux.HandleFunc("POST /api/mcp/disconnect", s.handleMCPDisconnect)
-	s.mux.HandleFunc("GET /api/mcp/discover", s.handleMCPDiscover)
-	s.mux.HandleFunc("POST /api/mcp/plan", s.handleMCPPlan)
-	s.mux.HandleFunc("POST /api/mcp/apply", s.handleMCPApply)
-
-	s.mux.HandleFunc("POST /api/propose", s.handlePropose)
-	s.mux.HandleFunc("POST /api/agui", s.handleAGUI)
-}
-
-// securityMiddleware enforces loopback Host, Origin/Sec-Fetch-Site, CSP headers, and API authentication.
-func (s *Server) securityMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.applySecurityHeaders(w)
-		if err := validateLoopbackOrigin(r); err != nil {
-			writeDetailError(w, http.StatusForbidden, err.Error())
-			return
-		}
-		// Require bearer token or HMAC session cookie on all API and UI-pack asset endpoints.
-		if requiresAuth(r.URL.Path) {
-			if !s.isAuthenticated(r) {
-				writeDetailError(w, http.StatusUnauthorized, "Authentication required. Open the Studio launch URL from your terminal.")
-				return
-			}
-			// Issue the HttpOnly cookie on bearer-authenticated workspace bootstrap so host.js can clear its token.
-			if r.URL.Path == "/api/workspace" && r.Method == http.MethodGet && s.hasValidBearer(r) {
-				s.setSessionCookie(w)
-			}
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-// applySecurityHeaders attaches strict CSP, nosniff, and no-referrer headers on every Studio response.
-func (s *Server) applySecurityHeaders(w http.ResponseWriter) {
-	csp := fmt.Sprintf(
-		"default-src 'self'; script-src 'self'; style-src 'self' 'nonce-%s'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'self'",
-		s.styleNonce,
-	)
-	w.Header().Set("Content-Security-Policy", csp)
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Referrer-Policy", "no-referrer")
-}
-
-// requiresAuth reports whether path belongs to an authenticated Studio API or UI-pack namespace.
-func requiresAuth(urlPath string) bool {
-	return strings.HasPrefix(urlPath, "/api/") || strings.HasPrefix(urlPath, "/ui-assets/")
-}
-
-// validateLoopbackOrigin rejects non-loopback Host headers, mismatched Origins, and cross-site Fetch metadata.
-func validateLoopbackOrigin(r *http.Request) error {
-	hostOnly := extractHostOnly(r.Host)
-	// Reject DNS-rebinding attempts where Host is not a loopback address or localhost.
-	if !isLoopbackHost(hostOnly) {
-		return errors.New("Studio accepts loopback requests only")
-	}
-	// Reject browser requests originating from a different scheme/host/port.
-	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
-		want := requestScheme(r) + "://" + r.Host
-		if origin != want {
-			return errors.New("Cross-origin Studio requests are forbidden")
-		}
-	}
-	// Permit only same-origin, direct navigation ("none"), or missing Sec-Fetch-Site headers.
-	site := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
-	if site != "" && site != "same-origin" && site != "none" {
-		return errors.New("Cross-site Studio requests are forbidden")
-	}
-	return nil
-}
-
-// isAuthenticated accepts either the launch bearer token or a valid HMAC-signed session cookie.
-func (s *Server) isAuthenticated(r *http.Request) bool {
-	return s.hasValidBearer(r) || s.hasValidSessionCookie(r)
-}
-
-// hasValidBearer checks Authorization: Bearer <token> in constant time.
-func (s *Server) hasValidBearer(r *http.Request) bool {
-	auth := strings.TrimSpace(r.Header.Get("Authorization"))
-	if !strings.HasPrefix(auth, "Bearer ") {
-		return false
-	}
-	candidate := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
-	return subtle.ConstantTimeCompare([]byte(candidate), []byte(s.token)) == 1
-}
-
-// sessionCookieValue computes the deterministic HMAC-SHA256 value bound to this launch token.
-func (s *Server) sessionCookieValue() string {
-	mac := hmac.New(sha256.New, s.cookieKey)
-	_, _ = mac.Write([]byte(s.token))
-	return hex.EncodeToString(mac.Sum(nil))
-}
-
-// hasValidSessionCookie verifies the HttpOnly session cookie in constant time.
-func (s *Server) hasValidSessionCookie(r *http.Request) bool {
-	s.mu.Lock()
-	name := s.cookieName
-	s.mu.Unlock()
-	cookie, err := r.Cookie(name)
-	if err != nil {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(s.sessionCookieValue())) == 1
-}
-
-// setSessionCookie sets the HttpOnly SameSite=Strict cookie scoped to the Studio loopback origin.
-func (s *Server) setSessionCookie(w http.ResponseWriter) {
-	s.mu.Lock()
-	name := s.cookieName
-	s.mu.Unlock()
-	http.SetCookie(w, &http.Cookie{
-		Name:     name,
-		Value:    s.sessionCookieValue(),
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteStrictMode,
-	})
-}
-
-// requestScheme detects http vs https for exact Origin comparison.
-func requestScheme(r *http.Request) string {
-	if r.TLS != nil || strings.EqualFold(r.URL.Scheme, "https") {
-		return "https"
-	}
-	return "http"
-}
-
-// extractHostOnly strips optional ports and IPv6 brackets from a host[:port] string.
-func extractHostOnly(addr string) string {
-	trimmed := strings.TrimSpace(addr)
-	if trimmed == "" {
-		return ""
-	}
-	host, _, err := net.SplitHostPort(trimmed)
-	if err == nil {
-		return strings.Trim(host, "[]")
-	}
-	return strings.Trim(trimmed, "[]")
-}
-
-// isLoopbackHost reports whether host is localhost or a loopback IP address.
-func isLoopbackHost(host string) bool {
-	if host == "" {
-		return false
-	}
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
-}
-
-// writeJSON serializes payload as UTF-8 JSON with no-store caching headers.
-func writeJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	// Return a structured 500 JSON payload if encoding fails unexpectedly.
-	if err := enc.Encode(payload); err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = io.WriteString(w, `{"detail":"Internal serialization error"}`)
-		return
-	}
-	w.WriteHeader(status)
-	_, _ = w.Write(buf.Bytes())
-}
-
-// writeDetailError writes a {"detail": ...} JSON error matching host.js expectations.
-func writeDetailError(w http.ResponseWriter, status int, detail string) {
-	writeJSON(w, status, map[string]string{"detail": detail})
-}
-
-// decodeJSONBody reads a bounded JSON request body into dst.
-func decodeJSONBody(r *http.Request, dst any) error {
-	if r.Body == nil {
-		return errors.New("request body is required")
-	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxStudioBodyBytes+1))
-	if err != nil {
-		return errors.New("unable to read request body")
-	}
-	// Reject oversized payloads before JSON decoding to bound memory usage.
-	if len(raw) > maxStudioBodyBytes {
-		return errors.New("request body exceeds 2 MiB limit")
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	if err := dec.Decode(dst); err != nil {
-		return fmt.Errorf("invalid JSON payload: %w", err)
-	}
-	return nil
 }

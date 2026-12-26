@@ -483,8 +483,8 @@ Python the functions are ` + "`release_skill`" + ` and ` + "`save_proposal`" + `
 
 ## Your own hooks
 
-Every hook lives in this folder. Create one with ` + "`harnest add lifecycle audit`" + `; add ` + "`--lang go`" + `, ` + "`python`" + `, ` + "`ts`" + ` or ` + "`js`" + ` to choose
-a language. Files in different languages can sit side by side, whatever language the agent uses.
+Every hook lives in this folder. Create one with ` + "`harnest add lifecycle audit`" + `, which uses the
+language you chose with ` + "`harnest init --lang`" + `. Files in different languages can sit side by side, whatever language the agent uses.
 
 - **Python** (` + "`lifecycle/audit.py`" + `): decorate a function with ` + "`@lifecycle.before_model`" + ` from ` + "`harnest`" + `.
 - **TypeScript / JavaScript** (` + "`lifecycle/audit.ts`" + `): ` + "`export default lifecycle.beforeModel(...)`" + ` from ` + "`@harnest/unit`" + `.
@@ -513,10 +513,11 @@ Drop tool files here and Harnest discovers, builds, and wires them to your agent
 automatically — no extra configuration edits needed. Create a starter with:
 
 ` + "```bash" + `
-harnest add tool lookup               # Go (default for pure native bundles; zero Python)
-harnest add tool lookup --lang ts     # TypeScript (bundled into one Node ESM file)
-harnest add tool lookup --lang python # Python (runs through the Python unit worker)
+harnest add tool lookup
 ` + "```" + `
+
+The file uses the language you chose with ` + "`harnest init --lang`" + ` (Go if you chose none).
+Files you write yourself in another language can sit beside it.
 
 ## Go (` + "`tools/lookup.go`" + `)
 
@@ -604,7 +605,7 @@ func nativeTasksFolderGuide() string {
 
 Optional: Yes. Delete this folder if the agent has no background jobs.
 
-Create a starter with ` + "`harnest add task prepare-report`" + ` (or ` + "`--lang go|ts|js`" + `).
+Create a starter in the project's language with ` + "`harnest add task prepare-report`" + `.
 - **Go (` + "`tasks/prepare_report.go`" + `):** ` + "`package tasks`" + ` importing ` + "`github.com/usefused/harnest/sdk/go/harnest`" + ` with ` + "`var PrepareReport = harnest.NewTask(...)`" + `.
 - **TypeScript / JavaScript (` + "`tasks/prepare_report.ts`" + `):** ` + "`export default task({ ... })`" + ` from ` + "`@harnest/unit`" + `.
 - **Python (` + "`tasks/prepare_report.py`" + `):** ` + "`@task(queue=\"reports\", max_retries=3)`" + `.
@@ -620,7 +621,7 @@ func nativeCronFolderGuide() string {
 
 Optional: Yes. Delete this folder if the agent has no recurring schedules.
 
-Create a starter with ` + "`harnest add cron daily-report`" + ` (or ` + "`--lang go|ts|js`" + `).
+Create a starter in the project's language with ` + "`harnest add cron daily-report`" + `.
 - **Go (` + "`cron/daily_report.go`" + `):** ` + "`package cron`" + ` importing ` + "`github.com/usefused/harnest/sdk/go/harnest`" + ` with ` + "`var DailyReport = harnest.NewCron(\"0 9 * * 1-5\", ...)`" + `.
 - **TypeScript / JavaScript (` + "`cron/daily_report.ts`" + `):** ` + "`export default cron({ schedule: \"0 9 * * 1-5\", ... })`" + `.
 - **Python (` + "`cron/daily_report.py`" + `):** ` + "`@cron(\"0 9 * * 1-5\")`" + `.
@@ -830,7 +831,8 @@ func nativeExtensionsFolderGuide() string {
 
 Optional: Yes. Delete this folder if the application needs no reusable extensions.
 
-Scaffold a Go extension with ` + "`harnest extensions init audit --lang go`" + ` (` + "`extensions/audit/extension.yaml`" + ` + ` + "`extension.go`" + `):
+Scaffold an extension in the project's language with ` + "`harnest extensions init audit`" + `. In Go that writes
+` + "`extensions/audit/extension.yaml`" + ` and ` + "`extension.go`" + `:
 
 ` + "```yaml" + `
 apiVersion: harnest.dev/v1alpha1

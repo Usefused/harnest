@@ -23,7 +23,7 @@ export function projectRoot(project) {
 export function kindOf(path) {
   // Root modules must all appear as the owning agent on the canvas.
   if (agentRoots.includes(path)) return "agent";
-  const core = { "instructions.md":"instructions", "config.yaml":"config", "agent-card.yaml":"card", "go.mod":"dependencies"};
+  const core = { "instructions.md":"instructions", "config.yaml":"config", "agent-card.yaml":"card", "go.mod":"dependencies", "package.json":"dependencies", "pyproject.toml":"dependencies"};
   const groups = {tools:"tool", subagents:"subagent", tasks:"task", hooks:"hook", mcp:"mcp", skills:"skill", "agent-plugins":"plugin", extensions:"extension", sandbox:"sandbox", cron:"cron", lifecycle:"lifecycle", models:"model", lib:"library", tests:"test"};
   if (path.startsWith("tests/evals/")) return "eval";
   return core[path] || groups[path.split("/")[0]] || "source";
@@ -31,6 +31,8 @@ export function kindOf(path) {
 
 const INPUT_KINDS = new Set(["instructions", "config", "card", "dependencies"]);
 const CATEGORIES = {tool:"Tools",subagent:"Subagents",mcp:"MCP connections",extension:"Extensions",skill:"Skills",plugin:"Agent Plugins",sandbox:"Sandboxes",task:"Tasks",cron:"Schedules",lifecycle:"Lifecycle",model:"Models",library:"Libraries",eval:"Evaluations",test:"Tests",source:"Other source"};
+
+const FIXED_POINTS = {START:"ENTRY POINT",END:"FINISH"};
 
 /** Filter inert guide files while leaving all authored files available in the file browser. */
 function visible(path) {
@@ -127,6 +129,16 @@ function curveBend(start,end) {
   return Math.max(end.x>=start.x?15:65,Math.abs(end.x-start.x)*.45);
 }
 
+/** Count the longest way from START to each step. Steps without a way start in the first column. */
+export function stepDepths(nodes,edges) {
+  const depth=new Map(nodes.map(node=>[node.id,1]));
+  // A graph has no cycles, so every pass settles at least one more step.
+  for(let pass=0;pass<nodes.length;pass++) for(const {source,target} of edges) {
+    if(depth.has(source)&&depth.has(target))depth.set(target,Math.max(depth.get(target),Math.min(depth.get(source)+1,nodes.length)));
+  }
+  return depth;
+}
+
 /** Render source components with persisted layout and editable graph connections. */
 export class Canvas {
   constructor(host, handlers) {
@@ -174,21 +186,25 @@ export class Canvas {
     return {source:input?node.id:rootId,target:input?rootId:node.id};
   }
 
-  /** Reflect explicit Graph node identities rather than inferring edges from folder order. */
+  /** Place the steps between the fixed points, in the order in which they can run. */
   workflowNodes(project) {
-    const start = {id:"START", path:projectRoot(project), title:"Start", kind:"node", x:30, y:90};
-    const nodes = project.graph.nodes.map((node,index) => ({id:node.id,path:this.nodeSource(project,node),title:node.id,kind:"node",expression:node.expression,x:345 + (index % 3) * 295,y:90 + Math.floor(index/3) * 190}));
-    return [start,...nodes].map(node => ({...node,...this.positions[node.id]}));
+    const {nodes,edges}=project.graph,depth=stepDepths(nodes,edges),rows=new Map(),root=projectRoot(project);
+    const steps=nodes.map(node=>{
+      const column=depth.get(node.id),row=rows.get(column)||0;rows.set(column,row+1);
+      return {id:node.id,path:this.nodeSource(project,node),title:node.id,kind:"node",step:node,x:30+column*295,y:90+row*150};
+    });
+    const last=Math.max(0,...depth.values())+1;
+    const points=[{id:"START",path:root,title:"Start",kind:"node",x:30,y:90},...steps,{id:"END",path:root,title:"End",kind:"node",x:30+last*295,y:90}];
+    return points.map(node=>({...node,...this.positions[node.id]}));
   }
 
-  /** Open the discovered subagent, tool, task, cron, hook, MCP, or skill source file for a graph node. */
+  /** Open the subagent or tool behind a step. An agent defined in the root file opens that file. */
   nodeSource(project,node) {
-    const candidates=[];
-    for(const folder of ["subagents","tools","tasks","cron","lifecycle","mcp","skills"]) {
-      for(const ext of [".go",".ts",".js",".py",".yaml",".md"]) candidates.push(`${folder}/${node.reference}${ext}`);
-      candidates.push(`${folder}/${node.reference}/instructions.md`,`${folder}/${node.reference}/SKILL.md`,`${folder}/${node.reference}/config.yaml`);
-    }
-    return candidates.find(path=>project.files.includes(path))||projectRoot(project);
+    if(!node.reference)return projectRoot(project);
+    const agent=project.ownership?.agents?.find(item=>item.folder&&item.name===node.reference);
+    if(agent)return agent.path;
+    const files=["subagents","tools"].flatMap(folder=>[".go",".py",".ts",".js",".yaml"].map(extension=>`${folder}/${node.reference}${extension}`));
+    return files.find(path=>project.files.includes(path))||projectRoot(project);
   }
 
   /** Support pointer movement and keyboard source inspection on every node. */
@@ -202,7 +218,7 @@ export class Canvas {
       group.append(svg("text",{class:"node-name",x:55,y:34},short(node.title,18)));
       group.append(svg("text",{class:"node-path",x:55,y:57},`${countLabel(node.children.length,"item")} · ${countLabel(node.files.length,"file")}`));
     } else {
-      group.append(svg("text",{class:"node-kind",x:55,y:24},node.id==="START"?"ENTRY POINT":node.kind.toUpperCase()));
+      group.append(svg("text",{class:"node-kind",x:55,y:24},FIXED_POINTS[node.id]||(node.step?node.step.kind==="agent"?"STEP":node.step.kind.toUpperCase():node.kind.toUpperCase())));
       group.append(svg("text",{class:"node-name",x:55,y:41},short(node.title,21)));
       group.append(svg("text",{class:"node-path",x:15,y:63},short(node.path,33)));
     }
@@ -246,11 +262,20 @@ export class Canvas {
 
   /** Ports support both dragging and click-to-connect for keyboard and touch users. */
   ports(group, node) {
+    if (node.id !== "END") this.outputPort(group, node);
+    if (node.id !== "START") this.inputPort(group, node);
+  }
+
+  /** Start a connection from a step by dragging, or with the keyboard. */
+  outputPort(group, node) {
     const output = svg("circle", {class:"node-port",cx:WIDTH,cy:HEIGHT/2,r:6,tabindex:0,role:"button","aria-label":`Connect from ${node.id}`});
     output.addEventListener("pointerdown", event => this.connectStart(event,node));
     output.addEventListener("keydown", event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); event.stopPropagation(); this.setPending(node.id); this.handlers.hint(`Choose an input port to connect from ${node.id}.`); } });
     group.append(output);
-    if (node.id === "START") return;
+  }
+
+  /** Receive a connection that started at another step. */
+  inputPort(group, node) {
     const input = svg("circle", {class:"node-port",cx:0,cy:HEIGHT/2,r:6,tabindex:0,role:"button","data-input":node.id,"aria-label":`Connect to ${node.id}`});
     input.addEventListener("pointerdown", event => { event.stopPropagation(); });
     input.addEventListener("click", () => this.finishConnection(node.id));
@@ -396,7 +421,9 @@ export class Canvas {
 
   /** Keep the viewport's coordinate scale consistent with the zoom control. */
   viewport() {
-    if(!this.root) return;
+    if(!this.root || !this.host.clientWidth) return;
+    // The canvas changed while another view covered it.
+    if(this.unfitted) {this.fit();return;}
     this.view.width=this.host.clientWidth/this.zoom; this.view.height=this.host.clientHeight/this.zoom;
     this.root.setAttribute("viewBox",`${this.view.x} ${this.view.y} ${this.view.width} ${this.view.height}`);
     this.handlers.zoom(Math.round(this.zoom*100));
@@ -412,6 +439,9 @@ export class Canvas {
   /** Fit the complete authored graph, including nodes moved outside their initial columns. */
   fit() {
     if(!this.nodes.length) return;
+    // A hidden canvas has no size to fit into, so it waits until it is shown.
+    this.unfitted=!this.host.clientWidth;
+    if(this.unfitted) return;
     const minX=Math.min(...this.nodes.map(n=>n.x))-40,minY=Math.min(...this.nodes.map(n=>n.y))-45;
     const maxX=Math.max(...this.nodes.map(n=>n.x))+WIDTH+40,maxY=Math.max(...this.nodes.map(n=>n.y))+HEIGHT+65;
     this.zoom=Math.min(1.1,this.host.clientWidth/(maxX-minX),this.host.clientHeight/(maxY-minY));
