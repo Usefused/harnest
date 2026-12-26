@@ -9,6 +9,14 @@ from dataclasses import dataclass, field
 import sys
 from typing import Any, BinaryIO, Protocol
 
+# Checked here because every Harnest worker and the harnest package import this module first. An older Python would
+# otherwise fail later with an error that does not say why.
+if sys.version_info < (3, 13):
+    raise ImportError(
+        f"Harnest needs Python 3.13 or newer, and {sys.executable} is {sys.version.split()[0]}. "
+        "Install a newer one, then use a .venv or set HARNEST_PYTHON."
+    )
+
 
 class HostError(Exception):
     """Report a failed reverse call back into the Fused host."""

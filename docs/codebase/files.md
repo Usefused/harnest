@@ -492,6 +492,10 @@ Start with [README.md](README.md) for how the pieces fit together.
 
 - [`assets.go`](../../internal/playground/assets.go): Package playground embeds development UI assets in the native CLI, not the Python wheel.
 
+### internal/pythonhost/
+
+- [`pythonhost.go`](../../internal/pythonhost/pythonhost.go): Package pythonhost finds a Python interpreter that Harnest supports on the user's machine.
+
 ### internal/sidecar/
 
 - [`embedded_loop.go`](../../internal/sidecar/embedded_loop.go): Package sidecar hosts embedded native Harnest Loop runtimes over SidecarProtocol v1 reverse unit.invoke RPCs.

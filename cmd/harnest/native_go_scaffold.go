@@ -716,7 +716,7 @@ package sandbox
 
 import "github.com/usefused/harnest/sdk/go/harnest"
 
-var Calculations = harnest.DockerSandbox("python:3.12-alpine").
+var Calculations = harnest.DockerSandbox("python:3.13-alpine").
 	Language("python").
 	NetworkNone().
 	TimeoutSeconds(20)
@@ -727,7 +727,7 @@ Or use zero-code YAML in ` + "`sandbox/calculations.yaml`" + `:
 ` + "```yaml" + `
 provider: docker
 language: python
-image: python:3.12-alpine
+image: python:3.13-alpine
 networkPolicy: none
 timeoutSeconds: 20
 ` + "```" + `

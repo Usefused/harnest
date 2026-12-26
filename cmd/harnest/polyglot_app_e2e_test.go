@@ -129,7 +129,7 @@ func writePolyglotAgentCardAndConfig(t *testing.T, dir, name, baseURL, extraSpec
 
 // TestPythonAgentGraphAndLifecycleRunOnGoLoop verifies code-first Python Agent, Graph, and @lifecycle hooks run on the Go loop.
 func TestPythonAgentGraphAndLifecycleRunOnGoLoop(t *testing.T) {
-	py := findTestPython310(t)
+	py := findTestPython(t)
 	t.Setenv("HARNEST_PYTHON", py)
 	t.Setenv("PYTHONDONTWRITEBYTECODE", "1")
 

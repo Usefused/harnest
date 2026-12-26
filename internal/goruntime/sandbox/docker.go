@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	defaultSandboxImage   = "python:3.12-slim"
+	defaultSandboxImage   = "python:3.13-slim"
 	defaultTimeoutSeconds = 30
 	defaultMaxOutputBytes = 1024 * 1024
 )

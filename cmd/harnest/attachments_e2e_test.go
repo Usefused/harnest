@@ -16,7 +16,7 @@ import (
 
 // TestNativeToolAttachments drives a real worker through upload, chat, asset.get, and tool result delivery.
 func TestNativeToolAttachments(t *testing.T) {
-	t.Setenv("HARNEST_PYTHON", findTestPython310(t))
+	t.Setenv("HARNEST_PYTHON", findTestPython(t))
 	t.Setenv("PYTHONDONTWRITEBYTECODE", "1")
 	model := fakellm.Start(fakellm.Script{Func: requestAttachedFile})
 	t.Cleanup(model.Close)

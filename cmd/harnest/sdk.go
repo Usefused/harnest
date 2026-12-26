@@ -20,6 +20,8 @@ import (
 	sdknode "harnest.dev/harnest/sdk/node"
 	harnestpy "harnest.dev/harnest/sdk/python/harnest"
 	unitpy "harnest.dev/harnest/sdk/python/unit"
+
+	"harnest.dev/harnest/internal/pythonhost"
 )
 
 var pep440VersionPattern = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+){0,2}`)
@@ -150,6 +152,9 @@ func resolvePythonSitePackages(pythonExe, targetDir string) (string, error) {
 		return canonicalizeOutputPath(targetDir)
 	}
 	py := selectSDKPython(pythonExe)
+	if err := pythonhost.Check(py); err != nil {
+		return "", err
+	}
 	out, err := exec.Command(py, "-c", "import sysconfig; print(sysconfig.get_path('purelib'))").Output()
 	if err != nil {
 		return "", fmt.Errorf("locate site-packages via %q: %w", py, err)
@@ -212,7 +217,7 @@ func writePythonDistInfo(siteDir, version string, pkgDirs []string) error {
 	if err := os.MkdirAll(distDir, 0o755); err != nil {
 		return err
 	}
-	metadata := fmt.Sprintf("Metadata-Version: 2.1\nName: harnest\nVersion: %s\nSummary: Fused Harnest pure-source Python SDK and sidecar client\nRequires-Python: >=3.9\n", version)
+	metadata := fmt.Sprintf("Metadata-Version: 2.1\nName: harnest\nVersion: %s\nSummary: Fused Harnest pure-source Python SDK and sidecar client\nRequires-Python: >=%s\n", version, pythonhost.Minimum)
 	wheel := "Wheel-Version: 1.0\nGenerator: harnest-cli\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
 	files := map[string][]byte{
 		"METADATA":  []byte(metadata),

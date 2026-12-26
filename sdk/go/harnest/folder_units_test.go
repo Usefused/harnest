@@ -194,7 +194,7 @@ func invokeInProcessTool(t *testing.T, handler http.Handler, name string, input 
 // TestFolderSandboxAndMCPBindings verifies DockerSandbox (`sandbox/*.go`) and NewMCP (`mcp/*.go`) bind and attach to root IR.
 func TestFolderSandboxAndMCPBindings(t *testing.T) {
 	reg := harnest.NewRegistry()
-	sbx := harnest.DockerSandbox("python:3.12-alpine").Language("python").NetworkNone().TimeoutSeconds(20).MaxOutputBytes(65536)
+	sbx := harnest.DockerSandbox("python:3.13-alpine").Language("python").NetworkNone().TimeoutSeconds(20).MaxOutputBytes(65536)
 	// Confirm folder sandbox binding populates Name and attaches to Registry.
 	if err := reg.BindFolderUnit("", "sandbox", "py_calc", "", sbx); err != nil {
 		t.Fatalf("BindFolderUnit sandbox failed: %v", err)

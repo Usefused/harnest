@@ -23,6 +23,7 @@ This guide is for contributors and teams modifying Harnest itself. For end-user 
 | `internal/goruntime/work/` | UTC cron evaluation, private job ownership, task bindings, explicit and scheduled runs, worker queues and recovery snapshots |
 | `internal/goruntime/loop/` | Governed answer publication, model and tool steps, invocation-only files, token policies, approval checkpoints and transcript merging |
 | `internal/goruntime/lifecycle/` | Steps behind memory, compaction, online evals and learned skills |
+| `internal/pythonhost/` | Finds an interpreter on the user's machine that is new enough (Python 3.13) |
 | `internal/goruntime/graph/session.go` | Graph checkpoint commits and the mapping from active unit calls to their owning graph session |
 | `internal/goruntime/contract/session.go` | Session reservation for agents and graphs, conditional commits and retries for native turns and HTTP fallback writers |
 | `internal/goruntime/store/` | Session revisions, journal storage, idle expiry and storage adapters |

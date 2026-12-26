@@ -180,7 +180,7 @@ type improvementProject struct {
 func newImprovementProject(t *testing.T, lang, baseURL string) improvementProject {
 	t.Helper()
 	// Tools are Python in every scenario, so only the lifecycle language changes.
-	t.Setenv("HARNEST_PYTHON", findTestPython310(t))
+	t.Setenv("HARNEST_PYTHON", findTestPython(t))
 	t.Setenv("PYTHONDONTWRITEBYTECODE", "1")
 	if lang == "ts" {
 		requireNodeToolchain(t)

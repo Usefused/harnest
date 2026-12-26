@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"harnest.dev/harnest/internal/packbinary"
+	"harnest.dev/harnest/internal/pythonhost"
 )
 
 // writeE2EFile creates parent directories and writes content to path with mode.
@@ -28,28 +29,20 @@ func writeE2EFile(t *testing.T, path, content string, mode os.FileMode) {
 	}
 }
 
-// findTestPython310 locates a Python 3.10+ interpreter on the test host for sidecar and ADK E2E tests.
-func findTestPython310(t *testing.T) string {
+// findTestPython locates a supported Python interpreter on the test host for sidecar and ADK E2E tests.
+func findTestPython(t *testing.T) string {
 	t.Helper()
-	candidates := []string{"/opt/homebrew/bin/python3.11", "/Users/martins2/.local/bin/python3.14", "python3"}
-	for _, cand := range candidates {
-		path, err := exec.LookPath(cand)
-		if err != nil {
-			continue
-		}
-		out, err := exec.Command(path, "-c", "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')").Output()
-		if err == nil && (strings.HasPrefix(string(out), "3.1") || strings.HasPrefix(string(out), "3.2")) {
-			return path
-		}
+	path, err := pythonhost.Find()
+	if err != nil {
+		t.Skip(err)
 	}
-	t.Skip("no Python 3.10+ interpreter found on host")
-	return ""
+	return path
 }
 
 // findTestPythonWithADK locates a Python interpreter that has real google-adk installed, skipping if absent.
 func findTestPythonWithADK(t *testing.T) string {
 	t.Helper()
-	py := findTestPython310(t)
+	py := findTestPython(t)
 	if err := exec.Command(py, "-c", "import google.adk").Run(); err != nil {
 		t.Skipf("google-adk not installed in %s: %v", py, err)
 	}
@@ -188,7 +181,7 @@ governance:
 // TestOfflineSDKInstallAndStampedPackBinaryE2E verifies `<stamped-bin> sdk install python` enforces the embedded Pack
 // automatically inside Python with NO pack= argument and NO HARNEST_BINARY env var.
 func TestOfflineSDKInstallAndStampedPackBinaryE2E(t *testing.T) {
-	py := findTestPython310(t)
+	py := findTestPython(t)
 	harnestBin := buildTestHarnestCLI(t)
 	packDir := createSidecarE2EPack(t)
 	stampDir := t.TempDir()
@@ -231,7 +224,7 @@ asyncio.run(main())
 
 // TestEmbeddedPythonAndNodeRuntimeLiveClosuresViaSidecarE2E verifies Python and Node embedded Runtime execute live closures via sidecar.
 func TestEmbeddedPythonAndNodeRuntimeLiveClosuresViaSidecarE2E(t *testing.T) {
-	py := findTestPython310(t)
+	py := findTestPython(t)
 	harnestBin := buildTestHarnestCLI(t)
 	packDir := createSidecarE2EPack(t)
 	mockLLM := newEmbeddedMockLLM(t)

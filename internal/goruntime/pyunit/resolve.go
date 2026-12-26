@@ -4,12 +4,12 @@ package pyunit
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 
 	"harnest.dev/harnest/internal/agentir"
+	"harnest.dev/harnest/internal/pythonhost"
 )
 
 // ResolvePython selects the Python interpreter binary according to PythonRuntimeSpec.Packaging without downloading CPython.
@@ -50,7 +50,7 @@ func resolveHostPython(baseDir string) (string, error) {
 			return filepath.Abs(candidate)
 		}
 	}
-	return lookupSystemPython()
+	return pythonhost.Find()
 }
 
 // venvCandidates lists POSIX and Windows virtualenv interpreter paths for baseDir and cwd.
@@ -97,14 +97,12 @@ func embeddedCandidates(baseDir string) []string {
 		filepath.Join(binDir, "python"),
 		filepath.Join(binDir, "python3.14"),
 		filepath.Join(binDir, "python3.13"),
-		filepath.Join(binDir, "python3.12"),
-		filepath.Join(binDir, "python3.11"),
 		filepath.Join(pyDir, "python.exe"),
 		filepath.Join(pyDir, "Scripts", "python.exe"),
 	}
 }
 
-// resolveContainerPython finds python3 or python on PATH (or via HARNEST_PYTHON) inside container images.
+// resolveContainerPython finds a supported Python on PATH (or via HARNEST_PYTHON) inside container images.
 func resolveContainerPython() (string, error) {
 	if override := os.Getenv("HARNEST_PYTHON"); override != "" {
 		if isExecutable(override) {
@@ -112,17 +110,7 @@ func resolveContainerPython() (string, error) {
 		}
 		return "", fmt.Errorf("HARNEST_PYTHON %q is not an executable file", override)
 	}
-	return lookupSystemPython()
-}
-
-// lookupSystemPython searches PATH for python3 then python.
-func lookupSystemPython() (string, error) {
-	for _, binName := range []string{"python3", "python"} {
-		if path, err := exec.LookPath(binName); err == nil {
-			return path, nil
-		}
-	}
-	return "", fmt.Errorf("no python3 or python interpreter found on PATH")
+	return pythonhost.Find()
 }
 
 // isExecutable returns true when path points to a regular executable file.

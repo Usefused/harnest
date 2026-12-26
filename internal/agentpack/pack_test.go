@@ -34,7 +34,7 @@ func fixturePack(t *testing.T, root, store string) Manifest {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := Manifest{Format: Format, OS: runtime.GOOS, Arch: runtime.GOARCH, Python: fixturePython(), Version: "3.12.1", Harnest: "1.0", Inputs: []string{"agent"}, Files: files}
+	m := Manifest{Format: Format, OS: runtime.GOOS, Arch: runtime.GOARCH, Python: fixturePython(), Version: "3.13.1", Harnest: "1.0", Inputs: []string{"agent"}, Files: files}
 	m.Seal()
 	for _, f := range files {
 		if err := LinkObject(filepath.Join(store, f.Object), filepath.Join(root, "objects", f.Object), f); err != nil {

@@ -177,7 +177,7 @@ func assertAssetLeaseRoundTrip(t *testing.T, rt *Runtime, assetID, leaseID strin
 func TestPermissionPolicySandboxGrantsAndDecisionSkillSelector(t *testing.T) {
 	tmp := t.TempDir()
 	allowedDir := writePolicyTestFixtures(t, tmp)
-	pyImg := "python:3.12"
+	pyImg := "python:3.13"
 	blockedURL := "https://blocked.invalid/tool"
 	doc := newExtensionTestDoc(nil)
 	doc.Tools = map[string]agentir.ToolSpec{

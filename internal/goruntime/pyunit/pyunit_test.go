@@ -639,7 +639,7 @@ func TestResolverWindowsAndEmbeddedCandidates(t *testing.T) {
 		t.Fatalf("expected Windows venv path in %s", joinedVenv)
 	}
 	joinedEmb := strings.Join(embeddedCandidates("/proj"), "|")
-	for _, want := range []string{"python3.14", "python3.13", "python3.12", "python3.11", "python.exe"} {
+	for _, want := range []string{"python3.14", "python3.13", "python.exe"} {
 		if !strings.Contains(joinedEmb, want) {
 			t.Fatalf("expected embedded candidate %q in %s", want, joinedEmb)
 		}

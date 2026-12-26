@@ -24,6 +24,7 @@ import (
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/evals"
 	"harnest.dev/harnest/internal/goruntime/llm"
+	"harnest.dev/harnest/internal/pythonhost"
 )
 
 type nativeTestOptions struct {
@@ -161,12 +162,9 @@ func runPythonTestsInDir(ctx context.Context, bundleDir, dir string, extraEnv []
 	if !hasMatchingFiles(dir, func(name string) bool { return strings.HasPrefix(name, "test_") && strings.HasSuffix(name, ".py") }) {
 		return nil
 	}
-	python, err := exec.LookPath("python3")
+	python, err := pythonhost.Find()
 	if err != nil {
-		python, err = exec.LookPath("python")
-		if err != nil {
-			return fmt.Errorf("Python interpreter not found on PATH for Python unit tests")
-		}
+		return fmt.Errorf("run Python unit tests: %w", err)
 	}
 	cmd := exec.CommandContext(ctx, python, "-m", "unittest", "discover", "-s", dir, "-p", "test_*.py")
 	cmd.Dir = bundleDir

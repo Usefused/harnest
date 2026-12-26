@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Breaking change.** The Python SDK and Python units need Python 3.13 or newer. An older interpreter is refused with a message that names its version. If `python3` on the `PATH` is older, Harnest uses `python3.14` or `python3.13` when one is installed.
 - **Breaking change.** `lifecycle/` is the only folder for hooks. `hooks/` is no longer read, and `harnest add hook` is removed. A project with hook files in `hooks/` stops compiling with a message; run `harnest upgrade` to move them.
 - Go, Python, TypeScript and JavaScript hooks can be mixed in `lifecycle/`, whatever language the root agent uses. Before, a Python hook in a Go project was skipped without a warning, and a Go hook broke Python and TypeScript agents.
 - `harnest add lifecycle` follows the project's language and accepts `--lang go|python|ts|js`. The Go template no longer registers an empty `AfterAgent` hook, which stopped answers from streaming.

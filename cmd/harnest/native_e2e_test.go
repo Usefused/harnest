@@ -425,7 +425,7 @@ func writeFakeRelocatableCPython(t *testing.T, baseDir string) {
 	if err := os.MkdirAll(filepath.Dir(py), 0755); err != nil {
 		t.Fatal(err)
 	}
-	script := fmt.Sprintf("#!/bin/sh\nprintf '{\"Base\":\"%s\",\"Python\":\"bin/python3\",\"Version\":\"3.12.4\"}\\n'\n", baseDir)
+	script := fmt.Sprintf("#!/bin/sh\nprintf '{\"Base\":\"%s\",\"Python\":\"bin/python3\",\"Version\":\"3.13.1\"}\\n'\n", baseDir)
 	if err := os.WriteFile(py, []byte(script), 0755); err != nil {
 		t.Fatal(err)
 	}

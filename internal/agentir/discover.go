@@ -15,6 +15,8 @@ import (
 	"gopkg.in/yaml.v3"
 
 	unitpy "harnest.dev/harnest/sdk/python/unit"
+
+	"harnest.dev/harnest/internal/pythonhost"
 )
 
 const (
@@ -1323,7 +1325,7 @@ func optInt(opts map[string]any, key string) *int {
 	return &v
 }
 
-// resolvePythonExecutable selects HARNEST_PYTHON, local .venv Python, or PATH python3/python.
+// resolvePythonExecutable selects HARNEST_PYTHON, local .venv Python, or a supported Python on PATH.
 func resolvePythonExecutable(absBase string) (string, error) {
 	// Respect explicit user/CI override first.
 	if envPy := strings.TrimSpace(os.Getenv("HARNEST_PYTHON")); envPy != "" {
@@ -1338,12 +1340,11 @@ func resolvePythonExecutable(absBase string) (string, error) {
 			return py, nil
 		}
 	}
-	for _, name := range []string{"python3", "python"} {
-		if path, err := exec.LookPath(name); err == nil {
-			return path, nil
-		}
+	path, err := pythonhost.Find()
+	if err != nil {
+		return "", fmt.Errorf("Python unit files found in %s: %w", absBase, err)
 	}
-	return "", fmt.Errorf("Python unit files found in %s, but no Python interpreter was found (install python3 or set HARNEST_PYTHON)", absBase)
+	return path, nil
 }
 
 // findVenvPython returns <dir>/.venv/bin/python when it exists as a regular file.
