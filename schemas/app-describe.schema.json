@@ -559,7 +559,8 @@
             "session",
             "turn",
             "none"
-          ]
+          ],
+          "default": "session"
         },
         "inputSchema": {
           "type": [
@@ -695,7 +696,7 @@
                 },
                 "triggerRatio": {
                   "type": "number",
-                  "minimum": 0,
+                  "exclusiveMinimum": 0,
                   "maximum": 1
                 }
               }
@@ -1019,10 +1020,51 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "name",
-        "schedule"
+        "name"
+      ],
+      "oneOf": [
+        {
+          "required": [
+            "schedule"
+          ],
+          "properties": {
+            "dynamic": {
+              "const": false
+            },
+            "agentTurn": {
+              "const": false
+            },
+            "agentManaged": {
+              "const": false
+            }
+          }
+        },
+        {
+          "required": [
+            "dynamic"
+          ],
+          "properties": {
+            "dynamic": {
+              "const": true
+            }
+          },
+          "not": {
+            "required": [
+              "schedule"
+            ]
+          }
+        }
       ],
       "properties": {
+        "dynamic": {
+          "type": "boolean"
+        },
+        "agentTurn": {
+          "type": "boolean"
+        },
+        "agentManaged": {
+          "type": "boolean"
+        },
         "name": {
           "type": "string",
           "minLength": 1
@@ -1287,6 +1329,12 @@
           "type": [
             "string",
             "null"
+          ],
+          "enum": [
+            "python",
+            "go",
+            "typescript",
+            null
           ]
         },
         "entrypoint": {
@@ -2282,6 +2330,86 @@
                 }
               }
             ]
+          }
+        },
+        "outputPolicy": {
+          "$ref": "#/$defs/fullOutputPolicySpec"
+        },
+        "protectedStateKeys": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "feedbackConfig": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "ttlSeconds": {
+              "type": "number",
+              "minimum": 0
+            },
+            "playground": {
+              "type": "boolean"
+            },
+            "store": {
+              "type": "string"
+            },
+            "retentionDays": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "prompt": {
+              "type": "string"
+            },
+            "form": {
+              "type": "object"
+            }
+          }
+        },
+        "bindings": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "name"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "modelProvider",
+                  "modelLifecycle",
+                  "sessionStore",
+                  "assetStore",
+                  "memoryStore",
+                  "durabilityStore",
+                  "durabilityCodec",
+                  "customStore",
+                  "credentialProvider",
+                  "skillSource",
+                  "spanExporter",
+                  "sandboxProvider",
+                  "httpRoute",
+                  "resource",
+                  "tokenCounter",
+                  "tokenObserver",
+                  "toolSelector",
+                  "requestTransform"
+                ]
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
           }
         }
       }

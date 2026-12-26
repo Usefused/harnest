@@ -936,18 +936,63 @@ type AuthRuntimeSpec struct {
 
 // RuntimeSpec holds runtime-wide server, storage, Python packaging, telemetry, security, and card settings.
 type RuntimeSpec struct {
-	Server      ServerRuntimeSpec      `json:"server" yaml:"server"`
-	Storage     StorageRuntimeSpec     `json:"storage" yaml:"storage"`
-	Python      PythonRuntimeSpec      `json:"python" yaml:"python"`
-	Telemetry   TelemetryRuntimeSpec   `json:"telemetry" yaml:"telemetry"`
-	Permissions *PermissionsSpec       `json:"permissions,omitempty" yaml:"permissions,omitempty"`
-	Secrets     []SecretBindingSpec    `json:"secrets,omitempty" yaml:"secrets,omitempty"`
-	Auth        *AuthRuntimeSpec       `json:"auth,omitempty" yaml:"auth,omitempty"`
-	Governance  *GovernanceRuntimeSpec `json:"governance,omitempty" yaml:"governance,omitempty"`
-	Hooks       map[string]HookList    `json:"hooks,omitempty" yaml:"hooks,omitempty"`
-	AgentCard   map[string]any         `json:"agentCard,omitempty" yaml:"agentCard,omitempty"`
-	ModelRoles  *ModelRolesSpec        `json:"modelRoles,omitempty" yaml:"modelRoles,omitempty"`
-	Features    map[string]FeatureSpec `json:"features,omitempty" yaml:"features,omitempty"`
+	OutputPolicy       *OutputPolicySpec      `json:"outputPolicy,omitempty" yaml:"outputPolicy,omitempty"`
+	FeedbackConfig     *FeedbackSpec          `json:"feedbackConfig,omitempty" yaml:"feedbackConfig,omitempty"`
+	ProtectedStateKeys []string               `json:"protectedStateKeys,omitempty" yaml:"protectedStateKeys,omitempty"`
+	Bindings           map[string]BindingSpec `json:"bindings,omitempty" yaml:"bindings,omitempty"`
+	Server             ServerRuntimeSpec      `json:"server" yaml:"server"`
+	Storage            StorageRuntimeSpec     `json:"storage" yaml:"storage"`
+	Python             PythonRuntimeSpec      `json:"python" yaml:"python"`
+	Telemetry          TelemetryRuntimeSpec   `json:"telemetry" yaml:"telemetry"`
+	Permissions        *PermissionsSpec       `json:"permissions,omitempty" yaml:"permissions,omitempty"`
+	Secrets            []SecretBindingSpec    `json:"secrets,omitempty" yaml:"secrets,omitempty"`
+	Auth               *AuthRuntimeSpec       `json:"auth,omitempty" yaml:"auth,omitempty"`
+	Governance         *GovernanceRuntimeSpec `json:"governance,omitempty" yaml:"governance,omitempty"`
+	Hooks              map[string]HookList    `json:"hooks,omitempty" yaml:"hooks,omitempty"`
+	AgentCard          map[string]any         `json:"agentCard,omitempty" yaml:"agentCard,omitempty"`
+	ModelRoles         *ModelRolesSpec        `json:"modelRoles,omitempty" yaml:"modelRoles,omitempty"`
+	Features           map[string]FeatureSpec `json:"features,omitempty" yaml:"features,omitempty"`
+}
+
+// FeedbackSpec configures application-wide feedback in portable SDK manifests.
+type FeedbackSpec struct {
+	Enabled       bool           `json:"enabled" yaml:"enabled"`
+	TTLSeconds    float64        `json:"ttlSeconds,omitempty" yaml:"ttlSeconds,omitempty"`
+	Playground    *bool          `json:"playground,omitempty" yaml:"playground,omitempty"`
+	Store         string         `json:"store,omitempty" yaml:"store,omitempty"`
+	RetentionDays int            `json:"retentionDays,omitempty" yaml:"retentionDays,omitempty"`
+	Prompt        string         `json:"prompt,omitempty" yaml:"prompt,omitempty"`
+	Form          map[string]any `json:"form,omitempty" yaml:"form,omitempty"`
+}
+
+// DecodeApp reads an SDK description before folder units and packaging have been resolved.
+func DecodeApp(raw []byte, capabilities any) (*Document, error) {
+	var envelope struct {
+		Document
+		Capabilities json.RawMessage `json:"capabilities"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	// Reject future settings instead of running a less constrained agent.
+	if err := decoder.Decode(&envelope); err != nil {
+		return nil, fmt.Errorf("decode app IR fields: %w", err)
+	}
+	// An SDK must supply exactly one document.
+	if err := rejectTrailingJSON(decoder); err != nil {
+		return nil, err
+	}
+	// A missing version is permitted for partial lifecycle overlays.
+	if version := envelope.APIVersion; version != "" && version != APIVersion {
+		return nil, fmt.Errorf("unsupported app IR version %q", version)
+	}
+	// The capabilities envelope accompanies the IR and is never persisted inside it.
+	if len(envelope.Capabilities) > 0 && capabilities != nil {
+		// A malformed manifest cannot safely configure a provider.
+		if err := json.Unmarshal(envelope.Capabilities, capabilities); err != nil {
+			return nil, fmt.Errorf("decode app capabilities: %w", err)
+		}
+	}
+	return &envelope.Document, nil
 }
 
 // Decode parses raw JSON bytes strictly into a validated IR Document.

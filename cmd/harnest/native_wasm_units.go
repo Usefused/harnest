@@ -131,50 +131,15 @@ func registerDescribedUnit(
 // registerDescribedTask inserts one described task unit into doc.Tasks.
 func registerDescribedTask(doc *agentir.Document, cmd []string, mode string, defaultTimeout int, desc procunit.UnitDescriptor) {
 	ensureTaskMap(doc)
-	spec := agentir.TaskSpec{
-		Name:        desc.Name,
-		InputSchema: desc.InputSchema,
-		Queue:       desc.OptionString("queue"),
-		Durable:     desc.OptionBool("durable"),
-		Runtime:     makeProcessUnitRuntime(desc.Name, mode, cmd),
-	}
-	if text := strings.TrimSpace(desc.Description); text != "" {
-		spec.Description = &text
-	}
-	if retries := desc.OptionInt("max_retries"); retries > 0 {
-		spec.MaxRetries = &retries
-	}
-	if timeout := effectiveDescriptorTimeout(desc, defaultTimeout); timeout > 0 {
-		spec.TimeoutSeconds = &timeout
-	}
-	doc.Tasks[desc.Name] = spec
+	rt := makeProcessUnitRuntime(desc.Name, mode, cmd)
+	doc.Tasks[desc.Name] = desc.TaskSpec(rt, defaultTimeout)
 }
 
 // registerDescribedCron inserts one described cron unit into doc.Crons.
 func registerDescribedCron(doc *agentir.Document, cmd []string, mode string, defaultTimeout int, desc procunit.UnitDescriptor) {
 	ensureCronMap(doc)
 	rt := makeProcessUnitRuntime(desc.Name, mode, cmd)
-	spec := agentir.CronSpec{
-		Name:     desc.Name,
-		Schedule: desc.OptionString("schedule"),
-		Dynamic:  desc.OptionBool("dynamic"), AgentManaged: desc.OptionBool("agent_managed"),
-		Queue:   desc.OptionString("queue"),
-		Durable: desc.OptionBool("durable"),
-		Runtime: &rt,
-	}
-	if text := strings.TrimSpace(desc.Description); text != "" {
-		spec.Description = &text
-	}
-	if task := desc.OptionString("task"); task != "" {
-		spec.Task = &task
-	}
-	if retries := desc.OptionInt("max_retries"); retries > 0 {
-		spec.MaxRetries = &retries
-	}
-	if timeout := effectiveDescriptorTimeout(desc, defaultTimeout); timeout > 0 {
-		spec.TimeoutSeconds = &timeout
-	}
-	doc.Crons[desc.Name] = spec
+	doc.Crons[desc.Name] = desc.CronSpec(rt, defaultTimeout)
 }
 
 // registerDescribedHook inserts one described lifecycle hook unit into doc.Hooks.

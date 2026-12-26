@@ -79,6 +79,7 @@ func BuildInProcessApp(
 	b.inprocClose = cleanup
 	b.cbServerURL = "http://inproc-cb/callback"
 	b.populateBuildOptions(doc, caps, &opts)
+	opts.BindProvider = BindProvider
 	rt, err := goruntime.BuildFull(ctx, doc, artifactDir, opts)
 	// Close the bridge and started resources if goruntime assembly fails.
 	if err != nil {
@@ -94,11 +95,12 @@ func decodeInProcessManifest(
 	rawIR, rawCaps json.RawMessage,
 	customizeDoc func(*agentir.Document, Capabilities) error,
 ) (*agentir.Document, Capabilities, error) {
-	var doc agentir.Document
-	// Reject malformed emitted IR JSON before assembling the runtime.
-	if err := json.Unmarshal(rawIR, &doc); err != nil {
+	parsed, err := agentir.DecodeApp(rawIR, nil)
+	// Only strictly decoded documents may receive host customization.
+	if err != nil {
 		return nil, Capabilities{}, err
 	}
+	doc := *parsed
 	var caps Capabilities
 	// Parse emitted capabilities JSON when non-empty.
 	if len(rawCaps) > 0 {

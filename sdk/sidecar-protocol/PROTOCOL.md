@@ -10,7 +10,7 @@ It powers two workflows over one multiplexed stdin/stdout stream pair:
 1. **In-app framework governance** (`policy.*` and `pack.tool_call`) for
    existing Google ADK and LangGraph applications.
 2. **Embedded native Harnest Loop runtimes** (`loop.init`, `loop.run`,
-   `loop.resume`, `loop.cancel`, `loop.host_call`) with live streaming events
+   `loop.resume`, `loop.cancel`, `loop.host_call`, `loop.close`) with live streaming events
    and outbound reverse `unit.invoke`/`unit.resume` calls back into host-owned
    closures.
 
@@ -205,7 +205,7 @@ of host-supplied units and hooks. Replaces any previous embedded loop runtime.
 Executes one embedded Harnest Loop turn.
 
 - **Params (`LoopRunRequest`):** `run_id` (generated as `run_<unixnano>` if
-  omitted), `session_id`, `input`, `stream` (boolean), `principal`.
+  omitted), `session_id`, `input`, optional `state` and `metadata`, `stream` (boolean), `principal`.
 - **Streaming:** when `stream: true`, zero or more `event` envelopes
   (`{type, data}`) sharing the request `id` precede the terminal response.
 - **Result:** `contract.RunResult` (`status`, `text`, `output`, `state_delta`,
@@ -229,6 +229,12 @@ Cancels the active embedded turn matching `run_id`.
 - **Result:** `{"ok": true}` if an active run was canceled, `{"ok": false}`
   otherwise.
 
+### `loop.close`
+
+Drain the loop and release model lifecycles, telemetry exporters and managed resources.
+Hosts keep accepting reverse calls until they receive `{"ok":true}`, then close the sidecar.
+The host supplies the verified `principal.user_id` and optional `principal.claims` on each run and resume.
+
 ### `loop.host_call`
 
 Dispatches a unit protocol v1 host helper operation (`state.*`, `memory.*`,
@@ -239,6 +245,10 @@ embedded `unit.invoke` or `unit.resume` call.
   `args`.
 - **Result (`LoopHostCallReply`):** `ok`, optional `value`, `error_kind`,
   `error_message`.
+
+For reverse calls that supply `ctx.host_call_id`, echo that value as the host operation's
+`call_id` while retaining the original `ctx.call_id` for application code. This isolates concurrent
+calls to the same unit. A provider may use `model.delta` only during its active model stream.
 
 ## Reverse calls: `unit.invoke` and `unit.resume`
 

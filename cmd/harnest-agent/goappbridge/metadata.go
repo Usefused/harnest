@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"harnest.dev/harnest/internal/agentir"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"harnest.dev/harnest/internal/goruntime/contract"
@@ -169,4 +171,29 @@ func LoadMetadata(artifactDir string) (*Metadata, bool, error) {
 		meta.Binary = DefaultBinaryRelPath()
 	}
 	return &meta, true, nil
+}
+
+// EnableServices enables feedback, onlineEval, and telemetry runtime flags required by SDK hooks/exporters.
+func (caps Capabilities) EnableServices(doc *agentir.Document) {
+	// Enable feedback routes when Go code configured feedback or registered feedback lifecycle hooks.
+	authored := doc.Runtime.FeedbackConfig
+	if (authored != nil && authored.Enabled) || (caps.FeedbackConfig != nil && caps.FeedbackConfig.Enabled) || hasAnyFeedbackPhase(caps.Phases) {
+		doc.Runtime.Server.Feedback = true
+	}
+	// Enable online evaluation capture when Go code registered an OnlineEval scorer hook.
+	if slices.Contains(caps.Phases, contract.PhaseOnlineEval) {
+		doc.Runtime.Server.OnlineEval = true
+	}
+	// Enable telemetry recording when Go code registered a custom SpanExporter.
+	if caps.TelemetryExporter || doc.HasBinding("spanExporter") {
+		doc.Runtime.Telemetry.Enabled = true
+	}
+}
+
+// hasAnyFeedbackPhase reports whether phases contains any feedback_* lifecycle hook phase.
+func hasAnyFeedbackPhase(phases []string) bool {
+	return slices.Contains(phases, contract.PhaseFeedbackConfigure) ||
+		slices.Contains(phases, contract.PhaseFeedbackBefore) ||
+		slices.Contains(phases, contract.PhaseFeedbackAfter) ||
+		slices.Contains(phases, contract.PhaseFeedbackOnError)
 }

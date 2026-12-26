@@ -2,7 +2,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -17,6 +16,7 @@ func mergeAuthoredRuntime(dst *agentir.RuntimeSpec, src agentir.RuntimeSpec) {
 	mergeLifecycleFeatures(dst, src)
 	src.Hooks, src.Python = nil, agentir.PythonRuntimeSpec{}
 	src.Features, src.ModelRoles = nil, nil
+	src.Bindings, src.OutputPolicy, src.FeedbackConfig, src.ProtectedStateKeys = nil, nil, nil, nil
 	base, overlay := runtimeFields(*dst), runtimeFields(src)
 	mergeSetFields(base, overlay)
 	raw, err := json.Marshal(base)
@@ -32,6 +32,15 @@ func mergeAuthoredRuntime(dst *agentir.RuntimeSpec, src agentir.RuntimeSpec) {
 
 // mergeLifecycleFeatures copies whole features, because a setting left out of code must not come back from elsewhere.
 func mergeLifecycleFeatures(dst *agentir.RuntimeSpec, src agentir.RuntimeSpec) {
+	// Whole policies preserve explicit false and zero values through folder overlays.
+	if src.OutputPolicy != nil {
+		dst.OutputPolicy = src.OutputPolicy
+	}
+	if src.FeedbackConfig != nil {
+		dst.FeedbackConfig = src.FeedbackConfig
+	}
+	dst.ProtectedStateKeys = append(dst.ProtectedStateKeys, src.ProtectedStateKeys...)
+	copyAbsentMapEntries(&dst.Bindings, src.Bindings)
 	copyAbsentMapEntries(&dst.Features, src.Features)
 	// Most projects declare no background models.
 	if src.ModelRoles == nil {
@@ -53,6 +62,24 @@ func mergeLifecycleFeatures(dst *agentir.RuntimeSpec, src agentir.RuntimeSpec) {
 
 // checkAuthoredConflicts reports lifecycle declarations that would silently replace each other.
 func checkAuthoredConflicts(dst, src *agentir.Document) error {
+	// A mixed-language application can only have one owner for each global policy.
+	if dst.Runtime.OutputPolicy != nil && src.Runtime.OutputPolicy != nil {
+		return fmt.Errorf("runtime.outputPolicy is registered more than once")
+	}
+	if dst.Runtime.FeedbackConfig != nil && src.Runtime.FeedbackConfig != nil {
+		return fmt.Errorf("runtime.feedbackConfig is registered more than once")
+	}
+	return checkBindingAndFeatureConflicts(dst, src)
+}
+
+// checkBindingAndFeatureConflicts rejects duplicate names before combining private unit registries.
+func checkBindingAndFeatureConflicts(dst, src *agentir.Document) error {
+	for name := range src.Runtime.Bindings {
+		// Services from different language overlays must never silently replace one another.
+		if _, exists := dst.Runtime.Bindings[name]; exists {
+			return fmt.Errorf("runtime.bindings.%s is registered more than once", name)
+		}
+	}
 	for name := range src.Runtime.Features {
 		if _, exists := dst.Runtime.Features[name]; exists {
 			return fmt.Errorf("runtime.features.%s is registered more than once", name)
@@ -116,15 +143,4 @@ func isUnsetField(value any) bool {
 	default:
 		return false
 	}
-}
-
-// decodeAppIR rejects fields this CLI does not know instead of dropping what the author declared.
-func decodeAppIR(raw []byte) (*agentir.Document, error) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	var doc agentir.Document
-	if err := decoder.Decode(&doc); err != nil {
-		return nil, fmt.Errorf("decode app IR fields: %w", err)
-	}
-	return &doc, nil
 }

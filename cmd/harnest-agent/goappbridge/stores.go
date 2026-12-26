@@ -3,6 +3,7 @@ package goappbridge
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"harnest.dev/harnest/internal/goruntime"
@@ -313,8 +314,10 @@ func (d *durabilityCodecProxy) Decode(data []byte, target any) error {
 	if err := d.bridge.postJSON(context.Background(), "/store/durability/decode", map[string]any{"data": data}, &out); err != nil {
 		return err
 	}
-	if ptr, ok := target.(*any); ok && ptr != nil {
-		*ptr = out.Value
+	// Populate typed destinations as well as generic interface values.
+	raw, err := json.Marshal(out.Value)
+	if err != nil {
+		return err
 	}
-	return nil
+	return json.Unmarshal(raw, target)
 }

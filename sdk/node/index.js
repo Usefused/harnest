@@ -33,6 +33,8 @@ export {
   lifecycle,
   isAppRoot,
   buildAppDescription,
+  registerProvider,
+  configureApp,
   buildNodeAppWorker,
   resetAppRegistry,
 } from "./app.js";
@@ -74,7 +76,7 @@ export function task(options) {
   return define("task", { queue: "default", maxRetries: 3, ...options });
 }
 
-/** Declare a scheduled job with a five-column UTC cron expression. */
+/** Declare a scheduled job or an explicitly authorized dynamic target. */
 export function cron(options) {
   return define("cron", {
     queue: "default",
@@ -146,6 +148,8 @@ function define(kind, options) {
     clientTool: options.clientTool,
     permission: typeof options.permission === "string" ? options.permission.trim() : options.permission,
     privateInput: options.privateInput,
+    privateInputResponse: options.privateInputResponse,
+    outputSchema: options.outputSchema,
     approvalTimeoutSeconds: options.approvalTimeoutSeconds,
     clientToolTimeoutSeconds: options.clientToolTimeoutSeconds,
     durable: options.durable,
@@ -153,6 +157,8 @@ function define(kind, options) {
     queue: options.queue,
     maxRetries: options.maxRetries,
     schedule: options.schedule,
+    dynamic: options.dynamic,
+    agentManaged: options.agentManaged,
     run: options.run,
     onResume: options.onResume,
     problems,
@@ -167,6 +173,8 @@ function checkKindOptions(kind, options, problems) {
     options.clientTool,
     options.permission,
     options.privateInput,
+    options.privateInputResponse,
+    options.outputSchema,
     options.approvalTimeoutSeconds,
     options.clientToolTimeoutSeconds,
   ];
@@ -181,7 +189,15 @@ function checkKindOptions(kind, options, problems) {
   if ((kind === "tool" || kind === "hook") && (options.queue !== undefined || options.maxRetries !== undefined)) {
     problems.push("queue and maxRetries are only available on tasks and cron jobs");
   }
-  if (kind === "cron" && typeof options.schedule !== "string") problems.push("cron() needs a schedule");
+  // Schedule omission alone never authorizes an agent to manage future jobs.
+  if (kind === "cron") {
+    // Boolean flags alone can grant scheduling control to Loop.
+    if (options.dynamic !== undefined && typeof options.dynamic !== "boolean") problems.push("dynamic must be a boolean");
+    if (options.agentManaged !== undefined && typeof options.agentManaged !== "boolean") problems.push("agentManaged must be a boolean");
+    if (options.dynamic === true && options.schedule !== undefined) problems.push("dynamic and schedule are mutually exclusive");
+    if (options.dynamic !== true && !options.schedule?.trim?.()) problems.push("cron() needs a schedule");
+    if (options.agentManaged && options.dynamic !== true) problems.push("agentManaged requires dynamic");
+  }
   checkExtendedToolOptions(options, problems);
   const retries = options.maxRetries;
   if (retries !== undefined && (!Number.isInteger(retries) || retries < 0 || retries > 100)) {
@@ -204,6 +220,13 @@ function checkExtendedToolOptions(options, problems) {
   }
   if (options.privateInput !== undefined && typeof options.privateInput !== "boolean") {
     problems.push("privateInput must be a boolean");
+  }
+  // Preserve schema and private-output invariants on both worker and embedded descriptions.
+  if (options.outputSchema !== undefined && (!options.outputSchema || typeof options.outputSchema !== "object" || Array.isArray(options.outputSchema))) {
+    problems.push("outputSchema must be an object");
+  }
+  if (options.privateInputResponse !== undefined && (typeof options.privateInputResponse !== "string" || !options.privateInputResponse.trim())) {
+    problems.push("privateInputResponse must be a non-empty string");
   }
   // Reject blank permission tokens so access gating never silently becomes unrestricted.
   if (options.permission !== undefined && (typeof options.permission !== "string" || !options.permission.trim())) {

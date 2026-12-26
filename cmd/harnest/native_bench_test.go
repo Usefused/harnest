@@ -127,16 +127,7 @@ func TestNativeExecutableStorageAndLive(t *testing.T) {
 
 // TestNativeExecutablePythonAuthoring builds the same zero-code loop project before and after adding a Python tool unit.
 func TestNativeExecutablePythonAuthoring(t *testing.T) {
-	python, ok := findExistingRepoPython()
-	if !ok {
-		python, _ = exec.LookPath("python3")
-	}
-	if python == "" {
-		python, _ = exec.LookPath("python")
-	}
-	if python == "" {
-		t.Skip("no Python interpreter for Python unit inspection")
-	}
+	python := findTestPython(t)
 	t.Setenv("HARNEST_PYTHON", python)
 	root := t.TempDir()
 	dir := writeMinimalHybridCLIProject(t, root)

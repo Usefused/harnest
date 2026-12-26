@@ -42,6 +42,7 @@ var (
 		"README.md":      true,
 		"extension.py":   true,
 		"extension.go":   true,
+		"extension.ts":   true,
 		"extension.yaml": true,
 		"go.mod":         true,
 		"go.sum":         true,
@@ -555,8 +556,8 @@ func resolveAndVerifyExtensionRuntime(extDir string, rt *extensionRuntimeYAML) (
 		rawLang = strings.TrimSpace(rt.Language)
 		rawEntry = strings.TrimSpace(rt.Entrypoint)
 	}
-	// Restrict explicit runtime.language values to "go" or "python".
-	if rawLang != "" && rawLang != "go" && rawLang != "python" {
+	// Only allow runtimes with a contained, known entrypoint.
+	if rawLang != "" && rawLang != "go" && rawLang != "python" && rawLang != "typescript" {
 		return "", "", fmt.Errorf("unsupported extension runtime.language %q", rawLang)
 	}
 	lang, entrypoint, err := inferExtensionLanguageAndEntrypoint(extDir, rawLang, rawEntry)
@@ -564,11 +565,7 @@ func resolveAndVerifyExtensionRuntime(extDir string, rt *extensionRuntimeYAML) (
 	if err != nil {
 		return "", "", err
 	}
-	entryFile := "extension.py"
-	// Select extension.go when the resolved extension language is Go.
-	if lang == "go" {
-		entryFile = "extension.go"
-	}
+	_, entryFile := ExtensionSource(entrypoint)
 	// Verify the entrypoint source file exists as a contained regular non-symlink file.
 	if err := verifyContainedRegularExtensionFile(extDir, entryFile); err != nil {
 		return "", "", err
@@ -576,32 +573,64 @@ func resolveAndVerifyExtensionRuntime(extDir string, rt *extensionRuntimeYAML) (
 	return lang, entrypoint, nil
 }
 
-// inferExtensionLanguageAndEntrypoint resolves language ("go" or "python") and entrypoint from manifest and disk files.
+// inferExtensionLanguageAndEntrypoint resolves a declared source or the legacy default.
 func inferExtensionLanguageAndEntrypoint(extDir, rawLang, rawEntry string) (string, string, error) {
-	// Default omitted runtime.entrypoint based on explicit language or presence of extension.go vs extension.py.
+	// Explicit language selects a default. Preserve Python priority in ambiguous legacy folders.
 	if rawEntry == "" {
-		if rawLang == "go" || (rawLang == "" && hasRegularNonSymlinkFile(extDir, "extension.go") && !hasRegularNonSymlinkFile(extDir, "extension.py")) {
-			return "go", "extension.go", nil
+		if rawLang == "" {
+			rawLang = extensionSourceLanguage(extDir)
 		}
-		return "python", "extension:extension", nil
+		rawEntry = map[string]string{"go": "extension.go", "typescript": "extension.ts", "python": "extension:extension"}[rawLang]
 	}
-	// Dispatch closed allowed runtime.entrypoint values from schemas/extension.schema.json.
-	switch rawEntry {
+	lang, _ := ExtensionSource(rawEntry)
+	if lang == "" {
+		return "", "", fmt.Errorf("unsupported Harnest Extension entrypoint %q", rawEntry)
+	}
+	// A declared runtime cannot silently switch interpreters.
+	if rawLang != "" && lang != rawLang {
+		return "", "", fmt.Errorf("Harnest Extension runtime.language %q conflicts with entrypoint %q", rawLang, rawEntry)
+	}
+	return lang, rawEntry, nil
+}
+
+// ExtensionSource maps a closed manifest entrypoint to its runtime and package-local source.
+func ExtensionSource(entry string) (string, string) {
+	// Preserve the older Go symbol in projects that predate extension.go manifests.
+	switch entry {
 	case "extension.go", "extension:Extension":
-		// Reject contradictory runtime.language: python on a Go entrypoint.
-		if rawLang == "python" {
-			return "", "", fmt.Errorf("Harnest Extension runtime.language %q conflicts with Go entrypoint %q", rawLang, rawEntry)
-		}
-		return "go", rawEntry, nil
+		return "go", "extension.go"
 	case "extension:extension":
-		// Reject contradictory runtime.language: go on a Python entrypoint.
-		if rawLang == "go" {
-			return "", "", fmt.Errorf("Harnest Extension runtime.language %q conflicts with Python entrypoint %q", rawLang, rawEntry)
-		}
-		return "python", rawEntry, nil
+		return "python", "extension.py"
+	case "extension.ts":
+		return "typescript", "extension.ts"
 	default:
-		return "", "", fmt.Errorf("Harnest Extension entrypoint must be 'extension:extension', 'extension:Extension', or 'extension.go', got %q", rawEntry)
+		return "", ""
 	}
+}
+
+// extensionSourceLanguage chooses the first supported entry file in backwards-compatible order.
+func extensionSourceLanguage(dir string) string {
+	for _, item := range []struct{ file, lang string }{{"extension.py", "python"}, {"extension.go", "go"}, {"extension.ts", "typescript"}} {
+		// Only regular files are allowed to influence runtime selection.
+		if hasRegularNonSymlinkFile(dir, item.file) {
+			return item.lang
+		}
+	}
+	return "python"
+}
+
+// OrderedExtensionSpecs returns only validated package directories, in dependency order, for compiler inputs.
+func OrderedExtensionSpecs(dir string) ([]ExtensionSpec, error) {
+	extensions, err := loadOrderedExtensions(dir)
+	// Do not expose unverified import paths to a bundler.
+	if err != nil {
+		return nil, err
+	}
+	specs := make([]ExtensionSpec, 0, len(extensions))
+	for _, ext := range extensions {
+		specs = append(specs, ext.toSpec())
+	}
+	return specs, nil
 }
 
 // hasRegularNonSymlinkFile reports whether dir/name exists as a regular non-symlink file.

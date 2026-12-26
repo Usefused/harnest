@@ -25,7 +25,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`doctor.go`](../../cmd/harnest/doctor.go): `harnest doctor`: checks the native Go toolchain, embedded unit SDKs, optional host unit runtimes, and project IR.
 - [`eval_selection.go`](../../cmd/harnest/eval_selection.go): Validates invocation-only evaluation choices and forwards them to compiler and runtime children.
 - [`extensions.go`](../../cmd/harnest/extensions.go): `harnest extensions`: scaffolds and installs local Harnest Extension packages.
-- [`extensions_local.go`](../../cmd/harnest/extensions_local.go): Creates and installs local Go and Python extensions for Harnest agents.
+- [`extensions_local.go`](../../cmd/harnest/extensions_local.go): Creates and installs local Go, Python and TypeScript extensions for Harnest agents.
 - [`fs_helpers.go`](../../cmd/harnest/fs_helpers.go): Shared pure-Go filesystem, naming, and temporary artifact helpers for the Harnest CLI.
 - [`init.go`](../../cmd/harnest/init.go): `harnest init`: creates a native Harnest loop agent (zero-code YAML/Markdown or --lang go).
 - [`lifecycle_defaults.go`](../../cmd/harnest/lifecycle_defaults.go): Writes the default lifecycle files: background models, memory, compaction, online evals and learned skills.
@@ -74,10 +74,12 @@ Start with [README.md](README.md) for how the pieces fit together.
 ### cmd/harnest-agent/goappbridge/
 
 - [`agent_invoker.go`](../../cmd/harnest-agent/goappbridge/agent_invoker.go): Cross-agent invocation interfaces and context accessors (AgentInvoker, AgentResponse) for GoAppBridge.
+- [`bindings.go`](../../cmd/harnest-agent/goappbridge/bindings.go): Binds portable private units to the same runtime interfaces used by native Go applications.
 - [`client.go`](../../cmd/harnest-agent/goappbridge/client.go): Spawns compiled .harnest/bin/agent-app --serve-app workers and populates goruntime.BuildOptions over authenticated loopback HTTP.
 - [`inproc.go`](../../cmd/harnest-agent/goappbridge/inproc.go): In-process zero-TCP, zero-subprocess Go App runtime attachment for single-binary Harnest executables.
 - [`metadata.go`](../../cmd/harnest-agent/goappbridge/metadata.go): Metadata types and persistence helpers for compiled Go App sidecars (.harnest/go-app.json) in Harnest by Fused.
 - [`model_stream.go`](../../cmd/harnest-agent/goappbridge/model_stream.go): Streams LLM inference turns over POST /model/stream for Go models declaring custom ModelLifecycle transports or hooks.
+- [`provider_model.go`](../../cmd/harnest-agent/goappbridge/provider_model.go): Adapts application units to streaming models, model lifecycles and token policy callbacks.
 - [`proxies.go`](../../cmd/harnest-agent/goappbridge/proxies.go): HTTP runtime bridge proxies for Go tools, lifecycle hooks, credentials, skills, telemetry, sandboxes, and custom routes.
 - [`stores.go`](../../cmd/harnest-agent/goappbridge/stores.go): HTTP runtime bridge proxies for CustomStore, SessionStore, AssetStore, MemoryStore, DurabilityStore, and DurabilityCodec.
 
@@ -133,7 +135,9 @@ Start with [README.md](README.md) for how the pieces fit together.
 
 ### internal/agentir/
 
+- [`bindings.go`](../../internal/agentir/bindings.go): Defines the private units that implement application services across SDKs.
 - [`bundle_loader.go`](../../internal/agentir/bundle_loader.go): Package agentir provides zero-YAML native bundle synthesis from config.yaml and standard folders.
+- [`descriptor.go`](../../internal/agentir/descriptor.go): Converts SDK unit options into the same policies for embedded and folder agents.
 - [`discover.go`](../../internal/agentir/discover.go): Package agentir provides standard folder auto-discovery for Harnest by Fused native bundles.
 - [`extensions.go`](../../internal/agentir/extensions.go): Package agentir discovers, validates, topologically orders, and merges extensions/<name>/extension.yaml packages.
 - [`features.go`](../../internal/agentir/features.go): Defines the IR shape of lifecycle features: the steps they run and the models they use.
@@ -182,6 +186,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`lifecycle_features.go`](../../internal/goruntime/lifecycle_features.go): Attaches the lifecycle features that the project declares to its agent and to the background scheduler.
 - [`lifecycle_improvement.go`](../../internal/goruntime/lifecycle_improvement.go): Connects the decision model and the features that learn from finished runs.
 - [`lifecycle_models.go`](../../internal/goruntime/lifecycle_models.go): Connects the small and decision models, which never share an address or a key with the agent's model.
+- [`private_workers.go`](../../internal/goruntime/private_workers.go): Shares persistent application workers across private provider and lifecycle calls.
 - [`providers.go`](../../internal/goruntime/providers.go): Package goruntime wires pluggable provider factories, managed resources, model lifecycles, and lifecycle hook chains.
 - [`runtime.go`](../../internal/goruntime/runtime.go): Package goruntime assembles the native Go runtime (store, MCP, skills, tools, loops, graphs, and HTTP server) from agent-ir.
 - [`runtime_wiring.go`](../../internal/goruntime/runtime_wiring.go): Package goruntime wires policy converters, skill learning observers, sandbox registries, asset leases, and context sinks for Harnest by Fused.
@@ -541,6 +546,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`agent.go`](../../sdk/go/harnest/agent.go): Managed agent, history compaction, and dynamic skill selector authoring types for Harnest by Fused.
 - [`app.go`](../../sdk/go/harnest/app.go): CLI and runtime bridge entrypoint (RunApp: --emit-ir and --serve-app) for Harnest by Fused.
 - [`app_description.go`](../../sdk/go/harnest/app_description.go): describe.app support: the language-neutral AppDescription shared by --emit-ir, --serve-units, and the in-process unit runner for Harnest by Fused.
+- [`bindings.go`](../../sdk/go/harnest/bindings.go): Registers portable application services as private Go units.
 - [`bridge.go`](../../sdk/go/harnest/bridge.go): Local HTTP runtime bridge handlers (--serve-app) for tools, hooks, model streaming, skills, telemetry, sandboxes, and custom routes.
 - [`bridge_stores.go`](../../sdk/go/harnest/bridge_stores.go): HTTP bridge endpoints for CustomStore, SessionStore, AssetStore, MemoryStore, and DurabilityStore in --serve-app.
 - [`decide.go`](../../sdk/go/harnest/decide.go): Asks the project's decision model from any hook or tool.
@@ -616,6 +622,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`codebase_map.py`](../../scripts/codebase_map.py): Generate docs/codebase/files.md, the one-line map of every Harnest source file.
 - [`finalize_release_changelog.py`](../../scripts/finalize_release_changelog.py): Fold authored Unreleased notes into a Release Please version section.
 - [`package_windows_release.py`](../../scripts/package_windows_release.py): Build MSI assets from checksum-verified Windows binaries in an existing release.
+- [`sdk_contract.py`](../../scripts/sdk_contract.py): Generate portable agent, model and service options from the canonical IR schema.
 - [`smoke_windows_installer.py`](../../scripts/smoke_windows_installer.py): Exercise MSI install, repair, upgrade, rollback, and uninstall on a disposable Windows runner.
 
 ### sdk/python/unit/
@@ -627,4 +634,5 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`describe.py`](../../sdk/python/unit/describe.py): Static AST inspector describing Fused Python units under tools/, tasks/, cron/, and lifecycle/.
 - [`features.py`](../../sdk/python/unit/features.py): Lifecycle features for Python projects: memory, compaction, online evals and learning skills from workflows.
 - [`loader.py`](../../sdk/python/unit/loader.py): Load Fused Python units from module:symbol targets, unit modules, or tools/*.py directories.
+- [`portable.py`](../../sdk/python/unit/portable.py): Portable SDK types generated by scripts/sdk_contract.py from agent-ir.schema.json.
 - [`protocol.py`](../../sdk/python/unit/protocol.py): Fused compiled-unit protocol v1 NDJSON loop, schema validation, deadlines, and reverse calls.

@@ -1124,13 +1124,9 @@ type pythonUnitDescribeEnvelope struct {
 
 // pythonUnitDescriptor represents one AST-discovered unit entry from the embedded Python unit SDK.
 type pythonUnitDescriptor struct {
-	Name        string         `json:"name"`
-	Kind        string         `json:"kind"`
-	Description string         `json:"description"`
-	InputSchema map[string]any `json:"input_schema"`
-	Decorators  []string       `json:"decorators"`
-	File        string         `json:"file"`
-	Options     map[string]any `json:"options"`
+	UnitDescriptor
+	Decorators []string `json:"decorators"`
+	File       string   `json:"file"`
 }
 
 // inspectPythonUnitsSubprocess extracts the embedded stdlib-only Python unit SDK and runs `python -m unit describe <dir>`.
@@ -1228,72 +1224,18 @@ func insertDescribedPythonUnit(out *InspectedPythonUnits, u pythonUnitDescriptor
 	mod := pythonModuleFromFile(file)
 	sym := u.Name
 	rt := ToolRuntimeSpec{Kind: "python_unit", Module: &mod, Symbol: &sym, Entrypoint: &file}
-	var desc *string
-	// Preserve non-empty descriptions as pointers to match agentir JSON omitempty semantics.
-	if strings.TrimSpace(u.Description) != "" {
-		d := u.Description
-		desc = &d
-	}
+	// Static Python discovery follows the same lowering rules as live unit descriptions.
 	switch u.Kind {
 	case "tool":
-		out.Tools[u.Name] = ToolSpec{
-			Name:        u.Name,
-			Description: desc,
-			InputSchema: u.InputSchema,
-			Runtime:     rt,
-			Options:     mapDescribedToolOptions(u.Options),
-		}
+		out.Tools[u.Name] = ToolSpec{Name: u.Name, Description: u.description(), InputSchema: u.InputSchema,
+			OutputSchema: u.OutputSchema, Runtime: rt, Options: u.ToolOptions(0)}
 	case "task":
-		out.Tasks[u.Name] = TaskSpec{
-			Name:           u.Name,
-			Description:    desc,
-			InputSchema:    u.InputSchema,
-			Runtime:        rt,
-			Queue:          optString(u.Options, "queue"),
-			MaxRetries:     optInt(u.Options, "max_retries"),
-			Durable:        optBool(u.Options, "durable"),
-			TimeoutSeconds: optInt(u.Options, "timeout_seconds"),
-		}
+		out.Tasks[u.Name] = u.TaskSpec(rt, 0)
 	case "cron":
-		out.Crons[u.Name] = CronSpec{
-			Name:        u.Name,
-			Description: desc,
-			Schedule:    optString(u.Options, "schedule"),
-			Dynamic:     optBool(u.Options, "dynamic"), AgentManaged: optBool(u.Options, "agent_managed"),
-			Runtime:        &rt,
-			Queue:          optString(u.Options, "queue"),
-			MaxRetries:     optInt(u.Options, "max_retries"),
-			Durable:        optBool(u.Options, "durable"),
-			TimeoutSeconds: optInt(u.Options, "timeout_seconds"),
-		}
+		out.Crons[u.Name] = u.CronSpec(rt, 0)
 	case "hook":
-		out.Hooks[u.Name] = HookUnitSpec{
-			Name:           u.Name,
-			Description:    desc,
-			Runtime:        rt,
-			TimeoutSeconds: optInt(u.Options, "timeout_seconds"),
-		}
+		out.Hooks[u.Name] = HookUnitSpec{Name: u.Name, Description: u.description(), Runtime: rt, TimeoutSeconds: u.timeout(0)}
 	}
-}
-
-// mapDescribedToolOptions converts optional unit descriptor metadata into agentir ToolOptionsSpec.
-func mapDescribedToolOptions(opts map[string]any) *ToolOptionsSpec {
-	if len(opts) == 0 {
-		return nil
-	}
-	out := &ToolOptionsSpec{
-		Durable:        optBool(opts, "durable"),
-		TimeoutSeconds: optInt(opts, "timeout_seconds"),
-	}
-	// Preserve approval prompt string when statically declared on the decorator.
-	if prompt := optString(opts, "approval"); prompt != "" {
-		out.Approval = StringApproval(prompt)
-	}
-	// Preserve explicit denial policy when declared on the decorator.
-	if onDeny := optString(opts, "on_deny"); onDeny != "" {
-		out.OnDeny = &onDeny
-	}
-	return out
 }
 
 // pythonModuleFromFile converts a relative Python unit path (e.g. tools/foo.py) into a dotted module name.
@@ -1301,28 +1243,6 @@ func pythonModuleFromFile(relFile string) string {
 	trimmed := strings.TrimSuffix(filepath.ToSlash(strings.TrimSpace(relFile)), ".py")
 	trimmed = strings.TrimSuffix(trimmed, "/__init__")
 	return strings.ReplaceAll(trimmed, "/", ".")
-}
-
-// optString returns a non-empty string field from an untyped options map.
-func optString(opts map[string]any, key string) string {
-	val, _ := opts[key].(string)
-	return val
-}
-
-// optBool returns a boolean field from an untyped options map.
-func optBool(opts map[string]any, key string) bool {
-	val, _ := opts[key].(bool)
-	return val
-}
-
-// optInt converts a JSON-decoded float64 numeric option into an int pointer when present.
-func optInt(opts map[string]any, key string) *int {
-	raw, ok := opts[key].(float64)
-	if !ok {
-		return nil
-	}
-	v := int(raw)
-	return &v
 }
 
 // resolvePythonExecutable selects HARNEST_PYTHON, local .venv Python, or a supported Python on PATH.

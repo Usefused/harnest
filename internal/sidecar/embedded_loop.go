@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"harnest.dev/harnest/cmd/harnest-agent/goappbridge"
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime"
 	"harnest.dev/harnest/internal/goruntime/contract"
@@ -26,6 +27,10 @@ func (s *Server) handleLoopOp(ctx context.Context, env Envelope) (any, *RPCError
 		return wrapRPCResult(s.handleLoopRun(ctx, env.ID, env.Params))
 	case "loop.resume":
 		return wrapRPCResult(s.handleLoopResume(ctx, env.ID, env.Params))
+	case "loop.close":
+		// Drain background jobs and callbacks before the host closes the reverse channel.
+		s.replaceLoopRuntime(nil, "")
+		return map[string]any{"ok": true}, nil, false
 	case "loop.cancel":
 		return wrapRPCResult(s.handleLoopCancel(env.Params))
 	case "loop.host_call":
@@ -63,8 +68,10 @@ func (s *Server) handleLoopInit(ctx context.Context, raw json.RawMessage) (Hello
 		return HelloResult{}, err
 	}
 	rt, err := goruntime.BuildFull(ctx, doc, stageDir, goruntime.BuildOptions{
-		NativeGoTools: hostTools,
-		HookUnits:     hostHooks,
+		NativeGoTools:    hostTools,
+		BindProvider:     goappbridge.BindProvider,
+		EmbeddedIdentity: true,
+		HookUnits:        hostHooks,
 	})
 	if err != nil {
 		_ = os.RemoveAll(stageDir)
@@ -76,11 +83,17 @@ func (s *Server) handleLoopInit(ctx context.Context, raw json.RawMessage) (Hello
 
 // replaceLoopRuntime swaps the active embedded loop runtime and releases any prior runtime instance.
 func (s *Server) replaceLoopRuntime(rt *goruntime.WiredRuntime, stageDir string) {
+	s.loopChange.Lock()
+	defer s.loopChange.Unlock()
 	s.mu.Lock()
 	prevRT, prevDir := s.loopRuntime, s.loopStageDir
-	s.loopRuntime, s.loopStageDir = rt, stageDir
+	// Stop new invocations but keep host calls available to draining jobs.
+	s.loopRuntime, s.loopStageDir, s.draining = nil, "", prevRT
 	s.mu.Unlock()
 	closeRuntimeAndDir(prevRT, prevDir)
+	s.mu.Lock()
+	s.loopRuntime, s.loopStageDir, s.draining = rt, stageDir, nil
+	s.mu.Unlock()
 }
 
 // buildEmbeddedLoopDoc converts a describe.app payload and host UnitDescriptors into an IR Document and reverse-call executors.
@@ -88,12 +101,15 @@ func buildEmbeddedLoopDoc(
 	req LoopInitRequest,
 	srv *Server,
 ) (*agentir.Document, map[string]contract.ToolExecutor, map[string]contract.HookExecutor, error) {
-	var doc agentir.Document
-	if len(strings.TrimSpace(string(req.App))) > 0 {
-		if err := json.Unmarshal(req.App, &doc); err != nil {
-			return nil, nil, nil, fmt.Errorf("decode loop.init app IR: %w", err)
-		}
+	var caps goappbridge.Capabilities
+	parsed, err := agentir.DecodeApp(req.App, &caps)
+	// Refuse fields that the folder compiler would also reject.
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("decode loop.init app IR: %w", err)
 	}
+	doc := *parsed
+	// Host declarations enable the associated runtime services before validation.
+	caps.EnableServices(&doc)
 	// Default required top-level IR metadata when host describe.app omits boilerplate fields.
 	if strings.TrimSpace(doc.APIVersion) == "" {
 		doc.APIVersion = agentir.APIVersion
@@ -105,10 +121,7 @@ func buildEmbeddedLoopDoc(
 		doc.Runtime.Python.Packaging = "none"
 	}
 	// Strip placeholder unit maps so descriptors bind cleanly to reverse-call executors.
-	doc.Tools = nil
-	doc.Tasks = nil
-	doc.Crons = nil
-	doc.Hooks = nil
+	doc.PrepareForUnits()
 	hostTools := make(map[string]contract.ToolExecutor)
 	hostHooks := make(map[string]contract.HookExecutor)
 	registerEmbeddedUnits(&doc, req.Units, srv, hostTools, hostHooks)
@@ -138,6 +151,11 @@ func registerEmbeddedUnits(
 			hostTools[desc.Name] = &reverseUnitTool{srv: srv, mux: srv.mux, name: desc.Name, kind: "cron"}
 		case "hook":
 			registerEmbeddedHook(doc, desc, rtSpec)
+			// Steps and providers return arbitrary JSON, unlike phase listeners that return HookResponse.
+			if doc.IsPrivateCallback(desc.Name) {
+				hostTools[desc.Name] = &reverseUnitTool{srv: srv, mux: srv.mux, name: desc.Name, kind: "hook"}
+				continue
+			}
 			hostHooks[desc.Name] = &reverseUnitHook{mux: srv.mux, name: desc.Name}
 		default:
 			registerEmbeddedTool(doc, desc, rtSpec)
@@ -152,52 +170,14 @@ func registerEmbeddedTool(doc *agentir.Document, desc procunit.UnitDescriptor, r
 		doc.Tools = make(map[string]agentir.ToolSpec)
 	}
 	spec := agentir.ToolSpec{
-		Name:        desc.Name,
-		Description: optionalStrPtr(desc.Description),
-		InputSchema: desc.InputSchema,
-		Options:     embeddedToolOptions(desc),
-		Runtime:     rt,
+		Name:         desc.Name,
+		Description:  optionalStrPtr(desc.Description),
+		InputSchema:  desc.InputSchema,
+		OutputSchema: desc.OutputSchema,
+		Options:      desc.ToolOptions(0),
+		Runtime:      rt,
 	}
 	doc.Tools[desc.Name] = spec
-}
-
-// embeddedToolOptions maps descriptor option keys into IR ToolOptionsSpec fields.
-func embeddedToolOptions(desc procunit.UnitDescriptor) *agentir.ToolOptionsSpec {
-	approval := desc.OptionString("approval")
-	onDeny := desc.OptionString("on_deny")
-	permission := desc.OptionString("permission")
-	clientTool := desc.OptionBool("client_tool")
-	privateInput := desc.OptionBool("private_input")
-	durable := desc.OptionBool("durable")
-	timeout := desc.OptionInt("timeout_seconds")
-	// Omit options completely when the tool declared no policy or runtime modifiers.
-	if !hasEmbeddedToolOptions(approval, onDeny, permission, clientTool, privateInput, durable, timeout) {
-		return nil
-	}
-	opts := &agentir.ToolOptionsSpec{Durable: durable, ClientTool: clientTool, PrivateInput: privateInput}
-	applyEmbeddedToolStrings(opts, approval, onDeny, permission)
-	if timeout > 0 {
-		opts.TimeoutSeconds = &timeout
-	}
-	return opts
-}
-
-// hasEmbeddedToolOptions reports whether any descriptor modifier should be serialized onto ToolOptionsSpec.
-func hasEmbeddedToolOptions(approval, onDeny, permission string, clientTool, privateInput, durable bool, timeout int) bool {
-	return approval != "" || onDeny != "" || permission != "" || clientTool || privateInput || durable || timeout > 0
-}
-
-// applyEmbeddedToolStrings copies non-empty approval, onDeny, and permission strings onto opts.
-func applyEmbeddedToolStrings(opts *agentir.ToolOptionsSpec, approval, onDeny, permission string) {
-	if approval != "" {
-		opts.Approval = agentir.StringApproval(approval)
-	}
-	if onDeny != "" {
-		opts.OnDeny = &onDeny
-	}
-	if permission != "" {
-		opts.Permission = &permission
-	}
 }
 
 // registerEmbeddedTask adds one host-owned task descriptor to doc.Tasks.
@@ -205,18 +185,7 @@ func registerEmbeddedTask(doc *agentir.Document, desc procunit.UnitDescriptor, r
 	if doc.Tasks == nil {
 		doc.Tasks = make(map[string]agentir.TaskSpec)
 	}
-	spec := agentir.TaskSpec{
-		Name:        desc.Name,
-		Description: optionalStrPtr(desc.Description),
-		InputSchema: desc.InputSchema,
-		Queue:       desc.OptionString("queue"),
-		Durable:     desc.OptionBool("durable"),
-		Runtime:     rt,
-	}
-	if timeout := desc.OptionInt("timeout_seconds"); timeout > 0 {
-		spec.TimeoutSeconds = &timeout
-	}
-	doc.Tasks[desc.Name] = spec
+	doc.Tasks[desc.Name] = desc.TaskSpec(rt, 0)
 }
 
 // registerEmbeddedCron adds one host-owned cron descriptor to doc.Crons.
@@ -224,18 +193,7 @@ func registerEmbeddedCron(doc *agentir.Document, desc procunit.UnitDescriptor, r
 	if doc.Crons == nil {
 		doc.Crons = make(map[string]agentir.CronSpec)
 	}
-	spec := agentir.CronSpec{
-		Name:        desc.Name,
-		Description: optionalStrPtr(desc.Description),
-		Schedule:    desc.OptionString("schedule"),
-		Queue:       desc.OptionString("queue"),
-		Durable:     desc.OptionBool("durable"),
-		Runtime:     &rt,
-	}
-	if timeout := desc.OptionInt("timeout_seconds"); timeout > 0 {
-		spec.TimeoutSeconds = &timeout
-	}
-	doc.Crons[desc.Name] = spec
+	doc.Crons[desc.Name] = desc.CronSpec(rt, 0)
 }
 
 // registerEmbeddedHook adds one host-owned lifecycle hook descriptor to doc.Hooks.
@@ -285,6 +243,8 @@ func (s *Server) handleLoopRun(ctx context.Context, reqID string, raw json.RawMe
 		RunID:     runID,
 		SessionID: req.SessionID,
 		Input:     req.Input,
+		State:     req.State,
+		Metadata:  req.Metadata,
 		Principal: req.Principal,
 	}, emit)
 }
@@ -381,9 +341,15 @@ func (s *Server) handleLoopHostCall(ctx context.Context, raw json.RawMessage) (L
 	if err := decodeParams(raw, &req); err != nil {
 		return LoopHostCallReply{}, err
 	}
-	rt, err := s.requireLoopRuntime()
-	if err != nil {
-		return LoopHostCallReply{}, err
+	s.mu.Lock()
+	rt := s.loopRuntime
+	// An in-flight lifecycle callback may still use its host during shutdown.
+	if rt == nil {
+		rt = s.draining
+	}
+	s.mu.Unlock()
+	if rt == nil {
+		return LoopHostCallReply{}, fmt.Errorf("embedded loop not initialized; call loop.init first")
 	}
 	active := s.resolveActiveCall(req)
 	out, errKind, errMsg := hostops.Dispatch(ctx, rt.Callbacks, active, nil, req.Op, req.Args)
@@ -413,17 +379,21 @@ func (s *Server) resolveActiveCall(req LoopHostCallRequest) contract.ToolCallReq
 	}
 }
 
-// trackToolCall records an active reverse tool call for correlated loop.host_call lookups until the call returns.
-func (s *Server) trackToolCall(call contract.ToolCallRequest) func() {
-	key := strings.TrimSpace(call.CallID)
-	// Skip tracking when the runtime omitted a call identifier.
-	if s == nil || key == "" {
-		return func() {}
+// trackToolCall assigns a private correlation ID without changing the application's tool call ID.
+func (s *Server) trackToolCall(call contract.ToolCallRequest) (map[string]any, func()) {
+	meta := buildReverseToolContext(call)
+	// Offline reverse-call tests do not install a server.
+	if s == nil {
+		return meta, func() {}
 	}
 	s.mu.Lock()
+	s.callSequence++
+	key := fmt.Sprintf("host_%d", s.callSequence)
 	s.activeCalls[key] = call
 	s.mu.Unlock()
-	return func() {
+	meta["host_call_id"] = key
+	// Never let one concurrent call release another call's identity.
+	return meta, func() {
 		s.mu.Lock()
 		delete(s.activeCalls, key)
 		s.mu.Unlock()
@@ -443,14 +413,14 @@ type reverseUnitTool struct {
 
 // Execute sends unit.invoke back to the host process and maps output, effects, errors, or suspension.
 func (t *reverseUnitTool) Execute(ctx context.Context, call contract.ToolCallRequest) (contract.ToolCallResult, error) {
-	cleanup := t.srv.trackToolCall(call)
+	meta, cleanup := t.srv.trackToolCall(call)
 	defer cleanup()
 	reply, err := t.mux.Call(ctx, ReverseCall{
 		Op:      "unit.invoke",
 		Unit:    t.name,
 		Kind:    t.kind,
 		Input:   call.Input,
-		Context: buildReverseToolContext(call),
+		Context: meta,
 	})
 	if err != nil {
 		return contract.ToolCallResult{}, err
@@ -460,7 +430,7 @@ func (t *reverseUnitTool) Execute(ctx context.Context, call contract.ToolCallReq
 
 // Resume sends unit.resume back to the host process with the approval decision and opaque suspension state.
 func (t *reverseUnitTool) Resume(ctx context.Context, call contract.ToolCallRequest, approved bool, reason string, state map[string]any) (contract.ToolCallResult, error) {
-	cleanup := t.srv.trackToolCall(call)
+	meta, cleanup := t.srv.trackToolCall(call)
 	defer cleanup()
 	reply, err := t.mux.Call(ctx, ReverseCall{
 		Op:   "unit.resume",
@@ -471,7 +441,7 @@ func (t *reverseUnitTool) Resume(ctx context.Context, call contract.ToolCallRequ
 			"reason":   reason,
 			"state":    state,
 		},
-		Context: buildReverseToolContext(call),
+		Context: meta,
 	})
 	if err != nil {
 		return contract.ToolCallResult{}, err
@@ -485,6 +455,7 @@ func buildReverseToolContext(call contract.ToolCallRequest) map[string]any {
 		"run_id":     call.InvocationID,
 		"call_id":    call.CallID,
 		"session_id": call.SessionID,
+		"principal":  call.Principal.UserID,
 	}
 }
 
@@ -542,7 +513,7 @@ func (h *reverseUnitHook) RunPhase(ctx context.Context, req contract.HookRequest
 			"phase":      req.Phase,
 			"run_id":     req.InvocationID,
 			"call_id":    req.CallID,
-			"session_id": req.SessionID,
+			"session_id": req.SessionID, "principal": req.Principal.UserID,
 		},
 	})
 	if err != nil {

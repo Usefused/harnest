@@ -122,6 +122,9 @@ type ModelContentPart struct {
 
 // ModelMessage represents one canonical conversation turn item sent to a model.
 type ModelMessage struct {
+	IsError    bool               `json:"is_error,omitempty"`
+	RunID      string             `json:"run_id,omitempty"`
+	Scheduled  bool               `json:"scheduled,omitempty"`
 	Role       string             `json:"role"`
 	Name       string             `json:"name,omitempty"`
 	ToolCallID string             `json:"tool_call_id,omitempty"`

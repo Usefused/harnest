@@ -1,6 +1,6 @@
 // Compile-time checks for index.d.ts. Run: npx -p typescript@5 tsc -p test
 // Lines marked @ts-expect-error must fail to type-check; the rest must pass.
-import { cron, HostError, s, task, tool, type Infer, type Resumption, type SandboxResult } from "../index.js";
+import { agent, registerProvider, configureApp, cron, HostError, s, task, tool, type Infer, type Resumption, type SandboxResult } from "../index.js";
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 const assert = <T extends true>(_: T) => {};
@@ -139,3 +139,26 @@ registerMemory({
     return keep && type === "a" ? found : { fields: {} };
   },
 });
+
+// Schema-generated settings and typed streaming providers are part of the public SDK.
+agent({
+  name: "review", history: "turn", maxTokens: 500, maxToolConcurrency: 2,
+  model: model({ providerPackage: "fixture", topP: 0.7, retry: { maxAttempts: 2 } }),
+  tokenPolicy: { enforce: false, onExceed: "warn" }, outputPolicy: { toolActivity: false },
+});
+registerProvider("modelProvider", "fixture", async (ctx, request) => {
+  await ctx.modelDelta(request.operation);
+  return { text: "answer" };
+});
+// @ts-expect-error providers cannot silently fall back on an unknown kind
+registerProvider("unsupported", "fixture", () => null);
+// @ts-expect-error onExceed must be one of the IR modes
+agent({ name: "review", tokenPolicy: { onExceed: "ignore" } });
+
+configureApp({
+  runtime: { outputPolicy: { thinking: false }, protectedStateKeys: ["owner"], feedbackConfig: { enabled: false, ttlSeconds: 25 } },
+  crons: { reminder: { dynamic: true, agentManaged: true, agentTurn: true, maxRetries: 0 } },
+});
+cron({ description: "Dynamic", dynamic: true, agentManaged: true, maxRetries: 0, run: () => null });
+// @ts-expect-error agent-managed dynamic jobs cannot provide a fixed schedule
+cron({ description: "Invalid", schedule: "0 0 * * *", dynamic: true, run: () => null });

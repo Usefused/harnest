@@ -183,6 +183,8 @@ export class Ctx {
         this.#deadline.resume();
       }
     };
+    // The host accepts deltas only while this provider is serving a model call.
+    this.modelDelta = (text, type = "text.delta") => call("model.delta", { text, type });
     this.tools = Object.freeze({ call: (name, input = {}) => call("tool.call", { name, input }) });
     this.sandboxes = new Proxy({}, {
       get: (_, name) =>
@@ -275,7 +277,8 @@ async function describeApp(registry, id, provider) {
   }
 }
 
-function describe(registry, id) {
+/** Validate and serialize the same units for compiled workers and embedded hosts. */
+export function describe(registry, id) {
   const units = [];
   const problems = [];
   for (const [name, definition] of [...registry.entries()].sort(([a], [b]) => (a < b ? -1 : 1))) {
@@ -286,11 +289,13 @@ function describe(registry, id) {
   return { v: PROTOCOL_VERSION, id, describe: { units } };
 }
 
+/** Describe registered units identically for workers and embedded hosts. */
 function descriptor(name, definition) {
   return {
     name,
     kind: definition.kind,
     description: definition.description ?? "",
+    ...(definition.outputSchema ? { output_schema: definition.outputSchema } : {}),
     input_schema: definition.input ?? { type: "object", properties: {} },
     resumable: typeof definition.onResume === "function",
     options: options(definition),
@@ -310,7 +315,13 @@ function options(definition) {
   }
   values.queue = definition.queue;
   values.max_retries = definition.maxRetries;
-  if (definition.kind === "cron") values.schedule = definition.schedule;
+  // Keep dynamic opt-in separate from fixed schedules.
+  if (definition.kind === "cron" && definition.dynamic === true) {
+    values.dynamic = true;
+    values.agent_managed = definition.agentManaged === true;
+  } else if (definition.kind === "cron") {
+    values.schedule = definition.schedule;
+  }
   return values;
 }
 
@@ -320,6 +331,8 @@ function toolOptions(definition, values) {
   if (definition.clientTool) values.client_tool = true;
   if (definition.permission) values.permission = definition.permission;
   if (definition.privateInput) values.private_input = true;
+  // The runtime controls the substituted response for private inputs.
+  if (definition.privateInputResponse) values.private_input_response = definition.privateInputResponse;
   if (definition.approvalTimeoutSeconds > 0) values.approval_timeout_seconds = definition.approvalTimeoutSeconds;
   if (definition.clientToolTimeoutSeconds > 0) values.client_tool_timeout_seconds = definition.clientToolTimeoutSeconds;
   if (definition.approval) {

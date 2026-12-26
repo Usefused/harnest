@@ -236,6 +236,18 @@ func buildHTTPToolExecutorWithChecker(spec agentir.ToolSpec, hc *http.Client, ur
 	return &httpToolExecutor{url: expanded, hc: hc, urlChecker: urlChecker}, nil
 }
 
+// applyAppPolicies supplies SDK defaults while retaining explicit host overrides and protected keys.
+func applyAppPolicies(opts *BuildOptions, spec agentir.RuntimeSpec) {
+	opts.ProtectedStateKeys = append(opts.ProtectedStateKeys, spec.ProtectedStateKeys...)
+	// An embedding application can supply its own visibility and feedback configuration.
+	if opts.OutputPolicy == nil {
+		opts.OutputPolicy = resolveOutputPolicy(nil, spec.OutputPolicy)
+	}
+	if f := spec.FeedbackConfig; f != nil && opts.FeedbackConfig == nil {
+		opts.FeedbackConfig = &contract.FeedbackConfig{Enabled: f.Enabled, TTLSeconds: f.TTLSeconds, Playground: f.Playground, Store: f.Store, RetentionDays: f.RetentionDays, Prompt: f.Prompt, Form: f.Form}
+	}
+}
+
 // resolveOutputPolicy merges per-agent OutputPolicySpec overrides onto the global BuildOptions policy.
 func resolveOutputPolicy(global *contract.OutputPolicy, spec *agentir.OutputPolicySpec) *contract.OutputPolicy {
 	// Keep the caller's global policy verbatim when the agent declares no override.

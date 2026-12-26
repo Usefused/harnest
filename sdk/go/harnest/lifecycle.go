@@ -622,6 +622,7 @@ type registeredFactory struct {
 
 // Registry stores authored tools, tasks, crons, models, extensions, lifecycle hooks, and runtime providers.
 type Registry struct {
+	appConfig                *AppConfig
 	mu                       sync.RWMutex
 	hooks                    map[string][]registeredHook
 	factories                map[string][]registeredFactory
@@ -807,6 +808,7 @@ func (r *Registry) registerAgentResources(agent *Agent) {
 		return
 	}
 	cfg := agent.Config()
+	r.bindTokenCallbacks(cfg.Name, cfg.TokenPolicy)
 	// Register the agent's model so any custom ModelLifecycle is discoverable by --serve-app.
 	if cfg.Model != nil {
 		r.RegisterModel(cfg.Model)

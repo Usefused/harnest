@@ -31,6 +31,9 @@ func dispatchAdditiveOp(
 		return dispatchExtResourceOp(ctx, cb, op, args)
 	case "skill.record_outcome", "skill.propose":
 		return dispatchExtSkillLearningOp(ctx, cb, op, args)
+	case "model.delta":
+		// The emitter belongs to the active model invocation, never a caller-supplied ID.
+		return dispatchModelDelta(active, args)
 	case "decision.evaluate":
 		return dispatchDecisionEvaluateOp(ctx, cb, args)
 	case "step.run":
@@ -346,4 +349,20 @@ func decodeViaJSON(raw any, target any) bool {
 		return false
 	}
 	return json.Unmarshal(encoded, target) == nil
+}
+
+// dispatchModelDelta forwards only model text and reasoning within a provider call.
+func dispatchModelDelta(active contract.ToolCallRequest, args map[string]any) (any, string, string) {
+	// Ordinary units may not impersonate the model.
+	if active.ModelEmit == nil {
+		return nil, "denied", "model.delta requires a model provider"
+	}
+	kind, _ := args["type"].(string)
+	text, ok := args["text"].(string)
+	// Keep provider callbacks away from lifecycle and terminal events.
+	if !ok || (kind != "text.delta" && kind != "reasoning.delta") {
+		return nil, "error", "invalid model delta"
+	}
+	active.ModelEmit(contract.StreamEvent{Type: kind, Data: map[string]any{"text": text}})
+	return nil, "", ""
 }

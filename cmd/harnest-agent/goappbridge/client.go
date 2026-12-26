@@ -36,6 +36,8 @@ const (
 
 // Bridge manages a running `agent-app --serve-app` child process and its authenticated loopback HTTP client.
 type Bridge struct {
+	modelCalls   sync.Map
+	provider     *unitProvider
 	baseURL      string
 	token        string
 	httpClient   *http.Client
@@ -79,6 +81,7 @@ func BuildRuntime(
 	if err != nil {
 		return nil, err
 	}
+	opts.BindProvider = BindProvider
 	rt, err := goruntime.BuildFull(ctx, doc, artifactDir, opts)
 	// Shut down the spawned agent-app process immediately if goruntime assembly fails before taking ownership.
 	if err != nil {
@@ -399,6 +402,10 @@ func (b *Bridge) populateRoutesAndResources(caps Capabilities, opts *goruntime.B
 
 // postJSON sends an authenticated JSON POST request to path on the agent-app loopback bridge and decodes target.
 func (b *Bridge) postJSON(ctx context.Context, path string, body any, target any) error {
+	// Portable implementations use exactly the same request and result shapes as Go.
+	if b.provider != nil {
+		return b.provider.invoke(ctx, path, body, target, nil)
+	}
 	payload, err := json.Marshal(body)
 	// Fail fast if request payload serialization fails.
 	if err != nil {

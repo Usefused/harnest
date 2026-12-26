@@ -18,9 +18,13 @@ type CompactionConfig struct {
 
 // SkillSelector configures dynamic progressive-disclosure skill filtering before model calls.
 type SkillSelector struct {
-	Mode      string   `json:"mode,omitempty"`
-	MaxSkills int      `json:"maxSkills,omitempty"`
-	Threshold *float64 `json:"threshold,omitempty"`
+	Instructions   string   `json:"instructions,omitempty"`
+	TimeoutSeconds int      `json:"timeoutSeconds,omitempty"`
+	Fallback       string   `json:"fallback,omitempty"`
+	MaxCandidates  int      `json:"maxCandidates,omitempty"`
+	Mode           string   `json:"mode,omitempty"`
+	MaxSkills      int      `json:"maxSkills,omitempty"`
+	Threshold      *float64 `json:"threshold,omitempty"`
 }
 
 // DecisionSkillSelector builds a decision-backed skill selector capped at maxSkills per turn.
@@ -57,6 +61,12 @@ func (s *SkillSelector) WithThreshold(threshold float64) *SkillSelector {
 	return s
 }
 
+// HookRef selects a registered hook unit and controls its order within a phase.
+type HookRef struct {
+	Unit  string `json:"unit"`
+	Order int    `json:"order,omitempty"`
+}
+
 // AgentConfig declares a Harnest agent's identity, instructions, model, tools, skills, and loop bounds.
 type AgentConfig struct {
 	Name               string
@@ -68,6 +78,7 @@ type AgentConfig struct {
 	InputSchema        map[string]any
 	OutputSchema       map[string]any
 	OutputKey          string
+	Hooks              map[string][]HookRef
 	Tools              []*ToolDef
 	MCP                []*MCPServer
 	Skills             []string

@@ -6,10 +6,8 @@ import (
 	"sort"
 	"strings"
 
-	"harnest.dev/harnest/cmd/harnest-agent/goappbridge"
 	"harnest.dev/harnest/engine"
 	"harnest.dev/harnest/internal/agentir"
-	"harnest.dev/harnest/internal/goruntime/contract"
 )
 
 // mergeEmittedGoAppManifest merges manifest.IR with discovered bundle folder assets and capability runtime flags.
@@ -35,12 +33,15 @@ func mergeEmittedGoAppManifest(
 		doc = mergeDeclarativeResourcesIntoGoDoc(bundle, &manifest.IR, declDoc)
 	}
 	attachScopedFolderToolsToIR(doc, folderUnits)
-	applyGoAppCapabilityRuntimeFlags(doc, manifest.Capabilities)
+	manifest.Capabilities.EnableServices(doc)
 	return doc, nil
 }
 
 // mergeGoResourcesIntoDeclarativeDoc overlays code-first tools, tasks, crons, sandboxes, MCP servers, models, subagents, and runtime settings onto declDoc.
 func mergeGoResourcesIntoDeclarativeDoc(declDoc, appDoc *agentir.Document) *agentir.Document {
+	copyAbsentMapEntries(&declDoc.RemoteAgents, appDoc.RemoteAgents)
+	copyAbsentMapEntries(&declDoc.DataModels, appDoc.DataModels)
+	copyAbsentMapEntries(&declDoc.Skills, appDoc.Skills)
 	copyAbsentMapEntries(&declDoc.Models, appDoc.Models)
 	copyAbsentMapEntries(&declDoc.Agents, appDoc.Agents)
 	copyAbsentMapEntries(&declDoc.Tools, appDoc.Tools)
@@ -71,6 +72,7 @@ func mergeDeclarativeResourcesIntoGoDoc(
 	if declDoc.Runtime.Python.Required {
 		appDoc.Runtime.Python = declDoc.Runtime.Python
 	}
+	copyAbsentMapEntries(&appDoc.RemoteAgents, declDoc.RemoteAgents)
 	copyAbsentMapEntries(&appDoc.DataModels, declDoc.DataModels)
 	copyAbsentMapEntries(&appDoc.Sandboxes, declDoc.Sandboxes)
 	copyAbsentMapEntries(&appDoc.Hooks, declDoc.Hooks)
@@ -273,30 +275,6 @@ func attachGoExtensionContributions(doc *agentir.Document, rootID string, exts m
 		root.Subagents = appendUniqueStrings(root.Subagents, filterSelfAgent(rootID, filterExistingKeys(doc.Agents, ext.Contributes["subagents"]))...)
 	}
 	doc.Agents[rootID] = root
-}
-
-// applyGoAppCapabilityRuntimeFlags enables feedback, onlineEval, and telemetry runtime flags required by Go App hooks/exporters.
-func applyGoAppCapabilityRuntimeFlags(doc *agentir.Document, caps goappbridge.Capabilities) {
-	// Enable feedback routes when Go code configured feedback or registered feedback lifecycle hooks.
-	if (caps.FeedbackConfig != nil && caps.FeedbackConfig.Enabled) || hasAnyFeedbackPhase(caps.Phases) {
-		doc.Runtime.Server.Feedback = true
-	}
-	// Enable online evaluation capture when Go code registered an OnlineEval scorer hook.
-	if slices.Contains(caps.Phases, contract.PhaseOnlineEval) {
-		doc.Runtime.Server.OnlineEval = true
-	}
-	// Enable telemetry recording when Go code registered a custom SpanExporter.
-	if caps.TelemetryExporter {
-		doc.Runtime.Telemetry.Enabled = true
-	}
-}
-
-// hasAnyFeedbackPhase reports whether phases contains any feedback_* lifecycle hook phase.
-func hasAnyFeedbackPhase(phases []string) bool {
-	return slices.Contains(phases, contract.PhaseFeedbackConfigure) ||
-		slices.Contains(phases, contract.PhaseFeedbackBefore) ||
-		slices.Contains(phases, contract.PhaseFeedbackAfter) ||
-		slices.Contains(phases, contract.PhaseFeedbackOnError)
 }
 
 // mergeRuntimeHooksMap appends missing phase hook bindings from src onto dst without duplicating unit refs.

@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -27,7 +26,6 @@ import (
 	"harnest.dev/harnest/internal/goruntime/feedback"
 	"harnest.dev/harnest/internal/goruntime/graph"
 	"harnest.dev/harnest/internal/goruntime/httpserver"
-	"harnest.dev/harnest/internal/goruntime/lifecycle"
 	"harnest.dev/harnest/internal/goruntime/llm"
 	"harnest.dev/harnest/internal/goruntime/loop"
 	"harnest.dev/harnest/internal/goruntime/remotea2a"
@@ -67,6 +65,11 @@ type ToolFactory func(ctx context.Context, id string, spec agentir.ToolSpec, bas
 
 // BuildOptions configures optional host extensions, custom clients, and server hooks for Runtime assembly.
 type BuildOptions struct {
+	// BindProvider installs one resolved private executor before any dependent service starts.
+	BindProvider     func(*BuildOptions, agentir.BindingSpec, string, contract.ToolExecutor) error
+	TokenCallbacks   map[string]*contract.TokenPolicy
+	ModelProviders   map[string]llm.Client
+	EmbeddedIdentity bool
 	// StateDir holds every database and uploaded file whose path is relative. Without it, evaluations, learned skills
 	// and uploads start at the project directory, and the others at the working directory.
 	StateDir string
@@ -189,6 +192,7 @@ func Build(ctx context.Context, doc *agentir.Document, baseDir string, opts Buil
 	if err := doc.Validate(); err != nil {
 		return nil, err
 	}
+	applyAppPolicies(&opts, doc.Runtime)
 	logger := opts.Logger
 	// Discard logs quietly when the caller omits a structured logger.
 	if logger == nil {
@@ -949,10 +953,9 @@ func lookupCronExecutor(execs map[string]contract.ToolExecutor, specs map[string
 
 // initHooks resolves all declared HookUnitSpecs and chains GlobalHooks with entrypoint agent hooks.
 func (r *Runtime) initHooks(ctx context.Context, opts BuildOptions) error {
-	steps := lifecycle.UnitIDs(r.Document)
 	for id, spec := range r.Document.Hooks {
 		// A lifecycle step returns its own result and never runs as a hook.
-		if slices.Contains(steps, id) {
+		if r.Document.IsPrivateCallback(id) {
 			continue
 		}
 		exec, err := r.resolveHookExecutor(ctx, id, spec, opts)
@@ -1094,10 +1097,7 @@ func resolveToolExecutorWithPolicy(
 // initAgents compiles IR AgentSpecs into loop.Agent Runnables including ModelLifecycles and subagent delegation links.
 func (r *Runtime) initAgents(opts BuildOptions) error {
 	r.registerModelLifecycleClosers(opts.ModelLifecycles)
-	llmClient := opts.LLMClient
-	if llmClient == nil {
-		llmClient = llm.NewHTTPClient(wrapHTTPClientWithURLPolicy(opts.HTTPClient, r.outboundURLChecker()))
-	}
+	llmClient := r.modelClient(opts)
 	building := make(map[string]bool)
 	for id := range r.Document.Agents {
 		if _, err := r.buildAgentRecursive(id, llmClient, opts, building); err != nil {
@@ -1171,7 +1171,7 @@ func (r *Runtime) buildAgentRecursive(id string, llmClient llm.Client, opts Buil
 		Hooks:              agentHooks,
 		Telemetry:          r.Telemetry,
 		OutputPolicy:       agentOutPolicy,
-		TokenPolicy:        convertTokenPolicy(spec.TokenPolicy),
+		TokenPolicy:        bindTokenPolicy(spec.TokenPolicy, opts.TokenCallbacks[id]),
 		Skills:             r.Skills,
 		SkillSelector:      r.agentSkillSelector(spec),
 		Tools:              r.agentBindings(id, spec, agentHooks),

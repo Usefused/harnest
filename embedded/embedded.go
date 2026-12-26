@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -46,6 +45,7 @@ type Options struct {
 
 // RunRequest describes one direct in-process invocation against the embedded entrypoint.
 type RunRequest struct {
+	Claims    map[string]any
 	RunID     string
 	SessionID string
 	UserID    string
@@ -56,6 +56,8 @@ type RunRequest struct {
 
 // ResumeRequest describes one continuation against a suspended in-process turn.
 type ResumeRequest struct {
+	Claims         map[string]any
+	State          map[string]any
 	RunID          string
 	SessionID      string
 	UserID         string
@@ -143,7 +145,7 @@ func Start(ctx context.Context, root any, opts Options) (*Runtime, error) {
 			return nil
 		},
 		goruntime.BuildOptions{
-			MaxConcurrency: norm.MaxConcurrency,
+			MaxConcurrency: norm.MaxConcurrency, EmbeddedIdentity: true,
 			MaxBodyBytes:   norm.MaxBodyBytes,
 			RequestTimeout: norm.RequestTimeout,
 			Logger:         norm.Logger,
@@ -224,31 +226,7 @@ func customizeEmbeddedDoc(doc *agentir.Document, caps goappbridge.Capabilities, 
 	if len(opts.ProtectedStatePrefixes) > 0 {
 		doc.Runtime.Server.ProtectedStatePrefixes = append([]string(nil), opts.ProtectedStatePrefixes...)
 	}
-	applyCapabilityFlags(doc, caps)
-}
-
-// applyCapabilityFlags turns on feedback, onlineEval, and telemetry flags when advertised by the Go app.
-func applyCapabilityFlags(doc *agentir.Document, caps goappbridge.Capabilities) {
-	// Enable feedback routes when feedback config or hooks are registered.
-	if (caps.FeedbackConfig != nil && caps.FeedbackConfig.Enabled) || hasFeedbackPhase(caps.Phases) {
-		doc.Runtime.Server.Feedback = true
-	}
-	// Enable online evaluation capture when an OnlineEval hook is registered.
-	if slices.Contains(caps.Phases, contract.PhaseOnlineEval) {
-		doc.Runtime.Server.OnlineEval = true
-	}
-	// Enable telemetry recording when a custom SpanExporter is attached.
-	if caps.TelemetryExporter {
-		doc.Runtime.Telemetry.Enabled = true
-	}
-}
-
-// hasFeedbackPhase reports whether phases includes any feedback lifecycle phase.
-func hasFeedbackPhase(phases []string) bool {
-	return slices.Contains(phases, contract.PhaseFeedbackConfigure) ||
-		slices.Contains(phases, contract.PhaseFeedbackBefore) ||
-		slices.Contains(phases, contract.PhaseFeedbackAfter) ||
-		slices.Contains(phases, contract.PhaseFeedbackOnError)
+	caps.EnableServices(doc)
 }
 
 // Handler returns the wrapped in-process HTTP/SSE handler for the embedded runtime.
@@ -295,7 +273,7 @@ func (r *Runtime) Run(ctx context.Context, req RunRequest, emit func(StreamEvent
 		Input:     req.Input,
 		State:     req.State,
 		Metadata:  req.Metadata,
-		Principal: contract.Principal{UserID: req.UserID},
+		Principal: contract.Principal{UserID: req.UserID, Claims: req.Claims},
 	}, wrapEmitter(emit))
 	if err != nil {
 		return RunResult{}, err
@@ -330,9 +308,10 @@ func (r *Runtime) Resume(ctx context.Context, req ResumeRequest, emit func(Strea
 		RunID:          req.RunID,
 		SessionID:      req.SessionID,
 		ContinuationID: req.ContinuationID,
+		State:          req.State,
 		Reason:         reason,
 		Payload:        payload,
-		Principal:      contract.Principal{UserID: req.UserID},
+		Principal:      contract.Principal{UserID: req.UserID, Claims: req.Claims},
 	}, wrapEmitter(emit))
 	if err != nil {
 		return RunResult{}, err

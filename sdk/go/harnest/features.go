@@ -139,10 +139,12 @@ type IRStepSpec struct {
 
 // lifecycleRegistry holds the features and background models of a Registry.
 type lifecycleRegistry struct {
-	roles    map[string]*Model
-	features map[string]IRFeatureSpec
-	units    map[string]*HookUnitDef
-	problems []error
+	tokenBindings map[string]*TokenPolicy
+	bindings      map[string]IRBindingSpec
+	roles         map[string]*Model
+	features      map[string]IRFeatureSpec
+	units         map[string]*HookUnitDef
+	problems      []error
 }
 
 // featureStep is one configured step. Its unit is set only when the project replaced the builtin.
@@ -316,13 +318,15 @@ func (r *Registry) lifecycleError() error {
 
 // populateLifecycleLocked writes background models and features into the IR. Caller must hold r.mu.
 func (r *Registry) populateLifecycleLocked(doc *IRDocument) {
-	if len(r.lifecycle.roles) == 0 && len(r.lifecycle.features) == 0 {
+	// A provider-only lifecycle file still needs a runtime section.
+	if len(r.lifecycle.roles) == 0 && len(r.lifecycle.features) == 0 && len(r.lifecycle.bindings) == 0 {
 		return
 	}
 	// Lifecycle files without an agent.go have no runtime section yet.
 	if doc.Runtime == nil {
 		doc.Runtime = &IRRuntimeSpec{Python: IRPythonRuntimeSpec{Required: false, Packaging: "none"}}
 	}
+	doc.Runtime.Bindings = r.lifecycle.bindings
 	doc.Runtime.Features = r.lifecycle.features
 	for role, m := range r.lifecycle.roles {
 		if doc.Models == nil {

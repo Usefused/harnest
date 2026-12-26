@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from typing import Any
+from typing import Any, Unpack
+
+from .portable import FIELDS, PortableAgentOptions, PortableModelOptions, ProviderKind, RuntimeOptions
 
 from . import UnitDefinition, hook
 
@@ -57,10 +59,12 @@ class _AppRegistry:
         self.runtime_hooks: dict[str, list[dict[str, Any]]] = {}
         self.features: dict[str, dict[str, Any]] = {}
         self.model_roles: dict[str, Model] = {}
+        self.bindings: dict[str, dict[str, str]] = {}
+        self.resources: dict[str, dict[str, Any]] = {}
 
     def has_declarations(self) -> bool:
         """Report whether any code-first app object or lifecycle hook was registered."""
-        return bool(self.models or self.agents or self.graphs or self.runtime_hooks or self.features)
+        return bool(self.models or self.agents or self.graphs or self.runtime_hooks or self.features or self.bindings or self.resources)
 
 
 _REGISTRY = _AppRegistry()
@@ -105,6 +109,60 @@ def _register_callable_unit(item: Any, *, expected_kind: str = "tool") -> str:
     raise TypeError(f"expected {expected_kind} name, UnitDefinition, or function, got {type(item).__name__}")
 
 
+def _options(shape: str, options: Mapping[str, Any]) -> dict[str, Any]:
+    """Lower Python options without changing user data, including schema property names."""
+    out: dict[str, Any] = {}
+    for key, value in options.items():
+        wire = FIELDS[shape].get(key, key)
+        # Reject typos in both keyword arguments and nested policy dictionaries.
+        if wire not in FIELDS[shape].values() or wire in out:
+            raise TypeError(f"unknown or duplicate {shape} option {key!r}")
+        child = wire[0].upper() + wire[1:]
+        # Recurse only into typed option groups.
+        if child in FIELDS:
+            if not isinstance(value, Mapping):
+                raise TypeError(f"{key} must be an object")
+            value = _options(child, value)
+        out[wire] = value
+    return out
+
+
+def register_provider(kind: ProviderKind, name: str, run: Callable[..., Any]) -> None:
+    """Bind a project function to an application service as a private unit."""
+    # The registry must not replace another service or public unit.
+    if kind not in FIELDS["Providers"].values() or not name.strip() or not callable(run):
+        raise TypeError("invalid provider registration")
+    key = f"provider_{kind}_{name.encode().hex()}"
+    if key in _REGISTRY.units:
+        raise ValueError(f"{key} is registered more than once")
+    _register_callable_unit(hook(run, name=key, description=f"Implements {kind}"), expected_kind="hook")
+    _REGISTRY.bindings[key] = {"kind": kind, "name": name}
+
+
+def configure_app(*, runtime: RuntimeOptions | None = None, **sections: Mapping[str, Any]) -> None:
+    """Add canonical IR resources and runtime settings without replacing live units."""
+    # Keep arbitrary resource names intact while normalizing typed runtime controls.
+    if runtime is not None:
+        sections["runtime"] = _options("RuntimeOptions", runtime)
+    for section, values in sections.items():
+        key = {"mcp_servers": "mcpServers", "remote_agents": "remoteAgents", "data_models": "dataModels"}.get(section, section)
+        # Only resource maps can be supplied outside the dedicated builders.
+        if key not in {"runtime", "mcpServers", "remoteAgents", "extensions", "sandboxes", "skills", "dataModels", "crons"}:
+            raise TypeError(f"invalid app section {section}")
+        target = _REGISTRY.resources.setdefault(key, {})
+        for name, item in values.items():
+            # Reject conflicts with settings that are owned by the runtime or registry.
+            if name in target:
+                raise ValueError(f"reserved or duplicate {key}.{name}")
+            # Workerless targets reference a task or the current agent by design.
+            if key == "crons":
+                item = _options("ScheduledTarget", item)
+                if not (item.get("agentTurn") or item.get("task")):
+                    raise ValueError("cron requires an agent turn or task")
+                item["name"] = name
+            target[name] = item
+
+
 class Model:
     """Declares an IR model connector using environment references rather than raw secrets."""
 
@@ -125,7 +183,11 @@ class Model:
         ca_file: str | None = None,
         cert_file: str | None = None,
         key_file: str | None = None,
+        **options: Unpack[PortableModelOptions],
     ) -> None:
+        """Capture the endpoint and all optional transport and generation settings."""
+        self.extra = _options("PortableModelOptions", options)
+        self.top_p = self.extra.pop("topP", None)
         clean = name.strip()
         if not clean:
             raise ValueError("Model name must be non-empty")
@@ -169,7 +231,8 @@ class Model:
 
     def _add_connection(self, out: dict[str, Any]) -> None:
         """Add the optional settings that agents and background models share."""
-        generation = {"temperature": self.temperature, "maxOutputTokens": self.max_output_tokens}
+        out.update(self.extra)
+        generation = {"topP": self.top_p, "temperature": self.temperature, "maxOutputTokens": self.max_output_tokens}
         optional = {
             "baseUrl": self.base_url,
             "headersEnv": self.headers_env,
@@ -196,9 +259,18 @@ class Agent:
         sandboxes: Iterable[str] | None = None,
         permissions: Iterable[str] | None = None,
         hooks: Mapping[str, Iterable[Any]] | None = None,
-        max_steps: int | None = None,
+        instruction_file: str | None = None,
         output_schema: dict[str, Any] | None = None,
+        **options: Unpack[PortableAgentOptions],
     ) -> None:
+        """Register the native agent and separate loop controls from other policies."""
+        self.extra = _options("PortableAgentOptions", options)
+        self.loop = {key: self.extra.pop(key) for key in FIELDS["Loop"].values() if key in self.extra}
+        self.max_steps = self.loop.pop("maxSteps", None)
+        # An agent has one instruction source.
+        if instructions and instruction_file:
+            raise ValueError("choose instructions or instruction_file")
+        self.instruction_file = instruction_file
         clean = name.strip()
         if not clean:
             raise ValueError("Agent name must be non-empty")
@@ -221,7 +293,6 @@ class Agent:
         self.sandboxes = [str(s).strip() for s in (sandboxes or ()) if str(s).strip()]
         self.permissions = [str(p).strip() for p in (permissions or ()) if str(p).strip()]
         self.hooks = _normalize_agent_hooks(hooks)
-        self.max_steps = max_steps
         self.output_schema = output_schema
         _REGISTRY.agents[self.name] = self
 
@@ -250,8 +321,15 @@ class Agent:
             out["permissions"] = list(self.permissions)
         if self.hooks:
             out["hooks"] = self.hooks
-        if self.max_steps is not None:
-            out["loop"] = {"maxSteps": int(self.max_steps)}
+        out.update(self.extra)
+        # File references resolve relative to the project on every runtime.
+        if self.instruction_file:
+            out["instruction"] = {"file": self.instruction_file}
+        if self.loop or self.max_steps is not None:
+            out["loop"] = dict(self.loop)
+            # Preserve the legacy optional max_steps attribute.
+            if self.max_steps is not None:
+                out["loop"]["maxSteps"] = int(self.max_steps)
         if self.output_schema is not None:
             out["outputSchema"] = self.output_schema
         return out
@@ -430,6 +508,7 @@ def build_app_description(root: Any = None) -> dict[str, Any] | None:
         return None
 
     doc: dict[str, Any] = {
+        **{k: dict(v) for k, v in _REGISTRY.resources.items()},
         "apiVersion": "harnest.dev/ir/v1",
         "capabilities": {"phases": sorted(_REGISTRY.runtime_hooks.keys())},
     }
@@ -451,7 +530,10 @@ def build_app_description(root: Any = None) -> dict[str, Any] | None:
     if _REGISTRY.graphs:
         doc["graphs"] = {name: g.to_ir() for name, g in _REGISTRY.graphs.items()}
     if _REGISTRY.runtime_hooks:
-        doc["runtime"] = {"hooks": {phase: list(refs) for phase, refs in _REGISTRY.runtime_hooks.items()}}
+        doc.setdefault("runtime", {})["hooks"] = {phase: list(refs) for phase, refs in _REGISTRY.runtime_hooks.items()}
+    # Services are present even on a standalone lifecycle module.
+    if _REGISTRY.bindings:
+        doc.setdefault("runtime", {})["bindings"] = dict(_REGISTRY.bindings)
     _add_lifecycle(doc)
     return doc
 

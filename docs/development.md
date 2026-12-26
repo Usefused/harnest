@@ -33,6 +33,10 @@ Run before submitting changes:
 make quality
 ```
 
+`make test-parity` requires all three SDK toolchains and esbuild. CI sets `HARNEST_REQUIRE_PARITY=1`
+for the same checks in `make quality` and type-checks the Node SDK with the Studio TypeScript compiler.
+Run `python3 scripts/sdk_contract.py` to refresh generated options after an IR schema change.
+
 `make quality` checks JSON schemas, Go tests (`go test ./...`), Go/Node/Python
 SDK tests (including Python runtime and governance tests), Studio and Playground JS tests,
 `gocyclo -over 10`, `gofmt`, `go vet`, skill word limits (`<= 400` words),

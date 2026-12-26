@@ -220,6 +220,8 @@ type LoopInitRequest struct {
 
 // LoopRunRequest starts one embedded Harnest Loop turn.
 type LoopRunRequest struct {
+	State     map[string]any     `json:"state,omitempty"`
+	Metadata  map[string]any     `json:"metadata,omitempty"`
 	RunID     string             `json:"run_id,omitempty"`
 	SessionID string             `json:"session_id,omitempty"`
 	Input     any                `json:"input"`

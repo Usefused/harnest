@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 )
 
-//go:embed package.json app.js decisions.js features.js fields.js index.js index.d.ts models.js models.d.ts protocol.js runtime.js schema.js sidecar.js
+//go:embed package.json app.js decisions.js features.js fields.js index.js index.d.ts models.js models.d.ts portable.js portable.d.ts protocol.js runtime.js schema.js sidecar.js
 var files embed.FS
 
 // ExtractTo writes the embedded @harnest/unit library files into dst.

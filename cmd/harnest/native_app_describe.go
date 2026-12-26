@@ -176,26 +176,14 @@ func registerPythonDescribedUnit(doc *agentir.Document, modulePath string, desc 
 		ensureToolMap(doc)
 		doc.Tools[desc.Name] = agentir.ToolSpec{
 			Name: desc.Name, Description: descPtr, InputSchema: desc.InputSchema,
-			Options: mapDescriptorToolOptions(desc, 0), Runtime: rt,
+			OutputSchema: desc.OutputSchema, Options: mapDescriptorToolOptions(desc, 0), Runtime: rt,
 		}
 	case "task":
 		ensureTaskMap(doc)
-		doc.Tasks[desc.Name] = agentir.TaskSpec{
-			Name: desc.Name, Description: descPtr, InputSchema: desc.InputSchema,
-			Queue: desc.OptionString("queue"), Durable: desc.OptionBool("durable"),
-			TimeoutSeconds: positiveIntPtr(resolveUnitTimeout(desc, 0)), Runtime: rt,
-		}
+		doc.Tasks[desc.Name] = desc.TaskSpec(rt, 0)
 	case "cron":
-		if doc.Crons == nil {
-			doc.Crons = make(map[string]agentir.CronSpec)
-		}
-		rtCopy := rt
-		doc.Crons[desc.Name] = agentir.CronSpec{
-			Name: desc.Name, Description: descPtr, Schedule: desc.OptionString("schedule"),
-			Dynamic: desc.OptionBool("dynamic"), AgentManaged: desc.OptionBool("agent_managed"),
-			Queue: desc.OptionString("queue"), Durable: desc.OptionBool("durable"),
-			TimeoutSeconds: positiveIntPtr(resolveUnitTimeout(desc, 0)), Runtime: &rtCopy,
-		}
+		ensureCronMap(doc)
+		doc.Crons[desc.Name] = desc.CronSpec(rt, 0)
 	case "hook":
 		if doc.Hooks == nil {
 			doc.Hooks = make(map[string]agentir.HookUnitSpec)
@@ -290,28 +278,14 @@ func hasNonNullAppDescription(raw json.RawMessage) bool {
 
 // applyDescribedAppOverlay decodes a describe.app JSON payload and merges it with existing declarative resources on doc.
 func applyDescribedAppOverlay(doc *agentir.Document, appRaw json.RawMessage) (bool, error) {
-	var envelope map[string]json.RawMessage
-	if err := json.Unmarshal(appRaw, &envelope); err != nil {
-		return false, fmt.Errorf("decode app object: %w", err)
-	}
 	var caps goappbridge.Capabilities
-	if rawCaps, ok := envelope["capabilities"]; ok {
-		_ = json.Unmarshal(rawCaps, &caps)
-		delete(envelope, "capabilities")
-	}
-	cleanBytes, err := json.Marshal(envelope)
-	if err != nil {
-		return false, err
-	}
-	appDoc, err := decodeAppIR(cleanBytes)
+	appDoc, err := agentir.DecodeApp(appRaw, &caps)
+	// Validate the same envelope as embedded SDKs before touching folder resources.
 	if err != nil {
 		return false, err
 	}
 	// Strip placeholder unit maps from appDoc so the sibling `describe.units` array registers them with their actual worker runtime.
-	appDoc.Tools = nil
-	appDoc.Tasks = nil
-	appDoc.Crons = nil
-	appDoc.Hooks = nil
+	appDoc.PrepareForUnits()
 	if err := checkAuthoredConflicts(doc, appDoc); err != nil {
 		return false, err
 	}
@@ -326,7 +300,7 @@ func applyDescribedAppOverlay(doc *agentir.Document, appRaw json.RawMessage) (bo
 		merged := mergeGoResourcesIntoDeclarativeDoc(doc, appDoc)
 		*doc = *merged
 	}
-	applyGoAppCapabilityRuntimeFlags(doc, caps)
+	caps.EnableServices(doc)
 	return hasRoot, nil
 }
 

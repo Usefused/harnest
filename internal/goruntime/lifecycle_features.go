@@ -230,6 +230,10 @@ func (f *lifecycleFeatures) note(name string) string {
 
 // identifiesUsers reports whether some part of the project can give each caller an ID of their own.
 func (r *Runtime) identifiesUsers(opts BuildOptions) bool {
+	// Embedded applications pass their verified user directly, checked on each run.
+	if opts.EmbeddedIdentity {
+		return true
+	}
 	// The host application or an authenticate hook decides, which only shows at run time.
 	if counter, ok := r.Hooks.(contract.HookPhaseCounter); opts.Auth != nil || ok && counter.HookCount(contract.PhaseAuthenticate) > 0 {
 		return true

@@ -1,7 +1,7 @@
 PYTHON ?= $(shell command -v python3.14 2>/dev/null || command -v python3.13 2>/dev/null || command -v python3)
 GOCACHE ?= $(CURDIR)/.cache/go-build
 
-.PHONY: build test test-go test-sdk test-studio test-playground test-contracts quality complexity format-check vet schemas skill-quality codebase-map
+.PHONY: build test test-go test-sdk test-studio test-playground test-contracts test-parity quality complexity format-check vet schemas skill-quality codebase-map
 
 build:
 	GOCACHE=$(GOCACHE) go build -o bin/harnest ./cmd/harnest
@@ -26,6 +26,10 @@ test-playground:
 	node tests/javascript/playground_markdown.cjs
 	node tests/javascript/playground_workspaces.cjs
 
+# Require real SDK compilers and embedded hosts on the release path.
+test-parity: build schemas
+	HARNEST_REQUIRE_PARITY=1 HARNEST_CONTRACT_CLI=$(CURDIR)/bin/harnest GOCACHE=$(GOCACHE) go test -count=1 -run '^TestSDKParity' ./cmd/harnest ./internal/agentir ./internal/goruntime ./internal/sidecar ./schemas
+
 test-contracts: build
 	HARNEST_CONTRACT_CLI=$(CURDIR)/bin/harnest GOCACHE=$(GOCACHE) go test -count=1 ./contracts/wire
 
@@ -47,6 +51,7 @@ skill-quality:
 	$(PYTHON) scripts/check_skill_quality.py --max-words 400 .
 
 schemas:
+	$(PYTHON) scripts/sdk_contract.py --check
 	$(PYTHON) -m json.tool schemas/agent-ir.schema.json >/dev/null
 	$(PYTHON) -m json.tool schemas/compile.schema.json >/dev/null
 	$(PYTHON) -m json.tool schemas/config.schema.json >/dev/null

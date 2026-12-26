@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/hostops"
 )
 
@@ -28,48 +29,8 @@ const (
 // errUnsupportedDescribeOp marks workers that reject describe.app with kind="unsupported_op".
 var errUnsupportedDescribeOp = errors.New("describe.app unsupported")
 
-// UnitDescriptor holds one unit entry returned by a compiled unit program's describe response.
-type UnitDescriptor struct {
-	Name        string         `json:"name"`
-	Kind        string         `json:"kind"`
-	Description string         `json:"description"`
-	InputSchema map[string]any `json:"input_schema,omitempty"`
-	Resumable   bool           `json:"resumable,omitempty"`
-	Options     map[string]any `json:"options,omitempty"`
-}
-
-// OptionString returns a trimmed string value from descriptor Options when present.
-func (d UnitDescriptor) OptionString(key string) string {
-	// Return empty when options are omitted or the key is not a string.
-	if d.Options == nil {
-		return ""
-	}
-	v, _ := d.Options[key].(string)
-	return strings.TrimSpace(v)
-}
-
-// OptionBool returns a boolean value from descriptor Options when present.
-func (d UnitDescriptor) OptionBool(key string) bool {
-	if d.Options == nil {
-		return false
-	}
-	v, _ := d.Options[key].(bool)
-	return v
-}
-
-// OptionInt returns a positive integer value from descriptor Options when present.
-func (d UnitDescriptor) OptionInt(key string) int {
-	if d.Options == nil {
-		return 0
-	}
-	switch v := d.Options[key].(type) {
-	case float64:
-		return int(v)
-	case int:
-		return v
-	}
-	return 0
-}
+// UnitDescriptor shares its IR conversion with static inspection and embedded workers.
+type UnitDescriptor = agentir.UnitDescriptor
 
 // Describe spawns a compiled unit command in exec mode and returns its protocol v1 unit catalog.
 func Describe(ctx context.Context, command []string, baseDir string, extraEnv map[string]string) ([]UnitDescriptor, error) {

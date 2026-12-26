@@ -1,30 +1,8 @@
 // Embedded native Harnest Loop Runtime executing Go goruntime inside `harnest sidecar` with live JS/TS closures.
 
 import { buildNodeAppWorker } from "./app.js";
-import { Ctx, HostError, Suspension } from "./protocol.js";
+import { describe, Ctx, HostError, Suspension } from "./protocol.js";
 import { SidecarClient } from "./sidecar.js";
-
-/** Build a protocol v1 unit descriptor from an in-memory Node UnitDefinition. */
-function descriptorFromUnit(name, unit) {
-  const options = {};
-  if (unit.approval !== undefined) options.approval = unit.approval;
-  if (unit.onDeny !== undefined) options.on_deny = unit.onDeny;
-  if (unit.permission !== undefined) options.permission = unit.permission;
-  if (unit.clientTool) options.client_tool = true;
-  if (unit.privateInput) options.private_input = true;
-  if (unit.durable) options.durable = true;
-  if (unit.timeoutSeconds) options.timeout_seconds = unit.timeoutSeconds;
-  if (unit.queue) options.queue = unit.queue;
-  if (unit.schedule) options.schedule = unit.schedule;
-  return {
-    name,
-    kind: unit.kind || "tool",
-    description: unit.description || `Execute ${name}.`,
-    input_schema: unit.input || { type: "object", properties: {} },
-    resumable: typeof unit.onResume === "function",
-    options,
-  };
-}
 
 /** Build a full Ctx bound to loop.host_call so embedded closures access state, memory, journal, credentials, and requestApproval. */
 function makeEmbeddedCtx(client, unitName, unit, meta = {}) {
@@ -35,7 +13,8 @@ function makeEmbeddedCtx(client, unitName, unit, meta = {}) {
     call: async (_id, op, args) => {
       const reply = await client.request("loop.host_call", {
         run_id: runId,
-        call_id: callId,
+        // Correlate repeated tool names and concurrent lifecycle steps independently.
+        call_id: meta.host_call_id ?? callId,
         session_id: sessionId,
         op,
         args: args || {},
@@ -59,6 +38,7 @@ function makeEmbeddedCtx(client, unitName, unit, meta = {}) {
         call_id: callId,
         session_id: sessionId,
         framework: "harnest",
+        principal: meta.principal,
       },
     },
     unit,
@@ -99,16 +79,21 @@ export class Runtime {
   /** Spawn the sidecar and initialize the embedded loop with app IR and in-memory unit descriptors. */
   async start() {
     if (this.initialized) return {};
-    await this.client.start();
     const worker = buildNodeAppWorker([], this.appRoot);
-    const descriptors = [];
-    this.handlers.clear();
-    for (const [name, unit] of worker.units) {
-      descriptors.push(descriptorFromUnit(name, unit));
-      this.handlers.set(name, unit);
+    this.handlers = new Map(worker.units);
+    const result = describe(this.handlers, "embedded");
+    // Reject invalid declarations before opening a sidecar.
+    if (result.failed) throw new TypeError(result.failed.message);
+    const app = typeof worker.appDescription === "function" ? worker.appDescription() : null;
+    await this.client.start();
+    let hello;
+    try {
+      hello = await this.client.request("loop.init", { app, units: result.describe.units });
+    } catch (error) {
+      // An invalid IR must not leave the sidecar running.
+      await this.client.close();
+      throw error;
     }
-    const appDesc = typeof worker.appDescription === "function" ? worker.appDescription() : null;
-    const hello = await this.client.request("loop.init", { app: appDesc, units: descriptors });
     this.initialized = true;
     return hello || {};
   }
@@ -120,6 +105,9 @@ export class Runtime {
       "loop.run",
       {
         input,
+        state: options.state,
+        metadata: options.metadata,
+        principal: { user_id: options.userId ?? options.user_id ?? "", claims: options.claims },
         session_id: options.sessionId || options.session_id || "",
         run_id: options.runId || options.run_id || "",
         stream: typeof options.onEvent === "function",
@@ -170,6 +158,7 @@ export class Runtime {
     await this.start();
     const params = {
       continuation_id: continuationId,
+      principal: { user_id: options.userId ?? options.user_id ?? "", claims: options.claims },
       session_id: options.sessionId || options.session_id || "",
       run_id: options.runId || options.run_id || "",
       reason: options.reason || "approval",
@@ -183,8 +172,13 @@ export class Runtime {
 
   /** Shut down the underlying Go sidecar subprocess. */
   async close() {
-    this.initialized = false;
-    await this.client.close();
+    try {
+      // Jobs and resource cleanup can still call application functions during close.
+      if (this.initialized) await this.client.request("loop.close", {});
+    } finally {
+      this.initialized = false;
+      await this.client.close();
+    }
   }
 
   /** Support `await using rt = await Runtime.start(agent)` on modern Node.js runtimes. */

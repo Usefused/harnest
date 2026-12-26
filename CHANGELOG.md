@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Go, Python and TypeScript can register custom models, storage, lifecycle callbacks, token policies, credentials, skills, telemetry exporters, sandboxes, HTTP routes and managed resources through the same IR. Embedded memory and evaluation callbacks now receive their own results and the caller’s identity. Dynamic schedules preserve zero retries.
+- `harnest extensions init --lang ts` creates TypeScript extension packages. The compiler bundles their entrypoints, tools and lifecycle callbacks with the Node SDK.
 - **Breaking change.** The Python SDK and Python units need Python 3.13 or newer. An older interpreter is refused with a message that names its version. If `python3` on the `PATH` is older, Harnest uses `python3.14` or `python3.13` when one is installed.
 - **Breaking change.** `lifecycle/` is the only folder for hooks. `hooks/` is no longer read, and `harnest add hook` is removed. A project with hook files in `hooks/` stops compiling with a message; run `harnest upgrade` to move them.
 - Go, Python, TypeScript and JavaScript hooks can be mixed in `lifecycle/`, whatever language the root agent uses. Before, a Python hook in a Go project was skipped without a warning, and a Go hook broke Python and TypeScript agents.

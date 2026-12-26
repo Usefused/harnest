@@ -377,8 +377,8 @@ func registerOneDescribedTool(
 	entryMode := mode
 	spec := agentir.ToolSpec{
 		Name:        desc.Name,
-		InputSchema: desc.InputSchema,
-		Options:     mapDescriptorToolOptions(desc, defaultTimeout),
+		InputSchema: desc.InputSchema, OutputSchema: desc.OutputSchema,
+		Options: mapDescriptorToolOptions(desc, defaultTimeout),
 		Runtime: agentir.ToolRuntimeSpec{
 			Kind:       "process_unit",
 			Symbol:     &sym,
@@ -394,29 +394,9 @@ func registerOneDescribedTool(
 	return nil
 }
 
-// mapDescriptorToolOptions translates protocol v1 descriptor options and language timeout defaults into IR ToolOptionsSpec.
+// mapDescriptorToolOptions uses the same protocol defaults as embedded applications.
 func mapDescriptorToolOptions(desc procunit.UnitDescriptor, defaultTimeout int) *agentir.ToolOptionsSpec {
-	approval := desc.OptionString("approval")
-	onDeny := desc.OptionString("on_deny")
-	permission := desc.OptionString("permission")
-	clientTool := desc.OptionBool("client_tool")
-	privateInput := desc.OptionBool("private_input")
-	durable := desc.OptionBool("durable")
-	timeout := resolveUnitTimeout(desc, defaultTimeout)
-	approvalTTL := desc.OptionInt("approval_timeout_seconds")
-	clientTTL := desc.OptionInt("client_tool_timeout_seconds")
-	// Omit the options object when no policy, wait TTL, or execution modifier is declared.
-	if !hasDescriptorToolOptions(approval, onDeny, permission, clientTool, privateInput, durable, timeout, approvalTTL, clientTTL) {
-		return nil
-	}
-	opts := &agentir.ToolOptionsSpec{
-		Durable:      durable,
-		ClientTool:   clientTool,
-		PrivateInput: privateInput,
-	}
-	applyDescriptorStrings(opts, approval, onDeny, permission)
-	applyDescriptorTimeouts(opts, timeout, approvalTTL, clientTTL)
-	return opts
+	return desc.ToolOptions(defaultTimeout)
 }
 
 // resolveUnitTimeout picks the unit's explicit timeout or falls back to the language default.
@@ -426,40 +406,6 @@ func resolveUnitTimeout(desc procunit.UnitDescriptor, defaultTimeout int) int {
 		return defaultTimeout
 	}
 	return timeout
-}
-
-// hasDescriptorToolOptions reports whether any IR ToolOptionsSpec field should be serialized.
-func hasDescriptorToolOptions(approval, onDeny, permission string, clientTool, privateInput, durable bool, timeout, approvalTTL, clientTTL int) bool {
-	return approval != "" || onDeny != "" || permission != "" ||
-		clientTool || privateInput || durable ||
-		timeout > 0 || approvalTTL > 0 || clientTTL > 0
-}
-
-// applyDescriptorStrings copies non-empty approval, onDeny, and permission strings into opts.
-func applyDescriptorStrings(opts *agentir.ToolOptionsSpec, approval, onDeny, permission string) {
-	// Wrap scalar approval prompt strings in agentir.ApprovalSpec.
-	if approval != "" {
-		opts.Approval = agentir.StringApproval(approval)
-	}
-	if onDeny != "" {
-		opts.OnDeny = &onDeny
-	}
-	if permission != "" {
-		opts.Permission = &permission
-	}
-}
-
-// applyDescriptorTimeouts copies positive execution, approval, and client-tool wait timeouts into opts.
-func applyDescriptorTimeouts(opts *agentir.ToolOptionsSpec, timeout, approvalTTL, clientTTL int) {
-	if timeout > 0 {
-		opts.TimeoutSeconds = &timeout
-	}
-	if approvalTTL > 0 {
-		opts.ApprovalTimeoutSeconds = &approvalTTL
-	}
-	if clientTTL > 0 {
-		opts.ClientToolTimeoutSeconds = &clientTTL
-	}
 }
 
 // resolveNativeRootAgentID returns the entrypoint or sole agent ID owning root-level tools.

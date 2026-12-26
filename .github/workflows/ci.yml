@@ -38,12 +38,20 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Run quality gates including Playground JS
+      - name: Install the TypeScript bundler for compiled SDK parity
+        run: |
+          npm install --prefix "$RUNNER_TEMP/parity" --no-audit --no-fund --no-save esbuild@0.25.12
+          echo "$RUNNER_TEMP/parity/node_modules/.bin" >> "$GITHUB_PATH"
+
+      - name: Run quality gates including compiled and embedded SDK parity
+        env:
+          HARNEST_REQUIRE_PARITY: "1"
         run: make quality PYTHON=python3
 
-      - name: Validate Studio TypeScript contract
+      - name: Validate SDK and Studio TypeScript contracts
         run: |
           npm --prefix studio/typing ci --ignore-scripts --no-audit --no-fund
+          studio/typing/node_modules/.bin/tsc -p sdk/node/test
           npm --prefix studio/typing test
 
       - name: Validate installer shell

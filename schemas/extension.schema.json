@@ -44,28 +44,17 @@
       "properties": {
         "language": {
           "type": "string",
-          "enum": ["python", "go"]
+          "enum": ["python", "go", "typescript"]
         },
         "entrypoint": {
           "type": "string"
         }
       },
-      "if": {
-        "required": ["language"],
-        "properties": {
-          "language": { "const": "go" }
-        }
-      },
-      "then": {
-        "properties": {
-          "entrypoint": { "const": "extension.go" }
-        }
-      },
-      "else": {
-        "properties": {
-          "entrypoint": { "const": "extension:extension" }
-        }
-      }
+      "oneOf": [
+        { "properties": { "language": { "const": "go" }, "entrypoint": { "const": "extension.go" } } },
+        { "properties": { "language": { "const": "python" }, "entrypoint": { "const": "extension:extension" } } },
+        { "properties": { "language": { "const": "typescript" }, "entrypoint": { "const": "extension.ts" } } }
+      ]
     },
     "requires": {
       "type": "object",

@@ -1,4 +1,4 @@
-// Creates and installs local Go and Python extensions for Harnest agents.
+// Creates and installs local Go, Python and TypeScript extensions for Harnest agents.
 package main
 
 import (
@@ -18,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 
+	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/schemas"
 )
 
@@ -44,6 +45,7 @@ var extensionRootEntries = map[string]bool{
 	"extension.yaml": true,
 	"extension.py":   true,
 	"extension.go":   true,
+	"extension.ts":   true,
 	"pyproject.toml": true,
 	"go.mod":         true,
 	"go.sum":         true,
@@ -144,7 +146,7 @@ func (a *application) newExtensionInitCommand() *cobra.Command {
 		&output, "output", "o", "", "standalone directory where the extension folder will be created (no config.yaml required)",
 	)
 	command.Flags().StringVar(
-		&language, "lang", "", "extension runtime language (go by default, or python)",
+		&language, "lang", "", "extension runtime language (go by default, python, or ts)",
 	)
 	command.Flags().StringSliceVar(
 		&capabilities, "capability", nil,
@@ -274,9 +276,13 @@ func resolveExtensionInitLanguage(language, project string, targetKind extension
 	trimmed := strings.ToLower(strings.TrimSpace(language))
 	// Validate an explicit request before applying the Go default.
 	if trimmed != "" {
-		// Restrict extension runtime languages to python or go.
+		// Accept the same TypeScript flag as agent initialization.
+		if trimmed == "ts" || trimmed == "typescript" {
+			return "typescript", nil
+		}
+		// Keep the runtime vocabulary closed before creating a destination.
 		if trimmed != "python" && trimmed != "go" {
-			return "", fmt.Errorf("--lang must be python or go, got %q", language)
+			return "", fmt.Errorf("--lang must be python, go or ts, got %q", language)
 		}
 		// Reject Go extensions on non-native Python framework agents (such as ADK or LangGraph).
 		if trimmed == "go" && targetKind == extensionInitTargetAgent && !isNativeProjectRoot(project) {
@@ -395,7 +401,7 @@ func mergeContributionCapabilities(capabilities, contributions []string) []strin
 	return merged
 }
 
-// createExtensionScaffoldForLanguage stages required Python or Go extension files and optional contribution folders atomically.
+// createExtensionScaffoldForLanguage stages required extension files and optional contribution folders atomically.
 func createExtensionScaffoldForLanguage(destination, name, lang string, capabilities, contributions []string) error {
 	if err := validateLocalPackageDestination(destination, false, "Harnest Extension"); err != nil {
 		return err
@@ -423,7 +429,7 @@ func createExtensionScaffoldForLanguage(destination, name, lang string, capabili
 	return nil
 }
 
-// writeStagedExtensionScaffoldForLanguage writes canonical Python or Go extension files and requested contribution folders.
+// writeStagedExtensionScaffoldForLanguage writes canonical extension files and requested contribution folders.
 func writeStagedExtensionScaffoldForLanguage(staged, name, lang string, capabilities, contributions []string) error {
 	if err := os.Mkdir(staged, 0o755); err != nil {
 		return fmt.Errorf("create staged Harnest Extension: %w", err)
@@ -445,6 +451,13 @@ func writeStagedExtensionScaffoldForLanguage(staged, name, lang string, capabili
 
 // stagedExtensionFilesForLanguage pairs the extension manifest with its requested entrypoint.
 func stagedExtensionFilesForLanguage(name, lang string, capabilities, contributions []string) map[string]string {
+	// TypeScript extensions are imported into the same bundle as the application's Node units.
+	if lang == "typescript" {
+		return map[string]string{
+			"extension.yaml": extensionManifestScaffoldForLanguage(name, lang, capabilities, contributions),
+			"extension.ts":   fmt.Sprintf("// Identifies the %s extension bundled with the application worker.\nexport const extension = { name: %q } as const;\n", name, name),
+		}
+	}
 	// A Python extension must stay importable without a Go module or the legacy Python runtime.
 	if lang == "python" {
 		return map[string]string{
@@ -474,14 +487,17 @@ extension = %[2]s()
 `, name, extensionClassName(name))
 }
 
-// extensionManifestScaffoldForLanguage emits extension.yaml for Python or Go runtime entrypoints.
+// extensionManifestScaffoldForLanguage emits extension.yaml for each supported runtime entrypoint.
 func extensionManifestScaffoldForLanguage(name, lang string, capabilities, contributions []string) string {
 	var content strings.Builder
 	fmt.Fprintf(&content, "apiVersion: harnest.dev/v1alpha1\nkind: Extension\nmetadata:\n  name: %s\n  version: 0.1.0\n", name)
 	// Match the runtime and entrypoint required by the extension schema for each language.
-	if lang == "python" {
+	switch lang {
+	case "typescript":
+		content.WriteString("runtime:\n  language: typescript\n  entrypoint: extension.ts\n")
+	case "python":
 		content.WriteString("runtime:\n  language: python\n  entrypoint: extension:extension\n")
-	} else {
+	default:
 		// Keep Go starters and extension init on the same entrypoint.
 		content.WriteString("runtime:\n  language: go\n  entrypoint: extension.go\n")
 	}
@@ -990,47 +1006,27 @@ func effectiveExtensionEntrypoint(manifest localExtensionManifest) string {
 	return manifest.Runtime.Entrypoint
 }
 
-// isGoExtensionManifest reports whether manifest declares a Go extension runtime or extension.go entrypoint.
-func isGoExtensionManifest(manifest localExtensionManifest) bool {
-	// Treat omitted runtime blocks as canonical Python extensions.
-	if manifest.Runtime == nil {
-		return false
-	}
-	return strings.TrimSpace(manifest.Runtime.Language) == "go" ||
-		strings.TrimSpace(manifest.Runtime.Entrypoint) == "extension.go"
-}
-
-// expectedExtensionEntrypointFile returns the required entrypoint source filename for manifest.
+// expectedExtensionEntrypointFile selects the verified source required by the compiler.
 func expectedExtensionEntrypointFile(manifest localExtensionManifest) string {
-	// Require extension.go for Go runtime manifests and extension.py for Python manifests.
-	if isGoExtensionManifest(manifest) {
-		return "extension.go"
-	}
-	return "extension.py"
+	_, file := agentir.ExtensionSource(effectiveExtensionEntrypoint(manifest))
+	return file
 }
 
-// validateLocalExtensionRuntime enforces closed language and entrypoint pairings on extension.yaml.
+// validateLocalExtensionRuntime rejects unrecognized or conflicting manifest targets before installation.
 func validateLocalExtensionRuntime(manifest localExtensionManifest) error {
-	// Validate Go extensions require language: go (or omitted) paired with entrypoint: extension.go.
-	if isGoExtensionManifest(manifest) {
-		lang := strings.TrimSpace(manifest.Runtime.Language)
-		// Reject mismatched language declarations on extension.go manifests.
-		if lang != "" && lang != "go" {
-			return fmt.Errorf("runtime.language must be go when runtime.entrypoint is extension.go")
-		}
-		// Require extension.go as the sole valid Go extension entrypoint.
-		if strings.TrimSpace(manifest.Runtime.Entrypoint) != "extension.go" {
-			return fmt.Errorf("runtime.entrypoint must be extension.go when runtime.language is go")
-		}
-		return nil
+	entry := effectiveExtensionEntrypoint(manifest)
+	lang, _ := agentir.ExtensionSource(entry)
+	// Legacy Go aliases work in existing projects but are not canonical installation targets.
+	if lang == "" || entry == "extension:Extension" {
+		return fmt.Errorf("unsupported runtime.entrypoint %q", entry)
 	}
-	// Reject unknown runtime.language values on Python extensions.
-	if manifest.Runtime != nil && strings.TrimSpace(manifest.Runtime.Language) != "" && strings.TrimSpace(manifest.Runtime.Language) != "python" {
-		return fmt.Errorf("runtime.language must be python or go")
-	}
-	// Reject any non-default Python entrypoint while permitting runtime.entrypoint to be omitted.
-	if effectiveExtensionEntrypoint(manifest) != "extension:extension" {
-		return fmt.Errorf("runtime.entrypoint must be extension:extension")
+	// An omitted runtime remains a Python extension.
+	if manifest.Runtime != nil {
+		declared := strings.TrimSpace(manifest.Runtime.Language)
+		// An explicit language must agree with the verified source file.
+		if declared != "" && declared != lang {
+			return fmt.Errorf("runtime.language must be %s when runtime.entrypoint is %s", lang, entry)
+		}
 	}
 	return nil
 }

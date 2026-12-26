@@ -173,6 +173,11 @@ type toolProxy struct {
 
 // Execute invokes the Go tool/task/cron inside agent-app via POST /tool/execute.
 func (t *toolProxy) Execute(ctx context.Context, call contract.ToolCallRequest) (contract.ToolCallResult, error) {
+	// The emitter never crosses the wire and belongs only to this provider call.
+	if call.ModelEmit != nil {
+		t.bridge.modelCalls.Store(call.CallID, call.ModelEmit)
+		defer t.bridge.modelCalls.Delete(call.CallID)
+	}
 	cbURL, cbTok := t.bridge.ensureCallbackServer()
 	reqBody := map[string]any{
 		"invocation_id":  call.InvocationID,
@@ -303,6 +308,10 @@ func (b *Bridge) handleReverseCallbackRequest(w http.ResponseWriter, r *http.Req
 		CallID:       payload.CallID,
 		SessionID:    payload.SessionID,
 		Principal:    toContractPrincipal(payload.Principal),
+	}
+	// Resolve the active emitter only for a registered model call.
+	if emitter, ok := b.modelCalls.Load(payload.CallID); ok {
+		active.ModelEmit = emitter.(contract.EmitFunc)
 	}
 	val, kind, msg := hostops.Dispatch(r.Context(), cb, active, nil, payload.Op, payload.Args)
 	// Return structured error envelope preserving the canonical hostops error kind when the operation fails.
@@ -511,8 +520,12 @@ func (s *spanExporterProxy) ExportSpans(ctx context.Context, spans []contract.Ex
 	return s.bridge.postJSON(ctx, "/telemetry/export", map[string]any{"spans": spans}, nil)
 }
 
-// Shutdown is a no-op because Bridge.Close flushes and closes the worker's SpanExporter during POST /shutdown.
-func (s *spanExporterProxy) Shutdown(context.Context) error {
+// Shutdown drains portable exporters explicitly. Native Go exporters flush during POST /shutdown.
+func (s *spanExporterProxy) Shutdown(ctx context.Context) error {
+	// Portable callbacks do not own the Go App process.
+	if s.bridge.provider != nil {
+		return s.bridge.provider.invoke(ctx, "telemetry.shutdown", nil, nil, nil)
+	}
 	return nil
 }
 

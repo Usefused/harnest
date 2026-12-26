@@ -66,27 +66,82 @@ func buildBuiltinNodeUnits(
 	return true, nil
 }
 
-// discoverNodeUnitFiles scans tools/, tasks/, cron/, and lifecycle/ for public .ts/.js unit modules.
+// discoverNodeUnitFiles loads project units plus validated extension sources in dependency order.
 func discoverNodeUnitFiles(agentDir string) ([]discoveredUnitFile, error) {
 	var found []discoveredUnitFile
 	for _, spec := range unitFolders {
-		entries, err := os.ReadDir(filepath.Join(agentDir, spec.folder))
+		files, err := nodeFolderFiles(agentDir, spec.folder, spec.folder, spec.kind)
+		// A malformed module cannot be left out of the compiled agent.
 		if err != nil {
-			continue
+			return nil, err
 		}
-		for _, entry := range entries {
-			if !isNodeUnitEntry(entry) {
-				continue
-			}
-			unitFile, err := parseNodeUnitFile(filepath.Join(agentDir, spec.folder, entry.Name()), spec.folder, spec.kind)
+		found = append(found, files...)
+	}
+	sort.Slice(found, func(i, j int) bool { return found[i].relPath < found[j].relPath })
+	extensions, err := agentir.OrderedExtensionSpecs(agentDir)
+	// Do not build or import files from an invalid extension.
+	if err != nil {
+		return nil, err
+	}
+	for _, ext := range extensions {
+		units, err := nodeExtensionFiles(agentDir, ext)
+		// Keep discovery atomic across all extension contributions.
+		if err != nil {
+			return nil, err
+		}
+		found = append(found, units...)
+	}
+	return found, nil
+}
+
+// nodeExtensionFiles imports a TypeScript package once and bundles only declared unit folders.
+func nodeExtensionFiles(root string, ext agentir.ExtensionSpec) ([]discoveredUnitFile, error) {
+	var files []discoveredUnitFile
+	// The verified entrypoint may register providers and lifecycle callbacks on import.
+	if ext.Language == "typescript" {
+		rel := filepath.Join(ext.Path, "extension.ts")
+		files = append(files, discoveredUnitFile{path: evalSymlinksOrAbs(filepath.Join(root, rel)), relPath: filepath.ToSlash(rel)})
+	}
+	for _, folder := range []string{"tools", "lifecycle"} {
+		for _, dir := range ext.Contributes[folder] {
+			kind := map[string]string{"tools": "tool", "lifecycle": "hook"}[folder]
+			units, err := nodeFolderFiles(root, filepath.Join(ext.Path, dir), folder, kind)
+			// Use the same unit validation for extension and project-owned files.
 			if err != nil {
 				return nil, err
 			}
-			found = append(found, unitFile)
+			files = append(files, units...)
 		}
 	}
-	sort.Slice(found, func(i, j int) bool { return found[i].relPath < found[j].relPath })
-	return found, nil
+	return files, nil
+}
+
+// nodeFolderFiles reads one public source folder and retains bundle-relative diagnostic paths.
+func nodeFolderFiles(root, rel, folder, kind string) ([]discoveredUnitFile, error) {
+	entries, err := os.ReadDir(filepath.Join(root, rel))
+	// Top-level unit directories are optional.
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	// Surface permission and filesystem errors instead of silently dropping a capability.
+	if err != nil {
+		return nil, err
+	}
+	var files []discoveredUnitFile
+	for _, entry := range entries {
+		// Exclude helpers, test modules, and symlinks.
+		if !isNodeUnitEntry(entry) {
+			continue
+		}
+		path := filepath.Join(rel, entry.Name())
+		file, err := parseNodeUnitFile(filepath.Join(root, path), folder, kind)
+		if err != nil {
+			return nil, err
+		}
+		file.relPath = filepath.ToSlash(path)
+		files = append(files, file)
+	}
+	return files, nil
 }
 
 // isNodeUnitEntry reports whether entry is a public .ts or .js unit source file excluding tests and .d.ts declarations.

@@ -87,9 +87,11 @@ def _collect_units_and_handlers() -> tuple[list[dict[str, Any]], dict[str, UnitD
     handlers: dict[str, UnitDefinition] = {}
     for name, raw_unit in registry.units.items():
         unit_def = _coerce_unit_object(raw_unit, fallback_name=name)
-        # Skip non-unit entries defensively if any were placed in the registry.
+        # Invalid declarations fail before the sidecar can start with an incomplete set of units.
         if unit_def is None or unit_def.run is None:
-            continue
+            raise TypeError(f"missing handler for {name}")
+        if unit_def.problems:
+            raise ValueError(f"invalid unit declarations: {name}: {', '.join(unit_def.problems)}")
         descriptors.append(_unit_descriptor(name, unit_def))
         handlers[name] = unit_def
     return descriptors, handlers
@@ -292,11 +294,16 @@ class Runtime:
             self._initialized = True
             self._init_loop = loop
             return hello if isinstance(hello, dict) else {}
-        await self._client.start()
         descriptors, handlers = _collect_units_and_handlers()
         app_desc = build_app_description(self._app_root)
         self._handlers = handlers
-        hello = await self._client.request("loop.init", {"app": app_desc, "units": descriptors})
+        await self._client.start()
+        try:
+            hello = await self._client.request("loop.init", {"app": app_desc, "units": descriptors})
+        except BaseException:
+            # Invalid IR and cancellation must not leave a sidecar behind.
+            await self._client.close()
+            raise
         self._initialized = True
         self._init_loop = loop
         return hello if isinstance(hello, dict) else {}
@@ -307,20 +314,26 @@ class Runtime:
         *,
         session_id: str = "",
         run_id: str = "",
-        user_id: str = "user",
+        user_id: str = "",
+        claims: dict[str, Any] | None = None,
+        state: dict[str, Any] | None = None,
+        metadata: dict[str, Any] | None = None,
         config: dict[str, Any] | None = None,
         on_event: EventCallback | None = None,
     ) -> RunResult:
         """Execute one turn on the embedded Go loop, governed ADK app/runner, or governed LangGraph graph."""
         await self.start()
         if self._framework == "adk":
-            return await self._run_adk(input, session_id=session_id, user_id=user_id, on_event=on_event)
+            return await self._run_adk(input, session_id=session_id, user_id=user_id or "user", on_event=on_event)
         if self._framework == "langgraph":
             return await self._run_langgraph(input, session_id=session_id, config=config)
         raw = await self._client.request(
             "loop.run",
             {
                 "input": input,
+                "state": state,
+                "metadata": metadata,
+                "principal": {"user_id": user_id, "claims": claims},
                 "session_id": session_id,
                 "run_id": run_id,
                 "stream": on_event is not None,
@@ -397,6 +410,10 @@ class Runtime:
         *,
         session_id: str = "",
         run_id: str = "",
+        user_id: str = "",
+        claims: dict[str, Any] | None = None,
+        state: dict[str, Any] | None = None,
+        metadata: dict[str, Any] | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Yield live SidecarProtocol event frames followed by a terminal `turn.done` event."""
         queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
@@ -406,7 +423,10 @@ class Runtime:
 
         async def _runner() -> RunResult:
             try:
-                return await self.run(input, session_id=session_id, run_id=run_id, on_event=_on_event)
+                return await self.run(
+                    input, session_id=session_id, run_id=run_id, user_id=user_id,
+                    claims=claims, state=state, metadata=metadata, on_event=_on_event,
+                )
             finally:
                 await queue.put(None)
 
@@ -425,6 +445,8 @@ class Runtime:
         *,
         session_id: str = "",
         run_id: str = "",
+        user_id: str = "",
+        claims: dict[str, Any] | None = None,
         reason: str = "approval",
         approved: bool | None = None,
         state: dict[str, Any] | None = None,
@@ -435,6 +457,7 @@ class Runtime:
         await self.start()
         params: dict[str, Any] = {
             "continuation_id": continuation_id,
+            "principal": {"user_id": user_id, "claims": claims},
             "session_id": session_id,
             "run_id": run_id,
             "reason": reason,
@@ -449,6 +472,15 @@ class Runtime:
 
     async def close(self) -> None:
         """Close the embedded sidecar runtime and any owned ADK runner."""
+        # Drain jobs and private callbacks before disconnecting the host.
+        if self._initialized and self._framework == "harnest":
+            try:
+                await self._client.request("loop.close", {})
+            finally:
+                self._initialized = False
+                self._init_loop = None
+                await self._client.close()
+            return
         self._initialized = False
         self._init_loop = None
         if self._owned_adk_runner and self._adk_runner is not None and hasattr(self._adk_runner, "close"):
@@ -470,7 +502,9 @@ class Runtime:
         run_id = str(meta.get("run_id") or "")
         call_id = str(meta.get("call_id") or "")
         session_id = str(meta.get("session_id") or "")
-        host = _EmbeddedHostInvoker(self._client, run_id=run_id, call_id=call_id, session_id=session_id)
+        # Keep the user-facing call ID independent of host correlation for concurrent steps.
+        host_id = str(meta.get("host_call_id") or call_id)
+        host = _EmbeddedHostInvoker(self._client, run_id=run_id, call_id=host_id, session_id=session_id)
         ctx = UnitContext(
             unit=unit_name,
             request_id=run_id or call_id or "embedded",
@@ -478,6 +512,7 @@ class Runtime:
             call_id=call_id,
             session_id=session_id,
             framework="harnest",
+            principal=meta.get("principal"),
             host=host,
             loop=asyncio.get_running_loop(),
         )
@@ -498,12 +533,11 @@ class Runtime:
                     return {"ok": False, "error": {"message": decision.reason or "tool approval denied"}}
             else:
                 out = await _call_maybe_async(unit_def.run, ctx, raw_input)
-        except Suspension as susp:
-            return _wrap_suspended(susp)
         except RetryableError as exc:
             return {"ok": False, "error": {"message": str(exc), "retryable": True}}
         except Exception as exc:
             return {"ok": False, "error": {"message": str(exc) or type(exc).__name__}}
+        # Suspension is a return value. Raised handler errors retain their original type and message.
         if isinstance(out, Suspension):
             return _wrap_suspended(out)
         reply: dict[str, Any] = {"ok": True, "output": out}

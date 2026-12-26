@@ -96,6 +96,7 @@ export interface Ctx {
   readonly callId: string;
   /** The conversation session owning this call. */
   readonly sessionId: string;
+  modelDelta(text: string, type?: "text.delta" | "reasoning.delta"): Promise<void>;
   /** The executing framework name when supplied by the host. */
   readonly framework: string;
   /** The name of the agent currently executing this unit. */
@@ -326,6 +327,8 @@ export interface ToolOptions<Input, State> extends Common<Input> {
   permission?: string;
   /** Mark this tool as collecting one-shot private input excluded from durable history. */
   privateInput?: boolean;
+  privateInputResponse?: string;
+  outputSchema?: Record<string, unknown>;
   /** TTL in seconds for pending human approval waits on this tool. */
   approvalTimeoutSeconds?: number;
   /** TTL in seconds for pending client-tool waits on this tool. */
@@ -341,16 +344,18 @@ export interface TaskOptions<Input> extends Common<Input> {
   maxRetries?: number;
 }
 
-export interface CronOptions {
+/** Each job has either a fixed expression or explicit authorization for dynamic scheduling. */
+export type CronOptions = (
+  | { schedule: string; dynamic?: false; agentManaged?: false }
+  | { dynamic: true; schedule?: never; agentManaged?: boolean }
+) & {
   description: string;
-  /** Five-column UTC cron expression, such as "0 9 * * 1-5". */
-  schedule: string;
   queue?: string;
   maxRetries?: number;
   durable?: boolean;
   timeoutSeconds?: number;
   run(ctx: Ctx): Awaitable<Result>;
-}
+};
 
 /** A declared unit. Default-export it from its file. */
 export interface UnitDefinition {
@@ -416,7 +421,25 @@ export interface ModelDefinition {
   toIR(): Record<string, unknown>;
 }
 
-export interface ModelOptions {
+import type { PortableAgentOptions, PortableModelOptions, ProviderKind, RuntimeOptions } from "./portable.js";
+export type * from "./portable.js";
+export interface ProviderRequest {
+  operation: string;
+  name: string;
+  input: Record<string, unknown>;
+}
+export function registerProvider(kind: ProviderKind, name: string, run: (ctx: Ctx, request: ProviderRequest) => unknown): void;
+export type ScheduledTarget = {
+  queue?: string;
+  durable?: boolean;
+  timeoutSeconds?: number;
+} & (
+  | { dynamic: true; agentManaged?: boolean; agentTurn: true; maxRetries?: 0 }
+  | { task: string; schedule: string; maxRetries?: number }
+  | { task: string; dynamic: true; agentManaged?: boolean; maxRetries?: number }
+);
+export function configureApp(options: { runtime?: RuntimeOptions; crons?: Record<string, ScheduledTarget> } & Partial<Record<"mcpServers" | "remoteAgents" | "extensions" | "sandboxes" | "skills" | "dataModels", Record<string, unknown>>>): void;
+export interface ModelOptions extends PortableModelOptions {
   name?: string;
   provider?: string;
   model?: string;
@@ -447,7 +470,8 @@ export type InlineToolRef =
   | readonly [string, UnitDefinition]
   | ((ctx: Ctx, input: Record<string, unknown>) => unknown);
 
-export interface AgentOptions {
+export interface AgentOptions extends PortableAgentOptions {
+  instructionFile?: string;
   name: string;
   instructions?: string;
   model?: string | ModelDefinition;
@@ -459,7 +483,6 @@ export interface AgentOptions {
   sandboxes?: ReadonlyArray<string>;
   permissions?: ReadonlyArray<string>;
   hooks?: Record<string, InlineToolRef | ReadonlyArray<InlineToolRef>>;
-  maxSteps?: number;
   outputSchema?: Record<string, unknown>;
 }
 
@@ -536,15 +559,18 @@ export interface StreamEventFrame {
 }
 
 export interface EmbeddedRunOptions {
+  state?: Record<string, unknown>;
+  metadata?: Record<string, unknown>;
+  userId?: string;
+  claims?: Record<string, unknown>;
   sessionId?: string;
   runId?: string;
   onEvent?: (event: StreamEventFrame) => void;
 }
 
-export interface EmbeddedResumeOptions extends EmbeddedRunOptions {
+export interface EmbeddedResumeOptions extends Omit<EmbeddedRunOptions, "metadata"> {
   reason?: string;
   approved?: boolean;
-  state?: Record<string, unknown>;
   payload?: Record<string, unknown>;
 }
 

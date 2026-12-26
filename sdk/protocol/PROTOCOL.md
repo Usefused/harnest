@@ -73,6 +73,7 @@ applying the effects of one call twice never queues the same work twice.
 | `kind` | string | `tool`, `task`, `cron`, or `hook` |
 | `description` | string | Required and non-empty |
 | `input_schema` | object | JSON Schema (`type: object`) for `input`. Cron units take no input |
+| `output_schema` | object | Optional JSON Schema for the tool result |
 | `resumable` | boolean | True when the unit can handle `resume` |
 | `options` | object | Below |
 
@@ -84,13 +85,15 @@ Options by kind:
   optional), `client_tool` (boolean, optional; executed by the client/browser
   session), `permission` (string, optional; Agent Runtime Principal permission
   required to expose and run the tool), `private_input` (boolean, optional;
-  one-shot private input excluded from durable history),
+  one-shot private input excluded from durable history), `private_input_response` (optional replacement text),
   `approval_timeout_seconds` (integer, optional; TTL for approval waits),
   `client_tool_timeout_seconds` (integer, optional; TTL for client-tool waits).
 - task: `queue` (string, default `default`), `max_retries` (integer 0–100,
   default 3), `timeout_seconds`.
-- cron: `schedule` (five-column UTC cron expression, required), `queue`,
-  `max_retries`, `timeout_seconds`.
+- Cron jobs accept either a five-column UTC `schedule` or explicit `dynamic: true`.
+  Dynamic targets may opt into `agent_managed`. Both accept `queue`, `max_retries`
+  and `timeout_seconds`. Zero retries disables retries. A workerless scheduled
+  task or future agent turn belongs in the app's `crons` map.
 - hook: `timeout_seconds` (integer, optional). Private host-invoked lifecycle
   or sidecar callback (declared in `lifecycle/`). Hooks are never exposed to the
   LLM as model-callable tools, never queued as tasks or scheduled as cron jobs,
@@ -157,6 +160,7 @@ only valid until the unit sends its final response.
 | `skill.record_outcome` | `successful` (boolean) | `{"recorded": true}` |
 | `skill.propose` | `name`, optional `reason` | `{"proposed": boolean}` or `{"accepted": boolean}` |
 | `decision.evaluate` | `input` (any), `questions` (list of `kind` (`predicate`, `choice` or `score`), `name`, `prompt`, and `choices` or `min_score` and `max_score`) | `{"answers": {"<name>": {"kind", "predicate" or "choice" or "score", "confidence"?}}}` from the project's decision model, in one call. Fails with kind `error` when that model is not connected |
+| `model.delta` | `text` and `type` (`text.delta` or `reasoning.delta`) | Emits one chunk for the active model provider only |
 | `step.run` | `step` (such as `memory.extract`), `input` (object), optional `builtin` (string, for a step with several Harnest versions) and `with` (object) | The result of Harnest's own version of the step. See [Lifecycle steps](#lifecycle-steps) |
 | `mcp.call` | `server`, `tool`, `args` (object) | MCP tool result |
 | `mcp.read_resource` | `server`, `uri` | MCP resource contents |
@@ -321,6 +325,40 @@ The normative JSON Schema is published at
 `skillSources`, `httpRoutes`, `outputPolicy` (`{thinking}` or `null`),
 `feedbackConfig` (`{enabled, ttl_seconds?, form?}` or `null`),
 `telemetryExporter`, `resources`, and `sandboxProviders`.
+
+### Application providers
+
+`runtime.bindings` maps private hook unit IDs to `{kind, name}`. These units take
+`{operation, name, input}` and return JSON directly. They cannot suspend or
+enqueue effects. The registry validates the kind, name, target and executor before
+opening resources. The same contract applies to embedded callbacks. Each application
+owns its registrations. Compiled private callbacks from one Python module or
+one serve-mode program share a worker within a runtime when their execution
+settings match. This lets a resource initialize state for other providers.
+Public tools, exec-mode processes and workers with distinct settings are isolated.
+Use external storage for state that must survive a worker restart or cross processes.
+
+| Kind | Name | Operations and results |
+| --- | --- | --- |
+| `modelProvider` | Provider package or provider | `model.stream` takes model settings, messages, instructions, tool schemas and output schema. Return `{text, reasoning?, tool_calls?, usage?}`. Stream deltas separately. |
+| `modelLifecycle` | Model ID | `model.before` and `model.after` may return a replacement request or result. `model.error` and `model.close` are notifications. |
+| `tokenCounter`, `tokenObserver` | Agent ID | `token.count` returns `{tokens, estimated?}`. `token.observe` receives an accounting report. |
+| `toolSelector`, `requestTransform` | Agent ID | `token.select` returns a list of tool schemas. `token.transform` returns `{messages?, tools?}`. |
+| `sessionStore` | `default` | `store.session.get`, `put`, `list`, `delete`, `get_journal`, `put_journal`. Reads must see a completed write immediately. |
+| `assetStore`, `memoryStore` | `default` | `store.asset.*` and `store.memory.*` provide get, put and delete. Memory also supports search. |
+| `durabilityStore`, `durabilityCodec` | `default` | `store.durability.*` handles run statuses, waits, leases and A2A tasks. Built-in stores call `encode` and `decode` with `{value}` and `{data}` respectively. Binary data uses base64. |
+| `customStore` | Store name | `store.custom` takes `{store, method, args}` and returns `{result}`. |
+| `credentialProvider` | `default` | `credential.resolve` returns `{credential}`. Keep credentials out of IR, traces and errors. |
+| `skillSource` | Source name | `skill.list`, `skill.load` and `skill.resource` return a page, a document and a resource respectively. |
+| `sandboxProvider` | Sandbox name | `sandbox.run` returns status, exit code, output and files. |
+| `spanExporter` | `default` | `telemetry.export` receives `{spans}` and `telemetry.shutdown` flushes the exporter. |
+| `httpRoute` | HTTP pattern | `http.request` takes `{method, url, headers, body}` and returns `{status, headers?, body?}`. Bodies are base64. Header values are arrays of strings. |
+| `resource` | Resource name | `resource.start` and `resource.close` follow runtime ownership. |
+
+The [store adapters](../../cmd/harnest-agent/goappbridge/stores.go) and
+[service adapters](../../cmd/harnest-agent/goappbridge/proxies.go) define the
+individual request and response fields. The [SDK fixtures](../../cmd/harnest/testdata/parity/)
+show each registration and a local model that emits a delta before returning its final answer.
 
 ### Mapping to `agent-ir.json`
 

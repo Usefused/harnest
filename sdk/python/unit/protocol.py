@@ -553,6 +553,7 @@ def _unit_descriptor(name: str, unit: UnitDefinition) -> dict[str, Any]:
         "kind": unit.kind,
         "description": unit.description,
         "input_schema": unit.input_schema,
+        **({"output_schema": unit.output_schema} if unit.output_schema is not None else {}),
         "resumable": unit.on_resume is not None,
         "options": _unit_options(unit),
     }
@@ -574,6 +575,9 @@ def _unit_options(unit: UnitDefinition) -> dict[str, Any]:
             values["client_tool"] = True
         if unit.permission:
             values["permission"] = unit.permission
+        # An explicit replacement keeps private inputs out of tool responses.
+        if unit.private_input_response:
+            values["private_input_response"] = unit.private_input_response
         if unit.private_input:
             values["private_input"] = True
         if unit.approval_timeout_seconds is not None and unit.approval_timeout_seconds > 0:

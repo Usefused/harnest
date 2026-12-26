@@ -44,6 +44,8 @@ func (d *Document) validateEntitiesDeep() error {
 		func() error { return validateRuntimeDeep(d) },
 		func() error { return validateGovernanceRuntime(d) },
 		d.validateFeatures,
+		d.validateBindings,
+		d.validateAppPolicies,
 	}
 	for _, fn := range validators {
 		if err := fn(); err != nil {
@@ -467,6 +469,23 @@ func validateSkillSelection(id string, sel *SkillSelectionSpec) error {
 		return err
 	}
 	return validateOptionalPositiveInt("agent "+id+".skillSelection.maxCandidates", sel.MaxCandidates)
+}
+
+// validateAppPolicies checks SDK defaults before any model or store is opened.
+func (d *Document) validateAppPolicies() error {
+	// Negative values have no portable meaning for expiry or retention.
+	if f := d.Runtime.FeedbackConfig; f != nil && (f.TTLSeconds < 0 || f.RetentionDays < 0) {
+		return fmt.Errorf("runtime.feedbackConfig limits must be nonnegative")
+	}
+	seen := map[string]bool{}
+	for _, key := range d.Runtime.ProtectedStateKeys {
+		// Empty or duplicate keys can hide a configuration error.
+		if strings.TrimSpace(key) == "" || seen[key] {
+			return fmt.Errorf("runtime.protectedStateKeys: invalid or duplicate key %q", key)
+		}
+		seen[key] = true
+	}
+	return validateOutputPolicy("runtime", d.Runtime.OutputPolicy)
 }
 
 // validateOutputPolicy checks AgentMetadataMode values when explicitly configured.

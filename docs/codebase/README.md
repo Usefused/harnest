@@ -39,6 +39,23 @@ This guide is for contributors and teams modifying Harnest itself. For end-user 
 | `schemas/` | Embedded JSON schemas for config, IR, evaluations, server, and extension manifests |
 | `scripts/` | Quality-gate, release, launcher preparation, and codebase map scripts |
 
+## SDK parity
+
+`internal/agentir/descriptor.go` lowers unit options for static Python discovery, compiled workers and embedded hosts.
+`internal/agentir/bindings.go` validates private service registrations. `internal/goruntime/wire.go` resolves their workers.
+`internal/goruntime/private_workers.go` shares one persistent worker across compatible private callbacks in a runtime.
+`cmd/harnest-agent/goappbridge/` adapts the calls to the existing runtime interfaces.
+
+For TypeScript extensions, `internal/agentir/extensions.go` validates the package and orders dependencies.
+`cmd/harnest/native_units_node.go` bundles the entrypoints and declared tool and lifecycle directories.
+
+When a portable field changes, update both schemas and run `python3 scripts/sdk_contract.py`.
+The generator emits the TypeScript declarations and JavaScript and Python mapping tables.
+`schemas/sdk_parity_test.go` compares the schema properties with the Go SDK and runtime types.
+For a new service, update the binding catalogue, the adapter and the three agents in
+`cmd/harnest/testdata/parity/`. Run `make test-parity` with Go, Python 3.13 or newer, Node and esbuild.
+The tests compile the projects, compare their portable IR against one fixture, then check streaming and provider calls in both execution modes.
+
 ## Before you open a change
 
 - Give every Go source file a doc comment directly above its `package` clause, then run `python3 scripts/codebase_map.py`.

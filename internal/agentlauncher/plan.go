@@ -22,11 +22,11 @@ func planUnits(doc *agentir.Document) Plan {
 	for _, agent := range doc.Agents {
 		models[doc.Models[agent.Model].APIStyle] = true
 	}
-	_, improvesSkills := doc.Runtime.Features[agentir.FeatureSkillsImprovement]
+
 	return Plan{
 		"Graphs":       len(doc.Graphs) > 0,
-		"Skills":       len(doc.Skills) > 0 || improvesSkills || anyAgentUsesSkills(doc),
-		"Sandboxes":    len(doc.Sandboxes) > 0,
+		"Skills":       requiresSkills(doc),
+		"Sandboxes":    doc.HasBinding("sandboxProvider") || len(doc.Sandboxes) > 0,
 		"RemoteAgents": len(doc.RemoteAgents) > 0,
 		// Persistent tools can create inline jobs without declaring a task.
 		"Work":            doc.NeedsScheduler(),
@@ -51,6 +51,12 @@ func planUnits(doc *agentir.Document) Plan {
 		"Anthropic":       models[llm.APIStyleAnthropicMessages],
 		"Gemini":          models[llm.APIStyleGemini],
 	}
+}
+
+// requiresSkills includes sources discovered at runtime even without static skill declarations.
+func requiresSkills(doc *agentir.Document) bool {
+	_, improves := doc.Runtime.Features[agentir.FeatureSkillsImprovement]
+	return doc.HasBinding("skillSource") || len(doc.Skills) > 0 || improves || anyAgentUsesSkills(doc)
 }
 
 // storageKinds includes auxiliary and named stores even when sessions use memory.

@@ -368,6 +368,8 @@ type ToolEffects struct {
 
 // ToolCallRequest describes an invocation of a named tool runtime (Go, WASM, Python unit, MCP, or subagent).
 type ToolCallRequest struct {
+	// Only the invoking model provider can emit deltas for its stream.
+	ModelEmit EmitFunc `json:"-"`
 	// Bound by the receiving adapter only when the Unit worker can retain callbacks.
 	CronWorker   CronWorker     `json:"-"`
 	InvocationID string         `json:"invocation_id"`

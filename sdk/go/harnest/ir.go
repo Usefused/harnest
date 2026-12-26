@@ -154,21 +154,23 @@ func readOptBool(dst *bool, fields map[string]json.RawMessage, keys ...string) {
 
 // IRDocument mirrors the canonical Harnest agent-ir.json structure without external module dependencies.
 type IRDocument struct {
-	APIVersion string                     `json:"apiVersion"`
-	Metadata   *IRMetadata                `json:"metadata,omitempty"`
-	Entrypoint *IREntrypoint              `json:"entrypoint,omitempty"`
-	Models     map[string]IRModelSpec     `json:"models,omitempty"`
-	Agents     map[string]IRAgentSpec     `json:"agents,omitempty"`
-	Graphs     map[string]IRGraphSpec     `json:"graphs,omitempty"`
-	Tools      map[string]IRToolSpec      `json:"tools,omitempty"`
-	Tasks      map[string]IRTaskSpec      `json:"tasks,omitempty"`
-	Crons      map[string]IRCronSpec      `json:"crons,omitempty"`
-	Hooks      map[string]IRHookUnitSpec  `json:"hooks,omitempty"`
-	Sandboxes  map[string]IRSandboxSpec   `json:"sandboxes,omitempty"`
-	Extensions map[string]IRExtensionSpec `json:"extensions,omitempty"`
-	MCPServers map[string]IRMCPServerSpec `json:"mcpServers,omitempty"`
-	Skills     map[string]IRSkillSpec     `json:"skills,omitempty"`
-	Runtime    *IRRuntimeSpec             `json:"runtime,omitempty"`
+	DataModels   map[string]map[string]any  `json:"dataModels,omitempty"`
+	RemoteAgents map[string]map[string]any  `json:"remoteAgents,omitempty"`
+	APIVersion   string                     `json:"apiVersion"`
+	Metadata     *IRMetadata                `json:"metadata,omitempty"`
+	Entrypoint   *IREntrypoint              `json:"entrypoint,omitempty"`
+	Models       map[string]IRModelSpec     `json:"models,omitempty"`
+	Agents       map[string]IRAgentSpec     `json:"agents,omitempty"`
+	Graphs       map[string]IRGraphSpec     `json:"graphs,omitempty"`
+	Tools        map[string]IRToolSpec      `json:"tools,omitempty"`
+	Tasks        map[string]IRTaskSpec      `json:"tasks,omitempty"`
+	Crons        map[string]IRCronSpec      `json:"crons,omitempty"`
+	Hooks        map[string]IRHookUnitSpec  `json:"hooks,omitempty"`
+	Sandboxes    map[string]IRSandboxSpec   `json:"sandboxes,omitempty"`
+	Extensions   map[string]IRExtensionSpec `json:"extensions,omitempty"`
+	MCPServers   map[string]IRMCPServerSpec `json:"mcpServers,omitempty"`
+	Skills       map[string]IRSkillSpec     `json:"skills,omitempty"`
+	Runtime      *IRRuntimeSpec             `json:"runtime,omitempty"`
 }
 
 // IRMetadata identifies the compiled agent or graph bundle.
@@ -269,24 +271,25 @@ type IROutputPolicySpec struct {
 
 // IRAgentSpec serializes an Agent into canonical Harnest IR.
 type IRAgentSpec struct {
-	Name           string              `json:"name"`
-	Description    *string             `json:"description,omitempty"`
-	Instruction    *IRInstructionSpec  `json:"instruction,omitempty"`
-	Model          string              `json:"model"`
-	History        string              `json:"history,omitempty"`
-	InputSchema    map[string]any      `json:"inputSchema,omitempty"`
-	OutputSchema   map[string]any      `json:"outputSchema,omitempty"`
-	OutputKey      *string             `json:"outputKey,omitempty"`
-	Tools          []string            `json:"tools,omitempty"`
-	MCP            []string            `json:"mcp,omitempty"`
-	Skills         []string            `json:"skills,omitempty"`
-	Subagents      []string            `json:"subagents,omitempty"`
-	Sandboxes      []string            `json:"sandboxes,omitempty"`
-	Permissions    []string            `json:"permissions,omitempty"`
-	SkillSelection *SkillSelector      `json:"skillSelection,omitempty"`
-	Loop           *IRLoopSpec         `json:"loop,omitempty"`
-	TokenPolicy    *IRTokenPolicySpec  `json:"tokenPolicy,omitempty"`
-	OutputPolicy   *IROutputPolicySpec `json:"outputPolicy,omitempty"`
+	Hooks          map[string][]HookRef `json:"hooks,omitempty"`
+	Name           string               `json:"name"`
+	Description    *string              `json:"description,omitempty"`
+	Instruction    *IRInstructionSpec   `json:"instruction,omitempty"`
+	Model          string               `json:"model"`
+	History        string               `json:"history,omitempty"`
+	InputSchema    map[string]any       `json:"inputSchema,omitempty"`
+	OutputSchema   map[string]any       `json:"outputSchema,omitempty"`
+	OutputKey      *string              `json:"outputKey,omitempty"`
+	Tools          []string             `json:"tools,omitempty"`
+	MCP            []string             `json:"mcp,omitempty"`
+	Skills         []string             `json:"skills,omitempty"`
+	Subagents      []string             `json:"subagents,omitempty"`
+	Sandboxes      []string             `json:"sandboxes,omitempty"`
+	Permissions    []string             `json:"permissions,omitempty"`
+	SkillSelection *SkillSelector       `json:"skillSelection,omitempty"`
+	Loop           *IRLoopSpec          `json:"loop,omitempty"`
+	TokenPolicy    *IRTokenPolicySpec   `json:"tokenPolicy,omitempty"`
+	OutputPolicy   *IROutputPolicySpec  `json:"outputPolicy,omitempty"`
 }
 
 // IRGraphNodeSpec identifies one node in a compiled Graph.
@@ -564,6 +567,8 @@ type IRServerRuntimeSpec struct {
 
 // IRRuntimeSpec holds runtime packaging defaults, server settings, background models, and optional features.
 type IRRuntimeSpec struct {
+	*AppRuntimeOptions
+	Bindings   map[string]IRBindingSpec `json:"bindings,omitempty"`
 	Python     IRPythonRuntimeSpec      `json:"python"`
 	Server     *IRServerRuntimeSpec     `json:"server,omitempty"`
 	ModelRoles *IRModelRoles            `json:"modelRoles,omitempty"`
@@ -577,6 +582,10 @@ func (r *Registry) BuildManifest(root any) (*AppManifest, error) {
 	}
 	// Ensure root-owned resources are registered before snapshotting registry maps.
 	if err := r.registerRootResources(root); err != nil {
+		return nil, err
+	}
+	// Root discovery may reveal conflicting per-agent callback registrations.
+	if err := r.lifecycleError(); err != nil {
 		return nil, err
 	}
 	irDoc, err := r.buildIRDocument(root)
@@ -702,6 +711,7 @@ func buildIRAgentSpec(cfg AgentConfig) IRAgentSpec {
 		modelID = cfg.Model.ID()
 	}
 	spec := IRAgentSpec{
+		Hooks:          cfg.Hooks,
 		Name:           cfg.Name,
 		Description:    optStringPtr(cfg.Description),
 		Instruction:    buildIRInstruction(cfg.Instruction, cfg.InstructionFile),
@@ -954,6 +964,15 @@ func (r *Registry) populateRegisteredIR(doc *IRDocument, hasRoot bool) {
 	}
 	r.populateUnitsAndExtensionsLocked(doc)
 	r.attachFolderToolsLocked(doc)
+	// ConfigureApp is independent of whether a Go entrypoint or a mixed-language root owns the app.
+	if cfg := r.appConfig; cfg != nil {
+		doc.DataModels, doc.RemoteAgents = cfg.DataModels, cfg.RemoteAgents
+		// A lifecycle-only configuration has no root to initialize its runtime.
+		if doc.Runtime == nil {
+			doc.Runtime = &IRRuntimeSpec{}
+		}
+		doc.Runtime.AppRuntimeOptions = cfg.Runtime
+	}
 	r.populateRuntimeAndSandboxesLocked(doc)
 	r.populateLifecycleLocked(doc)
 }

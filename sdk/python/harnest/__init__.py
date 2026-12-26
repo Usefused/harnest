@@ -86,6 +86,9 @@ def __getattr__(name: str) -> Any:
         return getattr(_pack_mod, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
+from unit.app import register_provider, configure_app
+from unit.portable import TokenPolicy, OutputPolicy, SkillSelection, Retry, Compaction, ProviderKind, RuntimeOptions, FeedbackConfig
+
 __all__ = [
     "choice",
     "decide",
@@ -128,6 +131,7 @@ __all__ = [
     "UnitContext",
     "UnitDefinition",
     "build_app_description",
+    "configure_app", "register_provider", "TokenPolicy", "OutputPolicy", "SkillSelection", "Retry", "Compaction", "ProviderKind", "RuntimeOptions", "FeedbackConfig",
     "cron",
     "govern",
     "hook",

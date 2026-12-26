@@ -5,7 +5,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/assets"
@@ -20,25 +22,22 @@ type WiredRuntime struct {
 	closers []io.Closer
 }
 
-// Close releases all tool and external loop sidecars before shutting down core runtime resources.
+// Close drains the runtime while its provider workers can still receive callbacks.
 func (w *WiredRuntime) Close() error {
 	// Guard against closing a nil wrapper during initialization cleanup.
 	if w == nil {
 		return nil
 	}
-	// Finish background work while the units that it calls still run.
-	firstErr := w.Runtime.closeBackground(nil)
+	// Resource shutdown and final telemetry can still call providers owned by workers.
+	var firstErr error
+	if w.Runtime != nil {
+		firstErr = w.Runtime.Close()
+	}
 	for _, closer := range w.closers {
 		if closer == nil {
 			continue
 		}
 		if err := closer.Close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
-	}
-	// Release core MCP, scheduler, telemetry, and storage resources after sidecars stop.
-	if w.Runtime != nil {
-		if err := w.Runtime.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
@@ -55,6 +54,11 @@ func BuildFull(ctx context.Context, doc *agentir.Document, baseDir string, opts 
 	cb := &wiredCallbacks{rt: &rtPtr, custom: opts.Callbacks}
 	var closers []io.Closer
 	merged := applyDefaultFactories(doc, cb, opts, &closers)
+	// Provider hooks share the same worker factories and cleanup as all other units.
+	if err := bindProviders(ctx, doc, baseDir, &merged); err != nil {
+		closeAll(closers)
+		return nil, err
+	}
 	rt, err := Build(ctx, doc, baseDir, merged)
 	// Clean up any executors or external loops that started before Build failed.
 	if err != nil {
@@ -63,6 +67,53 @@ func BuildFull(ctx context.Context, doc *agentir.Document, baseDir string, opts 
 	}
 	rtPtr = rt
 	return &WiredRuntime{Runtime: rt, closers: closers}, nil
+}
+
+// bindProviders resolves each private implementation once, keeping state per runtime.
+func bindProviders(ctx context.Context, doc *agentir.Document, baseDir string, opts *BuildOptions) error {
+	// Do not require an app bridge for a project without extra services.
+	if len(doc.Runtime.Bindings) == 0 {
+		return nil
+	}
+	if opts.BindProvider == nil {
+		return fmt.Errorf("runtime bindings require a provider adapter")
+	}
+	// Validate the complete set before any callback can open a resource.
+	if err := doc.ValidateDeep(); err != nil {
+		return err
+	}
+	for _, id := range slices.Sorted(maps.Keys(doc.Runtime.Bindings)) {
+		spec := doc.Hooks[id]
+		tool := syntheticToolSpec(spec.Name, spec.Description, spec.Runtime, spec.TimeoutSeconds)
+		exec, err := resolveToolExecutor(ctx, id, tool, baseDir, *opts)
+		// A missing implementation cannot degrade to a builtin provider.
+		if err != nil {
+			return fmt.Errorf("resolve provider %q: %w", id, err)
+		}
+		// Do not create a proxy that would panic on its first operation.
+		if exec == nil {
+			return fmt.Errorf("provider %q has no executor", id)
+		}
+		if err := opts.BindProvider(opts, doc.Runtime.Bindings[id], id, exec); err != nil {
+			return fmt.Errorf("bind provider %q: %w", id, err)
+		}
+	}
+	return nil
+}
+
+// bindTokenPolicy preserves IR limits while adding per-agent host callbacks.
+func bindTokenPolicy(spec *agentir.TokenPolicySpec, callbacks *contract.TokenPolicy) *contract.TokenPolicy {
+	p := convertTokenPolicy(spec)
+	// An agent may have only static controls or no policy at all.
+	if callbacks == nil {
+		return p
+	}
+	if p == nil {
+		p = &contract.TokenPolicy{}
+	}
+	p.ToolSelector, p.RequestTransform = callbacks.ToolSelector, callbacks.RequestTransform
+	p.CountTokens, p.Observer = callbacks.CountTokens, callbacks.Observer
+	return p
 }
 
 // applyDefaultFactories injects WASM, process/Python unit, and LoopProtocol factories while preserving all caller options.
@@ -95,6 +146,9 @@ func defaultToolFactory(
 			urlChecker = perms.AllowURL
 		}
 	}
+	builtin := sharedPrivateWorkers(doc, func(ctx context.Context, _ string, spec agentir.ToolSpec, baseDir string) (contract.ToolExecutor, error) {
+		return buildBuiltinToolExecutorWithChecker(ctx, doc, spec, baseDir, cb, hc, urlChecker, closers)
+	})
 	return func(ctx context.Context, id string, spec agentir.ToolSpec, baseDir string) (contract.ToolExecutor, error) {
 		// Defer to an explicit caller factory first so tests or plugins can override specific units.
 		if custom != nil {
@@ -107,7 +161,7 @@ func defaultToolFactory(
 				return nil, err
 			}
 		}
-		return buildBuiltinToolExecutorWithChecker(ctx, doc, spec, baseDir, cb, hc, urlChecker, closers)
+		return builtin(ctx, id, spec, baseDir)
 	}
 }
 

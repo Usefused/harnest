@@ -1,5 +1,6 @@
 // Zero-dependency TypeScript/JavaScript Agent, Graph, Model, and lifecycle IR authoring built on @harnest/unit.
 
+import { shapes } from "./portable.js";
 import { hook, isUnit, tool } from "./index.js";
 
 export const START = "START";
@@ -51,6 +52,8 @@ function createEmptyState() {
     runtimeHooks: new Map(),
     features: new Map(),
     modelRoles: new Map(),
+    bindings: new Map(),
+    resources: {},
   };
 }
 
@@ -112,14 +115,38 @@ function normalizeToolCollection(tools) {
   return Array.from(tools, (item) => registerCallableUnit(item, "tool"));
 }
 
+/** Retain every portable override including explicit false and zero. */
+function portableOptions(options, shape, special = []) {
+  const result = {};
+  for (const [key, value] of Object.entries(options)) {
+    // Dedicated builders handle references, schema bodies and callbacks.
+    if (special.includes(key) || value === undefined) continue;
+    // Silently dropping an unfamiliar policy would run with unintended defaults.
+    if (!shapes[shape].includes(key)) throw new TypeError("unknown " + shape + " option " + key);
+    const child = key[0].toUpperCase() + key.slice(1);
+    // Only recurse into typed policy objects. JSON Schema property names are opaque.
+    if (Object.hasOwn(shapes, child)) {
+      if (!value || typeof value !== "object" || Array.isArray(value)) throw new TypeError(key + " must be an object");
+      result[key] = portableOptions(value, child);
+    } else {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
 /** Declare an IR model connector referencing environment variables rather than literal secrets. */
 export function model(options = {}) {
   const name = String(options.name ?? "default").trim();
   if (!name) throw new Error("model() requires a non-empty name");
   // These settings mean the same for agents and background models.
+  const extra = portableOptions(options, "PortableModelOptions", shapes.ModelBuilder);
+  /** Apply identical transport options to foreground and background connections. */
   const connection = () => {
-    const out = {};
+    const { topP, ...out } = extra;
     const generation = {};
+    // Zero is an explicit generation setting.
+    if (topP !== undefined) generation.topP = topP;
     if (options.temperature !== undefined) generation.temperature = options.temperature;
     if (options.maxOutputTokens !== undefined) generation.maxOutputTokens = options.maxOutputTokens;
     const tls = { caFile: options.caFile, certFile: options.certFile, keyFile: options.keyFile };
@@ -189,6 +216,17 @@ export function agent(options = {}) {
   // Ensure every referenced model ID has a backing ModelSpec in the emitted IR document.
   if (!state.models.has(modelId)) model({ name: modelId });
 
+  const extra = portableOptions(options, "PortableAgentOptions", shapes.AgentBuilder);
+  const loop = {};
+  for (const field of shapes.Loop) {
+    // The SDK flattens the loop for ergonomic use.
+    if (field in extra) {
+      loop[field] = extra[field];
+      delete extra[field];
+    }
+  }
+  // An agent must have one unambiguous instruction source.
+  if (options.instructions && options.instructionFile) throw new Error("choose instructions or instructionFile");
   const toolNames = normalizeToolCollection(options.tools);
   const subagentNames = [];
   for (const sub of options.subagents ?? []) {
@@ -218,7 +256,10 @@ export function agent(options = {}) {
       if (options.sandboxes?.length) out.sandboxes = options.sandboxes.map(String);
       if (options.permissions?.length) out.permissions = options.permissions.map(String);
       if (hookRefs) out.hooks = hookRefs;
-      if (options.maxSteps !== undefined) out.loop = { maxSteps: Number(options.maxSteps) };
+      // Omitted limits inherit the loop defaults.
+      if (Object.keys(loop).length) out.loop = { ...loop };
+      if (options.instructionFile) out.instruction = { file: options.instructionFile };
+      Object.assign(out, extra);
       if (options.outputSchema) out.outputSchema = options.outputSchema;
       return out;
     },
@@ -347,7 +388,7 @@ export function buildNodeAppWorker(folderUnits = [], explicitRoot = undefined) {
     state.agents.size > 0 ||
     state.graphs.size > 0 ||
     state.runtimeHooks.size > 0 ||
-    state.features.size > 0;
+    state.features.size > 0 || state.bindings.size > 0 || Object.keys(state.resources).length > 0;
   if (!hasApp) {
     return { units: Array.from(merged.entries()), appDescription: undefined };
   }
@@ -371,10 +412,11 @@ export function buildAppDescription(explicitRoot = undefined) {
       root = topAgents.at(-1) ?? Array.from(state.agents.values()).at(-1) ?? null;
     }
   }
-  if (!root && state.models.size === 0 && state.agents.size === 0 && state.graphs.size === 0 && state.runtimeHooks.size === 0 && state.features.size === 0) {
+  if (!root && state.models.size === 0 && state.agents.size === 0 && state.graphs.size === 0 && state.runtimeHooks.size === 0 && state.features.size === 0 && state.bindings.size === 0 && !Object.keys(state.resources).length) {
     return null;
   }
   const doc = {
+    ...state.resources,
     apiVersion: "harnest.dev/ir/v1",
     capabilities: { phases: Array.from(state.runtimeHooks.keys()).sort() },
   };
@@ -393,7 +435,7 @@ export function buildAppDescription(explicitRoot = undefined) {
     doc.graphs = Object.fromEntries(Array.from(state.graphs.entries(), ([k, v]) => [k, v.toIR()]));
   }
   if (state.runtimeHooks.size > 0) {
-    doc.runtime = { hooks: Object.fromEntries(state.runtimeHooks.entries()) };
+    doc.runtime = { ...doc.runtime, hooks: Object.fromEntries(state.runtimeHooks.entries()) };
   }
   addLifecycle(doc);
   return doc;
@@ -402,6 +444,8 @@ export function buildAppDescription(explicitRoot = undefined) {
 /** Add background models and lifecycle features to the describe.app payload. */
 function addLifecycle(doc) {
   const runtime = {};
+  // Bindings are private unit references, never callback source code.
+  if (state.bindings.size) runtime.bindings = Object.fromEntries(state.bindings);
   for (const [role, item] of state.modelRoles) {
     doc.models[item.name] = item.toRoleIR();
     runtime.modelRoles = { ...runtime.modelRoles, [role]: item.name };
@@ -450,4 +494,32 @@ function describeStep(feature, step, fn) {
   if (state.inlineUnits.has(unit)) throw new Error(`hook "${unit}" has the name of a lifecycle step`);
   state.inlineUnits.set(unit, hook({ name: unit, description: `Runs ${feature}.${step}.`, run: fn }));
   return { unit };
+}
+
+/** Register a private implementation of a runtime interface. */
+export function registerProvider(kind, name, run) {
+  // A portable binding must have a unique name in its interface.
+  if (!shapes.Providers.includes(kind) || !name?.trim() || typeof run !== "function") throw new TypeError("invalid provider registration");
+  const key = "provider_" + kind + "_" + Buffer.from(name).toString("hex");
+  if (state.inlineUnits.has(key)) throw new Error(key + " is registered more than once");
+  state.inlineUnits.set(key, hook({ name: key, description: "Implements " + kind, run }));
+  state.bindings.set(key, { kind, name });
+}
+
+/** Add named IR resources and runtime settings without replacing live units. */
+export function configureApp(options) {
+  for (const [key, value] of Object.entries(options)) {
+    // Reject attempts to replace the root, worker or generated bindings.
+    if (!["runtime", "mcpServers", "remoteAgents", "extensions", "sandboxes", "skills", "dataModels", "crons"].includes(key)) throw new TypeError("invalid app section " + key);
+    const target = state.resources[key] ??= {};
+    // Validate runtime keys against the generated shape without rewriting resource names.
+    const entries = key === "runtime" ? portableOptions(value, "RuntimeOptions") : value;
+    for (const [name, item] of Object.entries(entries)) {
+      // Reject conflicting declarations even if the values happen to match.
+      if (Object.hasOwn(target, name)) throw new Error("duplicate " + key + "." + name);
+      // Inline cron handlers must use cron() so the worker owns their executor.
+      if (key === "crons" && (item.runtime || !(item.agentTurn || item.task))) throw new TypeError("cron requires an agent turn or task");
+      Object.defineProperty(target, name, { value: key === "crons" ? { ...item, name } : item, enumerable: true });
+    }
+  }
 }

@@ -38,6 +38,9 @@ type Server struct {
 	loopRuntime  *goruntime.WiredRuntime
 	loopStageDir string
 	activeRuns   map[string]context.CancelFunc
+	callSequence uint64
+	loopChange   sync.Mutex
+	draining     *goruntime.WiredRuntime
 	activeCalls  map[string]contract.ToolCallRequest
 }
 

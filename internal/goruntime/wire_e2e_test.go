@@ -23,6 +23,7 @@ import (
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/store"
+	"harnest.dev/harnest/internal/pythonhost"
 )
 
 // TestE2EZeroCodePythonUnitDiscoveryAndExecution loads a zero-code loop bundle with tools/*.py via unit describe and serves HTTP /responses.
@@ -178,32 +179,15 @@ func postSSE(t *testing.T, endpoint string, payload map[string]any) string {
 	return buf.String()
 }
 
-// findRepoRoot locates the Harnest checkout root from the test working directory.
-func findRepoRoot(t *testing.T) string {
-	t.Helper()
-	cwd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for dir := cwd; ; dir = filepath.Dir(dir) {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
-		}
-		if filepath.Dir(dir) == dir {
-			t.Fatal("repo go.mod not found")
-		}
-	}
-}
-
-// findRepoTestPython returns .venv/bin/python when present or skips if unavailable.
+// findRepoTestPython honors the same minimum version and interpreter search as the compiler.
 func findRepoTestPython(t *testing.T) string {
 	t.Helper()
-	candidate := filepath.Join(findRepoRoot(t), ".venv", "bin", "python")
-	if _, err := os.Stat(candidate); err == nil {
-		return candidate
+	path, err := pythonhost.Find()
+	// Some hosts only run the native test suite.
+	if err != nil {
+		t.Skip(err)
 	}
-	t.Skip(".venv/bin/python not present")
-	return ""
+	return path
 }
 
 // pythonHasPackage reports whether module can be imported in pythonExe cleanly.

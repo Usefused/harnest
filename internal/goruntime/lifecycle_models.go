@@ -2,11 +2,13 @@
 package goruntime
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"harnest.dev/harnest/internal/agentir"
+	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/lifecycle"
 	"harnest.dev/harnest/internal/goruntime/llm"
 	"harnest.dev/harnest/internal/governance"
@@ -24,7 +26,8 @@ func (r *Runtime) roleModel(role string) (llm.ModelConfig, string) {
 	if cfg.Model == "" {
 		return cfg, "no " + role + " model"
 	}
-	if problem := connectionProblem(role, spec, cfg); problem != "" {
+	// A registered model provider owns its transport and does not need an HTTP endpoint.
+	if problem := connectionProblem(role, spec, cfg); problem != "" && !r.hasApplicationModel(cfg) {
 		return cfg, problem
 	}
 	if rules := r.Document.Runtime.Governance; rules != nil {
@@ -35,6 +38,17 @@ func (r *Runtime) roleModel(role string) (llm.ModelConfig, string) {
 	}
 	r.resolveModelFiles(&cfg)
 	return cfg, ""
+}
+
+// hasApplicationModel checks whether this runtime has a private provider for a background model.
+func (r *Runtime) hasApplicationModel(cfg llm.ModelConfig) bool {
+	for _, b := range r.Document.Runtime.Bindings {
+		// A different provider cannot supply this model's connection.
+		if b.Kind == "modelProvider" && (strings.EqualFold(b.Name, cfg.Provider) || strings.EqualFold(b.Name, cfg.ProviderPackage)) {
+			return true
+		}
+	}
+	return false
 }
 
 // connectionProblem finds settings that would send a request to the wrong place or with the wrong key.
@@ -115,10 +129,32 @@ func (r *Runtime) attachRoleLifecycle(role string, cfg *llm.ModelConfig, opts Bu
 
 // modelClient returns the client that agents use as well.
 func (r *Runtime) modelClient(opts BuildOptions) llm.Client {
-	if opts.LLMClient != nil {
-		return opts.LLMClient
+	client := opts.LLMClient
+	// Every fallback retains the runtime's outbound URL policy.
+	if client == nil {
+		client = llm.NewHTTPClient(wrapHTTPClientWithURLPolicy(opts.HTTPClient, r.outboundURLChecker()))
 	}
-	return llm.NewHTTPClient(wrapHTTPClientWithURLPolicy(opts.HTTPClient, r.outboundURLChecker()))
+	if len(opts.ModelProviders) > 0 {
+		return applicationModels{providers: opts.ModelProviders, fallback: client}
+	}
+	return client
+}
+
+// applicationModels selects per-runtime providers before the standard model client.
+type applicationModels struct {
+	providers map[string]llm.Client
+	fallback  llm.Client
+}
+
+// Stream gives explicitly named provider packages precedence over provider names.
+func (c applicationModels) Stream(ctx context.Context, req llm.StreamRequest, emit contract.EmitFunc) (llm.StreamResult, error) {
+	for _, name := range []string{req.Model.ProviderPackage, req.Model.Provider} {
+		// Only a provider belonging to this application may see the request.
+		if client := c.providers[strings.ToLower(strings.TrimSpace(name))]; client != nil {
+			return client.Stream(ctx, req, emit)
+		}
+	}
+	return c.fallback.Stream(ctx, req, emit)
 }
 
 // resolveModelFiles finds certificate files in the build or the project, or relative to the working directory.

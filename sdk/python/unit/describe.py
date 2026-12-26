@@ -114,6 +114,7 @@ def _build_descriptor(
         "kind": kind,
         "description": description,
         "input_schema": schema,
+        **({"output_schema": meta["output_schema"]} if "output_schema" in meta else {}),
         "resumable": bool(meta.get("on_resume")),
         "decorators": decorators,
         "file": rel_file,
@@ -195,6 +196,7 @@ def _extract_options(kind: str, meta: dict[str, Any]) -> dict[str, Any]:
         "client_tool",
         "permission",
         "private_input",
+        "private_input_response",
         "approval_timeout_seconds",
         "client_tool_timeout_seconds",
     )

@@ -313,7 +313,9 @@ def _analyze_signature(
     """Determine whether fn expects UnitContext, raw input dict, or individual parameters."""
     params = list(sig.parameters.values())
     takes_ctx = False
-    if params and _is_context_param(params[0], hints.get(params[0].name, inspect.Parameter.empty)):
+    # A private callback can explicitly discard its context while accepting the complete payload.
+    discarded = is_hook and len(params) == 2 and params[0].name in {"_", "_ctx", "_context"}
+    if discarded or (params and _is_context_param(params[0], hints.get(params[0].name, inspect.Parameter.empty))):
         takes_ctx = True
         params = params[1:]
     # Lifecycle hook handlers with 1 payload parameter and `(ctx, param)` raw-dict handlers receive input_data directly.

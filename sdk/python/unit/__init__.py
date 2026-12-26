@@ -603,6 +603,10 @@ class UnitContext:
         self.tasks = TasksProxy(self._call_host, self.cron)
         self.ui = UIProxy(self._call_host)
 
+    async def model_delta(self, text: str, type: str = "text.delta") -> None:
+        """Stream a text or reasoning delta from the current model provider."""
+        await self._call_host("model.delta", {"text": text, "type": type})
+
     async def _call_host(self, op: str, args: dict[str, Any]) -> Any:
         # Reject host calls when running standalone without an active protocol host.
         if self._host is None:
@@ -719,6 +723,8 @@ class UnitDefinition:
     agent_managed: bool = False
     problems: list[str] = field(default_factory=list)
     explicit_name: bool = field(default=False, repr=False)
+    private_input_response: str | None = None
+    output_schema: dict[str, Any] | None = None
 
 
 def _validate_unit_options(
@@ -832,6 +838,8 @@ def _build_unit(
     client_tool: bool = False,
     permission: str | None = None,
     private_input: bool = False,
+    private_input_response: str | None = None,
+    output_schema: dict[str, Any] | None = None,
     approval_timeout_seconds: int | None = None,
     client_tool_timeout_seconds: int | None = None,
     durable: bool,
@@ -857,6 +865,11 @@ def _build_unit(
         schedule=schedule,
         timeout_seconds=timeout_seconds,
     )
+    # Preserve schema and private-output invariants on both worker and embedded descriptions.
+    if output_schema is not None and not isinstance(output_schema, dict):
+        problems.append("output_schema must be an object")
+    if private_input_response is not None and (not isinstance(private_input_response, str) or not private_input_response.strip()):
+        problems.append("private_input_response must be a non-empty string")
     # A missing expression never opts a handler into dynamic scheduling by accident.
     if kind == "cron" and dynamic == (schedule is not None):
         problems.append("cron() requires a schedule or dynamic=True, exclusively")
@@ -883,7 +896,7 @@ def _build_unit(
         on_deny=on_deny,
         client_tool=bool(client_tool),
         permission=permission.strip() if isinstance(permission, str) and permission.strip() else None,
-        private_input=bool(private_input),
+        private_input=bool(private_input), private_input_response=private_input_response, output_schema=output_schema,
         approval_timeout_seconds=approval_timeout_seconds,
         client_tool_timeout_seconds=client_tool_timeout_seconds,
         durable=durable,
@@ -911,6 +924,8 @@ def tool(
     client_tool: bool = False,
     permission: str | None = None,
     private_input: bool = False,
+    private_input_response: str | None = None,
+    output_schema: dict[str, Any] | None = None,
     approval_timeout_seconds: int | None = None,
     client_tool_timeout_seconds: int | None = None,
     durable: bool = False,
@@ -921,10 +936,12 @@ def tool(
     # Support `@tool(...)` decorator factory usage when no function is supplied immediately.
     if target is None:
         def _decorate(func: Callable[..., Any]) -> UnitDefinition:
+            """Preserve all tool options for decorator calls."""
             return _build_unit(
                 "tool", func, name=name, description=description, input=input,
                 on_resume=on_resume, approval=approval, on_deny=on_deny,
                 client_tool=client_tool, permission=permission, private_input=private_input,
+                private_input_response=private_input_response, output_schema=output_schema,
                 approval_timeout_seconds=approval_timeout_seconds,
                 client_tool_timeout_seconds=client_tool_timeout_seconds,
                 durable=durable, timeout_seconds=timeout_seconds,
@@ -936,6 +953,7 @@ def tool(
         "tool", target, name=name, description=description, input=input,
         on_resume=on_resume, approval=approval, on_deny=on_deny,
         client_tool=client_tool, permission=permission, private_input=private_input,
+        private_input_response=private_input_response, output_schema=output_schema,
         approval_timeout_seconds=approval_timeout_seconds,
         client_tool_timeout_seconds=client_tool_timeout_seconds,
         durable=durable, timeout_seconds=timeout_seconds,
@@ -1058,6 +1076,9 @@ sys.modules.setdefault("unit", sys.modules[__name__])
 sys.modules.setdefault("sdk.python.unit", sys.modules[__name__])
 
 
+from .app import register_provider, configure_app
+from .portable import TokenPolicy, OutputPolicy, SkillSelection, Retry, Compaction, ProviderKind, RuntimeOptions, FeedbackConfig
+
 __all__ = [
     "Agent",
     "AssetsProxy",
@@ -1085,6 +1106,7 @@ __all__ = [
     "UnitContext",
     "UnitDefinition",
     "build_app_description",
+    "configure_app", "register_provider", "TokenPolicy", "OutputPolicy", "SkillSelection", "Retry", "Compaction", "ProviderKind", "RuntimeOptions", "FeedbackConfig",
     "cron",
     "hook",
     "lifecycle",

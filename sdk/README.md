@@ -10,10 +10,16 @@ Python alongside two stdio NDJSON wire protocols:
   used by embedded native `Runtime` loops and in-app Google ADK / LangGraph
   governance via the hidden `harnest sidecar` server.
 
+Go's `RegisterProvider`, Python's `register_provider` and TypeScript's `registerProvider` all
+take a kind, a name and a callback. The [provider protocol](protocol/PROTOCOL.md#application-providers)
+defines the operation names and result shapes. `ConfigureApp`, `configure_app` and `configureApp`
+supply application defaults and resource declarations. The [parity fixtures](../cmd/harnest/testdata/parity/)
+exercise those APIs in compiled and embedded applications.
+
 | Directory | What it holds |
 | --- | --- |
 | `protocol/` | Unit Protocol specification and shared conformance fixtures |
-| `sidecar-protocol/` | `SidecarProtocol v1` specification (`sidecar.hello`, `policy.*`, `pack.tool_call`, `loop.{init,run,resume,cancel,host_call}`, reverse `unit.invoke`/`unit.resume`) |
+| `sidecar-protocol/` | `SidecarProtocol v1` specification (`sidecar.hello`, `policy.*`, `pack.tool_call`, `loop.{init,run,resume,cancel,host_call,close}`, reverse `unit.invoke`/`unit.resume`) |
 | `go/harnest/` | Go authoring SDK (`github.com/usefused/harnest/sdk/go/harnest`) — agents, graphs, models, tools, lifecycle hooks, extensions, and provider registries |
 | `go/pack/` | Go pack authoring SDK (`github.com/usefused/harnest/sdk/go/pack`) — `pack.go` init hooks, schema migrations, custom CLI commands, skills, and package declarations |
 | `go/unit/` | Go folder-unit SDK (`github.com/usefused/harnest/sdk/go/unit`) and conformance program |
