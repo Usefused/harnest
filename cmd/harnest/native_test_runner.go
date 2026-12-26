@@ -32,7 +32,6 @@ type nativeTestOptions struct {
 	noOutput       bool
 	evalTrajectory string
 	evalOutput     string
-	packs          []string
 	evaluation     evaluationSelection
 }
 
@@ -44,7 +43,7 @@ func (a *application) runNativeTests(command *cobra.Command, bundle engine.Bundl
 	}
 	defer cleanup()
 
-	doc, err := a.compileNativeBundleDirectoryWithPacks(command, bundle, artifact, "", opts.packs)
+	doc, err := a.compileNativeBundleDirectory(command, bundle, artifact, "")
 	if err != nil {
 		return err
 	}
@@ -75,6 +74,12 @@ func (a *application) runTestFolderLane(
 		return nil
 	}
 	out, errOut := testLaneWriters(command, noOutput)
+	// A temporary copy has no .harnest folder, which go.mod points to for the SDK.
+	if fileExists(filepath.Join(bundleDir, "go.mod")) && !isDirectory(filepath.Join(bundleDir, ".harnest", "sdk", "go")) {
+		if err := ensureNativeGoSDKExtracted(bundleDir); err != nil {
+			return err
+		}
+	}
 	if err := runGoTestsInDir(command.Context(), bundleDir, dir, extraEnv, out, errOut); err != nil {
 		return fmt.Errorf("%s Go tests failed: %w", lane, err)
 	}
@@ -292,7 +297,7 @@ func (a *application) executeNativeEvalRunners(
 		return nil, buildEvalRunnerEntries(activeRunners, evals.MetricNotEvaluated, evalOutput, nil), nil
 	}
 	ctx := command.Context()
-	rt, err := buildNativeRuntimeWithGoApp(ctx, doc, artifact, goruntime.BuildOptions{TestRun: true, StateDir: bundle.Directory})
+	rt, err := buildNativeRuntimeWithGoApp(ctx, doc, artifact, goruntime.BuildOptions{TestRun: true, StateDir: bundle.ProjectDir})
 	if err != nil {
 		return nil, buildEvalRunnerEntries(activeRunners, "error", evalOutput, err), fmt.Errorf("build native runtime for evals: %w", err)
 	}

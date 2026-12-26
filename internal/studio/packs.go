@@ -45,11 +45,9 @@ func (s *Server) createsAgent(id string) bool {
 func (s *Server) listPacks(*http.Request) (any, error) {
 	packs := []map[string]any{}
 	for _, pack := range s.packs {
-		entry := map[string]any{"name": pack.Name, "version": pack.Version, "title": pack.Title, "resource_count": len(pack.Resources)}
-		if pack.Governance != nil {
-			entry["governance"] = pack.Governance
-		}
-		packs = append(packs, entry)
+		packs = append(packs, map[string]any{
+			"name": pack.Name, "version": pack.Version, "title": pack.Title, "resource_count": len(pack.Resources),
+		})
 	}
 	return map[string]any{"packs": packs, "resources": s.packCatalog()}, nil
 }

@@ -19,6 +19,8 @@ function createProject(draft={}) {
   const browse=el("div");optionsHost.append(browse);
   const row=el("div","","dialog-grid");optionsHost.append(row);
   const language=select(row,"Authoring style",[["zero-code","Zero-code (YAML + Markdown)"],["go","Go (agent.go)"],["python","Python (agent.py)"],["ts","TypeScript (agent.ts)"]],draft.language||"zero-code");
+  // The original agent inside a company CLI decides both.
+  row.hidden=Boolean(state.workspace.cli.agent_pack);
   const profile=select(row,"Starting point",[["minimal","Minimal · just the essentials"],["guided","Guided · folder guides"],["example","Examples · optional sample files"]],draft.profile||"minimal");
   let named=Boolean(draft.name);name.addEventListener("input",()=>{named=true;});prompt.addEventListener("input",()=>{if(!named)name.value=agentName(prompt.value);});
   const snapshot=()=>({name:name.value,language:language.value,profile:profile.value,prompt:prompt.value,directory:directory.value,model:model.value});

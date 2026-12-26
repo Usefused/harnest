@@ -2,9 +2,8 @@
 
 ## IDE types
 
-Export the matching type-only package with `harnest pack types --output ./types`,
-then install the emitted archive with `npm install --save-dev ./types/harnest-studio-ui-0.1.0.tgz`.
-Commit the archive and npm lockfile. Import `Activate`, `ViewActivate`, `ServiceActivate`,
+Install the type-only package `@harnest/studio-ui` from `studio/ui_sdk` in the Harnest
+repository as a development dependency. Import `Activate`, `ViewActivate`, `ServiceActivate`,
 or `StudioContext` from `@harnest/studio-ui` with `import type`.
 For example, `export const activate: ViewActivate = (studio, host) => { ... }` gives
 React/TypeScript code a typed mount container and host API without a runtime dependency.
@@ -104,8 +103,7 @@ The shell also publishes `jobs` snapshots and provides `studio.editor.isDirty`, 
 ## Validation and recovery
 
 ```sh
-harnest pack validate ./team-ui
-harnest studio --workspace ./agents --pack ./team-ui
+harnest studio --workspace ./agents --ui-pack ./team-ui
 ```
 
-Validation inspects declarations without executing modules. Add the trust flag only for authorized module packs. Use an empty existing workspace to test welcome. Test `?safe-ui=1` to restore bundled UI while preserving backend pack configuration; `--safe-ui` excludes every external pack and its builder/resource settings. Public reference: https://usefused.com/docs/harnest/studio/mods
+Studio checks every declaration at startup and names the one that is wrong. Add the trust flag only for authorized module packs. Use an empty existing workspace to test welcome. Test `?safe-ui=1` to restore bundled UI while preserving backend pack configuration; `--safe-ui` excludes every external pack and its builder/resource settings. Public reference: https://usefused.com/docs/harnest/studio/mods

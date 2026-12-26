@@ -21,8 +21,7 @@ import (
 const packManifestFile = "pack.yaml"
 
 var (
-	hookIDPattern    = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,62}$`)
-	skillNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
+	hookIDPattern = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,62}$`)
 )
 
 // LoadPacks reads and validates multiple pack directories in order.
@@ -58,9 +57,6 @@ func LoadPack(dir string) (*LoadedPack, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := validatePackSkills(absDir, manifest.Skills); err != nil {
-		return nil, fmt.Errorf("%s: %w", manifestPath, err)
-	}
 	if err := validatePackPackages(absDir, manifest.Packages); err != nil {
 		return nil, fmt.Errorf("%s: %w", manifestPath, err)
 	}
@@ -76,7 +72,6 @@ func LoadPack(dir string) (*LoadedPack, error) {
 		Digest:    digest,
 		Manifest:  manifest,
 		HasPackPy: isRegularFile(filepath.Join(absDir, "pack.py")),
-		HasPackGo: hasPackGoEntry(absDir),
 	}, nil
 }
 
@@ -88,37 +83,6 @@ func isRegularFile(p string) bool {
 		return false
 	}
 	return true
-}
-
-// hasPackGoEntry reports whether packDir includes pack.go or a precompiled _prebuilt_pack_runner binary.
-func hasPackGoEntry(packDir string) bool {
-	// Detect either source pack.go or a stamped prebuilt runner without executing either file.
-	return isRegularFile(filepath.Join(packDir, "pack.go")) || isRegularFile(filepath.Join(packDir, "_prebuilt_pack_runner"))
-}
-
-// validatePackSkills ensures every declared coding-IDE skill folder is contained, kebab-named, and has SKILL.md.
-func validatePackSkills(packDir string, skills []string) error {
-	for i, raw := range skills {
-		rel := strings.TrimSpace(raw)
-		// Reject empty or blank skill entries explicitly.
-		if rel == "" {
-			return fmt.Errorf("skills[%d]: entry must be non-empty", i)
-		}
-		resolved, err := ResolveSafePackPath(packDir, rel)
-		if err != nil {
-			return fmt.Errorf("skills[%d]: %w", i, err)
-		}
-		name := filepath.Base(resolved)
-		// Enforce kebab-case skill folder names matching `harnest skills` discovery rules.
-		if !skillNamePattern.MatchString(name) {
-			return fmt.Errorf("skills[%d]: skill directory name %q must be kebab-case starting with a letter", i, name)
-		}
-		// Require a regular SKILL.md file so coding agents can load the skill safely.
-		if !isRegularFile(filepath.Join(resolved, "SKILL.md")) {
-			return fmt.Errorf("skills[%d]: %q must contain a regular SKILL.md file", i, rel)
-		}
-	}
-	return nil
 }
 
 // validatePackPackages validates PEP 508 requirements and contained pack-relative wheel or package directories.
@@ -176,10 +140,6 @@ func parsePackManifest(path string, data []byte) (PackManifest, error) {
 	// Require canonical apiVersion, name, and version fields on every pack.
 	if m.APIVersion != "harnest.dev/pack/v1" || strings.TrimSpace(m.Name) == "" || strings.TrimSpace(m.Version) == "" {
 		return PackManifest{}, fmt.Errorf("%s: requires apiVersion harnest.dev/pack/v1, name, and version", path)
-	}
-	// Default the stamped CLI command name to the pack name when omitted.
-	if strings.TrimSpace(m.Command) == "" {
-		m.Command = m.Name
 	}
 	return m, nil
 }

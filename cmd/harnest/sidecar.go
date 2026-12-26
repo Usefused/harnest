@@ -22,25 +22,23 @@ func (a *application) newSidecarCommand() *cobra.Command {
 		Args:   cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			resolvedPacks, err := resolvePackFolders(packs)
-			// Fail closed if any explicit --pack folder is missing pack.yaml.
+			// Fail closed if any explicit --governance folder is missing pack.yaml.
 			if err != nil {
 				return err
 			}
-			// Always prepend any pack stamped inside a branded Fused Pack binary.
-			allPacks := a.prependEmbeddedPack(resolvedPacks)
 			baseDir, err := resolveSidecarBaseDir(cwd)
 			if err != nil {
 				return err
 			}
 			srv := sidecar.NewServer(sidecar.Config{
 				CLIVersion: a.version,
-				PackDirs:   allPacks,
+				PackDirs:   resolvedPacks,
 				BaseDir:    baseDir,
 			})
 			return srv.Serve(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout())
 		},
 	}
-	command.Flags().StringSliceVar(&packs, "pack", nil, "pack directory providing non-relaxable governance rules and hooks (repeatable)")
+	command.Flags().StringSliceVar(&packs, "governance", nil, "pack.yaml folder with rules for ADK, LangGraph and embedded agents (repeatable; the SDKs pass it)")
 	command.Flags().StringVar(&cwd, "cwd", "", "base working directory for sidecar operations (defaults to current directory)")
 	return command
 }

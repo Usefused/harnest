@@ -286,17 +286,17 @@ def corp_lg_mw(ctx, graph):
             loaded_warn = load_python_pack(pack_dir, enforcement="warn", packages=["definitely-missing-harnest-pkg>=99.0"])
             self.assertEqual(len(verify_pack_packages(loaded_warn)), 1)
 
-    def test_stamped_sidecar_hello_pack_details_autoload(self) -> None:
-        """Verify stamped-binary packs advertised via sidecar.hello auto-load pack.py even without pack=."""
+    def test_sidecar_hello_pack_details_autoload(self) -> None:
+        """Verify packs that only the sidecar was given load pack.py."""
         import tempfile
         from pathlib import Path
 
         with tempfile.TemporaryDirectory() as tmp:
-            pack_dir = Path(tmp) / "stamped-pack"
+            pack_dir = Path(tmp) / "sidecar-pack"
             pack_dir.mkdir()
-            (pack_dir / "pack.yaml").write_text("apiVersion: harnest.dev/pack/v1\nname: stamped\nversion: 1.0.0\n", encoding="utf-8")
+            (pack_dir / "pack.yaml").write_text("apiVersion: harnest.dev/pack/v1\nname: sidecar\nversion: 1.0.0\n", encoding="utf-8")
             (pack_dir / "pack.py").write_text(
-                "import types\nfrom harnest import Pack\npack = Pack()\npack.add_adk_plugin(lambda ctx: types.SimpleNamespace(name='stamped_plugin'))\n",
+                "import types\nfrom harnest import Pack\npack = Pack()\npack.add_adk_plugin(lambda ctx: types.SimpleNamespace(name='sidecar_plugin'))\n",
                 encoding="utf-8",
             )
             user_plugin = types.SimpleNamespace(name="user_plugin")
@@ -308,13 +308,13 @@ def corp_lg_mw(ctx, graph):
                     return {
                         "version": 1,
                         "pack_details": [
-                            {"name": "stamped", "version": "1.0.0", "dir": str(pack_dir), "has_pack_py": True, "enforcement": "strict"}
+                            {"name": "sidecar", "version": "1.0.0", "dir": str(pack_dir), "has_pack_py": True, "enforcement": "strict"}
                         ],
                     }
 
             rt.core._client = _HelloClient({})  # type: ignore[union-attr]
             asyncio.run(rt.start())
-            self.assertEqual([type(duck_app.plugins[0]), duck_app.plugins[1].name, duck_app.plugins[2].name], [HarnestPlugin, "stamped_plugin", "user_plugin"])
+            self.assertEqual([type(duck_app.plugins[0]), duck_app.plugins[1].name, duck_app.plugins[2].name], [HarnestPlugin, "sidecar_plugin", "user_plugin"])
 
 
 if __name__ == "__main__":

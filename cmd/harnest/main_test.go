@@ -38,7 +38,7 @@ func TestRootCommandRegistersNativeSubcommands(t *testing.T) {
 	for _, sub := range root.Commands() {
 		present[sub.Name()] = true
 	}
-	for _, want := range []string{"init", "upgrade", "sidecar", "sdk", "add", "mcp", "units", "compile", "test", "run", "serve", "studio", "doctor", "skills", "agent-plugins", "extensions", "pack"} {
+	for _, want := range []string{"init", "upgrade", "sidecar", "sdk", "add", "mcp", "units", "compile", "test", "run", "serve", "studio", "doctor", "skills", "agent-plugins", "extensions"} {
 		if !present[want] {
 			t.Fatalf("missing expected subcommand %q", want)
 		}

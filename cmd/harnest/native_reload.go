@@ -156,8 +156,8 @@ func (g *runningNativeGeneration) ServeHTTP(w http.ResponseWriter, r *http.Reque
 
 // serveNativeReload watches authored bundle files and hot-swaps the native Go HTTP server on edits.
 func (a *application) serveNativeReload(command *cobra.Command, bundle engine.Bundle, options serveOptions) error {
-	snapshot := snapshotNativeSourceFiles(bundle.Directory)
-	built, err := a.buildNativeGeneration(command, bundle.Directory, options)
+	snapshot := snapshotNativeSourceFiles(bundle.ProjectDir)
+	built, err := a.buildNativeGeneration(command, bundle.ProjectDir, options)
 	if err != nil {
 		return err
 	}
@@ -174,12 +174,12 @@ func (a *application) serveNativeReload(command *cobra.Command, bundle engine.Bu
 		case <-command.Context().Done():
 			return nil
 		case <-ticker.C:
-			next := snapshotNativeSourceFiles(bundle.Directory)
+			next := snapshotNativeSourceFiles(bundle.ProjectDir)
 			if snapshotsEqual(snapshot, next) {
 				continue
 			}
 			snapshot = next
-			gen = a.reloadNativeGeneration(command, bundle.Directory, options, gen)
+			gen = a.reloadNativeGeneration(command, bundle.ProjectDir, options, gen)
 		}
 	}
 }
@@ -237,7 +237,7 @@ func (a *application) buildNativeGeneration(
 	if err != nil {
 		return nil, err
 	}
-	doc, err := a.compileNativeBundleDirectoryWithPacks(command, bundle, artifact, "", options.packs)
+	doc, err := a.compileNativeBundleDirectory(command, bundle, artifact, "")
 	// Clean up ephemeral staging when IR emission or unit compilation fails.
 	if err != nil {
 		cleanup()
@@ -274,7 +274,7 @@ func (a *application) assembleNativeGeneration(
 		PlaygroundFS:     playgroundFS,
 		CustomRoutes:     a.buildNativePlaygroundRoutes(bundle, doc, true, rtHolder),
 		ReloadGeneration: nextNativeReloadGeneration(),
-		StateDir:         bundle.Directory,
+		StateDir:         bundle.ProjectDir,
 	})
 	// Release staged files if runtime wiring fails.
 	if err != nil {

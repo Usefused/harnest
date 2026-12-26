@@ -19,7 +19,7 @@ import (
 func (a *application) newCompileCommand() *cobra.Command {
 	var output string
 	var entrypoint string
-	var packs []string
+	var baseBinary string
 	var executable executableOptions
 	command := &cobra.Command{
 		Use:   "compile AGENT_DIR --output PATH",
@@ -39,15 +39,24 @@ func (a *application) newCompileCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			// Dispatch executable packaging when --format executable is requested.
-			if executable.enabled() {
-				return a.compileExecutable(command, arguments[0], resolvedOutput, entrypoint, executable)
-			}
 			bundle, err := loadAgentBundle(arguments[0])
 			if err != nil {
 				return err
 			}
-			doc, err := a.compileNativeBundleDirectoryWithPacks(command, bundle, resolvedOutput, entrypoint, packs)
+			if bundle.Config.Pack {
+				return a.compilePackAgent(command, bundle, resolvedOutput, packCompileOptions{
+					entrypoint: entrypoint, format: executable.format, baseBinary: baseBinary,
+				})
+			}
+			// A runnable agent is built for this computer, so the flag would have no effect.
+			if baseBinary != "" {
+				return fmt.Errorf("--base-binary needs an agent with pack: true in config.yaml")
+			}
+			// Dispatch executable packaging when --format executable is requested.
+			if executable.enabled() {
+				return a.compileExecutable(command, bundle, resolvedOutput, entrypoint, executable)
+			}
+			doc, err := a.compileNativeBundleDirectory(command, bundle, resolvedOutput, entrypoint)
 			if err != nil {
 				return err
 			}
@@ -62,7 +71,10 @@ func (a *application) newCompileCommand() *cobra.Command {
 		"source module:symbol (default: spec.entrypoint from config.yaml)",
 	)
 	command.Flags().StringVar(&executable.format, "format", "", "output format: directory (default) or executable")
-	command.Flags().StringSliceVar(&packs, "pack", nil, "pack directory providing non-relaxable governance rules and hooks (repeatable)")
+	// Company CLIs never build packs.
+	if a.embeddedPack == nil {
+		command.Flags().StringVar(&baseBinary, "base-binary", "", "with pack: true, the harnest executable of another platform to build the company CLI for")
+	}
 	return command
 }
 
@@ -74,7 +86,6 @@ func (a *application) newTestCommand() *cobra.Command {
 	var noOutput bool
 	var evalTrajectory string
 	var evalOutput string
-	var packs []string
 	command := &cobra.Command{
 		Use:   "test AGENT_DIR",
 		Short: "Validate an agent and run its unit, smoke, and evaluation tests",
@@ -97,7 +108,6 @@ func (a *application) newTestCommand() *cobra.Command {
 				noOutput:       noOutput,
 				evalTrajectory: evalTrajectory,
 				evalOutput:     evalOutput,
-				packs:          packs,
 				evaluation:     selectedEvaluation(command),
 			})
 		},
@@ -108,7 +118,6 @@ func (a *application) newTestCommand() *cobra.Command {
 	command.Flags().BoolVar(&noOutput, "no-output", false, "suppress output from unit, smoke, and eval tests")
 	command.Flags().StringVar(&evalTrajectory, "eval-trajectory", "business", "eval tool trajectory: business or strict")
 	command.Flags().StringVar(&evalOutput, "eval-output", "", "write the complete structured eval result to this JSON file")
-	command.Flags().StringSliceVar(&packs, "pack", nil, "pack directory providing non-relaxable governance rules and hooks (repeatable)")
 	return command
 }
 
@@ -136,7 +145,6 @@ func (a *application) newServeCommand() *cobra.Command {
 	var allowRemote bool
 	var reload bool
 	var playground bool
-	var packs []string
 	command := &cobra.Command{
 		Use:   "serve AGENT_DIR",
 		Short: "Compile an agent and run its native HTTP/SSE/WebSocket server",
@@ -152,7 +160,7 @@ func (a *application) newServeCommand() *cobra.Command {
 			options := serveOptions{
 				output: output, host: host, port: port,
 				requestTimeout: requestTimeout, maxConcurrency: maxConcurrency,
-				allowRemote: allowRemote, reload: reload, playground: playground, packs: packs,
+				allowRemote: allowRemote, reload: reload, playground: playground,
 				overrides: serveOverrides{
 					host:           command.Flags().Changed("host"),
 					port:           command.Flags().Changed("port"),
@@ -177,7 +185,6 @@ func (a *application) newServeCommand() *cobra.Command {
 	command.Flags().BoolVar(&allowRemote, "allow-remote", false, "allow a non-loopback bind")
 	command.Flags().BoolVar(&reload, "reload", false, "recompile and swap generation on file changes (development only)")
 	command.Flags().BoolVar(&playground, "playground", true, "enable or disable the local Playground UI")
-	command.Flags().StringSliceVar(&packs, "pack", nil, "pack directory providing non-relaxable governance rules and hooks (repeatable)")
 	return command
 }
 
@@ -192,7 +199,6 @@ type serveOptions struct {
 	reload               bool
 	playground           bool
 	devPlaygroundDefault bool
-	packs                []string
 	overrides            serveOverrides
 }
 

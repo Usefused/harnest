@@ -86,7 +86,7 @@ AREAS: tuple[tuple[str, str, str], ...] = (
      "Development routes behind `harnest serve` and Studio.",
      r"playground.*"),
     ("Upgrades", "`harnest upgrade` migrations.", r"upgrade.*"),
-    ("Packs", "Harnest packs and branded CLIs (`harnest pack ...`).", r"authoring/.*"),
+    ("Packs", "Harnest packs.", r"authoring/.*"),
     ("Observability", "Logging and OpenTelemetry.", r"telemetry|logging"),
     ("Shared utilities", "Small helpers used across areas.", r".*"),
 )

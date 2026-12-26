@@ -31,7 +31,6 @@ import (
 	"harnest.dev/harnest/internal/goruntime"
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/httpserver"
-	"harnest.dev/harnest/internal/governance"
 	playground "harnest.dev/harnest/internal/playground"
 )
 
@@ -41,23 +40,12 @@ const (
 	maxSymlinkCopyDepth         = 16
 )
 
-// compileNativeBundleDirectory emits agent-ir.json and runtime assets applying any embedded pack governance.
+// compileNativeBundleDirectory emits agent-ir.json, stages units, and copies unit SDKs.
 func (a *application) compileNativeBundleDirectory(
 	command *cobra.Command,
 	bundle engine.Bundle,
 	output string,
 	entrypoint string,
-) (*agentir.Document, error) {
-	return a.compileNativeBundleDirectoryWithPacks(command, bundle, output, entrypoint, nil)
-}
-
-// compileNativeBundleDirectoryWithPacks emits agent-ir.json, stages units, applies composed pack governance, and copies unit SDKs.
-func (a *application) compileNativeBundleDirectoryWithPacks(
-	command *cobra.Command,
-	bundle engine.Bundle,
-	output string,
-	entrypoint string,
-	packs []string,
 ) (*agentir.Document, error) {
 	resolvedOutput, err := prepareNativeBundleOutputDir(bundle.Directory, output)
 	// Abort if output path canonicalization, directory creation, or asset staging fails.
@@ -75,14 +63,8 @@ func (a *application) compileNativeBundleDirectoryWithPacks(
 	if err := a.compileNativeBuildUnits(command.Context(), bundle, output, doc, irPath); err != nil {
 		return nil, err
 	}
-	// Apply embedded + explicit --pack governance rules and custom Go/WASM/Python hook units before SDK extraction.
-	if err := a.applyGovernancePacks(command.Context(), doc, output, packs); err != nil {
+	if err := a.verifyOriginal(bundle, doc); err != nil {
 		return nil, err
-	}
-	if len(a.prependEmbeddedPack(packs)) > 0 {
-		if err := writeIRFile(doc, irPath); err != nil {
-			return nil, err
-		}
 	}
 	if err := applyPackagingAndCopySDK(doc, output); err != nil {
 		return nil, err
@@ -137,27 +119,6 @@ func nonEmptyPtr(raw string) *string {
 		return nil
 	}
 	return &trimmed
-}
-
-// applyGovernancePacks loads embedded + explicit --pack directories, composes them non-relaxably, and applies them to doc.
-func (a *application) applyGovernancePacks(ctx context.Context, doc *agentir.Document, stageDir string, explicitPacks []string) error {
-	packDirs := a.prependEmbeddedPack(explicitPacks)
-	// Skip pack loading when neither an embedded pack nor --pack flags are active.
-	if len(packDirs) == 0 {
-		return nil
-	}
-	loaded, err := governance.LoadPacks(packDirs)
-	if err != nil {
-		return err
-	}
-	composed, err := governance.Compose(loaded)
-	if err != nil || composed == nil {
-		return err
-	}
-	if err := governance.ApplyToDocument(ctx, doc, composed, stageDir); err != nil {
-		return err
-	}
-	return doc.ValidateDeep()
 }
 
 // loadOrEmitRawBundleIR selects Go, Python, Node/TS, custom describe.app, or zero-code folder synthesis for loop bundles.
@@ -774,7 +735,7 @@ func (a *application) serveNativeBundle(command *cobra.Command, bundle engine.Bu
 	}
 	defer cleanup()
 
-	doc, err := a.compileNativeBundleDirectoryWithPacks(command, bundle, artifact, "", options.packs)
+	doc, err := a.compileNativeBundleDirectory(command, bundle, artifact, "")
 	// Surface IR or compiled-unit build errors before binding a network socket.
 	if err != nil {
 		return err
@@ -809,7 +770,7 @@ func (a *application) serveCompiledNativeDocument(
 		CustomRoutes:     a.buildNativePlaygroundRoutes(bundle, doc, false, rtHolder),
 		ReloadGeneration: nextNativeReloadGeneration(),
 		// The compiled artifact is temporary; stored data belongs to the project.
-		StateDir: bundle.Directory,
+		StateDir: bundle.ProjectDir,
 	}
 	rt, err := buildNativeRuntimeWithGoApp(command.Context(), doc, artifact, buildOpts)
 	// Abort before opening the TCP listener if runtime wiring fails.
@@ -915,12 +876,12 @@ func (a *application) runNativeBundle(command *cobra.Command, bundle engine.Bund
 	}
 	defer cleanup()
 
-	doc, err := a.compileNativeBundleDirectoryWithPacks(command, bundle, artifact, "", options.packs)
+	doc, err := a.compileNativeBundleDirectory(command, bundle, artifact, "")
 	if err != nil {
 		return err
 	}
 	applyBundleEnvDefaults(bundle.Config.Spec.Environment)
-	rt, err := buildNativeRuntimeWithGoApp(command.Context(), doc, artifact, goruntime.BuildOptions{StateDir: bundle.Directory})
+	rt, err := buildNativeRuntimeWithGoApp(command.Context(), doc, artifact, goruntime.BuildOptions{StateDir: bundle.ProjectDir})
 	if err != nil {
 		return err
 	}

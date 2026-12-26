@@ -29,13 +29,14 @@ const (
 
 // Config configures one native Go Harnest Studio server instance.
 type Config struct {
-	Workspace      string
-	Port           int
-	CLIBinary      string
-	CLICommand     []string
+	Workspace  string
+	Port       int
+	CLIBinary  string
+	CLICommand []string
+	// AgentPack is set when the CLI creates every agent from one original, so init accepts no language or profile.
+	AgentPack      bool
 	Packs          []string
 	TrustedUIPacks []string
-	Options        map[string]string
 	LLMClient      *llm.HTTPClient
 	Token          string
 	Stdout         io.Writer

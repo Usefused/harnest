@@ -39,9 +39,9 @@ func (s *Server) workspaceInfo(*http.Request) (any, error) {
 		"name":     filepath.Base(s.workspace),
 		"path":     s.workspace,
 		"projects": s.discoverProjects(),
-		"catalog":  catalog,
+		"catalog":  s.components(),
 		"packs":    s.packCatalog(),
-		"cli":      map[string]any{"command": command, "init_args": []string{}},
+		"cli":      map[string]any{"command": command, "init_args": []string{}, "agent_pack": s.cfg.AgentPack},
 		"llm":      s.builder.settings(),
 	}, nil
 }

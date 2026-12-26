@@ -45,7 +45,7 @@ type builderContext struct {
 // newBuilderContext reads the selected files and the first guide.
 func (s *Server) newBuilderContext(root string, request builderRequest) (*builderContext, error) {
 	context := &builderContext{
-		ProjectFiles: listProjectFiles(root), Capabilities: catalog, Conversation: request.History,
+		ProjectFiles: listProjectFiles(root), Capabilities: s.components(), Conversation: request.History,
 		AllowRelatedSource: request.AllowRelatedSource, AvailableGuides: listGuides(s.cfg.Guides), Files: []sourceDocument{}, Guides: []sourceDocument{},
 		Fused: fusedContext{Connected: s.fused.connected(), DiscoveryAllowed: request.AllowFusedDiscovery, Results: []fusedLookup{}},
 	}

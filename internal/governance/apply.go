@@ -15,7 +15,6 @@ import (
 
 const (
 	stagedPackHooksDir = "_harnest_pack_hooks"
-	prebuiltGoHooksDir = "_prebuilt_hooks"
 )
 
 // ApplyToDocument enforces policy as non-relaxable floors/ceilings on doc and stages custom pack hook units into stageDir.
@@ -263,7 +262,7 @@ func stageGoHook(ctx context.Context, h BoundPackHook, destDir, stageDir string)
 		return agentir.ToolRuntimeSpec{}, err
 	}
 	binPath := filepath.Join(destDir, h.Spec.ID)
-	if err := materializeGoHookBinary(ctx, h.PackDir, h.Spec.ID, src, binPath); err != nil {
+	if err := materializeGoHookBinary(ctx, h.PackDir, src, binPath); err != nil {
 		return agentir.ToolRuntimeSpec{}, err
 	}
 	rel, err := filepath.Rel(stageDir, binPath)
@@ -275,13 +274,8 @@ func stageGoHook(ctx context.Context, h BoundPackHook, destDir, stageDir string)
 	return agentir.ToolRuntimeSpec{Kind: "process_unit", Command: []string{filepath.ToSlash(rel)}, Symbol: &sym, Entrypoint: &mode}, nil
 }
 
-// materializeGoHookBinary prefers a prebuilt binary from pack stamping, copies precompiled executables, or builds Go source.
-func materializeGoHookBinary(ctx context.Context, packDir, hookID, src, binPath string) error {
-	// Check _prebuilt_hooks/<id> first so stamped pack binaries work without a local Go toolchain.
-	prebuilt := filepath.Join(packDir, prebuiltGoHooksDir, hookID)
-	if info, err := os.Stat(prebuilt); err == nil && !info.IsDir() {
-		return copyFileWithMode(prebuilt, binPath, 0o755)
-	}
+// materializeGoHookBinary copies a precompiled executable, or builds Go source.
+func materializeGoHookBinary(ctx context.Context, packDir, src, binPath string) error {
 	info, err := os.Stat(src)
 	if err != nil {
 		return err
@@ -298,32 +292,6 @@ func materializeGoHookBinary(ctx context.Context, packDir, hookID, src, binPath 
 	}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("build go hook %s: %w: %s", src, err, strings.TrimSpace(string(out)))
-	}
-	return nil
-}
-
-// PrecompileGoHooks builds any source-based Go pack hooks into <dstPackDir>/_prebuilt_hooks/<id> for binary stamping.
-func PrecompileGoHooks(ctx context.Context, pack *LoadedPack, dstPackDir string) error {
-	if pack == nil || pack.Manifest.Governance == nil {
-		return nil
-	}
-	for _, list := range pack.Manifest.Governance.Hooks {
-		for _, h := range list {
-			if !strings.EqualFold(strings.TrimSpace(h.Kind), "go") {
-				continue
-			}
-			src, err := ResolveSafePackPath(pack.Dir, h.Path)
-			if err != nil {
-				return err
-			}
-			outPath := filepath.Join(dstPackDir, prebuiltGoHooksDir, h.ID)
-			if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
-				return err
-			}
-			if err := materializeGoHookBinary(ctx, pack.Dir, h.ID, src, outPath); err != nil {
-				return fmt.Errorf("precompile go hook %q: %w", h.ID, err)
-			}
-		}
 	}
 	return nil
 }

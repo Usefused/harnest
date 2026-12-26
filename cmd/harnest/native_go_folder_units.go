@@ -590,7 +590,7 @@ func runGoUnitTool(ctx context.Context, goBin, workDir string, args []string) (s
 	defer cancel()
 	cmd := exec.CommandContext(buildCtx, goBin, args...)
 	cmd.Dir = workDir
-	cmd.Env = append(cleanUnitBuildEnv(), "CGO_ENABLED=0", "GOWORK=off")
+	cmd.Env = append(append(cleanUnitBuildEnv(), "CGO_ENABLED=0", "GOWORK=off"), goTargetEnv(ctx)...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

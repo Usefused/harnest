@@ -87,6 +87,10 @@ func (s *Server) buildInitArgs(body commandRequest) ([]string, string, bool, err
 		return nil, "", false, err
 	}
 	args := []string{"init", target}
+	// A company CLI creates every agent from its original, which decides the language and content.
+	if s.cfg.AgentPack {
+		return args, s.registerProject(target), false, nil
+	}
 	if body.Language != "" && body.Language != "zero-code" {
 		args = append(args, "--lang", body.Language)
 	}

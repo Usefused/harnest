@@ -94,6 +94,8 @@ async function start() {
 /** Refresh project discovery without resetting unsaved editor content or selected context. */
 async function refreshWorkspace() {
   state.workspace=await api("workspace");
+  // Only the original agent inside a company CLI can have extensions.
+  $("extensions").hidden=Boolean(state.workspace.cli.agent_pack);
   const picker=$("project-select"), selected=state.project?.id || picker.value;
   picker.replaceChildren();
   if(!state.workspace.projects.length) { const option=el("option","No projects yet"); option.value=""; picker.append(option); }

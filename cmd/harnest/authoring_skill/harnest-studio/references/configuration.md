@@ -3,13 +3,12 @@
 ## Launch and validate
 
 ```sh
-harnest pack validate ./company-pack ./team-pack
-harnest studio --workspace ./agents --pack ./company-pack --pack ./team-pack
+harnest studio --workspace ./agents --ui-pack ./company-pack --ui-pack ./team-pack
 ```
 
 The workspace must exist. Both an agent root and a directory containing agents are supported. `--port` selects a loopback port. `harnest-studio` is the standalone entrypoint; it requires Harnest on the device. Check `--help` when working with an older installed release rather than inventing unsupported flags.
 
-A Harnest pack is one folder: `pack.yaml` (identity, `governance:`, `skills:`, `packages:`, plus Studio content under `studio:`), optional `pack.go` (pure-Go init/migration hooks and company CLI commands), and optional `pack.py` (in-process ADK/LangGraph plugins, callbacks, middleware, and required Python packages). Studio reads only `pack.yaml` and the files it names; it never imports `pack.py`. Packs are loaded at process startup, not installed by copying them into an agent. When Studio creates an agent, every `--pack` also runs that pack's init hooks, exactly like `harnest init --pack`. A minimal settings pack is:
+A Studio pack is a folder with a `pack.yaml` that holds its identity and Studio content under `studio:`. Studio reads only `pack.yaml` and the files it names. Packs are loaded at process startup, not installed by copying them into an agent. A minimal settings pack is:
 
 ```yaml
 apiVersion: harnest.dev/pack/v1
@@ -29,7 +28,7 @@ Replace example model and endpoint values with the team's actual service. Only s
 
 ## Precedence and TLS
 
-Later loaded packs overlay only declared fields, in `--pack` order. Explicit local environment settings override pack defaults:
+Later loaded packs overlay only declared fields, in `--ui-pack` order. Explicit local environment settings override pack defaults:
 
 | Pack field | Environment override |
 | --- | --- |
@@ -54,17 +53,10 @@ An optional pack-relative `ca_bundle: certificates/company-ca.pem` snapshots tru
 - Builder skills contain Markdown guidance. Agent Skills remain agent-owned runtime resources.
 - Installation is a reviewed project change through Studio. Loading a catalog does not install or execute its Python files. Preserve installation receipts and locally modified files during upgrades.
 
-Use the existing company's pack as the starting point. When a Harnest checkout is available, `examples/packs/company-support/` demonstrates native resources, `examples/packs/retail-demo/` demonstrates another catalog and `examples/packs/acme/` combines project hooks with a Studio screen; inspect available directories before copying an example. The public manifest examples are at https://usefused.com/docs/harnest/studio/packs.
+Use the existing company's pack as the starting point. When a Harnest checkout is available, `examples/packs/company-support/` demonstrates native resources, `examples/packs/retail-demo/` demonstrates another catalog; inspect available directories before copying an example. The public manifest examples are at https://usefused.com/docs/harnest/studio/packs.
 
-## Package and recover
+## Recover
 
-Stamp the pack onto a standalone branded CLI binary (named from `command:` in `pack.yaml`, defaulting to `name`):
+UI modules require explicit launch-time trust with `--trust-ui-pack`.
 
-```sh
-harnest pack build ./company-pack --output ./dist
-./dist/acme --version
-```
-
-The stamped executable embeds the pack payload, precompiled Go hooks, precompiled `pack.go` runner, coding-IDE skills, and any bundled `.whl` files from `packages:`. Running `acme init|upgrade|studio` attaches the embedded pack automatically, custom `pack.go` `Command(...)` handlers run as `acme <name>`, and every other command runs identically to `harnest`. Pass required pack options with `--option key=value`, for example `acme studio --option team=support`. UI modules require explicit launch-time trust with `--trust-ui-pack`.
-
-To recover from a broken pack, relaunch without its `--pack` and run `harnest pack validate` on it. In the browser, `?safe-ui=1` (the "Restore default UI" link) keeps the loaded backend pack configuration while recovering the bundled UI. Fix the original configuration and relaunch to verify recovery.
+To recover from a broken pack, relaunch without its `--ui-pack`. Studio names the declaration that failed. In the browser, `?safe-ui=1` (the "Restore default UI" link) keeps the loaded backend pack configuration while recovering the bundled UI. Fix the original configuration and relaunch to verify recovery.

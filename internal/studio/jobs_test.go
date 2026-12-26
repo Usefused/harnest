@@ -154,3 +154,21 @@ func TestEvaluationMetricsComeFromTheCommandLine(t *testing.T) {
 		t.Fatalf("unexpected metrics: %v", metrics)
 	}
 }
+
+// TestStudioOfACompanyCLI leaves out what the original decides: the language, profile, instructions, hooks and extensions.
+func TestStudioOfACompanyCLI(t *testing.T) {
+	srv, _ := newConfiguredStudio(t, Config{AgentPack: true})
+	args, _, _, err := srv.buildInitArgs(commandRequest{Name: "sales", Language: "python", Profile: "minimal"})
+	if err != nil || len(args) != 2 || args[0] != "init" {
+		t.Fatalf("args=%v err=%v", args, err)
+	}
+	workspace := call(t, srv, "GET", "/api/workspace", nil, 200)
+	if workspace["cli"].(map[string]any)["agent_pack"] != true {
+		t.Error("the form must not ask for a language")
+	}
+	for _, item := range workspace["catalog"].([]any) {
+		if kind := item.(map[string]any)["kind"]; kind == "instructions" || kind == "lifecycle" || kind == "extension" {
+			t.Errorf("a team cannot add a %v", kind)
+		}
+	}
+}

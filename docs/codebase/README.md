@@ -13,7 +13,7 @@ This guide is for contributors and teams modifying Harnest itself. For end-user 
 
 | Directory | What it holds |
 | --- | --- |
-| `cmd/harnest/` | The `harnest` Go CLI: `init`, `add`, `units sync`, `compile`, `test`, `run`, `serve`, `studio`, `pack`, `extensions`, `agent-plugins`, `mcp`, `doctor` |
+| `cmd/harnest/` | The `harnest` Go CLI: `init`, `add`, `units sync`, `compile`, `test`, `run`, `serve`, `studio`, `extensions`, `agent-plugins`, `mcp`, `doctor` |
 | `cmd/harnest-agent/` | The native launcher embedded inside compiled agent executables |
 | `engine/` | Shared Go library for loading bundles, validating cron schedules, and managing evaluation metadata |
 | `internal/goruntime/` | The pure-Go loop runtime, streaming LLM clients, graph runner, MCP client, eval runner, sandbox, telemetry, storage, and HTTP/SSE/WebSocket server |
@@ -35,7 +35,7 @@ This guide is for contributors and teams modifying Harnest itself. For end-user 
 | `internal/playground/` | Embedded Playground web UI assets served by `harnest serve` and reused by Studio (`selects.{js,css}`) |
 | `internal/agentir/` | Canonical `agent-ir.json` IR model, declarative loader, and deep validation |
 | `internal/agentpack/` & `internal/agentlauncher/` | Self-contained executable packing, Mach-O signing, and launcher planning |
-| `internal/packbinary/` | Branded pack binary stamping and extraction |
+| `internal/packbinary/` | Writing and reading company CLIs |
 | `internal/unitscaffold/` | Templates for unit scaffolds and the default `lifecycle/` files in Go, TypeScript/JavaScript, and Python |
 | `sdk/` | Polyglot unit SDKs (`sdk/go`, `sdk/node`, stdlib-only `sdk/python/unit`, `sdk/protocol`) |
 | `studio/` | Studio frontend tests (`studio/tests/*.test.mjs`), TypeScript SDK contract (`studio/typing/`), and editor build scripts |

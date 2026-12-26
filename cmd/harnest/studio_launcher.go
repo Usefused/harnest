@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -17,7 +16,7 @@ import (
 // newStudioCommand configures the local Harnest Studio server command.
 func (a *application) newStudioCommand() *cobra.Command {
 	var workspace string
-	var packs, trustedUI, options []string
+	var packs, trustedUI []string
 	var port int
 	command := &cobra.Command{
 		Use:   "studio",
@@ -28,11 +27,7 @@ func (a *application) newStudioCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			resolvedPacks, err := resolvePackFolders(a.prependEmbeddedPack(packs))
-			if err != nil {
-				return err
-			}
-			parsedOptions, err := parseStudioOptions(options)
+			resolvedPacks, err := resolvePackFolders(packs)
 			if err != nil {
 				return err
 			}
@@ -44,9 +39,9 @@ func (a *application) newStudioCommand() *cobra.Command {
 				Workspace:      directory,
 				Port:           port,
 				CLICommand:     []string{a.cliName()},
+				AgentPack:      a.embeddedPack != nil,
 				Packs:          resolvedPacks,
 				TrustedUIPacks: trustedUI,
-				Options:        parsedOptions,
 				Stdout:         command.OutOrStdout(),
 				Stderr:         command.ErrOrStderr(),
 				Guides:         guides,
@@ -60,8 +55,7 @@ func (a *application) newStudioCommand() *cobra.Command {
 	}
 	command.Flags().StringVar(&workspace, "workspace", ".", "existing workspace folder (default: current working directory)")
 	command.Flags().IntVar(&port, "port", 1940, "local Studio port (1024-65535)")
-	command.Flags().StringArrayVar(&packs, "pack", nil, "company pack folder (repeatable)")
-	command.Flags().StringArrayVar(&options, "option", nil, "pack option as key=value (repeatable)")
+	command.Flags().StringArrayVar(&packs, "ui-pack", nil, "folder with company Studio screens or resources (repeatable)")
 	command.Flags().StringArrayVar(&trustedUI, "trust-ui-pack", nil, "allow a named pack's studio UI full JavaScript access (repeatable)")
 	return command
 }
@@ -101,18 +95,4 @@ func studioWorkspace(workspace string, port int) (string, error) {
 		return "", fmt.Errorf("--workspace must be an existing directory: %s", directory)
 	}
 	return directory, nil
-}
-
-// parseStudioOptions splits repeatable key=value flags into a map.
-func parseStudioOptions(entries []string) (map[string]string, error) {
-	out := make(map[string]string, len(entries))
-	for _, raw := range entries {
-		key, val, ok := strings.Cut(raw, "=")
-		// Reject malformed --option flags lacking an equals sign or empty key.
-		if !ok || strings.TrimSpace(key) == "" {
-			return nil, fmt.Errorf("--option must be key=value, got %q", raw)
-		}
-		out[strings.TrimSpace(key)] = val
-	}
-	return out, nil
 }

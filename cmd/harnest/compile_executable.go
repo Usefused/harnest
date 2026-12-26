@@ -32,15 +32,11 @@ func (o executableOptions) validate() error {
 	return nil
 }
 
-// compileExecutable builds a self-contained native Go executable for source.
-func (a *application) compileExecutable(command *cobra.Command, source, output, entrypoint string, options executableOptions) error {
+// compileExecutable builds a self-contained native Go executable for bundle.
+func (a *application) compileExecutable(command *cobra.Command, bundle engine.Bundle, output, entrypoint string, options executableOptions) error {
 	// Enforce the .exe extension on Windows so the output is directly runnable.
 	if runtime.GOOS == "windows" && !strings.EqualFold(filepath.Ext(output), ".exe") {
 		return fmt.Errorf("Windows executable output must end in .exe")
-	}
-	bundle, err := loadAgentBundle(source)
-	if err != nil {
-		return err
 	}
 	return a.compileNativeExecutable(command, bundle, output, entrypoint, options)
 }
@@ -53,10 +49,10 @@ func validateAgentBuildOutput(bundle engine.Bundle, output string) error {
 		return err
 	}
 	// Paths on different Windows volumes cannot contain one another.
-	if !strings.EqualFold(filepath.VolumeName(bundle.Directory), filepath.VolumeName(absolute)) {
+	if !strings.EqualFold(filepath.VolumeName(bundle.ProjectDir), filepath.VolumeName(absolute)) {
 		return nil
 	}
-	relative, err := filepath.Rel(bundle.Directory, absolute)
+	relative, err := filepath.Rel(bundle.ProjectDir, absolute)
 	if err != nil {
 		return err
 	}
@@ -65,7 +61,7 @@ func validateAgentBuildOutput(bundle engine.Bundle, output string) error {
 		return fmt.Errorf("build output cannot replace the agent directory")
 	}
 	// Require outputs inside the agent tree to live under .harnest/ so source digests stay clean.
-	if pathWithinDirectory(bundle.Directory, absolute) && !strings.HasPrefix(filepath.ToSlash(relative), ".harnest/") {
+	if pathWithinDirectory(bundle.ProjectDir, absolute) && !strings.HasPrefix(filepath.ToSlash(relative), ".harnest/") {
 		return fmt.Errorf("output inside an agent must be below .harnest/; use a deployment directory outside the agent source")
 	}
 	return nil

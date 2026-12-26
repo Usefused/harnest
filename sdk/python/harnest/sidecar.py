@@ -35,7 +35,7 @@ def resolve_sidecar_binary(explicit: str | None = None) -> str:
     if explicit and str(explicit).strip():
         return str(explicit).strip()
     env_bin = os.environ.get("HARNEST_BINARY", "").strip()
-    # Allow enterprise environments to force a stamped company Pack binary via HARNEST_BINARY.
+    # Allow enterprise environments to choose the executable via HARNEST_BINARY.
     if env_bin:
         return env_bin
     stamped = _load_stamped_binary()
@@ -154,11 +154,11 @@ class SidecarClient:
         self._stderr_tail = []
 
     async def _spawn_process(self) -> None:
-        """Launch `<binary> sidecar [--pack ...]` with isolated pipes so user stdout never corrupts framing."""
+        """Launch `<binary> sidecar [--governance ...]` with isolated pipes so user stdout never corrupts framing."""
         bin_path = resolve_sidecar_binary(self._explicit_binary)
         args = ["sidecar"]
         for p in self._packs:
-            args.extend(["--pack", p])
+            args.extend(["--governance", p])
         if self._cwd:
             args.extend(["--cwd", self._cwd])
         proc_env = dict(os.environ)

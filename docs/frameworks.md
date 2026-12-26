@@ -86,9 +86,6 @@ def corp_lg_middleware(ctx, graph):
   (PEP 508 requirements, local `.whl` files, or package directories) are checked
   via `importlib.metadata` — missing or incompatible packages raise
   `PolicyDeniedError` under `strict` mode (default) or log under `warn`.
-- **Stamped binaries:** When `pack=` is omitted, `sidecar.hello` returns
-  `pack_details` so stamped-binary packs automatically load `pack.py` and verify
-  their bundled `wheels/` without double-loading explicit `pack=` paths.
 
 ---
 

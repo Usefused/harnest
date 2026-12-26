@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"harnest.dev/harnest/engine"
 	"harnest.dev/harnest/internal/packbinary"
 )
 
@@ -88,7 +89,7 @@ type application struct {
 	embeddedPack *packbinary.LoadedPack
 }
 
-// newRootCommand assembles the user-facing CLI and loads any appended branded pack payload.
+// newRootCommand assembles the user-facing CLI and loads the pack inside a company CLI.
 func newRootCommand(sys system, cliVersion string) *cobra.Command {
 	// Fill default executablePath lookup for tests constructing custom system structs.
 	if sys.executablePath == nil {
@@ -112,8 +113,8 @@ func newRootCommandWithPack(sys system, cliVersion string, embedded *packbinary.
 			DisableDefaultCmd: true,
 		},
 	}
+	engine.SetSourceResolver(app.resolveAgentSource)
 	command.AddCommand(
-		app.newInitCommand(),
 		app.newUpgradeCommand(),
 		app.newSidecarCommand(),
 		app.newSDKCommand(),
@@ -129,10 +130,30 @@ func newRootCommandWithPack(sys system, cliVersion string, embedded *packbinary.
 		app.newSkillsCommand(),
 		app.newAgentPluginsCommand(),
 		app.newExtensionsCommand(),
-		app.newPackCommand(),
 	)
-	app.registerEmbeddedPackCommands(command)
+	app.addInitCommand(command)
+	app.brandCompanyCLI(command)
 	return command
+}
+
+// addInitCommand gives a company CLI an init that uses its original agent, and a way to read that agent.
+func (a *application) addInitCommand(root *cobra.Command) {
+	if a.embeddedPack == nil {
+		root.AddCommand(a.newInitCommand())
+		return
+	}
+	root.AddCommand(a.newAgentPackInitCommand(), a.newShowCommand())
+	removeHookCommands(root)
+}
+
+// removeHookCommands leaves out commands that create files which an agent made from a pack cannot have.
+func removeHookCommands(root *cobra.Command) {
+	for _, path := range [][]string{{"extensions"}, {"add", "lifecycle"}} {
+		// Find returns the closest parent when a command is missing.
+		if found, _, err := root.Find(path); err == nil && found.Name() == path[len(path)-1] {
+			found.Parent().RemoveCommand(found)
+		}
+	}
 }
 
 // runCommand executes cmd wired directly to the supplied stdio streams.

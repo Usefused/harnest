@@ -12,8 +12,8 @@ one of these four extension points:
 | [Go Harnest Extension](#3-a-go-harnest-extension) | `extensions/<name>/` | It plugs reusable tools, MCP servers, subagents, or lifecycle hooks into Go-authored agents |
 | [Embedded offline SDK](#4-embedded-offline-sdks) | `sdk/{go,node,python}/` | Host apps author polyglot units, run an embedded `Runtime`, or govern ADK / LangGraph in-app |
 
-To bundle company defaults, declarative governance rules, pack hooks, and a
-branded CLI executable without forking Harnest, see [packs.md](packs.md).
+To give several teams one company agent and a CLI of your own without forking
+Harnest, see [packs.md](packs.md).
 
 ## 1. An internal Go package
 
@@ -31,8 +31,8 @@ Core packages live under `internal/`:
   in-app governance and embedded loops.
 - `internal/agentlauncher/` — single-binary `agent serve` / `agent run` launcher
   emitted by `harnest compile --format executable`.
-- `internal/packbinary/` — payload stamping and extraction for branded pack
-  binaries.
+- `internal/packagent/` and `internal/packbinary/` — agents made from a pack, and
+  the company CLI that contains it.
 - `internal/studio/` — Go-native Harnest Studio backend and UI assets.
 
 To add a package:

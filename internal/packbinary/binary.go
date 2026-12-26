@@ -1,4 +1,4 @@
-// Stamps, detects, and materializes standalone branded Harnest CLI binaries with appended pack payloads.
+// Writes, detects and unpacks company CLIs: a Harnest executable with a pack appended to it.
 
 package packbinary
 

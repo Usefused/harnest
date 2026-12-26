@@ -124,7 +124,7 @@ export class SidecarClient {
     if (this.proc && this.proc.exitCode === null) return;
     const bin = resolveSidecarBinary(this.explicitBinary);
     const args = ["sidecar"];
-    for (const p of this.packs) args.push("--pack", p);
+    for (const p of this.packs) args.push("--governance", p);
     if (this.cwd) args.push("--cwd", String(this.cwd));
     const env = this.env ? { ...process.env, ...this.env } : process.env;
     const proc = spawn(bin, args, {

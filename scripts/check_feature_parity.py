@@ -16,6 +16,8 @@ BUNDLE_LIMITS = {
     "SDKs and units", "Artifacts", "Extensions and plugins", "Packs", "Skill review",
 }
 STUDIO = {"Studio", "Studio integrations"}
+# Projects enforce rules with their own hooks, or with the pack they were made from.
+EMBEDDED_ONLY = {"Pack governance"}
 
 
 def require(condition: bool, message: str) -> None:
@@ -39,6 +41,8 @@ def minimum(name: str) -> list[int]:
     # Standalone Studio needs an open project, and it cannot edit graphs that code computes.
     if name in STUDIO:
         return [1] * 3 + [0] * 3
+    if name in EMBEDDED_ONLY:
+        return [0] * 3 + [2] * 3
     # Artifact creation and project management require a project workspace.
     if name in PROJECT_ONLY:
         return [2] * 3 + [0] * 3
@@ -58,7 +62,7 @@ def check_features(matrix: str, classifier: str) -> None:
         features.extend(actual)
     names = {r[0] for r in features}
     require(len(names) == len(features) == 100, "expected 100 distinct classified features")
-    require((STUDIO | PROJECT_ONLY | BUNDLE_LIMITS) <= names, "obsolete exception in matrix gate")
+    require((STUDIO | EMBEDDED_ONLY | PROJECT_ONLY | BUNDLE_LIMITS) <= names, "obsolete exception in matrix gate")
     for row in features:
         name, ratings = row[0], row[1:7]
         require(len(row) == 8 and row[-1], f"missing ratings or evidence for {name}")
@@ -80,7 +84,7 @@ def phases(path: str) -> list[str]:
 def check_sdk_packaging() -> None:
     """Reject helpers available only in the source checkout of any SDK."""
     packages = {
-        "go": ("go.mod", "unit/*.go", "harnest/*.go", "pack/*.go"),
+        "go": ("go.mod", "unit/*.go", "harnest/*.go"),
         "node": ("package.json", "*.js", "*.d.ts"),
         "python/unit": ("*.py",),
         "python/harnest": ("*.py",),

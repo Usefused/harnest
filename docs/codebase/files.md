@@ -49,8 +49,10 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`native_units.go`](../../cmd/harnest/native_units.go): Compiles built-in Node units and config.yaml spec.units.<lang> programs, runs protocol describe, and registers them into agent-ir.json.
 - [`native_units_node.go`](../../cmd/harnest/native_units_node.go): Bundles single-file TypeScript and JavaScript units (tools|tasks|cron|lifecycle/*.{ts,js}) into one ESM module matching v0.5.1.
 - [`native_wasm_units.go`](../../cmd/harnest/native_wasm_units.go): Discovers prebuilt .wasm unit modules, stages spec.units.<lang> WASM targets, and registers non-tool descriptors in agent-ir.
-- [`pack.go`](../../cmd/harnest/pack.go): `harnest pack`: pure-Go pack init, validate, and binary stamping commands.
-- [`pack_binary.go`](../../cmd/harnest/pack_binary.go): Builds and loads standalone branded pack binaries that embed Harnest plus company pack payloads.
+- [`pack_agent.go`](../../cmd/harnest/pack_agent.go): Compiles an agent with `pack: true` into a company CLI, which creates agents but cannot run the original.
+- [`pack_agent_goapp.go`](../../cmd/harnest/pack_agent_goapp.go): Puts the original's compiled Go code into a company CLI, so teams need Go only for Go code of their own.
+- [`pack_agent_project.go`](../../cmd/harnest/pack_agent_project.go): Creates, loads, shows and upgrades the agents that teams make with a company CLI.
+- [`pack_binary.go`](../../cmd/harnest/pack_binary.go): Loads the original agent inside a company CLI, brands the commands, and writes new company CLIs.
 - [`process_alive_unix.go`](../../cmd/harnest/process_alive_unix.go): Unix process liveness probe used to reap stale environment locks and leases after crashes.
 - [`process_alive_windows.go`](../../cmd/harnest/process_alive_windows.go): Windows process liveness probe used to reap stale environment locks and leases after crashes.
 - [`root.go`](../../cmd/harnest/root.go): Builds the root `harnest` command, registers every subcommand, and holds shared process settings.
@@ -59,8 +61,10 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`sidecar.go`](../../cmd/harnest/sidecar.go): Implements `harnest sidecar`: headless bidirectional SidecarProtocol v1 NDJSON server for governance and embedded loops.
 - [`skills.go`](../../cmd/harnest/skills.go): `harnest skills`: shows or installs the embedded Harnest guidance for coding agents and manages learned skills.
 - [`studio_launcher.go`](../../cmd/harnest/studio_launcher.go): `harnest studio`: starts the native Go Harnest Studio server on loopback.
+- [`studio_launcher.go`](../../cmd/harnest/studio_launcher.go): `harnest studio`: starts the native Go Harnest Studio server on loopback.
+- [`studio_launcher.go`](../../cmd/harnest/studio_launcher.go): `harnest studio`: starts the native Go Harnest Studio server on loopback.
 - [`units.go`](../../cmd/harnest/units.go): `harnest units`: extracts embedded Go, Node, and Python unit SDKs into .harnest/sdk.
-- [`upgrade.go`](../../cmd/harnest/upgrade.go): `harnest upgrade`: updates the project layout and runs Go-authored pack.go schema migrations safely using harnest-packs.lock ownership checks.
+- [`upgrade.go`](../../cmd/harnest/upgrade.go): `harnest upgrade`: updates the project layout, or moves an agent to the pack inside a company CLI.
 - [`upgrade_learning.go`](../../cmd/harnest/upgrade_learning.go): Moves the retired spec.learning block into lifecycle/skills_improvement as part of `harnest upgrade`.
 - [`upgrade_lifecycle.go`](../../cmd/harnest/upgrade_lifecycle.go): Moves hook files from the retired hooks/ folder into lifecycle/ as part of `harnest upgrade`.
 
@@ -132,6 +136,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`evaluation.go`](../../engine/evaluation.go): Agent evaluation settings and package validation for native Harnest bundles.
 - [`learning.go`](../../engine/learning.go): Rejects the retired spec.learning setting with the command that replaces it.
 - [`load.go`](../../engine/load.go): Loads and validates an agent bundle's config.yaml and deployment plans.
+- [`source.go`](../../engine/source.go): Lets the CLI load an agent whose content lives partly outside its own folder, such as one made from a pack.
 - [`types.go`](../../engine/types.go): Package engine implements the Go-side runtime contract for Harnest agents.
 
 ### internal/agentir/
@@ -493,16 +498,18 @@ Start with [README.md](README.md) for how the pieces fit together.
 
 - [`defaults.go`](../../internal/nativefeatures/defaults.go): Package nativefeatures keeps all capabilities available to the CLI and unmodified source builds.
 
+### internal/packagent/
+
+- [`compose.go`](../../internal/packagent/compose.go): Package packagent combines a pack's original agent with the files a team adds, and refuses changes to the original.
+- [`config.go`](../../internal/packagent/config.go): Merges a team's config.yaml into the pack's: a team can fill in what the pack leaves empty and nothing else.
+- [`gocode.go`](../../internal/packagent/gocode.go): Builds a team's Go files inside the pack's Go module and refuses Go code that registers hooks.
+- [`origin.go`](../../internal/packagent/origin.go): Records which pack an agent was made from, in the only file that ties the two together.
+- [`verify.go`](../../internal/packagent/verify.go): Checks a compiled agent against the original it was made from, whatever the names of the files that changed it.
+
 ### internal/packbinary/
 
-- [`binary.go`](../../internal/packbinary/binary.go): Stamps, detects, and materializes standalone branded Harnest CLI binaries with appended pack payloads.
-- [`manifest.go`](../../internal/packbinary/manifest.go): Defines and validates the manifest embedded inside a standalone branded Harnest pack binary.
-
-### internal/packengine/
-
-- [`apply.go`](../../internal/packengine/apply.go): Package packengine applies declarative file and YAML operations transactionally with digest-based ownership.
-- [`compiler.go`](../../internal/packengine/compiler.go): Package packengine compiles `pack.go` offline using embedded sdk/go and invokes pack runner subcommands.
-- [`lock.go`](../../internal/packengine/lock.go): Package packengine reads and writes deterministic harnest-packs.lock ownership files and aliases sdk/go/pack wire types.
+- [`binary.go`](../../internal/packbinary/binary.go): Writes, detects and unpacks company CLIs: a Harnest executable with a pack appended to it.
+- [`manifest.go`](../../internal/packbinary/manifest.go): Defines and validates the manifest embedded inside a company CLI.
 
 ### internal/playground/
 
@@ -535,13 +542,19 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`extensions.go`](../../internal/studio/extensions.go): Describes the extensions installed in an agent from their manifests, without running their code.
 - [`graph.go`](../../internal/studio/graph.go): Shows the workflow of an agent on the canvas and saves changes to it in the root agent file.
 - [`jobs.go`](../../internal/studio/jobs.go): Runs Harnest commands for Studio's terminal: one at a time per project, with bounded output and a time limit.
+- [`jobs.go`](../../internal/studio/jobs.go): Runs Harnest commands for Studio's terminal: one at a time per project, with bounded output and a time limit.
+- [`jobs.go`](../../internal/studio/jobs.go): Runs Harnest commands for Studio's terminal: one at a time per project, with bounded output and a time limit.
 - [`mcp.go`](../../internal/studio/mcp.go): Connects Studio to Fused: sign-in, its callback, and the discovery of servers and services.
 - [`mcp_plan.go`](../../internal/studio/mcp_plan.go): Prepares an MCP connection for review and, after approval, creates its server, token and source file.
 - [`ownership.go`](../../internal/studio/ownership.go): Works out which agent owns which capability, and plans moves of capabilities between agents.
 - [`pack_install.go`](../../internal/studio/pack_install.go): Installs pack resources: it prepares the changed files for review and applies them to an agent or a new folder.
-- [`pack_load.go`](../../internal/studio/pack_load.go): Reads the packs that Studio starts with: their resources, builder settings, governance summary and UI.
+- [`pack_load.go`](../../internal/studio/pack_load.go): Reads the packs that Studio starts with: their resources, builder settings and UI.
 - [`pack_record.go`](../../internal/studio/pack_record.go): Records in harnest-studio.lock what Studio installed from company packs, and protects local edits of those files.
 - [`packs.go`](../../internal/studio/packs.go): Offers the resources of company packs: the catalog, bundles, and guidance for Build with AI.
+- [`packs.go`](../../internal/studio/packs.go): Offers the resources of company packs: the catalog, bundles, and guidance for Build with AI.
+- [`packs.go`](../../internal/studio/packs.go): Offers the resources of company packs: the catalog, bundles, and guidance for Build with AI.
+- [`preview.go`](../../internal/studio/preview.go): Runs the open agent and passes test messages to it. Only one agent runs as a preview at a time.
+- [`preview.go`](../../internal/studio/preview.go): Runs the open agent and passes test messages to it. Only one agent runs as a preview at a time.
 - [`preview.go`](../../internal/studio/preview.go): Runs the open agent and passes test messages to it. Only one agent runs as a preview at a time.
 - [`process_unix.go`](../../internal/studio/process_unix.go): Starts and stops a command together with the processes it starts, on macOS and Linux.
 - [`process_windows.go`](../../internal/studio/process_windows.go): Starts and stops a command together with the processes it starts, on Windows.
@@ -555,6 +568,8 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`source.go`](../../internal/studio/source.go): Reads and writes project source: safe paths, revisions, and changes that apply completely or not at all.
 - [`source_moves.go`](../../internal/studio/source_moves.go): Moves files and complete folders inside a project, and detects changes in folders of any content.
 - [`transports.go`](../../internal/studio/transports.go): Changes the AG-UI setting in config.yaml and leaves every other character of the file as the author wrote it.
+- [`uipacks.go`](../../internal/studio/uipacks.go): Serves the built-in UI pack and the trusted or framed UI of other packs.
+- [`uipacks.go`](../../internal/studio/uipacks.go): Serves the built-in UI pack and the trusted or framed UI of other packs.
 - [`uipacks.go`](../../internal/studio/uipacks.go): Serves the built-in UI pack and the trusted or framed UI of other packs.
 - [`workspace.go`](../../internal/studio/workspace.go): Finds the agents in the workspace, opens folders outside it, and lets the browser pick folders.
 
@@ -614,12 +629,6 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`tools.go`](../../sdk/go/harnest/tools.go): Tool, client tool, queued task, cron schedule, and MCP server authoring definitions for Harnest by Fused.
 - [`unit_runner.go`](../../sdk/go/harnest/unit_runner.go): In-process unit.Run NDJSON pipe runner for executing Go tools, tasks, and crons inside --serve-app.
 - [`unit_runner_callbacks.go`](../../sdk/go/harnest/unit_runner_callbacks.go): Extended reverse host callback dispatchers (assets, credentials, session state, journals, UI events, client tools, memory, skills, MCP, and resources) for unitRunner.
-
-### sdk/go/pack/
-
-- [`pack.go`](../../sdk/go/pack/pack.go): Package pack provides pure-Go authoring primitives for Fused Harnest company packs (`pack.go`).
-- [`plan.go`](../../sdk/go/pack/plan.go): Package pack defines declarative file and YAML operations collected in a ChangePlan.
-- [`runner.go`](../../sdk/go/pack/runner.go): Package pack implements the CLI runner protocol used by Harnest to invoke compiled pack.go executables.
 
 ### sdk/go/stores/postgres/
 

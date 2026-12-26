@@ -224,11 +224,6 @@ func (a *application) compileAndEmitNativeGoApp(
 	output, entry string,
 	hasExplicit bool,
 ) (*agentir.Document, error) {
-	goBin, err := exec.LookPath("go")
-	// Provide actionable toolchain guidance when `go` is absent on PATH.
-	if err != nil {
-		return nil, fmt.Errorf("Go agent bundles require the Go toolchain (go 1.22 or newer) on PATH")
-	}
 	rootSpec, err := resolveGoAppRootSpec(bundle.Directory, entry, hasExplicit)
 	// Reject invalid root module:Symbol entrypoints before staging build directories.
 	if err != nil {
@@ -247,9 +242,7 @@ func (a *application) compileAndEmitNativeGoApp(
 	output = resolvedOutput
 	binRel := goappbridge.DefaultBinaryRelPath()
 	binAbs := filepath.Join(output, filepath.FromSlash(binRel))
-	skipDir := nestedBundleOutputDir(evalSymlinksOrAbs(bundle.Directory), output)
-	// Compile the staged Go app binary into <output>/.harnest/bin/agent-app while excluding any nested output directory.
-	if err := buildStagedGoAppBinary(ctx, goBin, bundle.Directory, binAbs, skipDir, rootSpec, folderUnits); err != nil {
+	if err := a.provideGoApp(ctx, bundle, output, binAbs, rootSpec, folderUnits); err != nil {
 		return nil, err
 	}
 	manifest, err := runGoAppEmitIR(ctx, a, bundle, binAbs)
@@ -267,6 +260,27 @@ func (a *application) compileAndEmitNativeGoApp(
 		Capabilities: manifest.Capabilities,
 	})
 	return doc, err
+}
+
+// provideGoApp writes the Go app program into the output, from source unless a company CLI already contains it.
+func (a *application) provideGoApp(
+	ctx context.Context, bundle engine.Bundle, output, binAbs string, rootSpec goAppRootSpec, folderUnits []scopedGoFolderUnit,
+) error {
+	prebuilt, err := a.prebuiltGoApp(bundle)
+	if err != nil {
+		return err
+	}
+	if prebuilt != "" {
+		return copyRegularFile(prebuilt, binAbs, 0o755)
+	}
+	goBin, err := exec.LookPath("go")
+	// Provide actionable toolchain guidance when `go` is absent on PATH.
+	if err != nil {
+		return fmt.Errorf("this agent contains Go code, which needs the Go toolchain (go 1.22 or newer) on PATH")
+	}
+	// Exclude any nested output directory from the sources.
+	skipDir := nestedBundleOutputDir(evalSymlinksOrAbs(bundle.Directory), output)
+	return buildStagedGoAppBinary(ctx, goBin, bundle.Directory, binAbs, skipDir, rootSpec, folderUnits)
 }
 
 // nestedBundleOutputDir returns the canonical nested output path when output lies strictly inside realBundle.
@@ -688,7 +702,7 @@ type emittedGoAppManifest struct {
 func runGoAppEmitIR(ctx context.Context, a *application, bundle engine.Bundle, binAbs string) (*emittedGoAppManifest, error) {
 	cmd := exec.CommandContext(ctx, binAbs, "--emit-ir")
 	cmd.Dir = bundle.Directory
-	cmd.Env = a.packSubprocessEnv(configuredEnvironment(bundle))
+	cmd.Env = withCLINameEnv(configuredEnvironment(bundle), a.cliName())
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

@@ -1,6 +1,8 @@
 // Lists the components Studio can add or open. The palette and the builder model read the same list.
 package studio
 
+import "slices"
+
 // catalogItem describes one component. Path opens a file, and Command adds the component with `harnest add`.
 type catalogItem struct {
 	Kind        string `json:"kind"`
@@ -43,4 +45,14 @@ func findCatalogItem(kind string) (catalogItem, bool) {
 		}
 	}
 	return catalogItem{}, false
+}
+
+// components returns what this Studio can add. In a company CLI, only the original agent has instructions, hooks and extensions.
+func (s *Server) components() []catalogItem {
+	if !s.cfg.AgentPack {
+		return catalog
+	}
+	return slices.DeleteFunc(slices.Clone(catalog), func(item catalogItem) bool {
+		return slices.Contains([]string{"instructions", "lifecycle", "extension"}, item.Kind)
+	})
 }

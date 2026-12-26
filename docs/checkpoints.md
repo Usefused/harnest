@@ -112,8 +112,8 @@ stdlib Python (`unit`), and use `ctx.journal` to cache idempotent step outputs.
 
 In zero-code agents (`config.yaml` / `server.yaml`), declare storage and
 protected state prefixes declaratively using `${NAME}` environment references
-for DSNs and secrets. Company packs can also enforce non-relaxable
-`governance.data.protectedStatePrefixes` floors across every agent.
+for DSNs and secrets. For embedded apps, `governance.data.protectedStatePrefixes`
+in `pack.yaml` adds prefixes that the agent cannot remove.
 
 ## In-app ADK & LangGraph apps
 

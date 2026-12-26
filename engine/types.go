@@ -22,11 +22,13 @@ type AgentSource struct {
 }
 
 type AgentConfig struct {
-	APIVersion string               `yaml:"apiVersion" json:"apiVersion"`
-	Kind       string               `yaml:"kind" json:"kind"`
-	Metadata   AgentMetadata        `yaml:"metadata" json:"metadata"`
-	Spec       AgentConfigSpec      `yaml:"spec" json:"spec"`
-	Server     *AgentServerSettings `yaml:"server,omitempty" json:"server,omitempty"`
+	APIVersion string `yaml:"apiVersion" json:"apiVersion"`
+	Kind       string `yaml:"kind" json:"kind"`
+	// Pack marks an agent that other agents are made from. It runs locally, but compiles to a company CLI.
+	Pack     bool                 `yaml:"pack,omitempty" json:"pack,omitempty"`
+	Metadata AgentMetadata        `yaml:"metadata" json:"metadata"`
+	Spec     AgentConfigSpec      `yaml:"spec" json:"spec"`
+	Server   *AgentServerSettings `yaml:"server,omitempty" json:"server,omitempty"`
 }
 
 // AgentServerSettings carries optional standalone policy to Python compilation.
@@ -272,7 +274,10 @@ type AgentSkill struct {
 }
 
 type Bundle struct {
-	Directory        string
+	// Directory holds the complete agent. For an agent made from a pack, it is a temporary copy.
+	Directory string
+	// ProjectDir is the folder that the user edits, and where local data is stored.
+	ProjectDir       string
 	ConfigPath       string
 	CardPath         string
 	InstructionsPath string

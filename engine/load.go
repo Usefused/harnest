@@ -102,7 +102,11 @@ func validateSourcePatterns(index int, patterns []string) error {
 
 // LoadBundle reads, defaults, and validates an agent directory into a Bundle.
 func LoadBundle(directory string) (Bundle, error) {
-	directory, err := resolveBundleDirectory(directory)
+	project, err := resolveBundleDirectory(directory)
+	if err != nil {
+		return Bundle{}, err
+	}
+	directory, err = resolveSource(project)
 	if err != nil {
 		return Bundle{}, err
 	}
@@ -131,7 +135,7 @@ func LoadBundle(directory string) (Bundle, error) {
 		return Bundle{}, err
 	}
 	return Bundle{
-		Directory: directory, ConfigPath: configPath, CardPath: cardPath, InstructionsPath: instructionsPath,
+		Directory: directory, ProjectDir: project, ConfigPath: configPath, CardPath: cardPath, InstructionsPath: instructionsPath,
 		Config: config, Card: card, Digest: digest, LoadedAt: nowUTC(),
 	}, nil
 }

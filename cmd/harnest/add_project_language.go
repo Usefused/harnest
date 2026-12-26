@@ -7,12 +7,18 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"harnest.dev/harnest/engine"
 )
 
 // projectLanguage returns the language of the project's root agent: go, python, ts or js.
 // The root agent is the file that `harnest init --lang` writes, so files added later in another language,
 // and the manifests that come with them, never change the answer.
 func projectLanguage(project string) string {
+	// An agent made from a pack has its root agent inside the company CLI. The loaded agent contains both sides.
+	if bundle, err := engine.LoadBundle(project); err == nil {
+		project = bundle.Directory
+	}
 	entry := projectEntrypoint(project)
 	switch nativeRootLanguage(project, entry, entry != "") {
 	case "python":

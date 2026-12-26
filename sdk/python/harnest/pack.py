@@ -209,8 +209,8 @@ def _load_pack_module(pack_py: Path) -> GovernancePack | None:
 
 
 def _find_wheels_dir(pack_dir: Path, explicit: str | os.PathLike[str] | None) -> Path | None:
-    """Locate bundled wheels from explicit hint, stamped sibling directory, or pack-local folder."""
-    for candidate in (Path(explicit) if explicit else None, pack_dir.parent / "wheels", pack_dir / "wheels"):
+    """Locate bundled wheels from an explicit hint or the pack folder."""
+    for candidate in (Path(explicit) if explicit else None, pack_dir / "wheels"):
         if candidate is not None and candidate.is_dir():
             return candidate
     return None
