@@ -35,6 +35,8 @@ type Config struct {
 	CLICommand []string
 	// AgentPack is set when the CLI creates every agent from one original, so init accepts no language or profile.
 	AgentPack bool
+	// StartAgent writes a new agent made from that original into a folder that does not exist yet.
+	StartAgent func(directory, name string) error
 	// Setup is the company's own version of Studio, or nil for the standard one.
 	Setup     *Setup
 	LLMClient *llm.HTTPClient

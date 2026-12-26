@@ -73,25 +73,94 @@ func TestPackRecordsWhatItInstalled(t *testing.T) {
 	}
 }
 
-// TestPackCreatesAnAgent writes a bundle into a new folder and never into an existing one.
-func TestPackCreatesAnAgent(t *testing.T) {
-	srv, project := newTestStudio(t, writeTestPack(t, testPack))
+// startTestAgent stands for the company CLI, which writes the files that every new agent gets.
+func startTestAgent(t *testing.T) func(directory, name string) error {
+	return func(directory, name string) error {
+		writeTestProjectFile(t, directory, "config.yaml", "# team\napiVersion: harnest.dev/v1alpha1\nkind: Agent\nmetadata:\n  name: "+name+"\nspec: {}\n")
+		writeTestProjectFile(t, directory, "agent-card.yaml", "name: "+name+"\n")
+		return nil
+	}
+}
+
+const testTemplates = `resources:
+  - {id: retail, kind: template, title: Retail, files: {config.yaml: config.yaml, skills/kind/SKILL.md: guide.md}}
+  - {id: prod, kind: profile, title: Production, config: {server: {agui: false}}}
+  - {id: all, kind: bundle, title: All, includes: [retail, prod]}
+`
+
+// TestTemplateStartsFromTheOriginal adds a template to the agent that every team gets, and never replaces a folder.
+func TestTemplateStartsFromTheOriginal(t *testing.T) {
+	folder := writeTestPack(t, testTemplates)
+	writeTestProjectFile(t, folder, "config.yaml", "metadata: {name: other}\nspec: {storage: {sessions: sqlite}}\n")
+	srv, project := newConfiguredStudio(t, Config{AgentPack: true, Setup: companySetup(folder), StartAgent: startTestAgent(t)})
 	workspace := filepath.Dir(project)
 	selection := map[string]any{"resources": []string{"acme/all"}, "directory": workspace, "name": "beta"}
 	applyTestPack(t, srv, selection)
-	if !strings.Contains(readTestFile(t, workspace, "beta/config.yaml"), "agui: false") || readTestFile(t, workspace, "beta/skills/kind/SKILL.md") == "" {
+	config := readTestFile(t, workspace, "beta/config.yaml")
+	for _, want := range []string{"# team", "name: beta", "sessions: sqlite", "agui: false"} {
+		if !strings.Contains(config, want) {
+			t.Errorf("config.yaml lacks %q:\n%s", want, config)
+		}
+	}
+	if readTestFile(t, workspace, "beta/agent-card.yaml") == "" || readTestFile(t, workspace, "beta/skills/kind/SKILL.md") == "" {
 		t.Fatal("the new agent is incomplete")
 	}
 	call(t, srv, "POST", "/api/packs/preview", selection, 409)
-	entries, err := os.ReadDir(workspace)
-	if err != nil || len(entries) != 2 {
+	if entries, err := os.ReadDir(workspace); err != nil || len(entries) != 2 {
 		t.Fatalf("temporary folders were left behind: %v %v", entries, err)
+	}
+}
+
+// TestTemplateFitsAnExistingAgent adds the files and settings, and keeps the name of the agent.
+func TestTemplateFitsAnExistingAgent(t *testing.T) {
+	folder := writeTestPack(t, testTemplates)
+	writeTestProjectFile(t, folder, "config.yaml", "metadata: {name: other}\nspec: {storage: {sessions: sqlite}}\n")
+	srv, project := newTestStudio(t, folder)
+	applyTestPack(t, srv, map[string]any{"project": "alpha", "resources": []string{"acme/retail"}})
+	if config := readTestFile(t, project, "config.yaml"); !strings.Contains(config, "name: alpha") || !strings.Contains(config, "sessions: sqlite") {
+		t.Fatalf("unexpected config.yaml:\n%s", config)
 	}
 	for _, item := range call(t, srv, "GET", "/api/packs", nil, 200)["resources"].([]any) {
 		resource := item.(map[string]any)
-		if creates := resource["id"] == "acme/base" || resource["id"] == "acme/all"; resource["creates_agent"] != creates {
+		if creates := resource["id"] != "acme/prod"; resource["creates_agent"] != creates {
 			t.Errorf("unexpected creates_agent: %v", resource)
 		}
+	}
+}
+
+// TestTemplateNeedsTheCompanyCLI tells the author of a pack where its templates work.
+func TestTemplateNeedsTheCompanyCLI(t *testing.T) {
+	srv, project := newTestStudio(t, writeTestPack(t, testTemplates))
+	selection := map[string]any{"resources": []string{"acme/retail"}, "directory": filepath.Dir(project), "name": "beta"}
+	if message := call(t, srv, "POST", "/api/packs/preview", selection, 422)["detail"]; !strings.Contains(message.(string), "company CLI") {
+		t.Fatalf("unexpected message: %v", message)
+	}
+}
+
+// TestCheckResourcesFindsConflicts names the resource that a team could not use.
+func TestCheckResourcesFindsConflicts(t *testing.T) {
+	setup := companySetup(writeTestPack(t, testTemplates))
+	checked := 0
+	err := CheckResources(*setup, startTestAgent(t), func(directory string) error {
+		checked++
+		return nil
+	})
+	if err != nil || checked != 3 {
+		t.Fatalf("checked=%d err=%v", checked, err)
+	}
+	err = CheckResources(*setup, startTestAgent(t), func(directory string) error {
+		if _, err := os.Stat(filepath.Join(directory, "skills")); err == nil {
+			return os.ErrExist
+		}
+		return nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "resource acme/retail") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	setup = companySetup(writeTestPack(t, strings.Replace(testTemplates, "skills/kind/SKILL.md", "agent-card.yaml", 1)))
+	err = CheckResources(*setup, startTestAgent(t), func(string) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "already gets this file") {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }
 

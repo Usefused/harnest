@@ -15,8 +15,11 @@ async function showPacks() {
     for(const item of result.resources.filter(item=>`${item.title} ${item.description} ${item.kind} ${item.pack}`.toLowerCase().includes(search.value.toLowerCase()))) {
       const card=el("section","","pack-resource");card.append(el("h3",item.title),el("p",`${item.pack} · ${item.version} · ${item.kind}`,"small muted"),el("p",item.description));
       if(item.kind==="builder-skill")card.append(el("span","Active builder guidance","tag"));
-      else if(item.creates_agent)card.append(button("Create agent…",()=>createPackAgent(item)));
-      else {const install=button("Review installation…",()=>previewPack(item));install.disabled=!state.project;card.append(install);}
+      else {
+        const install=button(item.creates_agent?"Add to this agent…":"Review installation…",()=>previewPack(item));install.disabled=!state.project;
+        if(item.creates_agent)card.append(button("Create agent…",()=>createPackAgent(item)));
+        card.append(install);
+      }
       list.append(card);
     }
     if(!list.children.length)list.append(el("p","No matching resources.","empty-note"));
@@ -27,7 +30,7 @@ async function showPacks() {
 /** Capture the new agent destination before requesting a source-only template preview. */
 function createPackAgent(item) {
   let name,directory;
-  const form=modal(item.title,"Create an editable agent from this company template. Review its files before creating the folder.","Review template",async()=>{
+  const form=modal(item.title,"The new agent is made from your company’s original, with the files of this template added. Review them before creating the folder.","Review template",async()=>{
     const proposal=await api("packs/preview","POST",{resources:[item.id],name:name.value,directory:directory.value});
     reviewPack(proposal);return false;
   });

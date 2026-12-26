@@ -25,7 +25,9 @@ Standard `harnest` refuses an agent made from a pack. A CLI with another digest 
 - `harnest compile` checks the setup and stops on a mistake. It copies only the files that `studio.yaml` names, next to the agent and not inside it. New screens therefore do not ask teams to run `acme upgrade`.
 - `acme studio` loads the setup in any folder and trusts it. The company's first theme and layout are used until a person saves another choice. `?safe-ui=1` in the address restores the built-in screens.
 
-A setup is a starting point, not a rule: a team can also open its agent with `harnest studio`.
+A `template` in the setup starts an agent like `acme init` does and then adds its files (`withNewAgent` in [pack_install.go](../../internal/studio/pack_install.go)), so the original stays enforced. `harnest compile` tries every template and resource on a new agent (`checkStudioResources`) and stops when one conflicts with the original.
+
+The screens are a starting point, not a rule: a team can also open its agent with `harnest studio`.
 
 **Limits.** TypeScript files of the original are still bundled by the team, which needs Node and esbuild. For a dependency that both sides use, the original's Go version wins, while npm and Python packages come from the team's own lists.
 

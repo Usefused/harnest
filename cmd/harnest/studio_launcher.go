@@ -32,6 +32,7 @@ func (a *application) newStudioCommand() *cobra.Command {
 				return err
 			}
 			srv, err := studio.New(studio.Config{
+				StartAgent: a.studioAgentStarter(),
 				Workspace:  directory,
 				Port:       port,
 				CLICommand: []string{a.cliName()},

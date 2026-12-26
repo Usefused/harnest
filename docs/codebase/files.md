@@ -62,8 +62,6 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`sidecar.go`](../../cmd/harnest/sidecar.go): Implements `harnest sidecar`: headless bidirectional SidecarProtocol v1 NDJSON server for governance and embedded loops.
 - [`skills.go`](../../cmd/harnest/skills.go): `harnest skills`: shows or installs the embedded Harnest guidance for coding agents and manages learned skills.
 - [`studio_launcher.go`](../../cmd/harnest/studio_launcher.go): `harnest studio`: starts the native Go Harnest Studio server on loopback.
-- [`studio_launcher.go`](../../cmd/harnest/studio_launcher.go): `harnest studio`: starts the native Go Harnest Studio server on loopback.
-- [`studio_launcher.go`](../../cmd/harnest/studio_launcher.go): `harnest studio`: starts the native Go Harnest Studio server on loopback.
 - [`units.go`](../../cmd/harnest/units.go): `harnest units`: extracts embedded Go, Node, and Python unit SDKs into .harnest/sdk.
 - [`upgrade.go`](../../cmd/harnest/upgrade.go): `harnest upgrade`: updates the project layout, or moves an agent to the pack inside a company CLI.
 - [`upgrade_learning.go`](../../cmd/harnest/upgrade_learning.go): Moves the retired spec.learning block into lifecycle/skills_improvement as part of `harnest upgrade`.
@@ -549,8 +547,6 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`pack_install.go`](../../internal/studio/pack_install.go): Installs pack resources: it prepares the changed files for review and applies them to an agent or a new folder.
 - [`pack_record.go`](../../internal/studio/pack_record.go): Records in harnest-studio.lock what Studio installed from company packs, and protects local edits of those files.
 - [`packs.go`](../../internal/studio/packs.go): Offers the resources of company packs: the catalog, bundles, and guidance for Build with AI.
-- [`packs.go`](../../internal/studio/packs.go): Offers the resources of company packs: the catalog, bundles, and guidance for Build with AI.
-- [`packs.go`](../../internal/studio/packs.go): Offers the resources of company packs: the catalog, bundles, and guidance for Build with AI.
 - [`preview.go`](../../internal/studio/preview.go): Runs the open agent and passes test messages to it. Only one agent runs as a preview at a time.
 - [`process_unix.go`](../../internal/studio/process_unix.go): Starts and stops a command together with the processes it starts, on macOS and Linux.
 - [`process_windows.go`](../../internal/studio/process_windows.go): Starts and stops a command together with the processes it starts, on Windows.
@@ -561,14 +557,10 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`routes.go`](../../internal/studio/routes.go): Binds every address of Studio's API to the file that serves it.
 - [`security.go`](../../internal/studio/security.go): Protects Studio's API: loopback requests only, one launch token, and a strict content policy.
 - [`server.go`](../../internal/studio/server.go): Implements the loopback-only Harnest Studio HTTP server, security middleware, and lifecycle.
-- [`server.go`](../../internal/studio/server.go): Implements the loopback-only Harnest Studio HTTP server, security middleware, and lifecycle.
-- [`server.go`](../../internal/studio/server.go): Implements the loopback-only Harnest Studio HTTP server, security middleware, and lifecycle.
 - [`setup.go`](../../internal/studio/setup.go): Reads a company's Studio setup: the screens, themes and resources in the studio folder of a pack agent.
 - [`source.go`](../../internal/studio/source.go): Reads and writes project source: safe paths, revisions, and changes that apply completely or not at all.
 - [`source_moves.go`](../../internal/studio/source_moves.go): Moves files and complete folders inside a project, and detects changes in folders of any content.
 - [`transports.go`](../../internal/studio/transports.go): Changes the AG-UI setting in config.yaml and leaves every other character of the file as the author wrote it.
-- [`uipacks.go`](../../internal/studio/uipacks.go): Serves the built-in Studio screens and those of a company setup.
-- [`uipacks.go`](../../internal/studio/uipacks.go): Serves the built-in Studio screens and those of a company setup.
 - [`uipacks.go`](../../internal/studio/uipacks.go): Serves the built-in Studio screens and those of a company setup.
 - [`workspace.go`](../../internal/studio/workspace.go): Finds the agents in the workspace, opens folders outside it, and lets the browser pick folders.
 

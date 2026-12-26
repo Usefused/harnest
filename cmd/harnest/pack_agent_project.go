@@ -179,7 +179,15 @@ func (a *application) newAgentPackInitCommand() *cobra.Command {
 
 // createAgentFromPack writes the team's own files and checks that the result loads.
 func (a *application) createAgentFromPack(directory, name string) error {
-	pack := a.embeddedPack
+	if err := writeAgentFromPack(a.embeddedPack, directory, name); err != nil {
+		return err
+	}
+	_, err := loadAgentBundle(directory)
+	return err
+}
+
+// writeAgentFromPack writes the files that a team owns in a new agent.
+func writeAgentFromPack(pack *packbinary.LoadedPack, directory, name string) error {
 	card, err := renameAgentCard(filepath.Join(pack.AgentDir(), "agent-card.yaml"), name)
 	if err != nil {
 		return err
@@ -200,11 +208,7 @@ func (a *application) createAgentFromPack(directory, name string) error {
 			files[file] = string(data)
 		}
 	}
-	if err := writeNewScaffold(directory, files, false); err != nil {
-		return err
-	}
-	_, err = loadAgentBundle(directory)
-	return err
+	return writeNewScaffold(directory, files, false)
 }
 
 // renderAgentFromPackConfig writes only what belongs to the team.

@@ -3,6 +3,9 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"harnest.dev/harnest/internal/packagent"
 	"harnest.dev/harnest/internal/packbinary"
 	"harnest.dev/harnest/internal/studio"
 )
@@ -101,6 +105,63 @@ func TestAuthorTriesTheScreensFirst(t *testing.T) {
 	expectNoStudioSetup(t, defaultSystem(), original, "")
 }
 
+// TestTemplatesKeepTheOriginal starts an agent from a template in Studio and runs it with the original's content.
+func TestTemplatesKeepTheOriginal(t *testing.T) {
+	original := writeOriginalAgent(t)
+	dir := filepath.Join(original, "studio")
+	template := "resources:\n  - {id: retail, kind: template, title: Retail, files: {%s: page.md}}\n"
+	writePackFixtureFile(t, filepath.Join(dir, "page.md"), "---\nname: returns\ndescription: Use for returns.\n---\nOffer a refund.\n")
+	for file, want := range map[string]string{
+		"instructions.md": "the root agent comes from the pack", "lifecycle/log.go": "only the pack can have lifecycle hooks",
+		"tools/refund-order.py": "the pack already has tools/refund_order.go",
+	} {
+		writePackFixtureFile(t, filepath.Join(dir, "studio.yaml"), strings.Replace(template, "%s", file, 1))
+		expectFailure(t, defaultSystem(), []string{"resource support-agent/retail", want}, "compile", original, "--output", filepath.Join(t.TempDir(), "acme"))
+	}
+	overwriteFile(t, filepath.Join(dir, "studio.yaml"), "resources:\n  - {id: prod, kind: profile, title: Production, config: {spec: {storage: {sessions: nowhere}}}}\n")
+	expectFailure(t, defaultSystem(), []string{"resource support-agent/prod", "nowhere"}, "compile", original, "--output", filepath.Join(t.TempDir(), "acme"))
+	overwriteFile(t, filepath.Join(dir, "studio.yaml"), strings.Replace(template, "%s", "skills/returns/SKILL.md", 1))
+	acme := compileCompanyCLI(t, original)
+	agent := createAgentInStudio(t, acme, "support-agent/retail")
+	if origin, err := packagent.ReadOrigin(agent); err != nil || origin == nil || origin.Name != "support-agent" {
+		t.Fatalf("origin=%+v err=%v", origin, err)
+	}
+	var requests strings.Builder
+	t.Setenv("OPENAI_BASE_URL", recordingModel(t, &requests))
+	t.Setenv("OPENAI_API_KEY", "test")
+	if _, _, err := executeForTest(t, acme, "run", agent, "hi"); err != nil {
+		t.Fatal(err)
+	}
+	assertContainsAll(t, "model request", requests.String(), []string{"ORIGINAL INSTRUCTIONS", "refund_order", "returns"})
+}
+
+// createAgentInStudio does what the browser does to start an agent from a template.
+func createAgentInStudio(t *testing.T, acme system, template string) string {
+	t.Helper()
+	app := &application{system: acme, embeddedPack: acme.embeddedPack}
+	setup, _ := findStudioSetup(acme, t.TempDir(), false)
+	workspace := t.TempDir()
+	server, err := studio.New(studio.Config{Workspace: workspace, AgentPack: true, Setup: setup, StartAgent: app.studioAgentStarter()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(path string, body map[string]any) map[string]any {
+		data, _ := json.Marshal(body)
+		request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1"+path, bytes.NewReader(data))
+		request.Header.Set("Authorization", "Bearer "+server.Token())
+		response := httptest.NewRecorder()
+		server.Handler().ServeHTTP(response, request)
+		var result map[string]any
+		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || response.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", path, response.Code, response.Body.String())
+		}
+		return result
+	}
+	review := post("/api/packs/preview", map[string]any{"resources": []string{template}, "directory": workspace, "name": "sales"})
+	post("/api/packs/apply", map[string]any{"review": review["review"]})
+	return filepath.Join(workspace, "sales")
+}
+
 // TestStarterStudioSetupWorks checks the file that init writes, both as written and with its comments removed.
 func TestStarterStudioSetupWorks(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "support-agent")
@@ -112,6 +173,7 @@ func TestStarterStudioSetupWorks(t *testing.T) {
 	overwriteFile(t, filepath.Join(dir, "studio", "studio.yaml"), strings.ReplaceAll("\n"+example, "\n# ", "\n"))
 	writePackFixtureFile(t, filepath.Join(dir, "studio", "welcome.html"), "<h1>Hi</h1>")
 	writePackFixtureFile(t, filepath.Join(dir, "studio", "skills", "tone.md"), "Be kind.")
+	writePackFixtureFile(t, filepath.Join(dir, "studio", "skills", "returns.md"), "Offer a refund.")
 	if setup, output := findStudioSetup(defaultSystem(), dir, false); setup == nil || output != "" {
 		t.Fatalf("setup=%+v output=%q", setup, output)
 	}

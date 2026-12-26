@@ -53,7 +53,8 @@ func (s *Server) recordInstallation(root string, selected []packResource, files 
 		entry := installedResource{Version: pack.Version, Files: map[string]string{}}
 		for destination := range resource.Files {
 			index := slices.IndexFunc(files, func(file proposedFile) bool { return file.Path == destination })
-			if index < 0 {
+			// The settings are merged into the agent's own config.yaml, which its team goes on to edit.
+			if index < 0 || destination == agentConfigFile {
 				continue
 			}
 			if err := checkLocalEdits(files[index], lock.Resources[resource.ID].Files[destination]); err != nil {

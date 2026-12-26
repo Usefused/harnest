@@ -10,6 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"harnest.dev/harnest/engine"
+	"harnest.dev/harnest/internal/packagent"
 	"harnest.dev/harnest/internal/packbinary"
 	"harnest.dev/harnest/internal/studio"
 )
@@ -41,6 +42,11 @@ const starterStudioSetup = `# What teams see when they run Studio with your comp
 #     kind: agent-skill
 #     title: Tone of voice
 #     files: {skills/tone/SKILL.md: skills/tone.md}
+#   # A template starts a new agent: this original, with these files added.
+#   - id: retail
+#     kind: template
+#     title: Retail agent
+#     files: {skills/returns/SKILL.md: skills/returns.md}
 `
 
 // studioSetup finds the setup for this CLI: the one inside a company CLI, or the one its author is working on.
@@ -125,6 +131,13 @@ func packStudioFiles(bundle engine.Bundle) ([]string, error) {
 
 // stageStudio copies only declared files, because the folder may also hold sources and installed packages.
 func stageStudio(bundle engine.Bundle, files []string, stage string) error {
+	// The copy inside the original goes, so that new screens do not ask teams to upgrade their agents.
+	inAgent := filepath.Join(stage, packbinary.AgentDirectory, packbinary.StudioDirectory)
+	if fileExists(filepath.Join(inAgent, studio.SetupFile)) {
+		if err := os.RemoveAll(inAgent); err != nil {
+			return err
+		}
+	}
 	for _, file := range files {
 		data, err := os.ReadFile(filepath.Join(bundle.ProjectDir, packbinary.StudioDirectory, filepath.FromSlash(file)))
 		if err != nil {
@@ -139,4 +152,36 @@ func stageStudio(bundle engine.Bundle, files []string, stage string) error {
 		}
 	}
 	return nil
+}
+
+// checkStudioResources adds every template and resource to a new agent and combines it with the staged original.
+func checkStudioResources(pack *packbinary.LoadedPack) error {
+	start := func(directory, name string) error { return writeAgentFromPack(pack, directory, name) }
+	return studio.CheckResources(*companyStudioSetup(pack), start, func(directory string) error {
+		combined, err := os.MkdirTemp("", "harnest-studio-check-*")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(combined)
+		err = packagent.Compose(packagent.Options{
+			Pack: originOf(pack.Manifest).Label(), Base: pack.AgentDir(), Project: directory, Dest: combined,
+		})
+		if err != nil {
+			return err
+		}
+		// Without the lock the complete agent loads here, which finds settings that are not valid.
+		if err := os.Remove(filepath.Join(combined, packagent.LockFile)); err != nil {
+			return err
+		}
+		_, err = loadAgentBundle(combined)
+		return err
+	})
+}
+
+// studioAgentStarter lets Studio start agents from the original. Standard Harnest has none.
+func (a *application) studioAgentStarter() func(directory, name string) error {
+	if a.embeddedPack == nil {
+		return nil
+	}
+	return func(directory, name string) error { return writeAgentFromPack(a.embeddedPack, directory, name) }
 }

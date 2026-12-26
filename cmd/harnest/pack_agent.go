@@ -89,10 +89,7 @@ func (a *application) compilePackAgent(command *cobra.Command, bundle engine.Bun
 	if err := stageOriginalGoApp(command.Context(), bundle, base, stage); err != nil {
 		return err
 	}
-	if err := stageStudio(bundle, studioFiles, stage); err != nil {
-		return err
-	}
-	if err := stagePackAgent(bundle, doc, stage, name); err != nil {
+	if err := stagePackAgent(bundle, doc, studioFiles, stage, name); err != nil {
 		return err
 	}
 	return a.writeCompanyCLI(command, output, base, stage)
@@ -150,18 +147,15 @@ func (a *application) compileOriginalAgent(command *cobra.Command, bundle engine
 	return a.compileNativeBundleDirectory(command, bundle, artifact, "")
 }
 
-// stagePackAgent adds the agent's files, its compiled definition and a manifest to the payload of a company CLI.
-func stagePackAgent(bundle engine.Bundle, doc *agentir.Document, stage, commandName string) error {
+// stagePackAgent adds the agent's files, its compiled definition, its Studio setup and a manifest to the payload of a company CLI.
+func stagePackAgent(bundle engine.Bundle, doc *agentir.Document, studioFiles []string, stage, commandName string) error {
 	agentDir := filepath.Join(stage, packbinary.AgentDirectory)
 	// Hidden files, such as .env and local data in .harnest, stay on the author's computer.
 	if err := copyTreeFiltered(bundle.Directory, agentDir, "", false); err != nil {
 		return err
 	}
-	// Studio reads its own copy. Left out here, new screens do not ask teams to upgrade their agents.
-	if fileExists(filepath.Join(agentDir, packbinary.StudioDirectory, studio.SetupFile)) {
-		if err := os.RemoveAll(filepath.Join(agentDir, packbinary.StudioDirectory)); err != nil {
-			return err
-		}
+	if err := stageStudio(bundle, studioFiles, stage); err != nil {
+		return err
 	}
 	agentDigest, err := computeDirDigest(agentDir)
 	if err != nil {
@@ -174,14 +168,18 @@ func stagePackAgent(bundle engine.Bundle, doc *agentir.Document, stage, commandN
 	if err != nil {
 		return err
 	}
-	manifest, err := json.MarshalIndent(packbinary.Manifest{
+	manifest := packbinary.Manifest{
 		Format: packbinary.Format, Name: bundle.Config.Metadata.Name, Version: bundle.Card.Version,
 		Title: packTitle(bundle.Config.Metadata.DisplayName, bundle.Config.Metadata.Name), Description: bundle.Card.Description, Command: commandName, Digest: digest, AgentDigest: agentDigest,
-	}, "", "  ")
+	}
+	encoded, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(stage, packbinary.ManifestFile), append(manifest, '\n'), 0o600)
+	if err := os.WriteFile(filepath.Join(stage, packbinary.ManifestFile), append(encoded, '\n'), 0o600); err != nil {
+		return err
+	}
+	return checkStudioResources(&packbinary.LoadedPack{Manifest: manifest, Root: stage})
 }
 
 // computeDirDigest returns a deterministic SHA-256 hex digest over all regular files inside dir.

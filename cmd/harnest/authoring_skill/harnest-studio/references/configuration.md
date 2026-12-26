@@ -44,8 +44,8 @@ An optional `ca_bundle: certificates/company-ca.pem` snapshots trusted PEM certi
 
 `resources` entries use `id`, `kind`, `title`, and a `files` mapping from **destination in the agent** to **source in the `studio/` folder**. Supported kinds are `component`, `extension`, `agent-skill`, `builder-skill`, `profile`, `service`, `template`, and `bundle`.
 
-- Teams create agents with `acme init`. A `template` resource creates an ordinary agent instead, which is not made from the pack.
-- An agent made from a pack cannot have extensions or lifecycle hooks, or files that the pack already has.
+- A `template` starts a new agent in `acme studio`: the original, with the files of the template added. Teams can also add it to an agent they already have. Its `config.yaml` only fills in settings that the original leaves empty.
+- `harnest compile` adds every resource to a new agent and stops when one changes the original. No resource can bring instructions, extensions, lifecycle hooks, or files that the pack already has.
 - Profiles alone use `config` overlays for agent `config.yaml`; they do not configure Studio's builder.
 - Bundles use `includes` instead of `files` or `config`.
 - Builder skills contain Markdown guidance. Agent Skills remain agent-owned runtime resources.
