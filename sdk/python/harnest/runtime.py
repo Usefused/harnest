@@ -330,7 +330,7 @@ class Runtime:
         if self._framework in ("adk", "langgraph"):
             assert self._core is not None
             hello = await self._core.hello(refresh=True)
-            # Eagerly apply any stamped-binary packs on start() so package checks fail fast before first user turn.
+            # Eagerly apply packs that only the sidecar was given on start() so package checks fail fast before first user turn.
             if self._framework == "adk":
                 from . import adk as _adk_mod
 

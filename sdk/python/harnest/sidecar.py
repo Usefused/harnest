@@ -35,7 +35,7 @@ def resolve_sidecar_binary(explicit: str | None = None) -> str:
     if explicit and str(explicit).strip():
         return str(explicit).strip()
     env_bin = os.environ.get("HARNEST_BINARY", "").strip()
-    # Allow enterprise environments to force a stamped company Pack binary via HARNEST_BINARY.
+    # Allow enterprise environments to choose the executable via HARNEST_BINARY.
     if env_bin:
         return env_bin
     stamped = _load_stamped_binary()

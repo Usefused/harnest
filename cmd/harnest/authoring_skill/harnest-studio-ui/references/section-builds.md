@@ -33,7 +33,6 @@ From the example directory:
 npm ci
 npm run build
 npm run check
-harnest pack validate .
 mkdir -p /tmp/harnest-tailwind-agents
 harnest studio --workspace /tmp/harnest-tailwind-agents --ui-pack .
 ```

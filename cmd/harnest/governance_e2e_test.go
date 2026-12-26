@@ -1,4 +1,4 @@
-// End-to-end tests covering harnest sidecar, offline harnest sdk install, stamped Pack binaries,
+// End-to-end tests covering harnest sidecar, offline harnest sdk install,
 // embedded Python/Node Runtime closures, and real google-adk App governance with user plugins and callbacks.
 package main
 
@@ -14,7 +14,6 @@ import (
 	"sync"
 	"testing"
 
-	"harnest.dev/harnest/internal/packbinary"
 	"harnest.dev/harnest/internal/pythonhost"
 )
 
@@ -139,86 +138,32 @@ governance:
 	return packDir
 }
 
-// TestEmbeddedPackPrecompilesGoHookAndEnforcesWithoutFlag verifies branded pack binaries preserve precompiled Go hooks.
-func TestEmbeddedPackPrecompilesGoHookAndEnforcesWithoutFlag(t *testing.T) {
-	packDir := t.TempDir()
-	writeE2EFile(t, filepath.Join(packDir, "hooks", "guard.go"), "package main\nfunc main() {}\n", 0o644)
-	writeE2EFile(t, filepath.Join(packDir, "pack.yaml"), `apiVersion: harnest.dev/pack/v1
-name: stamped-gov
-version: 1.0.0
-governance:
-  tools:
-    deny: [danger_*]
-  hooks:
-    before_tool:
-      - id: guard
-        kind: go
-        path: hooks/guard.go
-`, 0o644)
-	manifest, err := loadPackYAML(packDir)
-	if err != nil {
-		t.Fatalf("loadPackYAML failed: %v", err)
-	}
-	stage := t.TempDir()
-	if err := stageNativePackPayload(packDir, stage, manifest); err != nil {
-		t.Fatalf("stageNativePackPayload failed: %v", err)
-	}
-	target := filepath.Join(t.TempDir(), "stamped")
-	if _, err := packbinary.WriteBinary(target, []byte("#!/bin/sh\nexit 0\n"), stage); err != nil {
-		t.Fatalf("WriteBinary failed: %v", err)
-	}
-	loaded, err := packbinary.Materialize(target, t.TempDir())
-	if err != nil || loaded == nil {
-		t.Fatalf("Materialize failed: loaded=%v err=%v", loaded, err)
-	}
-	extPrebuilt := filepath.Join(loaded.PackDir(), "_prebuilt_hooks", "guard")
-	extInfo, err := os.Stat(extPrebuilt)
-	if err != nil || extInfo.Mode().Perm()&0o111 == 0 {
-		t.Fatalf("expected extracted executable prebuilt Go hook, info=%v err=%v", extInfo, err)
-	}
-}
-
-// TestOfflineSDKInstallAndStampedPackBinaryE2E verifies `<stamped-bin> sdk install python` enforces the embedded Pack
-// automatically inside Python with NO pack= argument and NO HARNEST_BINARY env var.
-func TestOfflineSDKInstallAndStampedPackBinaryE2E(t *testing.T) {
+// TestOfflineSDKInstallAppliesRulesE2E verifies that Python code gets the rules in a pack.yaml folder through pack=.
+func TestOfflineSDKInstallAppliesRulesE2E(t *testing.T) {
 	py := findTestPython(t)
 	harnestBin := buildTestHarnestCLI(t)
 	packDir := createSidecarE2EPack(t)
-	stampDir := t.TempDir()
-	writeE2EFile(t, filepath.Join(packDir, "pack.yaml"), `apiVersion: harnest.dev/pack/v1
-name: acme-gov
-version: 1.0.0
-title: Acme Harnest
-command: acme-harnest
-governance:
-  tools:
-    deny: [delete_db]
-`, 0o644)
-	if out, err := exec.Command(harnestBin, "pack", "build", packDir, "--output", stampDir, "--base-binary", harnestBin).CombinedOutput(); err != nil {
-		t.Fatalf("pack build failed: %v\n%s", err, string(out))
-	}
-	acmeBin := filepath.Join(stampDir, "acme-harnest")
 	siteDir := t.TempDir()
-	if out, err := exec.Command(acmeBin, "sdk", "install", "python", "--target", siteDir).CombinedOutput(); err != nil {
-		t.Fatalf("acme-harnest sdk install python failed: %v\n%s", err, string(out))
+	if out, err := exec.Command(harnestBin, "sdk", "install", "python", "--target", siteDir).CombinedOutput(); err != nil {
+		t.Fatalf("sdk install python failed: %v\n%s", err, string(out))
 	}
-	script := `import asyncio
+	script := `import asyncio, sys
 from harnest import GovernanceCore, SidecarClient
 async def main():
-    async with SidecarClient() as client:
+    async with SidecarClient(pack=sys.argv[1]) as client:
         hello = await client.hello()
         assert hello["has_governance"] is True, hello
         core = GovernanceCore(client, framework="custom", agent_name="app")
         res = await core.before_tool("delete_db", {})
         assert res and res.get("denied_by_policy") is True, res
-        print("STAMPED_PACK_OK")
+        print("PACK_OK")
 asyncio.run(main())
 `
-	cmd := exec.Command(py, "-c", script)
+	cmd := exec.Command(py, "-c", script, packDir)
 	cmd.Env = append(os.Environ(), "PYTHONPATH="+siteDir, "HARNEST_BINARY=", "PYTHONDONTWRITEBYTECODE=1")
 	out, err := cmd.CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "STAMPED_PACK_OK") {
-		t.Fatalf("stamped offline SDK verification failed: err=%v out=%s", err, string(out))
+	if err != nil || !strings.Contains(string(out), "PACK_OK") {
+		t.Fatalf("offline SDK verification failed: err=%v out=%s", err, string(out))
 	}
 }
 

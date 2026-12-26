@@ -16,8 +16,9 @@ HTTP/WebSocket request
 ## Declarative auth & pack floors
 
 Zero-code agents configure server auth mode and environment variable names in
-`config.yaml` / `server.yaml` using exact `${NAME}` references. Company packs
-can enforce non-relaxable authentication floors in `pack.yaml`:
+`config.yaml` / `server.yaml` using exact `${NAME}` references. An agent
+made from a pack keeps the auth settings of the original. For embedded apps,
+`pack.yaml` can set a minimum that the agent cannot relax:
 
 ```yaml
 governance:
@@ -28,7 +29,7 @@ governance:
       tenant_id: "*"
 ```
 
-When a pack specifies a non-anonymous auth mode, `governance.ApplyToDocument`
+When `pack.yaml` specifies a non-anonymous auth mode, `governance.ApplyToDocument`
 ([apply.go](../internal/governance/apply.go)) installs it when omitted and
 rejects any agent configuring a weaker or incompatible mode.
 

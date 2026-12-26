@@ -21,7 +21,6 @@ exercise those APIs in compiled and embedded applications.
 | `protocol/` | Unit Protocol specification and shared conformance fixtures |
 | `sidecar-protocol/` | `SidecarProtocol v1` specification (`sidecar.hello`, `policy.*`, `pack.tool_call`, `loop.{init,run,resume,cancel,host_call,close}`, reverse `unit.invoke`/`unit.resume`) |
 | `go/harnest/` | Go authoring SDK (`github.com/usefused/harnest/sdk/go/harnest`) — agents, graphs, models, tools, lifecycle hooks, extensions, and provider registries |
-| `go/pack/` | Go pack authoring SDK (`github.com/usefused/harnest/sdk/go/pack`) — `pack.go` init hooks, schema migrations, custom CLI commands, skills, and package declarations |
 | `go/unit/` | Go folder-unit SDK (`github.com/usefused/harnest/sdk/go/unit`) and conformance program |
 | `go/stores/` | Opt-in Go store modules (`sdk/go/stores/postgres`, `sdk/go/stores/redis`) kept out of the default CLI binary |
 | `../embedded/` | In-process Go runtime (`harnest.dev/harnest/embedded`) with zero subprocesses or TCP ports |

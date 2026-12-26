@@ -64,7 +64,7 @@ func (s *Server) handlePreviewStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	args := []string{"serve", dir, "--port", fmt.Sprintf("%d", port), "--reload", "--playground=false"}
-	job, err := s.jobs.start(body.Project, s.withPackArgs("serve", args), true)
+	job, err := s.jobs.start(body.Project, args, true)
 	if err != nil {
 		writeDetailError(w, http.StatusInternalServerError, err.Error())
 		return

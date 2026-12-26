@@ -3,7 +3,7 @@
 Harnest provides two complementary mechanisms for cross-cutting behavior:
 
 1. **Lifecycle hooks** — ordered callbacks registered in Go (`sdk/go/harnest`),
-   polyglot `lifecycle/` files, or Pack `governance.hooks` (`pack.yaml`).
+   polyglot `lifecycle/` files, or, for embedded apps, `governance.hooks` in `pack.yaml`.
 2. **Harnest Extensions** — reusable packages under `extensions/<name>/`
    (`extension.yaml` with `extension.go` or `extension.py`) that bundle tools, MCP servers,
    subagents, capabilities, and lifecycle hooks.
@@ -17,7 +17,7 @@ the Python module. Python units use the host interpreter.
 
 Register listeners on `DefaultRegistry()` (via package-level functions) in
 `agent.go` or `lifecycle/*.go`. Use `harnest.WithOrder(n)` to control execution
-order (lower runs first; Pack hooks default to `-1000` so governance always runs
+order (lower runs first; `pack.yaml` hooks default to `-1000` so rules always run
 ahead of agent hooks):
 
 | Phase group | Functions |
@@ -132,7 +132,7 @@ events (defaults are privacy-safe):
 - `DecisionResults` (`false`)
 - `AgentMetadataMode` (`""` | `"normalized"` | `"suppress"` | `"raw"`)
 
-Packs can enforce stricter `governance.output` floors non-relaxably.
+In embedded apps, `governance.output` in `pack.yaml` can set stricter limits that the agent cannot relax.
 
 ### Managed resources
 
@@ -146,11 +146,14 @@ Implement `harnest.SpanExporter` (`ExportSpans(ctx, spans)` / `Shutdown(ctx)`)
 and register it via `harnest.RegisterTelemetryExporter(exp)`. Standard OTLP
 endpoints configured in the environment remain additive.
 
-## Pack-owned hooks
+## Company hooks
 
-Company packs can declare `governance.hooks` in `pack.yaml` with `kind: go`,
-`wasm`, `python`, or `process`. During compilation (or inside
-`harnest sidecar`), `internal/governance/apply.go` stages them under
-`_harnest_pack_hooks` with `DefaultPackHookOrder = -1000` so they execute ahead
-of agent hooks across standalone agents, embedded `Runtime` apps, and in-app
-ADK/LangGraph governance. See [codebase/packs.md](codebase/packs.md).
+For agents that teams create with a company CLI, put the hooks in the agent that
+the company compiles. They run in every agent made from it, and teams cannot
+change them.
+
+For embedded `Runtime` apps and in-app ADK/LangGraph governance, declare
+`governance.hooks` in `pack.yaml` with `kind: go`, `wasm`, `python`, or
+`process`. `internal/governance/apply.go` stages them under
+`_harnest_pack_hooks` with `DefaultPackHookOrder = -1000` so they run ahead of
+agent hooks. See [codebase/packs.md](codebase/packs.md).

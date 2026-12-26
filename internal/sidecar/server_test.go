@@ -503,12 +503,12 @@ func TestSidecarHelloReturnsPackDetails(t *testing.T) {
 	}
 }
 
-// writeHelloDetailsTestPack creates a temp pack/ + sibling wheels/ fixture for sidecar.hello tests.
+// writeHelloDetailsTestPack creates a pack folder with its own wheels/ folder for sidecar.hello tests.
 func writeHelloDetailsTestPack(t *testing.T) (string, string) {
 	t.Helper()
 	root := t.TempDir()
 	packDir := filepath.Join(root, "pack")
-	wheelsDir := filepath.Join(root, "wheels")
+	wheelsDir := filepath.Join(packDir, "wheels")
 	mustWriteSidecarFixture(t, filepath.Join(wheelsDir, "acme_guard-1.0.0-py3-none-any.whl"), "whl")
 	mustWriteSidecarFixture(t, filepath.Join(packDir, "pack.py"), "# python pack\n")
 	manifest := "apiVersion: harnest.dev/pack/v1\nname: acme-py\nversion: 1.2.3\npackages:\n  - pydantic>=2.0\ngovernance:\n  enforcement: warn\n"

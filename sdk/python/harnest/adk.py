@@ -259,7 +259,7 @@ class HarnestPlugin(_ADKBasePlugin):  # type: ignore[valid-type, misc]
         return rewritten
 
     async def _ensure_sidecar_packs_applied(self, ctx: Any) -> None:
-        """Lazily load any stamped-binary packs advertised by sidecar.hello that were not passed via pack=."""
+        """Lazily load packs that only the sidecar was given."""
         if self._sidecar_packs_checked:
             return
         self._sidecar_packs_checked = True
@@ -331,7 +331,7 @@ def _load_pack_adk_plugins(
 
 
 def _load_unseen_sidecar_adk_plugins(core: GovernanceCore, hello: dict[str, Any]) -> list[Any]:
-    """Inspect sidecar.hello pack_details and load any stamped-binary packs not yet applied."""
+    """Inspect sidecar.hello pack_details and load the packs not yet applied."""
     details = hello.get("pack_details")
     if not isinstance(details, list):
         return []

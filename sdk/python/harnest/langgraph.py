@@ -452,7 +452,7 @@ def _load_pack_langgraph_extensions(
 def _load_unseen_sidecar_langgraph_extensions(
     core: GovernanceCore, hello: dict[str, Any]
 ) -> tuple[list[Any], list[tuple[PackContext, Any]]]:
-    """Inspect sidecar.hello pack_details and load any stamped-binary packs not yet applied."""
+    """Inspect sidecar.hello pack_details and load the packs not yet applied."""
     details = hello.get("pack_details")
     if not isinstance(details, list):
         return [], []
@@ -501,7 +501,7 @@ class _GovernedCompiledGraph:
         return self._core
 
     async def _ensure_sidecar_packs_applied(self) -> None:
-        """Lazily load any stamped-binary packs advertised by sidecar.hello before invoking the graph."""
+        """Lazily load packs that only the sidecar was given, before invoking the graph."""
         if self._sidecar_packs_checked:
             return
         self._sidecar_packs_checked = True

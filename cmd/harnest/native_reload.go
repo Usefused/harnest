@@ -237,7 +237,7 @@ func (a *application) buildNativeGeneration(
 	if err != nil {
 		return nil, err
 	}
-	doc, err := a.compileNativeBundleDirectoryWithPacks(command, bundle, artifact, "", options.packs)
+	doc, err := a.compileNativeBundleDirectory(command, bundle, artifact, "")
 	// Clean up ephemeral staging when IR emission or unit compilation fails.
 	if err != nil {
 		cleanup()

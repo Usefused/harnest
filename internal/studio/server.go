@@ -43,7 +43,6 @@ type Config struct {
 	AgentPack      bool
 	Packs          []string
 	TrustedUIPacks []string
-	Options        map[string]string
 	LLMClient      *llm.HTTPClient
 	Token          string
 	Stdout         io.Writer

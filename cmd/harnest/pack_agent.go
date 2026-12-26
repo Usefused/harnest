@@ -2,28 +2,31 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"harnest.dev/harnest/engine"
 	"harnest.dev/harnest/internal/agentir"
+	"harnest.dev/harnest/internal/packagent"
 	"harnest.dev/harnest/internal/packbinary"
-	"harnest.dev/harnest/internal/packengine"
 )
 
 type packCompileOptions struct {
 	entrypoint, format, baseBinary string
-	packs                          []string
 }
 
 // validate rejects flags that describe a runnable agent.
 func (o packCompileOptions) validate() error {
-	for flag, set := range map[string]bool{"--format": o.format != "", "--entrypoint": o.entrypoint != "", "--governance": len(o.packs) > 0} {
+	for flag, set := range map[string]bool{"--format": o.format != "", "--entrypoint": o.entrypoint != ""} {
 		if set {
 			return fmt.Errorf("%s cannot be used here: config.yaml has pack: true, so this agent compiles to a company CLI", flag)
 		}
@@ -98,12 +101,12 @@ func (a *application) checkPackCompile(bundle engine.Bundle, options packCompile
 	if err := options.validate(); err != nil {
 		return err
 	}
-	lock, err := packengine.ReadLock(bundle.ProjectDir)
+	origin, err := packagent.ReadOrigin(bundle.ProjectDir)
 	if err != nil {
 		return err
 	}
-	if len(lock.Packs) > 0 {
-		return fmt.Errorf("an agent that uses a pack cannot become one; remove pack: true from config.yaml or start from a new agent")
+	if origin != nil {
+		return fmt.Errorf("an agent made from a pack cannot become one; remove pack: true from config.yaml or start from a new agent")
 	}
 	return nil
 }
@@ -127,12 +130,12 @@ func (a *application) compileOriginalAgent(command *cobra.Command, bundle engine
 		return nil, err
 	}
 	defer cleanup()
-	return a.compileNativeBundleDirectoryWithPacks(command, bundle, artifact, "", nil)
+	return a.compileNativeBundleDirectory(command, bundle, artifact, "")
 }
 
 // stagePackAgent adds the agent's files, its compiled definition and a manifest to the payload of a company CLI.
 func stagePackAgent(bundle engine.Bundle, doc *agentir.Document, stage, commandName string) error {
-	agentDir := filepath.Join(stage, "agent")
+	agentDir := filepath.Join(stage, packbinary.AgentDirectory)
 	// Hidden files, such as .env and local data in .harnest, stay on the author's computer.
 	if err := copyTreeFiltered(bundle.Directory, agentDir, "", false); err != nil {
 		return err
@@ -153,11 +156,47 @@ func stagePackAgent(bundle engine.Bundle, doc *agentir.Document, stage, commandN
 		title = bundle.Config.Metadata.Name
 	}
 	manifest, err := json.MarshalIndent(packbinary.Manifest{
-		Format: packbinary.Format, Agent: true, Name: bundle.Config.Metadata.Name, Version: bundle.Card.Version,
+		Format: packbinary.Format, Name: bundle.Config.Metadata.Name, Version: bundle.Card.Version,
 		Title: title, Description: bundle.Card.Description, Command: commandName, Digest: digest, AgentDigest: agentDigest,
 	}, "", "  ")
 	if err != nil {
 		return err
 	}
 	return os.WriteFile(filepath.Join(stage, packbinary.ManifestFile), append(manifest, '\n'), 0o600)
+}
+
+// computeDirDigest returns a deterministic SHA-256 hex digest over all regular files inside dir.
+func computeDirDigest(dir string) (string, error) {
+	var paths []string
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		// Hash only regular files so directory timestamps do not drift the digest.
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		paths = append(paths, filepath.ToSlash(rel))
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	sort.Strings(paths)
+	h := sha256.New()
+	for _, rel := range paths {
+		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
+		if err != nil {
+			return "", err
+		}
+		_, _ = h.Write([]byte(rel))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write(data)
+		_, _ = h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }

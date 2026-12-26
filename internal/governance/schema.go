@@ -13,8 +13,6 @@ type PackManifest struct {
 	Version     string          `yaml:"version" json:"version"`
 	Title       string          `yaml:"title,omitempty" json:"title,omitempty"`
 	Description string          `yaml:"description,omitempty" json:"description,omitempty"`
-	Command     string          `yaml:"command,omitempty" json:"command,omitempty"`
-	Skills      []string        `yaml:"skills,omitempty" json:"skills,omitempty"`
 	Packages    []string        `yaml:"packages,omitempty" json:"packages,omitempty"`
 	Resources   any             `yaml:"resources,omitempty" json:"resources,omitempty"`
 	Governance  *GovernanceSpec `yaml:"governance,omitempty" json:"governance,omitempty"`
@@ -73,7 +71,6 @@ type LoadedPack struct {
 	Digest    string
 	Manifest  PackManifest
 	HasPackPy bool
-	HasPackGo bool
 }
 
 // ComposedPolicy holds the non-relaxable union/intersection of one or more ordered packs.

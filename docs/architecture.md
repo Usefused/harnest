@@ -22,7 +22,7 @@ Authoring source (config.yaml + instructions.md  OR  agent.go  OR  describe.app)
       │
       ▼
 Pure-Go compiler (`internal/agentir`, `cmd/harnest/native*.go`)
-      │  discovers folders, validates schemas, merges Go/YAML, applies Pack governance
+      │  discovers folders, validates schemas, merges Go/YAML, combines packs
       ▼
 `agent-ir.json` (canonical intermediate representation)
       │
@@ -32,7 +32,7 @@ Pure-Go compiler (`internal/agentir`, `cmd/harnest/native*.go`)
       ├── HTTP/SSE/WebSocket/AG-UI/A2A server (`httpserver`) & Studio (`internal/studio`)
       ├── polyglot unit runners (`procunit`, `pyunit`, `wasm`) + reverse `hostops`
       ├── MCP clients (`mcp`), sandboxes (`sandbox`), stores (`store`, `assets`, `durability`)
-      └── non-relaxable Pack governance (`internal/governance`, `wire_governance.go`)
+      └── `pack.yaml` rules for embedded apps (`internal/governance`, `wire_governance.go`)
 ```
 
 For standalone distribution, `harnest compile . --output ./dist/agent --format executable`
@@ -195,7 +195,8 @@ standalone native binary wrapping `agent-ir.json` and compiled artifacts:
 `internal/governance` loads `pack.yaml` manifests (`harnest.dev/pack/v1`),
 composes multiple packs non-relaxably (`deny` > `requireApproval` > `allow`;
 `strict` > `warn`), applies floors to `agent-ir.json`, and stages polyglot pack
-hooks ahead of agent hooks. See [codebase/packs.md](codebase/packs.md).
+hooks ahead of agent hooks. Embedded apps and ADK/LangGraph governance use it;
+project builds do not. See [codebase/packs.md](codebase/packs.md).
 
 `internal/sidecar` exposes the same governance runtime and `goruntime` turn
 loop over bidirectional stdio NDJSON (`SidecarProtocol v1`):
@@ -213,18 +214,18 @@ and [frameworks.md](frameworks.md).
 ## Source map
 
 - `cmd/harnest/` — CLI commands (`init`, `upgrade`, `add`, `units`, `test`,
-  `compile`, `run`, `serve`, `studio`, `mcp`, `pack`, `skills`, `sdk`, hidden
+  `compile`, `run`, `serve`, `studio`, `mcp`, `skills`, `sdk`, hidden
   `sidecar`, `doctor`, `extensions`)
 - `embedded/` — in-process Go runtime (`harnest.dev/harnest/embedded`)
 - `internal/agentir/` — IR schema, folder discovery, validation
 - `internal/goruntime/` — native turn loop, graph engine, HTTP server, unit
   runners, MCP, sandboxes, stores, governance wiring
 - `internal/governance/` — pack loading, composition, IR application, evaluation
-- `internal/packengine/` — `pack.go` runner and `harnest-packs.lock` engine
+- `internal/packagent/` — combines a pack with a team's files and refuses changes to it
 - `internal/sidecar/` — `SidecarProtocol v1` NDJSON mux, policy RPCs, embedded
   loop host
 - `internal/agentlauncher/` — compiled executable launcher
-- `internal/packbinary/` — stamped branded pack binary builder/extractor
+- `internal/packbinary/` — writes and reads company CLIs
 - `internal/studio/` — Go-native Harnest Studio
 - `sdk/{go,node,python}/` — embedded pure-source SDKs
 - [codebase/files.md](codebase/files.md) — auto-generated file index (`python3 scripts/codebase_map.py`)

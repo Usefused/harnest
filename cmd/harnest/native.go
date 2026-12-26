@@ -31,7 +31,6 @@ import (
 	"harnest.dev/harnest/internal/goruntime"
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/httpserver"
-	"harnest.dev/harnest/internal/governance"
 	playground "harnest.dev/harnest/internal/playground"
 )
 
@@ -41,18 +40,13 @@ const (
 	maxSymlinkCopyDepth         = 16
 )
 
-// compileNativeBundleDirectoryWithPacks emits agent-ir.json, stages units, applies composed pack governance, and copies unit SDKs.
-func (a *application) compileNativeBundleDirectoryWithPacks(
+// compileNativeBundleDirectory emits agent-ir.json, stages units, and copies unit SDKs.
+func (a *application) compileNativeBundleDirectory(
 	command *cobra.Command,
 	bundle engine.Bundle,
 	output string,
 	entrypoint string,
-	packs []string,
 ) (*agentir.Document, error) {
-	// Check before any output is written, so a missing pack never leaves an ungoverned build behind.
-	if err := a.requireLockedPacks(bundle.ProjectDir, packs); err != nil {
-		return nil, err
-	}
 	resolvedOutput, err := prepareNativeBundleOutputDir(bundle.Directory, output)
 	// Abort if output path canonicalization, directory creation, or asset staging fails.
 	if err != nil {
@@ -69,18 +63,8 @@ func (a *application) compileNativeBundleDirectoryWithPacks(
 	if err := a.compileNativeBuildUnits(command.Context(), bundle, output, doc, irPath); err != nil {
 		return nil, err
 	}
-	// Governance packs add their own hooks, so compare with the original before they apply.
 	if err := a.verifyOriginal(bundle, doc); err != nil {
 		return nil, err
-	}
-	// Apply embedded + explicit --governance rules and custom Go/WASM/Python hook units before SDK extraction.
-	if err := a.applyGovernancePacks(command.Context(), doc, output, packs); err != nil {
-		return nil, err
-	}
-	if len(a.prependEmbeddedPack(packs)) > 0 {
-		if err := writeIRFile(doc, irPath); err != nil {
-			return nil, err
-		}
 	}
 	if err := applyPackagingAndCopySDK(doc, output); err != nil {
 		return nil, err
@@ -135,27 +119,6 @@ func nonEmptyPtr(raw string) *string {
 		return nil
 	}
 	return &trimmed
-}
-
-// applyGovernancePacks loads embedded + explicit --governance directories, composes them non-relaxably, and applies them to doc.
-func (a *application) applyGovernancePacks(ctx context.Context, doc *agentir.Document, stageDir string, explicitPacks []string) error {
-	packDirs := a.prependEmbeddedPack(explicitPacks)
-	// Skip pack loading when neither an embedded pack nor --governance flags are active.
-	if len(packDirs) == 0 {
-		return nil
-	}
-	loaded, err := governance.LoadPacks(packDirs)
-	if err != nil {
-		return err
-	}
-	composed, err := governance.Compose(loaded)
-	if err != nil || composed == nil {
-		return err
-	}
-	if err := governance.ApplyToDocument(ctx, doc, composed, stageDir); err != nil {
-		return err
-	}
-	return doc.ValidateDeep()
 }
 
 // loadOrEmitRawBundleIR selects Go, Python, Node/TS, custom describe.app, or zero-code folder synthesis for loop bundles.
@@ -501,7 +464,7 @@ func (a *application) compileNativeExecutable(
 	defer os.RemoveAll(temporary)
 
 	artifact := filepath.Join(temporary, "agent")
-	doc, err := a.compileNativeBundleDirectoryWithPacks(command, bundle, artifact, entrypoint, options.packs)
+	doc, err := a.compileNativeBundleDirectory(command, bundle, artifact, entrypoint)
 	if err != nil {
 		return err
 	}
@@ -772,7 +735,7 @@ func (a *application) serveNativeBundle(command *cobra.Command, bundle engine.Bu
 	}
 	defer cleanup()
 
-	doc, err := a.compileNativeBundleDirectoryWithPacks(command, bundle, artifact, "", options.packs)
+	doc, err := a.compileNativeBundleDirectory(command, bundle, artifact, "")
 	// Surface IR or compiled-unit build errors before binding a network socket.
 	if err != nil {
 		return err
@@ -913,7 +876,7 @@ func (a *application) runNativeBundle(command *cobra.Command, bundle engine.Bund
 	}
 	defer cleanup()
 
-	doc, err := a.compileNativeBundleDirectoryWithPacks(command, bundle, artifact, "", options.packs)
+	doc, err := a.compileNativeBundleDirectory(command, bundle, artifact, "")
 	if err != nil {
 		return err
 	}

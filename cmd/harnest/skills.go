@@ -23,8 +23,6 @@ import (
 	"harnest.dev/harnest/engine"
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/skills"
-	"harnest.dev/harnest/internal/governance"
-	"harnest.dev/harnest/internal/packengine"
 )
 
 const (
@@ -37,9 +35,8 @@ const (
 )
 
 type bundledCodingAgentSkill struct {
-	name  string
-	root  string
-	files fs.FS
+	name string
+	root string
 }
 
 var bundledCodingAgentSkills = []bundledCodingAgentSkill{
@@ -47,66 +44,6 @@ var bundledCodingAgentSkills = []bundledCodingAgentSkill{
 	{name: authenticationSkillName, root: authenticationSkillRoot},
 	{name: studioSkillName, root: "authoring_skill/" + studioSkillName},
 	{name: studioUISkillName, root: "authoring_skill/" + studioUISkillName},
-}
-
-// effectiveCodingAgentSkills merges Harnest's built-ins with embedded and explicit --governance skills.
-func (a *application) effectiveCodingAgentSkills(extraPacks ...string) []bundledCodingAgentSkill {
-	skills := make([]bundledCodingAgentSkill, 0, len(bundledCodingAgentSkills))
-	for _, skill := range bundledCodingAgentSkills {
-		skill.files = authoringSkill
-		skills = append(skills, skill)
-	}
-	if a.embeddedPack != nil {
-		packFS := os.DirFS(a.embeddedPack.Root)
-		for _, entry := range a.embeddedPack.Manifest.Skills {
-			skills = mergeCodingAgentSkill(skills, bundledCodingAgentSkill{
-				name:  entry.Name,
-				root:  entry.Root,
-				files: packFS,
-			})
-		}
-	}
-	for _, packDir := range extraPacks {
-		skills = mergeDiskPackSkills(skills, packDir)
-	}
-	return skills
-}
-
-// mergeDiskPackSkills appends coding-IDE skills declared in pack.yaml or pack.go for an explicit --governance directory.
-func mergeDiskPackSkills(skills []bundledCodingAgentSkill, packDir string) []bundledCodingAgentSkill {
-	loaded, err := governance.LoadPack(packDir)
-	if err != nil {
-		return skills
-	}
-	rels := append([]string(nil), loaded.Manifest.Skills...)
-	if packengine.HasPackGo(packDir) {
-		if desc, err := packengine.Describe(context.Background(), packDir); err == nil {
-			rels = mergeUniqueStrings(rels, desc.Skills)
-		}
-	}
-	packFS := os.DirFS(loaded.Dir)
-	for _, rel := range rels {
-		clean := filepath.ToSlash(filepath.Clean(filepath.FromSlash(rel)))
-		skills = mergeCodingAgentSkill(skills, bundledCodingAgentSkill{
-			name:  filepath.Base(clean),
-			root:  clean,
-			files: packFS,
-		})
-	}
-	return skills
-}
-
-// mergeCodingAgentSkill appends new pack skills and replaces same-named built-ins in place.
-func mergeCodingAgentSkill(
-	skills []bundledCodingAgentSkill, candidate bundledCodingAgentSkill,
-) []bundledCodingAgentSkill {
-	for index, existing := range skills {
-		if existing.name == candidate.name {
-			skills[index] = candidate
-			return skills
-		}
-	}
-	return append(skills, candidate)
 }
 
 // authoringSkill contains focused guidance for coding agents that modify
@@ -352,7 +289,6 @@ func writeJSONOutput(out io.Writer, v any) error {
 
 // newSkillsShowCommand prints one explicitly selected embedded or pack skill entrypoint.
 func (a *application) newSkillsShowCommand() *cobra.Command {
-	var packs []string
 	cmd := &cobra.Command{
 		Use:   "show [skill]",
 		Short: "Print a bundled Harnest coding-agent skill",
@@ -362,11 +298,11 @@ func (a *application) newSkillsShowCommand() *cobra.Command {
 			if len(args) == 1 {
 				name = args[0]
 			}
-			skill, err := bundledSkill(a.effectiveCodingAgentSkills(packs...), name)
+			skill, err := bundledSkill(bundledCodingAgentSkills, name)
 			if err != nil {
 				return err
 			}
-			contents, err := fs.ReadFile(skill.files, skill.root+"/SKILL.md")
+			contents, err := fs.ReadFile(authoringSkill, skill.root+"/SKILL.md")
 			if err != nil {
 				return fmt.Errorf("read embedded %s skill: %w", skill.name, err)
 			}
@@ -374,7 +310,6 @@ func (a *application) newSkillsShowCommand() *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().StringSliceVar(&packs, "governance", nil, "governance folder that contributes coding-agent skills (repeatable)")
 	return cmd
 }
 
@@ -383,7 +318,6 @@ func (a *application) newSkillsInstallCommand() *cobra.Command {
 	var targetName string
 	var projectDirectory string
 	var force bool
-	var packs []string
 	command := &cobra.Command{
 		Use:   "install",
 		Short: "Install Harnest skills for a coding agent",
@@ -405,7 +339,7 @@ func (a *application) newSkillsInstallCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			destinations := skillDestinations(a.effectiveCodingAgentSkills(packs...), project, target)
+			destinations := skillDestinations(bundledCodingAgentSkills, project, target)
 			for _, destination := range destinations {
 				if err := validateSkillDestination(destination.path, force); err != nil {
 					return err
@@ -443,7 +377,6 @@ func (a *application) newSkillsInstallCommand() *cobra.Command {
 		false,
 		"replace existing installed Harnest coding-agent skills",
 	)
-	command.Flags().StringSliceVar(&packs, "governance", nil, "governance folder that contributes coding-agent skills (repeatable)")
 	return command
 }
 
@@ -616,11 +549,7 @@ func validateSkillDestination(destination string, force bool) error {
 
 // copyEmbeddedSkill materializes one declared embedded tree into staging.
 func copyEmbeddedSkill(skill bundledCodingAgentSkill, destination string) error {
-	sourceFS := skill.files
-	if sourceFS == nil {
-		sourceFS = authoringSkill
-	}
-	return fs.WalkDir(sourceFS, skill.root, func(path string, entry fs.DirEntry, walkErr error) error {
+	return fs.WalkDir(authoringSkill, skill.root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -635,7 +564,7 @@ func copyEmbeddedSkill(skill bundledCodingAgentSkill, destination string) error 
 			}
 			return nil
 		}
-		contents, err := fs.ReadFile(sourceFS, path)
+		contents, err := fs.ReadFile(authoringSkill, path)
 		if err != nil {
 			return fmt.Errorf("read embedded skill file %s: %w", path, err)
 		}

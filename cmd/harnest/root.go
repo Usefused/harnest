@@ -89,7 +89,7 @@ type application struct {
 	embeddedPack *packbinary.LoadedPack
 }
 
-// newRootCommand assembles the user-facing CLI and loads any appended branded pack payload.
+// newRootCommand assembles the user-facing CLI and loads the pack inside a company CLI.
 func newRootCommand(sys system, cliVersion string) *cobra.Command {
 	// Fill default executablePath lookup for tests constructing custom system structs.
 	if sys.executablePath == nil {
@@ -131,23 +131,19 @@ func newRootCommandWithPack(sys system, cliVersion string, embedded *packbinary.
 		app.newAgentPluginsCommand(),
 		app.newExtensionsCommand(),
 	)
-	app.addPackCommands(command)
-	app.registerEmbeddedPackCommands(command)
+	app.addInitCommand(command)
+	app.brandCompanyCLI(command)
 	return command
 }
 
-// addPackCommands adds the commands that differ between standard harnest and a company CLI.
-func (a *application) addPackCommands(root *cobra.Command) {
-	if a.agentPack() != nil {
-		root.AddCommand(a.newAgentPackInitCommand(), a.newShowCommand())
-		removeHookCommands(root)
+// addInitCommand gives a company CLI an init that uses its original agent, and a way to read that agent.
+func (a *application) addInitCommand(root *cobra.Command) {
+	if a.embeddedPack == nil {
+		root.AddCommand(a.newInitCommand())
 		return
 	}
-	root.AddCommand(a.newInitCommand())
-	// Company CLIs use the pack they were built from; only standard harnest creates packs.
-	if a.embeddedPack == nil {
-		root.AddCommand(a.newPackCommand())
-	}
+	root.AddCommand(a.newAgentPackInitCommand(), a.newShowCommand())
+	removeHookCommands(root)
 }
 
 // removeHookCommands leaves out commands that create files which an agent made from a pack cannot have.

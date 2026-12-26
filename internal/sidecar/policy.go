@@ -255,14 +255,8 @@ func (s *Server) buildPackHelloDetails() []PackHelloDetail {
 	return details
 }
 
-// findPackWheelsDir locates bundled wheels in either stamped-binary sibling layout or pack-local layout.
+// findPackWheelsDir locates the wheels in a pack folder.
 func findPackWheelsDir(packDir string) string {
-	// Stamped binaries materialize wheels alongside pack/ at <cache>/wheels.
-	sibling := filepath.Join(filepath.Dir(packDir), "wheels")
-	if info, err := os.Stat(sibling); err == nil && info.IsDir() {
-		return sibling
-	}
-	// Source packs may store local wheels inside <packDir>/wheels.
 	local := filepath.Join(packDir, "wheels")
 	if info, err := os.Stat(local); err == nil && info.IsDir() {
 		return local

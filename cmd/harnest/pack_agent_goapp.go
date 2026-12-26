@@ -17,7 +17,6 @@ import (
 	"harnest.dev/harnest/engine"
 	"harnest.dev/harnest/internal/packagent"
 	"harnest.dev/harnest/internal/packbinary"
-	"harnest.dev/harnest/internal/packengine"
 )
 
 // goTarget is a platform that Go code is built for.
@@ -39,7 +38,7 @@ func (a *application) prebuiltGoApp(bundle engine.Bundle) (string, error) {
 	if isCompiledBundleDir(bundle.ProjectDir) {
 		return compiledTeamGoApp(bundle.ProjectDir)
 	}
-	pack := a.agentPack()
+	pack := a.embeddedPack
 	// Only an agent made from a pack is loaded from a combined copy.
 	if pack == nil || bundle.ProjectDir == bundle.Directory {
 		return "", nil
@@ -54,12 +53,12 @@ func (a *application) prebuiltGoApp(bundle engine.Bundle) (string, error) {
 
 // compiledTeamGoApp reuses the program in a compiled folder, so a server without Go can run a team's agent.
 func compiledTeamGoApp(directory string) (string, error) {
-	lock, err := packengine.ReadLock(directory)
+	origin, err := packagent.ReadOrigin(directory)
 	if err != nil {
 		return "", err
 	}
 	path := filepath.Join(directory, filepath.FromSlash(goappbridge.DefaultBinaryRelPath()))
-	if _, _, found := lockedAgentPack(lock); !found || !fileExists(path) {
+	if origin == nil || !fileExists(path) {
 		return "", nil
 	}
 	data, err := os.ReadFile(path)

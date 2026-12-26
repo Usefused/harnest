@@ -702,7 +702,7 @@ type emittedGoAppManifest struct {
 func runGoAppEmitIR(ctx context.Context, a *application, bundle engine.Bundle, binAbs string) (*emittedGoAppManifest, error) {
 	cmd := exec.CommandContext(ctx, binAbs, "--emit-ir")
 	cmd.Dir = bundle.Directory
-	cmd.Env = a.packSubprocessEnv(configuredEnvironment(bundle))
+	cmd.Env = withCLINameEnv(configuredEnvironment(bundle), a.cliName())
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 
 	"github.com/spf13/cobra"
@@ -19,7 +18,6 @@ import (
 	"harnest.dev/harnest/internal/agentscaffold"
 	"harnest.dev/harnest/internal/packagent"
 	"harnest.dev/harnest/internal/packbinary"
-	"harnest.dev/harnest/internal/packengine"
 )
 
 // combinedAgents holds complete agents for the life of this process, because their content must not reach the team's folder.
@@ -38,29 +36,6 @@ func removeCombinedAgents() {
 	}
 }
 
-// agentPack returns the original agent inside this CLI, or nil in standard harnest and in CLIs built from a pack.yaml.
-func (a *application) agentPack() *packbinary.LoadedPack {
-	if a.embeddedPack != nil && a.embeddedPack.Manifest.Agent {
-		return a.embeddedPack
-	}
-	return nil
-}
-
-// packLabel names a pack in messages.
-func packLabel(name, version string) string {
-	return strings.TrimSpace(name + " " + version)
-}
-
-// lockedAgentPack returns the pack that an agent was made from. Only those packs have a digest in the lock.
-func lockedAgentPack(lock *packengine.LockFile) (string, packengine.PackLockEntry, bool) {
-	for name, entry := range lock.Packs {
-		if entry.Digest != "" {
-			return name, entry, true
-		}
-	}
-	return "", packengine.PackLockEntry{}, false
-}
-
 // resolveAgentSource gives every command the complete agent when project was made from a pack.
 func (a *application) resolveAgentSource(project string) (string, error) {
 	combinedAgents.Lock()
@@ -69,43 +44,46 @@ func (a *application) resolveAgentSource(project string) (string, error) {
 	if complete {
 		return project, nil
 	}
-	lock, err := packengine.ReadLock(project)
+	origin, err := packagent.ReadOrigin(project)
 	if err != nil {
 		return "", err
 	}
-	name, entry, found := lockedAgentPack(lock)
 	// A compiled agent already contains the original, so any Harnest can run it.
-	if !found || isCompiledBundleDir(project) {
+	if origin == nil || isCompiledBundleDir(project) {
 		return project, nil
 	}
-	if err := a.matchAgentPack(name, entry); err != nil {
+	if err := a.matchOrigin(*origin); err != nil {
 		return "", err
 	}
-	if entry.Digest != a.agentPack().Manifest.AgentDigest {
-		current := a.agentPack().Manifest
-		contains := packLabel(current.Name, current.Version)
+	current := originOf(a.embeddedPack.Manifest)
+	if origin.Digest != current.Digest {
+		contains := current.Label()
 		// The author changed the original without raising its version.
-		if current.Version == entry.Version {
+		if current.Version == origin.Version {
 			contains = "changed content under the same version"
 		}
 		return "", fmt.Errorf("this agent uses %s, but this %s contains %s; run `%s upgrade` in the agent folder to move to it",
-			packLabel(name, entry.Version), a.cliName(), contains, a.cliName())
+			origin.Label(), a.cliName(), contains, a.cliName())
 	}
 	return a.combineAgent(project)
 }
 
-// matchAgentPack requires the CLI that contains the pack an agent was made from.
-func (a *application) matchAgentPack(name string, entry packengine.PackLockEntry) error {
-	pack := a.agentPack()
-	if pack != nil && pack.Manifest.Name == name {
+// matchOrigin requires the CLI that contains the pack an agent was made from.
+func (a *application) matchOrigin(origin packagent.Origin) error {
+	if a.embeddedPack != nil && a.embeddedPack.Manifest.Name == origin.Name {
 		return nil
 	}
-	return fmt.Errorf("this agent is made from pack %s; use the %s command instead of %s", packLabel(name, entry.Version), entry.Command, a.cliName())
+	return fmt.Errorf("this agent is made from pack %s; use the %s command instead of %s", origin.Label(), origin.Command, a.cliName())
+}
+
+// originOf pins an agent to the exact content of the pack inside this CLI.
+func originOf(manifest packbinary.Manifest) packagent.Origin {
+	return packagent.Origin{Name: manifest.Name, Version: manifest.Version, Command: manifest.Command, Digest: manifest.AgentDigest}
 }
 
 // combineAgent writes the complete agent to a temporary folder, or reuses it while neither side has changed.
 func (a *application) combineAgent(project string) (string, error) {
-	manifest := a.agentPack().Manifest
+	manifest := a.embeddedPack.Manifest
 	digest, err := engine.BundleDigest(project)
 	if err != nil {
 		return "", err
@@ -129,7 +107,7 @@ func (a *application) combineAgent(project string) (string, error) {
 		return "", err
 	}
 	err = packagent.Compose(packagent.Options{
-		Pack: packLabel(manifest.Name, manifest.Version), Base: a.embeddedPack.AgentDir(), Project: project, Dest: staged,
+		Pack: originOf(manifest).Label(), Base: a.embeddedPack.AgentDir(), Project: project, Dest: staged,
 	})
 	if err != nil {
 		_ = os.RemoveAll(staged)
@@ -141,7 +119,7 @@ func (a *application) combineAgent(project string) (string, error) {
 
 // verifyOriginal refuses a build in which any part of the original was replaced, even from a file with another name.
 func (a *application) verifyOriginal(bundle engine.Bundle, doc *agentir.Document) error {
-	pack := a.agentPack()
+	pack := a.embeddedPack
 	// Only an agent made from a pack is loaded from a combined copy.
 	if pack == nil || bundle.ProjectDir == bundle.Directory {
 		return nil
@@ -150,7 +128,7 @@ func (a *application) verifyOriginal(bundle engine.Bundle, doc *agentir.Document
 	if err != nil {
 		return err
 	}
-	return packagent.Verify(packLabel(pack.Manifest.Name, pack.Manifest.Version), original, doc)
+	return packagent.Verify(originOf(pack.Manifest).Label(), original, doc)
 }
 
 // linkInstalledPackages lets the complete agent use the packages installed in the team's folder.
@@ -173,10 +151,10 @@ func linkInstalledPackages(project, combined string) {
 
 // newAgentPackInitCommand replaces the standard init, because the original already decides language and content.
 func (a *application) newAgentPackInitCommand() *cobra.Command {
-	manifest := a.agentPack().Manifest
+	manifest := a.embeddedPack.Manifest
 	return &cobra.Command{
 		Use:   "init DIRECTORY",
-		Short: fmt.Sprintf("Create an agent from %s", packLabel(manifest.Name, manifest.Version)),
+		Short: fmt.Sprintf("Create an agent from %s", originOf(manifest).Label()),
 		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, arguments []string) error {
 			directory, err := filepath.Abs(arguments[0])
@@ -191,7 +169,7 @@ func (a *application) newAgentPackInitCommand() *cobra.Command {
 				return err
 			}
 			out := command.OutOrStdout()
-			fmt.Fprintf(out, "Created agent %s from %s in %s\n", name, packLabel(manifest.Name, manifest.Version), directory)
+			fmt.Fprintf(out, "Created agent %s from %s in %s\n", name, originOf(manifest).Label(), directory)
 			fmt.Fprintf(out, "The original stays inside %s. Add your own tools, skills and subagents to this folder.\n", a.cliName())
 			fmt.Fprintf(out, "Next: %s serve %s\n", a.cliName(), arguments[0])
 			return nil
@@ -201,21 +179,20 @@ func (a *application) newAgentPackInitCommand() *cobra.Command {
 
 // createAgentFromPack writes the team's own files and checks that the result loads.
 func (a *application) createAgentFromPack(directory, name string) error {
-	pack := a.agentPack()
+	pack := a.embeddedPack
 	card, err := renameAgentCard(filepath.Join(pack.AgentDir(), "agent-card.yaml"), name)
 	if err != nil {
 		return err
 	}
-	lock := &packengine.LockFile{Packs: map[string]packengine.PackLockEntry{pack.Manifest.Name: agentPackLockEntry(pack.Manifest)}}
-	lockData, err := packengine.MarshalLock(lock)
+	lock, err := originOf(pack.Manifest).Encode()
 	if err != nil {
 		return err
 	}
 	files := map[string]string{
-		"config.yaml":           renderAgentFromPackConfig(name, pack.Manifest.Name),
-		"agent-card.yaml":       card,
-		".gitignore":            starterGitignore,
-		packengine.LockFilename: string(lockData),
+		"config.yaml":      renderAgentFromPackConfig(name, pack.Manifest.Name),
+		"agent-card.yaml":  card,
+		".gitignore":       starterGitignore,
+		packagent.LockFile: lock,
 	}
 	// Teams install the original's packages themselves, so they need its package lists.
 	for _, file := range packagent.DependencyFiles() {
@@ -228,11 +205,6 @@ func (a *application) createAgentFromPack(directory, name string) error {
 	}
 	_, err = loadAgentBundle(directory)
 	return err
-}
-
-// agentPackLockEntry pins an agent to the exact content of the pack it was made from.
-func agentPackLockEntry(manifest packbinary.Manifest) packengine.PackLockEntry {
-	return packengine.PackLockEntry{Version: manifest.Version, Command: manifest.Command, Digest: manifest.AgentDigest}
 }
 
 // renderAgentFromPackConfig writes only what belongs to the team.
@@ -267,23 +239,18 @@ func renameAgentCard(path, name string) (string, error) {
 	return string(encoded), err
 }
 
-// upgradeAgentPack moves an agent to the pack inside this CLI. It reports false for agents without such a pack.
+// upgradeAgentPack moves an agent to the pack inside this CLI. It reports false for an ordinary agent.
 func (a *application) upgradeAgentPack(command *cobra.Command, directory string, dryRun bool) (bool, error) {
-	lock, err := packengine.ReadLock(directory)
-	if err != nil {
+	origin, err := packagent.ReadOrigin(directory)
+	if err != nil || origin == nil {
 		return false, err
 	}
-	name, entry, found := lockedAgentPack(lock)
-	if !found {
-		return false, nil
-	}
-	if err := a.matchAgentPack(name, entry); err != nil {
+	if err := a.matchOrigin(*origin); err != nil {
 		return true, err
 	}
-	manifest := a.agentPack().Manifest
-	from, to := packLabel(name, entry.Version), packLabel(manifest.Name, manifest.Version)
-	if entry.Digest == manifest.AgentDigest {
-		fmt.Fprintf(command.OutOrStdout(), "This agent already uses %s\n", to)
+	current := originOf(a.embeddedPack.Manifest)
+	if origin.Digest == current.Digest {
+		fmt.Fprintf(command.OutOrStdout(), "This agent already uses %s\n", current.Label())
 		return true, nil
 	}
 	// The new version may contain a tool that the team also added. Find that before changing the lock.
@@ -295,14 +262,13 @@ func (a *application) upgradeAgentPack(command *cobra.Command, directory string,
 		return true, err
 	}
 	if dryRun {
-		fmt.Fprintf(command.OutOrStdout(), "Would upgrade this agent from %s to %s\n", from, to)
+		fmt.Fprintf(command.OutOrStdout(), "Would upgrade this agent from %s to %s\n", origin.Label(), current.Label())
 		return true, nil
 	}
-	lock.Packs[name] = agentPackLockEntry(manifest)
-	if err := packengine.WriteLock(directory, lock); err != nil {
+	if err := packagent.WriteOrigin(directory, current); err != nil {
 		return true, err
 	}
-	fmt.Fprintf(command.OutOrStdout(), "Upgraded this agent from %s to %s\n", from, to)
+	fmt.Fprintf(command.OutOrStdout(), "Upgraded this agent from %s to %s\n", origin.Label(), current.Label())
 	return true, nil
 }
 
@@ -348,7 +314,7 @@ func printAgentFile(command *cobra.Command, root, name string) error {
 
 // listAgentFiles marks each file as coming from the pack, the team, or both.
 func (a *application) listAgentFiles(command *cobra.Command, bundle engine.Bundle) error {
-	pack := a.agentPack()
+	pack := a.embeddedPack
 	return filepath.WalkDir(bundle.Directory, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || !entry.Type().IsRegular() {
 			return err

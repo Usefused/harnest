@@ -26,21 +26,19 @@ func (a *application) newSidecarCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			// Always prepend any pack stamped inside a branded Fused Pack binary.
-			allPacks := a.prependEmbeddedPack(resolvedPacks)
 			baseDir, err := resolveSidecarBaseDir(cwd)
 			if err != nil {
 				return err
 			}
 			srv := sidecar.NewServer(sidecar.Config{
 				CLIVersion: a.version,
-				PackDirs:   allPacks,
+				PackDirs:   resolvedPacks,
 				BaseDir:    baseDir,
 			})
 			return srv.Serve(cmd.Context(), cmd.InOrStdin(), cmd.OutOrStdout())
 		},
 	}
-	command.Flags().StringSliceVar(&packs, "governance", nil, "folder with company rules and hooks that the agent cannot relax (repeatable)")
+	command.Flags().StringSliceVar(&packs, "governance", nil, "pack.yaml folder with rules for ADK, LangGraph and embedded agents (repeatable; the SDKs pass it)")
 	command.Flags().StringVar(&cwd, "cwd", "", "base working directory for sidecar operations (defaults to current directory)")
 	return command
 }

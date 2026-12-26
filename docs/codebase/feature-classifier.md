@@ -149,7 +149,7 @@ The Harness supplies the environment in which a Loop runs. It can also coordinat
 | Credentials | Resolve environment references, secrets and scoped downstream credentials. Manage access and cleanup for a session or invocation. |
 | Permissions | Define agent and tool grants, model and tool allowlists, approval requirements, denial behavior, filesystem boundaries and outbound network rules. |
 | Output privacy | Decide whether to expose reasoning, tool activity, subagent messages, decision results and agent metadata. Control raw metadata retention and private input handling. |
-| Pack governance | Compose organization policies, protected state prefixes, auth and transport requirements, model budgets and ordered hooks. Apply enforcement across projects and framework adapters. |
+| Pack governance | Compose organization policies, protected state prefixes, auth and transport requirements, model budgets and ordered hooks from `pack.yaml` folders. Enforce them in embedded agents and framework adapters. |
 | Approval service | Store pending requests, authenticate the responding party, enforce deadlines and deliver approval or client-tool results to the suspended run. |
 
 [Security](../../internal/goruntime/security/) · [Governance](../../internal/governance/) · [Policy enforcement](../../internal/goruntime/wire_governance.go) · [Continuation routes](../../internal/goruntime/httpserver/routes_continuations.go)
@@ -169,7 +169,7 @@ The Harness supplies the environment in which a Loop runs. It can also coordinat
 | Lifecycle hooks | Order invocation, model, tool, MCP, HTTP, session, identity, feedback and evaluation callbacks. Pass supported rewrites and redactions forward to later callbacks in the same phase. |
 | Resource factories | Let an application run [ordered factories](#resource-factories) and register the returned stores, policies, routes and services. |
 | Extensions and plugins | Compose reusable extension packages with dependencies, capabilities and contributions. Install Agent Plugins that supply skills and MCP servers. |
-| Packs | Distribute governance, skills, resources, project initialization, migrations and custom commands. Validate packs, track versions and build branded CLI binaries. |
+| Packs | Compile an agent into a company CLI. Create agents from it that add resources but cannot change the original, and upgrade them to new versions. |
 
 [HTTP server](../../internal/goruntime/httpserver/) · [Response controls](../../internal/goruntime/httpserver/routes_durability.go) · [Event buffer](../../internal/goruntime/httpserver/response_events.go) · [Go embedding](../../embedded/embedded.go) · [Sidecar](../../internal/sidecar/) · [Python adapters](../../sdk/python/harnest/) · [Extensions](../../internal/agentir/extensions.go) · [Plugins](../plugins.md) · [Packs](packs.md)
 

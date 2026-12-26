@@ -106,7 +106,7 @@ composition for the lifetime of the process.
 Internal Pack hook units (`_pack_*`) and host-owned `native_go` reverse-call
 units are excluded from `pack_tools`. `pack_details` advertises every loaded
 pack (even those without a `governance:` block) so Python SDKs can verify
-required `packages` and auto-load `pack.py` from stamped binaries.
+required `packages` and load `pack.py`.
 
 ### `sidecar.ping`
 

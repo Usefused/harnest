@@ -116,7 +116,7 @@ func compileProject(t *testing.T, dir string) (*agentir.Document, string, error)
 	command.SetContext(context.Background())
 	command.SetOut(&out)
 	command.SetErr(&out)
-	doc, err := app.compileNativeBundleDirectoryWithPacks(command, bundle, stage, "", nil)
+	doc, err := app.compileNativeBundleDirectory(command, bundle, stage, "")
 	return doc, stage, err
 }
 
@@ -286,9 +286,10 @@ func TestUpgradeMovesHooksFolder(t *testing.T) {
 		}
 	}
 	assertHooksFolderMoved(t, dir)
-	if _, _, err = executeForTest(t, defaultSystem(), "upgrade", dir); err == nil || !strings.Contains(err.Error(), "nothing to upgrade") {
-		t.Fatalf("expected a second upgrade to find nothing, got %v", err)
+	if stdout, _, err = executeForTest(t, defaultSystem(), "upgrade", dir); err != nil {
+		t.Fatal(err)
 	}
+	assertContainsAll(t, "second upgrade", stdout, []string{"This project is up to date"})
 }
 
 // assertHooksFolderMoved checks the files on disk and that the moved hooks still compile.

@@ -1,4 +1,4 @@
-// Tests stamping, detection, caching, and validation for standalone branded pack binaries.
+// Tests writing, detecting, caching and validating company CLIs.
 
 package packbinary
 
@@ -10,35 +10,23 @@ import (
 	"testing"
 )
 
-// stageSamplePayload writes a valid staged pack binary payload for unit testing.
+// stageSamplePayload writes a valid staged payload for unit testing.
 func stageSamplePayload(t *testing.T, root string) Manifest {
 	t.Helper()
-	digest := strings.Repeat("a", 64)
-	wheelDigest := strings.Repeat("b", 64)
 	manifest := Manifest{
-		Format:            Format,
-		Name:              "acme",
-		Version:           "1.2.0",
-		Title:             "Acme agents",
-		Description:       "Acme defaults",
-		Command:           "acme",
-		HasProjectHooks:   true,
-		Commands:          []CommandEntry{{Name: "whoami", Help: "Print agent team"}},
-		Skills:            []SkillEntry{{Name: "acme-standards", Root: "skills/acme-standards"}},
-		Wheels:            []WheelEntry{{Name: "acme-internal", Filename: "wheels/acme_internal-1.0.0-py3-none-any.whl", SHA256: wheelDigest}},
-		Requirements:      []string{"acme-sdk==2.1.0"},
-		ProtectedPackages: []string{"acme-internal", "acme-sdk"},
-		Extensions:        []ExtensionEntry{{Name: "acme-guard", Path: "extensions/acme-guard", HasPyproject: true}},
-		Digest:            digest,
+		Format: Format, Name: "support-agent", Version: "1.2.0", Title: "Support", Description: "Answers customers", Command: "acme",
+		Digest: strings.Repeat("a", 64), AgentDigest: strings.Repeat("b", 64),
 	}
-	files := map[string]string{
-		"pack/pack.yaml":                              "apiVersion: harnest.dev/pack/v1\nname: acme\nversion: 1.2.0\ntitle: Acme agents\n",
-		"skills/acme-standards/SKILL.md":              "---\nname: acme-standards\ndescription: Acme coding standards.\n---\n# Acme\n",
-		"wheels/acme_internal-1.0.0-py3-none-any.whl": "synthetic-wheel-bytes",
-		"extensions/acme-guard/extension.yaml":        "apiVersion: harnest.dev/v1alpha1\nkind: Extension\n",
-		"extensions/acme-guard/pyproject.toml":        "[project]\nname = 'harnest-extension-acme-guard'\nversion = '1.0.0'\ndependencies = []\n",
+	encoded, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for relative, content := range files {
+	for relative, content := range map[string]string{
+		"agent/config.yaml": "kind: Agent\npack: true\n",
+		OriginalIRFile:      "{}\n",
+		GoAppFile:           "program",
+		ManifestFile:        string(encoded),
+	} {
 		target := filepath.Join(root, filepath.FromSlash(relative))
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			t.Fatal(err)
@@ -47,17 +35,10 @@ func stageSamplePayload(t *testing.T, root string) Manifest {
 			t.Fatal(err)
 		}
 	}
-	encoded, err := json.Marshal(manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, ManifestFile), encoded, 0o644); err != nil {
-		t.Fatal(err)
-	}
 	return manifest
 }
 
-// assertMaterializedPack verifies extracted pack files and cache reuse.
+// assertMaterializedPack verifies extracted files and cache reuse.
 func assertMaterializedPack(t *testing.T, output string) {
 	t.Helper()
 	cache := t.TempDir()
@@ -65,11 +46,11 @@ func assertMaterializedPack(t *testing.T, output string) {
 	if err != nil || loaded == nil {
 		t.Fatalf("Materialize failed: loaded=%v err=%v", loaded, err)
 	}
-	if _, err := os.Stat(filepath.Join(loaded.PackDir(), "pack.yaml")); err != nil {
-		t.Fatalf("missing materialized pack.yaml: %v", err)
+	if _, err := os.Stat(filepath.Join(loaded.AgentDir(), "config.yaml")); err != nil {
+		t.Fatalf("missing original agent: %v", err)
 	}
-	if projects := loaded.ExtensionProjectFiles(); len(projects) != 1 {
-		t.Fatalf("expected 1 extension pyproject.toml, got %v", projects)
+	if ir, err := loaded.OriginalIR(); err != nil || string(ir) != "{}\n" || loaded.GoApp() == "" {
+		t.Fatalf("missing compiled original: ir=%q err=%v app=%q", ir, err, loaded.GoApp())
 	}
 	// A second call must reuse the existing content-addressed cache cleanly.
 	again, err := Materialize(output, cache)
@@ -95,7 +76,7 @@ func TestWriteReadAndMaterializeRoundTrip(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("ReadManifest failed: ok=%v err=%v", ok, err)
 	}
-	if readBack.Name != "acme" || len(readBack.ProtectedPackages) != 2 {
+	if readBack != expected {
 		t.Fatalf("unexpected read manifest: %+v", readBack)
 	}
 	assertMaterializedPack(t, output)

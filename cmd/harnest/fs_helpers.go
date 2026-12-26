@@ -151,7 +151,10 @@ func validPythonIdentifier(name string) bool {
 	return identifierPattern.MatchString(name)
 }
 
-// resolvePackFolders resolves --governance and --ui-pack paths to absolute directories containing pack.yaml.
+// packManifestFile describes a folder with Studio screens, or with rules for ADK, LangGraph and embedded agents.
+const packManifestFile = "pack.yaml"
+
+// resolvePackFolders resolves pack.yaml folders for Studio and the sidecar to absolute directories containing pack.yaml.
 func resolvePackFolders(packs []string) ([]string, error) {
 	folders := make([]string, 0, len(packs))
 	for _, path := range packs {

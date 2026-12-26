@@ -236,7 +236,6 @@ func TestCompanyCLICannotMakePacks(t *testing.T) {
 	acme := compileCompanyCLI(t, original)
 	expectFailure(t, acme, []string{"acme cannot build packs"}, "compile", original, "--output", filepath.Join(t.TempDir(), "other"))
 	expectFailure(t, acme, []string{"unknown flag: --pack"}, "init", filepath.Join(t.TempDir(), "x"), "--pack")
-	expectFailure(t, acme, []string{`unknown command "pack"`}, "pack", "build", original)
 	expectFailure(t, defaultSystem(), []string{"pack: true"}, "compile", original, "--output", filepath.Join(t.TempDir(), "bin"), "--format", "executable")
 }
 
@@ -295,11 +294,14 @@ func TestTeamWithoutGoBuildsAndRuns(t *testing.T) {
 	expectFailure(t, acme, []string{"contains Go code, which needs the Go toolchain"}, "compile", agent, "--output", out+"2")
 }
 
-// TestPackFlagOnlyCreatesPacks keeps --pack to one meaning.
-func TestPackFlagOnlyCreatesPacks(t *testing.T) {
+// TestPackHasOneMeaning keeps --pack on init alone, and no other command or option for packs.
+func TestPackHasOneMeaning(t *testing.T) {
 	for _, command := range newRootCommand(defaultSystem(), "0.5.0").Commands() {
 		if found := command.Flags().Lookup("pack") != nil; found != (command.Name() == "init") {
 			t.Errorf("%s: --pack present = %v", command.Name(), found)
+		}
+		if command.Name() == "pack" || (!command.Hidden && command.Flags().Lookup("governance") != nil) {
+			t.Errorf("%s offers the removed kind of pack", command.Name())
 		}
 	}
 }

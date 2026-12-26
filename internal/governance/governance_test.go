@@ -441,20 +441,16 @@ governance:
 	}
 }
 
-// TestLoadPackSkillsPackagesAndCodeMarkers verifies inert validation of skills, packages, pack.py, and pack.go markers.
-func TestLoadPackSkillsPackagesAndCodeMarkers(t *testing.T) {
+// TestLoadPackPackagesAndCodeMarker verifies inert validation of packages and pack.py.
+func TestLoadPackPackagesAndCodeMarker(t *testing.T) {
 	dir := t.TempDir()
-	writeTestFile(t, filepath.Join(dir, "skills", "acme-guide", "SKILL.md"), "---\nname: acme-guide\n---\n", 0o644)
 	writeTestFile(t, filepath.Join(dir, "wheels", "acme_guard-1.0.0-py3-none-any.whl"), "whl", 0o644)
 	writeTestFile(t, filepath.Join(dir, "pack.py"), "# inert\n", 0o644)
-	writeTestFile(t, filepath.Join(dir, "pack.go"), "package main\n", 0o644)
 	writeTestFile(t, filepath.Join(dir, "pack.yaml"), `
 apiVersion: harnest.dev/pack/v1
 name: acme-ext
 version: 1.0.0
 description: Acme extension pack
-skills:
-  - skills/acme-guide
 packages:
   - pydantic>=2.0
   - wheels/acme_guard-1.0.0-py3-none-any.whl
@@ -463,13 +459,13 @@ packages:
 	if err != nil {
 		t.Fatalf("LoadPack failed: %v", err)
 	}
-	if !loaded.HasPackPy || !loaded.HasPackGo || len(loaded.Manifest.Skills) != 1 || len(loaded.Manifest.Packages) != 2 {
+	if !loaded.HasPackPy || len(loaded.Manifest.Packages) != 2 {
 		t.Fatalf("unexpected loaded pack metadata: %+v", loaded)
 	}
 	assertInvalidPackAssetsRejected(t)
 }
 
-// assertInvalidPackAssetsRejected ensures direct URL packages and skills missing SKILL.md fail validation.
+// assertInvalidPackAssetsRejected ensures direct URL packages fail validation.
 func assertInvalidPackAssetsRejected(t *testing.T) {
 	t.Helper()
 	badURL := t.TempDir()
@@ -482,19 +478,5 @@ packages:
 `, 0o644)
 	if _, err := LoadPack(badURL); err == nil || !strings.Contains(err.Error(), "direct URLs") {
 		t.Fatalf("expected direct URL rejection, got %v", err)
-	}
-	badSkill := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(badSkill, "skills", "empty-skill"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	writeTestFile(t, filepath.Join(badSkill, "pack.yaml"), `
-apiVersion: harnest.dev/pack/v1
-name: bad-skill
-version: 1.0.0
-skills:
-  - skills/empty-skill
-`, 0o644)
-	if _, err := LoadPack(badSkill); err == nil || !strings.Contains(err.Error(), "SKILL.md") {
-		t.Fatalf("expected missing SKILL.md error, got %v", err)
 	}
 }

@@ -12,8 +12,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"harnest.dev/harnest/internal/frameworks"
-	"harnest.dev/harnest/internal/governance"
-	"harnest.dev/harnest/internal/packengine"
 )
 
 var scaffoldNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
@@ -33,26 +31,19 @@ func (a *application) newInitCommand() *cobra.Command {
 	var example bool
 	var minimal bool
 	var pack bool
-	var rawOptions []string
-	var dryRun bool
 	command := &cobra.Command{
 		Use:   "init [directory]",
 		Short: "Create a native Harnest loop agent",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(command *cobra.Command, arguments []string) error {
-			return a.runInitWithPacks(command, arguments, framework, language, example, minimal, pack, rawOptions, dryRun)
+			return a.runInit(command, arguments, framework, language, example, minimal, pack)
 		},
 	}
 	command.Flags().StringVar(&framework, "framework", frameworks.LoopName, "agent runtime engine (built-in: "+frameworks.LoopName+")")
 	command.Flags().StringVar(&language, "lang", "", "language of the agent and its lifecycle files: go, python, or ts (omit for config.yaml + instructions.md with Go lifecycle files)")
 	command.Flags().BoolVar(&example, "example", false, "include starter skills, plugin, evalset, and _example snippets")
 	command.Flags().BoolVar(&minimal, "minimal", false, "create only files required to validate and run the agent")
-	// Company CLIs never create packs.
-	if a.embeddedPack == nil {
-		command.Flags().BoolVar(&pack, "pack", false, "create an agent that other agents are made from; compiling it gives a company CLI")
-	}
-	command.Flags().StringArrayVar(&rawOptions, "option", nil, "pack option in key=value form (repeatable)")
-	command.Flags().BoolVar(&dryRun, "dry-run", false, "preview pack changes without writing files")
+	command.Flags().BoolVar(&pack, "pack", false, "create an agent that other agents are made from; compiling it gives a company CLI")
 	command.MarkFlagsMutuallyExclusive("example", "minimal")
 	return command
 }
@@ -66,32 +57,15 @@ func initDirectory(arguments []string) string {
 	return arguments[0]
 }
 
-// runInit validates the target directory, framework, and starter language before writing files.
+// runInit validates the target directory, framework, and starter language, then writes the agent.
 func (a *application) runInit(
-	command *cobra.Command, arguments []string, framework, language string, example, minimal bool,
-) error {
-	return a.runInitWithPacks(command, arguments, framework, language, example, minimal, false, nil, false)
-}
-
-// runInitWithPacks scaffolds a native agent and applies any active pack.go Initialize plans.
-func (a *application) runInitWithPacks(
-	command *cobra.Command,
-	arguments []string,
-	framework, language string,
-	example, minimal bool,
-	pack bool,
-	rawOptions []string,
-	dryRun bool,
+	command *cobra.Command, arguments []string, framework, language string, example, minimal, pack bool,
 ) error {
 	// Reject legacy Python frameworks with clear guidance pointing to the harnest-python branch.
 	if err := frameworks.ValidateEngineSelection(strings.TrimSpace(framework), ""); err != nil {
 		return err
 	}
 	lang, err := validateInitLanguage(language)
-	if err != nil {
-		return err
-	}
-	opts, err := parsePackOptionFlags(rawOptions)
 	if err != nil {
 		return err
 	}
@@ -104,14 +78,7 @@ func (a *application) runInitWithPacks(
 		return err
 	}
 	profile := scaffoldProfileForFlags(minimal, example)
-	activePacks := a.prependEmbeddedPack(nil)
-	if dryRun {
-		return previewInitWithPacks(command, name, lang, profile, activePacks, opts)
-	}
 	if err := createNativeStarterScaffoldWithLanguage(absolute, name, lang, profile); err != nil {
-		return err
-	}
-	if err := applyInitPacks(command, absolute, name, activePacks, opts, false); err != nil {
 		return err
 	}
 	fmt.Fprintf(
@@ -122,50 +89,6 @@ func (a *application) runInitWithPacks(
 	a.warnWithoutGo(command, lang, profile)
 	if pack {
 		return finishPackAgent(command, absolute)
-	}
-	return nil
-}
-
-// previewInitWithPacks stages initialization in a temporary folder so --dry-run never touches the target directory.
-func previewInitWithPacks(
-	command *cobra.Command, name, lang string, profile scaffoldProfile, packDirs []string, opts map[string]string,
-) error {
-	stage, err := os.MkdirTemp("", "harnest-init-dry-run-*")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(stage)
-	if err := createNativeStarterScaffoldWithLanguage(stage, name, lang, profile); err != nil {
-		return err
-	}
-	return applyInitPacks(command, stage, name, packDirs, opts, true)
-}
-
-// applyInitPacks executes Initialize hooks for every active pack containing pack.go and records governance-only packs.
-func applyInitPacks(
-	command *cobra.Command, targetDir, agentName string, packDirs []string, opts map[string]string, dryRun bool,
-) error {
-	for _, packDir := range packDirs {
-		loaded, err := governance.LoadPack(packDir)
-		if err != nil {
-			return err
-		}
-		// A pack without pack.go has no files to add, but its rules must still follow the agent.
-		if !packengine.HasPackGo(packDir) {
-			if _, err := recordGovernancePack(command, targetDir, loaded, 0, nil, dryRun); err != nil {
-				return err
-			}
-			continue
-		}
-		resp, err := packengine.PlanInit(command.Context(), packDir, packengine.PlanRequest{AgentName: agentName, Options: opts})
-		if err != nil {
-			return err
-		}
-		plan, err := packengine.ApplyOperations(targetDir, loaded.Manifest.Name, loaded.Manifest.Version, resp.SchemaVersion, opts, resp.Operations, dryRun)
-		if err != nil {
-			return err
-		}
-		printPackPlanSummary(command, loaded.Manifest.Name, 0, resp.SchemaVersion, plan, dryRun)
 	}
 	return nil
 }

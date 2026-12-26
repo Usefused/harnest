@@ -104,9 +104,9 @@ func compileAndStartPolyglotRuntime(t *testing.T, agentDir string) *goruntime.Wi
 	cmd.SetContext(context.Background())
 	cmd.SetOut(&buf)
 	cmd.SetErr(&buf)
-	doc, err := app.compileNativeBundleDirectoryWithPacks(cmd, bundle, stageDir, "", nil)
+	doc, err := app.compileNativeBundleDirectory(cmd, bundle, stageDir, "")
 	if err != nil {
-		t.Fatalf("compileNativeBundleDirectoryWithPacks failed: %v", err)
+		t.Fatalf("compileNativeBundleDirectory failed: %v", err)
 	}
 	rt, err := goruntime.BuildFull(context.Background(), doc, stageDir, goruntime.BuildOptions{})
 	if err != nil {

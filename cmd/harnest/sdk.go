@@ -136,7 +136,7 @@ func (a *application) newSDKInstallNodeCommand() *cobra.Command {
 	return cmd
 }
 
-// resolveCurrentBinaryPath resolves the canonical path of the running harnest (or stamped pack) executable.
+// resolveCurrentBinaryPath resolves the canonical path of the running harnest (or company CLI) executable.
 func (a *application) resolveCurrentBinaryPath() (string, error) {
 	raw, err := a.system.executablePath()
 	// Fail cleanly when executable path resolution is unavailable.

@@ -36,7 +36,7 @@ var additiveDirs = []string{
 }
 
 // teamFiles identify the team's own agent and replace the original's.
-var teamFiles = []string{"agent-card.yaml", "harnest-packs.lock"}
+var teamFiles = []string{"agent-card.yaml", LockFile}
 
 // dependencyFiles only list packages to install on the team's machine, so the team's copy is used.
 var dependencyFiles = []string{"package.json", "package-lock.json", "tsconfig.json", "pyproject.toml", "uv.lock"}

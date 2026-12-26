@@ -1,4 +1,4 @@
-// Builds and loads standalone branded pack binaries that embed Harnest plus company pack payloads.
+// Loads the original agent inside a company CLI, brands the commands, and writes new company CLIs.
 package main
 
 import (
@@ -16,11 +16,9 @@ import (
 
 	"harnest.dev/harnest/internal/agentpack"
 	"harnest.dev/harnest/internal/packbinary"
-	"harnest.dev/harnest/internal/packengine"
 )
 
 const (
-	packExtensionsEnv    = "HARNEST_PACK_EXTENSIONS"
 	packCacheOverrideEnv = "HARNEST_PACK_CACHE"
 	cliNameEnv           = "HARNEST_CLI_NAME"
 )
@@ -35,13 +33,13 @@ func sanitizeCLIName(value string) string {
 	return trimmed
 }
 
-// cliName returns the active branded command name, falling back to "harnest".
+// cliName returns the name of the running company CLI, falling back to "harnest".
 func (a *application) cliName() string {
-	// Embedded pack binaries own their branded identity regardless of caller environment variables.
+	// A company CLI keeps its own name regardless of caller environment variables.
 	if a.embeddedPack != nil && strings.TrimSpace(a.embeddedPack.Manifest.Command) != "" {
 		return strings.TrimSpace(a.embeddedPack.Manifest.Command)
 	}
-	// Forwarded subprocesses inherit the branded command through HARNEST_CLI_NAME.
+	// Forwarded subprocesses inherit the company CLI name through HARNEST_CLI_NAME.
 	if a.system.getenv != nil {
 		if override := sanitizeCLIName(a.system.getenv(cliNameEnv)); override != "" {
 			return override
@@ -52,7 +50,7 @@ func (a *application) cliName() string {
 
 // withCLINameEnv sets or replaces HARNEST_CLI_NAME in an environment slice without duplicating keys.
 func withCLINameEnv(base []string, name string) []string {
-	// Skip mutating the environment when running as unbranded harnest.
+	// Skip mutating the environment when running as plain harnest.
 	if name == "" || name == "harnest" {
 		return base
 	}
@@ -97,103 +95,17 @@ func packBinaryCacheRoot(sys system) (string, error) {
 	return sys.userCacheDir()
 }
 
-// registerEmbeddedPackCommands rebrands the root CLI and attaches custom pack.go commands.
-func (a *application) registerEmbeddedPackCommands(root *cobra.Command) {
+// brandCompanyCLI names the CLI after the company command and describes how teams use it.
+func (a *application) brandCompanyCLI(root *cobra.Command) {
 	if a.embeddedPack == nil {
 		return
 	}
 	manifest := a.embeddedPack.Manifest
 	root.Use = manifest.Command
-	if strings.TrimSpace(manifest.Title) != "" {
-		root.Short = manifest.Title
-	}
+	root.Short = manifest.Title
 	// The standard description explains how to write an agent from scratch.
-	if a.agentPack() != nil {
-		root.Long = fmt.Sprintf("%s\n\nCreate an agent with `%s init my-agent`, then add your own tools, skills and subagents.", root.Short, manifest.Command)
-	}
+	root.Long = fmt.Sprintf("%s\n\nCreate an agent with `%s init my-agent`, then add your own tools, skills and subagents.", manifest.Title, manifest.Command)
 	root.Version = fmt.Sprintf("%s (harnest %s)", manifest.Version, a.version)
-	for _, entry := range manifest.Commands {
-		// Never shadow reserved built-in Harnest subcommands even if a tampered manifest requests it.
-		if reservedRootCommands[entry.Name] {
-			continue
-		}
-		root.AddCommand(a.newEmbeddedPackSubcommand(entry))
-	}
-}
-
-// newEmbeddedPackSubcommand wraps one custom pack.go command for direct execution on a branded CLI binary.
-func (a *application) newEmbeddedPackSubcommand(entry packbinary.CommandEntry) *cobra.Command {
-	help := entry.Help
-	if help == "" {
-		help = fmt.Sprintf("Run %s command", entry.Name)
-	}
-	return &cobra.Command{
-		Use:                entry.Name,
-		Short:              help,
-		DisableFlagParsing: true,
-		RunE: func(command *cobra.Command, args []string) error {
-			return packengine.RunCommand(
-				command.Context(),
-				a.embeddedPack.PackDir(),
-				entry.Name,
-				args,
-				command.InOrStdin(),
-				command.OutOrStdout(),
-				command.ErrOrStderr(),
-			)
-		},
-	}
-}
-
-// prependEmbeddedPack attaches the embedded pack folder once ahead of explicit --governance flags.
-func (a *application) prependEmbeddedPack(packs []string) []string {
-	// An original agent has no pack.yaml; resolveAgentSource applies it instead.
-	if a.embeddedPack == nil || a.agentPack() != nil {
-		return packs
-	}
-	embeddedDir := a.embeddedPack.PackDir()
-	for _, existing := range packs {
-		if abs, err := filepath.Abs(existing); err == nil && abs == embeddedDir {
-			return packs
-		}
-	}
-	return append([]string{embeddedDir}, packs...)
-}
-
-// packSubprocessEnv appends pack extension and CLI-branding variables for child subprocesses.
-func (a *application) packSubprocessEnv(base []string) []string {
-	env := base
-	// Attach embedded pack extensions when the standalone binary bundles them.
-	if a.embeddedPack != nil && len(a.embeddedPack.Manifest.Extensions) > 0 {
-		env = append(append([]string{}, env...), packExtensionsEnv+"="+a.embeddedPack.ExtensionsDir())
-	}
-	return withCLINameEnv(env, a.cliName())
-}
-
-// buildPackBinary stages a pure-Go pack payload and stamps it onto a Harnest binary.
-func (a *application) buildPackBinary(command *cobra.Command, packDir, outputDir, baseBinaryPath string) error {
-	manifest, err := loadPackYAML(packDir)
-	if err != nil {
-		return err
-	}
-	stage, err := os.MkdirTemp("", "harnest-pack-binary-stage-*")
-	if err != nil {
-		return fmt.Errorf("create pack binary staging directory: %w", err)
-	}
-	defer os.RemoveAll(stage)
-	if err := stageNativePackPayload(packDir, stage, manifest); err != nil {
-		return err
-	}
-	baseBytes, err := a.loadPackBaseBinary(command.Context(), baseBinaryPath)
-	if err != nil {
-		return err
-	}
-	target, stamped, err := a.stampPackBinary(command, outputDir, baseBytes, stage)
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(command.OutOrStdout(), "Built %s\nCommand: %s (%s %s)\nDigest: %s\n", target, stamped.Command, stamped.Name, stamped.Version, stamped.Digest)
-	return nil
 }
 
 // loadPackBaseBinary reads the requested base executable (or self) and removes any Mach-O signature.
@@ -261,14 +173,14 @@ func (a *application) stampPackBinary(
 	if err != nil {
 		return "", packbinary.Manifest{}, err
 	}
-	if err := a.signStampedPackBinary(command, target); err != nil {
+	if err := a.signCompanyCLI(command, target); err != nil {
 		return "", packbinary.Manifest{}, err
 	}
 	return target, manifest, nil
 }
 
-// signStampedPackBinary re-signs Mach-O executables on macOS after extending __LINKEDIT.
-func (a *application) signStampedPackBinary(command *cobra.Command, target string) error {
+// signCompanyCLI re-signs Mach-O executables on macOS after extending __LINKEDIT.
+func (a *application) signCompanyCLI(command *cobra.Command, target string) error {
 	if runtime.GOOS != "darwin" {
 		return nil
 	}

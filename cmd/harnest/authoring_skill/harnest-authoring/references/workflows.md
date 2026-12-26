@@ -28,10 +28,8 @@ harnest doctor
 
 `init` refuses a non-empty destination. Use `--minimal` for core files only or
 `--example` for ignored starter samples. Run `harnest units sync` after adding
-or updating unit manifests or dependencies. Use `harnest upgrade` to apply
-`pack.go` schema migrations safely (tracked in `harnest-packs.lock`),
-`harnest pack` to initialize/validate/build/run company packs, and
-`harnest skills show|install --governance <dir>` to manage pack coding skills.
+or updating unit manifests or dependencies. Use `harnest upgrade` to move a
+project to the current layout.
 
 ### Share one agent as a company CLI
 

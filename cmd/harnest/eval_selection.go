@@ -20,7 +20,7 @@ type evaluationFlags struct {
 	noExport                   bool
 }
 
-// bind registers the same selection options for standard and branded commands.
+// bind registers the same selection options for harnest and company CLIs.
 func (f *evaluationFlags) bind(command *cobra.Command, offline bool) {
 	flags := command.Flags()
 	flags.StringArrayVar(&f.judges, "eval-judge", nil, "select a configured judge NAME=IMPLEMENTATION (repeatable)")
