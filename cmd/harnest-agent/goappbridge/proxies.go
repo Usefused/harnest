@@ -370,6 +370,7 @@ func (h *hookProxy) RunPhase(ctx context.Context, req contract.HookRequest) (con
 	if !h.phases[req.Phase] {
 		return contract.HookResponse{}, nil
 	}
+	cbURL, cbTok := h.bridge.ensureCallbackServer()
 	body := map[string]any{
 		"phase":         req.Phase,
 		"framework":     req.Framework,
@@ -386,6 +387,9 @@ func (h *hookProxy) RunPhase(ctx context.Context, req contract.HookRequest) (con
 		"server_state":  req.ServerState,
 		"principal":     toWirePrincipal(req.Principal),
 		"payload":       req.Payload,
+		// A hook may ask the runtime, for example its decision model, as tools can.
+		"callback_url":   cbURL,
+		"callback_token": cbTok,
 	}
 	var resp contract.HookResponse
 	// Propagate bridge transport failures directly.

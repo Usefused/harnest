@@ -104,7 +104,7 @@
       }
     },
     {
-      "name": "extract returns fields and a summary",
+      "name": "extract asks the decision model which details to keep",
       "request": {
         "v": 1,
         "id": "memory_extract",
@@ -137,11 +137,69 @@
         "id": "memory_extract",
         "done": {
           "fields": {
-            "decisions": 2
+            "decisions": [
+              "refund A1",
+              "lasting",
+              7
+            ]
           },
           "summary": "2 messages"
         }
-      }
+      },
+      "host": [
+        {
+          "call": {
+            "op": "decision.evaluate",
+            "args": {
+              "input": {
+                "detail": "refund A1"
+              },
+              "questions": [
+                {
+                  "kind": "predicate",
+                  "name": "keep",
+                  "prompt": "Keep it?"
+                },
+                {
+                  "kind": "choice",
+                  "name": "type",
+                  "prompt": "What is it?",
+                  "choices": [
+                    "lasting",
+                    "quoted"
+                  ]
+                },
+                {
+                  "kind": "score",
+                  "name": "weight",
+                  "prompt": "How much does it matter?",
+                  "min_score": 0,
+                  "max_score": 10
+                }
+              ]
+            }
+          },
+          "reply": {
+            "ok": {
+              "answers": {
+                "keep": {
+                  "kind": "predicate",
+                  "predicate": true,
+                  "confidence": 0.9
+                },
+                "type": {
+                  "kind": "choice",
+                  "choice": "lasting"
+                },
+                "weight": {
+                  "kind": "score",
+                  "score": 7
+                }
+              }
+            }
+          }
+        }
+      ]
     },
     {
       "name": "save receives the snapshot and calls no builtin",

@@ -144,6 +144,8 @@ export class Suspension {
 /** Ctx carries one call's identity, deadline, and requested effects. */
 /** Key of the host call behind Harnest's lifecycle steps. */
 export const RUN_STEP = Symbol.for("harnest.step.run");
+/** Property that asks the decision model. decide() uses it. */
+export const DECIDE = Symbol.for("harnest.decision.evaluate");
 
 export class Ctx {
   #host;
@@ -214,6 +216,8 @@ export class Ctx {
     this.clientTool = (name, input = {}) => invokeClientTool(call, name, input);
     // Harnest's lifecycle steps use this. It is not part of the public context.
     Object.defineProperty(this, RUN_STEP, { value: (args) => call("step.run", args) });
+    // decide() uses this, so it works with the ctx of every hook and tool.
+    Object.defineProperty(this, DECIDE, { value: (args) => call("decision.evaluate", args) });
   }
 
   /** Write one log line; Harnest collects it with the call. */

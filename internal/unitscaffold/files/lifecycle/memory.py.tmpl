@@ -19,7 +19,7 @@ register_memory(
         # "preferences": "Lasting preferences the user stated",
     },
     when=every_turns(10),  # also when a conversation goes idle
-    extract=extract_memory,  # small model; wrap it to judge what it found before save
+    extract=extract_memory,  # small model; wrap it to choose what reaches save (see _README.md)
     # save=save,
     # load=load,
 )

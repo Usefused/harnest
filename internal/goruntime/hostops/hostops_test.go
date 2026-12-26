@@ -204,9 +204,13 @@ func (c *fullTestCallbacks) SkillPropose(context.Context, string, string) (bool,
 	return true, nil
 }
 
-// EvaluateDecision returns a deterministic predicate decision result.
-func (c *fullTestCallbacks) EvaluateDecision(_ context.Context, req contract.DecisionEvalRequest) (contract.DecisionEvalResult, error) {
-	return contract.DecisionEvalResult{Kind: req.Kind, Decision: true}, nil
+// EvaluateDecisions says yes to every question.
+func (c *fullTestCallbacks) EvaluateDecisions(_ context.Context, _ any, questions []contract.DecisionRequest) (map[string]contract.DecisionResult, error) {
+	yes, answers := true, map[string]contract.DecisionResult{}
+	for _, question := range questions {
+		answers[question.Name] = contract.DecisionResult{Kind: question.Kind, Predicate: &yes}
+	}
+	return answers, nil
 }
 
 // TestDispatchUnionAndPolicies verifies core, extended, additive, and policy paths in Dispatch.
@@ -288,7 +292,7 @@ func assertDispatchSuccessOps(t *testing.T, cb *fullTestCallbacks, active contra
 		{"skill.propose", map[string]any{"name": "triage"}},
 		{"mcp.call", map[string]any{"server": "docs", "tool": "find"}},
 		{"resource.get", map[string]any{"uri": "db://main"}},
-		{"decision.evaluate", map[string]any{"kind": "predicate", "name": "allow", "input": "x"}},
+		{"decision.evaluate", map[string]any{"input": "x", "questions": []any{map[string]any{"kind": "predicate", "name": "allow", "prompt": "ok?"}}}},
 	}
 	for _, tc := range cases {
 		_, kind, msg := Dispatch(context.Background(), cb, active, nil, tc.op, tc.args)

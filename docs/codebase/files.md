@@ -176,6 +176,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 
 - [`cron.go`](../../internal/goruntime/cron.go): Package goruntime binds approved schedule targets to Loop and unit callbacks.
 - [`cron_dispatch.go`](../../internal/goruntime/cron_dispatch.go): Package goruntime dispatches owned cron jobs to declared handlers or future agent turns.
+- [`decide.go`](../../internal/goruntime/decide.go): Answers the questions that a project's own hooks and tools ask the decision model.
 - [`dynamic_task.go`](../../internal/goruntime/dynamic_task.go): Package goruntime binds dynamic task handles to validated Unit handlers and live sessions.
 - [`extensions.go`](../../internal/goruntime/extensions.go): Package goruntime manages extension dependency ordering, lifecycle hooks, and capability enforcement for Harnest by Fused.
 - [`lifecycle_features.go`](../../internal/goruntime/lifecycle_features.go): Attaches the lifecycle features that the project declares to its agent and to the background scheduler.
@@ -238,6 +239,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`judges_llm.go`](../../internal/goruntime/decisions/judges_llm.go): File judges_llm.go implements the reusable LLM rubric judge authoring surface and shared judge options/metadata accessors.
 - [`llm.go`](../../internal/goruntime/decisions/llm.go): Answers typed decisions with an ordinary chat model, many questions in one call.
 - [`providers.go`](../../internal/goruntime/decisions/providers.go): File providers.go implements FixtureDecisionProvider, HTTPDecisionProvider, and the JEV wire-format adapter.
+- [`questions.go`](../../internal/goruntime/decisions/questions.go): Checks questions from project code before they cost a model call.
 - [`types.go`](../../internal/goruntime/decisions/types.go): Package decisions implements typed decisions, routing policies, fixture/HTTP/JEV providers, and budgeted judges.
 - [`validation.go`](../../internal/goruntime/decisions/validation.go): File validation.go implements probability/distribution validation, capability and response cross-checks, and a JSON state-freeze helper for the typed decisions subsystem.
 
@@ -544,6 +546,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`app_description.go`](../../sdk/go/harnest/app_description.go): describe.app support: the language-neutral AppDescription shared by --emit-ir, --serve-units, and the in-process unit runner for Harnest by Fused.
 - [`bridge.go`](../../sdk/go/harnest/bridge.go): Local HTTP runtime bridge handlers (--serve-app) for tools, hooks, model streaming, skills, telemetry, sandboxes, and custom routes.
 - [`bridge_stores.go`](../../sdk/go/harnest/bridge_stores.go): HTTP bridge endpoints for CustomStore, SessionStore, AssetStore, MemoryStore, and DurabilityStore in --serve-app.
+- [`decide.go`](../../sdk/go/harnest/decide.go): Asks the project's decision model from any hook or tool.
 - [`extension.go`](../../sdk/go/harnest/extension.go): Extension authoring builders and capability contribution registries for Harnest by Fused.
 - [`factory_phases.go`](../../sdk/go/harnest/factory_phases.go): File factory_phases.go implements the compile/serve-time resource factory phases that Python exposes through @lifecycle.<factory_phase> decorators. Go callers register a FactoryFunc per phase; RunFactoryPhase executes factories in order and wires their typed results into the matching Registry resource slot.
 - [`feature_steps.go`](../../sdk/go/harnest/feature_steps.go): Harnest's own version of every lifecycle step, and the data that steps receive and return.
@@ -584,6 +587,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`ctx.go`](../../sdk/go/unit/ctx.go): Ctx carries one call's identity, deadline, and requested effects.
 - [`ctx_ext.go`](../../sdk/go/unit/ctx_ext.go): Extended host context accessors (session state, credentials, assets, UI events, client tools, journals, memory, skills, MCP, and invocation resources) for Harnest units.
 - [`deadline.go`](../../sdk/go/unit/deadline.go): A per-call deadline that pauses while the unit waits on Harnest.
+- [`decide.go`](../../sdk/go/unit/decide.go): Lets a unit ask the project's decision model.
 - [`describe_app.go`](../../sdk/go/unit/describe_app.go): App-level describe.app support: optional app description provider, stable failure kinds, and the RunWith entry point (see sdk/protocol/PROTOCOL.md).
 - [`errors.go`](../../sdk/go/unit/errors.go): Errors that units return and how they map to protocol failures.
 - [`host.go`](../../sdk/go/unit/host.go): Calls back into Harnest during a unit call: other tools, sandboxes, and custom stores, matched to replies by request id and sequence number.
@@ -622,6 +626,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`__init__.py`](../../sdk/python/unit/__init__.py): Fused stdlib-only Python unit SDK public authoring API.
 - [`__main__.py`](../../sdk/python/unit/__main__.py): CLI entrypoint for running Fused Python unit workers in exec or serve mode.
 - [`app.py`](../../sdk/python/unit/app.py): Zero-dependency Python Agent, Graph, Model, and lifecycle IR authoring built on sdk/python/unit.
+- [`decisions.py`](../../sdk/python/unit/decisions.py): Asks the project's decision model from any hook or tool.
 - [`describe.py`](../../sdk/python/unit/describe.py): Static AST inspector describing Fused Python units under tools/, tasks/, cron/, and lifecycle/.
 - [`features.py`](../../sdk/python/unit/features.py): Lifecycle features for Python projects: memory, compaction, online evals and learning skills from workflows.
 - [`loader.py`](../../sdk/python/unit/loader.py): Load Fused Python units from module:symbol targets, unit modules, or tools/*.py directories.

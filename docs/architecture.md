@@ -111,7 +111,7 @@ var RootAgent = harnest.NewAgent(harnest.AgentConfig{
   `RegisterDurabilityStore`, `RegisterDurabilityCodec`, `RegisterCustomStore`,
   `RegisterCredentialProvider`, `RegisterScopedCredentialProvider`,
   `RegisterSkillSource`, `RegisterSandbox`, `RegisterSandboxProvider`,
-  `RegisterSmallModel`, `RegisterDecisionModel`, `RegisterMemory`,
+  `RegisterSmallModel`, `RegisterDecisionModel`, `Decide`, `RegisterMemory`,
   `RegisterCompaction`, `RegisterEvalsImprovement`, `RegisterSkillsImprovement`,
   `RegisterServerConfig`, `RegisterHTTPRoute`, `ConfigureFeedback`, `RegisterOutputPolicy`, `RegisterTelemetryExporter`,
   `RegisterResource`.

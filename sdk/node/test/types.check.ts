@@ -117,7 +117,7 @@ tool({
   },
 });
 
-import { everyTurns, model, registerMemory, registerSmallModel } from "../index.js";
+import { choice, decide, everyTurns, extractMemory, model, predicate, registerMemory, registerSmallModel } from "../index.js";
 
 registerSmallModel(model({ name: "small", modelEnv: "SMALL_MODEL", headersEnv: { "X-Team": "TEAM" }, caFile: "ca.pem" }));
 registerMemory({
@@ -128,4 +128,14 @@ registerMemory({
   },
   // @ts-expect-error extract must return the fields that were found
   extract: async () => "nothing",
+});
+registerMemory({
+  capture: { decisions: "Choices" },
+  async extract(ctx, input) {
+    const found = await extractMemory(ctx, input);
+    const answers = await decide(ctx, found.fields, predicate("keep", "Keep it?"), choice("type", "What is it?", "a", "b"));
+    const keep: boolean | undefined = answers.keep?.predicate;
+    const type: string | undefined = answers.type?.choice;
+    return keep && type === "a" ? found : { fields: {} };
+  },
 });

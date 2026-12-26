@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"reflect"
@@ -40,8 +41,14 @@ func registerFixture(r *Registry) {
 	r.RegisterMemory(MemoryConfig{
 		Capture: map[string]string{"decisions": "Choices"}, IdleMinutes: 5,
 		When: func(_ context.Context, p MemoryProgress) (bool, error) { return p.Turns >= 2 && !p.Idle, nil },
-		Extract: func(_ context.Context, in MemoryInput) (MemoryExtract, error) {
-			return MemoryExtract{Fields: map[string]any{"decisions": len(in.Messages)}, Summary: "2 messages"}, nil
+		Extract: func(ctx context.Context, in MemoryInput) (MemoryExtract, error) {
+			answers, err := Decide(ctx, map[string]any{"detail": "refund A1"},
+				Predicate("keep", "Keep it?"), Choice("type", "What is it?", "lasting", "quoted"), Score("weight", "How much does it matter?", 0, 10))
+			if err != nil || !answers["keep"].Yes() {
+				return MemoryExtract{}, err
+			}
+			details := []any{"refund A1", answers["type"].Choice, *answers["weight"].Score}
+			return MemoryExtract{Fields: map[string]any{"decisions": details}, Summary: fmt.Sprintf("%d messages", len(in.Messages))}, nil
 		},
 		Save: func(_ context.Context, s MemorySnapshot) error {
 			if s.UserID == "" {

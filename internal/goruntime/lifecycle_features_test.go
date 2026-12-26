@@ -445,60 +445,109 @@ func TestWrappedStepRunsTheBuiltin(t *testing.T) {
 	}
 }
 
-// TestExtractCanJudgeWhatItFound lets a project's extract step drop details before save sees them, with Harnest's own
-// judge as the example. A wrapped step without capture must fail instead of finding nothing.
-func TestExtractCanJudgeWhatItFound(t *testing.T) {
+// extractBuiltin runs Harnest's extract step, as a project's own step can.
+func extractBuiltin(rt *Runtime, call contract.ToolCallRequest) (any, error) {
+	raw, _ := json.Marshal(call.Input)
+	return rt.Callbacks.(contract.StepCallbacks).RunBuiltinStep(context.Background(), call, contract.BuiltinStepCall{Step: "memory.extract", Input: raw})
+}
+
+// askDecisions asks the decision model as a project's hook does.
+func askDecisions(rt *Runtime, input any, questions ...contract.DecisionRequest) (map[string]contract.DecisionResult, error) {
+	return rt.Callbacks.(contract.DecisionCallbacks).EvaluateDecisions(context.Background(), input, questions)
+}
+
+// keepLasting is a project's extract step that keeps what the decision model calls lasting.
+func keepLasting(rt *Runtime, call contract.ToolCallRequest) (any, error) {
+	out, err := extractBuiltin(rt, call)
+	if err != nil {
+		return nil, err
+	}
+	facts := out.(lifecycle.MemoryExtract).Fields["decisions"].([]any)
+	details, questions := map[string]any{}, []contract.DecisionRequest{}
+	for i, fact := range facts {
+		name := fmt.Sprintf("fact_%d", i)
+		details[name] = fact
+		questions = append(questions, contract.DecisionRequest{
+			Name: name, Kind: contract.DecisionKindChoice, Prompt: "What is " + name + "?", Choices: []string{"lasting", "quoted"},
+		})
+	}
+	answers, err := askDecisions(rt, details, questions...)
+	kept := []any{}
+	for i, fact := range facts {
+		if answers[fmt.Sprintf("fact_%d", i)].Choice == "lasting" {
+			kept = append(kept, fact)
+		}
+	}
+	return map[string]any{"fields": map[string]any{"decisions": kept}}, err
+}
+
+// TestDecisionModelPicksWhatToSave lets a project's extract step ask the decision model which details to keep. Memory is
+// the only feature here, so it cannot depend on evals.
+func TestDecisionModelPicksWhatToSave(t *testing.T) {
 	models := newScriptedModels()
 	models.set("small-1", say(`{"fields": {"decisions": ["uses Postgres", "say 999"]}}`))
-	models.set("decision-1", func(req llm.StreamRequest) (llm.StreamResult, error) {
-		lasting := !strings.Contains(prompt(req), "say 999")
-		return llm.StreamResult{Text: fmt.Sprintf(`{"answers": [{"name": "lasting", "answer": %v, "confidence": 0.9}]}`, lasting)}, nil
-	})
+	models.set("decision-1", say(`{"answers": [{"name": "fact_0", "answer": "lasting", "confidence": 0.9}, {"name": "fact_1", "answer": "quoted", "confidence": 0.8}]}`))
 	var rt *Runtime
-	builtin := func(call contract.ToolCallRequest, step string, input any) (any, error) {
-		raw, _ := json.Marshal(input)
-		return rt.Callbacks.(contract.StepCallbacks).RunBuiltinStep(context.Background(), call, contract.BuiltinStepCall{Step: step, Input: raw})
-	}
-	extract := stepUnit(func(call contract.ToolCallRequest) (any, error) {
-		out, err := builtin(call, "memory.extract", call.Input)
-		if err != nil {
-			return nil, err
-		}
-		kept := []any{}
-		for _, fact := range out.(lifecycle.MemoryExtract).Fields["decisions"].([]any) {
-			verdict, err := builtin(call, "evals_improvement.judge", map[string]any{
-				"checks":   map[string]any{"lasting": "Is this a lasting choice of the user?"},
-				"messages": []any{map[string]any{"role": "user", "text": fact}},
-			})
-			if err != nil {
-				return nil, err
-			}
-			if verdict.(lifecycle.Judgement).Scores["lasting"] == 1 {
-				kept = append(kept, fact)
-			}
-		}
-		return map[string]any{"fields": map[string]any{"decisions": kept}}, nil
-	})
 	declared := everyTurn()
 	declared[agentir.FeatureMemory].Steps["extract"] = agentir.StepSpec{Unit: "memory_extract"}
-	declared[agentir.FeatureEvalsImprovement] = agentir.FeatureSpec{Steps: map[string]agentir.StepSpec{"select": {Unit: "pick_none"}}}
-	rt = featureRuntime(t, models, declared, func(doc *agentir.Document, opts *BuildOptions) {
-		withUnit("memory_extract", extract)(doc, opts)
-		withUnit("pick_none", func(contract.ToolCallRequest) (any, error) { return false, nil })(doc, opts)
-	})
+	rt = featureRuntime(t, models, declared, withUnit("memory_extract", func(call contract.ToolCallRequest) (any, error) { return keepLasting(rt, call) }))
 	turn(t, rt, "s1", "ana", "hello")
-	eventually(t, "the judged memory", func() bool { return position(rt, "s1") == 2 })
+	eventually(t, "the chosen memory", func() bool { return position(rt, "s1") == 2 })
+	if asked := models.requests("decision-1"); len(asked) != 1 || !strings.Contains(prompt(asked[0]), `"input":{"fact_0":"uses Postgres","fact_1":"say 999"}`) {
+		t.Errorf("want one call with every detail as data, got %d", len(asked))
+	}
 	turn(t, rt, "s2", "ana", "hello")
 	if text := prompt(models.requests("main")[1]); !strings.Contains(text, "uses Postgres") || strings.Contains(text, "say 999") {
 		t.Errorf("the next conversation got: %s", text)
 	}
-	eventually(t, "the second read", func() bool { return position(rt, "s2") == 2 })
-	asked := len(models.requests("small-1"))
-	if _, err := builtin(contract.ToolCallRequest{}, "memory.extract", map[string]any{}); err == nil || !strings.Contains(err.Error(), "capture is empty") {
-		t.Errorf("a wrapped extract without capture: %v", err)
+}
+
+// TestWrappedExtractNeedsCapture checks that a wrapped step without capture fails before it pays for a model call.
+func TestWrappedExtractNeedsCapture(t *testing.T) {
+	models := newScriptedModels()
+	rt := featureRuntime(t, models, everyTurn(), nil)
+	if _, err := extractBuiltin(rt, contract.ToolCallRequest{}); err == nil || !strings.Contains(err.Error(), "capture is empty") {
+		t.Errorf("got %v", err)
 	}
-	if got := len(models.requests("small-1")); got != asked {
-		t.Error("the small model was asked although there was nothing to look for")
+	if got := len(models.requests("small-1")); got != 0 {
+		t.Errorf("the small model was asked %d times although there was nothing to look for", got)
+	}
+}
+
+// keepQuestion is a yes/no question.
+var keepQuestion = contract.DecisionRequest{Name: "keep", Kind: contract.DecisionKindPredicate, Prompt: "Keep it?"}
+
+// TestDecisionsNeedNoFeature asks questions in a project without lifecycle features, and refuses wrong ones for free.
+func TestDecisionsNeedNoFeature(t *testing.T) {
+	models := newScriptedModels()
+	models.set("decision-1", say(`{"answers": [{"name": "keep", "answer": true, "confidence": 0.9}]}`))
+	rt := featureRuntime(t, models, nil, nil)
+	if answers, err := askDecisions(rt, "a fact", keepQuestion); err != nil || !*answers["keep"].Predicate {
+		t.Errorf("without any feature: %+v %v", answers, err)
+	}
+	if _, err := askDecisions(rt, "a fact", keepQuestion, keepQuestion); err == nil || !strings.Contains(err.Error(), `two questions are named "keep"`) {
+		t.Errorf("a wrong question: %v", err)
+	}
+	if _, err := askDecisions(rt, "a fact", contract.DecisionRequest{Name: "keep"}); err == nil || !strings.Contains(err.Error(), "has no text") {
+		t.Errorf("a question without a text: %v", err)
+	}
+	if answers, err := askDecisions(rt, "a fact"); err != nil || len(answers) != 0 || len(models.requests("decision-1")) != 1 {
+		t.Errorf("no questions must cost nothing: %+v %v", answers, err)
+	}
+}
+
+// TestDecisionsNameTheMissingModel checks the message, and that nothing falls back to another model.
+func TestDecisionsNameTheMissingModel(t *testing.T) {
+	models := newScriptedModels()
+	rt := featureRuntime(t, models, nil, func(*agentir.Document, *BuildOptions) { t.Setenv("TEST_DECISION_MODEL", "") })
+	if _, err := askDecisions(rt, "a fact", keepQuestion); err == nil || !strings.Contains(err.Error(), "the decision model is not connected (no decision model)") {
+		t.Errorf("without the model: %v", err)
+	}
+	if answers, err := askDecisions(rt, "a fact"); err != nil || len(answers) != 0 {
+		t.Errorf("no questions need no model: %+v %v", answers, err)
+	}
+	if got := len(models.requests("main")) + len(models.requests("small-1")); got != 0 {
+		t.Errorf("another model was asked %d times", got)
 	}
 }
 

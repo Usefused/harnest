@@ -3,7 +3,10 @@
 import {
   buildNodeAppWorker,
   captureWorkflow,
+  choice,
+  decide,
   model,
+  predicate,
   registerCompaction,
   registerDecisionModel,
   registerEvalsImprovement,
@@ -14,6 +17,7 @@ import {
   sameToolSequence,
   sampleRuns,
   saveProposal,
+  score,
 } from "../index.js";
 
 registerSmallModel(model({ name: "small", modelEnv: "SMALL_MODEL" }));
@@ -22,7 +26,18 @@ registerMemory({
   capture: { decisions: "Choices" },
   idleMinutes: 5,
   when: (_ctx, progress) => progress.turns >= 2 && !progress.idle,
-  extract: (_ctx, input) => ({ fields: { decisions: input.messages.length }, summary: "2 messages" }),
+  extract: async (ctx, input) => {
+    const answers = await decide(
+      ctx,
+      { detail: "refund A1" },
+      predicate("keep", "Keep it?"),
+      choice("type", "What is it?", "lasting", "quoted"),
+      score("weight", "How much does it matter?", 0, 10),
+    );
+    if (!answers.keep.predicate) return { fields: {} };
+    const details = ["refund A1", answers.type.choice, answers.weight.score];
+    return { fields: { decisions: details }, summary: `${input.messages.length} messages` };
+  },
   save: (_ctx, snapshot) => {
     if (!snapshot.user_id) throw new Error("a snapshot needs its user");
   },

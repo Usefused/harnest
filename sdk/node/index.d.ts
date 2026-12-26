@@ -840,6 +840,40 @@ export function registerSkillsImprovement(options?: {
   onProposal?: LifecycleStep<SkillProposal, unknown> | string;
 }): void;
 
+/** One question for the decision model. Build it with predicate, choice or score. */
+export interface Question {
+  readonly kind: "predicate" | "choice" | "score";
+  readonly name: string;
+  readonly prompt: string;
+  readonly choices?: readonly string[];
+  readonly min_score?: number;
+  readonly max_score?: number;
+}
+
+/** The decision model's answer to one question, in the property that is named after the question's kind. */
+export interface DecisionAnswer {
+  kind: "predicate" | "choice" | "score";
+  predicate?: boolean;
+  choice?: string;
+  score?: number;
+  /** How sure the model says it is, from 0 to 1. */
+  confidence?: number;
+  rationale?: string;
+}
+
+/** Ask a yes/no question. The answer is in `predicate`. */
+export function predicate(name: string, prompt: string): Question;
+/** Ask which one of the choices fits. The answer is in `choice`. */
+export function choice(name: string, prompt: string, ...choices: string[]): Question;
+/** Ask for a number between min and max, 0 to 1 by default. The answer is in `score`. */
+export function score(name: string, prompt: string, min?: number, max?: number): Question;
+/**
+ * Ask the decision model questions about input, all in one call. Each answer has the name of its question. Works in any
+ * hook or tool, and needs only the model that registerDecisionModel connects. The model treats input as data, so put
+ * text from users there and not into a question.
+ */
+export function decide(ctx: Ctx, input: unknown, ...questions: Question[]): Promise<Record<string, DecisionAnswer>>;
+
 /** Look for memories after this many user messages, and when a conversation goes idle. */
 export function everyTurns(turns: number): LifecycleStep<MemoryProgress, boolean>;
 /** Shorten a conversation once it fills this part of the context, such as 0.8. */

@@ -44,6 +44,7 @@ from unit import (
     tool,
 )
 
+from unit.decisions import choice, decide, predicate, score
 from unit.features import (
     capture_workflow,
     decide_skill,
@@ -85,6 +86,10 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __all__ = [
+    "choice",
+    "decide",
+    "predicate",
+    "score",
     "Agent",
     "ApprovalHandler",
     "ApprovalRequest",

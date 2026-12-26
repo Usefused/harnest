@@ -397,6 +397,40 @@ OnResult: func(ctx context.Context, result harnest.EvalResult) error {
 },
 ` + "```" + `
 
+## Ask the decision model
+
+` + "`harnest.Decide`" + ` asks the decision model your own questions, all in one call, from any hook or tool. It needs only
+the ` + "`models`" + ` file. Build questions with ` + "`harnest.Predicate`" + `, ` + "`harnest.Choice`" + ` and ` + "`harnest.Score`" + `. In Python and
+TypeScript they are ` + "`decide`" + `, ` + "`predicate`" + `, ` + "`choice`" + ` and ` + "`score`" + `.
+
+For example, ` + "`memory`" + ` can let it choose what reaches ` + "`Save`" + `:
+
+` + "```go" + `
+Extract: func(ctx context.Context, in harnest.MemoryInput) (harnest.MemoryExtract, error) {
+	found, err := harnest.ExtractMemory(ctx, in) // small model
+	if err != nil {
+		return found, err
+	}
+	facts, _ := found.Fields["preferences"].([]any)
+	named, questions := map[string]any{}, []harnest.DecisionRequest{}
+	for i, fact := range facts {
+		name := fmt.Sprintf("fact_%d", i)
+		named[name] = fact
+		questions = append(questions, harnest.Predicate(name, "Did the user state "+name+" as something lasting?"))
+	}
+	// Text from users goes into the input, never into a question.
+	answers, err := harnest.Decide(ctx, map[string]any{"conversation": in.Messages, "facts": named}, questions...)
+	kept := []any{}
+	for i, fact := range facts {
+		if answers[fmt.Sprintf("fact_%d", i)].Yes() {
+			kept = append(kept, fact)
+		}
+	}
+	found.Fields["preferences"] = kept
+	return found, err
+},
+` + "```" + `
+
 ## Your own hooks
 
 Every hook lives in this folder. Create one with ` + "`harnest add lifecycle audit`" + `; add ` + "`--lang go`" + `, ` + "`python`" + `, ` + "`ts`" + ` or ` + "`js`" + ` to choose

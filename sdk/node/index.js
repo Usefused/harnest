@@ -56,6 +56,7 @@ export {
   saveProposal,
   summarizeHistory,
 } from "./features.js";
+export { choice, decide, predicate, score } from "./decisions.js";
 export { Runtime } from "./runtime.js";
 export { PROTOCOL_VERSION, SidecarClient, SidecarError, resolveSidecarBinary } from "./sidecar.js";
 

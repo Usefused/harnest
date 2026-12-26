@@ -12,6 +12,9 @@ from harnest import (
     Model,
     build_app_description,
     capture_workflow,
+    choice,
+    decide,
+    predicate,
     register_compaction,
     register_decision_model,
     register_evals_improvement,
@@ -22,6 +25,7 @@ from harnest import (
     same_tool_sequence,
     sample_runs,
     save_proposal,
+    score,
 )
 from unit.app import get_app_registry
 from unit.protocol import Dispatcher
@@ -45,6 +49,20 @@ def matches(got, want) -> bool:
 def register_fixture() -> None:
     """Register the project that the shared cases describe."""
 
+    async def extract(ctx, data):
+        """Keep a detail when the decision model says so."""
+        answers = await decide(
+            ctx,
+            {"detail": "refund A1"},
+            predicate("keep", "Keep it?"),
+            choice("type", "What is it?", "lasting", "quoted"),
+            score("weight", "How much does it matter?", 0, 10),
+        )
+        if not answers["keep"]["predicate"]:
+            return {"fields": {}}
+        details = ["refund A1", answers["type"]["choice"], answers["weight"]["score"]]
+        return {"fields": {"decisions": details}, "summary": f"{len(data['messages'])} messages"}
+
     async def save(ctx, snapshot):
         """Refuse a snapshot that belongs to nobody."""
         if not snapshot["user_id"]:
@@ -58,7 +76,7 @@ def register_fixture() -> None:
         """Learn only from runs that a tool marked as successful."""
         return await capture_workflow(ctx, run) if run.get("outcome") == "succeeded" else None
 
-    async def decide(ctx, data):
+    async def group(ctx, data):
         """Wrap one of the two builtins."""
         return await same_tool_sequence(3)(ctx, data)
 
@@ -78,7 +96,7 @@ def register_fixture() -> None:
         capture={"decisions": "Choices"},
         idle_minutes=5,
         when=lambda progress: progress["turns"] >= 2 and not progress["idle"],
-        extract=lambda ctx, data: {"fields": {"decisions": len(data["messages"])}, "summary": "2 messages"},
+        extract=extract,
         save=save,
         load=lambda query: {"user": query["user_id"]},
     )
@@ -88,7 +106,7 @@ def register_fixture() -> None:
     )
     register_skills_improvement(
         capture=capture,
-        decide=decide,
+        decide=group,
         draft=lambda skill: {
             "name": f"{skill['group']['steps'][1][0]}-order",
             "description": "Refund an order.",

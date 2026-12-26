@@ -156,6 +156,7 @@ only valid until the unit sends its final response.
 | `skill.load_resource` | `id`, `path` | Skill resource content string (or `{"content": "..."}`) |
 | `skill.record_outcome` | `successful` (boolean) | `{"recorded": true}` |
 | `skill.propose` | `name`, optional `reason` | `{"proposed": boolean}` or `{"accepted": boolean}` |
+| `decision.evaluate` | `input` (any), `questions` (list of `kind` (`predicate`, `choice` or `score`), `name`, `prompt`, and `choices` or `min_score` and `max_score`) | `{"answers": {"<name>": {"kind", "predicate" or "choice" or "score", "confidence"?}}}` from the project's decision model, in one call. Fails with kind `error` when that model is not connected |
 | `step.run` | `step` (such as `memory.extract`), `input` (object), optional `builtin` (string, for a step with several Harnest versions) and `with` (object) | The result of Harnest's own version of the step. See [Lifecycle steps](#lifecycle-steps) |
 | `mcp.call` | `server`, `tool`, `args` (object) | MCP tool result |
 | `mcp.read_resource` | `server`, `uri` | MCP resource contents |

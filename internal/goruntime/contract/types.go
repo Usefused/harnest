@@ -922,27 +922,9 @@ type ScopedCredentialCallbacks interface {
 	ResolveCredentialWithScopes(ctx context.Context, name string, scopes []string) (Credential, error)
 }
 
-// DecisionEvalRequest describes a typed decision evaluation routed from a tool or graph node to the runtime.
-type DecisionEvalRequest struct {
-	Kind         string         `json:"kind"`
-	Name         string         `json:"name,omitempty"`
-	Input        any            `json:"input,omitempty"`
-	Instructions string         `json:"instructions,omitempty"`
-	Options      map[string]any `json:"options,omitempty"`
-}
-
-// DecisionEvalResult carries the structured outcome of a typed decision evaluation.
-type DecisionEvalResult struct {
-	Kind       string         `json:"kind"`
-	Decision   any            `json:"decision"`
-	Confidence *float64       `json:"confidence,omitempty"`
-	Reasoning  string         `json:"reasoning,omitempty"`
-	Metadata   map[string]any `json:"metadata,omitempty"`
-}
-
-// DecisionCallbacks optionally exposes typed decision evaluation to unit and graph runtimes.
+// DecisionCallbacks lets units ask the decision model questions about an input. Answers are keyed by question name.
 type DecisionCallbacks interface {
-	EvaluateDecision(ctx context.Context, req DecisionEvalRequest) (DecisionEvalResult, error)
+	EvaluateDecisions(ctx context.Context, input any, questions []DecisionRequest) (map[string]DecisionResult, error)
 }
 
 // TaskDispatcher enqueues deferred background tasks and inspects queued work/crons.

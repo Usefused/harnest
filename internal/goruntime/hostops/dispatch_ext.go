@@ -237,30 +237,27 @@ func dispatchStepRunOp(
 	}))
 }
 
-// dispatchDecisionEvaluateOp executes decision.evaluate on DecisionCallbacks when supported by the host.
+// dispatchDecisionEvaluateOp asks the host's decision model the questions in args about args.input.
 func dispatchDecisionEvaluateOp(
 	ctx context.Context,
 	rawCB contract.HarnessCallbacks,
 	args map[string]any,
 ) (any, string, string) {
 	cb, ok := rawCB.(contract.DecisionCallbacks)
-	// Return unavailable when host callbacks do not expose typed decision evaluation.
+	// Hosts without typed decisions cannot answer.
 	if !ok {
 		return nil, "unavailable", "decision callbacks unavailable for \"decision.evaluate\""
 	}
-	req := contract.DecisionEvalRequest{
-		Kind:         StringArg(args, "kind"),
-		Name:         StringArg(args, "name"),
-		Input:        args["input"],
-		Instructions: FirstNonEmpty(StringArg(args, "instructions"), StringArg(args, "prompt")),
-		Options:      optMapArg(args, "options"),
+	var questions []contract.DecisionRequest
+	raw, err := json.Marshal(args["questions"])
+	if err == nil {
+		err = json.Unmarshal(raw, &questions)
 	}
-	// Require a decision kind or registered decision name before invoking evaluation.
-	if strings.TrimSpace(req.Kind) == "" && strings.TrimSpace(req.Name) == "" {
-		return nil, "error", "decision.evaluate requires args.kind or args.name"
+	if err != nil {
+		return nil, "error", "decision.evaluate requires a list in args.questions: " + err.Error()
 	}
-	res, err := cb.EvaluateDecision(ctx, req)
-	return okOrErr(res, err)
+	answers, err := cb.EvaluateDecisions(ctx, args["input"], questions)
+	return okOrErr(map[string]any{"answers": answers}, err)
 }
 
 // MapHookResult populates every canonical contract.HookResponse field from a hook unit ToolCallResult.

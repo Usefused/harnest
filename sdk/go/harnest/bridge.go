@@ -81,12 +81,18 @@ func (s *AppServer) handleToolResume(w http.ResponseWriter, r *http.Request) {
 
 // handleHookRun executes ordered lifecycle hooks for a phase via POST /hook/run.
 func (s *AppServer) handleHookRun(w http.ResponseWriter, r *http.Request) {
-	var req HookRequest
+	// The callback stays out of HookRequest, so listeners never see its token.
+	var req struct {
+		HookRequest
+		CallbackURL   string `json:"callback_url"`
+		CallbackToken string `json:"callback_token"`
+	}
 	// Reject malformed JSON hook requests with HTTP 400.
 	if !decodeBridgeJSON(w, r, &req) {
 		return
 	}
-	resp := s.reg.RunHookPhase(r.Context(), req)
+	ctx := s.units.withHookHost(r.Context(), req.HookRequest, req.CallbackURL, req.CallbackToken)
+	resp := s.reg.RunHookPhase(ctx, req.HookRequest)
 	writeBridgeJSON(w, http.StatusOK, resp)
 }
 

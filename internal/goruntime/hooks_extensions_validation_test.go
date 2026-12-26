@@ -4,6 +4,7 @@ package goruntime
 import (
 	"context"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -164,8 +165,8 @@ func assertToolRunnableResume(t *testing.T, tr *toolRunnable, emit contract.Emit
 	}
 }
 
-// TestEvaluateDecisionCallbackAndGating verifies wiredCallbacks.EvaluateDecision emits decision_result only when allowed.
-func TestEvaluateDecisionCallbackAndGating(t *testing.T) {
+// TestDecisionResultsFollowTheOutputPolicy runs a registered decision and checks that clients see it only when allowed.
+func TestDecisionResultsFollowTheOutputPolicy(t *testing.T) {
 	truth := true
 	fix := decisions.NewFixtureDecisionProvider()
 	fix.RegisterName("allow_it", contract.DecisionResult{Kind: contract.DecisionKindPredicate, Predicate: &truth})
@@ -178,13 +179,18 @@ func TestEvaluateDecisionCallbackAndGating(t *testing.T) {
 		seen = append(seen, ev)
 		return nil
 	})
-	out, err := cb.EvaluateDecision(ctx, contract.DecisionEvalRequest{Kind: "predicate", Name: "allow_it", Input: "x"})
-	if err != nil || out.Decision != true || len(seen) != 1 || seen[0]["type"] != "decision_result" {
-		t.Fatalf("unexpected EvaluateDecision result: out=%+v seen=%+v err=%v", out, seen, err)
+	registered := []contract.DecisionRequest{{Name: "allow_it"}}
+	out, err := cb.EvaluateDecisions(ctx, "x", registered)
+	if err != nil || out["allow_it"].Predicate == nil || !*out["allow_it"].Predicate {
+		t.Fatalf("unexpected answers %+v: %v", out, err)
+	}
+	want := map[string]any{"type": "decision_result", "value": map[string]any{"name": "allow_it", "kind": "predicate", "decision": true}}
+	if len(seen) != 1 || !reflect.DeepEqual(seen[0], want) {
+		t.Fatalf("clients got %+v, want %+v", seen, want)
 	}
 	rt.outputPolicy.DecisionResults = false
 	seen = nil
-	if _, err := cb.EvaluateDecision(ctx, contract.DecisionEvalRequest{Kind: "predicate", Name: "allow_it", Input: "x"}); err != nil || len(seen) != 0 {
+	if _, err := cb.EvaluateDecisions(ctx, "x", registered); err != nil || len(seen) != 0 {
 		t.Fatalf("expected decision_result suppressed when policy disabled, seen=%+v err=%v", seen, err)
 	}
 }

@@ -175,4 +175,7 @@ func TestBuiltinsNeedARunningAgent(t *testing.T) {
 	if err := RecordScores(context.Background(), EvalResult{}); err == nil || !strings.Contains(err.Error(), "context") {
 		t.Fatalf("got %v", err)
 	}
+	if _, err := Decide(context.Background(), "x", Predicate("keep", "Keep it?")); err == nil || !strings.Contains(err.Error(), "context") {
+		t.Fatalf("got %v", err)
+	}
 }

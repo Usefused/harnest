@@ -9,7 +9,7 @@ registerMemory({
   },
 
   when: everyTurns(10), // also when a conversation goes idle
-  extract: extractMemory, // small model; wrap it to judge what it found before save
+  extract: extractMemory, // small model; wrap it to choose what reaches save (see _README.md)
 
   // Output: receives what was found. Write by its id, because a retry sends the same snapshot again.
   // save: (ctx, snapshot) => db.saveMemory(snapshot.id, snapshot.user_id, snapshot.fields),
