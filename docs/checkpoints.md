@@ -112,16 +112,14 @@ stdlib Python (`unit`), and use `ctx.journal` to cache idempotent step outputs.
 
 In zero-code agents (`config.yaml` / `server.yaml`), declare storage and
 protected state prefixes declaratively using `${NAME}` environment references
-for DSNs and secrets. For embedded apps, `governance.data.protectedStatePrefixes`
-in `pack.yaml` adds prefixes that the agent cannot remove.
+for DSNs and secrets. An agent made from a pack keeps the prefixes of the original.
 
 ## In-app ADK & LangGraph apps
 
-When using in-app governance (`harnest.adk.govern` /
-`harnest.langgraph.govern`), your application keeps its own ADK
-`SessionService` or LangGraph checkpointer. In LangGraph, `require_approval`
-decisions invoke `langgraph.types.interrupt(...)` natively inside checkpointed
-runs. See [frameworks.md](frameworks.md).
+An app with a pack (`harnest.govern`) keeps its own ADK `SessionService` or
+LangGraph checkpointer. A tool that needs approval pauses a graph with a
+checkpointer through `langgraph.types.interrupt(...)`. Tools of the pack keep
+their own state in the stores of the original, under the same session ID. See [frameworks.md](frameworks.md).
 
 ## Safety invariants
 

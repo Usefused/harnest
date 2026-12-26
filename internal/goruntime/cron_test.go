@@ -14,6 +14,7 @@ import (
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/llm"
 	"harnest.dev/harnest/internal/goruntime/work"
+	"harnest.dev/harnest/internal/rules"
 )
 
 type scheduleModel struct {
@@ -183,7 +184,7 @@ func rejectInvalidCronCalls(t *testing.T, cb *wiredCallbacks, call contract.Tool
 	}
 }
 
-// TestCronBuilderControls verifies governance, root-only binding and explicit model opt-out.
+// TestCronBuilderControls verifies the rules, root-only binding and explicit model opt-out.
 func TestCronBuilderControls(t *testing.T) {
 	doc := regressionDoc()
 	doc.Crons = map[string]agentir.CronSpec{"remind": {Name: "remind", Dynamic: true, AgentTurn: true, AgentManaged: true}}
@@ -193,25 +194,25 @@ func TestCronBuilderControls(t *testing.T) {
 	if _, ok := rt.agentBindings("child", spec, nil)[contract.CronToolName]; ok {
 		t.Fatal("child got scheduler")
 	}
-	policy := &agentir.ToolGovernanceSpec{RequireApproval: []agentir.GovernanceApprovalRule{{Tools: []string{contract.CronToolName}}}}
-	doc.Runtime.Governance = &agentir.GovernanceRuntimeSpec{Tools: policy}
-	rt.initGovernance()
+	policy := &agentir.ToolRulesSpec{RequireApproval: []agentir.ToolRule{{Tools: []string{contract.CronToolName}}}}
+	doc.Runtime.Rules = &agentir.RulesSpec{Tools: policy}
+	rt.Rules = rules.NewEvaluator(doc.Runtime.Rules)
 	binding := rt.agentBindings("main", spec, nil)[contract.CronToolName]
-	// Opt-in must not bypass pack approval or an active agent principal.
+	// Opt-in must not bypass a required approval or an active agent principal.
 	if binding.Options == nil || binding.Options.Approval == nil {
 		t.Fatal("missing approval policy")
 	}
 	if binding.Authorizer(context.Background(), contract.AgentRuntimePrincipal{Subject: "limited"}) == nil {
 		t.Fatal("missing grant accepted")
 	}
-	policy.Deny = []string{contract.CronToolName}
+	policy.Deny = []agentir.ToolRule{{Tools: []string{contract.CronToolName}}}
 	if _, ok := rt.agentBindings("main", spec, nil)[contract.CronToolName]; ok {
-		t.Fatal("pack deny ignored")
+		t.Fatal("deny rule ignored")
 	}
 	req := work.CronRequest{Target: "remind", Prompt: "report"}
 	// Restored jobs also obey a newly installed deny rule.
 	if _, err := rt.checkCronTarget(req, true); err == nil {
-		t.Fatal("pack deny ignored by worker")
+		t.Fatal("deny rule ignored by worker")
 	}
 	policy.Deny = nil
 	// Simulate a restored model-owned job after the builder withdrew model access.

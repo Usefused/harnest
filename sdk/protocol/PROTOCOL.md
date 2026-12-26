@@ -206,7 +206,7 @@ outer tool (a durable framework interrupt) abandons the call: Harnest replies
 
 ### Embedded entry points
 
-An embedding host can supply live units or load a trusted compiled directory with `embedded.StartBundle`, `Runtime.from_bundle` or `Runtime.fromBundle`. The bundle keeps its own registrations and governance. Standalone Python tasks use `units=[task]`. Node uses `{units: {task}}`. The Go registry owns its tasks directly.
+An embedding host can supply live units or load a trusted compiled directory with `embedded.StartBundle`, `Runtime.from_bundle` or `Runtime.fromBundle`. The bundle keeps its own registrations and rules. Standalone Python tasks use `units=[task]`. Node uses `{units: {task}}`. The Go registry owns its tasks directly.
 
 `loop.serve` starts a listener for the same runtime until `loop.close`. The default is `127.0.0.1` on an ephemeral port. Remote binds require explicit permission. An explicit `workspace` enables local authoring and connector routes, with writes requiring `editable`. A host must keep its event loop available for reverse calls while waiting for HTTP responses.
 
@@ -422,17 +422,14 @@ credential contents). Reference secrets exclusively by environment variable name
 (`apiKeyEnv`, `baseUrlEnv`, `modelEnv`, `headersEnv`, `tokenEnv`, `urlEnv`,
 `jwksUrlEnv`, `endpointEnv`) or `secretRef` bindings.
 
-### Governance: host-mediated ops vs direct egress
+### Rules: host-mediated ops vs direct egress
 
 - **Host-mediated operations** (every reverse `call` such as `tool.call`,
   `sandbox.run`, `storage.call`, `asset.*`, `credential.get`, `task.defer`, `task.create`, `task.run`, `cron.create`,
   `ui.emit`, and `approval.request`) traverse the Harnest host boundary. The
-  host enforces pack policy, allow/deny rules, redaction, human approvals,
+  host enforces the rules in `config.yaml`, redaction, human approvals,
   principal scoping, and audit logging before executing them.
 - **Direct egress** from a unit process (arbitrary sockets, HTTP clients, or
   filesystem access performed directly inside unit code) bypasses host
-  mediation. Under governed packs, direct egress must be restricted by an
-  isolation boundary (container network policy or WASM capability sandbox),
-  and the runtime reports the enforcement level it actually achieved.
-- Packs that require governance coverage must refuse to deploy on an engine or
-  worker configuration that cannot satisfy the declared boundary.
+  mediation. Restrict it with an isolation boundary (container network policy or
+  WASM capability sandbox).

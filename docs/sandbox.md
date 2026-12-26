@@ -73,5 +73,5 @@ Custom sandbox backends own:
    re-checks, and private-network blocking when configured).
 5. Cleanup of ephemeral containers/workspaces after completion or cancellation.
 
-`config.yaml` permissions and pack `governance.data.permissions` describe
-policy floors and cannot substitute for an enforcing sandbox backend.
+The permissions in `config.yaml` describe
+policy limits and cannot substitute for an enforcing sandbox backend.

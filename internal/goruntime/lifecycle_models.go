@@ -11,7 +11,7 @@ import (
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/lifecycle"
 	"harnest.dev/harnest/internal/goruntime/llm"
-	"harnest.dev/harnest/internal/governance"
+	"harnest.dev/harnest/internal/rules"
 )
 
 // roleModel resolves the connection of a model role, or explains why it cannot be used.
@@ -30,9 +30,9 @@ func (r *Runtime) roleModel(role string) (llm.ModelConfig, string) {
 	if problem := connectionProblem(role, spec, cfg); problem != "" && !r.hasApplicationModel(cfg) {
 		return cfg, problem
 	}
-	if rules := r.Document.Runtime.Governance; rules != nil {
+	if spec := r.Document.Runtime.Rules; spec != nil {
 		// The compiler cannot see a name that comes from the environment.
-		if err := governance.CheckModelAllowed(rules.Models, cfg.Provider, cfg.Model); err != nil {
+		if err := rules.CheckModelAllowed(spec.Models, cfg.Provider, cfg.Model); err != nil {
 			return cfg, err.Error()
 		}
 	}

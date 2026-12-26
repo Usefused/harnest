@@ -7,10 +7,10 @@ one of these four extension points:
 
 | Way | Where it lives | Use it when |
 | --- | --- | --- |
-| [Internal Go package](#1-an-internal-go-package) | `internal/<name>/` | Everyone running the `harnest` binary needs it (IR, runtime, Studio, sidecar, governance) |
+| [Internal Go package](#1-an-internal-go-package) | `internal/<name>/` | Everyone running the `harnest` binary needs it (IR, runtime, Studio, sidecar, rules) |
 | [Opt-in Go store module](#2-an-opt-in-go-store-module) | `sdk/go/stores/<name>/` | It pulls in heavy database drivers that must stay out of the default ~24 MB CLI binary |
 | [Go Harnest Extension](#3-a-go-harnest-extension) | `extensions/<name>/` | It plugs reusable tools, MCP servers, subagents, or lifecycle hooks into Go-authored agents |
-| [Embedded offline SDK](#4-embedded-offline-sdks) | `sdk/{go,node,python}/` | Host apps author polyglot units, run an embedded `Runtime`, or govern ADK / LangGraph in-app |
+| [Embedded offline SDK](#4-embedded-offline-sdks) | `sdk/{go,node,python}/` | Host apps author polyglot units, run an embedded `Runtime`, or add a pack to an ADK or LangGraph app |
 
 To give several teams one company agent and a CLI of your own without forking
 Harnest, see [packs.md](packs.md).
@@ -24,11 +24,10 @@ Core packages live under `internal/`:
 - `internal/goruntime/` — native Go turn loop (`loop`), graph engine (`graph`),
   HTTP/SSE/WS/AG-UI/A2A server (`httpserver`), MCP client (`mcp`), unit runners
   (`procunit`, `pyunit`, `wasm`), sandboxes (`sandbox`), stores (`store`,
-  `assets`, `durability`), telemetry, and governance wiring.
-- `internal/governance/` — pure-Go `pack.yaml` loader, non-relaxable composer,
-  IR applier, and policy evaluator.
+  `assets`, `durability`), telemetry, and rules.
+- `internal/rules/` — decides which tools and models `spec.rules` allows.
 - `internal/sidecar/` — bidirectional `SidecarProtocol v1` NDJSON server for
-  in-app governance and embedded loops.
+  packs in ADK and LangGraph apps, and for embedded loops.
 - `internal/agentlauncher/` — single-binary `agent serve` / `agent run` launcher
   emitted by `harnest compile --format executable`.
 - `internal/packagent/` and `internal/packbinary/` — agents made from a pack, and
@@ -105,5 +104,5 @@ The `harnest` binary embeds pure-source SDK packages directly using Go `embed`:
 Any file added to those embedded trees automatically ships inside the compiled
 `harnest` binary and reaches users offline via `harnest units sync` or
 `harnest sdk install|export python|node`. Keep `sdk/python/harnest` free of
-mandatory third-party dependencies — lazy-import optional packages like
-`google-adk` and `langgraph` only inside the functions that use them.
+mandatory third-party dependencies. Only `adk.py` and `langgraph.py` import
+`google-adk` and `langgraph`, and other modules import those two files inside functions.

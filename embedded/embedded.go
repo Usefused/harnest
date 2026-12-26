@@ -8,7 +8,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -21,7 +20,6 @@ import (
 	"harnest.dev/harnest/internal/goruntime"
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/evals"
-	"harnest.dev/harnest/internal/governance"
 )
 
 const (
@@ -44,7 +42,6 @@ type Options struct {
 	MaxBodyBytes           int64
 	RequestTimeout         time.Duration
 	ProtectedStatePrefixes []string
-	Packs                  []string
 	Logger                 *slog.Logger
 	HTTPClient             *http.Client
 }
@@ -128,11 +125,10 @@ type StreamEvent struct {
 
 // Runtime owns a single in-process Harnest Loop runtime and its wrapped HTTP/SSE handler.
 type Runtime struct {
-	wired        *goruntime.WiredRuntime
-	handler      http.Handler
-	packStageDir string
-	closeOnce    sync.Once
-	closeErr     error
+	wired     *goruntime.WiredRuntime
+	handler   http.Handler
+	closeOnce sync.Once
+	closeErr  error
 }
 
 // NewHandlerRoundTripper wraps an http.Handler as an in-memory http.RoundTripper requiring zero TCP sockets.
@@ -147,12 +143,12 @@ func (o Options) buildOptions() (goruntime.BuildOptions, error) {
 	return opts, err
 }
 
-// StartBundle embeds the trusted output of harnest compile with its own worker and pack declarations.
+// StartBundle embeds the trusted output of harnest compile with its own workers and rules.
 func StartBundle(ctx context.Context, dir string, options Options) (*Runtime, error) {
 	opts := normalizeOptions(options)
-	// A bundle already owns its registry and pack policy. Never silently replace either.
-	if len(opts.Packs) > 0 || opts.Registry != nil {
-		return nil, errors.New("compile packs and registrations into the bundle")
+	// A bundle already owns its registry. Never silently replace it.
+	if opts.Registry != nil {
+		return nil, errors.New("compile registrations into the bundle")
 	}
 	build, err := opts.buildOptions()
 	if err != nil {
@@ -183,12 +179,7 @@ func Start(ctx context.Context, root any, opts Options) (*Runtime, error) {
 	}
 	norm := normalizeOptions(opts)
 	build, err := norm.buildOptions()
-	// Validate the workspace before creating workers or staging packs.
-	if err != nil {
-		return nil, err
-	}
-	composed, artifactDir, packStageDir, err := prepareEmbeddedPacks(norm)
-	// Fail fast on invalid or conflicting governance packs before starting user resources.
+	// Validate the workspace before creating workers.
 	if err != nil {
 		return nil, err
 	}
@@ -213,55 +204,21 @@ func Start(ctx context.Context, root any, opts Options) (*Runtime, error) {
 	}
 	wired, err := goappbridge.BuildInProcessApp(
 		ctx,
-		artifactDir,
+		norm.BaseDir,
 		starter,
 		func(doc *agentir.Document, caps goappbridge.Capabilities) error {
 			customizeEmbeddedDoc(doc, caps, norm)
-			// Enforce composed Fused Packs non-relaxably ahead of agent tools, models, and hooks.
-			if composed != nil {
-				return governance.ApplyToDocument(ctx, doc, composed, artifactDir)
-			}
 			return nil
 		},
 		build,
 	)
-	// Abort cleanly and discard any temporary pack staging directory when runtime assembly fails.
 	if err != nil {
-		if packStageDir != "" {
-			_ = os.RemoveAll(packStageDir)
-		}
 		return nil, err
 	}
 	return &Runtime{
-		wired:        wired,
-		handler:      wrapEmbeddedHandler(wired.Handler, norm.RequestTimeout, norm.MaxBodyBytes),
-		packStageDir: packStageDir,
+		wired:   wired,
+		handler: wrapEmbeddedHandler(wired.Handler, norm.RequestTimeout, norm.MaxBodyBytes),
 	}, nil
-}
-
-// prepareEmbeddedPacks loads and composes configured packs and allocates a temp staging directory when needed.
-func prepareEmbeddedPacks(opts Options) (*governance.ComposedPolicy, string, string, error) {
-	// Skip pack loading and temp staging when no pack directories were requested.
-	if len(opts.Packs) == 0 {
-		return nil, opts.BaseDir, "", nil
-	}
-	loaded, err := governance.LoadPacks(opts.Packs)
-	if err != nil {
-		return nil, "", "", err
-	}
-	composed, err := governance.Compose(loaded)
-	if err != nil {
-		return nil, "", "", err
-	}
-	// Allocate an isolated temp directory when BaseDir is empty or pack hooks must be staged without polluting BaseDir.
-	if opts.BaseDir == "" || len(composed.Hooks) > 0 {
-		stageDir, err := os.MkdirTemp("", "harnest-embedded-pack-*")
-		if err != nil {
-			return nil, "", "", err
-		}
-		return composed, stageDir, stageDir, nil
-	}
-	return composed, opts.BaseDir, "", nil
 }
 
 // normalizeOptions fills safe defaults for unset concurrency, body size, and timeout limits.
@@ -438,11 +395,6 @@ func (r *Runtime) Close() error {
 	r.closeOnce.Do(func() {
 		if r.wired != nil {
 			r.closeErr = r.wired.Close()
-		}
-		// Remove temporary pack hook staging directory created by Start once the runtime has stopped.
-		if r.packStageDir != "" {
-			_ = os.RemoveAll(r.packStageDir)
-			r.packStageDir = ""
 		}
 	})
 	return r.closeErr

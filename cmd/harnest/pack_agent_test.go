@@ -300,7 +300,7 @@ func TestPackHasOneMeaning(t *testing.T) {
 		if found := command.Flags().Lookup("pack") != nil; found != (command.Name() == "init") {
 			t.Errorf("%s: --pack present = %v", command.Name(), found)
 		}
-		if command.Name() == "pack" || (!command.Hidden && command.Flags().Lookup("governance") != nil) {
+		if command.Name() == "pack" || command.Flags().Lookup("governance") != nil {
 			t.Errorf("%s offers the removed kind of pack", command.Name())
 		}
 	}

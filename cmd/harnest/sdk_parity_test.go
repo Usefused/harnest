@@ -134,7 +134,7 @@ func checkCompiledSDK(t *testing.T, lang, ext, src string) {
 	checkSDKCodec(t, ctx, out)
 }
 
-// addGovernedFixture packages a Python framework under a root of any language.
+// addGovernedFixture gives a root of any language a Python tool that uses a company's pack.
 func addGovernedFixture(t *testing.T, project, trace string) {
 	t.Setenv("HARNEST_PYTHON", parityPython(t))
 	cli := os.Getenv("HARNEST_CONTRACT_CLI")
@@ -142,7 +142,11 @@ func addGovernedFixture(t *testing.T, project, trace string) {
 	if cli == "" {
 		cli = buildTestHarnestCLI(t)
 	}
-	source := strings.NewReplacer("PARITY_TRACE", filepath.ToSlash(trace), "PARITY_BINARY", filepath.ToSlash(cli)).Replace(readParityFile(t, "governed.py"))
+	pack := filepath.Join(t.TempDir(), "acme")
+	if out, err := exec.Command(cli, "compile", filepath.Join("..", "..", "sdk", "python", "tests", "pack_fixture"), "--output", pack).CombinedOutput(); err != nil {
+		t.Fatalf("compile the company CLI: %v\n%s", err, out)
+	}
+	source := strings.NewReplacer("PARITY_TRACE", filepath.ToSlash(trace), "PARITY_PACK", filepath.ToSlash(pack)).Replace(readParityFile(t, "governed.py"))
 	writeE2EFile(t, filepath.Join(project, "tools", "governed.py"), source, 0644)
 }
 

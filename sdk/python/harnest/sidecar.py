@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import sys
+import threading
 import weakref
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -64,13 +65,34 @@ def _load_stamped_binary() -> str:
     return str(DEFAULT_BINARY or "").strip()
 
 
-def _normalize_packs(pack: str | os.PathLike[str] | list[str | os.PathLike[str]] | tuple[str | os.PathLike[str], ...] | None) -> list[str]:
-    """Normalize a single pack path or sequence of pack paths into a list of strings."""
-    if not pack:
-        return []
-    if isinstance(pack, (str, os.PathLike)):
-        return [os.fspath(pack)]
-    return [os.fspath(p) for p in pack if p]
+def resolve_company_cli(pack: str | os.PathLike[str]) -> str:
+    """Find a company CLI by its command name or path."""
+    name = os.fspath(pack).strip()
+    if not name:
+        raise ValueError("pack needs the name or path of your company CLI, such as pack=\"acme\"")
+    path = Path(name).expanduser()
+    if path.is_file():
+        return str(path.resolve())
+    found = shutil.which(name)
+    if found:
+        return found
+    raise FileNotFoundError(f"Could not find the company CLI {name!r}. Install it on PATH, or pass its path as pack=.")
+
+
+_background: tuple[int, asyncio.AbstractEventLoop] | None = None
+_background_lock = threading.Lock()
+
+
+def background_loop() -> asyncio.AbstractEventLoop:
+    """Return an event loop on its own thread, so that code of any thread or loop can use the same sidecar."""
+    global _background
+    with _background_lock:
+        # A forked server process inherits this variable, but not the thread behind it.
+        if _background is None or _background[0] != os.getpid():
+            loop = asyncio.new_event_loop()
+            threading.Thread(target=loop.run_forever, name="harnest-sidecar", daemon=True).start()
+            _background = (os.getpid(), loop)
+        return _background[1]
 
 
 def _cleanup_all_clients() -> None:
@@ -88,13 +110,11 @@ class SidecarClient:
     def __init__(
         self,
         *,
-        pack: str | os.PathLike[str] | list[str | os.PathLike[str]] | tuple[str | os.PathLike[str], ...] | None = None,
         binary: str | None = None,
         cwd: str | os.PathLike[str] | None = None,
         env: dict[str, str] | None = None,
         on_call: ReverseCallHandler | None = None,
     ) -> None:
-        self._packs = _normalize_packs(pack)
         self._explicit_binary = binary
         self._cwd = os.fspath(cwd) if cwd is not None else None
         self._env = dict(env) if env is not None else None
@@ -154,18 +174,16 @@ class SidecarClient:
         self._stderr_tail = []
 
     async def _spawn_process(self) -> None:
-        """Launch `<binary> sidecar [--governance ...]` with isolated pipes so user stdout never corrupts framing."""
+        """Launch `<binary> sidecar` with isolated pipes so user stdout never corrupts framing."""
         bin_path = resolve_sidecar_binary(self._explicit_binary)
         args = ["sidecar"]
-        for p in self._packs:
-            args.extend(["--governance", p])
         if self._cwd:
             args.extend(["--cwd", self._cwd])
         proc_env = dict(os.environ)
         # Merge caller env overrides onto the inherited process environment when specified.
         if self._env is not None:
             proc_env.update(self._env)
-        # Default HARNEST_PYTHON to this interpreter so Go pyunit pack hooks resolve the active venv's `unit` package.
+        # Default HARNEST_PYTHON to this interpreter so the pack's Python code finds the packages of this environment.
         if not str(proc_env.get("HARNEST_PYTHON") or "").strip() and sys.executable:
             proc_env["HARNEST_PYTHON"] = sys.executable
         self._proc = await asyncio.create_subprocess_exec(
@@ -204,7 +222,7 @@ class SidecarClient:
             self._event_handlers.pop(req_id, None)
 
     async def hello(self) -> dict[str, Any]:
-        """Handshake with the sidecar and fetch active Pack metadata and Pack-provided tool schemas."""
+        """Handshake with the sidecar. A company CLI also describes its pack."""
         out = await self.request("sidecar.hello")
         return out if isinstance(out, dict) else {}
 

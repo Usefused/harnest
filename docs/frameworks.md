@@ -1,30 +1,22 @@
-# Framework governance & embedded runtimes
+# ADK and LangGraph apps, and embedded agents
 
-Harnest provides two integration models alongside standalone folder agents:
+Harnest works with an app that you already have in two ways:
 
-1. **In-app governance** for Google ADK (`harnest.adk`), LangGraph
-   (`harnest.langgraph`), and unified `harnest.govern` / `harnest.Runtime`
-   Python applications — keep your own runner, event loop, checkpointer, and
-   dependencies.
-2. **Embedded `Runtime`** in Go (`harnest.dev/harnest/embedded`, in-process),
-   Node/TypeScript (`@harnest/unit`), and Python (`harnest`) — run the native
-   Harnest Loop inside your host process while keeping tools, tasks, crons, and
-   hooks as live in-memory closures.
+1. **Your company's pack in an ADK or LangGraph app.** The app keeps its own
+   runner, model, checkpointer and tools, and gets everything that the original
+   agent of the pack contains.
+2. **A Harnest agent inside your program.** `Runtime` in Python and
+   Node/TypeScript, and `embedded` in Go, run the Harnest Loop in your process
+   while your tools, tasks, schedules and hooks stay ordinary functions.
 
-Node/TypeScript and Python integrations communicate over `SidecarProtocol v1`
-(`harnest sidecar`), while Go hosts run directly in-process.
-
-Both SDKs install 100% offline from the `harnest` binary, which stamps its own
-executable path into `_sidecar_binary.py` / `_sidecar_binary.js` so users never
-invoke `harnest sidecar` manually:
+Install the SDKs from the `harnest` command, without network access:
 
 ```bash
 harnest sdk install python          # installs unit + harnest + PEP 376 dist-info
 harnest sdk install node            # installs @harnest/unit + @harnest/sdk
 ```
 
-To vendor pure-source copies instead of installing into a virtualenv or
-`node_modules`:
+To keep a copy in your repository instead:
 
 ```bash
 harnest sdk export python --output ./vendor/harnest-sdk
@@ -33,131 +25,123 @@ harnest sdk export node --output ./vendor/harnest-unit
 
 ---
 
-## Unified `govern()` and `Runtime()` in Python
+## Add your company's pack
 
-Top-level `harnest.govern(target, pack=...)` and `harnest.Runtime(target, pack=...)`
-share the exact same governance code path (without eagerly importing optional
-framework packages until a matching target object is passed). Passing an
-existing Google ADK `App`/`Runner`/`BaseAgent` or LangGraph
-`StateGraph`/`CompiledStateGraph` delegates directly to `harnest.adk.govern` or
-`harnest.langgraph.govern` — strictly to govern existing apps, never to author
-new agents using ADK or LangGraph as the loop.
+Your company builds one agent and compiles it to a company CLI, such as `acme`
+(see [codebase/packs.md](codebase/packs.md)). One line adds that agent to an ADK
+or LangGraph app:
 
 ```python
-from harnest import Runtime, govern
+from harnest import govern
 
-# Option 1: attach governance in place and keep calling your own Runner/graph
-govern(app_or_graph, pack="./company-pack")
-
-# Option 2: unified Runtime wrapper exposing .framework, .governed, .core, .run()
-async with Runtime(app_or_graph, pack="./company-pack") as rt:
-    result = await rt.run("Check order 42")
-    print(result.text)
+govern(app, pack="acme")
 ```
 
-## Company `pack.py` plugins and required `packages`
+`pack` is the CLI's name on `PATH`, or its path. The app then has the original's:
 
-Python platform teams can place an optional `pack.py` beside `pack.yaml`
-([sdk/python/harnest/pack.py](../sdk/python/harnest/pack.py)) exporting a
-`GovernancePack` (alias `Pack`) to attach in-process ADK/LangGraph governance
-and verify required Python packages:
+- **instructions**, placed before your own,
+- **tools**, including MCP tools, subagents and skills,
+- **rules**, which are `spec.rules` in the original's `config.yaml`,
+- **hooks**, which are the original's `lifecycle/` files.
 
-```python
-from harnest import GovernancePack
+Nothing is copied into your code. `govern()` starts `acme sidecar`, which runs
+the original's tools and hooks in its own process, and stops with an error when
+that fails. It also stops when your app has a tool with the same name as one of
+the pack.
 
-pack = GovernancePack(packages=["pydantic>=2.0"])
+The rules and hooks apply to your own tools and models as well:
 
-@pack.adk_plugin
-def corp_adk_plugin(ctx):
-    return CorpAuditPlugin(pack_name=ctx.pack_name)
+- A blocked tool never runs. With `onDeny: end_run` the run stops with
+  `PolicyDeniedError`. Otherwise the model reads the refusal.
+- A tool that needs approval waits. Pass `approval_handler` to decide in your
+  code, or let the framework ask: ADK's tool confirmation, or LangGraph's
+  `interrupt()` in a graph with a checkpointer. Without either, the run raises
+  `ApprovalRequiredError`.
+- When a hook changes answers, nothing is streamed before the hook has seen the
+  whole answer.
 
-@pack.langgraph_callbacks
-def corp_lg_callback(ctx):
-    return CorpCallbackHandler()
+The machine that runs the app needs the `acme` file for its platform. The
+original's Python tools use the app's Python, and `govern()` names the packages
+from the original's `pyproject.toml` that are missing. Settings that the
+original needs, such as API keys, come from the environment of the app.
+Local databases of the original are created in `.harnest/` of the app's working
+directory.
 
-@pack.langgraph_middleware
-def corp_lg_middleware(ctx, graph):
-    return graph
-```
-
-- **Plugin ordering:** ADK packs pin `[HarnestPlugin, *pack_adk_plugins, *user_plugins]`
-  ahead of user plugins (including future `register_plugin()` calls).
-- **Package verification:** `packages:` entries from `pack.yaml` and `pack.py`
-  (PEP 508 requirements, local `.whl` files, or package directories) are checked
-  via `importlib.metadata` — missing or incompatible packages raise
-  `PolicyDeniedError` under `strict` mode (default) or log under `warn`.
-
----
-
-## In-app Google ADK governance (`harnest.adk`)
-
-Implemented in [sdk/python/harnest/adk.py](../sdk/python/harnest/adk.py). Core
-`harnest` stays zero-dependency; `google-adk` and `google-genai` are imported
-lazily only when `harnest.adk` is imported and called.
+### Google ADK
 
 ```python
 from google.adk.apps import App
 from google.adk.runners import Runner
-from harnest.adk import govern
+from harnest import govern
 
-governed_app = govern(app, pack="./company-pack")
-runner = Runner(app=governed_app, session_service=session_service)
+app = govern(App(name="sales", root_agent=sales_agent), pack="acme")
+runner = Runner(app=app, session_service=session_service)
 ```
 
-- `govern(target, pack=...)` accepts an ADK `App`, `Runner`, or
-  `BaseAgent`/`LlmAgent`.
-- Pins `HarnestPlugin` at `plugins[0]` so Fused governance executes ahead of
-  any user-registered ADK plugins.
-- Enforces `policy.before_invoke`, `policy.after_invoke`,
-  `policy.before_model`, `policy.after_model`, `policy.before_tool`, and
-  `policy.after_tool` over `SidecarProtocol v1`.
-- Applies `model_override`, `hide_tools` (removing `FunctionDeclaration`
-  entries from `config.tools` while keeping `tools_dict` intact so hallucinated
-  calls still hit `before_tool` for structured denial), and `system_directives`
-  returned by `policy.before_model`.
-- Recovers `ApprovalRequiredError` and `PolicyDeniedError` through ADK
-  `PluginManager` `RuntimeError` cause chains (via both instance and idempotent
-  class-level `Runner.run_async` unwrapping).
-- Delegates `require_approval` to ADK's native `ToolContext.request_confirmation`
-  pause/resume flow when no in-process `approval_handler` is configured.
-- Supports optional `approval_handler` callbacks and Pack-contributed tools via
-  `pack.tool_call`.
+`govern()` accepts an `App`, a `Runner` or an agent, and returns an `App` for an
+agent. The root agent must be an `LlmAgent`. It gets the instructions and tools,
+while rules and hooks apply to every agent below it too.
 
----
-
-## In-app LangGraph governance (`harnest.langgraph`)
-
-Implemented in
-[sdk/python/harnest/langgraph.py](../sdk/python/harnest/langgraph.py). Optional
-`langgraph` and `langchain-core` dependencies are imported lazily.
+### LangGraph
 
 ```python
-from harnest.langgraph import govern
+from harnest import govern
 
-# Option 1: govern an uncompiled StateGraph before compiling
-graph = govern(builder, pack="./company-pack").compile(checkpointer=checkpointer)
-
-# Option 2: govern an already-compiled graph
-graph = govern(compiled_graph, pack="./company-pack")
+graph = govern(compiled_graph, pack="acme")
+# or, before you compile it
+graph = govern(builder, pack="acme").compile(checkpointer=checkpointer)
 ```
 
-- Walks `ToolNode` nodes and wraps each tool's `ainvoke` idempotently (unwrapping
-  `ToolCall` envelopes and returning `ToolMessage` denials) so Pack rules
-  enforce allow/deny/approval, rewrite `modified_args`, and redact or replace
-  outputs via `rewritten_result`.
-- Instruments reachable `BaseChatModel._agenerate` instances so `model_override`,
-  `hide_tools`, `system_directives`, and `after_model` text rewrites apply on
-  the wire without double-firing callbacks.
-- Injects a LangChain `AsyncCallbackHandler` enforcing `policy.before_model` /
-  `policy.after_model` (including token usage accounting) and non-`ToolNode`
-  tool calls.
-- When a tool hits `require_approval` inside a checkpointed LangGraph run,
-  calls `langgraph.types.interrupt({"tool", "args", "prompt", "call_id"})` so
-  standard LangGraph resume flows handle approval natively. Outside a
-  checkpointed runnable context, raises `ApprovalRequiredError`.
-- On denial, honors `on_deny`: `"end_run"` raises `PolicyDeniedError`, while
-  `"tell_model"` returns `{"error": ..., "denied_by_policy": True}` to the
-  model.
+The graph keeps its type, and every way to run it applies the pack: `invoke`,
+`stream`, `batch` and their asynchronous versions. The graph needs a `ToolNode`
+for the pack's tools. `ToolNode([])` is enough when the agent has no tools of
+its own. A model call gets the instructions and tools when it offers a tool that
+a `ToolNode` of the graph runs. Rules and hooks apply to every LangChain model
+and tool that the graph uses, also inside your node functions.
+
+### Run one turn
+
+`Runtime` wraps the app and gives both frameworks the same `run()`:
+
+```python
+from harnest import Runtime
+
+async with Runtime(app_or_graph, pack="acme") as runtime:
+    result = await runtime.run("Check order 42", session_id="s1", user_id="ada")
+    print(result.text)
+```
+
+Inside a Python tool of a Harnest agent, `run_governed(ctx, make_app, prompt,
+pack="acme")` does the same with the session and user of that agent.
+
+### Other frameworks
+
+`GovernanceCore` is the client behind both adapters. Report each step of your
+own loop to it:
+
+```python
+from harnest import GovernanceCore
+from harnest.governance import Turn
+
+core, turn = GovernanceCore("acme"), Turn(session_id="s1", user_id="ada")
+result = await core.before_tool("refund_order", args, turn)
+if result is None:
+    result = await core.call_pack_tool("refund_order", args, turn)
+```
+
+### What the pack cannot do here
+
+- The app is your team's own program, so a team can remove the `govern()` line.
+  An agent made with `acme init` cannot lose the original.
+- A pack whose root is a workflow cannot be added, because only an agent has
+  instructions and tools.
+- Schedules of the original do not run in the app. Tools that the Harnest user
+  interface answers are left out, and a tool that pauses for a person while it
+  runs fails.
+- A hook that rewrites the whole conversation stops the run. Changing the user's
+  message, a tool's arguments or result, or the answer works.
+- Calls that bypass the framework, such as a provider's own client library, are
+  not seen. ADK live sessions and LangChain text-completion models are refused.
 
 ---
 
@@ -165,8 +149,10 @@ graph = govern(compiled_graph, pack="./company-pack")
 
 Embedded `Runtime` executes the pure-Go `goruntime` turn loop inside
 `harnest sidecar` while keeping your host app's tool, task, cron, and hook
-closures live in memory via reverse `unit.invoke` RPCs. Passing `pack` is
-optional.
+closures live in memory via reverse `unit.invoke` RPCs. An agent that is made from
+your company's pack is embedded as a compiled folder instead: create it with
+`acme init`, compile it, and open it with `Runtime.from_bundle(...)` in Python,
+`Runtime.fromBundle(...)` in Node or `embedded.StartBundle(...)` in Go.
 
 ### Node / TypeScript (`@harnest/unit`)
 
@@ -189,7 +175,7 @@ const support = agent({
   tools: [lookupOrder],
 });
 
-const rt = await Runtime.start(support, { pack: "./company-pack" });
+const rt = await Runtime.start(support);
 try {
   const res = await rt.run("Where is order ord_42?");
   console.log(res.text);
@@ -202,7 +188,7 @@ try {
 }
 ```
 
-Supports `Runtime.start(app, { pack })`, `rt.run(input, options)`,
+Supports `Runtime.start(app)`, `rt.run(input, options)`,
 `rt.stream(input, options)` (yields live events followed by `turn.done`),
 `rt.resume(continuationId, options)`, `rt.close()`, and `await using` via
 `Symbol.asyncDispose`.
@@ -225,7 +211,7 @@ root = Agent(
     tools=[lookup_order],
 )
 
-async with Runtime(root, pack="./company-pack") as rt:
+async with Runtime(root) as rt:
     result = await rt.run("Where is order ord_42?")
     print(result.text)
 ```
@@ -245,7 +231,6 @@ reg := harnest.NewRegistry()
 rt, err := embedded.Start(ctx, agent, embedded.Options{
 	Registry: reg,
 	Name:     "support",
-	Packs:    []string{"./company-pack"},
 })
 defer rt.Close()
 
@@ -253,25 +238,12 @@ res, err := rt.Run(ctx, embedded.RunRequest{SessionID: "s1", Input: "Check order
 // Or mount rt.Handler() / rt.RoundTripper() directly with zero TCP sockets.
 ```
 
-Supports `Options.Packs` (non-relaxable governance applied before startup),
-`rt.Run`, `rt.Resume`, `rt.Handler()`, `rt.RoundTripper()`, `rt.ToolNames()`,
+Supports `rt.Run`, `rt.Resume`, `rt.Handler()`, `rt.RoundTripper()`, `rt.ToolNames()`,
 and idempotent `rt.Close()`.
 
 ---
 
 ## Sidecar wire contract
 
-Both in-app governance and embedded `Runtime` share
-`SidecarProtocol v1` ([../sdk/sidecar-protocol/PROTOCOL.md](../sdk/sidecar-protocol/PROTOCOL.md)):
-
-- `sidecar.hello` initializes composed Packs and returns `pack_tools` plus
-  `pack_details` (`dir`, `packages`, `has_pack_py`, `enforcement`, `wheels_dir`).
-- `policy.{before_invoke,after_invoke,before_model,after_model,before_tool,after_tool}`
-  evaluate declarative `pack.yaml` rules plus polyglot Pack hooks.
-- `pack.tool_call` executes Pack-contributed tools.
-- `loop.{init,run,resume,cancel,host_call}` drive the embedded Go turn loop with
-  live stream events, host-helper calls, and bidirectional
-  `unit.invoke`/`unit.resume` reverse calls.
-
-See [codebase/packs.md](codebase/packs.md) for Pack governance schema and
-non-relaxable composition rules.
+The SDKs talk to `harnest sidecar` or `acme sidecar` with
+[SidecarProtocol v1](../sdk/sidecar-protocol/PROTOCOL.md).

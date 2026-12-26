@@ -31,127 +31,43 @@ The screens are a starting point, not a rule: a team can also open its agent wit
 
 **Limits.** TypeScript files of the original are still bundled by the team, which needs Node and esbuild. For a dependency that both sides use, the original's Go version wins, while npm and Python packages come from the team's own lists.
 
-## `pack.yaml` folders
+## Rules
 
-A folder with a `pack.yaml` is not a pack in the sense above, although code and wire formats still use the name. It holds rules for ADK and LangGraph apps, which cannot be made from a pack. The CLI commands that build agents do not read it. Python code passes the folder with `harnest.govern(app, pack="./company-rules")`. `Runtime(..., pack=...)` in the SDKs and `embedded.Options.Packs` in Go accept it for embedded Harnest agents too.
+`spec.rules` in `config.yaml` limits the tools and models that an agent may use. Any agent can have rules. In a pack they also apply to every agent and app that uses it.
 
 ```yaml
-apiVersion: harnest.dev/pack/v1
-name: acme-guard
-version: 1.0.0
-title: Acme Agent Guard
-description: Rules for every agent that the company runs.
-packages:
-  - pydantic>=2.0
-  - wheels/acme_guard-1.0.0-py3-none-any.whl
-governance:
-  enforcement: strict        # strict | warn (defaults to strict when governance is set)
-  auth:
-    mode: jwt                # optional non-anonymous auth floor
-  tools:
-    allow: []                # optional allowlist
-    deny:
-      - delete_production_db
-      - tools: ["wipe_ledger"]
-        message: "Ledger wipe is permanently blocked."
-        onDeny: end_run      # tell_model | end_run
-    requireApproval:
-      - tools: ["refund_*"]
-        message: "Approve customer refund before execution"
-        onDeny: tell_model   # tell_model | end_run
-  models:
-    allowedProviders: ["openai", "anthropic"]
-    allowedModels: ["openai/gpt-4o", "anthropic/claude-sonnet-4-5"]
-    tokenPolicy:
-      maxInputTokens: 64000
-  data:
-    protectedStatePrefixes: ["tenant_", "billing_"]
-  observability:
-    requireTelemetry: true
-    requireTLS: true
-    disallowRemoteWithoutAuth: true
-  hooks:
-    before_tool:
-      - id: audit_tool
-        kind: python         # go | wasm | python | process
-        path: hooks/audit_tool.py
-        order: -1000
+spec:
+  rules:
+    tools:
+      allow: []                 # optional: only these tools
+      deny:
+        - wipe_*
+        - tools: [close_account]
+          message: Only support leads may close an account.
+          onDeny: end_run       # or tell_model, the default
+      requireApproval:
+        - tools: ["pay_*"]
+          message: Pay this invoice?
+    models:
+      allowedProviders: [openai, anthropic]
+      allowedModels: ["gpt-*", "claude-*"]
+      tokenBudget:              # for one run
+        maxTotalTokens: 200000
 ```
 
-Fields correspond directly to `governance.PackManifest` and
-`governance.GovernanceSpec` in [schema.go](../../internal/governance/schema.go)
-and `agentir.ToolGovernanceSpec` / `agentir.ModelGovernanceSpec` in
-[governance_types.go](../../internal/agentir/governance_types.go). `tools.deny`
-accepts mixed plain glob strings (defaulting to `tell_model`) and rule objects
-(`tools`/`tool`, `message`, `onDeny`), plus `denyRules:`.
+Rules only restrict: a denied tool stays blocked when it is also allowed. [rules.go](../../internal/agentir/rules.go) defines them, [validate_rules.go](../../internal/agentir/validate_rules.go) checks them, and `checkModelRules` stops the build when the agent's own model is not allowed. `rules.Evaluator` ([internal/rules/](../../internal/rules/rules.go)) runs ahead of all hooks, so no hook can allow what a rule blocks. A team can add rules in an agent made from a pack where the original has none.
 
-The folder can also contain:
+## ADK and LangGraph apps
 
-- `pack.py` — optional trusted Python module exporting a `GovernancePack`
-  (alias `Pack`) from [sdk/python/harnest/pack.py](../../sdk/python/harnest/pack.py)
-  for Python ADK and LangGraph in-process governance:
-  - `@pack.adk_plugin` / `add_adk_plugin` — attaches ADK `BasePlugin`s pinned
-    immediately behind `HarnestPlugin`.
-  - `@pack.langgraph_callbacks` / `add_langgraph_callback` — injects LangChain
-    callback handlers ahead of user callbacks.
-  - `@pack.langgraph_middleware` / `add_langgraph_middleware` — wraps or mutates
-    compiled LangGraph graphs.
-  - `require_package(...)` — merges required PEP 508 specs or local `.whl` /
-    directory paths verified at runtime (`strict` raises `PolicyDeniedError`,
-    `warn` logs).
-- `hooks/` — polyglot pack-owned lifecycle hooks (`go`, `wasm`, `python`, or
-  generic `process` executable) executed ahead of agent hooks
-  (`DefaultPackHookOrder = -1000`). Valid phases cover every canonical runtime
-  hook phase (`authenticate`, `before_invoke`, `after_invoke`, `before_model`,
-  `after_model`, `before_tool`, `after_tool`, HTTP/MCP/session/feedback phases,
-  and `online_eval`).
-- `tools/` — Pack-contributed tools exposed to embedded agents and over
-  `SidecarProtocol v1` (`pack_tools` in `sidecar.hello`, callable via
-  `pack.tool_call`).
-- `wheels/` — Python `.whl` files that `packages:` refers to, advertised via `pack_details[].wheels_dir`.
+An app that runs its own turns cannot be made from a pack, so the company CLI lends it the original ([../frameworks.md](../frameworks.md) shows the use):
 
-## Non-relaxable composition (`internal/governance`)
+1. `govern(app, pack="acme")` starts `acme sidecar`. `sidecarPack` ([sidecar.go](../../cmd/harnest/sidecar.go)) builds the original as `serve` does, in a temporary folder, with the Go program from the CLI and without the original's schedules. Databases with a relative path are placed in the app's working directory.
+2. `Runtime.Guest()` ([guest.go](../../internal/goruntime/guest.go)) is the root agent without its turn loop: instructions with the skill index, tool schemas, and `CallTool`. Subagents and skills are tools here, as in the Loop.
+3. [internal/sidecar/pack.go](../../internal/sidecar/pack.go) answers `sidecar.hello` with that content. For each step that the app reports (`policy.*`) it runs the same hook chain as a Harnest agent, with the same payload. A tool that declares its own approval is reported as `require_approval`.
+4. `GovernanceCore` ([governance.py](../../sdk/python/harnest/governance.py)) is the Python client. Its connection lives on a background event loop, so synchronous and asynchronous code of any thread can share it. `run_blocking` finishes the same coroutines for synchronous callers.
+5. [adk.py](../../sdk/python/harnest/adk.py) is an ADK plugin that runs first, and adds the tools to the root agent. [langgraph.py](../../sdk/python/harnest/langgraph.py) gives the graph object a subclass whose `stream` and `astream` mark the current run. Wrappers around LangChain's `BaseTool.run` and `BaseChatModel._generate_with_cache` act only while such a run is active, so models and tools are found wherever a node creates them.
 
-Multiple packs compose deterministically in order via `governance.Compose`
-([compose.go](../../internal/governance/compose.go)):
-
-- **Enforcement:** `strict` always overrides `warn`.
-- **Auth:** incompatible non-anonymous auth modes fail closed; `requirePQ` ORs
-  to stricter; `requiredClaims` unions.
-- **Tools:** `deny` overrides `requireApproval`, which overrides `allow`.
-  Later packs cannot remove a deny or approval rule introduced by an earlier
-  pack. Model, provider and tool names must match an alternative
-  from every contributing allowlist, including groups of glob patterns.
-- **Models** use the same allowlist checks at compile time and runtime.
-  Compile-time validation (`applyModelsFloor` in
-  [apply.go](../../internal/governance/apply.go)) fails closed when a native
-  model violates pack allowlists.
-- **Output policy:** stricter suppression flags win across composed packs.
-- **Data & observability:** `protectedStatePrefixes` union, runtime permissions
-  intersect, and `requireTelemetry` / `requireTLS` /
-  `disallowRemoteWithoutAuth` act as non-relaxable floors.
-- **Hooks:** pack hooks are staged into `_harnest_pack_hooks` and appended in
-  deterministic pack order ahead of agent-level hooks.
-
-## Where the rules apply
-
-1. **Sidecar (`harnest sidecar`):** `internal/sidecar/policy.go` loads and
-   composes the folders that an SDK passes with `--governance`, an option of this
-   hidden command only, and enforces them on:
-   - `policy.before_invoke`, `policy.after_invoke`
-   - `policy.before_model`, `policy.after_model`
-   - `policy.before_tool`, `policy.after_tool` (including `modified_args` and
-     `rewritten_result`)
-   - `pack.tool_call` (for Pack-contributed tools)
-   - `sidecar.hello` returns `pack_details` (`dir`, `packages`, `has_pack_py`,
-     `enforcement`, `wheels_dir`) so Python code can load `pack.py`
-     and check required packages.
-   - `loop.init` / `loop.run` / `loop.resume` / `loop.host_call` for embedded
-     `Runtime` apps (including reverse `unit.resume` calls).
-2. **In-app ADK & LangGraph governance:** unified `harnest.Runtime(target, pack=...)`,
-   `harnest.govern`, `harnest.adk.govern`, and `harnest.langgraph.govern` share
-   one governance path invoking the same `policy.*` RPCs over `SidecarProtocol v1`.
-3. **Embedded Go apps:** `embedded.Start` applies `Options.Packs` with `governance.ApplyToDocument`.
+The company CLI refuses `loop.*` requests, because an embedded agent would run there without the pack.
 
 ## Where to change it
 
@@ -163,7 +79,7 @@ Multiple packs compose deterministically in order via `governance.Compose`
 | What `studio.yaml` can contain | [internal/studio/setup.go](../../internal/studio/setup.go) | `internal/studio/setup_test.go` |
 | What a team may add to an original, and the lock | [internal/packagent/](../../internal/packagent/compose.go) | `internal/packagent/packagent_test.go` |
 | Writing and reading the CLI's payload | [internal/packbinary/](../../internal/packbinary/binary.go) | `internal/packbinary/binary_test.go` |
-| `pack.yaml` rules | [internal/governance/schema.go](../../internal/governance/schema.go), [load.go](../../internal/governance/load.go) | `internal/governance/governance_test.go` |
-| How rules combine and apply | [compose.go](../../internal/governance/compose.go), [apply.go](../../internal/governance/apply.go), [evaluator.go](../../internal/governance/evaluator.go) | `internal/governance/governance_test.go` |
-| Python `pack.py` plugins & package checks | [sdk/python/harnest/pack.py](../../sdk/python/harnest/pack.py) | `sdk/python/tests/test_sidecar_and_govern.py` |
-| Sidecar enforcement | [internal/sidecar/policy.go](../../internal/sidecar/policy.go), [internal/sidecar/embedded_loop.go](../../internal/sidecar/embedded_loop.go) | `internal/sidecar/server_test.go` |
+| What `spec.rules` can contain | [internal/agentir/rules.go](../../internal/agentir/rules.go), [schemas/config.schema.json](../../schemas/config.schema.json) | `cmd/harnest/rules_test.go` |
+| How rules decide | [internal/rules/](../../internal/rules/rules.go) | `internal/rules/rules_test.go` |
+| What apps get from the original | [internal/goruntime/loop/guest.go](../../internal/goruntime/loop/guest.go), [internal/sidecar/pack.go](../../internal/sidecar/pack.go) | `internal/sidecar/pack_test.go`, `cmd/harnest/pack_agent_apps_test.go` |
+| ADK and LangGraph adapters | [sdk/python/harnest/adk.py](../../sdk/python/harnest/adk.py), [langgraph.py](../../sdk/python/harnest/langgraph.py) | `sdk/python/tests/test_pack_adk.py`, `test_pack_langgraph.py` |

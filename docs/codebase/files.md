@@ -59,7 +59,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`root.go`](../../cmd/harnest/root.go): Builds the root `harnest` command, registers every subcommand, and holds shared process settings.
 - [`run.go`](../../cmd/harnest/run.go): `harnest run`: sends one message to a native Harnest agent and prints the reply.
 - [`sdk.go`](../../cmd/harnest/sdk.go): Implements `harnest sdk install|export` for 100% offline installation of pure-source Python and Node SDKs.
-- [`sidecar.go`](../../cmd/harnest/sidecar.go): Implements `harnest sidecar`: headless bidirectional SidecarProtocol v1 NDJSON server for governance and embedded loops.
+- [`sidecar.go`](../../cmd/harnest/sidecar.go): Implements `harnest sidecar`: the stdio server behind the SDKs' embedded agents and, in a company CLI, behind ADK and LangGraph apps.
 - [`skills.go`](../../cmd/harnest/skills.go): `harnest skills`: shows or installs the embedded Harnest guidance for coding agents and manages learned skills.
 - [`studio_launcher.go`](../../cmd/harnest/studio_launcher.go): `harnest studio`: starts the native Go Harnest Studio server on loopback.
 - [`units.go`](../../cmd/harnest/units.go): `harnest units`: extracts embedded Go, Node, and Python unit SDKs into .harnest/sdk.
@@ -146,13 +146,13 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`discover.go`](../../internal/agentir/discover.go): Package agentir provides standard folder auto-discovery for Harnest by Fused native bundles.
 - [`extensions.go`](../../internal/agentir/extensions.go): Package agentir discovers, validates, topologically orders, and merges extensions/<name>/extension.yaml packages.
 - [`features.go`](../../internal/agentir/features.go): Defines the IR shape of lifecycle features: the steps they run and the models they use.
-- [`governance_types.go`](../../internal/agentir/governance_types.go): Package agentir defines compiled pack governance IR types shared across compilation and runtime.
 - [`models_gen.go`](../../internal/agentir/models_gen.go): Package agentir generates Go structs, Python model types and TypeScript interfaces from IR JSON Schema dataModels.
 - [`models_python.go`](../../internal/agentir/models_python.go): Generates deterministic Python types for the same data models as the Go and TypeScript SDKs.
 - [`retired_hooks.go`](../../internal/agentir/retired_hooks.go): Finds hook files left in the retired hooks/ folder so projects move them to lifecycle/ instead of losing them silently.
+- [`rules.go`](../../internal/agentir/rules.go): Defines the rules that an agent's config.yaml sets under spec.rules: which tools and models may be used.
 - [`types.go`](../../internal/agentir/types.go): Package agentir defines the canonical Harnest agent-ir schema types, loader, and validator.
 - [`validate.go`](../../internal/agentir/validate.go): Package agentir provides deep semantic and cross-reference validation for compiled agent-ir documents.
-- [`validate_governance.go`](../../internal/agentir/validate_governance.go): Package agentir validates compiled pack governance policies and runtime hook references.
+- [`validate_rules.go`](../../internal/agentir/validate_rules.go): Checks the rules in a compiled agent and the hooks that run around every turn.
 
 ### internal/agentlauncher/
 
@@ -194,6 +194,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`dynamic_task.go`](../../internal/goruntime/dynamic_task.go): Package goruntime binds dynamic task handles to validated Unit handlers and live sessions.
 - [`embedded_server.go`](../../internal/goruntime/embedded_server.go): Owns the optional HTTP listener and direct turn streams for embedded agents.
 - [`extensions.go`](../../internal/goruntime/extensions.go): Package goruntime manages extension dependency ordering, lifecycle hooks, and capability enforcement for Harnest by Fused.
+- [`guest.go`](../../internal/goruntime/guest.go): Opens the root agent for an app that runs its own turns, such as an ADK or LangGraph app.
 - [`lifecycle_features.go`](../../internal/goruntime/lifecycle_features.go): Attaches the lifecycle features that the project declares to its agent and to the background scheduler.
 - [`lifecycle_improvement.go`](../../internal/goruntime/lifecycle_improvement.go): Connects the decision model and the features that learn from finished runs.
 - [`lifecycle_models.go`](../../internal/goruntime/lifecycle_models.go): Connects the small and decision models, which never share an address or a key with the agent's model.
@@ -209,10 +210,10 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`turn_operations.go`](../../internal/goruntime/turn_operations.go): Owns authenticated session leases and ephemeral programmatic child-agent handles.
 - [`wire.go`](../../internal/goruntime/wire.go): Package goruntime assembles the native Go runtime (store, MCP, skills, tools, loops, graphs, and HTTP server) from agent-ir.
 - [`wire_extended.go`](../../internal/goruntime/wire_extended.go): Package goruntime implements ExtendedUnitCallbacks on wiredCallbacks for Harnest by Fused unit runtimes.
-- [`wire_governance.go`](../../internal/goruntime/wire_governance.go): Package goruntime wires pack governance evaluation and native tool governance rules.
 - [`wire_mcp.go`](../../internal/goruntime/wire_mcp.go): Package goruntime links the MCP client, OpenAPI adapter, capability tools, and subscriptions when MCP is enabled.
 - [`wire_procunit.go`](../../internal/goruntime/wire_procunit.go): Package goruntime binds the optional process_unit executor to the native runtime.
 - [`wire_pyunit.go`](../../internal/goruntime/wire_pyunit.go): Package goruntime binds the optional python_unit executor to the native runtime.
+- [`wire_rules.go`](../../internal/goruntime/wire_rules.go): Applies the rules from config.yaml to the agent's tools and lifecycle.
 - [`wire_wasm_unit.go`](../../internal/goruntime/wire_wasm_unit.go): Package goruntime binds the optional wasm executor to the native runtime.
 
 ### internal/goruntime/assets/
@@ -383,6 +384,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 
 - [`agent.go`](../../internal/goruntime/loop/agent.go): Package loop implements the event-sourced native Harnest turn loop and guardrails.
 - [`context.go`](../../internal/goruntime/loop/context.go): Package loop implements the event-sourced native Harnest turn loop and guardrails.
+- [`guest.go`](../../internal/goruntime/loop/guest.go): Lends an agent's instructions and tools to an app that runs its own turns, such as an ADK or LangGraph app.
 - [`hooks.go`](../../internal/goruntime/loop/hooks.go): Package loop provides lifecycle hook dispatch, telemetry spans, permission/input guards, and effect application.
 - [`lifecycle.go`](../../internal/goruntime/loop/lifecycle.go): Connects memory, saved summaries and background work to the turn loop.
 - [`schema.go`](../../internal/goruntime/loop/schema.go): Package loop implements the event-sourced native Harnest turn loop and guardrails.
@@ -485,14 +487,6 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`store.go`](../../internal/goruntime/work/store.go): File store.go defines TaskStore and a JSON-file persistent backend so queued tasks, results, delayed timers, and dynamic crons survive restarts.
 - [`task_run.go`](../../internal/goruntime/work/task_run.go): Package work dispatches bound tasks for manual runs and scheduled ticks through the same workers.
 
-### internal/governance/
-
-- [`apply.go`](../../internal/governance/apply.go): Package governance applies composed pack governance rules and stages Go/WASM/Python/process pack hooks into IR.
-- [`compose.go`](../../internal/governance/compose.go): Package governance implements deterministic non-relaxable composition across ordered packs.
-- [`evaluator.go`](../../internal/governance/evaluator.go): Package governance evaluates declarative tool, model, token, and coverage rules at runtime.
-- [`load.go`](../../internal/governance/load.go): Package governance loads, validates, and hashes pack.yaml manifests and referenced hook assets.
-- [`schema.go`](../../internal/governance/schema.go): Package governance parses, composes, applies, and evaluates pure-Go Harnest pack governance policies.
-
 ### internal/nativefeatures/
 
 - [`defaults.go`](../../internal/nativefeatures/defaults.go): Package nativefeatures keeps all capabilities available to the CLI and unmodified source builds.
@@ -518,12 +512,17 @@ Start with [README.md](README.md) for how the pieces fit together.
 
 - [`pythonhost.go`](../../internal/pythonhost/pythonhost.go): Package pythonhost finds a Python interpreter that Harnest supports on the user's machine.
 
+### internal/rules/
+
+- [`rules.go`](../../internal/rules/rules.go): Package rules applies the tool, model and token rules from an agent's config.yaml while it runs.
+
 ### internal/sidecar/
 
 - [`embedded_loop.go`](../../internal/sidecar/embedded_loop.go): Package sidecar hosts embedded native Harnest Loop runtimes over SidecarProtocol v1 reverse unit.invoke RPCs.
 - [`mux.go`](../../internal/sidecar/mux.go): Package sidecar implements the bidirectional SidecarProtocol v1 NDJSON multiplexer.
-- [`policy.go`](../../internal/sidecar/policy.go): Package sidecar hosts the Fused governance Pack runtime and policy.* / pack.tool_call RPC dispatch.
-- [`protocol.go`](../../internal/sidecar/protocol.go): Package sidecar implements the bidirectional SidecarProtocol v1 NDJSON server for governance and embedded loops.
+- [`pack.go`](../../internal/sidecar/pack.go): Adds the original agent of a company CLI to an ADK or LangGraph app: its instructions, tools, rules and hooks.
+- [`protocol.go`](../../internal/sidecar/protocol.go): Package sidecar implements the bidirectional SidecarProtocol v1 NDJSON server for packs and embedded loops.
+- [`server.go`](../../internal/sidecar/server.go): Package sidecar runs embedded Harnest agents, and adds a company's pack to ADK and LangGraph apps, over stdin and stdout.
 
 ### internal/studio/
 
@@ -652,7 +651,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 
 ### sdk/python/harnest/
 
-- [`embed.go`](../../sdk/python/harnest/embed.go): Package harnestpy embeds the unified pure-source Fused Python SDK (Runtime, SidecarClient, lazy ADK/LangGraph governance).
+- [`embed.go`](../../sdk/python/harnest/embed.go): Package harnestpy embeds the unified pure-source Fused Python SDK (Runtime, SidecarClient and packs for ADK and LangGraph apps).
 
 ### sdk/python/unit/
 

@@ -12,12 +12,12 @@ test: schemas test-go test-sdk test-studio test-playground
 test-go: build
 	HARNEST_CONTRACT_CLI=$(CURDIR)/bin/harnest GOCACHE=$(GOCACHE) go test ./...
 
-test-sdk:
+test-sdk: build
 	cd sdk/go && GOCACHE=$(GOCACHE) go test ./...
 	cd sdk/node && node --test test/*.test.js
 	# Exercise this checkout's unit and runtime SDKs even when another harnest is installed.
 	PYTHONPATH="$(CURDIR)/sdk/python" $(PYTHON) -m unittest discover -s sdk/python/unit/tests -p 'test_*.py'
-	PYTHONPATH="$(CURDIR)/sdk/python" $(PYTHON) -m unittest discover -s sdk/python/tests -p 'test_*.py'
+	HARNEST_BINARY=$(CURDIR)/bin/harnest PYTHONPATH="$(CURDIR)/sdk/python" $(PYTHON) -m unittest discover -s sdk/python/tests -p 'test_*.py'
 
 test-studio:
 	node --test studio/tests/*.test.mjs

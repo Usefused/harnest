@@ -1,6 +1,6 @@
 ---
 name: harnest-authoring
-description: Build, modify, test, or review Harnest agents and source, including folders, Go and YAML authoring, polyglot units (Go, TypeScript, JavaScript, Python), embedded Runtime, ADK/LangGraph governance, MCP, skills, evals, compilation, running, and serving.
+description: Build, modify, test, or review Harnest agents and source, including folders, Go and YAML authoring, polyglot units (Go, TypeScript, JavaScript, Python), embedded Runtime, company packs in ADK/LangGraph apps, MCP, skills, evals, compilation, running, and serving.
 ---
 
 # Harnest authoring
@@ -14,11 +14,9 @@ Build agents on the pure-Go Harnest Loop engine. Never edit `.harnest/`.
   polyglot units in Go, TS/JS (`@harnest/unit`), stdlib-only Python (`unit`),
   or WASM; run `harnest units sync` after manifest changes.
 - **Embedded `Runtime`:** run `harnest sdk install node|python` offline, then
-  embed a native Harnest Loop with `Runtime.start(agent, { pack })` or
-  `Runtime(root, pack=...)`.
-- **In-app ADK / LangGraph governance:** run `harnest sdk install python`, keep
-  your own runner, and wrap with `harnest.adk.govern(...)` or
-  `harnest.langgraph.govern(...)`.
+  embed a native Harnest Loop with `Runtime.start(agent)` or `Runtime(root)`.
+- **Company pack in an ADK / LangGraph app:** run `harnest sdk install python`,
+  keep your own runner, and call `harnest.govern(app, pack="acme")`.
 
 ## Modify safely
 

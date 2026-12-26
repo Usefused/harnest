@@ -46,6 +46,9 @@ jobs:
       - name: Verify feature coverage and all six SDK paths
         run: make test-parity PYTHON=python3
 
+      - name: Install the frameworks for the pack tests
+        run: python3 -m pip install --disable-pip-version-check --quiet google-adk langgraph
+
       - name: Run repository quality gates
         env:
           HARNEST_REQUIRE_PARITY: "1"

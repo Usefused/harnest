@@ -181,7 +181,7 @@ func stream(ctx *harnest.Ctx, req harnest.ProviderRequest) (any, error) {
 	// Request a real tool once so failures in callbacks cannot pass the trace check.
 	if !probed.Swap(true) {
 		calls := []any{map[string]any{"id": "p", "name": "probe", "arguments": map[string]any{}}}
-		// Bundle fixtures additionally supply a governed Python framework unit.
+		// Bundle fixtures also have a Python tool that uses a company's pack.
 		if strings.Contains(fmt.Sprint(req.Input["tools"]), "governed") {
 			calls = append(calls, map[string]any{"id": "g", "name": "governed", "arguments": map[string]any{"prompt": "check"}})
 		}

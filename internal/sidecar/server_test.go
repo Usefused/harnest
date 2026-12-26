@@ -1,4 +1,4 @@
-// Tests SidecarProtocol v1 multiplexing, Pack governance RPCs, and embedded Loop execution with reverse unit.invoke calls.
+// Tests SidecarProtocol v1 multiplexing and embedded Loop execution with reverse unit.invoke calls.
 package sidecar
 
 import (
@@ -9,9 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -20,28 +17,8 @@ import (
 	"harnest.dev/harnest/internal/goruntime/contract"
 )
 
-// TestSidecarPolicyGovernanceRPCs verifies hello, before_tool, after_tool, before_model, and after_model against a Pack.
-func TestSidecarPolicyGovernanceRPCs(t *testing.T) {
-	packDir := writeTestGovernancePack(t)
-	cli := startInProcessSidecar(t, Config{CLIVersion: "test", PackDirs: []string{packDir}})
-	defer cli.close()
-
-	helloRaw, err := cli.request("sidecar.hello", nil)
-	if err != nil {
-		t.Fatalf("sidecar.hello failed: %v", err)
-	}
-	var hello HelloResult
-	if err := json.Unmarshal(helloRaw, &hello); err != nil || !hello.HasGovernance || len(hello.Packs) != 1 {
-		t.Fatalf("unexpected hello result: %s err=%v", string(helloRaw), err)
-	}
-
-	assertSidecarToolPolicies(t, cli)
-	assertSidecarModelPolicies(t, cli)
-}
-
-// TestSidecarEmbeddedLoopReverseUnitInvokeAndPackDeny verifies loop.init + loop.run with reverse tool/hook calls and Pack denial.
-func TestSidecarEmbeddedLoopReverseUnitInvokeAndPackDeny(t *testing.T) {
-	packDir := writeTestGovernancePack(t)
+// TestSidecarEmbeddedLoopReverseUnitInvoke verifies loop.init + loop.run with reverse tool and hook calls.
+func TestSidecarEmbeddedLoopReverseUnitInvoke(t *testing.T) {
 	var mu sync.Mutex
 	seenDirective := false
 	mockLLM := newSidecarMockLLM(t, func(body string) {
@@ -58,17 +35,11 @@ func TestSidecarEmbeddedLoopReverseUnitInvokeAndPackDeny(t *testing.T) {
 	t.Setenv("OPENAI_BASE_URL", mockLLM.URL)
 
 	counter, hookRan := 0, false
-	cli := startInProcessSidecar(t, Config{CLIVersion: "test", PackDirs: []string{packDir}})
+	cli := startInProcessSidecar(t, Config{CLIVersion: "test"})
 	cli.onCall = newEmbeddedUnitStub(&counter, &hookRan)
 	defer cli.close()
 
 	initEmbeddedTestLoop(t, cli)
-	var hello HelloResult
-	mustRequestJSON(t, cli, "sidecar.hello", "{}", &hello)
-	// Confirm embedded host-owned native_go tools are excluded from Pack tool discovery.
-	if len(hello.PackTools) != 0 {
-		t.Fatalf("expected no host tools in pack_tools, got %+v", hello.PackTools)
-	}
 	var events []EventFrame
 	runResRaw, err := cli.requestWithEvents("loop.run", json.RawMessage(`{"input":"run tool","session_id":"s1","stream":true}`), func(ev EventFrame) {
 		events = append(events, ev)
@@ -95,7 +66,7 @@ func newEmbeddedUnitStub(counter *int, hookRan *bool) func(ReverseCall) (Reverse
 	}
 }
 
-// initEmbeddedTestLoop initializes a test agent with inc_counter, forbidden delete_db, and before_model_hook.
+// initEmbeddedTestLoop initializes a test agent with inc_counter and before_model_hook.
 func initEmbeddedTestLoop(t *testing.T, cli *testSidecarClient) {
 	t.Helper()
 	appJSON := json.RawMessage(`{
@@ -103,12 +74,11 @@ func initEmbeddedTestLoop(t *testing.T, cli *testSidecarClient) {
 		"metadata": {"name": "embedded-test"},
 		"entrypoint": {"kind": "agent", "id": "main"},
 		"models": {"default": {"provider": "openai", "model": "gpt-4o", "apiStyle": "chat_completions", "baseUrlEnv": "OPENAI_BASE_URL", "apiKeyEnv": "OPENAI_API_KEY", "modelEnv": "OPENAI_MODEL"}},
-		"agents": {"main": {"name": "main", "model": "default", "instruction": {"inline": "Use tools."}, "tools": ["inc_counter", "delete_db"]}},
+		"agents": {"main": {"name": "main", "model": "default", "instruction": {"inline": "Use tools."}, "tools": ["inc_counter"]}},
 		"runtime": {"hooks": {"before_model": [{"unit": "before_model_hook", "order": 1}]}}
 	}`)
 	units := json.RawMessage(`[
 		{"name": "inc_counter", "kind": "tool", "description": "Increment counter", "input_schema": {"type": "object", "properties": {}}},
-		{"name": "delete_db", "kind": "tool", "description": "Forbidden delete", "input_schema": {"type": "object", "properties": {}}},
 		{"name": "before_model_hook", "kind": "hook", "description": "Inject directive"}
 	]`)
 	initParams := json.RawMessage(fmt.Sprintf(`{"app":%s,"units":%s}`, string(appJSON), string(units)))
@@ -117,7 +87,7 @@ func initEmbeddedTestLoop(t *testing.T, cli *testSidecarClient) {
 	}
 }
 
-// assertEmbeddedLoopOutcome verifies tool invocation, hook directive injection, live events, and Pack tool denial.
+// assertEmbeddedLoopOutcome verifies tool invocation, hook directive injection and live events.
 func assertEmbeddedLoopOutcome(
 	t *testing.T,
 	cli *testSidecarClient,
@@ -141,97 +111,12 @@ func assertEmbeddedLoopOutcome(
 	if len(events) == 0 {
 		t.Fatal("expected live streaming EventFrames during loop.run")
 	}
-	// Verify Pack denied delete_db inside the embedded loop.
-	if res, err := cli.request("pack.tool_call", json.RawMessage(`{"name":"delete_db"}`)); err == nil {
-		t.Fatalf("expected denied delete_db not to execute, got %s", string(res))
+	// The standard harnest has no pack, so it must never answer as if an app were checked.
+	for _, op := range []string{"pack.tool_call", "policy.before_tool"} {
+		if _, err := cli.request(op, nil); err == nil || !strings.Contains(err.Error(), "company CLI") {
+			t.Fatalf("%s without a pack: %v", op, err)
+		}
 	}
-}
-
-// assertSidecarToolPolicies checks allow, deny, require_approval, and Go hook arg/result rewriting.
-func assertSidecarToolPolicies(t *testing.T, cli *testSidecarClient) {
-	t.Helper()
-	var deny PolicyBeforeToolReply
-	mustRequestJSON(t, cli, "policy.before_tool", `{"tool":"delete_db","args":{"table":"users"}}`, &deny)
-	if deny.Decision != "deny" {
-		t.Fatalf("expected deny for delete_db, got %+v", deny)
-	}
-	var appr PolicyBeforeToolReply
-	mustRequestJSON(t, cli, "policy.before_tool", `{"tool":"pay_invoice","args":{"amount":100}}`, &appr)
-	if appr.Decision != "require_approval" {
-		t.Fatalf("expected require_approval for pay_invoice, got %+v", appr)
-	}
-	var allow PolicyBeforeToolReply
-	mustRequestJSON(t, cli, "policy.before_tool", `{"tool":"read_item","args":{"id":"1"}}`, &allow)
-	if allow.Decision != "allow" || allow.ModifiedArgs["injected"] != true {
-		t.Fatalf("expected allow with injected modified_args, got %+v", allow)
-	}
-	var after PolicyAfterToolReply
-	mustRequestJSON(t, cli, "policy.after_tool", `{"tool":"read_item","result":{"raw":"secret"}}`, &after)
-	if after.RewrittenResult != "REDACTED_BY_PACK" {
-		t.Fatalf("expected REDACTED_BY_PACK from after_tool hook, got %+v", after)
-	}
-}
-
-// assertSidecarModelPolicies checks model allowlist denial, hide_tools, model_override, and after_model rewrites.
-func assertSidecarModelPolicies(t *testing.T, cli *testSidecarClient) {
-	t.Helper()
-	var deny PolicyBeforeModelReply
-	mustRequestJSON(t, cli, "policy.before_model", `{"model":"forbidden-model"}`, &deny)
-	if deny.Decision != "deny" {
-		t.Fatalf("expected model deny for forbidden-model, got %+v", deny)
-	}
-	var allow PolicyBeforeModelReply
-	mustRequestJSON(t, cli, "policy.before_model", `{"model":"gpt-4o"}`, &allow)
-	if allow.Decision != "allow" || allow.ModelOverride != "gpt-4o-mini" {
-		t.Fatalf("expected allow with model_override=gpt-4o-mini, got %+v", allow)
-	}
-	var after PolicyAfterModelReply
-	mustRequestJSON(t, cli, "policy.after_model", `{"model":"gpt-4o","text":"draft"}`, &after)
-	if after.RewrittenOutput != "REWRITTEN_MODEL_TEXT" {
-		t.Fatalf("expected REWRITTEN_MODEL_TEXT, got %+v", after)
-	}
-}
-
-// writeTestGovernancePack builds one Go hook for all four phases before starting the RPC timer.
-func writeTestGovernancePack(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", filepath.Join(dir, "guard"), "testdata/guard.go")
-	// Report build failures directly and keep cold compiler startup outside the handshake deadline.
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build sidecar test hook: %v\n%s", err, out)
-	}
-	packYAML := `apiVersion: harnest.dev/pack/v1
-name: sidecar-test-pack
-version: 1.0.0
-governance:
-  tools:
-    deny: [delete_db]
-    requireApproval:
-      - tools: [pay_*]
-        message: "Approve payment?"
-  models:
-    allowedModels: [gpt-4o, gpt-4o-mini]
-  hooks:
-    before_tool:
-      - id: guard_bt
-        kind: go
-        path: guard
-    after_tool:
-      - id: guard_at
-        kind: go
-        path: guard
-    before_model:
-      - id: guard_bm
-        kind: go
-        path: guard
-    after_model:
-      - id: guard_am
-        kind: go
-        path: guard
-`
-	mustWriteSidecarFixture(t, filepath.Join(dir, "pack.yaml"), packYAML)
-	return dir
 }
 
 // newSidecarMockLLM starts an offline OpenAI-compatible SSE server that calls inc_counter once and replies with count.
@@ -483,46 +368,5 @@ func callReqForSidecarTest(callID string) contract.ToolCallRequest {
 		SessionID:    "hs1",
 		Name:         "ask_human",
 		Input:        map[string]any{},
-	}
-}
-
-// TestSidecarHelloReturnsPackDetails verifies pack_details advertises dir, packages, has_pack_py, enforcement, and wheels_dir.
-func TestSidecarHelloReturnsPackDetails(t *testing.T) {
-	packDir, wheelsDir := writeHelloDetailsTestPack(t)
-	cli := startInProcessSidecar(t, Config{CLIVersion: "test", PackDirs: []string{packDir}})
-	defer cli.close()
-
-	var hello HelloResult
-	mustRequestJSON(t, cli, "sidecar.hello", "{}", &hello)
-	if len(hello.PackDetails) != 1 {
-		t.Fatalf("expected 1 pack detail, got %+v", hello.PackDetails)
-	}
-	d := hello.PackDetails[0]
-	if d.Name != "acme-py" || !d.HasPackPy || d.Enforcement != "warn" || len(d.Packages) != 1 || d.WheelsDir != wheelsDir {
-		t.Fatalf("unexpected pack detail: %+v", d)
-	}
-}
-
-// writeHelloDetailsTestPack creates a pack folder with its own wheels/ folder for sidecar.hello tests.
-func writeHelloDetailsTestPack(t *testing.T) (string, string) {
-	t.Helper()
-	root := t.TempDir()
-	packDir := filepath.Join(root, "pack")
-	wheelsDir := filepath.Join(packDir, "wheels")
-	mustWriteSidecarFixture(t, filepath.Join(wheelsDir, "acme_guard-1.0.0-py3-none-any.whl"), "whl")
-	mustWriteSidecarFixture(t, filepath.Join(packDir, "pack.py"), "# python pack\n")
-	manifest := "apiVersion: harnest.dev/pack/v1\nname: acme-py\nversion: 1.2.3\npackages:\n  - pydantic>=2.0\ngovernance:\n  enforcement: warn\n"
-	mustWriteSidecarFixture(t, filepath.Join(packDir, "pack.yaml"), manifest)
-	return packDir, wheelsDir
-}
-
-// mustWriteSidecarFixture creates parent directories and writes content for sidecar tests.
-func mustWriteSidecarFixture(t *testing.T, path, content string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
 	}
 }

@@ -58,7 +58,7 @@ func (r *Runtime) agentBindings(id string, spec agentir.AgentSpec, hooks contrac
 	}
 	sort.Strings(ids)
 	added := map[string]loop.ToolBinding{contract.CronToolName: {Schema: r.cronSchema(ids), Executor: cronTool{r}, Authorizer: authorizeCron}}
-	r.applyToolGovernanceToBindings(added)
+	r.applyToolRules(added)
 	for name, binding := range added {
 		bindings[name] = binding
 	}
@@ -114,7 +114,7 @@ func (r *Runtime) cronSchema(ids []string) contract.ToolSchema {
 
 type cronTool struct{ rt *Runtime }
 
-// Execute handles a Loop tool call after normal permission, approval and governance checks.
+// Execute handles a Loop tool call after normal permission, approval and rule checks.
 func (t cronTool) Execute(ctx context.Context, call contract.ToolCallRequest) (contract.ToolCallResult, error) {
 	result, err := t.rt.manageCron(ctx, call, call.Input, true)
 	return contract.ToolCallResult{Output: result}, err

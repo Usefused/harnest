@@ -11,9 +11,9 @@ and visual Studio** with three user-facing workflows:
    in-process in Go (`harnest.dev/harnest/embedded`) or inside a host
    Node/TypeScript (`@harnest/unit`) or Python (`harnest`) app over
    `SidecarProtocol v1`, keeping host closures live in memory.
-3. **In-app governance for existing ADK & LangGraph apps** — teams keep their
-   own Python runner and call `harnest.adk.govern(...)` or
-   `harnest.langgraph.govern(...)` backed by `harnest sidecar`.
+3. **A company's pack in existing ADK & LangGraph apps** — teams keep their own
+   Python runner and call `harnest.govern(app, pack="acme")`, which gets the
+   original agent from `acme sidecar`.
 
 ## Control flow
 
@@ -32,7 +32,7 @@ Pure-Go compiler (`internal/agentir`, `cmd/harnest/native*.go`)
       ├── HTTP/SSE/WebSocket/AG-UI/A2A server (`httpserver`) & Studio (`internal/studio`)
       ├── polyglot unit runners (`procunit`, `pyunit`, `wasm`) + reverse `hostops`
       ├── MCP clients (`mcp`), sandboxes (`sandbox`), stores (`store`, `assets`, `durability`)
-      └── `pack.yaml` rules for embedded apps (`internal/governance`, `wire_governance.go`)
+      └── `spec.rules` from `config.yaml` (`internal/rules`, `wire_rules.go`)
 ```
 
 For standalone distribution, `harnest compile . --output ./dist/agent --format executable`
@@ -125,11 +125,11 @@ Go store modules:
 ## `agent-ir.json` intermediate representation
 
 `internal/agentir` defines the canonical JSON IR shared by compilation,
-governance, serving, testing, and Studio:
+rules, serving, testing, and Studio:
 
 - `Metadata`, `Entrypoint` (`agent` or `graph`), `Models`, `Agents`, `Graphs`
 - `Tools`, `Tasks`, `Crons`, `Hooks`, `MCPServers`, `Skills`, `Extensions`
-- `Runtime` (`Server`, `Auth`, `Telemetry`, `Permissions`, `Governance`,
+- `Runtime` (`Server`, `Auth`, `Telemetry`, `Permissions`, `Rules`,
   `OutputPolicy`, `ModelRoles`, `Features`)
 
 A **phase** in `Runtime.Hooks` is a moment that many hooks can watch. A **step**
@@ -190,21 +190,18 @@ standalone native binary wrapping `agent-ir.json` and compiled artifacts:
 - `agent run "prompt" [--session ID] [--output text|json|ndjson]` runs a single
   turn without binding a port.
 
-## Governance & `SidecarProtocol v1`
+## Rules, packs & `SidecarProtocol v1`
 
-`internal/governance` loads `pack.yaml` manifests (`harnest.dev/pack/v1`),
-composes multiple packs non-relaxably (`deny` > `requireApproval` > `allow`;
-`strict` > `warn`), applies floors to `agent-ir.json`, and stages polyglot pack
-hooks ahead of agent hooks. Embedded apps and ADK/LangGraph governance use it;
-project builds do not. See [codebase/packs.md](codebase/packs.md).
+`spec.rules` in `config.yaml` allows, blocks or asks about tools and models. In a
+pack, the rules, hooks, instructions and tools of the original apply to every
+agent and app that uses it. See [codebase/packs.md](codebase/packs.md).
 
-`internal/sidecar` exposes the same governance runtime and `goruntime` turn
-loop over bidirectional stdio NDJSON (`SidecarProtocol v1`):
+`internal/sidecar` serves the SDKs over stdio NDJSON (`SidecarProtocol v1`):
 
 - `sidecar.hello`, `sidecar.ping`, `sidecar.shutdown`
-- `policy.{before_invoke,after_invoke,before_model,after_model,before_tool,after_tool}`
-- `pack.tool_call`
-- `loop.{init,run,resume,cancel,host_call}` with live `event` frames, host
+- `policy.*` for each step of a turn, `pack.tool_call` and `pack.end_run`, in a
+  company CLI
+- `loop.{init,run,resume,cancel,host_call}`, in standard `harnest`, with live `event` frames, host
   helper calls, and reverse `unit.invoke`/`unit.resume` callbacks into host
   closures
 
@@ -219,11 +216,11 @@ and [frameworks.md](frameworks.md).
 - `embedded/` — in-process Go runtime (`harnest.dev/harnest/embedded`)
 - `internal/agentir/` — IR schema, folder discovery, validation
 - `internal/goruntime/` — native turn loop, graph engine, HTTP server, unit
-  runners, MCP, sandboxes, stores, governance wiring
-- `internal/governance/` — pack loading, composition, IR application, evaluation
+  runners, MCP, sandboxes, stores, rules
+- `internal/rules/` — decides which tools and models the rules allow
 - `internal/packagent/` — combines a pack with a team's files and refuses changes to it
-- `internal/sidecar/` — `SidecarProtocol v1` NDJSON mux, policy RPCs, embedded
-  loop host
+- `internal/sidecar/` — `SidecarProtocol v1` NDJSON mux, packs for ADK and
+  LangGraph apps, embedded loop host
 - `internal/agentlauncher/` — compiled executable launcher
 - `internal/packbinary/` — writes and reads company CLIs
 - `internal/studio/` — Go-native Harnest Studio

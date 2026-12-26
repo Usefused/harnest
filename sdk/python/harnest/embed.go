@@ -1,4 +1,4 @@
-// Package harnestpy embeds the unified pure-source Fused Python SDK (Runtime, SidecarClient, lazy ADK/LangGraph governance).
+// Package harnestpy embeds the unified pure-source Fused Python SDK (Runtime, SidecarClient and packs for ADK and LangGraph apps).
 package harnestpy
 
 import (
@@ -15,11 +15,10 @@ import (
 //go:embed *.py
 var Files embed.FS
 
-// frameworkShims lists lazy optional framework governance modules omitted from compiled native agent bundles.
+// frameworkShims lists the optional framework modules omitted from compiled native agent bundles.
 var frameworkShims = map[string]bool{
 	"adk.py":       true,
 	"langgraph.py": true,
-	"pack.py":      true,
 }
 
 // ExtractAllTo writes every embedded harnest Python source file (including lazy adk/langgraph shims) into dstDir.
@@ -32,7 +31,7 @@ func ExtractNativeOnlyTo(dstDir string) error {
 	return extractMatching(dstDir, true)
 }
 
-// extractMatching copies embedded Python modules into dstDir, optionally filtering out framework governance shims.
+// extractMatching copies embedded Python modules into dstDir, optionally leaving out the framework modules.
 func extractMatching(dstDir string, nativeOnly bool) error {
 	// Reject empty destination paths before creating directories or writing files.
 	if strings.TrimSpace(dstDir) == "" {
@@ -51,7 +50,7 @@ func extractMatching(dstDir string, nativeOnly bool) error {
 		if entry.IsDir() || !strings.HasSuffix(name, ".py") {
 			continue
 		}
-		// Omit optional framework governance shims from compiled native agent bundles.
+		// Leave the optional framework modules out of compiled native agent bundles.
 		if nativeOnly && frameworkShims[name] {
 			continue
 		}

@@ -1,7 +1,6 @@
-"""Unified Fused Harnest Python SDK: native authoring, embedded Runtime, and sidecar governance.
+"""The Harnest Python SDK: write agents, run them in your app, and add a company's pack to ADK and LangGraph apps.
 
-Optional framework governance submodules (`harnest.adk`, `harnest.langgraph`) are lazy-loaded
-only when explicitly imported so core `harnest` keeps zero third-party dependencies.
+`harnest.adk` and `harnest.langgraph` load only when used, so `harnest` itself needs no other packages.
 """
 
 from __future__ import annotations
@@ -78,14 +77,6 @@ from .runtime import RunResult, Runtime, govern, run_governed
 from .sidecar import SidecarClient, SidecarError, resolve_sidecar_binary
 
 
-def __getattr__(name: str) -> Any:
-    """Lazy-load optional pack.py helpers so native-only bundles without pack.py import cleanly."""
-    if name in ("GovernancePack", "Pack", "PackContext"):
-        from . import pack as _pack_mod
-
-        return getattr(_pack_mod, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
 from unit.app import register_provider, configure_app, register_factory, run_factory_phase, run_all_factory_phases
 from unit.decisions import BoundJudge, DailyBudget, ChoicePolicy, ThresholdPolicy
 from unit.portable import TokenPolicy, OutputPolicy, SkillSelection, Retry, Compaction, ProviderKind, RuntimeOptions, FeedbackConfig
@@ -105,7 +96,6 @@ __all__ = [
     "CronProxy",
     "END",
     "GovernanceCore",
-    "GovernancePack",
     "Graph",
     "HostError",
     "JournalProxy",
@@ -113,8 +103,6 @@ __all__ = [
     "MCPHandle",
     "MemoryProxy",
     "Model",
-    "Pack",
-    "PackContext",
     "PolicyDeniedError",
     "REDACTED_CREDENTIAL_VALUE",
     "RetryableError",

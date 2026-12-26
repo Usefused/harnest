@@ -3,19 +3,19 @@
 `SidecarProtocol v1` is the bidirectional newline-delimited JSON (NDJSON) wire
 protocol spoken between a host SDK process (Python `harnest`, Node/TypeScript
 `@harnest/unit` / `@harnest/sdk`) and the pure-Go Harnest sidecar launched via
-`harnest sidecar [--governance DIR]... [--cwd DIR]`.
+`harnest sidecar [--cwd DIR]`, or by the same command of a company CLI.
 
 It powers two workflows over one multiplexed stdin/stdout stream pair:
 
-1. **In-app framework governance** (`policy.*` and `pack.tool_call`) for
-   existing Google ADK and LangGraph applications.
-2. **Embedded native Harnest Loop runtimes** (`loop.init`, `loop.run`,
+1. **A company's pack in ADK and LangGraph apps** (`policy.*`, `pack.*`). Only
+   a company CLI answers these operations.
+2. **Embedded native Harnest Loop runtimes**, in standard `harnest`, (`loop.init`, `loop.run`,
    `loop.resume`, `loop.cancel`, `loop.host_call`, `loop.close`) with live streaming events
    and outbound reverse `unit.invoke`/`unit.resume` calls back into host-owned
    closures.
 
 > **Source of truth:** `internal/sidecar/protocol.go`, `internal/sidecar/mux.go`,
-> `internal/sidecar/policy.go`, and `internal/sidecar/embedded_loop.go`.
+> `internal/sidecar/pack.go`, and `internal/sidecar/embedded_loop.go`.
 > `harnest sidecar` is a hidden internal command — host SDKs installed via
 > `harnest sdk install python|node` stamp the binary path automatically.
 
@@ -67,14 +67,9 @@ Malformed JSON lines emit an error envelope with `id: ""` and
 
 ### `sidecar.hello`
 
-Initializes the active Pack governance runtime (or reports the initialized
-embedded loop runtime) and advertises protocol metadata and Pack-contributed
-tools.
-
-If any configured pack fails to load or the packs conflict, the sidecar
-returns `sidecar_error`. Subsequent handshakes, policy calls, pack tool calls,
-and `loop.init` retry loading the packs. The sidecar caches the first successful
-composition for the lifetime of the process.
+Reports versions. A company CLI also starts the original agent of its pack and
+describes it. If that fails, the reply is a `sidecar_error`, and every later
+`sidecar.hello`, `policy.*` and `pack.*` request tries again.
 
 - **Params:** omitted or `{}`.
 - **Result (`HelloResult`):**
@@ -83,30 +78,22 @@ composition for the lifetime of the process.
 {
   "version": 1,
   "cli_version": "0.6.0",
-  "has_governance": true,
-  "packs": [{ "name": "acme-guard", "version": "1.0.0", "digest": "sha256:..." }],
-  "pack_details": [
-    {
-      "name": "acme-guard",
-      "version": "1.0.0",
-      "dir": "/cache/harnest/pack-binaries/acme-guard-.../pack",
-      "digest": "...",
-      "enforcement": "strict",
-      "packages": ["pydantic>=2.0"],
-      "has_pack_py": true,
-      "wheels_dir": "/cache/harnest/pack-binaries/acme-guard-.../wheels"
-    }
-  ],
-  "pack_tools": [
-    { "name": "policy_lookup", "description": "Look up company policy.", "input_schema": { "type": "object" } }
-  ]
+  "pack": {
+    "name": "support-agent",
+    "version": "1.2.0",
+    "command": "acme",
+    "instructions": "Help customers with their orders.",
+    "tools": [{ "name": "lookup_order", "description": "Find an order.", "input_schema": { "type": "object" } }],
+    "holds_answers": true,
+    "python_project": "[project]\ndependencies = [\"httpx\"]\n"
+  }
 }
 ```
 
-Internal Pack hook units (`_pack_*`) and host-owned `native_go` reverse-call
-units are excluded from `pack_tools`. `pack_details` advertises every loaded
-pack (even those without a `governance:` block) so Python SDKs can verify
-required `packages` and load `pack.py`.
+Standard `harnest` sends no `pack`. A host that expects one must stop then.
+`tools` contains subagents and skills, and leaves out tools that a user
+interface answers. With `holds_answers`, hooks check the finished answer, so the
+host must not show parts of it earlier.
 
 ### `sidecar.ping`
 
@@ -117,67 +104,54 @@ Health check returning `{"ok": true}`.
 Returns `{"ok": true}` and stops the multiplexer loop, tearing down active
 embedded loop turns, runtimes, and temporary staging directories.
 
-## Policy & Pack operations
+## Pack operations
 
-When `loop.init` has already been called, `policy.*` and `pack.tool_call`
-evaluate against the embedded loop runtime (which already has composed Packs
-applied). Otherwise they lazily construct a standalone Pack-only `goruntime`
-instance backing composed `pack.yaml` rules and Pack hooks/tools.
+### `policy.*`
 
-All `policy.*` requests accept optional `framework`, `agent_name`, `run_id`,
-`session_id`, and `principal` fields.
+The host reports each step of its turn, and gets the decision of the pack's
+rules and hooks. All steps share one request and one reply. The payload that a
+hook sees is the same as in a Harnest agent.
 
-### `policy.before_invoke` / `policy.after_invoke`
+Every request (`PolicyRequest`) can have `framework`, `agent_name`, `run_id`,
+`session_id`, `call_id` and `principal`. The other fields depend on the step:
 
-- **Params (`PolicyInvokeRequest`):** `framework`, `agent_name`, `run_id`,
-  `session_id`, `input` (`before_invoke`), `text`, `output`, `error`
-  (`after_invoke`), `principal`.
-- **Result (`PolicyInvokeReply`):** `decision` (`"allow"` | `"deny"`),
-  optional `reason`, `short_circuit_text`, `rewritten_input`,
-  `rewritten_output`.
+| Step | Fields | What `output` means in the reply |
+| --- | --- | --- |
+| `policy.before_invoke` | `input` | Answer the user with it, without the agent |
+| `policy.before_model` | `provider`, `model`, `tools`, `messages` | Use it as the model's answer |
+| `policy.after_model` | `provider`, `model`, `text`, `input_tokens`, `output_tokens`, `tool_calls` | Replaces the model's answer |
+| `policy.before_tool` | `tool`, `args` | Use it as the result, without running the tool |
+| `policy.after_tool` | `tool`, `args`, `result` | Replaces the result |
+| `policy.on_tool_error` | `tool`, `error` | |
+| `policy.after_invoke` | `text` | Replaces the final answer |
+| `policy.on_error` | `error` | |
 
-### `policy.before_tool`
+The reply (`PolicyReply`) contains:
 
-- **Params (`PolicyBeforeToolRequest`):** `framework`, `agent_name`, `run_id`,
-  `session_id`, `call_id`, `tool` (required), `args`, `principal`.
-- **Result (`PolicyBeforeToolReply`):** `decision` (`"allow"` | `"deny"` |
-  `"require_approval"`), optional `reason`, `on_deny` (`"tell_model"` |
-  `"end_run"`, defaults to `"tell_model"`), `approval_prompt`, `modified_args`.
-
-Hook execution errors are surfaced as structured `deny` replies with
-`on_deny: "tell_model"`.
-
-### `policy.after_tool`
-
-- **Params (`PolicyAfterToolRequest`):** `framework`, `agent_name`, `run_id`,
-  `session_id`, `call_id`, `tool` (required), `args`, `result`, `error`,
-  `principal`.
-- **Result (`PolicyAfterToolReply`):** optional `drop` (boolean),
-  `rewritten_result`.
-
-### `policy.before_model`
-
-- **Params (`PolicyBeforeModelRequest`):** `framework`, `agent_name`, `run_id`,
-  `session_id`, `provider`, `model`, `tools`, `principal`.
-- **Result (`PolicyBeforeModelReply`):** `decision` (`"allow"` | `"deny"`),
-  optional `reason`, `model_override`, `hide_tools`, `system_directives`.
-
-### `policy.after_model`
-
-- **Params (`PolicyAfterModelRequest`):** `framework`, `agent_name`, `run_id`,
-  `session_id`, `provider`, `model`, `input_tokens`, `output_tokens`, `text`,
-  `principal`.
-- **Result (`PolicyAfterModelReply`):** `decision` (`"allow"` | `"deny"`),
-  optional `reason`, `rewritten_output`.
+- `decision`: `"allow"`, `"deny"` or, for a tool, `"require_approval"`.
+- `reason`, and `on_deny` for tools: `"end_run"` stops the run, while
+  `"tell_model"`, the default, gives the reason to the model.
+- `approval_prompt`: the question for a person.
+- `input`: replaces the user's message or the tool's arguments. It can come with
+  `require_approval`, so ask about the new arguments.
+- `model_override`, `hide_tools`, `allowed_tools` (`null` means all) and
+  `system_directives` for the next model call.
 
 ### `pack.tool_call`
 
-Executes a Pack-contributed tool by name on the active runtime.
+Runs one tool of the pack. Send `policy.before_tool` first and
+`policy.after_tool` afterwards, as for the host's own tools.
 
-- **Params (`PackToolCallRequest`):** `name`, `args`, `run_id`, `session_id`,
+- **Params (`PackToolCall`):** `name`, `args`, `run_id`, `session_id`,
   `call_id`, `principal`.
-- **Result:** the tool's JSON output value directly. Errors return an RPC error
-  envelope with `code: "sidecar_error"`.
+- **Result:** `{"output": ...}`, or `{"error": "..."}` when the tool failed in a
+  way that the model can correct. Unknown tools and tools that pause for a
+  person are a `sidecar_error`.
+
+### `pack.end_run`
+
+Forgets the token count of the run in `run_id`. Send it when a run ends in any
+way.
 
 ## Embedded loop operations
 
@@ -198,11 +172,9 @@ of host-supplied units and hooks. Replaces any previous embedded loop runtime.
     `private_input`, `durable`, `timeout_seconds`, `queue`, `schedule`).
   - `base_dir` is the optional runtime directory.
   - `bundle` selects a trusted compiled directory instead of `app` and `units`.
-    Compile governance packs into that directory before loading it.
   - `workspace` optionally supplies a project `directory` for local development
     routes. Source writes require `editable: true` and a local caller.
-- **Result:** `HelloResult` reflecting the initialized runtime, packs, and
-  pack-contributed tools.
+- **Result:** `HelloResult`.
 
 ### `loop.serve`
 
@@ -326,5 +298,5 @@ The host replies with a matching `id`:
 | Code | Meaning |
 | --- | --- |
 | `invalid_json` | Inbound line could not be decoded as a JSON `Envelope`. |
-| `unsupported_op` | Unknown `op` value. |
-| `sidecar_error` | Handler returned an error (invalid params, unknown pack tool, missing `loop.init`, IR validation failure, or execution error). |
+| `unsupported_op` | Unknown `op` value, or a `loop.*` request to a company CLI. |
+| `sidecar_error` | Handler returned an error (invalid params, unknown pack tool, a pack that cannot start, a request for a pack to standard `harnest`, missing `loop.init`, IR validation failure, or execution error). |

@@ -85,7 +85,7 @@ type Config struct {
 	AttachUIEventSink      AttachUIEventSinkFunc
 	AgentInvoker           AgentInvokerFunc
 	Auth                   AuthFunc
-	Governance             any
+	Rules                  any
 	Framework              string
 	CustomRoutes           []CustomRoute
 	PlaygroundFS           fs.FS
@@ -122,7 +122,7 @@ type Server struct {
 	attachUIEventSink      AttachUIEventSinkFunc
 	agentInvoker           AgentInvokerFunc
 	auth                   AuthFunc
-	governance             any
+	rules                  any
 	framework              string
 	customRoutes           []CustomRoute
 	a2aJSONRPCPaths        map[string]bool
@@ -188,7 +188,7 @@ func New(cfg Config) (*Server, error) {
 		attachUIEventSink:      cfg.AttachUIEventSink,
 		agentInvoker:           resolveAgentInvoker(cfg),
 		auth:                   cfg.Auth,
-		governance:             cfg.Governance,
+		rules:                  cfg.Rules,
 		framework:              cfg.Framework,
 		customRoutes:           cfg.CustomRoutes,
 		playgroundFS:           resolvePlaygroundFS(cfg),

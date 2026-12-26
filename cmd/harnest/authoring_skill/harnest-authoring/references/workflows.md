@@ -1,8 +1,8 @@
 # Authoring workflows
 
 Read this reference when initializing, validating, testing, compiling, serving,
-or running a Harnest Loop agent, embedding `Runtime`, or attaching in-app
-governance to Google ADK or LangGraph.
+or running a Harnest Loop agent, embedding `Runtime`, or adding a company's
+pack to a Google ADK or LangGraph app.
 
 ## Diagnose installation
 
@@ -67,29 +67,32 @@ harnest sdk install python                    # unit + harnest + dist-info
 
 Use `harnest sdk export node|python --output DIR` to vendor source copies.
 
-- **Node/TS (`@harnest/unit`):** `Runtime.start(rootAgent, { pack })` (`pack`
-  optional), `rt.run(...)`, `rt.stream(...)`, `rt.resume(...)`, `rt.close()`.
-- **Python (`harnest`):** `Runtime(root, pack=...)` (`pack` optional),
-  `await rt.run(...)`, `await rt.stream(...)`, `await rt.resume(...)`.
+- **Node/TS (`@harnest/unit`):** `Runtime.start(rootAgent)`, `rt.run(...)`, `rt.stream(...)`, `rt.resume(...)`, `rt.close()`.
+- **Python (`harnest`):** `Runtime(root)`, `await rt.run(...)`, `await rt.stream(...)`, `await rt.resume(...)`.
 
-## Workflow C — In-app ADK & LangGraph governance
-
-Python ADK and LangGraph apps keep running their own runner directly:
+## Workflow C — A company's pack in an ADK or LangGraph app
 
 ```bash
 harnest sdk install python
 ```
 
-- **Unified Python API:** `harnest.govern(app_or_graph, pack="./company-pack")`
-  and `harnest.Runtime(app_or_graph, pack="./company-pack")` share the same
-  governance path and load optional `pack.py` (`GovernancePack`) plugins and
-  required `packages`.
-- **Google ADK (`harnest.adk`):** `govern(app, pack="./company-pack")` (also
-  accepts `Runner` or `BaseAgent`/`LlmAgent`; pins `HarnestPlugin` at
-  `plugins[0]`).
-- **LangGraph (`harnest.langgraph`):**
-  `govern(builder, pack="./company-pack").compile(checkpointer=checkpointer)` or
-  `govern(compiled_graph, pack="./company-pack")`.
+```python
+from harnest import govern
+
+govern(app_or_graph, pack="acme")   # company CLI on PATH, or its path
+```
+
+- The app gets the original's instructions and tools. Its rules and hooks also
+  check the app's own tools and models. Never copy the original's content into
+  the app.
+- It accepts an ADK `App`, `Runner` or agent whose root is an `LlmAgent`, and a
+  LangGraph `StateGraph` or compiled graph with a `ToolNode`.
+- An error that lists tools means that the app must rename or remove its own.
+- Rules belong in `spec.rules` of the original's `config.yaml`:
+  `tools.{allow,deny,requireApproval}` and
+  `models.{allowedProviders,allowedModels,tokenBudget}`.
+- An embedded Harnest agent takes no `pack`. Create it with `acme init`, compile
+  it, and open it with `Runtime.from_bundle(...)`.
 
 ## Validate and test
 

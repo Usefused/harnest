@@ -80,7 +80,7 @@ async function provider(ctx, req) {
       if (!resources.has("probed")) {
         resources.add("probed");
         const calls = [{ id: "p", name: "probe", arguments: {} }];
-        // Bundle fixtures additionally supply a governed Python framework unit.
+        // Bundle fixtures also have a Python tool that uses a company's pack.
         if (JSON.stringify(data.tools ?? []).includes("governed")) {
           calls.push({ id: "g", name: "governed", arguments: { prompt: "check" } });
         }

@@ -69,7 +69,6 @@ export class Runtime {
     this.appRoot = appRoot;
     this.workspace = { directory: options.workspace ?? "", editable: options.editable ?? false };
     this.client = new SidecarClient({
-      pack: options.pack,
       binary: options.binary,
       cwd: options.cwd,
       env: options.env,

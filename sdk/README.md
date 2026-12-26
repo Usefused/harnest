@@ -7,8 +7,8 @@ Python alongside two stdio NDJSON wire protocols:
   standalone folder units (`tools/`, `tasks/`, `cron/`, `lifecycle/`) compiled and
   run through `harnest units sync` and `internal/goruntime/{procunit,pyunit,wasm}`.
 - **SidecarProtocol v1** ([sidecar-protocol/PROTOCOL.md](sidecar-protocol/PROTOCOL.md)) —
-  used by embedded native `Runtime` loops and in-app Google ADK / LangGraph
-  governance via the hidden `harnest sidecar` server.
+  used by embedded native `Runtime` loops via the hidden `harnest sidecar` server,
+  and by Google ADK / LangGraph apps with a company's pack via `acme sidecar`.
 
 Go's `RegisterProvider`, Python's `register_provider` and TypeScript's `registerProvider` all
 take a kind, a name and a callback. The [provider protocol](protocol/PROTOCOL.md#application-providers)
@@ -26,7 +26,7 @@ exercise those APIs in compiled and embedded applications.
 | `../embedded/` | In-process Go runtime (`harnest.dev/harnest/embedded`) with zero subprocesses or TCP ports |
 | `node/` | JavaScript/TypeScript SDK (`@harnest/unit` and `@harnest/sdk`) — unit builders, `s.*` schema builder, embedded `Runtime`, and `SidecarClient` |
 | `python/unit/` | Stdlib-only Python unit SDK (`unit`) — decorators (`tool`, `task`, `cron`, `hook`, `lifecycle`), AST `describe` inspector, and protocol loop |
-| `python/harnest/` | Pure-source Python SDK (`harnest`) — unified `Runtime` / `govern()`, `pack.py` (`GovernancePack`), `SidecarClient`, `GovernanceCore`, and lazy-loaded `harnest.adk` / `harnest.langgraph` |
+| `python/harnest/` | Pure-source Python SDK (`harnest`) — `Runtime`, `govern()`, `SidecarClient`, `GovernanceCore`, and lazy-loaded `harnest.adk` / `harnest.langgraph` |
 
 ## Installing SDKs offline
 
@@ -76,37 +76,34 @@ Run a native Harnest Loop agent or graph in-process in Go or inside your Node/TS
 or Python application while keeping tool, task, cron, and hook closures live in
 memory:
 
-- **Go (`harnest.dev/harnest/embedded`):** `embedded.Start(ctx, agent, embedded.Options{Registry: reg, Name: "...", Packs: []string{...}})`, `rt.Run(...)`, `rt.Resume(...)`, `rt.Handler()`, `rt.RoundTripper()`, `rt.Close()`.
-- **Node/TS (`@harnest/unit`):** `Runtime.start(rootAgent, { pack })` (`pack` is
-  optional), `rt.run(...)`, `rt.stream(...)`, `rt.resume(...)`, `rt.close()`.
-- **Python (`harnest`):** `Runtime(root, pack=...)` (`pack` is optional),
-  `await rt.run(...)`, `await rt.stream(...)`, `await rt.resume(...)`,
+- **Go (`harnest.dev/harnest/embedded`):** `embedded.Start(ctx, agent, embedded.Options{Registry: reg, Name: "..."})`, `rt.Run(...)`, `rt.Resume(...)`, `rt.Handler()`, `rt.RoundTripper()`, `rt.Close()`.
+- **Node/TS (`@harnest/unit`):** `Runtime.start(rootAgent)`, `rt.run(...)`, `rt.stream(...)`, `rt.resume(...)`, `rt.close()`.
+- **Python (`harnest`):** `Runtime(root)`, `await rt.run(...)`, `await rt.stream(...)`, `await rt.resume(...)`,
   `await rt.close()`.
 
-### 3. In-app governance (`harnest.govern`, `harnest.adk` & `harnest.langgraph`)
+### 3. Your company's pack in an ADK or LangGraph app
 
-Teams running Python Google ADK or LangGraph apps keep their own runner and
-attach non-relaxable Fused Pack governance in-app using unified
-`harnest.govern(app_or_graph, pack=...)` / `harnest.Runtime(app_or_graph, pack=...)`
-(which delegate to `harnest.adk.govern` and `harnest.langgraph.govern` and load
-optional `pack.py` `GovernancePack` plugins):
+Teams with a Python Google ADK or LangGraph app keep their own runner and add
+the whole original agent of their company's pack with one line:
 
-- **Google ADK (`harnest.adk`):** `govern(app, pack="./company-pack")` (accepts
-  `App`, `Runner`, or `BaseAgent`/`LlmAgent`; pins `HarnestPlugin` at
-  `plugins[0]`).
-- **LangGraph (`harnest.langgraph`):** `govern(builder, pack="./company-pack").compile(checkpointer=checkpointer)`
-  or `govern(compiled_graph, pack="./company-pack")`.
+```python
+from harnest import govern
 
-Both submodules are lazy-loaded only when explicitly imported so core `harnest`
-stays zero-dependency.
+govern(app_or_graph, pack="acme")   # the company CLI's name on PATH, or its path
+```
+
+The app gets the original's instructions and tools, and its rules and hooks
+apply to the app's own tools and models too. `harnest.adk` and
+`harnest.langgraph` load only when you use them, so `harnest` itself needs no
+other packages. See [frameworks.md](../docs/frameworks.md).
 
 ## Where the Harnest side lives
 
 | File / package | Owns |
 | --- | --- |
 | `cmd/harnest/sdk.go` | `harnest sdk install\|export python\|node` offline installers |
-| `cmd/harnest/sidecar.go` | Hidden `harnest sidecar` stdio command |
-| `internal/sidecar/` | `SidecarProtocol v1` NDJSON mux, policy RPCs, pack tool RPCs, embedded loop host |
+| `cmd/harnest/sidecar.go` | Hidden `harnest sidecar` stdio command, which also serves the pack in a company CLI |
+| `internal/sidecar/` | `SidecarProtocol v1` NDJSON mux, packs for ADK and LangGraph apps, embedded loop host |
 | `cmd/harnest/native_units.go` | Discovery, validation, and compilation of Go and custom `build.toml` / `spec.units` programs |
 | `cmd/harnest/native_units_node.go` | JS/TS file checks, entry bundling with esbuild, and `describe` |
 | `cmd/harnest/native_go_folder_units.go` | Native in-process Go folder unit compilation and linking |
@@ -119,7 +116,7 @@ stays zero-dependency.
 ## Checks
 
 ```bash
-make test-sdk                             # Go, Node, Python units, Runtime and governance
+make test-sdk                             # Go, Node, Python units, Runtime and packs
 npx -p typescript@5 tsc -p sdk/node/test  # JS/TS library types
 ```
 

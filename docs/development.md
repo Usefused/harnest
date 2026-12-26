@@ -27,7 +27,7 @@ Studio, and polyglot unit SDKs.
 - Each part of Studio has its own file on both sides. `internal/studio/routes.go` lists
   every address and the file that serves it. In the UI pack, `app.js` opens projects and
   files, and each other screen is a module such as `capabilities.js`, `terminal.js` or
-  `builder.js`. A new module also needs an entry under `assets` in the pack's `pack.yaml`.
+  `builder.js`. A new module also needs an entry under `assets` in its `studio.yaml`.
 
 ## Quality gates
 
@@ -42,6 +42,6 @@ for the same checks in `make quality` and type-checks the Node SDK with the Stud
 Run `python3 scripts/sdk_contract.py` to refresh generated options after an IR schema change.
 
 `make quality` checks JSON schemas, Go tests (`go test ./...`), Go/Node/Python
-SDK tests (including Python runtime and governance tests), Studio and Playground JS tests,
+SDK tests (including Python runtime and pack tests), Studio and Playground JS tests,
 `gocyclo -over 10`, `gofmt`, `go vet`, skill word limits (`<= 400` words),
 and `scripts/codebase_map.py --check`.

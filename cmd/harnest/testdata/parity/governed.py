@@ -1,43 +1,23 @@
-"""Exercises the optional Python governance boundary in every project language."""
-from types import SimpleNamespace
-
-from harnest import run_governed, tool
-
-
-class ReadItem:
-    """Stand in for a LangGraph tool without installing third-party packages."""
-
-    name = "read_item"
-
-    async def ainvoke(self, args, config=None):
-        """Check that the framework runner received the original session and prompt."""
-        assert args == {"text": "check"}
-        assert config["configurable"]["thread_id"] in ("s", "bundle")
-        return "governed-ok"
-
-
-class Graph:
-    """Run a real policy round trip using the duck-typed LangGraph adapter."""
-
-    name = "review_graph"
-
-    def __init__(self):
-        """Place the tool where the adapter locates a ToolNode."""
-        node = SimpleNamespace(tools_by_name={"read_item": ReadItem()})
-        self.nodes = {"tools": SimpleNamespace(bound=node)}
-
-    async def ainvoke(self, data, config=None):
-        """Require instrumentation and a successful post-tool policy response."""
-        tool = self.nodes["tools"].bound.tools_by_name["read_item"]
-        assert tool._harnest_governed
-        text = await tool.ainvoke({"text": data["messages"][0][1]}, config=config)
-        assert text == "governed-ok"
-        with open("PARITY_TRACE", "a", encoding="utf-8") as trace:
-            print("framework.invoke", file=trace)
-        return text
+"""Uses a company's pack from Python code in a project of any language."""
+from harnest import GovernanceCore, tool
+from harnest.governance import Turn
 
 
 @tool
 async def governed(ctx, prompt: str) -> str:
-    """Check framework governance."""
-    return await run_governed(ctx, Graph, prompt, binary="PARITY_BINARY")
+    """Check company rules."""
+    core = GovernanceCore("PARITY_PACK", framework="custom", agent_name="review")
+    try:
+        # The pack sees the session of the agent that calls this tool.
+        turn = Turn(session_id=ctx.session_id)
+        assert ctx.session_id in ("s", "bundle")
+        assert (await core.before_tool("wipe_ledger", {}, turn))["denied_by_policy"]
+        args = {"order": " 7 "}
+        assert await core.before_tool("lookup_order", args, turn) is None
+        result = await core.call_pack_tool("lookup_order", args, turn)
+        assert (result["order"], result["session"]) == ("7", ctx.session_id)
+        with open("PARITY_TRACE", "a", encoding="utf-8") as trace:
+            print("framework.invoke", file=trace)
+        return "governed-ok"
+    finally:
+        await core.close()

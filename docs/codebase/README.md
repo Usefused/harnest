@@ -36,6 +36,7 @@ This guide is for contributors and teams modifying Harnest itself. For end-user 
 | `internal/agentir/` | Canonical `agent-ir.json` IR model, declarative loader, and deep validation |
 | `internal/agentpack/` & `internal/agentlauncher/` | Self-contained executable packing, Mach-O signing, and launcher planning |
 | `internal/packbinary/` | Writing and reading company CLIs |
+| `internal/rules/` | Decides which tools and models `spec.rules` allows |
 | `internal/unitscaffold/` | Templates for unit scaffolds and the default `lifecycle/` files in Go, TypeScript/JavaScript, and Python |
 | `sdk/` | Polyglot unit SDKs (`sdk/go`, `sdk/node`, stdlib-only `sdk/python/unit`, `sdk/protocol`) |
 | `studio/` | Studio frontend tests (`studio/tests/*.test.mjs`), TypeScript SDK contract (`studio/typing/`), and editor build scripts |

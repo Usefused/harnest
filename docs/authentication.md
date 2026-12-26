@@ -6,32 +6,19 @@ checkpoints, logs, or model-visible tool arguments.
 
 ```text
 HTTP/WebSocket request
-  -> OnAuthenticate (Go lifecycle hook) / pack auth floor
+  -> OnAuthenticate (Go lifecycle hook) / spec.auth in config.yaml
   -> AuthPrincipal (user_id, claims, opaque Credentials)
   -> CredentialRequest.Principal
   -> RegisterCredentialProvider / RegisterScopedCredentialProvider
   -> trusted outbound client
 ```
 
-## Declarative auth & pack floors
+## Declarative auth
 
 Zero-code agents configure server auth mode and environment variable names in
 `config.yaml` / `server.yaml` using exact `${NAME}` references. An agent
-made from a pack keeps the auth settings of the original. For embedded apps,
-`pack.yaml` can set a minimum that the agent cannot relax:
-
-```yaml
-governance:
-  auth:
-    mode: jwt
-    requirePQ: true
-    requiredClaims:
-      tenant_id: "*"
-```
-
-When `pack.yaml` specifies a non-anonymous auth mode, `governance.ApplyToDocument`
-([apply.go](../internal/governance/apply.go)) installs it when omitted and
-rejects any agent configuring a weaker or incompatible mode.
+made from a pack keeps the auth settings of the original, and an ADK or
+LangGraph app authenticates its users itself.
 
 ## Authenticate requests in Go (`sdk/go/harnest`)
 

@@ -1,7 +1,11 @@
 // Package engine implements the Go-side runtime contract for Harnest agents.
 package engine
 
-import "time"
+import (
+	"time"
+
+	"harnest.dev/harnest/internal/agentir"
+)
 
 const APIVersion = "harnest.dev/v1alpha1"
 
@@ -97,6 +101,8 @@ type AgentConfigSpec struct {
 	Storage     *StorageSettings  `yaml:"storage,omitempty" json:"storage,omitempty"`
 	Telemetry   *TelemetryConfig  `yaml:"telemetry,omitempty" json:"telemetry,omitempty"`
 	Auth        *AuthSettings     `yaml:"auth,omitempty" json:"auth,omitempty"`
+	// Rules limits the tools and models that the agent may use.
+	Rules *agentir.RulesSpec `yaml:"rules,omitempty" json:"rules,omitempty"`
 }
 
 // StorageSettings declares language-neutral storage backends directly in config.yaml.

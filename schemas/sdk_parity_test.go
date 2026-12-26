@@ -59,8 +59,8 @@ func TestSDKParityFields(t *testing.T) {
 // TestSDKParityRuntimeFields covers runtime fields supplied by the app and the Go host.
 func TestSDKParityRuntimeFields(t *testing.T) {
 	schema := schemaFields(readSchema(t, "agent-ir.schema.json"), "runtimeSpec")
-	// Pack composition supplies governance after decoding the SDK manifest.
-	runtime := slices.DeleteFunc(jsonFields(agentir.RuntimeSpec{}), func(k string) bool { return k == "governance" })
+	// Rules come from config.yaml, whichever language the agent is written in.
+	runtime := slices.DeleteFunc(jsonFields(agentir.RuntimeSpec{}), func(k string) bool { return k == "rules" })
 	// Native Go phase callbacks are listed under capabilities and merged into runtime hooks.
 	sdk := append(jsonFields(harnest.IRRuntimeSpec{}), jsonFields(harnest.AppRuntimeOptions{})...)
 	sdk = append(sdk, "hooks")

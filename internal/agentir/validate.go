@@ -43,7 +43,7 @@ func (d *Document) validateEntitiesDeep() error {
 		func() error { return validateMCPServersDeep(d.MCPServers) },
 		func() error { return validateSkillsDeep(d.Skills) },
 		func() error { return validateRuntimeDeep(d) },
-		func() error { return validateGovernanceRuntime(d) },
+		func() error { return validateRuntimeRules(d) },
 		d.validateFeatures,
 		d.validateBindings,
 		d.validateAppPolicies,

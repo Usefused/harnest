@@ -491,19 +491,19 @@ func mergeSessionAndEvalFields(dst *contract.HookResponse, curReq *contract.Hook
 	mergeRewriteFields(dst, next)
 }
 
-// mergeChainedHookPayload merges hook payload maps without letting downstream hooks relax an earlier governance decision.
+// mergeChainedHookPayload merges hook payload maps without letting downstream hooks relax an earlier rule.
 func mergeChainedHookPayload(dst *contract.HookResponse, curReq *contract.HookRequest, next map[string]any) {
 	// Leave existing payload untouched when the current hook emitted no payload map.
 	if next == nil {
 		return
 	}
-	priorDecision, _ := dst.Payload["governance_decision"].(string)
+	priorDecision, _ := dst.Payload["rule_decision"].(string)
 	priorPrompt, _ := dst.Payload["approval_prompt"].(string)
 	priorOnDeny, _ := dst.Payload["on_deny"].(string)
 	dst.Payload = mergeAnyMaps(dst.Payload, next)
-	// Preserve non-allow governance decisions (deny or require_approval) set by earlier Pack evaluators.
+	// A refusal or required approval from the rules stays.
 	if priorDecision != "" && priorDecision != "allow" {
-		dst.Payload["governance_decision"] = priorDecision
+		dst.Payload["rule_decision"] = priorDecision
 		if priorPrompt != "" {
 			dst.Payload["approval_prompt"] = priorPrompt
 		}

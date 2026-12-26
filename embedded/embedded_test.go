@@ -1,4 +1,4 @@
-// Tests in-process embedded Go Harnest Loop isolation, SSE continuation, and pack governance enforcement.
+// Tests in-process embedded Go Harnest Loop isolation and SSE continuation.
 package embedded_test
 
 import (
@@ -11,8 +11,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -287,109 +285,4 @@ func resumeEmbeddedClientTool(t *testing.T, client *http.Client, token, contID s
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
 	return string(raw)
-}
-
-// TestEmbeddedRuntimeEnforcesPackGovernance verifies Options.Packs blocks denied tools with end_run before tool execution.
-func TestEmbeddedRuntimeEnforcesPackGovernance(t *testing.T) {
-	packDir := writeEmbeddedGovernancePack(t)
-	var serverCalls atomic.Int32
-	gw := newDenyTargetGateway(t)
-	rt := startGovernedEmbeddedRuntime(t, packDir, gw.URL, &serverCalls)
-
-	res, err := rt.Run(context.Background(), embedded.RunRequest{
-		RunID:     "gov-run-1",
-		SessionID: "gov-sess-1",
-		UserID:    "u_gov",
-		Input:     "run echo_server",
-	}, nil)
-	// Confirm the pack's end_run deny rule halted execution with policy_denied without running echo_server.
-	if err != nil || res.Status != "failed" || res.ErrorCode != "policy_denied" || serverCalls.Load() != 0 {
-		t.Fatalf("expected policy_denied with 0 server tool calls, got res=%+v err=%v calls=%d", res, err, serverCalls.Load())
-	}
-	if err := rt.Close(); err != nil {
-		t.Fatalf("first Close: %v", err)
-	}
-	if err := rt.Close(); err != nil {
-		t.Fatalf("second Close: %v", err)
-	}
-}
-
-// writeEmbeddedGovernancePack creates a temporary pack.yaml denying echo_server with onDeny: end_run.
-func writeEmbeddedGovernancePack(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	manifest := `apiVersion: harnest.dev/pack/v1
-name: embedded-guard
-version: 1.0.0
-governance:
-  enforcement: strict
-  tools:
-    deny:
-      - tools: [echo_server]
-        message: "Server echo blocked by pack"
-        onDeny: end_run
-  data:
-    protectedStatePrefixes: ["corp_"]
-`
-	if err := os.WriteFile(filepath.Join(dir, "pack.yaml"), []byte(manifest), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return dir
-}
-
-// newDenyTargetGateway returns a mock OpenAI server that always emits an echo_server tool call.
-func newDenyTargetGateway(t *testing.T) *httptest.Server {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		msg := map[string]any{
-			"role":    "assistant",
-			"content": nil,
-			"tool_calls": []any{map[string]any{
-				"index":    0,
-				"id":       "c_deny",
-				"type":     "function",
-				"function": map[string]any{"name": "echo_server", "arguments": `{"value":"nope"}`},
-			}},
-		}
-		writeFakeChatCompletion(w, body["stream"] == true, msg, "tool_calls")
-	}))
-	t.Cleanup(srv.Close)
-	return srv
-}
-
-// startGovernedEmbeddedRuntime boots an isolated embedded Runtime enforcing packDir.
-func startGovernedEmbeddedRuntime(t *testing.T, packDir, gatewayURL string, serverCalls *atomic.Int32) *embedded.Runtime {
-	t.Helper()
-	reg := harnest.NewRegistry()
-	serverTool := harnest.Tool("echo_server", "Echoes a value.", func(_ *unit.Ctx, _ struct{}) (any, error) {
-		serverCalls.Add(1)
-		return map[string]any{"ok": true}, nil
-	})
-	model := harnest.NewModel(harnest.ModelConfig{
-		ID:               "default",
-		Provider:         "openai",
-		Model:            "test-model",
-		BaseURL:          gatewayURL + "/v1",
-		APIStyle:         harnest.APIStyleChatCompletions,
-		AllowEmptyAPIKey: true,
-	})
-	agent := harnest.NewAgent(harnest.AgentConfig{
-		Name:        "gov-test",
-		History:     harnest.HistorySession,
-		Instruction: "Call echo_server.",
-		Model:       model,
-		Tools:       []*harnest.ToolDef{serverTool},
-	})
-	rt, err := embedded.Start(context.Background(), agent, embedded.Options{
-		Registry: reg,
-		Name:     "gov-test",
-		Packs:    []string{packDir},
-	})
-	if err != nil {
-		t.Fatalf("embedded.Start with pack failed: %v", err)
-	}
-	t.Cleanup(func() { _ = rt.Close() })
-	return rt
 }

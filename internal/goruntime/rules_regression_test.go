@@ -1,4 +1,4 @@
-// Package goruntime exercises pack composition, tool binding and cumulative accounting with a deterministic model.
+// Package goruntime exercises rules, tool binding and cumulative accounting with a deterministic model.
 package goruntime
 
 import (
@@ -9,7 +9,6 @@ import (
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/llm"
-	"harnest.dev/harnest/internal/governance"
 )
 
 // regressionModel counts its calls.
@@ -29,7 +28,7 @@ func (m *regressionModel) Stream(_ context.Context, _ llm.StreamRequest, _ contr
 
 // regressionDoc returns the smallest native chat document with one ordinary tool for comparison.
 func regressionDoc() *agentir.Document {
-	instr := "NativePack"
+	instr := "Help"
 	return &agentir.Document{
 		APIVersion: agentir.APIVersion, Metadata: agentir.Metadata{Name: "regression"},
 		Entrypoint: agentir.Entrypoint{Kind: "agent", ID: "main"},
@@ -40,26 +39,23 @@ func regressionDoc() *agentir.Document {
 	}
 }
 
-// TestNativePackApprovalAndRunBudget runs default BuildFull under approval requirements and a cumulative budget.
-func TestNativePackApprovalAndRunBudget(t *testing.T) {
+// TestRulesApprovalAndRunBudget runs default BuildFull under approval requirements and a cumulative budget.
+func TestRulesApprovalAndRunBudget(t *testing.T) {
 	for _, which := range []string{"approve", "deny", "budget", "resume_budget"} {
 		ctx := context.Background()
 		dir := t.TempDir()
 		doc := regressionDoc()
-		p := &governance.ComposedPolicy{Enforcement: "strict"}
+		p := &agentir.RulesSpec{}
+		doc.Runtime.Rules = p
 		m := &regressionModel{}
 		// Exercise the same cumulative cap across a paused and uninterrupted run.
 		if which == "budget" || which == "resume_budget" {
 			limit := 12
-			p.Models = &agentir.ModelGovernanceSpec{TokenPolicy: &agentir.TokenPolicySpec{MaxTotalTokens: &limit}}
+			p.Models = &agentir.ModelRulesSpec{TokenBudget: &agentir.TokenBudgetSpec{MaxTotalTokens: &limit}}
 		}
 		// The uninterrupted budget case never pauses.
 		if which != "budget" {
-			p.Tools = &agentir.ToolGovernanceSpec{RequireApproval: []agentir.GovernanceApprovalRule{{Tools: []string{"echo"}}}}
-		}
-		// Ensure the real application of a policy to the IR succeeds.
-		if err := governance.ApplyToDocument(ctx, doc, p, dir); err != nil {
-			t.Fatal(err)
+			p.Tools = &agentir.ToolRulesSpec{RequireApproval: []agentir.ToolRule{{Tools: []string{"echo"}}}}
 		}
 		rt, err := BuildFull(ctx, doc, dir, BuildOptions{LLMClient: m, NativeGoTools: map[string]contract.ToolExecutor{"echo": funcTool(regressionEcho)}})
 		// Reject build errors independently of a failed run.
@@ -70,12 +66,32 @@ func TestNativePackApprovalAndRunBudget(t *testing.T) {
 		res, err := rt.Entrypoint.Run(ctx, req, nil)
 		defer rt.Close()
 		// The tool must wait for approval, and a hard budget must stop the run.
-		checkNativePackPolicy(t, rt.Runtime, which, res, err, m)
+		checkRules(t, rt.Runtime, which, res, err, m)
 	}
 }
 
-// checkNativePackPolicy exercises approval grants, denials and resumed token accounting.
-func checkNativePackPolicy(t *testing.T, rt *Runtime, which string, res contract.RunResult, err error, m *regressionModel) {
+// TestDenyRuleEndsRun checks that a blocked tool never runs, even when the model calls it by name.
+func TestDenyRuleEndsRun(t *testing.T) {
+	doc := regressionDoc()
+	doc.Runtime.Rules = &agentir.RulesSpec{Tools: &agentir.ToolRulesSpec{Deny: []agentir.ToolRule{{Tools: []string{"echo"}, OnDeny: "end_run"}}}}
+	ran := false
+	echo := funcTool(func(ctx context.Context, call contract.ToolCallRequest) (contract.ToolCallResult, error) {
+		ran = true
+		return regressionEcho(ctx, call)
+	})
+	rt, err := BuildFull(context.Background(), doc, t.TempDir(), BuildOptions{LLMClient: &regressionModel{}, NativeGoTools: map[string]contract.ToolExecutor{"echo": echo}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	res, err := rt.Entrypoint.Run(context.Background(), contract.RunRequest{RunID: "r", SessionID: "s", Input: "go"}, nil)
+	if err != nil || res.ErrorCode != "policy_denied" || ran {
+		t.Fatalf("the rule did not end the run: %+v ran=%v err=%v", res, ran, err)
+	}
+}
+
+// checkRules exercises approval grants, denials and resumed token accounting.
+func checkRules(t *testing.T, rt *Runtime, which string, res contract.RunResult, err error, m *regressionModel) {
 	t.Helper()
 	ctx := context.Background()
 	// No single step exceeds the budget. The second one takes the run above the total.
@@ -90,11 +106,11 @@ func checkNativePackPolicy(t *testing.T, rt *Runtime, which string, res contract
 			Payload: map[string]any{"approved": which != "deny"},
 		}, nil)
 	}
-	assertPackOutcome(t, which, res, err, m)
+	assertRulesOutcome(t, which, res, err, m)
 }
 
-// assertPackOutcome checks the final status and the number of model calls.
-func assertPackOutcome(t *testing.T, which string, res contract.RunResult, err error, m *regressionModel) {
+// assertRulesOutcome checks the final status and the number of model calls.
+func assertRulesOutcome(t *testing.T, which string, res contract.RunResult, err error, m *regressionModel) {
 	t.Helper()
 	// A typed budget failure must reflect both calls including pre-approval usage.
 	if strings.HasSuffix(which, "budget") {
@@ -112,26 +128,4 @@ func assertPackOutcome(t *testing.T, which string, res contract.RunResult, err e
 // regressionEcho returns a simple tool response to require a second model call.
 func regressionEcho(_ context.Context, _ contract.ToolCallRequest) (contract.ToolCallResult, error) {
 	return contract.ToolCallResult{Output: "ok"}, nil
-}
-
-// TestComposeGlobAndLiteralModel checks a concrete model accepted by each allowlist and by their intersection.
-func TestComposeGlobAndLiteralModel(t *testing.T) {
-	var packs []*governance.LoadedPack
-	for name, pat := range map[string]string{"family": "gpt-*", "specific": "gpt-4o"} {
-		models := &agentir.ModelGovernanceSpec{AllowedModels: []string{pat}}
-		// Each constraint accepts the same concrete model in isolation.
-		if err := governance.CheckModelAllowed(models, "openai", "gpt-4o"); err != nil {
-			t.Fatal(err)
-		}
-		packs = append(packs, &governance.LoadedPack{Manifest: governance.PackManifest{Name: name, Governance: &governance.GovernanceSpec{Models: models}}})
-	}
-	p, err := governance.Compose(packs)
-	// Confirm the policy composed before assessing the effective model list.
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The intersection must include a model accepted by both packs.
-	if err := governance.CheckModelAllowed(p.Models, "openai", "gpt-4o"); err != nil {
-		t.Errorf("composed models=%v effective decision=%v", p.Models.AllowedModels, err)
-	}
 }

@@ -149,10 +149,10 @@ The Harness supplies the environment in which a Loop runs. It can also coordinat
 | Credentials | Resolve environment references, secrets and scoped downstream credentials. Manage access and cleanup for a session or invocation. |
 | Permissions | Define agent and tool grants, model and tool allowlists, approval requirements, denial behavior, filesystem boundaries and outbound network rules. |
 | Output privacy | Decide whether to expose reasoning, tool activity, subagent messages, decision results and agent metadata. Control raw metadata retention and private input handling. |
-| Pack governance | Compose organization policies, protected state prefixes, auth and transport requirements, model budgets and ordered hooks from `pack.yaml` folders. Enforce them in embedded agents and framework adapters. |
+| Rules | Allow, block or ask about tools and models, and limit the tokens of a run, with `spec.rules` in `config.yaml`. Rules run before every hook, and the rules of a pack apply to every agent and app that uses it. |
 | Approval service | Store pending requests, authenticate the responding party, enforce deadlines and deliver approval or client-tool results to the suspended run. |
 
-[Security](../../internal/goruntime/security/) · [Governance](../../internal/governance/) · [Policy enforcement](../../internal/goruntime/wire_governance.go) · [Continuation routes](../../internal/goruntime/httpserver/routes_continuations.go)
+[Security](../../internal/goruntime/security/) · [Rules](../../internal/rules/) · [Rules in the runtime](../../internal/goruntime/wire_rules.go) · [Continuation routes](../../internal/goruntime/httpserver/routes_continuations.go)
 
 ### 6. Serving, embedding and extensibility
 
@@ -165,7 +165,7 @@ The Harness supplies the environment in which a Loop runs. It can also coordinat
 | Interactive UI | Forward application UI events, client-tool requests and approval decisions between the running agent and its client. |
 | Server customization | Register routes and HTTP hooks. Configure TLS, CORS, remote binding, request limits and timeouts. |
 | Embedding | Run, stream, cancel, resume and shut down in a Go host or through the Python and Node sidecar. Go also exposes tool names, an HTTP handler and an in-memory HTTP transport. |
-| Framework governance | Apply policies to existing Python ADK and LangGraph applications while their own runners retain control of execution. Use a direct Python host or a Python unit under any project root. |
+| Framework governance | Give existing Python ADK and LangGraph applications the instructions, tools, rules and hooks of a company's pack while their own runners retain control of execution. Use a direct Python host or a Python unit under any project root. |
 | Lifecycle hooks | Order invocation, model, tool, MCP, HTTP, session, identity, feedback and evaluation callbacks. Pass supported rewrites and redactions forward to later callbacks in the same phase. |
 | Resource factories | Let an application run [ordered factories](#resource-factories) and register the returned stores, policies, routes and services. |
 | Extensions and plugins | Compose reusable extension packages with dependencies, capabilities and contributions. Install Agent Plugins that supply skills and MCP servers. |
@@ -275,7 +275,7 @@ The Harness registers and orders the callbacks. The Loop applies the results of 
 | Feedback | `feedback_configure`, `feedback_before`, `feedback_after`, `feedback_on_error` |
 | Evaluation | `online_eval` |
 
-[Runtime phase definitions](../../internal/goruntime/contract/types.go) · [Loop hook handling](../../internal/goruntime/loop/hooks.go) · [Hook rewrites](../../internal/goruntime/contract/hook_rewrites.go) · [Pack hook validation](../../internal/governance/schema.go)
+[Runtime phase definitions](../../internal/goruntime/contract/types.go) · [Loop hook handling](../../internal/goruntime/loop/hooks.go) · [Hook rewrites](../../internal/goruntime/contract/hook_rewrites.go)
 
 ### Resource factories
 

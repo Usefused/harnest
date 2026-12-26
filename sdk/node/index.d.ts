@@ -578,7 +578,6 @@ export function buildAppDescription(explicitRoot?: unknown): Record<string, unkn
 export function resetAppRegistry(): void;
 
 export interface SidecarOptions {
-  pack?: string | readonly string[];
   binary?: string;
   cwd?: string;
   env?: Record<string, string>;

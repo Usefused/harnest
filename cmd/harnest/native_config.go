@@ -2,13 +2,17 @@
 package main
 
 import (
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 	"harnest.dev/harnest/engine"
 	"harnest.dev/harnest/internal/agentir"
+	"harnest.dev/harnest/internal/rules"
 )
 
 // mergeBundleConfigIntoIR applies all config.yaml runtime sections onto doc while preserving existing IR defaults.
@@ -21,6 +25,21 @@ func mergeBundleConfigIntoIR(doc *agentir.Document, bundle engine.Bundle) {
 	mergePermissionsIntoIR(&doc.Runtime, bundle.Config.Spec.Permissions)
 	mergeSecretsIntoIR(&doc.Runtime, bundle.Config.Spec.Secrets)
 	mergePythonRuntimeIntoIR(&doc.Runtime.Python, bundle.Config.Spec.Runtime)
+	doc.Runtime.Rules = bundle.Config.Spec.Rules
+}
+
+// checkModelRules reports a declared model that the agent's own rules block, before anyone runs the agent.
+func checkModelRules(doc *agentir.Document) error {
+	if doc.Runtime.Rules == nil {
+		return nil
+	}
+	for _, id := range slices.Sorted(maps.Keys(doc.Models)) {
+		model := doc.Models[id]
+		if err := rules.CheckModelAllowed(doc.Runtime.Rules.Models, model.Provider, model.Model); err != nil {
+			return fmt.Errorf("model %s: %w", id, err)
+		}
+	}
+	return nil
 }
 
 // mergeProtectedStatePrefixesIntoIR reads protectedStatePrefixes from config.yaml or legacy server.yaml into IR.

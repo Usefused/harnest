@@ -150,24 +150,3 @@ func normalizeProjectName(value string) string {
 func validPythonIdentifier(name string) bool {
 	return identifierPattern.MatchString(name)
 }
-
-// packManifestFile describes a folder with rules for ADK, LangGraph and embedded agents.
-const packManifestFile = "pack.yaml"
-
-// resolvePackFolders resolves the pack.yaml folders of the sidecar to absolute directories containing pack.yaml.
-func resolvePackFolders(packs []string) ([]string, error) {
-	folders := make([]string, 0, len(packs))
-	for _, path := range packs {
-		abs, err := filepath.Abs(path)
-		if err != nil {
-			return nil, err
-		}
-		info, err := os.Stat(filepath.Join(abs, packManifestFile))
-		// Fail closed if any requested pack directory lacks pack.yaml.
-		if err != nil || !info.Mode().IsRegular() {
-			return nil, fmt.Errorf("pack must contain %s: %s", packManifestFile, path)
-		}
-		folders = append(folders, abs)
-	}
-	return folders, nil
-}

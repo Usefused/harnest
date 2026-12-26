@@ -17,11 +17,14 @@ import (
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/hostops"
 	"harnest.dev/harnest/internal/goruntime/procunit"
-	"harnest.dev/harnest/internal/governance"
 )
 
 // handleLoopOp dispatches embedded runtime operations and their reverse calls.
 func (s *Server) handleLoopOp(ctx context.Context, env Envelope) (any, *RPCError, bool) {
+	// Running another agent here would leave it without the pack.
+	if pack := s.cfg.Pack; pack != nil {
+		return nil, &RPCError{Code: "unsupported_op", Message: fmt.Sprintf("%s only adds pack %s to ADK and LangGraph apps; make a Harnest agent with `%s init` and open its compiled folder", pack.Command, pack.Name, pack.Command)}, false
+	}
 	switch env.Op {
 	case "loop.init":
 		return wrapRPCResult(s.handleLoopInit(ctx, env.Params))
@@ -97,9 +100,9 @@ func (s *Server) handleLoopInit(ctx context.Context, raw json.RawMessage) (Hello
 
 // openLoopBundle starts an artifact without collecting unrelated live application registrations.
 func (s *Server) openLoopBundle(ctx context.Context, req LoopInitRequest, opts goruntime.BuildOptions) (HelloResult, error) {
-	// Never drop an external governance floor or substitute a new set of workers.
-	if len(s.cfg.PackDirs) > 0 || len(req.Units) > 0 || len(req.App) > 0 {
-		return HelloResult{}, fmt.Errorf("compile packs and registrations into the bundle")
+	// Never substitute a new set of workers.
+	if len(req.Units) > 0 || len(req.App) > 0 {
+		return HelloResult{}, fmt.Errorf("compile registrations into the bundle")
 	}
 	rt, err := embeddedapp.OpenBundle(ctx, req.Bundle, opts)
 	if err != nil {
@@ -109,27 +112,17 @@ func (s *Server) openLoopBundle(ctx context.Context, req LoopInitRequest, opts g
 	return s.handleHello(ctx)
 }
 
-// openLiveLoop builds reverse-call executors and applies any external pack policy.
+// openLiveLoop builds an agent whose code runs in the host process.
 func (s *Server) openLiveLoop(ctx context.Context, req LoopInitRequest, opts goruntime.BuildOptions) (HelloResult, error) {
 	doc, hostTools, hostHooks, err := buildEmbeddedLoopDoc(req, s)
 	if err != nil {
 		return HelloResult{}, err
 	}
-	composed, err := s.loadComposedPacks()
-	if err != nil {
+	if err := doc.ValidateDeep(); err != nil {
 		return HelloResult{}, err
 	}
 	stageDir, err := os.MkdirTemp("", "harnest-sidecar-loop-*")
 	if err != nil {
-		return HelloResult{}, err
-	}
-	// Apply composed Packs non-relaxably ahead of all host-supplied agents, tools, and hooks.
-	if err := governance.ApplyToDocument(ctx, doc, composed, stageDir); err != nil {
-		_ = os.RemoveAll(stageDir)
-		return HelloResult{}, err
-	}
-	if err := doc.ValidateDeep(); err != nil {
-		_ = os.RemoveAll(stageDir)
 		return HelloResult{}, err
 	}
 	opts.EmbeddedIdentity = true

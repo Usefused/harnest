@@ -19,7 +19,7 @@ import (
 	unitpy "harnest.dev/harnest/sdk/python/unit"
 )
 
-// extractPythonUnitAndHarnestSDK keeps lazy governance adapters available to mixed-language units.
+// extractPythonUnitAndHarnestSDK keeps the ADK and LangGraph adapters available to mixed-language units.
 func extractPythonUnitAndHarnestSDK(sdkPythonRoot string) error {
 	if err := unitpy.ExtractTo(filepath.Join(sdkPythonRoot, "unit")); err != nil {
 		return err

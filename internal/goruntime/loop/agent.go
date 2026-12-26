@@ -470,6 +470,9 @@ func (a *Agent) applyAfterModelHook(ctx context.Context, st *turnState, modelNam
 		"tool_calls":        len(res.ToolCalls),
 		"text":              res.Text,
 	})
+	if exceeded, ok := resp.Payload["token_budget"].(*contract.TokenBudgetExceededError); ok && exceeded != nil {
+		return llm.StreamResult{}, exceeded
+	}
 	if err != nil || resp.Error != "" {
 		return llm.StreamResult{}, fmt.Errorf("%s", hookErrorMessage(resp, err))
 	}
@@ -612,7 +615,7 @@ func toolNamesFromSchemas(tools []contract.ToolSchema) []string {
 
 // recordUsage emits a canonical usage event and checks maxTokens guardrail.
 func (a *Agent) recordUsage(st *turnState, u llm.Usage) bool {
-	// Keep the input/output split across approvals for cumulative governance.
+	// Keep the input/output split across approvals for the token budget of the rules.
 	st.inputTokens += u.InputTokens
 	st.totalTokens += u.InputTokens + u.OutputTokens
 	emitEvent(st.emit, "usage", map[string]any{

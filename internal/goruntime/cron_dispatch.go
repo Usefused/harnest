@@ -10,7 +10,7 @@ import (
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/loop"
 	"harnest.dev/harnest/internal/goruntime/work"
-	"harnest.dev/harnest/internal/governance"
+	"harnest.dev/harnest/internal/rules"
 )
 
 // cronTaskPolicy inherits task settings unless the builder overrides them for this target.
@@ -40,7 +40,7 @@ func (r *Runtime) cronTaskPolicy(spec agentir.CronSpec) agentir.TaskSpec {
 
 // modelCanSchedule rechecks builder opt-in and pack revocation even for jobs restored on restart.
 func (r *Runtime) modelCanSchedule(spec agentir.CronSpec) bool {
-	return spec.AgentManaged && r.Governance.CheckTool(contract.CronToolName).Decision != governance.DecisionDeny
+	return spec.AgentManaged && r.Rules.CheckTool(contract.CronToolName).Decision != rules.DecisionDeny
 }
 
 // isDirectTask reserves dynamic aliases while leaving unrelated fixed schedules out of lookup.

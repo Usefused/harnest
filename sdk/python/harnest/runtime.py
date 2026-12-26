@@ -104,84 +104,43 @@ def _collect_units_and_handlers(units: tuple[UnitDefinition, ...] = ()) -> tuple
 
 
 def detect_target_framework(target: Any) -> str:
-    """Detect whether target is a native Harnest Agent/Graph, an ADK object, or a LangGraph graph."""
+    """Name the framework of an app without importing it."""
     if isinstance(target, (Agent, Graph)):
         return "harnest"
     for cls in type(target).__mro__:
-        mod = getattr(cls, "__module__", "") or ""
-        # Match google.adk types strictly by module prefix without eagerly importing google-adk.
-        if mod.startswith("google.adk"):
-            return "adk"
-        # Match langgraph types strictly by module prefix without eagerly importing langgraph.
-        if mod.startswith("langgraph"):
-            return "langgraph"
-    # Duck-typed fallbacks for unit tests or thin framework wrappers.
-    if isinstance(getattr(target, "plugins", None), list):
-        return "adk"
-    if callable(getattr(target, "ainvoke", None)) or callable(getattr(target, "compile", None)):
-        return "langgraph"
-    raise TypeError(
-        f"Expected a Harnest Agent/Graph, ADK App/Runner/BaseAgent, or LangGraph StateGraph/CompiledStateGraph, got {type(target).__name__}"
-    )
+        for prefix, framework in (("google.adk", "adk"), ("langgraph", "langgraph"), ("harnest.langgraph", "langgraph")):
+            if cls.__module__.startswith(prefix):
+                return framework
+    raise TypeError(f"Expected a Harnest Agent/Graph, an ADK App/Runner/agent, or a LangGraph graph, got {type(target).__name__}")
 
 
-def govern(
-    target: Any,
-    *,
-    pack: str | os.PathLike[str] | list[str | os.PathLike[str]] | None = None,
-    approval_handler: ApprovalHandler | None = None,
-    expose_pack_tools: bool = True,
-    binary: str | None = None,
-) -> Any:
-    """Attach Fused Pack governance via `harnest sidecar` to an existing ADK or LangGraph object."""
+def govern(target: Any, *, pack: str | os.PathLike[str], approval_handler: ApprovalHandler | None = None) -> Any:
+    """Add your company's pack to an ADK or LangGraph app. The pack is the company CLI's name or path."""
     framework = detect_target_framework(target)
     if framework == "adk":
-        from . import adk as _adk_mod
+        from .adk import govern as govern_adk
 
-        return _adk_mod.govern(
-            target,
-            pack=pack,
-            approval_handler=approval_handler,
-            expose_pack_tools=expose_pack_tools,
-            binary=binary,
-        )
+        return govern_adk(target, pack=pack, approval_handler=approval_handler)
     if framework == "langgraph":
-        from . import langgraph as _lg_mod
+        from .langgraph import govern as govern_langgraph
 
-        return _lg_mod.govern(
-            target,
-            pack=pack,
-            approval_handler=approval_handler,
-            expose_pack_tools=expose_pack_tools,
-            binary=binary,
-        )
-    raise TypeError("Use Runtime(agent, pack=...) for native Harnest Agents and Graphs.")
+        return govern_langgraph(target, pack=pack, approval_handler=approval_handler)
+    raise TypeError("govern() is for ADK and LangGraph apps. Make a Harnest agent from a pack with the company CLI's init command.")
 
 
 async def run_governed(
-    ctx: UnitContext,
-    factory: Callable[[], Any],
-    prompt: str,
-    *,
-    pack: str | os.PathLike[str] | list[str | os.PathLike[str]] | None = None,
-    approval_handler: ApprovalHandler | None = None,
-    binary: str | None = None,
+    ctx: UnitContext, factory: Callable[[], Any], prompt: str, *, pack: str | os.PathLike[str], approval_handler: ApprovalHandler | None = None,
 ) -> str:
-    """Run an ADK or LangGraph turn inside a Python unit under any SDK root.
+    """Run one turn of an ADK or LangGraph app with a pack inside a Python tool or task.
 
-    The factory must return a fresh runner or graph. Policy settings come
-    from the application and session ownership comes from the host.
+    The factory must return a new app each time. The session and user come from the agent that calls the tool.
     """
-    target = factory()
-    # Never recursively start a native app through the external framework bridge.
-    if detect_target_framework(target) == "harnest":
-        raise TypeError("run_governed requires an ADK runner or LangGraph graph")
-    runtime = Runtime(target, pack=pack, approval_handler=approval_handler, binary=binary)
+    runtime = Runtime(factory(), pack=pack, approval_handler=approval_handler)
     try:
         result = await runtime.run(prompt, session_id=ctx.session_id, user_id=ctx.principal or "")
         return result.text
     finally:
-        # A failed handshake or policy denial still owns its sidecar.
+        # A refusal must not leave the company CLI running.
         await runtime.close()
 
 
@@ -210,6 +169,17 @@ def _extract_langgraph_text(output: Any) -> str:
     return ""
 
 
+def _core_of(target: Any) -> GovernanceCore:
+    """Find the pack connection that govern() attached."""
+    if hasattr(target, "core"):
+        return target.core
+    from .adk import extract_core
+
+    core = extract_core(target)
+    assert core is not None
+    return core
+
+
 @dataclass(frozen=True)
 class _Bundle:
     """Identify an explicit compiled root independently of framework detection."""
@@ -218,7 +188,7 @@ class _Bundle:
 
 
 class Runtime:
-    """Unified runtime for native Harnest Agents/Graphs and governed existing ADK/LangGraph apps."""
+    """Runs a Harnest agent, or an ADK or LangGraph app with a pack."""
 
     def __init__(
         self,
@@ -227,9 +197,8 @@ class Runtime:
         workspace: str | os.PathLike[str] | None = None,
         editable: bool = False,
         units: list[UnitDefinition] | tuple[UnitDefinition, ...] = (),
-        pack: str | os.PathLike[str] | list[str | os.PathLike[str]] | None = None,
+        pack: str | os.PathLike[str] | None = None,
         approval_handler: ApprovalHandler | None = None,
-        expose_pack_tools: bool = True,
         binary: str | None = None,
         cwd: str | os.PathLike[str] | None = None,
         env: dict[str, str] | None = None,
@@ -252,28 +221,16 @@ class Runtime:
         self._owned_adk_runner = False
         self._compiled_graph: Any = None
         self._adk_sessions: set[tuple[str, str]] = set()
-
-        # Delegate existing ADK/LangGraph targets directly to govern() so Runtime and govern share one code path.
-        if framework in ("adk", "langgraph"):
-            self._governed = govern(
-                app_root,
-                pack=pack,
-                approval_handler=approval_handler,
-                expose_pack_tools=expose_pack_tools,
-                binary=binary,
-            )
-            if framework == "adk":
-                from . import adk as _adk_mod
-
-                self._core = _adk_mod.extract_core(self._governed)
-            else:
-                self._core = getattr(self._governed, "core", None)
-            if self._core is None:
-                raise RuntimeError(f"govern() did not attach GovernanceCore to {framework} target")
-            self._client = self._core.client
+        # Only a Harnest agent runs in this client. A pack has its own connection.
+        self._client = SidecarClient(binary=binary, cwd=cwd, env=env, on_call=self._handle_reverse_call)
+        if framework == "harnest":
+            if pack is not None:
+                raise ValueError("a Harnest agent gets a pack from the company CLI: create it with `init`, compile it, and open it with Runtime.from_bundle()")
             return
-
-        self._client = SidecarClient(pack=pack, binary=binary, cwd=cwd, env=env, on_call=self._handle_reverse_call)
+        if pack is None:
+            raise ValueError("an ADK or LangGraph app needs pack=, the name or path of your company CLI")
+        self._governed = govern(app_root, pack=pack, approval_handler=approval_handler)
+        self._core = _core_of(self._governed)
 
     @property
     def framework(self) -> str:
@@ -302,7 +259,7 @@ class Runtime:
 
     @property
     def core(self) -> GovernanceCore | None:
-        """Return the attached GovernanceCore when governing an existing ADK or LangGraph object."""
+        """Return the pack connection of an ADK or LangGraph app."""
         return self._core
 
     @property
@@ -323,31 +280,13 @@ class Runtime:
         return cls(_Bundle(os.fspath(directory)), **options)
 
     async def start(self) -> dict[str, Any]:
-        """Start the sidecar subprocess and initialize the embedded Go loop or framework governance handshake."""
+        """Start the sidecar subprocess and initialize the embedded Go loop."""
         loop = asyncio.get_running_loop()
         if self._initialized and self._init_loop is loop:
             return {}
-        if self._framework in ("adk", "langgraph"):
-            assert self._core is not None
-            hello = await self._core.hello(refresh=True)
-            # Eagerly apply packs that only the sidecar was given on start() so package checks fail fast before first user turn.
-            if self._framework == "adk":
-                from . import adk as _adk_mod
-
-                new_plugins = _adk_mod._load_unseen_sidecar_adk_plugins(self._core, hello)
-                if new_plugins and isinstance(getattr(self._governed, "plugins", None), list):
-                    existing = list(self._governed.plugins)
-                    harnest_plugin = next((p for p in existing if isinstance(p, _adk_mod.HarnestPlugin)), None)
-                    if harnest_plugin is not None:
-                        harnest_plugin.register_pinned_plugins(new_plugins)
-                        pinned = harnest_plugin.pinned_plugins
-                        pinned_ids = {id(p) for p in pinned}
-                        self._governed.plugins = [*pinned, *[p for p in existing if id(p) not in pinned_ids]]
-            else:
-                await self._governed._ensure_sidecar_packs_applied()
-            self._initialized = True
-            self._init_loop = loop
-            return hello if isinstance(hello, dict) else {}
+        # A pack has been running since govern().
+        if self._framework != "harnest":
+            return {}
         params: dict[str, Any] = {"workspace": self._workspace}
         # The bundle's private workers must never mix with ambient handlers.
         if self._bundle is not None:
@@ -441,7 +380,7 @@ class Runtime:
         if self._framework == "adk":
             return await self._run_adk(input, session_id=session_id, user_id=user_id or "user", on_event=on_event)
         if self._framework == "langgraph":
-            return await self._run_langgraph(input, session_id=session_id, config=config)
+            return await self._run_langgraph(input, session_id=session_id, user_id=user_id, config=config)
         raw = await self._client.request(
             "loop.run",
             {
@@ -501,20 +440,16 @@ class Runtime:
         input: Any,
         *,
         session_id: str = "",
+        user_id: str = "",
         config: dict[str, Any] | None = None,
     ) -> RunResult:
         """Execute one governed LangGraph turn on the compiled graph."""
         if self._compiled_graph is None:
-            self._compiled_graph = (
-                self._governed.compile()
-                if hasattr(self._governed, "compile") and not hasattr(self._governed, "ainvoke")
-                else self._governed
-            )
+            self._compiled_graph = self._governed if hasattr(self._governed, "ainvoke") else self._governed.compile()
         merged_cfg = dict(config or {})
-        if session_id:
-            configurable = dict(merged_cfg.get("configurable") or {})
-            configurable.setdefault("thread_id", session_id)
-            merged_cfg["configurable"] = configurable
+        known = {key: value for key, value in (("thread_id", session_id), ("user_id", user_id)) if value}
+        if known:
+            merged_cfg["configurable"] = {**known, **(merged_cfg.get("configurable") or {})}
         payload = {"messages": [("user", input)]} if isinstance(input, str) else input
         output = await self._compiled_graph.ainvoke(payload, config=merged_cfg or None)
         return RunResult(status="done", text=_extract_langgraph_text(output), output=output)
@@ -606,7 +541,8 @@ class Runtime:
                     await res
             except Exception:
                 pass
-        await self._client.close()
+        if self._core is not None:
+            await self._core.close()
 
     async def _handle_reverse_call(self, call: dict[str, Any]) -> dict[str, Any]:
         """Dispatch a Go sidecar reverse unit.invoke or unit.resume call to the live in-memory Python closure."""

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "harnest"
 version = "0.6.0"
-description = "Fused Harnest pure-source Python SDK, embedded Loop Runtime, and lazy ADK/LangGraph governance."
+description = "Harnest by Fused: write agents, run them in your app, and add a company's pack to ADK and LangGraph apps."
 requires-python = ">=3.13"
 dependencies = []
 

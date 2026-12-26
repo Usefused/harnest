@@ -17,12 +17,11 @@ func TestPythonExtensionInit(t *testing.T) {
 	if err := createNativeStarterScaffoldWithLanguage(project, "support", "python", scaffoldMinimalProfile); err != nil {
 		t.Fatal(err)
 	}
-	pack := t.TempDir()
-	// Outside an agent, the folder the command runs in decides.
-	writeTestFile(t, pack, "pyproject.toml", "[project]\nname = \"acme\"\n")
-	writeTestFile(t, pack, "pack.yaml", "apiVersion: harnest.dev/pack/v1\nname: acme\nversion: 1.0.0\n")
-	t.Chdir(pack)
 	standalone := t.TempDir()
+	// Outside an agent, the folder the command runs in decides.
+	folder := t.TempDir()
+	writeTestFile(t, folder, "pyproject.toml", "[project]\nname = \"acme\"\n")
+	t.Chdir(folder)
 	// Only agent-local extensions can be tested directly. Other targets need installation first.
 	for _, tc := range []struct {
 		dir  string
@@ -30,7 +29,6 @@ func TestPythonExtensionInit(t *testing.T) {
 		hint string
 	}{
 		{filepath.Join(project, "extensions", "audit"), []string{"--project", project}, "harnest test " + project},
-		{filepath.Join(pack, "extensions", "audit"), nil, "harnest extensions install"},
 		{filepath.Join(standalone, "audit"), []string{"--output", standalone}, "harnest extensions install"},
 	} {
 		args := append([]string{"extensions", "init", "audit", "--contribute", "tools"}, tc.args...)

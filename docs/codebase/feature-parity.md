@@ -15,9 +15,9 @@ All six paths use the same Go Loop. Embedded apps can opt into the full runtime 
 
 | Ratings across 100 features | Go C | Py C | TS C | Go E | Py E | TS E |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Full | 97 | 97 | 97 | 88 | 88 | 88 |
-| Partial | 2 | 2 | 2 | 5 | 5 | 5 |
-| None | 1 | 1 | 1 | 7 | 7 | 7 |
+| Full | 98 | 98 | 98 | 87 | 87 | 87 |
+| Partial | 2 | 2 | 2 | 6 | 6 | 6 |
+| None | 0 | 0 | 0 | 7 | 7 | 7 |
 
 **Where the ratings differ**
 
@@ -154,10 +154,10 @@ The [Go agent](../../internal/goruntime/loop/agent.go) executes turns for every 
 | Credentials | Full | Full | Full | Full | Full | Full | Environment references, secrets and credential providers resolve through the runtime. |
 | Permissions | Full | Full | Full | Full | Full | Full | Agent grants, tool and model restrictions, approvals and configured filesystem and network checks apply to runtime-mediated actions. |
 | Output privacy | Full | Full | Full | Full | Full | Full | Output policy controls reasoning, tool activity, child messages, decision events and metadata. |
-| Pack governance | None | None | None | Full | Full | Full | The Go host and sidecar apply `pack.yaml` rules. A compiled project gets its rules from its own hooks and settings, or from the pack it was made from. |
+| Rules | Full | Full | Full | Partial | Partial | Partial | `config.yaml` holds the rules, whichever language the project uses. Embedded hosts apply them in a compiled bundle. A live root has no `config.yaml`. |
 | Approval service | Full | Full | Full | Full | Full | Full | Serve the approval service for authenticated decisions or resume a direct wait from the trusted host. |
 
-[Security](../../internal/goruntime/security/) · [Policy composition](../../internal/governance/) · [Runtime governance](../../internal/goruntime/wire_governance.go) · [HTTP approvals](../../internal/goruntime/httpserver/routes_continuations.go) · [Direct resumes](../../internal/goruntime/loop/agent.go)
+[Security](../../internal/goruntime/security/) · [Rules](../../internal/rules/) · [Rules in the runtime](../../internal/goruntime/wire_rules.go) · [HTTP approvals](../../internal/goruntime/httpserver/routes_continuations.go) · [Direct resumes](../../internal/goruntime/loop/agent.go)
 
 ### Serving, embedding and extensibility
 
@@ -170,7 +170,7 @@ The [Go agent](../../internal/goruntime/loop/agent.go) executes turns for every 
 | Interactive UI | Full | Full | Full | Full | Full | Full | Streams carry UI events. Approvals and client-tool results can use suspensions or a live responder. |
 | Server customization | Full | Full | Full | Full | Full | Full | Serve custom routes with request controls and configured TLS or mTLS. Remote embedded binds require explicit opt-in. |
 | Embedding | Full | Full | Full | Full | Full | Full | All three SDKs can host live roots and launch compiled directories via [bundle loading](../../internal/embeddedapp/project.go). |
-| Framework governance | Full | Full | Full | Full | Full | Full | Python can govern ADK and LangGraph objects directly. All roots can call `run_governed` inside a Python unit. Embedded Go and TS need a compiled bundle with that unit. Supply the framework, Python and the sidecar binary. |
+| Framework governance | Full | Full | Full | Full | Full | Full | `govern()` adds a pack to ADK and LangGraph objects in Python. All roots can do the same inside a Python unit. Embedded Go and TS need a compiled bundle with that unit. Supply the framework, Python and the company CLI. |
 | Lifecycle hooks | Full | Full | Full | Full | Full | Full | Invocation, model, tool and MCP phases run in the Loop. HTTP, session, feedback and evaluation phases run through served requests. |
 | Resource factories | Full | Full | Full | Full | Full | Full | All three SDKs can run the 12 ordered setup phases. Portable factories return live callbacks or an output policy. |
 | Extensions and plugins | Full | Full | Full | Partial | Partial | Partial | Live apps declare extensions. Compiled bundles preserve merged plugin contributions. Discovery and installation require project tooling. |
@@ -302,7 +302,7 @@ The [12 setup phases](../../sdk/go/harnest/factory_phases.go) run explicitly. [P
 
 ## Verification
 
-- [SDK parity tests](../../cmd/harnest/sdk_parity_test.go) compile, serve and run the same fixture through Go, Python and TS. They check all 22 binding kinds, callbacks, streamed deltas, UI events, active leases, nested child turns, skill resources, live interactions, managed resources and loading compiled bundles. They check offline suite results and online score delivery. Live sidecar fixtures also run named and inline tasks. A [framework fixture](../../cmd/harnest/testdata/parity/governed.py) exercises policy calls using a duck-typed LangGraph runner from each compiled project and each embedded bundle loader.
+- [SDK parity tests](../../cmd/harnest/sdk_parity_test.go) compile, serve and run the same fixture through Go, Python and TS. They check all 22 binding kinds, callbacks, streamed deltas, UI events, active leases, nested child turns, skill resources, live interactions, managed resources and loading compiled bundles. They check offline suite results and online score delivery. Live sidecar fixtures also run named and inline tasks. A [pack fixture](../../cmd/harnest/testdata/parity/governed.py) uses a real company CLI from a Python unit in each compiled project and each embedded bundle loader. The [ADK](../../sdk/python/tests/test_pack_adk.py) and [LangGraph](../../sdk/python/tests/test_pack_langgraph.py) tests run real apps with a pack.
 - [Runtime tests](../../internal/goruntime/turn_operations_test.go) check child isolation, leases, MCP allowlists, named questions and token scopes. [Evaluation tests](../../internal/goruntime/evals/worker_test.go) cover retries, storage, export and shutdown.
 - [Matrix checks](../../scripts/check_feature_parity.py) verify the feature inventory, SDK packaging for all three languages, protocol operations, providers, hooks, factory phases, ratings and totals. CI rejects differences between languages within a mode. Only the 13 rows with explicit limits may fall below Full, and their current ratings are the minimum. The slim build also checks that metadata reaches child agents without optional worker backends. The [CI workflow](../../.github/workflows/ci.yml) requires the three toolchains and checks SDK types.
 - The suite uses local providers and mock services. It does not execute 600 independent end-to-end scenarios, live cloud calls or external deployments.

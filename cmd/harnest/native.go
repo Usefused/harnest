@@ -108,6 +108,9 @@ func (a *application) emitBundleIR(
 	if err := doc.ValidateDraft(); err != nil {
 		return nil, err
 	}
+	if err := checkModelRules(doc); err != nil {
+		return nil, err
+	}
 	return doc, writeIRFile(doc, irPath)
 }
 

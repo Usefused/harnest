@@ -39,9 +39,9 @@ func (s *Server) handleAgentInfo(w http.ResponseWriter, r *http.Request) {
 		"framework":                        s.discoveryFramework(),
 		"mode":                             "managed",
 	}
-	// Expose read-only pack governance metadata when one or more packs are active.
-	if s.governance != nil {
-		payload["governance"] = s.governance
+	// Show how many rules are active, without what they contain.
+	if s.rules != nil {
+		payload["rules"] = s.rules
 	}
 	// Expose Playground feedback UI capability flag when feedback routes are mounted.
 	if s.feedbackEnabled() {

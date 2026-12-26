@@ -39,8 +39,15 @@ func (a *application) prebuiltGoApp(bundle engine.Bundle) (string, error) {
 		return compiledTeamGoApp(bundle.ProjectDir)
 	}
 	pack := a.embeddedPack
+	if pack == nil {
+		return "", nil
+	}
+	// ADK and LangGraph apps use the original itself.
+	if bundle.Directory == pack.AgentDir() {
+		return pack.GoApp(), nil
+	}
 	// Only an agent made from a pack is loaded from a combined copy.
-	if pack == nil || bundle.ProjectDir == bundle.Directory {
+	if bundle.ProjectDir == bundle.Directory {
 		return "", nil
 	}
 	ownCode, err := packagent.HasGoCode(bundle.ProjectDir)

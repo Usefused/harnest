@@ -1,5 +1,5 @@
-// Package governance evaluates declarative tool, model, token, and coverage rules at runtime.
-package governance
+// Package rules applies the tool, model and token rules from an agent's config.yaml while it runs.
+package rules
 
 import (
 	"context"
@@ -15,28 +15,13 @@ import (
 const (
 	// DecisionAllow permits execution.
 	DecisionAllow = "allow"
-	// DecisionDeny blocks execution under pack policy.
+	// DecisionDeny blocks execution.
 	DecisionDeny = "deny"
 	// DecisionRequireApproval pauses execution pending explicit human approval.
 	DecisionRequireApproval = "require_approval"
-
-	// CoverageFull indicates native Go loop enforcement covering every rule directly.
-	CoverageFull = "full"
-	// CoverageBridgeIntercepted indicates an external loop advertises all four inner governance hooks.
-	CoverageBridgeIntercepted = "bridge_intercepted"
-	// CoverageOuterOnly indicates only outer HTTP/invocation boundary governance is guaranteed.
-	CoverageOuterOnly = "outer_only"
 )
 
-// RequiredBridgeHooks lists the inner governance callbacks an external loop must support for strict enforcement.
-var RequiredBridgeHooks = []string{
-	contract.PhaseBeforeTool,
-	contract.PhaseAfterTool,
-	contract.PhaseBeforeModel,
-	contract.PhaseAfterModel,
-}
-
-// ToolDecision holds the outcome of evaluating a tool call against declarative pack governance.
+// ToolDecision holds the outcome of evaluating a tool call against the rules.
 type ToolDecision struct {
 	Decision       string
 	Reason         string
@@ -48,14 +33,8 @@ type ToolDecision struct {
 type ModelDecision struct {
 	Decision string
 	Reason   string
-	OnExceed string
-}
-
-// CoverageReport describes how completely a target runtime enforces the active governance policy.
-type CoverageReport struct {
-	Level        string
-	MissingHooks []string
-	Err          error
+	// Budget is set when the run used too many tokens.
+	Budget *contract.TokenBudgetExceededError
 }
 
 type runTokenUsage struct {
@@ -63,23 +42,23 @@ type runTokenUsage struct {
 	output int
 }
 
-// Evaluator applies composed declarative governance rules and tracks per-run token budgets safely across goroutines.
+// Evaluator applies the rules and tracks per-run token budgets safely across goroutines.
 type Evaluator struct {
-	spec  *agentir.GovernanceRuntimeSpec
+	spec  *agentir.RulesSpec
 	mu    sync.Mutex
 	usage map[string]runTokenUsage
 }
 
-// NewEvaluator constructs an Evaluator from compiled IR governance policy, returning nil when unconfigured.
-func NewEvaluator(spec *agentir.GovernanceRuntimeSpec) *Evaluator {
+// NewEvaluator constructs an Evaluator from the compiled rules, or returns nil when there are none.
+func NewEvaluator(spec *agentir.RulesSpec) *Evaluator {
 	if spec == nil {
 		return nil
 	}
 	return &Evaluator{spec: spec, usage: make(map[string]runTokenUsage)}
 }
 
-// Spec returns the underlying compiled GovernanceRuntimeSpec or nil.
-func (e *Evaluator) Spec() *agentir.GovernanceRuntimeSpec {
+// Spec returns the compiled rules or nil.
+func (e *Evaluator) Spec() *agentir.RulesSpec {
 	if e == nil {
 		return nil
 	}
@@ -92,15 +71,15 @@ func (e *Evaluator) CheckTool(toolName string) ToolDecision {
 		return ToolDecision{Decision: DecisionAllow}
 	}
 	tools := e.spec.Tools
-	// Deny rules and legacy string deny globs always take precedence over allowlists and approval rules.
+	// A blocked tool stays blocked even when it is also allowed.
 	if dec, denied := checkDenyMatch(tools, toolName); denied {
 		return dec
 	}
 	// Non-empty allowlists reject any tool that does not match an allowed pattern.
-	if !matchesAllGroups(toolName, tools.Allow, tools.AllowGroups) {
+	if !allowed(tools.Allow, toolName) {
 		return ToolDecision{
 			Decision: DecisionDeny,
-			Reason:   fmt.Sprintf("tool %q is not in pack governance allowlist", toolName),
+			Reason:   fmt.Sprintf("tool %q is not allowed by this agent's rules", toolName),
 			OnDeny:   "tell_model",
 		}
 	}
@@ -116,13 +95,13 @@ func (e *Evaluator) CheckTool(toolName string) ToolDecision {
 	return ToolDecision{Decision: DecisionAllow}
 }
 
-// checkDenyMatch evaluates per-rule DenyRules and plain Deny globs, preferring stricter end_run across matches.
-func checkDenyMatch(tools *agentir.ToolGovernanceSpec, toolName string) (ToolDecision, bool) {
-	matched := matchesAnyGlob(tools.Deny, toolName)
+// checkDenyMatch finds the deny rules for a tool, preferring the stricter end_run.
+func checkDenyMatch(tools *agentir.ToolRulesSpec, toolName string) (ToolDecision, bool) {
+	matched := false
 	onDeny := "tell_model"
-	reason := fmt.Sprintf("tool %q is denied by pack governance", toolName)
+	reason := fmt.Sprintf("tool %q is blocked by this agent's rules", toolName)
 	customMsg := false
-	for _, rule := range tools.DenyRules {
+	for _, rule := range tools.Deny {
 		if !matchesAnyGlob(rule.Tools, toolName) {
 			continue
 		}
@@ -149,7 +128,7 @@ func checkDenyMatch(tools *agentir.ToolGovernanceSpec, toolName string) (ToolDec
 	return ToolDecision{Decision: DecisionDeny, Reason: reason, OnDeny: onDeny}, true
 }
 
-// HiddenDeniedTools filters tools down to names statically denied by pack governance.
+// HiddenDeniedTools filters tools down to names blocked by the rules.
 func (e *Evaluator) HiddenDeniedTools(toolNames []string) []string {
 	if e == nil || e.spec == nil || e.spec.Tools == nil {
 		return nil
@@ -169,14 +148,14 @@ func (e *Evaluator) CheckModel(provider, model, runID string) ModelDecision {
 		return ModelDecision{Decision: DecisionAllow}
 	}
 	if err := CheckModelAllowed(e.spec.Models, provider, model); err != nil {
-		return ModelDecision{Decision: DecisionDeny, Reason: err.Error(), OnExceed: "error"}
+		return ModelDecision{Decision: DecisionDeny, Reason: err.Error()}
 	}
 	return e.checkCumulativeTokens(runID, 0, 0)
 }
 
 // RecordModelUsage adds token usage for runID and enforces configured token budget ceilings.
 func (e *Evaluator) RecordModelUsage(runID string, inputTokens, outputTokens int) ModelDecision {
-	if e == nil || e.spec == nil || e.spec.Models == nil || e.spec.Models.TokenPolicy == nil {
+	if e == nil || e.spec == nil || e.spec.Models == nil || e.spec.Models.TokenBudget == nil {
 		return ModelDecision{Decision: DecisionAllow}
 	}
 	return e.checkCumulativeTokens(runID, inputTokens, outputTokens)
@@ -184,8 +163,8 @@ func (e *Evaluator) RecordModelUsage(runID string, inputTokens, outputTokens int
 
 // checkCumulativeTokens updates per-run token totals under lock and checks configured ceilings.
 func (e *Evaluator) checkCumulativeTokens(runID string, addIn, addOut int) ModelDecision {
-	tp := e.spec.Models.TokenPolicy
-	if tp == nil {
+	budget := e.spec.Models.TokenBudget
+	if budget == nil {
 		return ModelDecision{Decision: DecisionAllow}
 	}
 	e.mu.Lock()
@@ -197,102 +176,58 @@ func (e *Evaluator) checkCumulativeTokens(runID string, addIn, addOut int) Model
 		e.usage[runID] = cur
 	}
 	e.mu.Unlock()
-	return checkUsageLimits(tp, cur)
+	return checkUsageLimits(budget, cur)
 }
 
-// checkUsageLimits applies shared overflow semantics to native and bridge totals.
-func checkUsageLimits(tp *agentir.TokenPolicySpec, cur runTokenUsage) ModelDecision {
-	// A dry-run ceiling is diagnostic, never a hard stop.
-	if tp == nil || tp.DryRun {
+// Forget drops the token count of a finished run. A Harnest agent keeps its own count, so only other apps need this.
+func (e *Evaluator) Forget(runID string) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.usage, runID)
+}
+
+// checkUsageLimits compares a run's totals with the token budget.
+func checkUsageLimits(budget *agentir.TokenBudgetSpec, used runTokenUsage) ModelDecision {
+	if budget == nil {
 		return ModelDecision{Decision: DecisionAllow}
 	}
-	onExceed := "error"
-	// Use hard enforcement unless the pack explicitly says otherwise.
-	if tp.OnExceed != nil && strings.TrimSpace(*tp.OnExceed) != "" {
-		onExceed = strings.ToLower(strings.TrimSpace(*tp.OnExceed))
-	}
-	return evaluateTokenLimits(tp, cur, onExceed)
-}
-
-// evaluateTokenLimits checks input, output, and total token totals against TokenPolicySpec caps.
-func evaluateTokenLimits(tp *agentir.TokenPolicySpec, cur runTokenUsage, onExceed string) ModelDecision {
-	if tp.MaxInputTokens != nil && cur.input > *tp.MaxInputTokens {
-		return denyOrWarnBudget(onExceed, fmt.Sprintf("input token budget exceeded (%d > %d)", cur.input, *tp.MaxInputTokens))
-	}
-	if tp.MaxOutputTokens != nil && cur.output > *tp.MaxOutputTokens {
-		return denyOrWarnBudget(onExceed, fmt.Sprintf("output token budget exceeded (%d > %d)", cur.output, *tp.MaxOutputTokens))
-	}
-	total := cur.input + cur.output
-	if tp.MaxTotalTokens != nil && total > *tp.MaxTotalTokens {
-		return denyOrWarnBudget(onExceed, fmt.Sprintf("total token budget exceeded (%d > %d)", total, *tp.MaxTotalTokens))
+	for _, check := range []struct {
+		name  string
+		used  int
+		limit *int
+	}{
+		{"input", used.input, budget.MaxInputTokens},
+		{"output", used.output, budget.MaxOutputTokens},
+		{"total", used.input + used.output, budget.MaxTotalTokens},
+	} {
+		if check.limit != nil && check.used > *check.limit {
+			exceeded := &contract.TokenBudgetExceededError{Kind: check.name, Limit: *check.limit, Actual: check.used}
+			return ModelDecision{Decision: DecisionDeny, Reason: exceeded.Error(), Budget: exceeded}
+		}
 	}
 	return ModelDecision{Decision: DecisionAllow}
 }
 
-// denyOrWarnBudget denies execution unless the token policy explicitly allows warn mode.
-func denyOrWarnBudget(onExceed, reason string) ModelDecision {
-	if onExceed == "warn" {
-		return ModelDecision{Decision: DecisionAllow, Reason: reason, OnExceed: onExceed}
-	}
-	return ModelDecision{Decision: DecisionDeny, Reason: reason, OnExceed: onExceed}
-}
-
 // CheckModelAllowed validates provider and model names against optional glob allowlists.
-func CheckModelAllowed(spec *agentir.ModelGovernanceSpec, provider, model string) error {
+func CheckModelAllowed(spec *agentir.ModelRulesSpec, provider, model string) error {
 	if spec == nil {
 		return nil
 	}
 	// Check provider allowlist only when non-empty and caller provided a provider label.
-	if strings.TrimSpace(provider) != "" && !matchesAllGroups(provider, spec.AllowedProviders, spec.ProviderGroups) {
-		return fmt.Errorf("provider %q is not allowed by pack governance", provider)
+	if strings.TrimSpace(provider) != "" && !allowed(spec.AllowedProviders, provider) {
+		return fmt.Errorf("provider %q is not allowed by this agent's rules", provider)
 	}
 	// Check model allowlist only when non-empty and caller provided a model identifier.
-	if strings.TrimSpace(model) != "" && !matchesAllGroups(model, spec.AllowedModels, spec.ModelGroups) {
-		return fmt.Errorf("model %q is not allowed by pack governance", model)
+	if strings.TrimSpace(model) != "" && !allowed(spec.AllowedModels, model) {
+		return fmt.Errorf("model %q is not allowed by this agent's rules", model)
 	}
 	return nil
 }
 
-// CheckCoverage compares an external loop's advertised governance_hooks against RequiredBridgeHooks.
-func (e *Evaluator) CheckCoverage(supportedHooks []string) CoverageReport {
-	supported := make(map[string]bool, len(supportedHooks))
-	for _, h := range supportedHooks {
-		supported[strings.TrimSpace(h)] = true
-	}
-	var missing []string
-	for _, req := range RequiredBridgeHooks {
-		if !supported[req] {
-			missing = append(missing, req)
-		}
-	}
-	if len(missing) == 0 {
-		return CoverageReport{Level: CoverageBridgeIntercepted}
-	}
-	report := CoverageReport{Level: CoverageOuterOnly, MissingHooks: missing}
-	// Fail startup in strict mode whenever active tool/model rules cannot be intercepted inside the bridge.
-	if e != nil && e.spec != nil && !strings.EqualFold(e.spec.Enforcement, "warn") && e.requiresBridgeHooks() {
-		report.Err = fmt.Errorf("external loop missing required governance hooks %v under strict enforcement", missing)
-	}
-	return report
-}
-
-// requiresBridgeHooks reports whether active governance policy contains rules needing inner bridge interception.
-func (e *Evaluator) requiresBridgeHooks() bool {
-	if e == nil || e.spec == nil {
-		return false
-	}
-	if e.spec.Tools != nil || e.spec.Models != nil {
-		return true
-	}
-	for _, phase := range RequiredBridgeHooks {
-		if len(e.spec.Hooks[phase]) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-// AsHookExecutor exposes declarative governance evaluation as a contract.HookExecutor prepended ahead of agent hooks.
+// AsHookExecutor returns the rules as a hook that runs ahead of the agent's own hooks.
 func (e *Evaluator) AsHookExecutor() contract.HookExecutor {
 	if e == nil {
 		return nil
@@ -304,13 +239,12 @@ type evaluatorHookExecutor struct {
 	eval *Evaluator
 }
 
-// HookCount reports 1 for phases actively evaluated by declarative pack governance.
+// HookCount reports 1 for phases actively that the rules check.
 func (h *evaluatorHookExecutor) HookCount(phase string) int {
 	switch phase {
-	// Tool-only governance need not delay ordinary streaming answers.
-	case contract.PhaseAfterModel, contract.PhaseAfterInvoke, contract.PhaseOnError:
-		// Only a token policy evaluates usage and needs terminal cleanup.
-		if h.eval.spec.Models == nil || h.eval.spec.Models.TokenPolicy == nil {
+	case contract.PhaseAfterModel:
+		// Only a token budget needs the usage. Other rules need not delay ordinary streaming answers.
+		if h.eval.spec.Models == nil || h.eval.spec.Models.TokenBudget == nil {
 			return 0
 		}
 		return 1
@@ -330,12 +264,6 @@ func (h *evaluatorHookExecutor) RunPhase(_ context.Context, req contract.HookReq
 		return h.runBeforeModel(req), nil
 	case contract.PhaseAfterModel:
 		return h.runAfterModel(req), nil
-	case contract.PhaseAfterInvoke, contract.PhaseOnError:
-		// External bridges keep per-run usage only until termination.
-		h.eval.mu.Lock()
-		delete(h.eval.usage, req.InvocationID)
-		h.eval.mu.Unlock()
-		return contract.HookResponse{}, nil
 	default:
 		return contract.HookResponse{}, nil
 	}
@@ -351,15 +279,15 @@ func (h *evaluatorHookExecutor) runBeforeTool(req contract.HookRequest) contract
 	if dec.Decision == DecisionDeny {
 		return contract.HookResponse{
 			Error:   dec.Reason,
-			Payload: map[string]any{"governance_decision": DecisionDeny, "on_deny": dec.OnDeny},
+			Payload: map[string]any{"rule_decision": DecisionDeny, "on_deny": dec.OnDeny},
 		}
 	}
 	if dec.Decision == DecisionRequireApproval {
 		return contract.HookResponse{
 			Payload: map[string]any{
-				"governance_decision": DecisionRequireApproval,
-				"approval_prompt":     dec.ApprovalPrompt,
-				"on_deny":             dec.OnDeny,
+				"rule_decision":   DecisionRequireApproval,
+				"approval_prompt": dec.ApprovalPrompt,
+				"on_deny":         dec.OnDeny,
 			},
 		}
 	}
@@ -374,7 +302,7 @@ func (h *evaluatorHookExecutor) runBeforeModel(req contract.HookRequest) contrac
 	if dec.Decision == DecisionDeny {
 		return contract.HookResponse{
 			Error:   dec.Reason,
-			Payload: map[string]any{"governance_decision": DecisionDeny},
+			Payload: map[string]any{"rule_decision": DecisionDeny},
 		}
 	}
 	toolNames := extractToolNames(req.Payload["tools"])
@@ -390,32 +318,22 @@ func (h *evaluatorHookExecutor) runAfterModel(req contract.HookRequest) contract
 	// Native runs supply checkpointed totals. External bridges report each step separately.
 	var dec ModelDecision
 	if _, native := req.Payload["run_input_tokens"]; native && h.eval.spec.Models != nil {
-		dec = checkUsageLimits(h.eval.spec.Models.TokenPolicy, runTokenUsage{input: intField(req.Payload, "run_input_tokens"), output: intField(req.Payload, "run_output_tokens")})
+		dec = checkUsageLimits(h.eval.spec.Models.TokenBudget, runTokenUsage{input: intField(req.Payload, "run_input_tokens"), output: intField(req.Payload, "run_output_tokens")})
 	} else {
 		dec = h.eval.RecordModelUsage(req.InvocationID, intField(req.Payload, "input_tokens"), intField(req.Payload, "output_tokens"))
 	}
 	if dec.Decision == DecisionDeny {
 		return contract.HookResponse{
 			Error:   dec.Reason,
-			Payload: map[string]any{"governance_decision": DecisionDeny},
+			Payload: map[string]any{"rule_decision": DecisionDeny, "token_budget": dec.Budget},
 		}
 	}
 	return contract.HookResponse{}
 }
 
-// matchesAllGroups requires a concrete name to satisfy every contributing pack.
-func matchesAllGroups(name string, primary []string, groups [][]string) bool {
-	// A single pack uses the original flat allowlist representation.
-	if len(primary) > 0 && !matchesAnyGlob(primary, name) {
-		return false
-	}
-	for _, group := range groups {
-		// A match in one pack cannot compensate for a rejection by another.
-		if !matchesAnyGlob(group, name) {
-			return false
-		}
-	}
-	return true
+// allowed reports whether name is on the list. An empty list allows everything.
+func allowed(patterns []string, name string) bool {
+	return len(patterns) == 0 || matchesAnyGlob(patterns, name)
 }
 
 // matchesAnyGlob checks whether name matches any pattern using case-sensitive path.Match semantics.
@@ -472,4 +390,38 @@ func extractToolNames(raw any) []string {
 	default:
 		return nil
 	}
+}
+
+// firstNonEmpty returns the first value that has text in it.
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if text := strings.TrimSpace(value); text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
+// Summary tells an agent's /agent endpoint how many rules are active.
+type Summary struct {
+	ToolRules  int `json:"toolRules"`
+	ModelRules int `json:"modelRules"`
+}
+
+// Summarize counts the rules, or returns nil when there are none.
+func Summarize(spec *agentir.RulesSpec) *Summary {
+	if spec == nil {
+		return nil
+	}
+	out := &Summary{}
+	if tools := spec.Tools; tools != nil {
+		out.ToolRules = len(tools.Allow) + len(tools.Deny) + len(tools.RequireApproval)
+	}
+	if models := spec.Models; models != nil {
+		out.ModelRules = len(models.AllowedProviders) + len(models.AllowedModels)
+		if models.TokenBudget != nil {
+			out.ModelRules++
+		}
+	}
+	return out
 }

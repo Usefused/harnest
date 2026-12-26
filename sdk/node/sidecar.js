@@ -80,13 +80,6 @@ export function resolveSidecarBinary(explicit = "") {
   );
 }
 
-/** Normalize string or array pack arguments into an array of strings. */
-function normalizePacks(pack) {
-  if (!pack) return [];
-  if (Array.isArray(pack)) return pack.filter(Boolean).map(String);
-  return [String(pack)];
-}
-
 /** Structured error raised when `harnest sidecar` reports an RPC failure or exits unexpectedly. */
 export class SidecarError extends Error {
   constructor(code, message) {
@@ -100,7 +93,6 @@ export class SidecarError extends Error {
 /** Multiplexed stdio NDJSON client talking to `harnest sidecar`. */
 export class SidecarClient {
   constructor(options = {}) {
-    this.packs = normalizePacks(options.pack);
     this.explicitBinary = options.binary || "";
     this.cwd = options.cwd || undefined;
     this.env = options.env || undefined;
@@ -124,7 +116,6 @@ export class SidecarClient {
     if (this.proc && this.proc.exitCode === null) return;
     const bin = resolveSidecarBinary(this.explicitBinary);
     const args = ["sidecar"];
-    for (const p of this.packs) args.push("--governance", p);
     if (this.cwd) args.push("--cwd", String(this.cwd));
     const env = this.env ? { ...process.env, ...this.env } : process.env;
     const proc = spawn(bin, args, {
@@ -175,7 +166,7 @@ export class SidecarClient {
     });
   }
 
-  /** Perform the sidecar.hello handshake and return active Pack metadata and Pack tools. */
+  /** Perform the sidecar.hello handshake and return the protocol version. */
   async hello() {
     return (await this.request("sidecar.hello")) || {};
   }

@@ -35,8 +35,8 @@ import (
 	"harnest.dev/harnest/internal/goruntime/store"
 	"harnest.dev/harnest/internal/goruntime/telemetry"
 	"harnest.dev/harnest/internal/goruntime/work"
-	"harnest.dev/harnest/internal/governance"
 	features "harnest.dev/harnest/internal/nativefeatures"
+	"harnest.dev/harnest/internal/rules"
 )
 
 // mcpClient keeps optional MCP transports out of the core runtime dependency graph.
@@ -158,8 +158,7 @@ type Runtime struct {
 	Sandboxes            contract.SandboxExecutor
 	SandboxRegistry      *sandbox.Registry
 	RemoteAgents         map[string]contract.Runnable
-	Governance           *governance.Evaluator
-	GovernanceCoverage   string
+	Rules                *rules.Evaluator
 	Telemetry            *telemetry.Recorder
 	Secrets              *security.SecretResolver
 	CredentialProvider   contract.CredentialProvider
@@ -300,7 +299,7 @@ func (r *Runtime) startScheduler(ctx context.Context) error {
 // initCoreSubsystems wires telemetry, security policies, skills, and sandboxes after storage and extensions are ready.
 func (r *Runtime) initCoreSubsystems(ctx context.Context, opts BuildOptions) error {
 	r.Telemetry = initTelemetry(r.Document.Runtime.Telemetry, r.Document.Metadata.Name, opts.SpanExporters)
-	r.initGovernance()
+	r.Rules = rules.NewEvaluator(r.Document.Runtime.Rules)
 	r.Secrets = security.NewSecretResolver(r.Document.Runtime.Secrets, opts.SecretBackend)
 	perms, err := security.NewPermissionPolicy(r.Document.Runtime.Permissions)
 	if err != nil {
@@ -1000,8 +999,8 @@ func (r *Runtime) initHooks(ctx context.Context, opts BuildOptions) error {
 			entryHooks = r.buildAgentHookExecutor(spec.Hooks)
 		}
 	}
-	// Chain declarative governance, pack hook units, global hooks, and agent hooks in non-relaxable order.
-	r.Hooks = chainHookExecutors(r.packPriorityHooks(opts.GlobalHooks), entryHooks)
+	// The rules run first, so no hook can allow what they block.
+	r.Hooks = chainHookExecutors(r.sharedHooks(opts.GlobalHooks), entryHooks)
 	return nil
 }
 
@@ -1182,7 +1181,7 @@ func (r *Runtime) buildAgentRecursive(id string, llmClient llm.Client, opts Buil
 	if err != nil {
 		return nil, fmt.Errorf("agent %q instruction: %w", id, err)
 	}
-	agentHooks := chainHookExecutors(r.packPriorityHooks(opts.GlobalHooks), r.buildAgentHookExecutor(spec.Hooks))
+	agentHooks := chainHookExecutors(r.sharedHooks(opts.GlobalHooks), r.buildAgentHookExecutor(spec.Hooks))
 	baseModelCfg := r.resolveAgentModelConfig(spec.Model, opts.ModelLifecycles)
 	agentOutPolicy := resolveOutputPolicy(opts.OutputPolicy, spec.OutputPolicy)
 	if r.Document.Entrypoint.Kind == "agent" && r.Document.Entrypoint.ID == id {
@@ -1279,7 +1278,7 @@ func (r *Runtime) collectAgentTools(spec agentir.AgentSpec, agentHooks contract.
 		r.bindMCPTools(mcpID, agentHooks, bindings)
 	}
 	// Enforce declarative pack deny/approval policies on all bound native and MCP tools.
-	r.applyToolGovernanceToBindings(bindings)
+	r.applyToolRules(bindings)
 	return bindings
 }
 
@@ -1471,8 +1470,8 @@ func (r *Runtime) initServer(opts BuildOptions) error {
 			return r.Entrypoint.Run(ctx, req, emit)
 		},
 		Auth:             authFn,
-		Governance:       governance.Summarize(r.Document, r.GovernanceCoverage),
-		Framework:        r.governanceFrameworkLabel(),
+		Rules:            rules.Summarize(r.Document.Runtime.Rules),
+		Framework:        "harnest",
 		CustomRoutes:     opts.CustomRoutes,
 		PlaygroundFS:     opts.PlaygroundFS,
 		ReloadGeneration: opts.ReloadGeneration,

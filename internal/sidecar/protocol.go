@@ -1,10 +1,9 @@
-// Package sidecar implements the bidirectional SidecarProtocol v1 NDJSON server for governance and embedded loops.
+// Package sidecar implements the bidirectional SidecarProtocol v1 NDJSON server for packs and embedded loops.
 package sidecar
 
 import (
 	"encoding/json"
 
-	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/embeddedapp"
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/procunit"
@@ -68,142 +67,71 @@ type ReverseError struct {
 	Retryable bool   `json:"retryable,omitempty"`
 }
 
-// PackToolSchema describes one tool exposed by active Fused governance packs.
-type PackToolSchema struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description,omitempty"`
-	InputSchema map[string]any `json:"input_schema,omitempty"`
-}
-
-// PackHelloDetail advertises one loaded pack's filesystem location, packages, and pack.py presence for host SDKs.
-type PackHelloDetail struct {
-	Name        string   `json:"name"`
-	Version     string   `json:"version"`
-	Dir         string   `json:"dir"`
-	Digest      string   `json:"digest"`
-	Enforcement string   `json:"enforcement,omitempty"`
-	Packages    []string `json:"packages,omitempty"`
-	HasPackPy   bool     `json:"has_pack_py,omitempty"`
-	WheelsDir   string   `json:"wheels_dir,omitempty"`
-}
-
-// HelloResult advertises protocol version, composed pack metadata, and pack-provided tools.
+// HelloResult describes the sidecar and, for a company CLI, the pack inside it.
 type HelloResult struct {
-	Version       int                         `json:"version"`
-	CLIVersion    string                      `json:"cli_version,omitempty"`
-	HasGovernance bool                        `json:"has_governance"`
-	Packs         []agentir.GovernancePackRef `json:"packs,omitempty"`
-	PackDetails   []PackHelloDetail           `json:"pack_details,omitempty"`
-	PackTools     []PackToolSchema            `json:"pack_tools,omitempty"`
+	Version    int         `json:"version"`
+	CLIVersion string      `json:"cli_version,omitempty"`
+	Pack       *PackDetail `json:"pack,omitempty"`
 }
 
-// PolicyInvokeRequest carries inputs for policy.before_invoke and policy.after_invoke.
-type PolicyInvokeRequest struct {
-	Framework string             `json:"framework,omitempty"`
-	AgentName string             `json:"agent_name,omitempty"`
-	RunID     string             `json:"run_id,omitempty"`
-	SessionID string             `json:"session_id,omitempty"`
-	Input     any                `json:"input,omitempty"`
-	Text      string             `json:"text,omitempty"`
-	Output    any                `json:"output,omitempty"`
-	Error     string             `json:"error,omitempty"`
-	Principal contract.Principal `json:"principal,omitempty"`
+// PackDetail is what an ADK or LangGraph app receives from the original agent.
+type PackDetail struct {
+	Name         string                `json:"name"`
+	Version      string                `json:"version"`
+	Command      string                `json:"command"`
+	Instructions string                `json:"instructions,omitempty"`
+	Tools        []contract.ToolSchema `json:"tools,omitempty"`
+	// HoldsAnswers is true when hooks check the finished answer, so the app must not stream it earlier.
+	HoldsAnswers bool `json:"holds_answers,omitempty"`
+	// PythonProject is the original's pyproject.toml, whose packages its Python tools need.
+	PythonProject string `json:"python_project,omitempty"`
 }
 
-// PolicyInvokeReply carries outcomes from policy.before_invoke and policy.after_invoke.
-type PolicyInvokeReply struct {
-	Decision         string `json:"decision"`
-	Reason           string `json:"reason,omitempty"`
-	ShortCircuitText string `json:"short_circuit_text,omitempty"`
-	RewrittenInput   any    `json:"rewritten_input,omitempty"`
-	RewrittenOutput  any    `json:"rewritten_output,omitempty"`
-}
-
-// PolicyBeforeToolRequest carries tool call metadata for policy.before_tool evaluation.
-type PolicyBeforeToolRequest struct {
+// PolicyRequest reports one step of a turn to the pack's rules and hooks. Each step fills in the fields it has.
+type PolicyRequest struct {
 	Framework string             `json:"framework,omitempty"`
 	AgentName string             `json:"agent_name,omitempty"`
 	RunID     string             `json:"run_id,omitempty"`
 	SessionID string             `json:"session_id,omitempty"`
 	CallID    string             `json:"call_id,omitempty"`
-	Tool      string             `json:"tool"`
-	Args      map[string]any     `json:"args,omitempty"`
 	Principal contract.Principal `json:"principal,omitempty"`
-}
-
-// PolicyBeforeToolReply returns allow, deny, or require_approval alongside optional arg mutations.
-type PolicyBeforeToolReply struct {
-	Decision       string         `json:"decision"`
-	Reason         string         `json:"reason,omitempty"`
-	OnDeny         string         `json:"on_deny,omitempty"`
-	ApprovalPrompt string         `json:"approval_prompt,omitempty"`
-	ModifiedArgs   map[string]any `json:"modified_args,omitempty"`
-}
-
-// PolicyAfterToolRequest carries tool execution outputs for audit and redaction hooks.
-type PolicyAfterToolRequest struct {
-	Framework string             `json:"framework,omitempty"`
-	AgentName string             `json:"agent_name,omitempty"`
-	RunID     string             `json:"run_id,omitempty"`
-	SessionID string             `json:"session_id,omitempty"`
-	CallID    string             `json:"call_id,omitempty"`
-	Tool      string             `json:"tool"`
-	Args      map[string]any     `json:"args,omitempty"`
-	Result    any                `json:"result,omitempty"`
 	Error     string             `json:"error,omitempty"`
-	Principal contract.Principal `json:"principal,omitempty"`
+
+	Input any    `json:"input,omitempty"`
+	Text  string `json:"text,omitempty"`
+
+	Tool   string         `json:"tool,omitempty"`
+	Args   map[string]any `json:"args,omitempty"`
+	Result any            `json:"result,omitempty"`
+
+	Provider     string   `json:"provider,omitempty"`
+	Model        string   `json:"model,omitempty"`
+	Tools        []string `json:"tools,omitempty"`
+	Messages     []any    `json:"messages,omitempty"`
+	InputTokens  int      `json:"input_tokens,omitempty"`
+	OutputTokens int      `json:"output_tokens,omitempty"`
+	ToolCalls    int      `json:"tool_calls,omitempty"`
 }
 
-// PolicyAfterToolReply returns optional drop flag and rewritten tool result payload.
-type PolicyAfterToolReply struct {
-	Drop            bool `json:"drop,omitempty"`
-	RewrittenResult any  `json:"rewritten_result,omitempty"`
-}
-
-// PolicyBeforeModelRequest carries outbound model details for allowlist, budget, and hook checks.
-type PolicyBeforeModelRequest struct {
-	Framework string             `json:"framework,omitempty"`
-	AgentName string             `json:"agent_name,omitempty"`
-	RunID     string             `json:"run_id,omitempty"`
-	SessionID string             `json:"session_id,omitempty"`
-	Provider  string             `json:"provider,omitempty"`
-	Model     string             `json:"model,omitempty"`
-	Tools     []string           `json:"tools,omitempty"`
-	Principal contract.Principal `json:"principal,omitempty"`
-}
-
-// PolicyBeforeModelReply returns decision plus optional model override, hidden tools, and directives.
-type PolicyBeforeModelReply struct {
-	Decision         string   `json:"decision"`
-	Reason           string   `json:"reason,omitempty"`
-	ModelOverride    string   `json:"model_override,omitempty"`
-	HideTools        []string `json:"hide_tools,omitempty"`
+// PolicyReply says whether the step may continue and what changes.
+type PolicyReply struct {
+	Decision       string `json:"decision"`
+	Reason         string `json:"reason,omitempty"`
+	OnDeny         string `json:"on_deny,omitempty"`
+	ApprovalPrompt string `json:"approval_prompt,omitempty"`
+	// Input replaces the user's message or the tool's arguments.
+	Input any `json:"input,omitempty"`
+	// Output replaces the answer or the tool's result. Before a step, it is used instead of running the step.
+	Output        any      `json:"output,omitempty"`
+	ModelOverride string   `json:"model_override,omitempty"`
+	HideTools     []string `json:"hide_tools,omitempty"`
+	// AllowedTools is null when every tool may be used.
+	AllowedTools     []string `json:"allowed_tools"`
 	SystemDirectives []string `json:"system_directives,omitempty"`
 }
 
-// PolicyAfterModelRequest carries model response metrics and text for post-model governance checks.
-type PolicyAfterModelRequest struct {
-	Framework    string             `json:"framework,omitempty"`
-	AgentName    string             `json:"agent_name,omitempty"`
-	RunID        string             `json:"run_id,omitempty"`
-	SessionID    string             `json:"session_id,omitempty"`
-	Provider     string             `json:"provider,omitempty"`
-	Model        string             `json:"model,omitempty"`
-	InputTokens  int                `json:"input_tokens,omitempty"`
-	OutputTokens int                `json:"output_tokens,omitempty"`
-	Text         string             `json:"text,omitempty"`
-	Principal    contract.Principal `json:"principal,omitempty"`
-}
-
-// PolicyAfterModelReply returns decision and optional rewritten assistant text.
-type PolicyAfterModelReply struct {
-	Decision        string `json:"decision"`
-	Reason          string `json:"reason,omitempty"`
-	RewrittenOutput string `json:"rewritten_output,omitempty"`
-}
-
-// PackToolCallRequest invokes a Fused Pack-contributed tool by name.
-type PackToolCallRequest struct {
+// PackToolCall runs one of the pack's tools.
+type PackToolCall struct {
 	Name      string             `json:"name"`
 	Args      map[string]any     `json:"args,omitempty"`
 	RunID     string             `json:"run_id,omitempty"`

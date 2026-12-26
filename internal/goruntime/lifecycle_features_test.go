@@ -734,12 +734,12 @@ func TestCompactionFallsBackToCutting(t *testing.T) {
 	}
 }
 
-// TestGovernanceCoversBackgroundModels checks a name from the environment, which the compiler cannot see.
-func TestGovernanceCoversBackgroundModels(t *testing.T) {
+// TestRulesCoverBackgroundModels checks a name from the environment, which the compiler cannot see.
+func TestRulesCoverBackgroundModels(t *testing.T) {
 	declared := everyTurn()
 	declared[agentir.FeatureEvalsImprovement] = agentir.FeatureSpec{}
 	rt := featureRuntime(t, newScriptedModels(), declared, func(doc *agentir.Document, _ *BuildOptions) {
-		doc.Runtime.Governance = &agentir.GovernanceRuntimeSpec{Models: &agentir.ModelGovernanceSpec{AllowedModels: []string{"main", "decision-*"}}}
+		doc.Runtime.Rules = &agentir.RulesSpec{Models: &agentir.ModelRulesSpec{AllowedModels: []string{"main", "decision-*"}}}
 	})
 	status := strings.Join(rt.FeatureStatus(), "\n")
 	if !strings.Contains(status, `memory: on, Load only (model "small-1" is not allowed`) || !strings.Contains(status, "evals_improvement: on") {

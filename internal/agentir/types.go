@@ -961,7 +961,7 @@ type RuntimeSpec struct {
 	Permissions        *PermissionsSpec            `json:"permissions,omitempty" yaml:"permissions,omitempty"`
 	Secrets            []SecretBindingSpec         `json:"secrets,omitempty" yaml:"secrets,omitempty"`
 	Auth               *AuthRuntimeSpec            `json:"auth,omitempty" yaml:"auth,omitempty"`
-	Governance         *GovernanceRuntimeSpec      `json:"governance,omitempty" yaml:"governance,omitempty"`
+	Rules              *RulesSpec                  `json:"rules,omitempty" yaml:"rules,omitempty"`
 	Hooks              map[string]HookList         `json:"hooks,omitempty" yaml:"hooks,omitempty"`
 	AgentCard          map[string]any              `json:"agentCard,omitempty" yaml:"agentCard,omitempty"`
 	ModelRoles         *ModelRolesSpec             `json:"modelRoles,omitempty" yaml:"modelRoles,omitempty"`

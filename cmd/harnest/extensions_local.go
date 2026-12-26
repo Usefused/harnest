@@ -119,7 +119,7 @@ func (a *application) newExtensionInitCommand() *cobra.Command {
 	var contributions []string
 	command := &cobra.Command{
 		Use:   "init NAME",
-		Short: "Initialize a Harnest Extension in an agent, pack, or standalone directory",
+		Short: "Initialize a Harnest Extension in an agent or standalone directory",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, arguments []string) error {
 			projectChanged := command.Flags().Changed("project")
@@ -128,7 +128,7 @@ func (a *application) newExtensionInitCommand() *cobra.Command {
 				return fmt.Errorf("--output and --project cannot be combined")
 			}
 			created, targetKind, resolvedLang, err := initializeExtension(
-				arguments[0], project, output, projectChanged, capabilities, contributions,
+				arguments[0], project, output, capabilities, contributions,
 			)
 			// Propagate identity, destination, or staging errors before printing confirmation.
 			if err != nil {
@@ -167,7 +167,7 @@ func printExtensionInitFollowUp(
 	if resolvedLang == "python" {
 		fmt.Fprintf(out, "For Python SDK imports in your editor, activate your virtual environment and run `%s sdk install python`.\n", cliName)
 	}
-	// Pack and standalone folders need an agent destination before they can be tested.
+	// Standalone folders need an agent destination before they can be tested.
 	if targetKind != extensionInitTargetAgent {
 		fmt.Fprintf(out, "Install into a native Harnest agent with `%s extensions install %s --project <agent-dir>`.\n", cliName, created.Path)
 		return nil
@@ -225,14 +225,12 @@ type extensionInitTargetKind string
 
 const (
 	extensionInitTargetAgent      extensionInitTargetKind = "agent"
-	extensionInitTargetPack       extensionInitTargetKind = "pack"
 	extensionInitTargetStandalone extensionInitTargetKind = "standalone"
 )
 
 // initializeExtension validates identity, capabilities, and destination, then scaffolds in the project's language.
 func initializeExtension(
 	name, project, output string,
-	projectExplicit bool,
 	capabilities, contributions []string,
 ) (installedExtension, extensionInitTargetKind, string, error) {
 	// Validate extension identity before inspecting or mutating the filesystem.
@@ -251,7 +249,7 @@ func initializeExtension(
 	if err != nil {
 		return installedExtension{}, "", "", err
 	}
-	destination, targetKind, err := resolveExtensionInitDestination(name, project, output, projectExplicit)
+	destination, targetKind, err := resolveExtensionInitDestination(name, project, output)
 	// Propagate target resolution or directory containment failures.
 	if err != nil {
 		return installedExtension{}, "", "", err
@@ -263,8 +261,7 @@ func initializeExtension(
 	return installedExtension{Name: name, Path: destination}, targetKind, resolvedLang, nil
 }
 
-// extensionLanguage names the project's language the way extension manifests do. A folder without any code, such as
-// a new pack, gets Go.
+// extensionLanguage names the project's language the way extension manifests do. A folder without any code gets Go.
 func extensionLanguage(project string) string {
 	switch chosen := projectLanguage(project); chosen {
 	case "ts", "js":
@@ -275,9 +272,9 @@ func extensionLanguage(project string) string {
 	}
 }
 
-// resolveExtensionInitDestination selects standalone --output, pack root (when pack.yaml exists), or agent extensions/.
+// resolveExtensionInitDestination selects standalone --output or the agent's extensions folder.
 func resolveExtensionInitDestination(
-	name, project, output string, projectExplicit bool,
+	name, project, output string,
 ) (string, extensionInitTargetKind, error) {
 	// Explicit --output creates a standalone extension without requiring an agent config.yaml.
 	if trimmed := strings.TrimSpace(output); trimmed != "" {
@@ -296,16 +293,6 @@ func resolveExtensionInitDestination(
 		}
 		return destination, extensionInitTargetStandalone, nil
 	}
-	// When running inside a pack directory without an explicit --project, scaffold into <pack>/extensions/<name>.
-	if !projectExplicit {
-		if packRoot, isPack := detectPackDirectoryForExtensionInit(project); isPack {
-			extensionsRoot := filepath.Join(packRoot, "extensions")
-			if err := validateLocalPackageRoot(extensionsRoot, "extensions"); err != nil {
-				return "", "", err
-			}
-			return filepath.Join(extensionsRoot, name), extensionInitTargetPack, nil
-		}
-	}
 	projectRoot, err := validatedAgentProject(project)
 	if err != nil {
 		return "", "", err
@@ -315,24 +302,6 @@ func resolveExtensionInitDestination(
 		return "", "", err
 	}
 	return filepath.Join(extensionsRoot, name), extensionInitTargetAgent, nil
-}
-
-// detectPackDirectoryForExtensionInit returns true when dir holds pack.yaml and not an agent config.yaml.
-func detectPackDirectoryForExtensionInit(dir string) (string, bool) {
-	absolute, err := filepath.Abs(dir)
-	if err != nil {
-		return "", false
-	}
-	// Agent projects always take precedence when config.yaml is present.
-	if _, err := os.Stat(filepath.Join(absolute, "config.yaml")); err == nil {
-		return "", false
-	}
-	info, err := os.Stat(filepath.Join(absolute, packManifestFile))
-	// Only treat the directory as a pack root when pack.yaml is a regular file.
-	if err != nil || !info.Mode().IsRegular() {
-		return "", false
-	}
-	return absolute, true
 }
 
 // validateExtensionContributionKinds normalizes and validates --contribute values against supported kinds.
