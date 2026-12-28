@@ -1,5 +1,5 @@
 """Uses a company's pack from Python code in a project of any language."""
-from harnest import GovernanceCore, tool
+from harnest.sdk import GovernanceCore, tool
 from harnest.governance import Turn
 
 

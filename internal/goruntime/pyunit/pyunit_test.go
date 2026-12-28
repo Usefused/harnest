@@ -204,7 +204,7 @@ func TestExecuteTempModuleAndReverseCallback(t *testing.T) {
 	root := repoRootOrSkip(t)
 	tmp := t.TempDir()
 	modSource := `from __future__ import annotations
-from unit import UnitContext, tool
+from harnest.sdk import UnitContext, tool
 
 @tool(name="compose", description="Call host tool and journal.")
 async def compose(ctx: UnitContext, input_data: dict) -> dict:
@@ -386,7 +386,7 @@ func TestToolsDirectorySyncAsyncAndLifecycleE2E(t *testing.T) {
     return {"product": a * b}
 `)
 	writeTestFile(t, filepath.Join(toolsDir, "async_bridge.py"), `from __future__ import annotations
-from unit import UnitContext, tool
+from harnest.sdk import UnitContext, tool
 
 @tool(description="Async tool issuing live reverse tool.call.")
 async def run(ctx: UnitContext, input_data: dict) -> dict:
@@ -755,7 +755,7 @@ func writeLifecyclePythonFixture(t *testing.T) (string, string) {
 	tmp := t.TempDir()
 	modFile := filepath.Join(tmp, "lifecycle_units.py")
 	source := strings.Join([]string{
-		"from unit import UnitContext, cron, hook, task, tool",
+		"from harnest.sdk import UnitContext, cron, hook, task, tool",
 		"def _on_res(ctx: UnitContext, d: dict) -> dict:",
 		"    ctx.defer_task('after_resume', {'approved': d['approved']})",
 		"    ctx.emit_ui({'type': 'resumed', 'reason': d.get('reason', '')})",

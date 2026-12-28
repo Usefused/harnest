@@ -941,8 +941,6 @@ func validateUnitRuntime(entityKind, id string, rt ToolRuntimeSpec) error {
 		return validatePythonUnit(label, rt)
 	case "process_unit":
 		return validateProcessUnit(label, rt)
-	case "http":
-		return validateHTTPOrTemplateURL(label, derefString(rt.URL))
 	default:
 		return fmt.Errorf("%s: unsupported runtime.kind %q", label, rt.Kind)
 	}

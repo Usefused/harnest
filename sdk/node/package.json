@@ -1,7 +1,7 @@
 {
-  "name": "@harnest/unit",
+  "name": "@harnest/sdk",
   "version": "0.0.0",
-  "description": "Declare Harnest tools, tasks, and cron jobs in JavaScript or TypeScript.",
+  "description": "The Harnest SDK for TypeScript and JavaScript: agents, tools, tasks, cron jobs, lifecycle hooks and the embedded Runtime.",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./index.js",

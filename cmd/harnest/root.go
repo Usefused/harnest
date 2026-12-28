@@ -26,8 +26,8 @@ plus polyglot units in Go, TypeScript/JavaScript, Python (stdlib unit SDK), or W
     agent.go             optional Go root agent (created with --lang go)
     go.mod               optional Go module for native units and lifecycle hooks
     lib/                 reusable Go helper packages
-    models/              shared Go structs or JSON Schema / YAML data models
-    tools/               discovered tools (Go, TS/JS, Python, or YAML HTTP specs)
+    models/              shared Go structs or JSON Schema data models
+    tools/               discovered tools (Go, TS/JS, Python, or WASM)
     tasks/               queued durable tasks
     cron/                scheduled UTC jobs
     agent-plugins/       Agent Plugins 1.0 packages (plugin.json, skills/, mcp.json)
@@ -35,7 +35,7 @@ plus polyglot units in Go, TypeScript/JavaScript, Python (stdlib unit SDK), or W
     lifecycle/           lifecycle hooks (Go, TS/JS, or Python) and Go storage providers
     subagents/           discovered subagent folders or Go definitions
     mcp/                 declarative MCP server connections (YAML/JSON)
-    sandbox/             named sandbox profiles (Go or YAML)
+    sandbox/             named sandbox profiles (Go)
     skills/              progressively loaded agent skills
     tests/evals/         offline eval sets and scoring criteria
     tests/{unit,smoke}/  Go unit and smoke test suites

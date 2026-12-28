@@ -408,7 +408,7 @@ func (e *Executor) ensureWorker() (*workerProcess, error) {
 	return w, nil
 }
 
-// spawnWorker starts a `python -m unit` serve process and launches its stdout reader goroutine.
+// spawnWorker starts a `python -m harnest.sdk` serve process and launches its stdout reader goroutine.
 func (e *Executor) spawnWorker() (*workerProcess, error) {
 	args := e.workerArgs()
 	cmd := exec.Command(e.pythonBin, args...)
@@ -442,9 +442,9 @@ func (e *Executor) spawnWorker() (*workerProcess, error) {
 	return w, nil
 }
 
-// workerArgs constructs the CLI arguments for `python -m unit`.
+// workerArgs constructs the CLI arguments for `python -m harnest.sdk`.
 func (e *Executor) workerArgs() []string {
-	args := []string{"-m", "unit", "--mode", "serve"}
+	args := []string{"-m", WorkerModule, "--mode", "serve"}
 	rt := e.cfg.Tool.Runtime
 	if rt.Module != nil && *rt.Module != "" {
 		args = append(args, "--module", *rt.Module)

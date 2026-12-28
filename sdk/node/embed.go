@@ -1,4 +1,4 @@
-// Package sdknode embeds the Fused Node/TypeScript @harnest/unit library files for zero-Python bundling and editor sync.
+// Package sdknode embeds the Harnest TypeScript and JavaScript SDK (@harnest/sdk) for bundling and editor sync.
 package sdknode
 
 import (
@@ -11,7 +11,7 @@ import (
 //go:embed package.json app.js decisions.js features.js fields.js index.js index.d.ts models.js models.d.ts portable.js portable.d.ts protocol.js runtime.js schema.js sidecar.js
 var files embed.FS
 
-// ExtractTo writes the embedded @harnest/unit library files into dst.
+// ExtractTo writes the embedded @harnest/sdk files into dst.
 func ExtractTo(dst string) error {
 	return fs.WalkDir(files, ".", func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {

@@ -14,7 +14,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	unitpy "harnest.dev/harnest/sdk/python/unit"
+	harnestpy "harnest.dev/harnest/sdk/python/harnest"
 
 	"harnest.dev/harnest/internal/pythonhost"
 )
@@ -26,7 +26,7 @@ const (
 
 var agentPluginNamePattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$`)
 
-// InspectedPythonUnits holds unit specifications returned by `python -m unit describe <dir>`.
+// InspectedPythonUnits holds unit specifications returned by `python -m harnest.sdk describe <dir>`.
 type InspectedPythonUnits struct {
 	Tools map[string]ToolSpec     `json:"tools,omitempty"`
 	Tasks map[string]TaskSpec     `json:"tasks,omitempty"`
@@ -37,7 +37,7 @@ type InspectedPythonUnits struct {
 // InspectPythonUnits inspects public Python unit files inside a bundle directory; tests may override this hook.
 var InspectPythonUnits = inspectPythonUnitsSubprocess
 
-// discoverBundleResources populates instructions, plugins, models, sandboxes, units, skills, MCP, and subagents from standard folders.
+// discoverBundleResources populates instructions, plugins, data models, units, skills, MCP, and subagents from standard folders.
 func discoverBundleResources(doc *Document, baseDir string) error {
 	// Skip filesystem discovery when decoding standalone YAML bytes without a bundle directory.
 	if strings.TrimSpace(baseDir) == "" {
@@ -58,13 +58,8 @@ func runBundleScanners(doc *Document, rootID, absBase string) error {
 	scanners := []func() error{
 		func() error { return validateAgentPluginManifests(absBase) },
 		func() error { return discoverDataModels(doc, absBase) },
-		func() error { return discoverSandboxes(doc, rootID, absBase) },
-		func() error { return discoverYAMLHooks(doc, absBase) },
-		func() error { return discoverYAMLTasks(doc, absBase) },
-		func() error { return discoverYAMLCrons(doc, absBase) },
 		func() error { return discoverSkills(doc, rootID, absBase) },
 		func() error { return discoverMCPServers(doc, rootID, absBase) },
-		func() error { return discoverYAMLTools(doc, rootID, absBase) },
 		func() error { return discoverPythonUnits(doc, rootID, absBase) },
 		func() error { return discoverSubagents(doc, rootID, absBase) },
 		func() error { return discoverExtensions(doc, rootID, absBase) },
@@ -287,7 +282,7 @@ func validateStringSliceJSON(pluginName, field string, raw any) error {
 	return nil
 }
 
-// discoverDataModels scans models/*.{schema.json,yaml,yml} into doc.DataModels.
+// discoverDataModels scans models/*.schema.json into doc.DataModels.
 func discoverDataModels(doc *Document, absBase string) error {
 	entries, dir, ok := readContainedSubdir(absBase, "models")
 	if !ok {
@@ -308,22 +303,16 @@ func discoverDataModels(doc *Document, absBase string) error {
 	return nil
 }
 
-// dataModelStem strips .schema.json, .yaml, or .yml from a models/ filename.
+// dataModelStem strips .schema.json from a models/ filename. Data models are JSON Schema documents only.
 func dataModelStem(filename string) (string, bool) {
-	lower := strings.ToLower(filename)
-	switch {
-	case strings.HasSuffix(lower, ".schema.json"):
-		return filename[:len(filename)-len(".schema.json")], true
-	case strings.HasSuffix(lower, ".yaml"):
-		return filename[:len(filename)-len(".yaml")], true
-	case strings.HasSuffix(lower, ".yml"):
-		return filename[:len(filename)-len(".yml")], true
-	default:
+	// Anything else in models/, such as Go structs or notes, is not a declared data model.
+	if !strings.HasSuffix(strings.ToLower(filename), ".schema.json") {
 		return "", false
 	}
+	return filename[:len(filename)-len(".schema.json")], true
 }
 
-// registerDataModelFile decodes one JSON Schema or YAML schema file into doc.DataModels.
+// registerDataModelFile decodes one JSON Schema file into doc.DataModels.
 func registerDataModelFile(doc *Document, absBase, path, name, filename string) error {
 	if _, exists := doc.DataModels[name]; exists {
 		return nil
@@ -333,171 +322,13 @@ func registerDataModelFile(doc *Document, absBase, path, name, filename string) 
 		return nil
 	}
 	var schema map[string]any
-	if err := decodeStructuredFile(resolved, strings.ToLower(filepath.Ext(filename)), &schema); err != nil {
+	if err := decodeJSONFile(resolved, &schema); err != nil {
 		return fmt.Errorf("dataModel %s: %w", filename, err)
 	}
 	if doc.DataModels == nil {
 		doc.DataModels = make(map[string]map[string]any)
 	}
 	doc.DataModels[name] = schema
-	return nil
-}
-
-// discoverSandboxes scans sandbox/*.{yaml,yml} into doc.Sandboxes and attaches them to the root agent.
-func discoverSandboxes(doc *Document, rootID, absBase string) error {
-	entries, dir, ok := readContainedSubdir(absBase, "sandbox")
-	if !ok {
-		return nil
-	}
-	for _, entry := range entries {
-		stem, valid := yamlFileStem(entry)
-		if !valid {
-			continue
-		}
-		resolved, ok := resolveContainedEntry(absBase, filepath.Join(dir, entry.Name()))
-		if !ok {
-			continue
-		}
-		if err := registerSandboxFile(doc, rootID, resolved, stem, entry.Name()); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// registerSandboxFile decodes one sandbox/*.yaml file into doc.Sandboxes if not already set.
-func registerSandboxFile(doc *Document, rootID, path, stem, filename string) error {
-	if doc.Sandboxes == nil {
-		doc.Sandboxes = make(map[string]SandboxSpec)
-	}
-	if _, exists := doc.Sandboxes[stem]; !exists {
-		var spec SandboxSpec
-		if err := decodeStrictYAMLFile(path, &spec); err != nil {
-			return fmt.Errorf("sandbox %s: %w", filename, err)
-		}
-		if spec.Name == "" {
-			spec.Name = stem
-		}
-		doc.Sandboxes[stem] = spec
-	}
-	if rootID != "" {
-		agent := doc.Agents[rootID]
-		agent.Sandboxes = appendUnique(agent.Sandboxes, stem)
-		doc.Agents[rootID] = agent
-	}
-	return nil
-}
-
-// discoverYAMLHooks scans lifecycle/*.{yaml,yml} into doc.Hooks.
-func discoverYAMLHooks(doc *Document, absBase string) error {
-	entries, dir, ok := readContainedSubdir(absBase, "lifecycle")
-	// Skip an absent lifecycle directory quietly.
-	if !ok {
-		return nil
-	}
-	for _, entry := range entries {
-		stem, valid := yamlFileStem(entry)
-		// Ignore subdirectories and non-YAML files.
-		if !valid {
-			continue
-		}
-		if err := registerYAMLHookFile(doc, absBase, filepath.Join(dir, entry.Name()), stem, entry.Name()); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// registerYAMLHookFile decodes one declarative hook YAML file into doc.Hooks under key if absent.
-func registerYAMLHookFile(doc *Document, absBase, candidatePath, key, filename string) error {
-	// Keep existing hook definitions when key was already registered.
-	if _, exists := doc.Hooks[key]; exists {
-		return nil
-	}
-	resolved, ok := resolveContainedEntry(absBase, candidatePath)
-	// Ignore entries that resolve outside absBase.
-	if !ok {
-		return nil
-	}
-	var spec HookUnitSpec
-	// Fail closed on malformed hook YAML files.
-	if err := decodeStrictYAMLFile(resolved, &spec); err != nil {
-		return fmt.Errorf("hook %s: %w", filename, err)
-	}
-	// Default empty Name to the registered hook key.
-	if spec.Name == "" {
-		spec.Name = key
-	}
-	if doc.Hooks == nil {
-		doc.Hooks = make(map[string]HookUnitSpec)
-	}
-	doc.Hooks[key] = spec
-	return nil
-}
-
-// discoverYAMLTasks scans tasks/*.{yaml,yml} into doc.Tasks.
-func discoverYAMLTasks(doc *Document, absBase string) error {
-	entries, dir, ok := readContainedSubdir(absBase, "tasks")
-	if !ok {
-		return nil
-	}
-	for _, entry := range entries {
-		stem, valid := yamlFileStem(entry)
-		if !valid {
-			continue
-		}
-		if _, exists := doc.Tasks[stem]; exists {
-			continue
-		}
-		resolved, ok := resolveContainedEntry(absBase, filepath.Join(dir, entry.Name()))
-		if !ok {
-			continue
-		}
-		var spec TaskSpec
-		if err := decodeStrictYAMLFile(resolved, &spec); err != nil {
-			return fmt.Errorf("task %s: %w", entry.Name(), err)
-		}
-		if spec.Name == "" {
-			spec.Name = stem
-		}
-		if doc.Tasks == nil {
-			doc.Tasks = make(map[string]TaskSpec)
-		}
-		doc.Tasks[stem] = spec
-	}
-	return nil
-}
-
-// discoverYAMLCrons scans cron/*.{yaml,yml} into doc.Crons.
-func discoverYAMLCrons(doc *Document, absBase string) error {
-	entries, dir, ok := readContainedSubdir(absBase, "cron")
-	if !ok {
-		return nil
-	}
-	for _, entry := range entries {
-		stem, valid := yamlFileStem(entry)
-		if !valid {
-			continue
-		}
-		if _, exists := doc.Crons[stem]; exists {
-			continue
-		}
-		resolved, ok := resolveContainedEntry(absBase, filepath.Join(dir, entry.Name()))
-		if !ok {
-			continue
-		}
-		var spec CronSpec
-		if err := decodeStrictYAMLFile(resolved, &spec); err != nil {
-			return fmt.Errorf("cron %s: %w", entry.Name(), err)
-		}
-		if spec.Name == "" {
-			spec.Name = stem
-		}
-		if doc.Crons == nil {
-			doc.Crons = make(map[string]CronSpec)
-		}
-		doc.Crons[stem] = spec
-	}
 	return nil
 }
 
@@ -514,39 +345,25 @@ func readContainedSubdir(absBase, subdir string) ([]os.DirEntry, string, bool) {
 	return entries, resolved, true
 }
 
-// yamlFileStem returns the filename stem for public .yaml/.yml regular files.
-func yamlFileStem(entry os.DirEntry) (string, bool) {
-	if entry.IsDir() || !isPublicEntryName(entry.Name()) {
-		return "", false
+// decodeJSONFile reads a JSON document into target.
+func decodeJSONFile(path string, target any) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
 	}
-	ext := strings.ToLower(filepath.Ext(entry.Name()))
-	if ext != ".yaml" && ext != ".yml" {
-		return "", false
-	}
-	return strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name())), true
+	return json.Unmarshal(raw, target)
 }
 
-// decodeStrictYAMLFile reads and strictly decodes a YAML file into target.
+// decodeStrictYAMLFile reads and strictly decodes a YAML file into target. Only mcp/*.yaml connections use YAML.
 func decodeStrictYAMLFile(path string, target any) error {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	// Reject unknown keys so a misspelled setting fails instead of being ignored.
 	dec.KnownFields(true)
 	return dec.Decode(target)
-}
-
-// decodeStructuredFile reads JSON or YAML content into target based on file extension.
-func decodeStructuredFile(path, ext string, target any) error {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	if ext == ".json" {
-		return json.Unmarshal(raw, target)
-	}
-	return yaml.Unmarshal(raw, target)
 }
 
 // discoverSkills scans skills/*/SKILL.md and agent-plugins/*/skills/*/SKILL.md directories.
@@ -1006,44 +823,6 @@ func attachAgentMCP(doc *Document, rootID, mcpID string) {
 	doc.Agents[rootID] = agent
 }
 
-// discoverYAMLTools scans standalone declarative tools/*.{yaml,yml} definitions.
-func discoverYAMLTools(doc *Document, rootID, absBase string) error {
-	entries, dir, ok := readContainedSubdir(absBase, "tools")
-	if !ok {
-		return nil
-	}
-	for _, entry := range entries {
-		if err := maybeRegisterYAMLTool(doc, rootID, absBase, dir, entry); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// maybeRegisterYAMLTool decodes one tools/*.yaml file into doc.Tools if not explicitly defined.
-func maybeRegisterYAMLTool(doc *Document, rootID, absBase, dir string, entry os.DirEntry) error {
-	stem, valid := yamlFileStem(entry)
-	if !valid {
-		return nil
-	}
-	resolved, ok := resolveContainedEntry(absBase, filepath.Join(dir, entry.Name()))
-	if !ok {
-		return nil
-	}
-	if _, exists := doc.Tools[stem]; !exists {
-		var spec ToolSpec
-		if err := decodeStructuredFile(resolved, strings.ToLower(filepath.Ext(entry.Name())), &spec); err != nil {
-			return fmt.Errorf("tool %s: %w", entry.Name(), err)
-		}
-		if spec.Name == "" {
-			spec.Name = stem
-		}
-		doc.Tools[stem] = spec
-	}
-	attachAgentTool(doc, rootID, stem)
-	return nil
-}
-
 // discoverPythonUnits inspects tools/*.py, tasks/*.py, cron/*.py, and lifecycle/*.py via host Python only when present.
 func discoverPythonUnits(doc *Document, rootID, absBase string) error {
 	// Never invoke Python for pure declarative Go/YAML/Node bundles.
@@ -1074,7 +853,7 @@ func hasPublicPythonUnits(absBase string) bool {
 	return false
 }
 
-// mergeInspectedPythonUnits inserts Python-inspected tools, tasks, crons, and hooks without overriding explicit YAML.
+// mergeInspectedPythonUnits inserts Python-inspected tools, tasks, crons, and hooks without overriding existing declarations.
 func mergeInspectedPythonUnits(doc *Document, rootID string, inspected *InspectedPythonUnits) {
 	if inspected == nil {
 		return
@@ -1115,7 +894,7 @@ func sortedToolKeys(m map[string]ToolSpec) []string {
 	return keys
 }
 
-// pythonUnitDescribeEnvelope matches the JSON payload emitted by `python -m unit describe <dir>`.
+// pythonUnitDescribeEnvelope matches the JSON payload emitted by `python -m harnest.sdk describe <dir>`.
 type pythonUnitDescribeEnvelope struct {
 	Describe struct {
 		Units []pythonUnitDescriptor `json:"units"`
@@ -1129,7 +908,7 @@ type pythonUnitDescriptor struct {
 	File       string   `json:"file"`
 }
 
-// inspectPythonUnitsSubprocess extracts the embedded stdlib-only Python unit SDK and runs `python -m unit describe <dir>`.
+// inspectPythonUnitsSubprocess extracts the embedded harnest.sdk package and runs `python -m harnest.sdk describe <dir>`.
 func inspectPythonUnitsSubprocess(absBase string) (*InspectedPythonUnits, error) {
 	pyExe, err := resolvePythonExecutable(absBase)
 	if err != nil {
@@ -1140,11 +919,11 @@ func inspectPythonUnitsSubprocess(absBase string) (*InspectedPythonUnits, error)
 		return nil, fmt.Errorf("create temp directory for Python unit inspector: %w", err)
 	}
 	defer os.RemoveAll(tmpDir)
-	// Extract into tmpDir/unit so `python -m unit describe` runs with zero installed Harnest package.
-	if err := unitpy.ExtractTo(filepath.Join(tmpDir, "unit")); err != nil {
-		return nil, fmt.Errorf("extract embedded Python unit SDK: %w", err)
+	// Extract only harnest/sdk into tmpDir so describe runs without an installed Harnest package or the runtime modules.
+	if err := harnestpy.ExtractSDKTo(filepath.Join(tmpDir, "harnest")); err != nil {
+		return nil, fmt.Errorf("extract embedded Python SDK: %w", err)
 	}
-	cmd := exec.Command(pyExe, "-m", "unit", "describe", absBase)
+	cmd := exec.Command(pyExe, "-m", "harnest.sdk", "describe", absBase)
 	cmd.Env = prependPythonPathEnv(os.Environ(), tmpDir)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

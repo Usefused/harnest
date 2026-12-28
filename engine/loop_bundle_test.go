@@ -59,7 +59,7 @@ spec:
   enabled: true
 `
 	dir := writeZeroCodeNativeAgent(t, project, "go-native-bot", configYAML, "Answer concisely.\n")
-	mustWrite(t, filepath.Join(dir, "tools", "lookup.yaml"), "description: Lookup\nruntime:\n  kind: http\n  url: https://api.example.com/lookup\n")
+	mustWrite(t, filepath.Join(dir, "mcp", "kb.yaml"), "transport: streamable_http\nurl: https://mcp.example.com/kb\n")
 	bundle, err := LoadBundle(dir)
 	// Confirm zero-code native bundle loads cleanly without agent.go, agent.py, or pyproject.toml.
 	if err != nil {

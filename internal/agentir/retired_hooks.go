@@ -61,7 +61,7 @@ func holdsHookFile(dir string) bool {
 // isHookFileExt reports whether ext belongs to a language that can implement a hook.
 func isHookFileExt(ext string) bool {
 	switch strings.ToLower(ext) {
-	case ".go", ".ts", ".js", ".py", ".yaml", ".yml", ".wasm":
+	case ".go", ".ts", ".js", ".py", ".wasm":
 		return true
 	default:
 		return false

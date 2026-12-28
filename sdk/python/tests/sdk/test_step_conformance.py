@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import unittest
 
-from harnest import (
+from harnest.sdk import (
     HostError,
     Model,
     build_app_description,
@@ -27,8 +27,8 @@ from harnest import (
     save_proposal,
     score,
 )
-from unit.app import get_app_registry
-from unit.protocol import Dispatcher
+from harnest.sdk.app import get_app_registry
+from harnest.sdk.protocol import Dispatcher
 
 FIXTURE = json.loads(
     (Path(__file__).resolve().parents[3] / "protocol" / "conformance" / "step_cases.json").read_text("utf-8")

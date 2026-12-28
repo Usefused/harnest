@@ -135,7 +135,7 @@ func writeNativeStudioFixture(t *testing.T, dir string) {
 	t.Helper()
 	writeTestFile(t, dir, "config.yaml", "apiVersion: harnest.dev/v1alpha1\nkind: Agent\nmetadata:\n  name: support-agent\n  displayName: Support Agent\nspec:\n  framework:\n    name: harnest\n    mode: managed\n  environment:\n    SECRET_ENV_VALUE: must-never-appear-in-studio\n")
 	writeTestFile(t, dir, "instructions.md", "Private instruction body must not leak in /_harnest/studio metadata.\n")
-	writeTestFile(t, dir, "tools/lookup.yaml", "name: lookup\ndescription: Lookup order\nruntime:\n  kind: http\n  url: https://api.example.com/lookup\n")
+	writeTestFile(t, dir, "tools/lookup.py", "def lookup(order_id: str) -> dict:\n    \"\"\"Lookup order.\"\"\"\n    return {\"order_id\": order_id}\n")
 	writeTestFile(t, dir, "mcp/docs.yaml", "transport: streamable_http\nurl: https://private-mcp.example.internal/mcp\nallowTools:\n  - search_docs\n")
 	writeTestFile(t, dir, "skills/refunds/SKILL.md", "---\nname: refunds\ndescription: Refund workflow\n---\nDetailed steps.\n")
 	writeTestFile(t, dir, "subagents/billing/instructions.md", "Handle billing.\n")

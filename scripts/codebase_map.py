@@ -93,7 +93,7 @@ AREAS: tuple[tuple[str, str, str], ...] = (
 
 # Other source roots, rendered one section per directory. "src/" covers the
 # small top-level packages shipped in the same wheel (harnest_postgres, ...).
-PYTHON_ROOTS = ("sdk/python/unit/", "scripts/")
+PYTHON_ROOTS = ("sdk/python/harnest/", "scripts/")
 GO_PATTERN = "*.go"
 
 
@@ -212,7 +212,7 @@ def collect() -> list[tuple[str, list[Section]]]:
     go = [path for path in tracked_files([GO_PATTERN]) if is_source(path)]
     return [
         ("Go: the `harnest` CLI, engine, Studio, and internal packages", directory_sections(go, "go")),
-        ("Python: stdlib unit SDK and repository scripts", directory_sections(others, "python")),
+        ("Python: harnest.sdk and repository scripts", directory_sections(others, "python")),
     ]
 
 

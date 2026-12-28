@@ -1,4 +1,4 @@
-"""Zero-dependency Python Agent, Graph, Model, and lifecycle IR authoring built on sdk/python/unit."""
+"""Zero-dependency Python Agent, Graph, Model, and lifecycle IR authoring in harnest.sdk."""
 
 from __future__ import annotations
 

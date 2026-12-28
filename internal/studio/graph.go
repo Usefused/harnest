@@ -10,8 +10,6 @@ import (
 	"slices"
 	"strings"
 
-	"gopkg.in/yaml.v3"
-
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/studio/workflow"
 )
@@ -198,7 +196,8 @@ var goRootAgent = regexp.MustCompile(`\bRootAgent\b`)
 // checkConvertible refuses projects in which other files need a single root agent.
 func checkConvertible(root string, files []string) error {
 	for _, file := range files {
-		if folder := path.Dir(file); (folder != "." && folder != "cron") || file == "agent.go" {
+		// Root files, Go schedule targets in cron/, and Python or TypeScript targets in lifecycle/ can need the single agent.
+		if folder := path.Dir(file); (folder != "." && folder != "cron" && folder != "lifecycle") || file == "agent.go" {
 			continue
 		}
 		document, err := readSource(root, file)
@@ -219,18 +218,14 @@ func needsSingleAgent(document sourceDocument) error {
 		if path.Dir(document.Path) == "." && goRootAgent.MatchString(document.Text) {
 			return conflict("%s uses RootAgent. Create the workflow in the source, so that you can adapt this file as well.", document.Path)
 		}
-	case ".yaml", ".yml":
-		if path.Dir(document.Path) == "cron" && runsPrompt(document.Text) {
-			return conflict("%s runs a prompt, which needs a single root agent. Delete this schedule before you create a workflow.", document.Path)
-		}
+	}
+	// Go declares schedule targets in cron/, Python and TypeScript in lifecycle/ through configure_app or configureApp.
+	if dir := path.Dir(document.Path); (dir == "cron" || dir == "lifecycle") && agentTurnTarget.MatchString(document.Text) {
+		return conflict("%s runs a prompt, which needs a single root agent. Delete this schedule before you create a workflow.", document.Path)
 	}
 	return nil
 }
 
-// runsPrompt reports whether a schedule sends a prompt to the root agent.
-func runsPrompt(text string) bool {
-	var target struct {
-		AgentTurn bool `yaml:"agentTurn"`
-	}
-	return yaml.Unmarshal([]byte(text), &target) == nil && target.AgentTurn
-}
+// agentTurnTarget matches the SDK calls and settings that declare a schedule target sending prompts to the root agent:
+// harnest.NewAgentTurnCron() and harnest.AgentTurnCron in Go, "agent_turn": True in Python and agentTurn: true in TypeScript.
+var agentTurnTarget = regexp.MustCompile(`AgentTurnCron\(|["']?agent_?[tT]urn["']?\s*[:=]\s*(True|true)\b`)

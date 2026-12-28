@@ -166,7 +166,7 @@ drafts after each run. Deleting the file turns it off. It uses the models in
 ## Hooks and TLS
 
 - Declare private non-model-visible callbacks in `lifecycle/` (`kind: "hook"` via
-  `harnest.NewHook` in Go or `from unit import hook` in Python units).
+  `harnest.NewHook` in Go or `from harnest.sdk import hook` in Python units).
 - Enable HTTPS or mutual TLS via `server.tls` (`certFile`, `keyFile`, `caCerts`,
   `clientAuth`) in `config.yaml`.
 - Pass `--watch-stdin` (or `HARNEST_WATCH_STDIN=1`) to `harnest-agent serve` so

@@ -1,6 +1,6 @@
 """Defines the Python version of the portable runtime fixture."""
 
-from harnest import tool, Agent, Model, configure_app, every_turns, sample_runs, register_provider, register_memory, register_evals_improvement
+from harnest.sdk import tool, Agent, Model, configure_app, every_turns, sample_runs, register_provider, register_memory, register_evals_improvement
 
 @tool
 async def probe(ctx) -> str:

@@ -930,7 +930,7 @@ func projectIRSandboxes(snap *studioSnapshot, root string, doc *agentir.Document
 	byID := make(map[string]studioBlock, len(doc.Sandboxes))
 	for _, id := range sortedMapKeys(doc.Sandboxes) {
 		sb := doc.Sandboxes[id]
-		relPath := locateResourceFile(root, "sandbox", id, []string{".yaml", ".yml", ".py"}, defaultFile)
+		relPath := locateResourceFile(root, "sandbox", id, []string{".go", ".py"}, defaultFile)
 		cfg := map[string]any{"name": firstNonEmpty(sb.Name, id), "provider": sb.Provider}
 		// Expose public container image and timeout limits when set.
 		if sb.Image != nil && *sb.Image != "" {
@@ -954,7 +954,7 @@ func projectIRSandboxes(snap *studioSnapshot, root string, doc *agentir.Document
 func projectIRTasksCronsHooksExtensions(snap *studioSnapshot, root string, doc *agentir.Document, defaultFile string) {
 	for _, id := range sortedMapKeys(doc.Tasks) {
 		tk := doc.Tasks[id]
-		relPath := locateResourceFile(root, "tasks", id, []string{".yaml", ".yml", ".go", ".ts", ".js", ".py", ".wasm"}, defaultFile)
+		relPath := locateResourceFile(root, "tasks", id, []string{".go", ".ts", ".js", ".py", ".wasm"}, defaultFile)
 		cfg := map[string]any{"queue": firstNonEmpty(tk.Queue, "default")}
 		snap.Blocks = append(snap.Blocks, studioBlock{
 			ID: relPath + ":task:" + id, Kind: "task", Name: firstNonEmpty(tk.Name, id),
@@ -963,7 +963,7 @@ func projectIRTasksCronsHooksExtensions(snap *studioSnapshot, root string, doc *
 	}
 	for _, id := range sortedMapKeys(doc.Crons) {
 		cr := doc.Crons[id]
-		relPath := locateResourceFile(root, "cron", id, []string{".yaml", ".yml", ".go", ".ts", ".js", ".py", ".wasm"}, defaultFile)
+		relPath := locateResourceFile(root, "cron", id, []string{".go", ".ts", ".js", ".py", ".wasm"}, defaultFile)
 		cfg := map[string]any{"schedule": cr.Schedule}
 		snap.Blocks = append(snap.Blocks, studioBlock{
 			ID: relPath + ":schedule:" + id, Kind: "schedule", Name: firstNonEmpty(cr.Name, id),
@@ -1001,7 +1001,7 @@ func locateUnitSourcePath(root, subdir, id string, entrypoint *string, fallback 
 			return *entrypoint
 		}
 	}
-	return locateResourceFile(root, subdir, id, []string{".yaml", ".yml", ".go", ".ts", ".js", ".py", ".wasm"}, fallback)
+	return locateResourceFile(root, subdir, id, []string{".go", ".ts", ".js", ".py", ".wasm"}, fallback)
 }
 
 // locateHookSourcePath resolves lifecycle hook files across explicit entrypoints and lifecycle/.

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unittest
 
-from harnest import END, START, Agent, Graph, Model, build_app_description, lifecycle, reset_app_registry, tool
+from harnest.sdk import END, START, Agent, Graph, Model, build_app_description, lifecycle, reset_app_registry, tool
 
 
 class PythonAppAuthoringTests(unittest.TestCase):

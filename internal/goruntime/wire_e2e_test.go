@@ -269,25 +269,23 @@ func assertWiredCallbacksUnavailableErrors(t *testing.T, cb *wiredCallbacks) {
 	}
 }
 
-// TestBuildBuiltinToolExecutorClientToolAndHTTPEnv verifies client-tool short-circuit and HTTP URL env expansion.
-func TestBuildBuiltinToolExecutorClientToolAndHTTPEnv(t *testing.T) {
-	t.Setenv("TEST_HTTP_TOOL_URL", "")
-	emptyURL := "${TEST_HTTP_TOOL_URL}"
-	// Client tools must short-circuit to (nil, nil) without attempting HTTP URL validation.
+// TestBuildBuiltinToolExecutorClientToolAndUnsupportedKind verifies client-tool short-circuit and rejection of unsupported runtime kinds.
+func TestBuildBuiltinToolExecutorClientToolAndUnsupportedKind(t *testing.T) {
+	// Client tools must short-circuit to (nil, nil) without constructing a server-side executor.
 	exec, err := buildBuiltinToolExecutor(context.Background(), &agentir.Document{}, agentir.ToolSpec{
 		Name:    "browser_tool",
 		Options: &agentir.ToolOptionsSpec{ClientTool: true},
-		Runtime: agentir.ToolRuntimeSpec{Kind: "http", URL: &emptyURL},
-	}, "", nil, nil, nil)
+		Runtime: agentir.ToolRuntimeSpec{Kind: "native_go"},
+	}, "", nil, nil)
 	if err != nil || exec != nil {
 		t.Fatalf("expected client tool short-circuit (nil, nil), got exec=%v err=%v", exec, err)
 	}
-	// Non-client HTTP tool whose env var expands to empty string must fail explicitly.
+	// Removed HTTP runtime kind must fail explicitly as unsupported.
 	if _, err := buildBuiltinToolExecutor(context.Background(), &agentir.Document{}, agentir.ToolSpec{
-		Name:    "bad_http",
-		Runtime: agentir.ToolRuntimeSpec{Kind: "http", URL: &emptyURL},
-	}, "", nil, nil, nil); err == nil {
-		t.Fatalf("expected error for empty expanded HTTP tool URL")
+		Name:    "removed_http",
+		Runtime: agentir.ToolRuntimeSpec{Kind: "http"},
+	}, "", nil, nil); err == nil || !strings.Contains(err.Error(), "unsupported tool runtime.kind") {
+		t.Fatalf("expected unsupported tool runtime.kind error, got %v", err)
 	}
 }
 

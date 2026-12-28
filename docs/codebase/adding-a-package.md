@@ -92,17 +92,22 @@ contract.
 
 The `harnest` binary embeds pure-source SDK packages directly using Go `embed`:
 
-- `sdk/go/` (`embed.go`) — Go authoring SDK (`sdk/go/harnest`) and folder-unit
-  SDK (`sdk/go/unit`).
-- `sdk/node/` (`embed.go`) — `@harnest/unit` and `@harnest/sdk` JS/TS libraries,
+Each language has one SDK that projects import: `sdk/go/harnest`, `@harnest/sdk`
+and `harnest.sdk`.
+
+- `sdk/go/` (`embed.go`) — Go SDK (`sdk/go/harnest`), built on the Unit Protocol
+  package `sdk/go/unit`, which projects never import.
+- `sdk/node/` (`embed.go`) — `@harnest/sdk` JS/TS library,
   including embedded `Runtime` and `SidecarClient`.
-- `sdk/python/unit/` — stdlib-only Python unit SDK (`unit`).
-- `sdk/python/harnest/` (`embed.go`) — Python `harnest` SDK, including embedded
-  `Runtime`, `SidecarClient`, `GovernanceCore`, `harnest.adk`, and
+- `sdk/python/harnest/` (`embed.go`) — the Python package. `harnest.sdk` holds
+  the whole public API and the stdlib-only worker (`python -m harnest.sdk`).
+  The embedded `Runtime`, `SidecarClient` and `GovernanceCore` live in sibling
+  modules that `harnest.sdk` loads on first use, next to `harnest.adk` and
   `harnest.langgraph`.
 
 Any file added to those embedded trees automatically ships inside the compiled
 `harnest` binary and reaches users offline via `harnest units sync` or
 `harnest sdk install|export python|node`. Keep `sdk/python/harnest` free of
-mandatory third-party dependencies. Only `adk.py` and `langgraph.py` import
+mandatory third-party dependencies, and keep `harnest.sdk` importable without
+`harnest.runtime`, so workers stay small. Only `adk.py` and `langgraph.py` import
 `google-adk` and `langgraph`, and other modules import those two files inside functions.

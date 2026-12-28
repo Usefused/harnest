@@ -4,7 +4,6 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -19,7 +18,6 @@ import (
 
 	sdknode "harnest.dev/harnest/sdk/node"
 	harnestpy "harnest.dev/harnest/sdk/python/harnest"
-	unitpy "harnest.dev/harnest/sdk/python/unit"
 
 	"harnest.dev/harnest/internal/pythonhost"
 )
@@ -104,12 +102,12 @@ func (a *application) newSDKInstallPythonCommand() *cobra.Command {
 	return cmd
 }
 
-// newSDKInstallNodeCommand writes embedded @harnest/sdk and @harnest/unit plus _sidecar_binary.js offline into node_modules.
+// newSDKInstallNodeCommand writes embedded @harnest/sdk plus _sidecar_binary.js offline into node_modules.
 func (a *application) newSDKInstallNodeCommand() *cobra.Command {
 	var projectDir string
 	cmd := &cobra.Command{
 		Use:   "node",
-		Short: "Install @harnest/sdk and @harnest/unit offline into node_modules",
+		Short: "Install @harnest/sdk offline into node_modules",
 		Args:  cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			root := projectDir
@@ -128,7 +126,7 @@ func (a *application) newSDKInstallNodeCommand() *cobra.Command {
 			if err := installOfflineNodeSDK(root, binPath); err != nil {
 				return err
 			}
-			fmt.Fprintf(command.OutOrStdout(), "Installed @harnest/sdk and @harnest/unit offline into %s\nSidecar binary: %s\n", filepath.Join(root, "node_modules", "@harnest"), binPath)
+			fmt.Fprintf(command.OutOrStdout(), "Installed @harnest/sdk offline into %s\nSidecar binary: %s\n", filepath.Join(root, "node_modules", "@harnest"), binPath)
 			return nil
 		},
 	}
@@ -185,13 +183,9 @@ func selectSDKPython(explicit string) string {
 	return "python3"
 }
 
-// installOfflinePythonSDK extracts harnest + unit, stamps _sidecar_binary.py, and writes PEP 376 dist-info.
+// installOfflinePythonSDK extracts the harnest package (with harnest.sdk), stamps _sidecar_binary.py, and writes PEP 376 dist-info.
 func installOfflinePythonSDK(siteDir, binPath, cliVersion string) error {
-	unitDir := filepath.Join(siteDir, "unit")
 	harnestDir := filepath.Join(siteDir, "harnest")
-	if err := unitpy.ExtractTo(unitDir); err != nil {
-		return err
-	}
 	if err := harnestpy.ExtractAllTo(harnestDir); err != nil {
 		return err
 	}
@@ -199,7 +193,7 @@ func installOfflinePythonSDK(siteDir, binPath, cliVersion string) error {
 	if err := os.WriteFile(filepath.Join(harnestDir, "_sidecar_binary.py"), []byte(stampSrc), 0o644); err != nil {
 		return err
 	}
-	return writePythonDistInfo(siteDir, normalizePEP440Version(cliVersion), []string{"unit", "harnest"})
+	return writePythonDistInfo(siteDir, normalizePEP440Version(cliVersion), []string{"harnest"})
 }
 
 // normalizePEP440Version extracts a clean numeric PEP 440 version string from CLI build labels.
@@ -269,54 +263,18 @@ func buildPythonRecord(siteDir, distDir string, pkgDirs []string) (string, error
 	return b.String(), nil
 }
 
-// installOfflineNodeSDK writes @harnest/unit and @harnest/sdk with stamped _sidecar_binary.js into node_modules.
+// installOfflineNodeSDK writes @harnest/sdk with a stamped _sidecar_binary.js into node_modules.
 func installOfflineNodeSDK(projectDir, binPath string) error {
-	unitDst := filepath.Join(projectDir, "node_modules", "@harnest", "unit")
 	sdkDst := filepath.Join(projectDir, "node_modules", "@harnest", "sdk")
 	stamp := fmt.Sprintf("// Generated offline by `harnest sdk install node`.\nexport const DEFAULT_BINARY = %s;\n", strconv.Quote(binPath))
-	for _, entry := range []struct {
-		dir     string
-		pkgName string
-	}{
-		{unitDst, "@harnest/unit"},
-		{sdkDst, "@harnest/sdk"},
-	} {
-		if err := sdknode.ExtractTo(entry.dir); err != nil {
-			return err
-		}
-		if err := os.WriteFile(filepath.Join(entry.dir, "_sidecar_binary.js"), []byte(stamp), 0o644); err != nil {
-			return err
-		}
-		if err := rewriteNodePackageName(filepath.Join(entry.dir, "package.json"), entry.pkgName); err != nil {
-			return err
-		}
+	if err := sdknode.ExtractTo(sdkDst); err != nil {
+		return err
 	}
-	return nil
+	return os.WriteFile(filepath.Join(sdkDst, "_sidecar_binary.js"), []byte(stamp), 0o644)
 }
 
-// rewriteNodePackageName updates package.json name field when installing the same module under @harnest/sdk.
-func rewriteNodePackageName(pkgPath, name string) error {
-	raw, err := os.ReadFile(pkgPath)
-	if err != nil {
-		return err
-	}
-	var obj map[string]any
-	if err := json.Unmarshal(raw, &obj); err != nil {
-		return err
-	}
-	obj["name"] = name
-	updated, err := json.MarshalIndent(obj, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(pkgPath, append(updated, '\n'), 0o644)
-}
-
-// exportPythonSDKTree exports the full embedded Python SDK package layout to dest.
+// exportPythonSDKTree exports the embedded harnest Python package, including harnest.sdk, to dest.
 func exportPythonSDKTree(cmd *cobra.Command, dest string) error {
-	if err := unitpy.ExtractTo(filepath.Join(dest, "unit")); err != nil {
-		return err
-	}
 	if err := harnestpy.ExtractAllTo(filepath.Join(dest, "harnest")); err != nil {
 		return err
 	}

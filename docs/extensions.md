@@ -63,8 +63,8 @@ side by side, and none of them has to match the root agent's language:
 
 - **Go (`github.com/usefused/harnest/sdk/go/harnest`):** register listeners in
   `init()`, for example `harnest.BeforeModel(fn)`.
-- **TypeScript / JS (`@harnest/unit`):** `export default lifecycle.beforeModel(fn)`
-- **Python (`harnest`):** `@lifecycle.before_model`
+- **TypeScript / JS (`@harnest/sdk`):** `export default lifecycle.beforeModel(fn)`
+- **Python (`harnest.sdk`):** `@lifecycle.before_model`
 
 Choose the project's language once, with `harnest init --lang`. Every
 `harnest add` command then writes that language. Files in another language are
@@ -73,7 +73,7 @@ yours to write by hand.
 The folder also accepts private hooks that no phase calls by itself; the host
 invokes them by name. Declare them with `harnest.NewHook` or
 `harnest.NewHookFunc` in Go, `@hook` in Python, `hook()` in TypeScript, or as a
-`.yaml` or `.wasm` unit.
+`.wasm` unit.
 
 Earlier versions also read `hooks/`. The compiler now stops with an error if
 hook files are left there, and `harnest upgrade` moves them.

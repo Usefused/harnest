@@ -76,7 +76,7 @@ func runtimeFileFilter(files map[string]bool, resourceDirs []string, dynamic, in
 			return true
 		}
 		// Compiler-only Python discovery and stale worker outputs never run in an executable.
-		if name == "sdk/python/unit/describe.py" || strings.HasPrefix(name, "compiled_units/") {
+		if name == "sdk/python/harnest/sdk/describe.py" || strings.HasPrefix(name, "compiled_units/") {
 			return false
 		}
 		return inResourceDirs(name, resourceDirs) || dynamic

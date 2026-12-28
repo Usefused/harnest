@@ -36,7 +36,6 @@ func planUnits(doc *agentir.Document) Plan {
 		"Redis":           stores["redis"],
 		"PythonUnit":      kinds["python_unit"],
 		"ProcessUnit":     kinds["process_unit"],
-		"HTTPUnit":        kinds["http"],
 		"WASM":            kinds["wasm"],
 		"Playground":      server.Playground,
 		"Live":            server.Live,

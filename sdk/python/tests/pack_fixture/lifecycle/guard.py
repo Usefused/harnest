@@ -1,6 +1,6 @@
 """Hooks of the original agent. They change something visible at every step."""
 
-from harnest import lifecycle
+from harnest.sdk import lifecycle
 
 
 @lifecycle.before_invoke

@@ -50,7 +50,7 @@ func syncNativeUnitSDKs(bundle engine.Bundle, command *cobra.Command) error {
 	if err := sdknode.ExtractTo(filepath.Join(sdkRoot, "node")); err != nil {
 		return fmt.Errorf("sync Node unit SDK: %w", err)
 	}
-	if err := extractPythonUnitAndHarnestSDK(filepath.Join(sdkRoot, "python")); err != nil {
+	if err := extractPythonSDK(filepath.Join(sdkRoot, "python")); err != nil {
 		return fmt.Errorf("sync Python unit SDK: %w", err)
 	}
 	// Emit typed Go, Python and TypeScript model bindings when the declarative bundle declares dataModels.

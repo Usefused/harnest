@@ -3,7 +3,7 @@
 Both have their own address and key, so nothing is sent to your agent's model by accident.
 """
 
-from harnest import Model, register_decision_model, register_small_model
+from harnest.sdk import Model, register_decision_model, register_small_model
 
 # Finds what to remember, and writes summaries and skill drafts. A small, cheap model is enough.
 register_small_model(

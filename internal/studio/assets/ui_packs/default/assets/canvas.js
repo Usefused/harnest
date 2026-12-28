@@ -203,7 +203,7 @@ export class Canvas {
     if(!node.reference)return projectRoot(project);
     const agent=project.ownership?.agents?.find(item=>item.folder&&item.name===node.reference);
     if(agent)return agent.path;
-    const files=["subagents","tools"].flatMap(folder=>[".go",".py",".ts",".js",".yaml"].map(extension=>`${folder}/${node.reference}${extension}`));
+    const files=["subagents","tools"].flatMap(folder=>[".go",".py",".ts",".js"].map(extension=>`${folder}/${node.reference}${extension}`));
     return files.find(path=>project.files.includes(path))||projectRoot(project);
   }
 

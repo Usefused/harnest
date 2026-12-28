@@ -103,9 +103,9 @@ never cross tenant or session boundaries.
 Tools, tasks, and hooks access session-scoped assets through the unit context
 (backed by reverse host callbacks in `internal/goruntime/hostops`):
 
-- **Go unit (`sdk/go/unit`):** `ctx.Assets`
-- **TypeScript / JS (`@harnest/unit`):** `ctx.assets`
-- **Python stdlib unit (`unit`):** `ctx.assets`
+- **Go (`sdk/go/harnest`):** `ctx.Assets`
+- **TypeScript / JS (`@harnest/sdk`):** `ctx.assets`
+- **Python (`harnest.sdk`):** `ctx.assets`
 
 Every call is automatically scoped to the active authenticated user and session;
 calls outside an active invocation fail closed.
@@ -115,8 +115,8 @@ calls outside an active invocation fail closed.
 Declare typed media/asset parameters using JSON Schema on your tool definitions:
 
 - **Go:** struct tags / `harnest.Tool[In](name, desc, fn)`
-- **TypeScript / JS (`@harnest/unit`):** `s.object({ ... })` schema builder
-- **Python stdlib unit (`unit`):** type annotations inspected by the AST
+- **TypeScript / JS (`@harnest/sdk`):** `s.object({ ... })` schema builder
+- **Python (`harnest.sdk`):** type annotations inspected by the AST
   `describe` loader
 
 Tools return lightweight asset references (`assetId`, `mime_type`, metadata)

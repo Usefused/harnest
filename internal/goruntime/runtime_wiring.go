@@ -223,20 +223,6 @@ func dialMCPServer(ctx context.Context, id string, spec agentir.MCPServerSpec, h
 	return connectMCP(ctx, id, spec, hc)
 }
 
-// buildHTTPToolExecutorWithChecker resolves env placeholders and attaches an optional URL allowlist checker.
-func buildHTTPToolExecutorWithChecker(spec agentir.ToolSpec, hc *http.Client, urlChecker func(string) error) (contract.ToolExecutor, error) {
-	// Reject HTTP tools without a declared URL since there is no target endpoint to call.
-	if spec.Runtime.URL == nil || strings.TrimSpace(*spec.Runtime.URL) == "" {
-		return nil, fmt.Errorf("http tool %q requires a non-empty url", spec.Name)
-	}
-	expanded := strings.TrimSpace(os.ExpandEnv(*spec.Runtime.URL))
-	// Fail fast when env expansion produces an empty URL.
-	if expanded == "" {
-		return nil, fmt.Errorf("http tool %q url expanded to empty string", spec.Name)
-	}
-	return &httpToolExecutor{url: expanded, hc: hc, urlChecker: urlChecker}, nil
-}
-
 // applyAppPolicies supplies SDK defaults while retaining explicit host overrides and protected keys.
 func applyAppPolicies(opts *BuildOptions, spec agentir.RuntimeSpec) {
 	opts.ProtectedStateKeys = append(opts.ProtectedStateKeys, spec.ProtectedStateKeys...)

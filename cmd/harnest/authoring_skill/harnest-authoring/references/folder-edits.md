@@ -29,10 +29,10 @@ Prefer `harnest add tool|subagent|task|cron|eval|mcp NAME` from the agent root
 | --- | --- | --- |
 | Change core behavior | `instructions.md` | Keep it non-empty. |
 | Add Go agent/workflow wiring | `agent.go` + `go.mod` | Optional; omit for zero-code agents. |
-| Add a callable tool | `tools/<name>.{go,ts,js,py}` or YAML | Python units import `from unit import tool`. |
-| Add queued background work | `tasks/<name>.{go,ts,js,py}` | Python units import `from unit import task`. |
-| Add a scheduled job | `cron/<name>.{go,ts,js,py}` | Five-field UTC schedule; Python units import `from unit import cron`. |
-| Add a lifecycle hook | `lifecycle/<name>.{go,ts,js,py}` | Any language, next to any root agent. Python imports `from harnest import lifecycle`. |
+| Add a callable tool | `tools/<name>.{go,ts,js,py}` | Python units import `from harnest.sdk import tool`. |
+| Add queued background work | `tasks/<name>.{go,ts,js,py}` | Python units import `from harnest.sdk import task`. |
+| Add a scheduled job | `cron/<name>.{go,ts,js,py}` | Five-field UTC schedule; Python units import `from harnest.sdk import cron`. |
+| Add a lifecycle hook | `lifecycle/<name>.{go,ts,js,py}` | Any language, next to any root agent. Python imports `from harnest.sdk import lifecycle`. |
 | Change memory, compaction, online evals, or learned skills | `lifecycle/<feature>.{go,py,ts}` | One file per feature; deleting it turns the feature off. |
 | Add model-facing guidance | `skills/<skill>/SKILL.md` | Distinct frontmatter `name` and `description`. |
 | Connect an MCP server | `mcp/<name>.yaml` | Filename supplies local identity; use `${NAME}` for secrets. |

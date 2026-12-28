@@ -12,7 +12,7 @@ process and the Harnest server are not isolated by a sandbox declaration.
 - **Go SDK (`sdk/go/harnest`):** `RegisterSandbox(SandboxConfig)` declares a
   named sandbox profile in IR, and `RegisterSandboxProvider(name, fn)` registers
   a custom same-process execution backend.
-- **Polyglot unit SDKs (`sdk/go/unit`, `@harnest/unit`, `sdk/python/unit`):**
+- **Unit SDKs (`sdk/go/harnest`, `@harnest/sdk`, `harnest.sdk`):**
   tools call the assigned sandbox through the unit context (routed over
   `internal/goruntime/hostops` `sandbox.run`), receiving exit status, stdout,
   stderr, and output files.

@@ -15,7 +15,7 @@ Read this reference when adding, moving, or removing authored resources.
 
 | Path | Contract |
 | --- | --- |
-| `tools/<name>.{go,ts,js,py}` | Tool unit exposed to the model. Python units use stdlib-only `from unit import tool`. |
+| `tools/<name>.{go,ts,js,py}` | Tool unit exposed to the model. Python units use `from harnest.sdk import tool`. |
 | `tasks/<name>.{go,ts,js,py}` | Queued background task unit (not model-visible). |
 | `cron/<name>.{go,ts,js,py}` | Scheduled UTC five-field cron unit. |
 | `lifecycle/<name>.{go,ts,js,py}` | Lifecycle hooks and private hook units, never visible to the model. Languages can be mixed. |

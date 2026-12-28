@@ -24,7 +24,7 @@ func TestValidateDeepAcceptsFullValidDocument(t *testing.T) {
       "model": "default",
       "history": "session",
       "instruction": { "inline": "Classify ticket." },
-      "tools": ["lookup", "wasm_parse", "py_score", "cli_check", "webhook"],
+      "tools": ["lookup", "wasm_parse", "py_score", "cli_check"],
       "mcp": ["docs", "local_stdio"],
       "skills": ["incident"],
       "subagents": ["helper"],
@@ -59,8 +59,7 @@ func TestValidateDeepAcceptsFullValidDocument(t *testing.T) {
     "lookup": { "name": "lookup", "runtime": { "kind": "native_go", "symbol": "search_kb" }, "options": { "onDeny": "tell_model", "timeoutSeconds": 10 } },
     "wasm_parse": { "name": "wasm_parse", "runtime": { "kind": "wasm", "module": "bin/parse.wasm" } },
     "py_score": { "name": "py_score", "runtime": { "kind": "python_unit", "module": "tools.score", "symbol": "score" } },
-    "cli_check": { "name": "cli_check", "runtime": { "kind": "process_unit", "command": ["./checker", "--json"] } },
-    "webhook": { "name": "webhook", "runtime": { "kind": "http", "url": "https://api.example.invalid/hook" } }
+    "cli_check": { "name": "cli_check", "runtime": { "kind": "process_unit", "command": ["./checker", "--json"] } }
   },
   "mcpServers": {
     "docs": { "transport": "streamable_http", "url": "https://mcp.example.invalid/mcp", "allowTools": ["search"] },
@@ -168,11 +167,11 @@ func TestValidateDeepRejectsBrokenReferencesAndGraphs(t *testing.T) {
 			wantErr: "wasm runtime requires module",
 		},
 		{
-			name: "http-invalid-url",
+			name: "http-runtime-rejected",
 			mutate: func(d *Document) {
-				d.Tools = map[string]ToolSpec{"h": {Name: "h", Runtime: ToolRuntimeSpec{Kind: "http", URL: strPtr("not a url")}}}
+				d.Tools = map[string]ToolSpec{"h": {Name: "h", Runtime: ToolRuntimeSpec{Kind: "http"}}}
 			},
-			wantErr: "invalid http url",
+			wantErr: "unsupported runtime.kind",
 		},
 		{
 			name: "mcp-stdio-with-url",
@@ -307,7 +306,6 @@ func writeE2EZeroYAMLFixture(t *testing.T) string {
 	writeFixtureFile(t, dir, "config.yaml", "apiVersion: harnest.dev/v1alpha1\nkind: Agent\nmetadata:\n  name: e2e-go-agent\n  displayName: E2E Go Agent\nspec:\n  interfaces:\n    cli: true\n")
 	writeFixtureFile(t, dir, "instructions.md", "Use native tools and skills.\n")
 	writeFixtureFile(t, dir, "skills/triage/SKILL.md", "---\nname: triage\ndescription: Triage guide\n---\nCheck logs.\n")
-	writeFixtureFile(t, dir, "tools/lookup.yaml", "description: Lookup\nruntime:\n  kind: http\n  url: https://api.example.invalid/lookup\n")
 	writeFixtureFile(t, dir, "mcp/kb.yaml", "transport: streamable_http\nurl: https://mcp.example.invalid/mcp\n")
 	return dir
 }

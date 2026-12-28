@@ -1,4 +1,4 @@
-// Package unitscaffold embeds multi-language unit and project-manifest templates used by `harnest init` and `harnest add`.
+// Package unitscaffold embeds multi-language unit, folder-guide, and project-manifest templates used by `harnest init` and `harnest add`.
 package unitscaffold
 
 import (

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"harnest.dev/harnest/internal/agentir"
 )
 
 // TestAddCronRejectsInvalidSchedulesBeforeWriting preserves source on invalid input.
@@ -32,7 +34,7 @@ func TestAddCronRejectsInvalidSchedulesBeforeWriting(t *testing.T) {
 	}
 	path := filepath.Join(root, "cron", "daily_report.py")
 	before := string(mustReadTestFile(t, path))
-	if !strings.Contains(before, "from unit import cron") {
+	if !strings.Contains(before, "from harnest.sdk import cron") {
 		t.Fatalf("expected stdlib unit import in %s:\n%s", path, before)
 	}
 	if _, _, err := executeForTest(t, defaultSystem(), "add", "cron", "daily-report", "--project", root); err == nil || !strings.Contains(err.Error(), "already exists") {
@@ -44,31 +46,50 @@ func TestAddCronRejectsInvalidSchedulesBeforeWriting(t *testing.T) {
 	assertDynamicPythonCronScaffold(t)
 }
 
-// TestAddCronTargets scaffolds private handler aliases and opt-in agent turns without executable stubs.
+// TestAddCronTargets declares task and agent-turn targets in each project language and compiles them into the IR.
 func TestAddCronTargets(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "agent")
-	// Create a real CLI project to verify the generated extension and access flags.
-	if _, _, err := executeForTest(t, defaultSystem(), "init", root, "--minimal"); err != nil {
-		t.Fatal(err)
-	}
-	for _, test := range []struct {
-		name     string
-		flags    []string
-		expected string
+	for _, tc := range []struct {
+		lang, turnFile, taskFile string
+		initArgs                 []string
 	}{
-		{"reminder", []string{"--agent-turn", "--agent-managed"}, "agentManaged: true\nagentTurn: true"},
-		{"daily", []string{"--task", "send"}, "agentManaged: false\ntask: \"send\""},
+		{"go", "cron/reminder.go", "cron/daily.go", []string{"--minimal"}},
+		{"python", "lifecycle/reminder.py", "lifecycle/daily.py", []string{"--lang", "py", "--minimal"}},
+		{"ts", "lifecycle/reminder.ts", "lifecycle/daily.ts", []string{"--lang", "ts", "--minimal"}},
 	} {
-		args := append([]string{"add", "cron", test.name, "--project", root, "--dynamic"}, test.flags...)
-		// Test the public command, including resource naming and duplicate detection.
-		if _, _, err := executeForTest(t, defaultSystem(), args...); err != nil {
-			t.Fatal(err)
-		}
-		data := string(mustReadTestFile(t, filepath.Join(root, "cron", test.name+".yaml")))
-		// A dynamic alias must contain no static expression.
-		if !strings.Contains(data, "dynamic: true\n"+test.expected) || strings.Contains(data, "schedule:") {
-			t.Fatalf("unexpected target: %s", data)
-		}
+		t.Run(tc.lang, func(t *testing.T) {
+			requireLifecycleToolchain(t, tc.lang)
+			// TypeScript targets are bundled with esbuild like every other TypeScript file.
+			if tc.lang == "ts" {
+				requireNodeToolchain(t)
+			}
+			project := initProjectForTest(t, "agent", tc.initArgs...)
+			// A task target schedules an existing task, so the project needs one.
+			runCLICommand(t, "add", "task", "send", "--project", project)
+			runCLICommand(t, "add", "cron", "reminder", "--dynamic", "--agent-turn", "--agent-managed", "--project", project)
+			runCLICommand(t, "add", "cron", "daily", "--dynamic", "--task", "send", "--project", project)
+			assertFilesExist(t, project, []string{tc.turnFile, tc.taskFile})
+			// No target may still be written as a YAML file.
+			assertForbiddenFilesAbsent(t, project, []string{"cron/reminder.yaml", "cron/daily.yaml"})
+			t.Setenv("OPENAI_BASE_URL", "http://127.0.0.1:1")
+			t.Setenv("OPENAI_MODEL", "test")
+			doc, _ := compileMixedBundle(t, project)
+			assertCronTarget(t, doc.Crons["reminder"], true, "", true)
+			assertCronTarget(t, doc.Crons["daily"], false, "send", false)
+		})
+	}
+}
+
+// assertCronTarget checks that a compiled target is dynamic, has no fixed schedule, and keeps only the opted-in capabilities.
+func assertCronTarget(t *testing.T, cron agentir.CronSpec, agentTurn bool, task string, managed bool) {
+	t.Helper()
+	// A target runs only when a tool schedules it, so it must never carry a fixed expression.
+	gotTask := ""
+	// A missing task pointer means the target runs agent turns.
+	if cron.Task != nil {
+		gotTask = *cron.Task
+	}
+	if !cron.Dynamic || cron.Schedule != "" || cron.AgentTurn != agentTurn || gotTask != task || cron.AgentManaged != managed {
+		t.Fatalf("unexpected cron target: %+v", cron)
 	}
 }
 

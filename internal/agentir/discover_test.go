@@ -40,7 +40,7 @@ func writeDiscoveryFixture(t *testing.T, dir string) {
 	writeFixtureFile(t, dir, "mcp/billing.yaml", "transport: streamable_http\nurl: https://mcp.example.com/billing\n")
 	writeFixtureFile(t, dir, "mcp/_example.yaml", "transport: streamable_http\nurl: https://ignored.example.com\n")
 	writeFixtureFile(t, dir, "agent-plugins/acme/mcp.json", `{"mcpServers":{"crm":{"transport":"streamable_http","url":"https://mcp.example.com/crm"}}}`)
-	writeFixtureFile(t, dir, "tools/http_lookup.yaml", "description: HTTP lookup\nruntime:\n  kind: http\n  url: https://api.example.com/lookup\n")
+	writeFixtureFile(t, dir, "tools/http_lookup.yaml", "description: Ignored YAML tool\nruntime:\n  kind: http\n  url: https://api.example.com/lookup\n")
 	writeFixtureFile(t, dir, "tools/issue_refund.py", "def issue_refund(order_id: str, cents: int) -> dict:\n    \"\"\"Issue an order refund.\"\"\"\n    return {'order_id': order_id, 'cents': cents}\n")
 	writeFixtureFile(t, dir, "tools/_example.py", "def ignored() -> str:\n    return 'nope'\n")
 	writeFixtureFile(t, dir, "subagents/billing/instructions.md", "Billing specialist.")
@@ -49,11 +49,14 @@ func writeDiscoveryFixture(t *testing.T, dir string) {
 	writeFixtureFile(t, dir, "subagents/reviewer.go", "package subagents\n\nvar Reviewer = struct{}{}\n")
 	writeFixtureFile(t, dir, "subagents/legacy_only/agent.yaml", "name: legacy_only\n")
 	writeFixtureFile(t, dir, "models/Order.schema.json", `{"type":"object","properties":{"id":{"type":"string"}}}`)
+	writeFixtureFile(t, dir, "models/Legacy.yaml", "type: object\nproperties:\n  id:\n    type: string\n")
 	writeFixtureFile(t, dir, "sandbox/default.yaml", "provider: docker\ntimeoutSeconds: 30\n")
 	writeFixtureFile(t, dir, "lifecycle/audit.yaml", "runtime:\n  kind: native_go\n  symbol: audit_hook\n")
-	writeFixtureFile(t, dir, "lifecycle/guard.yaml", "runtime:\n  kind: native_go\n  symbol: guard_hook\n")
+	writeFixtureFile(t, dir, "lifecycle/audit_py.py", "from harnest.sdk import hook\n\n@hook\ndef audit_py(ctx, data):\n    \"\"\"Audit hook.\"\"\"\n    return {}\n")
 	writeFixtureFile(t, dir, "tasks/reconcile.yaml", "runtime:\n  kind: native_go\n  symbol: reconcile_job\nqueue: billing\n")
+	writeFixtureFile(t, dir, "tasks/reconcile_py.py", "from harnest.sdk import task\n\n@task\ndef reconcile_py(ctx, data):\n    \"\"\"Reconcile job.\"\"\"\n    return {}\n")
 	writeFixtureFile(t, dir, "cron/nightly.yaml", "schedule: '0 3 * * *'\ntask: reconcile\n")
+	writeFixtureFile(t, dir, "cron/nightly_py.py", "from harnest.sdk import cron\n\n@cron(schedule='0 3 * * *')\ndef nightly_py(ctx):\n    \"\"\"Nightly job.\"\"\"\n    return {}\n")
 	writeFixtureFile(t, dir, "extensions/payments/extension.yaml", "apiVersion: harnest.dev/v1alpha1\nkind: Extension\nmetadata:\n  name: payments\n  version: 1.0.0\nruntime:\n  language: go\n  entrypoint: extension.go\ncapabilities:\n  - lifecycle.tool\n")
 	writeFixtureFile(t, dir, "extensions/payments/extension.go", "package payments\n")
 	writeFixtureFile(t, dir, "agent-plugins/acme/plugin.json", `{"$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json","name":"acme","version":"1.0.0"}`)
@@ -90,7 +93,7 @@ func assertDiscoveredInstructionsAndSkills(t *testing.T, doc *Document, root Age
 	}
 }
 
-// assertDiscoveredMCPAndTools verifies MCP servers, HTTP/Python tools, and folder resources.
+// assertDiscoveredMCPAndTools verifies MCP servers, Python tools, YAML tool exclusion, and folder resources.
 func assertDiscoveredMCPAndTools(t *testing.T, doc *Document, root AgentSpec) {
 	t.Helper()
 	// Confirm underscore MCP file was ignored.
@@ -101,9 +104,12 @@ func assertDiscoveredMCPAndTools(t *testing.T, doc *Document, root AgentSpec) {
 	if !slices.Contains(root.MCP, "billing") || !slices.Contains(root.MCP, "crm") {
 		t.Fatalf("expected billing and crm MCP servers attached, got %v", root.MCP)
 	}
-	// Confirm YAML and Python tools attached to root.
-	if !slices.Contains(root.Tools, "http_lookup") || !slices.Contains(root.Tools, "issue_refund") {
-		t.Fatalf("expected http_lookup and issue_refund attached, got %v", root.Tools)
+	// Confirm Python tool attached and YAML tool file was ignored.
+	if !slices.Contains(root.Tools, "issue_refund") {
+		t.Fatalf("expected issue_refund attached, got %v", root.Tools)
+	}
+	if _, ok := doc.Tools["http_lookup"]; ok {
+		t.Fatalf("YAML tool file must be ignored, got %+v", doc.Tools)
 	}
 	// Confirm underscore Python tool was ignored.
 	if _, ok := doc.Tools["ignored"]; ok {
@@ -112,28 +118,45 @@ func assertDiscoveredMCPAndTools(t *testing.T, doc *Document, root AgentSpec) {
 	assertDiscoveredFolderEntities(t, doc, root)
 }
 
-// assertDiscoveredFolderEntities checks dataModels, sandboxes, lifecycle, tasks, crons, and Go extensions.
+// assertDiscoveredFolderEntities checks JSON Schema dataModels, Python units, Go extensions, and YAML exclusion.
 func assertDiscoveredFolderEntities(t *testing.T, doc *Document, root AgentSpec) {
 	t.Helper()
 	// Confirm JSON Schema data model loaded from models/.
 	if _, ok := doc.DataModels["Order"]; !ok {
 		t.Fatalf("expected Order dataModel discovered, got %+v", doc.DataModels)
 	}
-	// Confirm sandbox loaded and attached to root.
-	if _, ok := doc.Sandboxes["default"]; !ok || !slices.Contains(root.Sandboxes, "default") {
-		t.Fatalf("expected sandbox/default discovered and attached, got %+v / %v", doc.Sandboxes, root.Sandboxes)
+	// Confirm Python lifecycle hook, task, and cron loaded.
+	if _, ok := doc.Hooks["audit_py"]; !ok {
+		t.Fatalf("expected lifecycle/audit_py discovered, got %+v", doc.Hooks)
 	}
-	// Confirm every lifecycle/*.yaml loaded into doc.Hooks.
-	if _, ok := doc.Hooks["audit"]; !ok || doc.Hooks["guard"].Name != "guard" {
-		t.Fatalf("expected lifecycle/audit and lifecycle/guard discovered, got %+v", doc.Hooks)
-	}
-	// Confirm tasks/*.yaml and cron/*.yaml loaded.
-	if _, ok := doc.Tasks["reconcile"]; !ok || doc.Crons["nightly"].Schedule == "" {
-		t.Fatalf("expected tasks/reconcile and cron/nightly discovered, got %+v %+v", doc.Tasks, doc.Crons)
+	if _, ok := doc.Tasks["reconcile_py"]; !ok || doc.Crons["nightly_py"].Schedule == "" {
+		t.Fatalf("expected tasks/reconcile_py and cron/nightly_py discovered, got %+v %+v", doc.Tasks, doc.Crons)
 	}
 	// Confirm Go extension loaded with Language="go".
 	if ext, ok := doc.Extensions["payments"]; !ok || ext.Language != "go" {
 		t.Fatalf("expected Go extension payments discovered, got %+v", doc.Extensions)
+	}
+	assertYAMLUnitsIgnored(t, doc, root)
+}
+
+// assertYAMLUnitsIgnored confirms YAML files in models/, sandbox/, lifecycle/, tasks/, and cron/ are ignored.
+func assertYAMLUnitsIgnored(t *testing.T, doc *Document, root AgentSpec) {
+	t.Helper()
+	// Confirm models/*.yaml was ignored.
+	if _, ok := doc.DataModels["Legacy"]; ok {
+		t.Fatalf("YAML model file must be ignored, got %+v", doc.DataModels)
+	}
+	// Confirm sandbox/*.yaml was ignored.
+	if _, ok := doc.Sandboxes["default"]; ok || slices.Contains(root.Sandboxes, "default") {
+		t.Fatalf("YAML sandbox file must be ignored, got %+v / %v", doc.Sandboxes, root.Sandboxes)
+	}
+	// Confirm lifecycle/*.yaml was ignored.
+	if _, ok := doc.Hooks["audit"]; ok {
+		t.Fatalf("YAML lifecycle file must be ignored, got %+v", doc.Hooks)
+	}
+	// Confirm tasks/*.yaml and cron/*.yaml were ignored.
+	if _, ok := doc.Tasks["reconcile"]; ok || doc.Crons["nightly"].Schedule != "" {
+		t.Fatalf("YAML task and cron files must be ignored, got %+v %+v", doc.Tasks, doc.Crons)
 	}
 }
 
@@ -174,13 +197,13 @@ func writeFixtureFile(t *testing.T, root, rel, content string) {
 	}
 }
 
-// TestLoadDeclarativeBundleZeroPythonWhenPureGo verifies pure Go + HTTP + MCP + skill + Go extension bundles stay python.required=false.
+// TestLoadDeclarativeBundleZeroPythonWhenPureGo verifies pure Go + MCP + skill + Go extension bundles stay python.required=false.
 func TestLoadDeclarativeBundleZeroPythonWhenPureGo(t *testing.T) {
 	dir := t.TempDir()
 	writeFixtureFile(t, dir, "config.yaml", "apiVersion: harnest.dev/v1alpha1\nkind: Agent\nmetadata:\n  name: pure-go\n")
 	writeFixtureFile(t, dir, "instructions.md", "Pure Go.")
 	writeFixtureFile(t, dir, "skills/guide/SKILL.md", "---\nname: guide\ndescription: Guide\n---\nBody\n")
-	writeFixtureFile(t, dir, "tools/status.yaml", "description: Status HTTP endpoint\nruntime:\n  kind: http\n  url: https://api.example.com/status\n")
+	writeFixtureFile(t, dir, "tools/status.go", "package tools\n")
 	writeFixtureFile(t, dir, "mcp/remote.yaml", "transport: streamable_http\nurl: https://mcp.example.com/api\n")
 	writeFixtureFile(t, dir, "subagents/specialist.go", "package subagents\n")
 	writeFixtureFile(t, dir, "extensions/audit_go/extension.yaml", "apiVersion: harnest.dev/v1alpha1\nkind: Extension\nmetadata:\n  name: audit_go\n  version: 0.1.0\nruntime:\n  entrypoint: extension:Extension\ncapabilities:\n  - lifecycle.agent\n")

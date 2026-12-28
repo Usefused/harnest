@@ -95,9 +95,9 @@ never contains raw request headers, cookies, prompts, or bodies.
 Polyglot folder units resolve scoped credentials through the runtime's reverse
 host callback (`internal/goruntime/hostops`) instead of reading ambient secrets:
 
-- **Go unit (`sdk/go/unit`):** `ctx.Credentials.Resolve(...)`
-- **TypeScript / JS (`@harnest/unit`):** `await ctx.credentials.resolve(...)`
-- **Python stdlib unit (`unit`):** `ctx.credentials.resolve(...)`
+- **Go (`sdk/go/harnest`):** `ctx.Credentials.Resolve(...)`
+- **TypeScript / JS (`@harnest/sdk`):** `await ctx.credentials.resolve(...)`
+- **Python (`harnest.sdk`):** `ctx.credentials.resolve(...)`
 
 Never accept an audience or token as a model-generated tool argument.
 

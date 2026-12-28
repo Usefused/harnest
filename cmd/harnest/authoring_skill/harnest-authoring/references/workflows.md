@@ -61,14 +61,14 @@ binary (stamps the binary path automatically so you never run `harnest sidecar`
 manually):
 
 ```bash
-harnest sdk install node                      # @harnest/unit + @harnest/sdk
-harnest sdk install python                    # unit + harnest + dist-info
+harnest sdk install node                      # @harnest/sdk
+harnest sdk install python                    # harnest (with harnest.sdk) + dist-info
 ```
 
 Use `harnest sdk export node|python --output DIR` to vendor source copies.
 
-- **Node/TS (`@harnest/unit`):** `Runtime.start(rootAgent)`, `rt.run(...)`, `rt.stream(...)`, `rt.resume(...)`, `rt.close()`.
-- **Python (`harnest`):** `Runtime(root)`, `await rt.run(...)`, `await rt.stream(...)`, `await rt.resume(...)`.
+- **Node/TS (`@harnest/sdk`):** `Runtime.start(rootAgent)`, `rt.run(...)`, `rt.stream(...)`, `rt.resume(...)`, `rt.close()`.
+- **Python (`harnest.sdk`):** `Runtime(root)`, `await rt.run(...)`, `await rt.stream(...)`, `await rt.resume(...)`.
 
 ## Workflow C — A company's pack in an ADK or LangGraph app
 
@@ -77,7 +77,7 @@ harnest sdk install python
 ```
 
 ```python
-from harnest import govern
+from harnest.sdk import govern
 
 govern(app_or_graph, pack="acme")   # company CLI on PATH, or its path
 ```

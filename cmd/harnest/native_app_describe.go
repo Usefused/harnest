@@ -16,14 +16,10 @@ import (
 	"harnest.dev/harnest/internal/goruntime/procunit"
 	"harnest.dev/harnest/internal/goruntime/pyunit"
 	harnestpy "harnest.dev/harnest/sdk/python/harnest"
-	unitpy "harnest.dev/harnest/sdk/python/unit"
 )
 
-// extractPythonUnitAndHarnestSDK keeps the ADK and LangGraph adapters available to mixed-language units.
-func extractPythonUnitAndHarnestSDK(sdkPythonRoot string) error {
-	if err := unitpy.ExtractTo(filepath.Join(sdkPythonRoot, "unit")); err != nil {
-		return err
-	}
+// extractPythonSDK writes the whole harnest package, so mixed-language units can also reach the ADK and LangGraph adapters.
+func extractPythonSDK(sdkPythonRoot string) error {
 	return harnestpy.ExtractAllTo(filepath.Join(sdkPythonRoot, "harnest"))
 }
 
@@ -96,7 +92,7 @@ func overlayPythonApp(
 	targets []pythonDescribeTarget,
 ) error {
 	sdkPyDir := filepath.Join(output, "sdk", "python")
-	if err := extractPythonUnitAndHarnestSDK(sdkPyDir); err != nil {
+	if err := extractPythonSDK(sdkPyDir); err != nil {
 		return fmt.Errorf("extract embedded Python SDK: %w", err)
 	}
 	pyExe, err := pyunit.ResolvePython(agentir.PythonRuntimeSpec{Required: true, Packaging: "host"}, bundle.Directory)
@@ -151,7 +147,7 @@ func describeOnePythonTarget(
 	doc *agentir.Document,
 	target pythonDescribeTarget,
 ) error {
-	descriptors, appRaw, err := procunit.DescribeApp(ctx, []string{pyExe, "-m", "unit", target.spec}, bundleDir, extraEnv)
+	descriptors, appRaw, err := procunit.DescribeApp(ctx, []string{pyExe, "-m", pyunit.WorkerModule, target.spec}, bundleDir, extraEnv)
 	if err != nil {
 		return fmt.Errorf("describe Python app (%s): %w", target.spec, err)
 	}

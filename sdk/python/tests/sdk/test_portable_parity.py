@@ -2,11 +2,11 @@
 
 import unittest
 from datetime import datetime, timezone
-from harnest import (
+from harnest.sdk import (
     Agent, Model, BoundJudge, DailyBudget, ThresholdPolicy, ChoicePolicy,
     register_factory, run_all_factory_phases, predicate, reset_app_registry,
 )
-from harnest import AssetsProxy, build_app_description
+from harnest.sdk import AssetsProxy, build_app_description
 
 
 class PortableParity(unittest.IsolatedAsyncioTestCase):

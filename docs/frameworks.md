@@ -13,14 +13,14 @@ Install the SDKs from the `harnest` command, without network access:
 
 ```bash
 harnest sdk install python          # installs unit + harnest + PEP 376 dist-info
-harnest sdk install node            # installs @harnest/unit + @harnest/sdk
+harnest sdk install node            # installs @harnest/sdk
 ```
 
 To keep a copy in your repository instead:
 
 ```bash
 harnest sdk export python --output ./vendor/harnest-sdk
-harnest sdk export node --output ./vendor/harnest-unit
+harnest sdk export node --output ./vendor/harnest-sdk-node
 ```
 
 ---
@@ -32,7 +32,7 @@ Your company builds one agent and compiles it to a company CLI, such as `acme`
 or LangGraph app:
 
 ```python
-from harnest import govern
+from harnest.sdk import govern
 
 govern(app, pack="acme")
 ```
@@ -72,7 +72,7 @@ directory.
 ```python
 from google.adk.apps import App
 from google.adk.runners import Runner
-from harnest import govern
+from harnest.sdk import govern
 
 app = govern(App(name="sales", root_agent=sales_agent), pack="acme")
 runner = Runner(app=app, session_service=session_service)
@@ -85,7 +85,7 @@ while rules and hooks apply to every agent below it too.
 ### LangGraph
 
 ```python
-from harnest import govern
+from harnest.sdk import govern
 
 graph = govern(compiled_graph, pack="acme")
 # or, before you compile it
@@ -104,7 +104,7 @@ and tool that the graph uses, also inside your node functions.
 `Runtime` wraps the app and gives both frameworks the same `run()`:
 
 ```python
-from harnest import Runtime
+from harnest.sdk import Runtime
 
 async with Runtime(app_or_graph, pack="acme") as runtime:
     result = await runtime.run("Check order 42", session_id="s1", user_id="ada")
@@ -120,7 +120,7 @@ pack="acme")` does the same with the session and user of that agent.
 own loop to it:
 
 ```python
-from harnest import GovernanceCore
+from harnest.sdk import GovernanceCore
 from harnest.governance import Turn
 
 core, turn = GovernanceCore("acme"), Turn(session_id="s1", user_id="ada")
@@ -154,12 +154,12 @@ your company's pack is embedded as a compiled folder instead: create it with
 `acme init`, compile it, and open it with `Runtime.from_bundle(...)` in Python,
 `Runtime.fromBundle(...)` in Node or `embedded.StartBundle(...)` in Go.
 
-### Node / TypeScript (`@harnest/unit`)
+### Node / TypeScript (`@harnest/sdk`)
 
 Implemented in [sdk/node/runtime.js](../sdk/node/runtime.js):
 
 ```ts
-import { agent, model, tool, Runtime, s } from "@harnest/unit";
+import { agent, model, tool, Runtime, s } from "@harnest/sdk";
 
 const lookupOrder = tool({
   name: "lookup_order",
@@ -193,12 +193,12 @@ Supports `Runtime.start(app)`, `rt.run(input, options)`,
 `rt.resume(continuationId, options)`, `rt.close()`, and `await using` via
 `Symbol.asyncDispose`.
 
-### Python (`harnest`)
+### Python (`harnest.sdk`)
 
 Implemented in [sdk/python/harnest/runtime.py](../sdk/python/harnest/runtime.py):
 
 ```python
-from harnest import Agent, Model, Runtime, tool
+from harnest.sdk import Agent, Model, Runtime, tool
 
 @tool(description="Fetch order status by ID.")
 def lookup_order(order_id: str) -> dict:

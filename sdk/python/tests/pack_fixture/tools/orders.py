@@ -1,6 +1,6 @@
 """Tools of the original agent."""
 
-from harnest import tool
+from harnest.sdk import tool
 
 
 @tool

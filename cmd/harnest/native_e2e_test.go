@@ -579,7 +579,7 @@ func assertToolsGuideFollows051Model(t *testing.T, dir string) {
 		t.Fatal(err)
 	}
 	text := string(raw)
-	for _, mustHave := range []string{"harnest add tool", "spec.units", "@harnest/unit", "sdk/go/harnest"} {
+	for _, mustHave := range []string{"harnest add tool", "spec.units", "@harnest/sdk", "sdk/go/harnest"} {
 		// Require every active native tool authoring surface to appear in tools/_README.md.
 		if !strings.Contains(text, mustHave) {
 			t.Fatalf("tools/_README.md missing %q", mustHave)

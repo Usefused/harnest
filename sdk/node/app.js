@@ -1,4 +1,4 @@
-// Zero-dependency TypeScript/JavaScript Agent, Graph, Model, and lifecycle IR authoring built on @harnest/unit.
+// Zero-dependency TypeScript/JavaScript Agent, Graph, Model, and lifecycle IR authoring in @harnest/sdk.
 
 import { shapes } from "./portable.js";
 import { hook, isUnit, tool } from "./index.js";

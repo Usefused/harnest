@@ -241,8 +241,9 @@ func lineBreak(text string, at int) int {
 }
 
 var (
-	pythonImport = regexp.MustCompile(`(?m)^from\s+harnest\s+import\s+(\([^)]*\)|[^\n]*)`)
-	nodeImport   = regexp.MustCompile(`import\s*\{([^}]*)\}\s*from\s*["']@harnest/(?:sdk|unit)["']`)
+	// Projects import the Python SDK as harnest.sdk and the TypeScript SDK as @harnest/sdk, so only those imports gain names.
+	pythonImport = regexp.MustCompile(`(?m)^from\s+harnest\.sdk\s+import\s+(\([^)]*\)|[^\n]*)`)
+	nodeImport   = regexp.MustCompile(`import\s*\{([^}]*)\}\s*from\s*["']@harnest/sdk["']`)
 	importName   = regexp.MustCompile(`[A-Za-z_$][\w$]*`)
 )
 

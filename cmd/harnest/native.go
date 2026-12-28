@@ -247,7 +247,7 @@ func applyPackagingAndCopySDK(doc *agentir.Document, output string) error {
 		return nil
 	}
 	// Fail closed if the embedded stdlib unit SDK cannot be extracted into a Python-unit bundle.
-	if err := extractPythonUnitAndHarnestSDK(filepath.Join(output, "sdk", "python")); err != nil {
+	if err := extractPythonSDK(filepath.Join(output, "sdk", "python")); err != nil {
 		return fmt.Errorf("extract embedded Python unit SDK: %w", err)
 	}
 	return nil

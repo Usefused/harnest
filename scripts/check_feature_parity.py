@@ -82,8 +82,7 @@ def check_sdk_packaging() -> None:
     packages = {
         "go": ("go.mod", "unit/*.go", "harnest/*.go"),
         "node": ("package.json", "*.js", "*.d.ts"),
-        "python/unit": ("*.py",),
-        "python/harnest": ("*.py",),
+        "python/harnest": ("*.py", "sdk/*.py"),
     }
     for package, patterns in packages.items():
         root = ROOT / "sdk" / package
@@ -104,7 +103,7 @@ def check_operations() -> list[str]:
     source += (dispatch / "dispatch_ext.go").read_text().split("func dispatchTurnOperation(")[0]
     routed = set(re.findall(r'"([a-z_]+\.[a-z_]+)"', "\n".join(re.findall(r"^\s*case (.+):$", source, re.M))))
     require(len(ops) == len(set(ops)) and routed == set(ops), f"host operations disagree: {routed ^ set(ops)}")
-    for folder, pattern in (("go/unit", "*.go"), ("python/unit", "*.py"), ("node", "*.js")):
+    for folder, pattern in (("go/unit", "*.go"), ("python/harnest/sdk", "*.py"), ("node", "*.js")):
         files = (ROOT / "sdk" / folder).glob(pattern)
         helpers = "\n".join(p.read_text() for p in files if not p.name.endswith("_test.go"))
         missing = [op for op in ops if f'"{op}"' not in helpers]
@@ -129,7 +128,7 @@ def check_contracts(matrix: str) -> None:
             require(row[1:] == ["Full"] * 6, f"incomplete {section}: {row[0]}")
             found.extend(re.findall(r"`([\w.]+)`", row[0]))
         require(sorted(found) == sorted(expected), f"{section} inventory differs from code or schema")
-    for app in ("sdk/python/unit/app.py", "sdk/node/app.js"):
+    for app in ("sdk/python/harnest/sdk/app.py", "sdk/node/app.js"):
         source = (ROOT / app).read_text()
         for phase in factories:
             require(f'"{phase}"' in source, f"{app} missing factory {phase}")

@@ -139,7 +139,7 @@ func TestPythonAgentGraphAndLifecycleRunOnGoLoop(t *testing.T) {
 	// 1. Code-first Python Agent + inline tool + @lifecycle.before_model + lifecycle/post.py @lifecycle.after_invoke.
 	agentDir := t.TempDir()
 	writePolyglotAgentCardAndConfig(t, agentDir, "py-loop-agent", llmSrv.URL, "")
-	writeE2EFile(t, filepath.Join(agentDir, "agent.py"), `from harnest import Agent, lifecycle
+	writeE2EFile(t, filepath.Join(agentDir, "agent.py"), `from harnest.sdk import Agent, lifecycle
 
 @lifecycle.before_model
 def add_policy_directive(ctx, req):
@@ -155,7 +155,7 @@ root_agent = Agent(
     tools=[lookup_order],
 )
 `, 0o644)
-	writeE2EFile(t, filepath.Join(agentDir, "lifecycle", "post.py"), `from harnest import lifecycle
+	writeE2EFile(t, filepath.Join(agentDir, "lifecycle", "post.py"), `from harnest.sdk import lifecycle
 
 @lifecycle.after_invoke
 def stamp_python_lifecycle(ctx, req):
@@ -172,7 +172,7 @@ def stamp_python_lifecycle(ctx, req):
 	// 2. Code-first Python Graph + unit nodes + @lifecycle.after_invoke executed by the Go graph engine.
 	graphDir := t.TempDir()
 	writePolyglotAgentCardAndConfig(t, graphDir, "py-loop-graph", llmSrv.URL, "")
-	writeE2EFile(t, filepath.Join(graphDir, "agent.py"), `from harnest import END, START, Graph, lifecycle
+	writeE2EFile(t, filepath.Join(graphDir, "agent.py"), `from harnest.sdk import END, START, Graph, lifecycle
 
 @lifecycle.after_invoke
 def wrap_graph_output(ctx, req):
@@ -210,7 +210,7 @@ func TestTypeScriptAgentAndLifecycleRunOnGoLoop(t *testing.T) {
 
 	tsDir := t.TempDir()
 	writePolyglotAgentCardAndConfig(t, tsDir, "ts-loop-agent", llmSrv.URL, "")
-	writeE2EFile(t, filepath.Join(tsDir, "tools", "bonus.ts"), `import { s, tool } from "@harnest/unit";
+	writeE2EFile(t, filepath.Join(tsDir, "tools", "bonus.ts"), `import { s, tool } from "@harnest/sdk";
 export default tool({
   description: "Apply bonus.",
   input: { code: s.string("Promo code") },

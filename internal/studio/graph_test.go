@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-const testPythonAgent = "from harnest import Agent\n\nroot_agent = Agent(name=\"alpha\")\n"
+const testPythonAgent = "from harnest.sdk import Agent\n\nroot_agent = Agent(name=\"alpha\")\n"
 
 // newWorkflowStudio creates a Python project with two subagents.
 func newWorkflowStudio(t *testing.T) (*Server, string) {
@@ -93,10 +93,17 @@ func TestWorkflowRefusesInvalidChanges(t *testing.T) {
 
 // TestConversionProtectsOtherFiles refuses when a schedule or Go code depends on the single agent.
 func TestConversionProtectsOtherFiles(t *testing.T) {
-	srv, project := newWorkflowStudio(t)
-	writeTestProjectFile(t, project, "cron/ask.yaml", "name: ask\ndynamic: true\nagentTurn: true\n")
-	changeGraph(t, srv, "POST", "graph/convert", map[string]any{}, 409)
-	srv, project = newTestStudio(t)
+	// Each language declares an agent-turn schedule target in its own way and place.
+	for file, source := range map[string]string{
+		"cron/ask.go":      "package cron\n\nimport \"github.com/usefused/harnest/sdk/go/harnest\"\n\nvar Ask = harnest.NewAgentTurnCron()\n",
+		"lifecycle/ask.py": "from harnest.sdk import configure_app\n\nconfigure_app(crons={\"ask\": {\"dynamic\": True, \"agent_turn\": True}})\n",
+		"lifecycle/ask.ts": "import { configureApp } from \"@harnest/sdk\";\n\nconfigureApp({ crons: { ask: { dynamic: true, agentTurn: true } } });\n",
+	} {
+		srv, project := newWorkflowStudio(t)
+		writeTestProjectFile(t, project, file, source)
+		changeGraph(t, srv, "POST", "graph/convert", map[string]any{}, 409)
+	}
+	srv, project := newTestStudio(t)
 	writeTestProjectFile(t, project, "agent.go", "package agent\n\nimport \"github.com/usefused/harnest/sdk/go/harnest\"\n\nvar RootAgent = harnest.NewAgent(harnest.AgentConfig{Name: \"alpha\"})\n")
 	writeTestProjectFile(t, project, "extra.go", "package agent\n\nvar other = RootAgent\n")
 	changeGraph(t, srv, "POST", "graph/convert", map[string]any{}, 409)

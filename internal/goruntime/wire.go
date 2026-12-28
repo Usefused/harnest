@@ -7,14 +7,11 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"net/http"
 	"slices"
 
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/assets"
 	"harnest.dev/harnest/internal/goruntime/contract"
-	"harnest.dev/harnest/internal/goruntime/security"
-	features "harnest.dev/harnest/internal/nativefeatures"
 )
 
 // WiredRuntime bundles a built Runtime with cleanup tracking for WASM, Python unit, and external loop handles.
@@ -137,26 +134,19 @@ func applyDefaultFactories(
 	if merged.Callbacks == nil {
 		merged.Callbacks = cb
 	}
-	merged.ToolFactory = defaultToolFactory(doc, cb, opts.ToolFactory, opts.HTTPClient, closers)
+	merged.ToolFactory = defaultToolFactory(doc, cb, opts.ToolFactory, closers)
 	return merged
 }
 
-// defaultToolFactory resolves wasm, process_unit, python_unit, and HTTP units while honoring caller overrides.
+// defaultToolFactory resolves wasm, process_unit and python_unit units while honoring caller overrides.
 func defaultToolFactory(
 	doc *agentir.Document,
 	cb contract.HarnessCallbacks,
 	custom ToolFactory,
-	hc *http.Client,
 	closers *[]io.Closer,
 ) ToolFactory {
-	var urlChecker func(string) error
-	if doc != nil && doc.Runtime.Permissions != nil {
-		if perms, err := security.NewPermissionPolicy(doc.Runtime.Permissions); err == nil {
-			urlChecker = perms.AllowURL
-		}
-	}
 	builtin := sharedPrivateWorkers(doc, func(ctx context.Context, _ string, spec agentir.ToolSpec, baseDir string) (contract.ToolExecutor, error) {
-		return buildBuiltinToolExecutorWithChecker(ctx, doc, spec, baseDir, cb, hc, urlChecker, closers)
+		return buildBuiltinToolExecutor(ctx, doc, spec, baseDir, cb, closers)
 	})
 	return func(ctx context.Context, id string, spec agentir.ToolSpec, baseDir string) (contract.ToolExecutor, error) {
 		// Defer to an explicit caller factory first so tests or plugins can override specific units.
@@ -174,28 +164,13 @@ func defaultToolFactory(
 	}
 }
 
-// buildBuiltinToolExecutor constructs a wazero WASM, process_unit, pyunit Python, or HTTP executor for IR tools, tasks, crons, and hooks.
+// buildBuiltinToolExecutor constructs a wazero WASM, process_unit or pyunit Python executor for IR tools, tasks, crons, and hooks.
 func buildBuiltinToolExecutor(
 	ctx context.Context,
 	doc *agentir.Document,
 	spec agentir.ToolSpec,
 	baseDir string,
 	cb contract.HarnessCallbacks,
-	hc *http.Client,
-	closers *[]io.Closer,
-) (contract.ToolExecutor, error) {
-	return buildBuiltinToolExecutorWithChecker(ctx, doc, spec, baseDir, cb, hc, nil, closers)
-}
-
-// buildBuiltinToolExecutorWithChecker constructs a wazero WASM, process_unit, pyunit Python, or HTTP executor with URL policy checks.
-func buildBuiltinToolExecutorWithChecker(
-	ctx context.Context,
-	doc *agentir.Document,
-	spec agentir.ToolSpec,
-	baseDir string,
-	cb contract.HarnessCallbacks,
-	hc *http.Client,
-	urlChecker func(string) error,
 	closers *[]io.Closer,
 ) (contract.ToolExecutor, error) {
 	// Client tools execute in the caller session and never construct a server-side executor.
@@ -204,9 +179,6 @@ func buildBuiltinToolExecutorWithChecker(
 	}
 	if build := unitBuilders[spec.Runtime.Kind]; build != nil {
 		return build(ctx, doc, spec, baseDir, cb, closers)
-	}
-	if features.HTTPUnit && spec.Runtime.Kind == "http" {
-		return buildHTTPToolExecutorWithChecker(spec, hc, urlChecker)
 	}
 	return nil, fmt.Errorf("unsupported tool runtime.kind %q for tool %q", spec.Runtime.Kind, spec.Name)
 }

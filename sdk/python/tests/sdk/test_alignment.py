@@ -14,9 +14,9 @@ _SDK_PYTHON_ROOT = Path(__file__).resolve().parents[2]
 if str(_SDK_PYTHON_ROOT) not in sys.path:
     sys.path.insert(0, str(_SDK_PYTHON_ROOT))
 
-from unit import Credential, HostError, REDACTED_CREDENTIAL_VALUE, UnitContext, cron, tool  # noqa: E402
-from unit.describe import describe_directory  # noqa: E402
-from unit.protocol import Dispatcher  # noqa: E402
+from harnest.sdk import Credential, HostError, REDACTED_CREDENTIAL_VALUE, UnitContext, cron, tool  # noqa: E402
+from harnest.sdk.describe import describe_directory  # noqa: E402
+from harnest.sdk.protocol import Dispatcher  # noqa: E402
 
 
 class _FakeHost:
@@ -73,7 +73,7 @@ class PythonUnitAlignmentTests(unittest.TestCase):
             tools_dir = Path(tmp) / "tools"
             tools_dir.mkdir(parents=True)
             (tools_dir / "pick.py").write_text(
-                "from unit import tool\n"
+                "from harnest.sdk import tool\n"
                 "@tool(\n"
                 "    description='Pick color',\n"
                 "    client_tool=True,\n"
@@ -216,12 +216,12 @@ class PythonUnitAlignmentTests(unittest.TestCase):
 
     def test_decorated_typed_tool_loads_and_invokes(self) -> None:
         """@tool functions with typed direct parameters adapt cleanly to (ctx, input_data)."""
-        from unit.loader import load_units
+        from harnest.sdk.loader import load_units
 
         with tempfile.TemporaryDirectory() as tmp:
             tool_file = Path(tmp) / "greet.py"
             tool_file.write_text(
-                "from unit import tool\n\n"
+                "from harnest.sdk import tool\n\n"
                 "@tool\n"
                 "def greet(name: str) -> str:\n"
                 "    \"\"\"Greet a visitor.\"\"\"\n"

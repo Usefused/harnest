@@ -5,7 +5,6 @@ package nativefeatures
 // from the final IR so unreachable code is eliminated before linking.
 const (
 	NativeOnly      = false
-	HTTPUnit        = true
 	Graphs          = true
 	Skills          = true
 	Sandboxes       = true

@@ -15,4 +15,4 @@ langgraph = ["langgraph>=0.2"]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["harnest*", "unit*"]
+include = ["harnest*"]

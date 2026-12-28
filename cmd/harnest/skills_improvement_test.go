@@ -60,7 +60,7 @@ func init() {
 	"python": `import json
 import os
 
-from harnest import capture_workflow, register_skills_improvement, same_tool_sequence
+from harnest.sdk import capture_workflow, register_skills_improvement, same_tool_sequence
 
 
 async def capture(ctx, run):
@@ -77,7 +77,7 @@ def save(ctx, proposal):
 register_skills_improvement(capture=capture, decide=same_tool_sequence(2), on_proposal=save)
 `,
 	"ts": `import { writeFileSync } from "node:fs";
-import { captureWorkflow, registerSkillsImprovement, sameToolSequence } from "@harnest/unit";
+import { captureWorkflow, registerSkillsImprovement, sameToolSequence } from "@harnest/sdk";
 
 registerSkillsImprovement({
   capture: async (ctx, run) => (run.request.includes("test order") ? null : captureWorkflow(ctx, run)),
@@ -87,7 +87,7 @@ registerSkillsImprovement({
 `,
 }
 
-const improvementTools = `from unit import tool
+const improvementTools = `from harnest.sdk import tool
 
 @tool
 def find_order(order_id: str) -> dict:
@@ -403,30 +403,22 @@ func assertApprovedSkillReachesAgent(t *testing.T, server *improvementServer, p 
 	assertOfferedSkill(t, server)
 }
 
-// releaseRules replace the generated last step with a rule of the project's own. The Go one is the example in the guide.
+// releaseRules replace the generated last step with the rule from each language's lifecycle/_README.md guide.
 var releaseRules = map[string]*strings.Replacer{
-	"go": strings.NewReplacer("OnProposal: harnest.SaveProposal,", guideExample("OnProposal: func(ctx context.Context, p harnest.SkillProposal)"),
+	"go": strings.NewReplacer("OnProposal: harnest.SaveProposal,", guideExampleForLanguage("go", "OnProposal: func(ctx context.Context, p harnest.SkillProposal)"),
 		`import "github.com/usefused/harnest/sdk/go/harnest"`, "import (\n\t\"context\"\n\n\t\"github.com/usefused/harnest/sdk/go/harnest\"\n)"),
-	"python": strings.NewReplacer("on_proposal=save_proposal,", "on_proposal=release,", "    save_proposal,\n)", `    decide,
-    predicate,
-    release_skill,
-    save_proposal,
-)
-
-async def release(ctx, proposal):
-    answers = await decide(ctx, proposal, predicate("read_only", "Does this skill only read?"))
-    step = release_skill if answers["read_only"]["predicate"] else save_proposal
-    await step(ctx, proposal)
-`),
-	"ts": strings.NewReplacer("onProposal: saveProposal,", `onProposal: async (ctx, proposal) => {
-    const answers = await decide(ctx, proposal, predicate("read_only", "Does this skill only read?"));
-    await (answers.read_only.predicate ? releaseSkill : saveProposal)(ctx, proposal);
-  },`, "  saveProposal,\n}", "  decide,\n  predicate,\n  releaseSkill,\n  saveProposal,\n}"),
+	"python": strings.NewReplacer("on_proposal=save_proposal,", "on_proposal=on_proposal,", "    save_proposal,\n)", "    decide,\n    predicate,\n    release_skill,\n    save_proposal,\n)\n\n"+guideExampleForLanguage("python", "async def on_proposal(ctx, proposal):")+"\n"),
+	"ts": strings.NewReplacer(
+		"onProposal: saveProposal,",
+		strings.ReplaceAll(guideExampleForLanguage("ts", "onProposal: async (ctx, proposal) => {"), "\n", "\n  "),
+		"  saveProposal,\n}",
+		"  decide,\n  predicate,\n  releaseSkill,\n  saveProposal,\n}",
+	),
 }
 
-// factRules replace the generated Capture and Decide with a reason of the project's own. The Go one is the example in the guide.
+// factRules replace the generated Capture and Decide with the team-count example from each language's lifecycle/_README.md guide.
 var factRules = map[string]*strings.Replacer{
-	"go": strings.NewReplacer("Capture: harnest.CaptureWorkflow,", guideExample("Capture: func(ctx context.Context, run harnest.WorkflowRun)"), "Decide: harnest.DecideSkill(5),", "",
+	"go": strings.NewReplacer("Capture: harnest.CaptureWorkflow,", guideExampleForLanguage("go", "Capture: func(ctx context.Context, run harnest.WorkflowRun)"), "Decide: harnest.DecideSkill(5),", "",
 		`import "github.com/usefused/harnest/sdk/go/harnest"`, `import (
 	"context"
 	"strings"
@@ -435,29 +427,13 @@ var factRules = map[string]*strings.Replacer{
 )
 
 func teamOf(user string) string { return strings.Split(user, "-")[0] }`),
-	"python": strings.NewReplacer("capture=capture_workflow,", "capture=capture,", "decide=decide_skill(5),", "decide=decide,", "    save_proposal,\n)", `    save_proposal,
-)
-
-async def capture(ctx, run):
-    flow = await capture_workflow(ctx, run)
-    if flow:
-        flow["facts"] = {"team": run["user_id"].split("-")[0]}
-    return flow
-
-async def decide(ctx, data):
-    decision = await decide_skill(5)(ctx, data)
-    runs = [run for group in data["groups"] if group["name"] == decision["group"] for run in group["runs"]]
-    decision["create"] = len({run["facts"]["team"] for run in [*runs, data["workflow"]]}) >= 3
-    return decision
-`),
-	"ts": strings.NewReplacer("capture: captureWorkflow,", `capture: async (ctx, run) => {
-    const flow = await captureWorkflow(ctx, run);
-    return flow && { ...flow, facts: { team: run.user_id.split("-")[0] } };
-  },`, "decide: decideSkill(5),", `decide: async (ctx, input) => {
-    const decision = await decideSkill(5)(ctx, input);
-    const runs = input.groups.filter((group) => group.name === decision.group).flatMap((group) => group.runs);
-    return { ...decision, create: new Set([...runs, input.workflow].map((run) => run.facts.team)).size >= 3 };
-  },`),
+	"python": strings.NewReplacer("capture=capture_workflow,", "capture=capture,", "decide=decide_skill(5),", "decide=decide_by_team,", "    save_proposal,\n)", "    save_proposal,\n)\n\n"+guideExampleForLanguage("python", "async def capture(ctx, run):")+"\n"),
+	"ts": strings.NewReplacer(
+		"capture: captureWorkflow,",
+		strings.ReplaceAll(guideExampleForLanguage("ts", "capture: async (ctx, run) => {"), "\n", "\n  "),
+		"decide: decideSkill(5),",
+		"",
+	),
 }
 
 // TestProjectsDecideWhatBecomesASkill lets each language wait for a third team. The number of runs does not matter.
@@ -486,9 +462,9 @@ func TestProjectsDecideWhatBecomesASkill(t *testing.T) {
 	}
 }
 
-// guideExample returns the Go example in the lifecycle guide that starts with the given text.
-func guideExample(start string) string {
-	guide := nativeLifecycleFolderGuide()
+// guideExampleForLanguage extracts the fenced code example starting with start from lang's lifecycle/_README.md guide.
+func guideExampleForLanguage(lang, start string) string {
+	guide := unitscaffold.RenderFolderGuide("lifecycle", lang)
 	_, rest, _ := strings.Cut(guide, "\n"+start)
 	body, _, _ := strings.Cut(rest, "\n```")
 	return start + body
@@ -626,14 +602,14 @@ func TestSkillsImprovementHasOneOwner(t *testing.T) {
 
 // captureRefunds is a hook in another file that wraps Harnest's capture step.
 var captureRefunds = map[string]string{
-	"capture_refunds.py": `from harnest import capture_workflow, hook
+	"capture_refunds.py": `from harnest.sdk import capture_workflow, hook
 
 @hook
 async def capture_refunds(ctx, run):
     flow = await capture_workflow(ctx, run)
     return flow if flow and "A2" in run["request"] else None
 `,
-	"capture_refunds.ts": `import { captureWorkflow, hook } from "@harnest/unit";
+	"capture_refunds.ts": `import { captureWorkflow, hook } from "@harnest/sdk";
 
 export default hook({
   name: "capture_refunds",
@@ -675,7 +651,7 @@ func TestToolsSteerSkillsImprovement(t *testing.T) {
 	setBackgroundModels(t, server.URL)
 	project := newImprovementProject(t, "go", server.URL)
 	writeE2EFile(t, project.lifecyclePath("skills_improvement"), renderSkillsImprovement("go", skillsImprovementOptions{Runs: 2, SameTools: true}), 0o644)
-	writeE2EFile(t, filepath.Join(project.dir, "tools", "orders.py"), `from unit import tool
+	writeE2EFile(t, filepath.Join(project.dir, "tools", "orders.py"), `from harnest.sdk import tool
 
 @tool
 async def find_order(ctx, order_id: str) -> dict:

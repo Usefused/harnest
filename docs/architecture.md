@@ -9,10 +9,10 @@ and visual Studio** with three user-facing workflows:
    TypeScript/JavaScript, stdlib-only Python, or WASM.
 2. **Embedded agents (`Runtime`)** — native Harnest Loop agents/graphs running
    in-process in Go (`harnest.dev/harnest/embedded`) or inside a host
-   Node/TypeScript (`@harnest/unit`) or Python (`harnest`) app over
+   Node/TypeScript (`@harnest/sdk`) or Python (`harnest.sdk`) app over
    `SidecarProtocol v1`, keeping host closures live in memory.
 3. **A company's pack in existing ADK & LangGraph apps** — teams keep their own
-   Python runner and call `harnest.govern(app, pack="acme")`, which gets the
+   Python runner and call `govern(app, pack="acme")` from `harnest.sdk`, which gets the
    original agent from `acme sidecar`.
 
 ## Control flow
@@ -171,9 +171,9 @@ and are synced with `harnest units sync`:
 
 | Language | SDK | Runtime executor |
 | --- | --- | --- |
-| Go | `github.com/usefused/harnest/sdk/go/unit` | Compiled and linked natively (or `procunit`) |
-| TypeScript / JS | `@harnest/unit` (`s.*` schema builder) | Bundled with `esbuild` into `units.mjs`, run via `procunit` on `node` |
-| Python | Stdlib-only `unit` (`from unit import ...`) | Executed on host `python3` via `internal/goruntime/pyunit` (stdlib only) |
+| Go | `github.com/usefused/harnest/sdk/go/harnest` | Compiled and linked natively (or `procunit`) |
+| TypeScript / JS | `@harnest/sdk` (`s.*` schema builder) | Bundled with `esbuild` into `units.mjs`, run via `procunit` on `node` |
+| Python | `harnest.sdk` (`from harnest.sdk import ...`) | Executed on host `python3` via `internal/goruntime/pyunit` (stdlib only) |
 | WASM | Any WASI module | Executed in-process via `wazero` (`internal/goruntime/wasm`) |
 
 Reverse host callbacks (`tool.call`, `sandbox.run`, `storage.call`, credentials,

@@ -1,6 +1,6 @@
 """Keeps long conversations within the model's context. Delete this file to turn summaries off."""
 
-from harnest import near_context_limit, register_compaction, summarize_history
+from harnest.sdk import near_context_limit, register_compaction, summarize_history
 
 register_compaction(
     keep_messages=4,  # the newest messages always stay word for word

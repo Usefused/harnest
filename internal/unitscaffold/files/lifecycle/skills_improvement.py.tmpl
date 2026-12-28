@@ -6,7 +6,7 @@ a withheld flag, and no agent or subagent sees them until you clear it, for exam
 lifecycle/, in any language.
 """
 
-from harnest import (
+from harnest.sdk import (
     capture_workflow,
     {{if .SameTools}}same_tool_sequence{{else}}decide_skill{{end}},
     draft_skill,

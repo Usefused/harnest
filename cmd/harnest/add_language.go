@@ -45,7 +45,7 @@ var unitLanguages = map[string]unitLanguage{
 
 // unitSourceExtensions lists every language a tool, task, or cron may use, so
 // a name cannot be claimed twice in one folder.
-var unitSourceExtensions = []string{".py", ".go", ".ts", ".js", ".yaml", ".wasm"}
+var unitSourceExtensions = []string{".py", ".go", ".ts", ".js", ".wasm"}
 
 var packageNameUnsafe = regexp.MustCompile(`[^a-z0-9._-]+`)
 

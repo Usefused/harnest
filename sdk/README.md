@@ -20,13 +20,16 @@ exercise those APIs in compiled and embedded applications.
 | --- | --- |
 | `protocol/` | Unit Protocol specification and shared conformance fixtures |
 | `sidecar-protocol/` | `SidecarProtocol v1` specification (`sidecar.hello`, `policy.*`, `pack.tool_call`, `loop.{init,run,resume,cancel,host_call,close}`, reverse `unit.invoke`/`unit.resume`) |
-| `go/harnest/` | Go authoring SDK (`github.com/usefused/harnest/sdk/go/harnest`) — agents, graphs, models, tools, lifecycle hooks, extensions, and provider registries |
-| `go/unit/` | Go folder-unit SDK (`github.com/usefused/harnest/sdk/go/unit`) and conformance program |
+| `go/harnest/` | Go SDK (`github.com/usefused/harnest/sdk/go/harnest`) — agents, graphs, models, tools, tasks, cron jobs, lifecycle hooks, extensions, and provider registries |
+| `go/unit/` | Unit Protocol package and conformance program that `sdk/go/harnest` is built on; projects never import it |
 | `go/stores/` | Opt-in Go store modules (`sdk/go/stores/postgres`, `sdk/go/stores/redis`) kept out of the default CLI binary |
 | `../embedded/` | In-process Go runtime (`harnest.dev/harnest/embedded`) with zero subprocesses or TCP ports |
-| `node/` | JavaScript/TypeScript SDK (`@harnest/unit` and `@harnest/sdk`) — unit builders, `s.*` schema builder, embedded `Runtime`, and `SidecarClient` |
-| `python/unit/` | Stdlib-only Python unit SDK (`unit`) — decorators (`tool`, `task`, `cron`, `hook`, `lifecycle`), AST `describe` inspector, and protocol loop |
-| `python/harnest/` | Pure-source Python SDK (`harnest`) — `Runtime`, `govern()`, `SidecarClient`, `GovernanceCore`, and lazy-loaded `harnest.adk` / `harnest.langgraph` |
+| `node/` | TypeScript/JavaScript SDK (`@harnest/sdk`) — unit builders, `s.*` schema builder, embedded `Runtime`, and `SidecarClient` |
+| `python/harnest/sdk/` | Python SDK (`harnest.sdk`) — `tool`, `task`, `cron`, `hook`, `lifecycle`, `Agent`, lifecycle features, the stdlib-only worker (`python -m harnest.sdk`), and `Runtime`, `govern()`, `SidecarClient`, loaded on first use |
+| `python/harnest/` | Modules behind `harnest.sdk` (embedded runtime, sidecar client, packs) and the lazy-loaded `harnest.adk` / `harnest.langgraph` |
+
+Every language has one SDK name that projects import: `harnest.sdk` in Python, `@harnest/sdk` in TypeScript and
+JavaScript, and `github.com/usefused/harnest/sdk/go/harnest` in Go.
 
 ## Installing SDKs offline
 
@@ -38,20 +41,19 @@ never spawn `harnest sidecar` manually:
 # Install into the active Python virtualenv (or pass --python / --target)
 harnest sdk install python
 
-# Install @harnest/sdk and @harnest/unit into ./node_modules (or pass --project)
+# Install @harnest/sdk into ./node_modules (or pass --project)
 harnest sdk install node
 
 # Export pure-source trees for vendoring or offline review
 harnest sdk export python --output ./vendor/harnest-sdk
-harnest sdk export node --output ./vendor/harnest-unit
+harnest sdk export node --output ./vendor/harnest-sdk-node
 ```
 
-`harnest sdk install python` writes `unit/`, `harnest/`, `_sidecar_binary.py`,
+`harnest sdk install python` writes `harnest/` (with `harnest/sdk/`), `_sidecar_binary.py`,
 and a minimal PEP 376 `.dist-info` directory so `importlib.metadata`, `pip`, and
 `uv` recognize the installed package with zero network access.
 
-`harnest sdk install node` writes both `node_modules/@harnest/unit` and
-`node_modules/@harnest/sdk` with a stamped `_sidecar_binary.js`.
+`harnest sdk install node` writes `node_modules/@harnest/sdk` with a stamped `_sidecar_binary.js`.
 
 ## Three authoring surfaces
 
@@ -62,9 +64,9 @@ Zero-code agents (`harnest init my-agent`) need only `config.yaml` and
 `github.com/usefused/harnest/sdk/go/harnest`. Polyglot units inside `tools/`,
 `tasks/`, `cron/`, and `lifecycle/` use:
 
-- **Go:** `github.com/usefused/harnest/sdk/go/unit` (`unit.Tool`, `unit.ClientTool`, `unit.Task`, `unit.Cron`, `unit.Hook`)
-- **TypeScript / JavaScript:** `@harnest/unit` (`tool`, `clientTool`, `task`, `cron`, `lifecycle`, `s`)
-- **Python:** stdlib-only `unit` (`from unit import tool, task, cron, hook, lifecycle, UnitContext, Suspension, RetryableError, retryable`) running on host `python3` (stdlib only)
+- **Go:** `github.com/usefused/harnest/sdk/go/harnest` (`harnest.NewTool`, `harnest.NewTask`, `harnest.NewCron`, `harnest.BeforeModel`, ...)
+- **TypeScript / JavaScript:** `@harnest/sdk` (`tool`, `clientTool`, `task`, `cron`, `lifecycle`, `s`)
+- **Python:** `harnest.sdk` (`from harnest.sdk import tool, task, cron, hook, lifecycle, UnitContext, Suspension, RetryableError, retryable`), served by the stdlib-only worker on host `python3`
 - **WASM:** WASI modules executed in-process via `wazero`
 
 `harnest units sync` refreshes `.harnest/sdk/<language>` inside an agent folder
@@ -77,8 +79,8 @@ or Python application while keeping tool, task, cron, and hook closures live in
 memory:
 
 - **Go (`harnest.dev/harnest/embedded`):** `embedded.Start(ctx, agent, embedded.Options{Registry: reg, Name: "..."})`, `rt.Run(...)`, `rt.Resume(...)`, `rt.Handler()`, `rt.RoundTripper()`, `rt.Close()`.
-- **Node/TS (`@harnest/unit`):** `Runtime.start(rootAgent)`, `rt.run(...)`, `rt.stream(...)`, `rt.resume(...)`, `rt.close()`.
-- **Python (`harnest`):** `Runtime(root)`, `await rt.run(...)`, `await rt.stream(...)`, `await rt.resume(...)`,
+- **Node/TS (`@harnest/sdk`):** `Runtime.start(rootAgent)`, `rt.run(...)`, `rt.stream(...)`, `rt.resume(...)`, `rt.close()`.
+- **Python (`harnest.sdk`):** `Runtime(root)`, `await rt.run(...)`, `await rt.stream(...)`, `await rt.resume(...)`,
   `await rt.close()`.
 
 ### 3. Your company's pack in an ADK or LangGraph app
@@ -87,14 +89,14 @@ Teams with a Python Google ADK or LangGraph app keep their own runner and add
 the whole original agent of their company's pack with one line:
 
 ```python
-from harnest import govern
+from harnest.sdk import govern
 
 govern(app_or_graph, pack="acme")   # the company CLI's name on PATH, or its path
 ```
 
 The app gets the original's instructions and tools, and its rules and hooks
 apply to the app's own tools and models too. `harnest.adk` and
-`harnest.langgraph` load only when you use them, so `harnest` itself needs no
+`harnest.langgraph` load only when you use them, so `harnest.sdk` itself needs no
 other packages. See [frameworks.md](../docs/frameworks.md).
 
 ## Where the Harnest side lives
@@ -123,6 +125,6 @@ npx -p typescript@5 tsc -p sdk/node/test  # JS/TS library types
 Run the Python suites against the local SDK from the repository root.
 
 ```bash
-PYTHONPATH=sdk/python python3 -m unittest discover -s sdk/python/unit/tests
+PYTHONPATH=sdk/python python3 -m unittest discover -s sdk/python/tests/sdk
 PYTHONPATH=sdk/python python3 -m unittest discover -s sdk/python/tests
 ```

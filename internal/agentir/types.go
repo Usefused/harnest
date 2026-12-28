@@ -599,7 +599,6 @@ type ToolRuntimeSpec struct {
 	Symbol     *string  `json:"symbol,omitempty" yaml:"symbol,omitempty"`
 	Entrypoint *string  `json:"entrypoint,omitempty" yaml:"entrypoint,omitempty"`
 	Command    []string `json:"command,omitempty" yaml:"command,omitempty"`
-	URL        *string  `json:"url,omitempty" yaml:"url,omitempty"`
 }
 
 // ToolOptionsSpec declares safety, approval, durability, and timeout behavior for a tool.

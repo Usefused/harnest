@@ -12,7 +12,7 @@ import (
 func TestCreateComponentWritesAFileOnce(t *testing.T) {
 	srv, project := newTestStudio(t)
 	for kind, path := range map[string]string{
-		"skill": "skills/order-help/SKILL.md", "plugin": "agent-plugins/order-help/plugin.json", "sandbox": "sandbox/order_help.yaml",
+		"skill": "skills/order-help/SKILL.md", "plugin": "agent-plugins/order-help/plugin.json", "sandbox": "sandbox/order_help.go",
 	} {
 		body := map[string]any{"project": "alpha", "kind": kind, "name": "order-help"}
 		if created := call(t, srv, "POST", "/api/component", body, 200); created["path"] != path || readTestFile(t, project, path) == "" {

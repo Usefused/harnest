@@ -101,7 +101,7 @@ The Harness supplies the environment in which a Loop runs. It can also coordinat
 | Model connectivity | Supply OpenAI Responses and Chat Completions, Anthropic Messages and Gemini clients, Azure, Bedrock and Vertex configuration, and custom model providers. Manage credentials, TLS, retries and streaming transports. |
 | Model configuration | Configure sampling, reasoning, thinking budgets, prompt caching and model lifecycle callbacks. Supply separate small and decision models for supporting work. |
 | Typed decisions | Answer predicate, choice and score questions. Support named decisions, batches, confidence or distributions where available, fallback behavior, model-backed decisions and a dedicated JEV service. |
-| Tool registration | Bind typed tools, client tools and declarative HTTP tools to agents. Supply schemas, executors and execution policies. |
+| Tool registration | Bind typed tools and client tools to agents. Supply schemas, executors and execution policies. |
 | Unit execution | Run native Go code, Python and Node workers, custom processes and WASI modules. Pass deadlines and invocation context. |
 | Unit host operations | Check operation allowlists and route calls from units back to the host. A unit can call another tool across languages, use a store or request an approval mid-call. See [operation coverage](#unit-host-operations). |
 | MCP and OpenAPI | Discover and filter MCP tools, read resources, render prompts and manage subscriptions over stdio, SSE or streamable HTTP. Adapt OpenAPI operations into callable tools. |
@@ -257,7 +257,7 @@ The [unit protocol](../../sdk/protocol/PROTOCOL.md#calls-back-into-harnest) name
 | Skills and learning | `skill.list`, `skill.load`, `skill.load_resource`, `skill.record_outcome`, `skill.propose` |
 | Decisions, model streams and lifecycle steps | `decision.evaluate`, `model.delta`, `step.run` |
 
-The [Go](../../sdk/go/unit/ctx_ext.go), [Python](../../sdk/python/unit/__init__.py) and [TypeScript](../../sdk/node/protocol.js) helpers use these routes. Leases and programmatic delegation share [turn ownership](../../internal/goruntime/turn_operations.go). Live interactions require an application responder. A later approval uses the Loop’s suspension and continuation APIs.
+The [Go](../../sdk/go/unit/ctx_ext.go), [Python](../../sdk/python/harnest/sdk/__init__.py) and [TypeScript](../../sdk/node/protocol.js) helpers use these routes. Leases and programmatic delegation share [turn ownership](../../internal/goruntime/turn_operations.go). Live interactions require an application responder. A later approval uses the Loop’s suspension and continuation APIs.
 
 ### Hook phases
 
@@ -279,7 +279,7 @@ The Harness registers and orders the callbacks. The Loop applies the results of 
 
 ### Resource factories
 
-The [Go](../../sdk/go/harnest/factory_phases.go), [Python](../../sdk/python/unit/app.py) and [TypeScript](../../sdk/node/app.js) registries expose 12 ordered factory phases. Run one or all during setup. Go accepts native service objects. Python and TypeScript factories yield portable provider callbacks or a declarative output policy.
+The [Go](../../sdk/go/harnest/factory_phases.go), [Python](../../sdk/python/harnest/sdk/app.py) and [TypeScript](../../sdk/node/app.js) registries expose 12 ordered factory phases. Run one or all during setup. Go accepts native service objects. Python and TypeScript factories yield portable provider callbacks or a declarative output policy.
 
 | Resource group | Factory phases |
 | --- | --- |

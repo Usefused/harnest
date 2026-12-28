@@ -88,7 +88,7 @@ func TestInitNativeLangPythonAndTS(t *testing.T) {
 	}
 	assertRequiredFilesExist(t, pyDir, []string{
 		"config.yaml", "agent.py", "instructions.md", "agent-card.yaml",
-		".harnest/sdk/python/unit/app.py", ".harnest/sdk/python/harnest/__init__.py",
+		".harnest/sdk/python/harnest/sdk/app.py", ".harnest/sdk/python/harnest/__init__.py",
 	})
 
 	tsDir := filepath.Join(t.TempDir(), "ts-starter")

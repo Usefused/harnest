@@ -89,23 +89,86 @@ func (f cronFlags) validate(cmd *cobra.Command) error {
 	return nil
 }
 
-// scaffold uses language-independent declarations for existing tasks and future turns.
+// scaffold writes a new handler, or a target for an existing task or future turns in the project's language.
 func (f cronFlags) scaffold(schedule, language string) (agentResourceScaffold, error) {
-	// A reference target needs no new executable handler.
+	// A reference target needs no new executable handler, only a declaration in the project's SDK.
 	if f.turn || f.task != "" {
-		return agentResourceScaffold{Kind: "cron", Directory: "cron", Extension: ".yaml", Source: f.targetSource, Next: func(string) string { return "Run harnest serve . from the agent folder." }}, nil
+		return f.target(language), nil
 	}
 	return f.handler(schedule, language)
 }
 
-// targetSource emits only the opted-in capabilities for this alias.
-func (f cronFlags) targetSource(name string) string {
+// target declares a dynamic task or agent-turn target with the project's SDK. Go declares it in cron/, as a folder
+// unit. Python and TypeScript have no folder form for a target without a handler, so the declaration goes into
+// lifecycle/, where app-wide settings live, through configure_app or configureApp.
+func (f cronFlags) target(language string) agentResourceScaffold {
+	next := func(string) string { return "Run harnest serve . from the agent folder." }
+	switch language {
+	case "python":
+		return agentResourceScaffold{Kind: "cron", Directory: "lifecycle", Extension: ".py", Source: f.pythonTarget, Next: next}
+	case "ts", "js":
+		return agentResourceScaffold{Kind: "cron", Directory: "lifecycle", Extension: "." + language, Source: f.nodeTarget, Next: next}
+	default:
+		return agentResourceScaffold{Kind: "cron", Directory: "cron", Extension: ".go", Source: f.goTarget, Next: next}
+	}
+}
+
+// targetPurpose describes what tools may schedule under the target, for the comment at the top of the file.
+func (f cronFlags) targetPurpose() string {
+	// A task target schedules an existing task; otherwise the target runs future prompts in the session.
+	if f.task != "" {
+		return fmt.Sprintf("the %s task", strings.TrimSpace(f.task))
+	}
+	return "future turns of the agent"
+}
+
+// goTarget declares the target as a cron/ folder unit, using only the opted-in capabilities.
+func (f cronFlags) goTarget(name string) string {
+	definition := "harnest.NewAgentTurnCron()"
+	// Task IDs are quoted so they cannot change the generated Go code.
+	if f.task != "" {
+		definition = fmt.Sprintf("harnest.NewDynamicCronTask(%q)", strings.TrimSpace(f.task))
+	}
+	// Only an explicit --agent-managed lets the root agent manage jobs for this target.
+	if f.managed {
+		definition += ".AgentManaged(true)"
+	}
+	ident := snakeToGoIdent(name)
+	return fmt.Sprintf("// Schedule target %s for this Fused Harnest bundle.\npackage cron\n\n"+
+		"import \"github.com/usefused/harnest/sdk/go/harnest\"\n\n"+
+		"// %s lets tools schedule %s, with no fixed schedule of its own.\nvar %s = %s\n",
+		name, ident, f.targetPurpose(), ident, definition)
+}
+
+// pythonTarget declares the target with configure_app, using only the opted-in capabilities.
+func (f cronFlags) pythonTarget(name string) string {
+	target := `"agent_turn": True`
+	// Task IDs are quoted so they cannot change the generated Python code.
+	if f.task != "" {
+		target = fmt.Sprintf(`"task": %q`, strings.TrimSpace(f.task))
+	}
+	managed := "False"
+	// Only an explicit --agent-managed lets the root agent manage jobs for this target.
+	if f.managed {
+		managed = "True"
+	}
+	return fmt.Sprintf("\"\"\"Schedule target %s: lets tools schedule %s, with no fixed schedule of its own.\"\"\"\n\n"+
+		"from harnest.sdk import configure_app\n\n"+
+		"configure_app(crons={%q: {\"dynamic\": True, %s, \"agent_managed\": %s}})\n",
+		name, f.targetPurpose(), name, target, managed)
+}
+
+// nodeTarget declares the target with configureApp, using only the opted-in capabilities.
+func (f cronFlags) nodeTarget(name string) string {
 	target := "agentTurn: true"
-	// Task IDs are quoted so they cannot introduce extra YAML keys.
+	// Task IDs are quoted so they cannot change the generated TypeScript code.
 	if f.task != "" {
 		target = fmt.Sprintf("task: %q", strings.TrimSpace(f.task))
 	}
-	return fmt.Sprintf("name: %q\ndynamic: true\nagentManaged: %t\n%s\n", name, f.managed, target)
+	return fmt.Sprintf("// Schedule target %s: lets tools schedule %s, with no fixed schedule of its own.\n"+
+		"import { configureApp } from \"@harnest/sdk\";\n\n"+
+		"configureApp({ crons: { %s: { dynamic: true, %s, agentManaged: %t } } });\n",
+		name, f.targetPurpose(), name, target, f.managed)
 }
 
 // handler scaffolds a new job in the project's language.

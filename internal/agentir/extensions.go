@@ -1190,7 +1190,7 @@ func mergeExtensionMCPDir(doc *Document, rootID, absBase, mcpDir string) error {
 	return nil
 }
 
-// mergeExtensionToolsDir merges YAML, Go, WASM, and Python tool units from an extension contribution directory.
+// mergeExtensionToolsDir merges Go, WASM, and Python tool units from an extension contribution directory.
 func mergeExtensionToolsDir(doc *Document, rootID, absBase, toolsDir string) error {
 	entries, err := os.ReadDir(toolsDir)
 	// Return cleanly if the contributed tools directory cannot be listed.
@@ -1209,13 +1209,8 @@ func mergeExtensionToolsDir(doc *Document, rootID, absBase, toolsDir string) err
 	return nil
 }
 
-// registerExtensionToolEntry registers one YAML, Go, WASM, or Python tool file from an extension tools folder.
+// registerExtensionToolEntry registers one Go, WASM, or Python tool file from an extension tools folder.
 func registerExtensionToolEntry(doc *Document, rootID, absBase, toolsDir string, entry os.DirEntry) error {
-	ext := strings.ToLower(filepath.Ext(entry.Name()))
-	// Delegate declarative .yaml/.yml tools to the shared YAML tool loader.
-	if ext == ".yaml" || ext == ".yml" {
-		return maybeRegisterYAMLTool(doc, rootID, absBase, toolsDir, entry)
-	}
 	rt, stem, ok := buildContributedUnitRuntime(doc, absBase, filepath.Join(toolsDir, entry.Name()), entry.Name())
 	// Ignore non-unit auxiliary files inside the contributed directory.
 	if !ok {
@@ -1229,7 +1224,7 @@ func registerExtensionToolEntry(doc *Document, rootID, absBase, toolsDir string,
 	return nil
 }
 
-// mergeExtensionLifecycleDir merges YAML, Go, WASM, and Python hook units from an extension lifecycle directory.
+// mergeExtensionLifecycleDir merges Go, WASM, and Python hook units from an extension lifecycle directory.
 func mergeExtensionLifecycleDir(doc *Document, absBase, extName, lifecycleDir string) error {
 	entries, err := os.ReadDir(lifecycleDir)
 	// Return cleanly if the contributed lifecycle directory cannot be listed.
@@ -1248,13 +1243,9 @@ func mergeExtensionLifecycleDir(doc *Document, absBase, extName, lifecycleDir st
 	return nil
 }
 
-// registerExtensionLifecycleEntry registers one YAML, Go, WASM, or Python hook unit from an extension lifecycle folder.
+// registerExtensionLifecycleEntry registers one Go, WASM, or Python hook unit from an extension lifecycle folder.
 func registerExtensionLifecycleEntry(doc *Document, absBase, extName, dir string, entry os.DirEntry) error {
 	fullPath := filepath.Join(dir, entry.Name())
-	// Handle declarative .yaml/.yml hook definitions first.
-	if stem, valid := yamlFileStem(entry); valid {
-		return registerYAMLHookFile(doc, absBase, fullPath, chooseHookKey(doc, extName, stem), entry.Name())
-	}
 	rt, stem, ok := buildContributedUnitRuntime(doc, absBase, fullPath, entry.Name())
 	// Ignore non-unit helper files inside lifecycle/.
 	if !ok {

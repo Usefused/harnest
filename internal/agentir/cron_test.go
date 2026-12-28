@@ -56,7 +56,7 @@ func TestDynamicCronValidation(t *testing.T) {
 func TestCronMayNameAnUnbuiltTask(t *testing.T) {
 	bundle := t.TempDir()
 	for rel, text := range map[string]string{
-		"config.yaml": "apiVersion: harnest.dev/v1alpha1\nkind: Agent\n", "instructions.md": "Help.\n", "tasks/report.go": "package tasks\n", "cron/later.yaml": "name: later\ndynamic: true\ntask: report\n",
+		"config.yaml": "apiVersion: harnest.dev/v1alpha1\nkind: Agent\n", "instructions.md": "Help.\n", "tasks/report.go": "package tasks\n",
 	} {
 		file := filepath.Join(bundle, rel)
 		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
@@ -68,9 +68,16 @@ func TestCronMayNameAnUnbuiltTask(t *testing.T) {
 	}
 	doc, err := LoadDeclarativeBundle(bundle, "shop")
 	if err != nil {
+		t.Fatalf("LoadDeclarativeBundle failed: %v", err)
+	}
+	task := "report"
+	doc.Crons = map[string]CronSpec{"later": {Name: "later", Dynamic: true, Task: &task}}
+	// Before compiled Go units are built, ValidateDeep defers unknown task checks when tasks/*.go exists.
+	if err := doc.ValidateDeep(); err != nil {
 		t.Fatalf("the name of a Go task is not known before the build: %v", err)
 	}
 	doc.UnitsBuilt()
+	// After the build completes, any unresolved task reference must fail validation.
 	if err := doc.ValidateDeep(); err == nil || !strings.Contains(err.Error(), `unknown task "report"`) {
 		t.Fatalf("after the build an unknown task must fail, got %v", err)
 	}

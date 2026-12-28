@@ -24,7 +24,7 @@ try:
 except ImportError as error:
     raise skip(f"google-adk is not installed: {error}")
 
-from harnest import ApprovalRequiredError, PolicyDeniedError, Runtime, govern
+from harnest.sdk import ApprovalRequiredError, PolicyDeniedError, Runtime, govern
 
 # ADK logs a traceback for every refusal that these tests expect.
 logging.disable(logging.CRITICAL)

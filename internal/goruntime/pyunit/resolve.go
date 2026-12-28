@@ -126,13 +126,16 @@ func isExecutable(path string) bool {
 	return info.Mode()&0o111 != 0
 }
 
-// resolveSDKDir locates the sdk/python directory containing the unit package when not installed globally.
+// WorkerModule is the Python module that serves and describes Python units: `python -m harnest.sdk`.
+const WorkerModule = "harnest.sdk"
+
+// resolveSDKDir locates the sdk/python directory containing the harnest.sdk package when not installed globally.
 func resolveSDKDir(baseDir, explicit string) string {
 	// Prefer caller-provided SDK directory when valid.
-	if explicit != "" && hasUnitModule(explicit) {
+	if explicit != "" && hasWorkerModule(explicit) {
 		return explicit
 	}
-	// Search upward from baseDir and the working directory for sdk/python/unit/__main__.py.
+	// Search upward from baseDir and the working directory for sdk/python/harnest/sdk/__main__.py.
 	for _, start := range []string{baseDir, "."} {
 		if found := searchSDKUpward(start); found != "" {
 			return found
@@ -141,7 +144,7 @@ func resolveSDKDir(baseDir, explicit string) string {
 	return ""
 }
 
-// searchSDKUpward walks parent directories from start looking for sdk/python/unit/__main__.py.
+// searchSDKUpward walks parent directories from start looking for sdk/python/harnest/sdk/__main__.py.
 func searchSDKUpward(start string) string {
 	if start == "" {
 		return ""
@@ -152,7 +155,7 @@ func searchSDKUpward(start string) string {
 	}
 	for dir := abs; ; dir = filepath.Dir(dir) {
 		candidate := filepath.Join(dir, "sdk", "python")
-		if hasUnitModule(candidate) {
+		if hasWorkerModule(candidate) {
 			return candidate
 		}
 		parent := filepath.Dir(dir)
@@ -162,8 +165,8 @@ func searchSDKUpward(start string) string {
 	}
 }
 
-// hasUnitModule verifies that dir contains the stdlib-only unit package entrypoint.
-func hasUnitModule(dir string) bool {
-	info, err := os.Stat(filepath.Join(dir, "unit", "__main__.py"))
+// hasWorkerModule verifies that dir contains the harnest.sdk worker entrypoint.
+func hasWorkerModule(dir string) bool {
+	info, err := os.Stat(filepath.Join(dir, "harnest", "sdk", "__main__.py"))
 	return err == nil && !info.IsDir()
 }

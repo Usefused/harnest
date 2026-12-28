@@ -21,11 +21,11 @@ func TestAddResourcesBuildsUpMinimalAgent(t *testing.T) {
 		expected string
 		extra    []string
 	}{
-		{"tool", "customer-lookup", "tools/customer_lookup.py", "from unit import tool", nil},
+		{"tool", "customer-lookup", "tools/customer_lookup.py", "from harnest.sdk import tool", nil},
 		{"subagent", "researcher", "subagents/researcher/instructions.md", "researcher", nil},
-		{"task", "prepare-report", "tasks/prepare_report.py", "from unit import task", nil},
-		{"cron", "daily-report", "cron/daily_report.py", "from unit import cron", []string{"--schedule", "0 9 * * *"}},
-		{"lifecycle", "audit", "lifecycle/audit.py", "from harnest import lifecycle", nil},
+		{"task", "prepare-report", "tasks/prepare_report.py", "from harnest.sdk import task", nil},
+		{"cron", "daily-report", "cron/daily_report.py", "from harnest.sdk import cron", []string{"--schedule", "0 9 * * *"}},
+		{"lifecycle", "audit", "lifecycle/audit.py", "from harnest.sdk import lifecycle", nil},
 	}
 	for _, item := range cases {
 		t.Run(item.kind, func(t *testing.T) {

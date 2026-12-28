@@ -828,8 +828,7 @@
             "native_go",
             "wasm",
             "python_unit",
-            "process_unit",
-            "http"
+            "process_unit"
           ]
         },
         "module": {
@@ -855,12 +854,6 @@
           "items": {
             "type": "string"
           }
-        },
-        "url": {
-          "type": [
-            "string",
-            "null"
-          ]
         }
       }
     },

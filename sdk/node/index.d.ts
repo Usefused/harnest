@@ -1,4 +1,4 @@
-// Types for @harnest/unit: Harnest tools, tasks, and cron jobs in TypeScript.
+// Types for @harnest/sdk: Harnest agents, tools, tasks, cron jobs, lifecycle hooks and the embedded Runtime.
 
 /** A JSON Schema describing a unit's input. The top level must be an object. */
 export interface JSONSchema {

@@ -106,7 +106,7 @@ The [Go agent](../../internal/goruntime/loop/agent.go) executes turns for every 
 | Model connectivity | Full | Full | Full | Full | Full | Full | Shared provider clients, custom models, credentials, TLS, streaming and retries. |
 | Model configuration | Full | Full | Full | Full | Full | Full | Generation settings, lifecycle callbacks and dedicated small and decision models. Custom providers only use explicitly named environment overrides. |
 | Typed decisions | Full | Full | Full | Full | Full | Full | Declare named templates in `runtime.decisions` or send ad hoc predicate, choice and score questions. |
-| Tool registration | Full | Full | Full | Full | Full | Full | Typed and client tools work on live roots. A compiled bundle adds folder-defined HTTP tools to an embedded host. |
+| Tool registration | Full | Full | Full | Full | Full | Full | Typed and client tools work on live roots and compiled bundles across Go, Python, and TypeScript. |
 | Unit execution | Full | Full | Full | Full | Full | Full | Use live closures or a compiled bundle with mixed-language, process and WASI workers. |
 | Unit host operations | Full | Full | Full | Full | Full | Full | All [42 host operations](#unit-host-operations) have a shared route and SDK helpers. Caller scope, backends and permissions still apply. |
 | MCP and OpenAPI | Full | Full | Full | Full | Full | Full | Runtime MCP clients support tools, resources, prompts, subscriptions and OpenAPI. Unit-level reads are separate. |
@@ -220,7 +220,7 @@ The following tables expand the 100 feature rows. They group names with identica
 
 These ratings cover running steps. Recording an outcome from a tool is a separate path. So are the HTTP evaluation hook and the skill review commands.
 
-[Go steps](../../sdk/go/harnest/features.go) · [Python steps](../../sdk/python/unit/features.py) · [TS steps](../../sdk/node/features.js) · [Runtime dispatch](../../internal/goruntime/lifecycle_features.go)
+[Go steps](../../sdk/go/harnest/features.go) · [Python steps](../../sdk/python/harnest/sdk/features.py) · [TS steps](../../sdk/node/features.js) · [Runtime dispatch](../../internal/goruntime/lifecycle_features.go)
 
 ## Application providers
 
@@ -237,7 +237,7 @@ The [22 IR binding kinds](../../internal/agentir/bindings.go) describe services 
 | `httpRoute`, `interaction`, `tokenScope` | Full | Full | Full | Full | Full | Full |
 | `onlineEvaluator`, `evalExporter` | Full | Full | Full | Full | Full | Full |
 
-[Go registration](../../sdk/go/harnest/bindings.go) · [Python registration](../../sdk/python/unit/app.py) · [TS registration](../../sdk/node/app.js) · [Binding dispatch](../../cmd/harnest-agent/goappbridge/bindings.go) · [Model and token callbacks](../../cmd/harnest-agent/goappbridge/provider_model.go)
+[Go registration](../../sdk/go/harnest/bindings.go) · [Python registration](../../sdk/python/harnest/sdk/app.py) · [TS registration](../../sdk/node/app.js) · [Binding dispatch](../../cmd/harnest-agent/goappbridge/bindings.go) · [Model and token callbacks](../../cmd/harnest-agent/goappbridge/provider_model.go)
 
 ## Unit host operations
 
@@ -277,7 +277,7 @@ These [42 calls](../../sdk/protocol/PROTOCOL.md#calls-back-into-harnest) go in t
 
 ## Hooks and factories
 
-The [27 runtime phases](../../internal/goruntime/contract/types.go) are declared in [Go](../../sdk/go/harnest/lifecycle.go), [Python](../../sdk/python/unit/app.py) and [TS](../../sdk/node/app.js). HTTP authentication, session management, feedback and online review hooks require the [server path](../../internal/goruntime/httpserver/hooks.go).
+The [27 runtime phases](../../internal/goruntime/contract/types.go) are declared in [Go](../../sdk/go/harnest/lifecycle.go), [Python](../../sdk/python/harnest/sdk/app.py) and [TS](../../sdk/node/app.js). HTTP authentication, session management, feedback and online review hooks require the [server path](../../internal/goruntime/httpserver/hooks.go).
 
 | Names | Go C | Py C | TS C | Go E | Py E | TS E |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -291,7 +291,7 @@ The [27 runtime phases](../../internal/goruntime/contract/types.go) are declared
 | `feedback_configure`, `feedback_before`, `feedback_after`, `feedback_on_error` | Full | Full | Full | Full | Full | Full |
 | `online_eval` | Full | Full | Full | Full | Full | Full |
 
-The [12 setup phases](../../sdk/go/harnest/factory_phases.go) run explicitly. [Python](../../sdk/python/unit/app.py) and [TS](../../sdk/node/app.js) install results through portable providers and application configuration.
+The [12 setup phases](../../sdk/go/harnest/factory_phases.go) run explicitly. [Python](../../sdk/python/harnest/sdk/app.py) and [TS](../../sdk/node/app.js) install results through portable providers and application configuration.
 
 | Names | Go C | Py C | TS C | Go E | Py E | TS E |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: |

@@ -228,7 +228,8 @@ func (a *application) runNativeSmokeLane(
 	if !noOutput {
 		fmt.Fprintf(command.OutOrStdout(), "Smoke check passed: %s (/healthz, /agent)\n", baseURL)
 	}
-	extraEnv := []string{"HARNEST_TEST_BASE_URL=" + baseURL}
+	// Expose HARNEST_TEST_BASE_URL and legacy HARNEST_SMOKE_BASE_URL so smoke tests from older guides keep working.
+	extraEnv := []string{"HARNEST_TEST_BASE_URL=" + baseURL, "HARNEST_SMOKE_BASE_URL=" + baseURL}
 	return a.runTestFolderLane(command, bundle.Directory, "smoke", extraEnv, noOutput)
 }
 

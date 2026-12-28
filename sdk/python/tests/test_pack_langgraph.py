@@ -24,7 +24,7 @@ try:
 except ImportError as error:
     raise skip(f"langgraph is not installed: {error}")
 
-from harnest import ApprovalRequiredError, PolicyDeniedError, Runtime, govern
+from harnest.sdk import ApprovalRequiredError, PolicyDeniedError, Runtime, govern
 
 ran: list[Any] = []
 

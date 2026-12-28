@@ -33,18 +33,18 @@ func init() {
 	})
 }
 `
-	mixedPythonHook = `from harnest import lifecycle
+	mixedPythonHook = `from harnest.sdk import lifecycle
 
 @lifecycle.after_invoke
 def stamp_python(ctx, req):
     return {"rewritten_output": (req.get("payload") or {}).get("text", "") + "|PY"}
 `
-	mixedTypeScriptHook = `import { lifecycle } from "@harnest/unit";
+	mixedTypeScriptHook = `import { lifecycle } from "@harnest/sdk";
 export default lifecycle.beforeInvoke(async (_ctx, _req) => {
   return { state_delta: { typescript_hook: "ran" } };
 });
 `
-	mixedPythonAgent = `from harnest import Agent
+	mixedPythonAgent = `from harnest.sdk import Agent
 
 def calc_total(ctx, amount: int) -> dict:
     """Calculate total."""
@@ -52,7 +52,7 @@ def calc_total(ctx, amount: int) -> dict:
 
 root_agent = Agent("mixed-agent", instructions="Calculate totals.", tools=[calc_total])
 `
-	mixedTypeScriptAgent = `import { agent, s, tool } from "@harnest/unit";
+	mixedTypeScriptAgent = `import { agent, s, tool } from "@harnest/sdk";
 export default agent({
   name: "mixed-agent",
   instructions: "Calculate totals.",
@@ -145,7 +145,7 @@ func TestLifecycleFolderRunsEveryLanguageTogether(t *testing.T) {
 			writeE2EFile(t, filepath.Join(dir, "lifecycle", "audit.ts"), mixedTypeScriptHook, 0o644)
 			// The declarative agent has no code of its own, so give it the tool as a folder unit.
 			if tc.entrypoint == "" {
-				writeE2EFile(t, filepath.Join(dir, "tools", "calc_total.py"), "from unit import tool\n\n@tool\ndef calc_total(amount: int) -> dict:\n    \"\"\"Calculate total.\"\"\"\n    return {\"total\": amount * 2}\n", 0o644)
+				writeE2EFile(t, filepath.Join(dir, "tools", "calc_total.py"), "from harnest.sdk import tool\n\n@tool\ndef calc_total(amount: int) -> dict:\n    \"\"\"Calculate total.\"\"\"\n    return {\"total\": amount * 2}\n", 0o644)
 			}
 			_, rt := compileMixedBundle(t, dir)
 			res, err := rt.Entrypoint.Run(context.Background(), contract.RunRequest{RunID: "r1", SessionID: "s1", Input: "double 21"}, nil)
@@ -239,15 +239,15 @@ func writeOldHooksProject(t *testing.T) string {
 	dir := t.TempDir()
 	writePolyglotAgentCardAndConfig(t, dir, "old-layout", "http://127.0.0.1:1", "")
 	for path, source := range map[string]string{
-		"instructions.md":                     "Help.",
-		"lifecycle/policy.go":                 mixedGoHook,
-		"hooks/send_receipt.go":               "// Sends receipts.\npackage hooks\n\nimport \"github.com/usefused/harnest/sdk/go/harnest\"\n\n// SendReceipt sends one receipt.\nvar SendReceipt = harnest.NewHookFunc(func(ctx *harnest.Ctx) (any, error) { return \"sent\", nil })\n",
-		"hooks/log_event.py":                  "from unit import hook\n\n@hook\ndef log_event(ctx, data):\n    \"\"\"Log one event.\"\"\"\n    return {}\n",
-		"hooks/__pycache__/log_event.pyc":     "x",
-		"subagents/billing/instructions.md":   "Bill.",
-		"subagents/billing/hooks/notify.yaml": "name: notify\nruntime:\n  kind: http\n  url: https://example.com\n",
-		"NOTES.md":                            "See hooks/log_event.py\n",
-		"unrelated.md":                        "Webhooks arrive at https://example.com/hooks\n",
+		"instructions.md":                   "Help.",
+		"lifecycle/policy.go":               mixedGoHook,
+		"hooks/send_receipt.go":             "// Sends receipts.\npackage hooks\n\nimport \"github.com/usefused/harnest/sdk/go/harnest\"\n\n// SendReceipt sends one receipt.\nvar SendReceipt = harnest.NewHookFunc(func(ctx *harnest.Ctx) (any, error) { return \"sent\", nil })\n",
+		"hooks/log_event.py":                "from harnest.sdk import hook\n\n@hook\ndef log_event(ctx, data):\n    \"\"\"Log one event.\"\"\"\n    return {}\n",
+		"hooks/__pycache__/log_event.pyc":   "x",
+		"subagents/billing/instructions.md": "Bill.",
+		"subagents/billing/hooks/notify.py": "from harnest.sdk import hook\n\n@hook\ndef notify(ctx, data):\n    \"\"\"Notify billing.\"\"\"\n    return {}\n",
+		"NOTES.md":                          "See hooks/log_event.py\n",
+		"unrelated.md":                      "Webhooks arrive at https://example.com/hooks\n",
 	} {
 		writeE2EFile(t, filepath.Join(dir, filepath.FromSlash(path)), source, 0o644)
 	}
@@ -300,7 +300,7 @@ func assertHooksFolderMoved(t *testing.T, dir string) {
 			t.Fatalf("%s still exists", gone)
 		}
 	}
-	if !fileExists(filepath.Join(dir, "subagents", "billing", "lifecycle", "notify.yaml")) {
+	if !fileExists(filepath.Join(dir, "subagents", "billing", "lifecycle", "notify.py")) {
 		t.Fatal("subagent hook was not moved")
 	}
 	doc, _ := compileMixedBundle(t, dir)
@@ -332,10 +332,10 @@ func TestAnswerHooksChainAcrossLanguages(t *testing.T) {
 	writePolyglotAgentCardAndConfig(t, dir, "mixed-agent", server.URL, "")
 	for path, source := range map[string]string{
 		"instructions.md":     "Calculate totals.",
-		"tools/calc_total.py": "from unit import tool\n\n@tool\ndef calc_total(amount: int) -> dict:\n    \"\"\"Calculate total.\"\"\"\n    return {\"total\": amount * 2}\n",
+		"tools/calc_total.py": "from harnest.sdk import tool\n\n@tool\ndef calc_total(amount: int) -> dict:\n    \"\"\"Calculate total.\"\"\"\n    return {\"total\": amount * 2}\n",
 		"lifecycle/redact.go": "package lifecycle\n\nimport (\n\t\"context\"\n\t\"strings\"\n\n\t\"github.com/usefused/harnest/sdk/go/harnest\"\n)\n\nfunc init() {\n\tharnest.AfterAgent(func(_ context.Context, ac *harnest.AgentContext) error {\n\t\tac.RewriteOutput(strings.ReplaceAll(ac.Payload[\"text\"].(string), \"42\", \"[hidden]\"))\n\t\treturn nil\n\t})\n}\n",
 		"lifecycle/stamp.py":  mixedPythonHook,
-		"lifecycle/sign.ts":   "import { lifecycle } from \"@harnest/unit\";\nexport default lifecycle.afterInvoke(async (_ctx, req) => ({ rewritten_output: (req.payload as { text: string }).text + \"|TS\" }));\n",
+		"lifecycle/sign.ts":   "import { lifecycle } from \"@harnest/sdk\";\nexport default lifecycle.afterInvoke(async (_ctx, req) => ({ rewritten_output: (req.payload as { text: string }).text + \"|TS\" }));\n",
 	} {
 		writeE2EFile(t, filepath.Join(dir, filepath.FromSlash(path)), source, 0o644)
 	}

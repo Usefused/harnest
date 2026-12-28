@@ -37,8 +37,8 @@ This guide is for contributors and teams modifying Harnest itself. For end-user 
 | `internal/agentpack/` & `internal/agentlauncher/` | Self-contained executable packing, Mach-O signing, and launcher planning |
 | `internal/packbinary/` | Writing and reading company CLIs |
 | `internal/rules/` | Decides which tools and models `spec.rules` allows |
-| `internal/unitscaffold/` | Templates for unit scaffolds and the default `lifecycle/` files in Go, TypeScript/JavaScript, and Python |
-| `sdk/` | Polyglot unit SDKs (`sdk/go`, `sdk/node`, stdlib-only `sdk/python/unit`, `sdk/protocol`) |
+| `internal/unitscaffold/` | Templates for unit scaffolds, folder `_README.md` guides, and the default `lifecycle/` files in Go, TypeScript/JavaScript, and Python |
+| `sdk/` | SDKs that projects import as `sdk/go/harnest`, `@harnest/sdk` and `harnest.sdk` (`sdk/go`, `sdk/node`, `sdk/python`), and `sdk/protocol` |
 | `studio/` | Studio frontend tests (`studio/tests/*.test.mjs`), TypeScript SDK contract (`studio/typing/`), and editor build scripts |
 | `contracts/` | Black-box wire conformance suite against the Go `loop` engine or an external `url` |
 | `schemas/` | Embedded JSON schemas for config, IR, evaluations, server, and extension manifests |

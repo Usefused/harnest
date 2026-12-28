@@ -13,7 +13,7 @@ import (
 	sdkgo "github.com/usefused/harnest/sdk/go"
 	"harnest.dev/harnest/internal/agentir"
 	sdknode "harnest.dev/harnest/sdk/node"
-	unitpy "harnest.dev/harnest/sdk/python/unit"
+	harnestpy "harnest.dev/harnest/sdk/python/harnest"
 )
 
 // newDoctorCommand inspects the local Go toolchain, embedded SDKs, and an optional agent directory.
@@ -94,7 +94,7 @@ func checkDoctorEmbeddedSDKs(writer io.Writer) int {
 	problems := 0
 	problems += verifyEmbeddedSDK(writer, "Go", func() error { return sdkgo.ExtractTo(filepath.Join(tmp, "go")) })
 	problems += verifyEmbeddedSDK(writer, "Node", func() error { return sdknode.ExtractTo(filepath.Join(tmp, "node")) })
-	problems += verifyEmbeddedSDK(writer, "Python", func() error { return unitpy.ExtractTo(filepath.Join(tmp, "py")) })
+	problems += verifyEmbeddedSDK(writer, "Python", func() error { return harnestpy.ExtractAllTo(filepath.Join(tmp, "py", "harnest")) })
 	return problems
 }
 

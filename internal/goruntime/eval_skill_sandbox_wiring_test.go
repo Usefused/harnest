@@ -178,11 +178,7 @@ func TestPermissionPolicySandboxGrantsAndDecisionSkillSelector(t *testing.T) {
 	tmp := t.TempDir()
 	allowedDir := writePolicyTestFixtures(t, tmp)
 	pyImg := "python:3.13"
-	blockedURL := "https://blocked.invalid/tool"
 	doc := newExtensionTestDoc(nil)
-	doc.Tools = map[string]agentir.ToolSpec{
-		"ext_http": {Name: "ext_http", Runtime: agentir.ToolRuntimeSpec{Kind: "http", URL: &blockedURL}},
-	}
 	doc.Sandboxes = map[string]agentir.SandboxSpec{"py": {Image: &pyImg}}
 	doc.Agents["child"] = agentir.AgentSpec{Name: "child", Model: "m"}
 	parent := doc.Agents["main"]
@@ -228,8 +224,12 @@ func writePolicyTestFixtures(t *testing.T, tmp string) string {
 // assertPolicySandboxAndSelector verifies outbound denial, filesystem denial, non-inheriting sandbox grants, and DecisionSkillSelector wiring.
 func assertPolicySandboxAndSelector(t *testing.T, rt *Runtime, tmp string) {
 	t.Helper()
-	if _, err := rt.Tools["ext_http"].Execute(context.Background(), contract.ToolCallRequest{Name: "ext_http"}); err == nil {
-		t.Fatalf("expected PermissionPolicy to deny outbound HTTP tool call")
+	// Confirm PermissionPolicy rejects disallowed outbound URLs and allows configured hosts.
+	if err := rt.Permissions.AllowURL("https://blocked.invalid/tool"); err == nil {
+		t.Fatalf("expected PermissionPolicy to deny outbound URL")
+	}
+	if err := rt.Permissions.AllowURL("https://api.allowed.example/tool"); err != nil {
+		t.Fatalf("expected PermissionPolicy to allow configured outbound host, got %v", err)
 	}
 	if err := rt.CheckRead(filepath.Join(tmp, "secret.txt")); err == nil {
 		t.Fatalf("expected CheckRead to deny path outside allowed root")

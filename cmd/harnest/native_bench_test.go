@@ -36,9 +36,6 @@ func assertMinimalExecutable(t *testing.T, bin string) {
 			t.Errorf("minimal executable retained %s", symbol)
 		}
 	}
-	if bytes.Contains(data, []byte("harnest.dev/harnest/internal/goruntime.(*httpToolExecutor).Execute")) {
-		t.Error("minimal executable retained the HTTP tool executor")
-	}
 	report := readNativeReport(t, bin)
 	if report.BinaryBytes != len(data) || report.LauncherBytes >= len(data) || report.LauncherBytes == 0 {
 		t.Errorf("invalid byte accounting: %+v", report)
@@ -154,7 +151,7 @@ func TestNativeExecutablePythonAuthoring(t *testing.T) {
 // checkPythonToolBinary executes a decorated Python tool and a local helper after relocation.
 func checkPythonToolBinary(t *testing.T, root, dir, python, url string) {
 	t.Helper()
-	source := `from unit import tool
+	source := `from harnest.sdk import tool
 from helper import ping
 
 @tool
@@ -172,10 +169,10 @@ def greet(name: str) -> str:
 		t.Fatalf("missing Python worker: %+v", report)
 	}
 	names := nativeInventory(t, bin)
-	if slices.Contains(names, "agent/sdk/python/unit/describe.py") {
+	if slices.Contains(names, "agent/sdk/python/harnest/sdk/describe.py") {
 		t.Error("embedded the build-only Python AST inspector")
 	}
-	for _, name := range []string{"agent/sdk/python/unit/__main__.py", "agent/tools/greet.py", "agent/helper.py"} {
+	for _, name := range []string{"agent/sdk/python/harnest/sdk/__main__.py", "agent/tools/greet.py", "agent/helper.py"} {
 		if !slices.Contains(names, name) {
 			t.Errorf("missing %q in %v", name, names)
 		}

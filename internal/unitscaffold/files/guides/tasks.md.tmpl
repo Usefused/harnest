@@ -1,0 +1,56 @@
+# Queued tasks
+
+Optional: Yes. Delete this folder if the agent has no background jobs.
+
+{{if .Go -}}
+Create a starter with `harnest add task prepare-report`, which writes `tasks/prepare_report.go`:
+
+```go
+package tasks
+
+import "github.com/usefused/harnest/sdk/go/harnest"
+
+type PrepareReportInput struct {
+	Value string `json:"value" desc:"Task input value"`
+}
+
+var PrepareReport = harnest.NewTask(func(ctx *harnest.Ctx, in PrepareReportInput) (any, error) {
+	return map[string]any{"status": "completed", "value": in.Value}, nil
+})
+```
+{{else if .Python -}}
+Create a starter with `harnest add task prepare-report`, which writes `tasks/prepare_report.py`:
+
+```python
+from harnest.sdk import task
+
+
+@task(queue="default", max_retries=3)
+async def prepare_report(payload: str) -> dict[str, str]:
+    """Perform one prepare report operation."""
+    return {"payload": payload, "status": "completed"}
+```
+{{else if .TS -}}
+Create a starter with `harnest add task prepare-report`, which writes `tasks/prepare_report.ts`:
+
+```ts
+import { s, task } from "@harnest/sdk";
+
+export default task({
+  description: "Perform one durable prepare report operation.",
+  queue: "default",
+  maxRetries: 3,
+  input: { payload: s.string("What to process") },
+  async run(ctx, input) {
+    return { payload: input.payload, status: "completed" };
+  },
+});
+```
+{{else -}}
+Create a starter in the project's language with `harnest add task prepare-report`.
+- **Go (`tasks/prepare_report.go`):** `package tasks` importing `github.com/usefused/harnest/sdk/go/harnest` with `var PrepareReport = harnest.NewTask(...)`.
+- **TypeScript / JavaScript (`tasks/prepare_report.ts`):** `export default task({ ... })` from `@harnest/sdk`.
+- **Python (`tasks/prepare_report.py`):** `@task(queue="reports", max_retries=3)`.
+- **Other languages:** declared via `spec.units.<language>` in `config.yaml`.
+{{end}}
+Files starting with `_` or `.` are ignored.

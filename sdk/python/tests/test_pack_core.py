@@ -7,7 +7,7 @@ import os
 import threading
 import unittest
 
-from harnest import ApprovalRequiredError, GovernanceCore, PolicyDeniedError, Runtime, Agent, Model, govern
+from harnest.sdk import ApprovalRequiredError, GovernanceCore, PolicyDeniedError, Runtime, Agent, Model, govern
 from harnest.governance import Turn, _check_python_packages, run_blocking
 from harnest.sidecar import resolve_company_cli
 from pack_support import company_cli
@@ -112,7 +112,7 @@ class TestPackSetup(unittest.TestCase):
             resolve_company_cli("no-such-company")
         with self.assertRaises(ValueError):
             resolve_company_cli(" ")
-        from harnest import resolve_sidecar_binary
+        from harnest.sdk import resolve_sidecar_binary
 
         company_cli()
         with self.assertRaisesRegex(ValueError, "contains no pack"):

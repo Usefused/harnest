@@ -4,8 +4,8 @@ import json
 import unittest
 from unittest.mock import AsyncMock
 
-from unit import UnitContext, cron, task, tool
-from unit.protocol import Dispatcher, _unit_options
+from harnest.sdk import UnitContext, cron, task, tool
+from harnest.sdk.protocol import Dispatcher, _unit_options
 
 
 class CronTests(unittest.IsolatedAsyncioTestCase):
@@ -77,8 +77,8 @@ class CronTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_inline_callback_arity(self):
         """Accept closures without arguments or with just the tick and reject invalid arity."""
-        from unit import _adapt_cron_callback
-        from unit.protocol import _call_maybe_async
+        from harnest.sdk import _adapt_cron_callback
+        from harnest.sdk.protocol import _call_maybe_async
 
         tick = UnitContext(unit="test", request_id="tick")
         self.assertEqual(await _call_maybe_async(_adapt_cron_callback(lambda: 42), tick, {}), 42)

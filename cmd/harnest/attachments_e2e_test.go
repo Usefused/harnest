@@ -25,7 +25,7 @@ func TestNativeToolAttachments(t *testing.T) {
 	writeE2EFile(t, filepath.Join(dir, "instructions.md"), "Read a CSV with the provided tool.", 0644)
 	writeE2EFile(t, filepath.Join(dir, "tools", "inspect_csv.py"), `"""Inspect CSV attachments through the active unit context."""
 import base64
-from unit import UnitContext, tool
+from harnest.sdk import UnitContext, tool
 
 @tool
 async def inspect_csv(ctx: UnitContext, asset_id: str) -> str:

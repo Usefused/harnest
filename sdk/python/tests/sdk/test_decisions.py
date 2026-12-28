@@ -3,8 +3,8 @@
 import asyncio
 import unittest
 
-from unit import HostError, UnitContext
-from unit.decisions import choice, decide, predicate, score
+from harnest.sdk import HostError, UnitContext
+from harnest.sdk.decisions import choice, decide, predicate, score
 
 
 class DecideTests(unittest.TestCase):

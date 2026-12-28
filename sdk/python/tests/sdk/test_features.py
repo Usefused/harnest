@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import unittest
 
-from harnest import (
+from harnest.sdk import (
     Agent,
     Model,
     build_app_description,
@@ -22,8 +22,8 @@ from harnest import (
     sample_runs,
     record_scores,
 )
-from unit import UnitContext
-from unit.app import get_app_registry
+from harnest.sdk import UnitContext
+from harnest.sdk.app import get_app_registry
 
 
 class FeatureRegistrationTests(unittest.TestCase):

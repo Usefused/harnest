@@ -60,7 +60,7 @@ func TestEmbeddedPythonAndNodeRuntimeLiveClosuresViaSidecarE2E(t *testing.T) {
 		t.Fatalf("sdk install python failed: %v\n%s", err, string(out))
 	}
 	pyScript := `import asyncio
-from harnest import Agent, Model, Runtime, lifecycle, tool
+from harnest.sdk import Agent, Model, Runtime, lifecycle, tool
 state = {"count": 0, "hook_ran": False}
 @tool(description="Increment live host counter")
 def inc_live() -> dict:

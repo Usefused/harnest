@@ -18,7 +18,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`add_eval_files.go`](../../cmd/harnest/add_eval_files.go): Writes the files behind `harnest add eval`: eval sets, custom criteria, and test_config.json updates.
 - [`add_language.go`](../../cmd/harnest/add_language.go): Scaffolds tools, tasks and cron jobs in the project's language, with its go.mod or package.json on first use.
 - [`add_lifecycle.go`](../../cmd/harnest/add_lifecycle.go): Scaffolds lifecycle/<name>: a hook in any language, or one of the default feature files.
-- [`add_native.go`](../../cmd/harnest/add_native.go): Scaffolds native Go bundle resources (mcp/*.yaml, subagents/*/instructions.md, lifecycle hooks, and yaml/wasm units).
+- [`add_native.go`](../../cmd/harnest/add_native.go): Scaffolds native Go bundle resources (mcp/*.yaml, subagents/*/instructions.md, and lifecycle hooks).
 - [`add_project_language.go`](../../cmd/harnest/add_project_language.go): Works out the language a project was created in, so every `harnest add` command writes the same one.
 - [`agent_plugins.go`](../../cmd/harnest/agent_plugins.go): Installs standard Agent Plugins into an agent and validates their manifests.
 - [`commands.go`](../../cmd/harnest/commands.go): Implements `harnest compile`, `harnest test`, and `harnest serve` on the native Go Harnest loop engine.
@@ -41,7 +41,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`native_go_app.go`](../../cmd/harnest/native_go_app.go): Compiles Go-authored Harnest bundles (agent.go, lifecycle/*.go, extensions/*/extension.go) into .harnest/bin/agent-app and emits IR.
 - [`native_go_app_merge.go`](../../cmd/harnest/native_go_app_merge.go): Merges Go App `--emit-ir` manifests with declarative bundle resources (instructions.md, skills/, mcp/, subagents/, extensions/).
 - [`native_go_folder_units.go`](../../cmd/harnest/native_go_folder_units.go): Discovers folder-authored Go tools, tasks, crons, and hooks for native compilation and single-binary in-process linking.
-- [`native_go_scaffold.go`](../../cmd/harnest/native_go_scaffold.go): Renders native Harnest starter scaffolds, folder guides, and Go root/unit/lifecycle/extension templates.
+- [`native_go_scaffold.go`](../../cmd/harnest/native_go_scaffold.go): Renders native Harnest starter scaffolds and Go root, unit, lifecycle, and extension templates.
 - [`native_playground_routes.go`](../../cmd/harnest/native_playground_routes.go): Wires Playground Builder, Studio, MCP, Connectors, dynamic crons, and skill-learning review routes into native `harnest serve`.
 - [`native_reload.go`](../../cmd/harnest/native_reload.go): Polls authored files and gracefully compiles, builds, and swaps an in-process native Go HTTP server on changes.
 - [`native_runtime_merge.go`](../../cmd/harnest/native_runtime_merge.go): Carries runtime settings declared by lifecycle code into agents that are otherwise defined by config.yaml.
@@ -532,7 +532,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`builder_context.go`](../../internal/studio/builder_context.go): Collects what the builder model may see: selected source, project facts, documentation and samples.
 - [`catalog.go`](../../internal/studio/catalog.go): Lists the components Studio can add or open. The palette and the builder model read the same list.
 - [`commands.go`](../../internal/studio/commands.go): Translates the actions of the browser into Harnest commands. The browser never sends a command line.
-- [`components.go`](../../internal/studio/components.go): Creates the components that are plain files in every language: skills, agent plugins and sandboxes.
+- [`components.go`](../../internal/studio/components.go): Creates the components that are plain files: skills, agent plugins, and sandboxes in Go projects.
 - [`credentials.go`](../../internal/studio/credentials.go): Stores the tokens of MCP connections in private files outside the project, and passes them to its commands.
 - [`deleted_store.go`](../../internal/studio/deleted_store.go): Keeps deleted capabilities in the project's .harnest folder, so they can be restored after a restart.
 - [`deletion.go`](../../internal/studio/deletion.go): Deletes one capability after a review that shows every file it removes and who may still use it.
@@ -573,7 +573,8 @@ Start with [README.md](README.md) for how the pieces fit together.
 
 ### internal/unitscaffold/
 
-- [`unitscaffold.go`](../../internal/unitscaffold/unitscaffold.go): Package unitscaffold embeds multi-language unit and project-manifest templates used by `harnest init` and `harnest add`.
+- [`guides.go`](../../internal/unitscaffold/guides.go): Renders _README.md folder guides from embedded Markdown templates scoped to the project language.
+- [`unitscaffold.go`](../../internal/unitscaffold/unitscaffold.go): Package unitscaffold embeds multi-language unit, folder-guide, and project-manifest templates used by `harnest init` and `harnest add`.
 
 ### schemas/
 
@@ -647,17 +648,13 @@ Start with [README.md](README.md) for how the pieces fit together.
 
 ### sdk/node/
 
-- [`embed.go`](../../sdk/node/embed.go): Package sdknode embeds the Fused Node/TypeScript @harnest/unit library files for zero-Python bundling and editor sync.
+- [`embed.go`](../../sdk/node/embed.go): Package sdknode embeds the Harnest TypeScript and JavaScript SDK (@harnest/sdk) for bundling and editor sync.
 
 ### sdk/python/harnest/
 
-- [`embed.go`](../../sdk/python/harnest/embed.go): Package harnestpy embeds the unified pure-source Fused Python SDK (Runtime, SidecarClient and packs for ADK and LangGraph apps).
+- [`embed.go`](../../sdk/python/harnest/embed.go): Package harnestpy embeds the pure-source Harnest Python SDK: the harnest.sdk package, the embedded runtime and packs for ADK and LangGraph apps.
 
-### sdk/python/unit/
-
-- [`embed.go`](../../sdk/python/unit/embed.go): Package unitpy embeds the stdlib-only Fused Python unit SDK sources for release binaries.
-
-## Python: stdlib unit SDK and repository scripts
+## Python: harnest.sdk and repository scripts
 
 ### scripts/
 
@@ -671,14 +668,23 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`sdk_contract.py`](../../scripts/sdk_contract.py): Generate portable agent, model and service options from the canonical IR schema.
 - [`smoke_windows_installer.py`](../../scripts/smoke_windows_installer.py): Exercise MSI install, repair, upgrade, rollback, and uninstall on a disposable Windows runner.
 
-### sdk/python/unit/
+### sdk/python/harnest/
 
-- [`__init__.py`](../../sdk/python/unit/__init__.py): Fused stdlib-only Python unit SDK public authoring API.
-- [`__main__.py`](../../sdk/python/unit/__main__.py): CLI entrypoint for running Fused Python unit workers in exec or serve mode.
-- [`app.py`](../../sdk/python/unit/app.py): Zero-dependency Python Agent, Graph, Model, and lifecycle IR authoring built on sdk/python/unit.
-- [`decisions.py`](../../sdk/python/unit/decisions.py): Asks the project's decision model from any hook or tool.
-- [`describe.py`](../../sdk/python/unit/describe.py): Static AST inspector describing Fused Python units under tools/, tasks/, cron/, and lifecycle/.
-- [`features.py`](../../sdk/python/unit/features.py): Lifecycle features for Python projects: memory, compaction, online evals and learning skills from workflows.
-- [`loader.py`](../../sdk/python/unit/loader.py): Load Fused Python units from module:symbol targets, unit modules, or tools/*.py directories.
-- [`portable.py`](../../sdk/python/unit/portable.py): Portable SDK types generated by scripts/sdk_contract.py from agent-ir.schema.json.
-- [`protocol.py`](../../sdk/python/unit/protocol.py): Fused compiled-unit protocol v1 NDJSON loop, schema validation, deadlines, and reverse calls.
+- [`__init__.py`](../../sdk/python/harnest/__init__.py): Harnest by Fused for Python.
+- [`adk.py`](../../sdk/python/harnest/adk.py): Adds a company's pack to a Google ADK app. Importing this module requires google-adk.
+- [`governance.py`](../../sdk/python/harnest/governance.py): Applies a company's pack to an app that runs its own turns. ADK, LangGraph and other frameworks share this client.
+- [`langgraph.py`](../../sdk/python/harnest/langgraph.py): Adds a company's pack to a LangGraph graph. Importing this module requires langgraph.
+- [`runtime.py`](../../sdk/python/harnest/runtime.py): Embedded native Harnest Loop Runtime executing Go goruntime inside `harnest sidecar` with live host closures.
+- [`sidecar.py`](../../sdk/python/harnest/sidecar.py): Stdlib-only bidirectional SidecarProtocol v1 NDJSON client for `harnest sidecar`.
+
+### sdk/python/harnest/sdk/
+
+- [`__init__.py`](../../sdk/python/harnest/sdk/__init__.py): The Harnest Python SDK: `from harnest.sdk import tool, task, cron, lifecycle, Agent, Runtime, govern`.
+- [`__main__.py`](../../sdk/python/harnest/sdk/__main__.py): Worker entrypoint (`python -m harnest.sdk`) that serves Python tools, tasks, cron jobs and hooks in exec or serve mode.
+- [`app.py`](../../sdk/python/harnest/sdk/app.py): Zero-dependency Python Agent, Graph, Model, and lifecycle IR authoring in harnest.sdk.
+- [`decisions.py`](../../sdk/python/harnest/sdk/decisions.py): Asks the project's decision model from any hook or tool.
+- [`describe.py`](../../sdk/python/harnest/sdk/describe.py): Static AST inspector describing Fused Python units under tools/, tasks/, cron/, and lifecycle/.
+- [`features.py`](../../sdk/python/harnest/sdk/features.py): Lifecycle features for Python projects: memory, compaction, online evals and learning skills from workflows.
+- [`loader.py`](../../sdk/python/harnest/sdk/loader.py): Load Fused Python units from module:symbol targets, unit modules, or tools/*.py directories.
+- [`portable.py`](../../sdk/python/harnest/sdk/portable.py): Portable SDK types generated by scripts/sdk_contract.py from agent-ir.schema.json.
+- [`protocol.py`](../../sdk/python/harnest/sdk/protocol.py): Fused compiled-unit protocol v1 NDJSON loop, schema validation, deadlines, and reverse calls.

@@ -32,7 +32,7 @@ var RootAgent = sdk.NewGraph(sdk.GraphConfig{
 })
 `
 
-const pythonSource = `from harnest import Agent, Graph, START  # noqa
+const pythonSource = `from harnest.sdk import Agent, Graph, START  # noqa
 
 # Graph("commented") is not one.
 triage = Agent(name="triage_agent", description="a ) b")
@@ -49,7 +49,7 @@ root_agent = (
 )
 `
 
-const pythonStatements = `from harnest import Agent, Graph
+const pythonStatements = `from harnest.sdk import Agent, Graph
 
 triage = Agent("triage_agent")
 flow = Graph("support")
@@ -250,8 +250,8 @@ func TestInlineStepsKeepTheirCode(t *testing.T) {
 func TestConvertKeepsTheAgent(t *testing.T) {
 	for name, source := range map[string][2]string{
 		"Go":               {"agent.go", "package agent\n\nimport \"github.com/usefused/harnest/sdk/go/harnest\"\n\n// RootAgent configures the agent.\nvar RootAgent = harnest.NewAgent(harnest.AgentConfig{\n\tName: \"shop\", // keep\n})\n"},
-		"Python":           {"agent.py", "\"\"\"Docs.\"\"\"\n\nfrom harnest import Agent  # keep\n\nroot_agent = Agent(\n    name=\"shop\",\n    description=\"\"\"a\n  b\"\"\",\n)\n\n@root_agent.x\ndef f(): pass\n"},
-		"Python brackets":  {"agent.py", "from harnest import (\n    Agent,\n    tool,\n)\n\napp = Agent(\"shop\")\n"},
+		"Python":           {"agent.py", "\"\"\"Docs.\"\"\"\n\nfrom harnest.sdk import Agent  # keep\n\nroot_agent = Agent(\n    name=\"shop\",\n    description=\"\"\"a\n  b\"\"\",\n)\n\n@root_agent.x\ndef f(): pass\n"},
+		"Python brackets":  {"agent.py", "from harnest.sdk import (\n    Agent,\n    tool,\n)\n\napp = Agent(\"shop\")\n"},
 		"TypeScript":       {"agent.ts", "import { agent } from \"@harnest/sdk\";\n\nexport default agent({\n  name: \"shop\", // keep\n});\n"},
 		"TypeScript const": {"agent.ts", "import { agent, s } from \"@harnest/sdk\";\nconst shop = agent({ name: \"shop\" });\nexport default shop;\n"},
 	} {
@@ -277,7 +277,7 @@ func TestConvertKeepsTheAgent(t *testing.T) {
 func TestConvertRefusesUnclearRoots(t *testing.T) {
 	for file, texts := range map[string][]string{
 		"agent.go":    {"package a\nvar RootAgent = build()\n", "package a\nvar RootAgent = harnest.NewAgent(harnest.AgentConfig{})\n", "package a\nfunc"},
-		"agent.py":    {"root_agent = build()\n", "from harnest import Agent\nroot_agent = Agent(name=NAME)\n", "import harnest\nroot_agent = Agent('a')\n", "from harnest import Agent\nroot_agent = Agent('a').x()\n"},
+		"agent.py":    {"root_agent = build()\n", "from harnest.sdk import Agent\nroot_agent = Agent(name=NAME)\n", "import harnest\nroot_agent = Agent('a')\n", "from harnest.sdk import Agent\nroot_agent = Agent('a').x()\n"},
 		"agent.ts":    {"export default build();\n", "import { agent } from '@harnest/sdk';\nexport default agent({});\n"},
 		"config.yaml": {"kind: Agent\n"},
 	} {

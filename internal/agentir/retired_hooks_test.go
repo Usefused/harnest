@@ -14,7 +14,7 @@ func TestRetiredHooksFolderFailsWithUpgradeCommand(t *testing.T) {
 		{"hooks/audit.go", "hooks/"},
 		{"hooks/audit.py", "hooks/"},
 		{"hooks/audit.ts", "hooks/"},
-		{"hooks/audit.yaml", "hooks/"},
+		{"hooks/audit.yaml", ""},
 		{"hooks/audit.wasm", "hooks/"},
 		{"subagents/billing/hooks/audit.js", "subagents/billing/hooks/"},
 		{"hooks/_example.py", ""},

@@ -215,7 +215,7 @@ func checkSidecarBundle(t *testing.T, ctx context.Context, lang, dir, project st
 	// Both clients must be able to launch workers from compiled IR.
 	if lang == "python" {
 		cmd = exec.CommandContext(ctx, parityPython(t), "-B", "-c", `import asyncio, sys
-from harnest import Runtime
+from harnest.sdk import Runtime
 async def check():
     """Run one compiled turn under the Python host."""
     async with Runtime.from_bundle(sys.argv[1], binary=sys.argv[2], workspace=sys.argv[3]) as runtime:

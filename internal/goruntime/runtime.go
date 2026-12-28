@@ -2,9 +2,7 @@
 package goruntime
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -827,10 +825,10 @@ func (r *Runtime) startSubscriptionsForMCP(ctx context.Context, id string, spec 
 	return nil
 }
 
-// initTools binds native Go tools, custom factory tools, and HTTP tool executors.
+// initTools binds native Go tools and custom factory tools.
 func (r *Runtime) initTools(ctx context.Context, opts BuildOptions) error {
 	for id, spec := range r.Document.Tools {
-		exec, err := resolveToolExecutorWithPolicy(ctx, id, spec, r.BaseDir, opts, r.outboundURLChecker())
+		exec, err := resolveToolExecutor(ctx, id, spec, r.BaseDir, opts)
 		if err != nil {
 			return fmt.Errorf("init tool %q: %w", id, err)
 		}
@@ -1088,20 +1086,8 @@ func syntheticToolSpec(name string, desc *string, runtimeSpec agentir.ToolRuntim
 	}
 }
 
-// resolveToolExecutor selects a NativeGoTools match, client-tool no-op, ToolFactory result, or HTTP executor.
+// resolveToolExecutor selects a NativeGoTools match, a client-tool no-op, or the ToolFactory result.
 func resolveToolExecutor(ctx context.Context, id string, spec agentir.ToolSpec, baseDir string, opts BuildOptions) (contract.ToolExecutor, error) {
-	return resolveToolExecutorWithPolicy(ctx, id, spec, baseDir, opts, nil)
-}
-
-// resolveToolExecutorWithPolicy applies an optional outbound URL policy checker to HTTP-backed tools.
-func resolveToolExecutorWithPolicy(
-	ctx context.Context,
-	id string,
-	spec agentir.ToolSpec,
-	baseDir string,
-	opts BuildOptions,
-	urlChecker func(string) error,
-) (contract.ToolExecutor, error) {
 	if exec, ok := opts.NativeGoTools[id]; ok {
 		return exec, nil
 	}
@@ -1114,9 +1100,6 @@ func resolveToolExecutorWithPolicy(
 	}
 	if opts.ToolFactory != nil {
 		return opts.ToolFactory(ctx, id, spec, baseDir)
-	}
-	if features.HTTPUnit && spec.Runtime.Kind == "http" {
-		return buildHTTPToolExecutorWithChecker(spec, opts.HTTPClient, urlChecker)
 	}
 	return nil, fmt.Errorf("no executor registered for tool %q (kind=%q)", id, spec.Runtime.Kind)
 }
@@ -1684,74 +1667,6 @@ func (m *mcpToolExecutor) Execute(ctx context.Context, call contract.ToolCallReq
 		ctx = withMCPOnDeny(ctx, trimmed)
 	}
 	return executeMCPToolWithHooks(ctx, m.hooks, m.serverID, m.client, m.toolName, call)
-}
-
-// httpToolExecutor invokes an HTTP-backed ToolRuntimeSpec endpoint using JSON POST.
-type httpToolExecutor struct {
-	url        string
-	hc         *http.Client
-	urlChecker func(string) error
-}
-
-const (
-	defaultHTTPToolTimeout = 30 * time.Second
-	maxHTTPToolBodyBytes   = 4 << 20 // 4 MiB
-)
-
-// Execute posts ToolCallRequest.Input as JSON to the configured tool URL.
-func (h *httpToolExecutor) Execute(ctx context.Context, call contract.ToolCallRequest) (contract.ToolCallResult, error) {
-	targetURL, err := h.prepareTargetURL(call.Name)
-	if err != nil {
-		return contract.ToolCallResult{}, err
-	}
-	client := h.hc
-	// Bound outbound HTTP tool calls with a default timeout when no client is injected.
-	if client == nil {
-		client = &http.Client{Timeout: defaultHTTPToolTimeout}
-	}
-	body, err := json.Marshal(call.Input)
-	if err != nil {
-		return contract.ToolCallResult{}, fmt.Errorf("marshal http tool input: %w", err)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
-	if err != nil {
-		return contract.ToolCallResult{}, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return contract.ToolCallResult{}, err
-	}
-	defer resp.Body.Close()
-	// Bound response reads so an unbounded upstream body cannot exhaust memory.
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxHTTPToolBodyBytes))
-	if err != nil {
-		return contract.ToolCallResult{}, fmt.Errorf("read http tool response: %w", err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return contract.ToolCallResult{IsErr: true, Error: fmt.Sprintf("http %d: %s", resp.StatusCode, raw)}, nil
-	}
-	var out any
-	if err := json.Unmarshal(raw, &out); err != nil {
-		out = string(raw)
-	}
-	return contract.ToolCallResult{Output: out}, nil
-}
-
-// prepareTargetURL expands environment placeholders and validates outbound URL policy before dialing.
-func (h *httpToolExecutor) prepareTargetURL(toolName string) (string, error) {
-	targetURL := strings.TrimSpace(os.ExpandEnv(h.url))
-	// Reject blank URLs after environment expansion before constructing a request.
-	if targetURL == "" {
-		return "", fmt.Errorf("http tool %q url is empty", toolName)
-	}
-	// Enforce outbound PermissionPolicy allowlists before dialing the target URL.
-	if h.urlChecker != nil {
-		if err := h.urlChecker(targetURL); err != nil {
-			return "", err
-		}
-	}
-	return targetURL, nil
 }
 
 // toolRunnable wraps a unit ToolExecutor as a single-step contract.Runnable for Graph nodes.

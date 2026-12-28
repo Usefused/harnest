@@ -1,4 +1,8 @@
-"""Fused stdlib-only Python unit SDK public authoring API."""
+"""The Harnest Python SDK: `from harnest.sdk import tool, task, cron, lifecycle, Agent, Runtime, govern`.
+
+Workers import only the stdlib modules here. The embedded `Runtime`, `govern` and the sidecar client load on first
+use, so a tool file never pays for them.
+"""
 
 from __future__ import annotations
 
@@ -9,7 +13,7 @@ from dataclasses import dataclass, field
 import sys
 from typing import Any, BinaryIO, Protocol
 
-# Checked here because every Harnest worker and the harnest package import this module first. An older Python would
+# Checked here because every Harnest worker and every project imports this module first. An older Python would
 # otherwise fail later with an error that does not say why.
 if sys.version_info < (3, 13):
     raise ImportError(
@@ -1141,18 +1145,61 @@ def serve_protocol(
 
 
 from .app import END, LIFECYCLE_PHASES, START, Agent, Graph, Model, build_app_description, lifecycle, reset_app_registry
-
-# Alias legacy package names so `from unit import ...` and `from sdk.python.unit import ...` share one identity.
-sys.modules.setdefault("unit", sys.modules[__name__])
-sys.modules.setdefault("sdk.python.unit", sys.modules[__name__])
-# Keep authoring imports and the public harnest re-exports on the same registry.
-sys.modules.setdefault("unit.app", sys.modules[__name__ + ".app"])
-sys.modules.setdefault("sdk.python.unit.app", sys.modules[__name__ + ".app"])
-
-
 from .app import register_provider, configure_app, register_factory, run_factory_phase, run_all_factory_phases
-from .decisions import BoundJudge, DailyBudget, ChoicePolicy, ThresholdPolicy
+from .decisions import BoundJudge, DailyBudget, ChoicePolicy, ThresholdPolicy, choice, decide, predicate, score
 from .portable import TokenPolicy, OutputPolicy, SkillSelection, Retry, Compaction, ProviderKind, RuntimeOptions, FeedbackConfig
+from .features import (
+    capture_workflow,
+    decide_skill,
+    draft_skill,
+    every_turns,
+    extract_memory,
+    judge_run,
+    near_context_limit,
+    record_scores,
+    register_compaction,
+    register_decision_model,
+    register_evals_improvement,
+    register_memory,
+    register_skills_improvement,
+    register_small_model,
+    release_skill,
+    same_tool_sequence,
+    sample_runs,
+    save_proposal,
+    summarize_history,
+)
+
+# Names that live in the embedded runtime, packs and sidecar client. They load on first use so that workers, which
+# run every tool, task and hook, keep importing the stdlib-only modules above and nothing else.
+_LAZY_EXPORTS = {
+    "ApprovalHandler": "harnest.governance",
+    "ApprovalRequest": "harnest.governance",
+    "ApprovalRequiredError": "harnest.governance",
+    "GovernanceCore": "harnest.governance",
+    "PolicyDeniedError": "harnest.governance",
+    "RunResult": "harnest.runtime",
+    "Runtime": "harnest.runtime",
+    "govern": "harnest.runtime",
+    "run_governed": "harnest.runtime",
+    "SidecarClient": "harnest.sidecar",
+    "SidecarError": "harnest.sidecar",
+    "resolve_sidecar_binary": "harnest.sidecar",
+}
+
+
+def __getattr__(name: str) -> Any:
+    """Load a runtime, pack or sidecar name the first time a project imports it."""
+    module_name = _LAZY_EXPORTS.get(name)
+    # Anything else is a misspelled or removed name, which must fail like a normal missing attribute.
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    import importlib
+
+    value = getattr(importlib.import_module(module_name), name)
+    # Cache the resolved object so later lookups skip this function.
+    globals()[name] = value
+    return value
 
 __all__ = [
     "Agent",
@@ -1191,4 +1238,34 @@ __all__ = [
     "serve_protocol",
     "task",
     "tool",
+    "choice",
+    "decide",
+    "predicate",
+    "score",
 ]
+
+# Lifecycle features and Harnest's version of each of their steps.
+__all__ += [
+    "capture_workflow",
+    "decide_skill",
+    "draft_skill",
+    "every_turns",
+    "extract_memory",
+    "judge_run",
+    "near_context_limit",
+    "record_scores",
+    "register_compaction",
+    "register_decision_model",
+    "register_evals_improvement",
+    "register_memory",
+    "register_skills_improvement",
+    "register_small_model",
+    "release_skill",
+    "same_tool_sequence",
+    "sample_runs",
+    "save_proposal",
+    "summarize_history",
+]
+
+# The embedded runtime, packs for ADK and LangGraph apps, and the sidecar client.
+__all__ += sorted(_LAZY_EXPORTS)

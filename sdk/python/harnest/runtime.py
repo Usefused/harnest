@@ -7,10 +7,10 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Callable
 
-from unit import HostError, ResumeDecision, RetryableError, Suspension, UnitContext, UnitDefinition, build_app_description
-from unit.app import Agent, Graph, get_app_registry
-from unit.loader import _coerce_unit_object
-from unit.protocol import _call_maybe_async, _unit_descriptor, invoke_cron_callback
+from .sdk import HostError, ResumeDecision, RetryableError, Suspension, UnitContext, UnitDefinition, build_app_description
+from .sdk.app import Agent, Graph, get_app_registry
+from .sdk.loader import _coerce_unit_object
+from .sdk.protocol import _call_maybe_async, _unit_descriptor, invoke_cron_callback
 
 from .governance import ApprovalHandler, GovernanceCore
 from .sidecar import EventCallback, SidecarClient

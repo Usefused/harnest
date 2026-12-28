@@ -606,7 +606,7 @@ func load(ctx context.Context, q harnest.MemoryQuery) (any, error) {
 import json
 import urllib.request
 
-from harnest import decide, every_turns, extract_memory, predicate, register_memory
+from harnest.sdk import decide, every_turns, extract_memory, predicate, register_memory
 
 
 async def choose(ctx, conversation):
@@ -705,7 +705,7 @@ func init() {
 `,
 	"python": `"""Asks the decision model about every request."""
 
-from harnest import decide, lifecycle, predicate
+from harnest.sdk import decide, lifecycle, predicate
 
 
 @lifecycle.before_model

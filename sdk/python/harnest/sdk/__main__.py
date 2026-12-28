@@ -1,4 +1,4 @@
-"""CLI entrypoint for running Fused Python unit workers in exec or serve mode."""
+"""Worker entrypoint (`python -m harnest.sdk`) that serves Python tools, tasks, cron jobs and hooks in exec or serve mode."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ def _resolve_targets(args: argparse.Namespace) -> list[str]:
 
 def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """Parse CLI options for launching a Fused Python unit worker."""
-    parser = argparse.ArgumentParser(prog="unit", description="Run Fused Python units over protocol v1.")
+    parser = argparse.ArgumentParser(prog="harnest.sdk", description="Run Harnest Python units over protocol v1.")
     parser.add_argument("targets", nargs="*", help="Target specs (module:symbol, file.py, or tools/ dir).")
     parser.add_argument("--module", default="", help="Python module path to load.")
     parser.add_argument("--symbol", default="", help="Symbol name inside --module.")
@@ -73,7 +73,7 @@ def _isolate_protocol_stdout() -> BinaryIO | None:
 def main(argv: Sequence[str] | None = None) -> int:
     """Load configured Python units and serve protocol v1 requests or run AST describe mode."""
     arg_list = list(sys.argv[1:] if argv is None else argv)
-    # Support `python -m unit describe [dir]` subcommand without interfering with file targets.
+    # Support `python -m harnest.sdk describe [dir]` subcommand without interfering with file targets.
     if arg_list and arg_list[0] == "describe":
         return _run_describe_cli(arg_list[1:])
     args = _parse_args(arg_list)
@@ -84,7 +84,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         os.environ["HARNEST_UNIT_MODE"] = args.mode
     targets = _resolve_targets(args)
     if not targets:
-        raise SystemExit("unit worker requires at least one target (--module, --entrypoint, or positional spec)")
+        raise SystemExit("harnest.sdk worker requires at least one target (--module, --entrypoint, or positional spec)")
     # Isolate protocol stdout BEFORE load_units() so import-time prints cannot corrupt NDJSON frames.
     proto_out = _isolate_protocol_stdout()
     try:

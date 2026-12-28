@@ -1,4 +1,4 @@
-// Scaffolds native Go bundle resources (mcp/*.yaml, subagents/*/instructions.md, lifecycle hooks, and yaml/wasm units).
+// Scaffolds native Go bundle resources (mcp/*.yaml, subagents/*/instructions.md, and lifecycle hooks).
 package main
 
 import (

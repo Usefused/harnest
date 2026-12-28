@@ -55,7 +55,7 @@ func Score(source, answer, expected string) (float64, string) {
 	},
 	"python": {
 		"lifecycle/evals_improvement.py": `from company_evals import score
-from harnest import register_evals_improvement, sample_runs
+from harnest.sdk import register_evals_improvement, sample_runs
 
 
 def judge(run):
@@ -76,7 +76,7 @@ def score(source, answer, expected):
 `,
 	},
 	"ts": {
-		"lifecycle/evals_improvement.ts": `import { registerEvalsImprovement, sampleRuns } from "@harnest/unit";
+		"lifecycle/evals_improvement.ts": `import { registerEvalsImprovement, sampleRuns } from "@harnest/sdk";
 import { score } from "../company/evals.js";
 
 registerEvalsImprovement({
@@ -147,7 +147,7 @@ func init() {
 	})
 }
 `,
-	"python": `from harnest import register_evals_improvement
+	"python": `from harnest.sdk import register_evals_improvement
 from lib.house_style import score_house_style
 
 register_evals_improvement(judge=lambda run: {"scores": {"house_style": score_house_style(run["expected"], run["answer"])}})

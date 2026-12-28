@@ -1,4 +1,4 @@
-import { lifecycle } from "@harnest/unit";
+import { lifecycle } from "@harnest/sdk";
 
 // Runs before every model call. Return { system_directives: ["..."] } to add instructions.
 export default lifecycle.beforeModel(async (_ctx, _request) => {

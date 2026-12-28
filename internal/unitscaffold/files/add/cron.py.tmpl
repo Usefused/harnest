@@ -1,4 +1,4 @@
-from unit import cron
+from harnest.sdk import cron
 
 
 @cron({{if .Dynamic}}dynamic=True, {{if .AgentManaged}}agent_managed=True, {{end}}{{else}}schedule={{quote .Schedule}}, {{end}}queue="default", max_retries=3)

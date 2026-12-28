@@ -105,8 +105,8 @@ steps once per session/key and replay cached values on recovery. Failed steps
 are never journaled so retries execute cleanly.
 
 For polyglot folder units (`tools/`, `tasks/`, `cron/`), declare `durable`
-options in Go (`unit.Tool(...).Durable()`), TypeScript (`@harnest/unit`), or
-stdlib Python (`unit`), and use `ctx.journal` to cache idempotent step outputs.
+options in Go (`harnest.Tool(...).Durable()`), TypeScript (`@harnest/sdk`), or
+Python (`harnest.sdk`), and use `ctx.journal` to cache idempotent step outputs.
 
 ## Zero-code configuration
 
