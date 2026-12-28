@@ -115,12 +115,12 @@ def check_contracts(matrix: str) -> None:
     """Require every operation, step, provider and phase in the matrix exactly once."""
     defs = json.loads((ROOT / "schemas/agent-ir.schema.json").read_text())["$defs"]
     bindings = defs["runtimeSpec"]["properties"]["bindings"]["additionalProperties"]
-    factories = phases("sdk/go/harnest/factory_phases.go")
+    provider_kinds = bindings["properties"]["kind"]["enum"]
     contracts = {
         "Lifecycle steps": json.loads((ROOT / "schemas/lifecycle-steps.schema.json").read_text())["properties"],
-        "Application providers": bindings["properties"]["kind"]["enum"],
+        "Application providers": provider_kinds,
         "Unit host operations": check_operations(),
-        "Hooks and factories": phases("internal/goruntime/contract/types.go") + factories,
+        "Lifecycle hooks": phases("internal/goruntime/contract/types.go"),
     }
     for section, expected in contracts.items():
         found = []
@@ -128,10 +128,15 @@ def check_contracts(matrix: str) -> None:
             require(row[1:] == ["Full"] * 6, f"incomplete {section}: {row[0]}")
             found.extend(re.findall(r"`([\w.]+)`", row[0]))
         require(sorted(found) == sorted(expected), f"{section} inventory differs from code or schema")
-    for app in ("sdk/python/harnest/sdk/app.py", "sdk/node/app.js"):
-        source = (ROOT / app).read_text()
-        for phase in factories:
-            require(f'"{phase}"' in source, f"{app} missing factory {phase}")
+    # Every IR provider kind must have a typed registrar in Go, Python, and TypeScript.
+    for registrar in (
+        "sdk/go/harnest/lifecycle_providers.go",
+        "sdk/python/harnest/sdk/providers.py",
+        "sdk/node/providers.js",
+    ):
+        source = (ROOT / registrar).read_text()
+        for kind in provider_kinds:
+            require(f'"{kind}"' in source, f"{registrar} missing typed provider {kind}")
 
 
 def main() -> None:

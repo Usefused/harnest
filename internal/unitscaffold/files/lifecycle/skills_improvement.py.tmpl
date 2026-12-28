@@ -10,7 +10,7 @@ from harnest.sdk import (
     capture_workflow,
     {{if .SameTools}}same_tool_sequence{{else}}decide_skill{{end}},
     draft_skill,
-    register_skills_improvement,
+    lifecycle,
     save_proposal,
 )
 {{if .RequireOutcome}}
@@ -22,7 +22,7 @@ async def capture(ctx, run):
     return await capture_workflow(ctx, run)
 
 {{end}}
-register_skills_improvement(
+lifecycle.skills_improvement(
 {{- if eq .Scope "user"}}
     # Skills are separate for each signed-in user. "agent" shares them with everyone.
 {{- else}}

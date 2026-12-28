@@ -21,7 +21,7 @@ var (
 	goModuleLine  = regexp.MustCompile(`(?m)^module\s+"?([^\s"]+)`)
 	goRequireLine = regexp.MustCompile(`(?m)^\s*(?:require\s+)?([^\s()]+\.[^\s()]+)\s+(v\S+)`)
 	// hookFunctions change the whole agent from any package, because Go runs init() in every file it compiles.
-	hookFunctions = regexp.MustCompile(`^(After|Before|On|HTTPAgent|HTTPScope|Register|Configure|NewHook|DefaultRegistry|ResetDefaultRegistry)`)
+	hookFunctions = regexp.MustCompile(`^(After|Before|On|HTTPAgent|HTTPScope|Lifecycle|Register|Configure|NewHook|DefaultRegistry|ResetDefaultRegistry)`)
 )
 
 // mergeGo combines the Go modules of both agents after all files are in place.

@@ -42,7 +42,7 @@ import (
 )
 
 func init() {
-	harnest.RegisterSkillsImprovement(harnest.SkillsImprovementConfig{
+	harnest.Lifecycle.SkillsImprovement(harnest.SkillsImprovementConfig{
 		Capture: func(ctx context.Context, run harnest.WorkflowRun) (*harnest.Workflow, error) {
 			if strings.Contains(run.Request, "test order") {
 				return nil, nil
@@ -60,7 +60,7 @@ func init() {
 	"python": `import json
 import os
 
-from harnest.sdk import capture_workflow, register_skills_improvement, same_tool_sequence
+from harnest.sdk import capture_workflow, lifecycle, same_tool_sequence
 
 
 async def capture(ctx, run):
@@ -74,12 +74,12 @@ def save(ctx, proposal):
         json.dump(proposal, out)
 
 
-register_skills_improvement(capture=capture, decide=same_tool_sequence(2), on_proposal=save)
+lifecycle.skills_improvement(capture=capture, decide=same_tool_sequence(2), on_proposal=save)
 `,
 	"ts": `import { writeFileSync } from "node:fs";
-import { captureWorkflow, registerSkillsImprovement, sameToolSequence } from "@harnest/sdk";
+import { captureWorkflow, lifecycle, sameToolSequence } from "@harnest/sdk";
 
-registerSkillsImprovement({
+lifecycle.skillsImprovement({
   capture: async (ctx, run) => (run.request.includes("test order") ? null : captureWorkflow(ctx, run)),
   decide: sameToolSequence(2),
   onProposal: (_ctx, proposal) => writeFileSync(process.env.PROPOSAL_FILE as string, JSON.stringify(proposal)),

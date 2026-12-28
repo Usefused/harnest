@@ -428,7 +428,7 @@ func buildParityIRRegistry() *harnest.Registry {
 		Network: &harnest.SandboxNetworkPolicy{Mode: harnest.SandboxNetworkAllowlist, AllowedHosts: []string{"pypi.org"}},
 		Budget:  &harnest.SandboxBudget{CPU: harnest.Float64(1.5), PIDs: harnest.Int(64)},
 	})
-	reg.RegisterSkillsImprovement(harnest.SkillsImprovementConfig{Scope: harnest.ScopeUser, OnProposal: harnest.ReleaseSkill})
+	reg.Lifecycle().SkillsImprovement(harnest.SkillsImprovementConfig{Scope: harnest.ScopeUser, OnProposal: harnest.ReleaseSkill})
 	reg.RegisterServerConfig(harnest.ServerConfig{
 		OpenAPI: true,
 		CORS:    &harnest.ServerCORSConfig{AllowedOrigins: []string{"https://app.example.com"}},

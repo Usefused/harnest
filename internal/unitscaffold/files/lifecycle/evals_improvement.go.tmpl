@@ -4,7 +4,7 @@ package lifecycle
 import "github.com/usefused/harnest/sdk/go/harnest"
 
 func init() {
-	harnest.RegisterEvalsImprovement(harnest.EvalsImprovementConfig{
+	harnest.Lifecycle.EvalsImprovement(harnest.EvalsImprovementConfig{
 		Checks: map[string]string{
 			"resolved": "Did the agent solve what the user asked for?",
 			"grounded": "Is every claim in the answer backed by the conversation or a tool result?",

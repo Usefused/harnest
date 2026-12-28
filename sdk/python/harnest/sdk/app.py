@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any, Unpack
 
-from .portable import FIELDS, PortableAgentOptions, PortableModelOptions, ProviderKind, RuntimeOptions
+from .portable import FIELDS, OutputPolicy, PortableAgentOptions, PortableModelOptions, RuntimeOptions
+from .providers import _ProviderMixin
 
 from . import UnitDefinition, hook
 
@@ -51,7 +52,6 @@ class _AppRegistry:
 
     def reset(self) -> None:
         """Clear all registered app declarations for isolated test runs and reloads."""
-        self.factories: dict[str, list[tuple[int, str, Callable[..., Any]]]] = {}
         self.models: dict[str, Model] = {}
         self.agents: dict[str, Agent] = {}
         self.subagent_ids: set[str] = set()
@@ -128,12 +128,13 @@ def _options(shape: str, options: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
-def register_provider(kind: ProviderKind, name: str, run: Callable[..., Any]) -> None:
-    """Bind a project function to an application service as a private unit."""
+def _bind_provider(kind: str, name: str, run: Callable[..., Any]) -> None:
+    """Bind a project function to an application service as a private unit behind a typed lifecycle.* registrar."""
     # The registry must not replace another service or public unit.
-    if kind not in FIELDS["Providers"].values() or not name.strip() or not callable(run):
+    if kind not in FIELDS["Providers"].values() or not isinstance(name, str) or not name.strip() or not callable(run):
         raise TypeError("invalid provider registration")
     key = f"provider_{kind}_{name.encode().hex()}"
+    # Prevent two registrations from silently shadowing the same provider slot.
     if key in _REGISTRY.units:
         raise ValueError(f"{key} is registered more than once")
     _register_callable_unit(hook(run, name=key, description=f"Implements {kind}"), expected_kind="hook")
@@ -415,8 +416,108 @@ class Graph:
         return out
 
 
-class _LifecycleNamespace:
-    """Decorator namespace registering app-wide lifecycle hook units across all 27 Fused runtime phases."""
+class _LifecycleNamespace(_ProviderMixin):
+    """Unified entry point for everything in lifecycle/: phase hooks, runtime providers, and features."""
+
+    def _bind_provider(self, kind: str, name: str, run: Callable[..., Any]) -> None:
+        """Lower a typed provider registration to a private hook unit and IR binding entry."""
+        _bind_provider(kind, name, run)
+
+    def _configure_output_policy(self, policy: OutputPolicy) -> None:
+        """Record runtime.outputPolicy on the app registry."""
+        configure_app(runtime={"output_policy": policy})
+
+    def small_model(self, model: Model) -> None:
+        """Connect the model that finds what to remember, and writes summaries and skill drafts."""
+        from .features import _register_small_model
+
+        _register_small_model(model)
+
+    def decision_model(self, model: Model) -> None:
+        """Connect the model that answers yes/no and choice questions about finished runs."""
+        from .features import _register_decision_model
+
+        _register_decision_model(model)
+
+    def memory(
+        self,
+        *,
+        capture: Mapping[str, str] | None = None,
+        idle_minutes: float | None = None,
+        max_bytes: int | None = None,
+        when: Any = None,
+        extract: Any = None,
+        save: Any = None,
+        load: Any = None,
+    ) -> None:
+        """Connect the project's own memory. Harnest stores nothing, and either hook may be left out."""
+        from .features import _register_memory
+
+        _register_memory(
+            capture=capture,
+            idle_minutes=idle_minutes,
+            max_bytes=max_bytes,
+            when=when,
+            extract=extract,
+            save=save,
+            load=load,
+        )
+
+    def compaction(
+        self,
+        *,
+        keep_messages: int | None = None,
+        when: Any = None,
+        summarize: Any = None,
+    ) -> None:
+        """Shorten long conversations with a saved summary. The full conversation stays stored."""
+        from .features import _register_compaction
+
+        _register_compaction(keep_messages=keep_messages, when=when, summarize=summarize)
+
+    def evals_improvement(
+        self,
+        *,
+        checks: Mapping[str, str] | None = None,
+        pass_score: float | None = None,
+        daily_limit: int | None = None,
+        version: str | None = None,
+        select: Any = None,
+        judge: Any = None,
+        on_result: Any = None,
+    ) -> None:
+        """Score finished runs in the background and evaluate cases of `harnest test --evals`."""
+        from .features import _register_evals_improvement
+
+        _register_evals_improvement(
+            checks=checks,
+            pass_score=pass_score,
+            daily_limit=daily_limit,
+            version=version,
+            select=select,
+            judge=judge,
+            on_result=on_result,
+        )
+
+    def skills_improvement(
+        self,
+        *,
+        capture: Any = None,
+        decide: Any = None,
+        draft: Any = None,
+        on_proposal: Any = None,
+        scope: str = "agent",
+    ) -> None:
+        """Turn workflows that the agent repeats into skill drafts."""
+        from .features import _register_skills_improvement
+
+        _register_skills_improvement(
+            capture=capture,
+            decide=decide,
+            draft=draft,
+            on_proposal=on_proposal,
+            scope=scope,
+        )
 
     def on(
         self,
@@ -451,7 +552,7 @@ class _LifecycleNamespace:
     def __getattr__(self, phase: str) -> Any:
         """Expose `@lifecycle.<phase>` and `@lifecycle.<phase>(order=...)` for every canonical phase."""
         if phase not in LIFECYCLE_PHASES:
-            raise AttributeError(f"lifecycle has no phase {phase!r}")
+            raise AttributeError(f"lifecycle has no attribute or phase {phase!r}")
 
         def _phase_decorator(
             fn: Callable[..., Any] | None = None,
@@ -551,48 +652,3 @@ def _add_lifecycle(doc: dict[str, Any]) -> None:
         doc.setdefault("runtime", {})["modelRoles"] = {role: model.name for role, model in roles.items()}
     if _REGISTRY.features:
         doc.setdefault("runtime", {})["features"] = dict(_REGISTRY.features)
-
-
-_FACTORY_TARGETS = {
-    "session_store": "sessionStore",
-    "asset_store": "assetStore",
-    "credential_provider": "credentialProvider",
-    "http_routes": "httpRoute",
-    "output_policy": "outputPolicy",
-    "telemetry_exporter": "spanExporter",
-    "resource": "resource",
-    "custom_store": "customStore",
-    "memory_store": "memoryStore",
-    "durability_store": "durabilityStore",
-    "durability_codec": "durabilityCodec",
-    "skill_source": "skillSource"
-}
-
-
-def register_factory(phase: str, factory: Callable[[], Any], *, name: str = "default", order: int = 0) -> None:
-    """Queue a service factory for explicit execution during application setup."""
-    # Reject typos before any resource is created.
-    if phase not in _FACTORY_TARGETS or not callable(factory):
-        raise ValueError(f"invalid factory phase or callback: {phase}")
-    _REGISTRY.factories.setdefault(phase, []).append((order, name, factory))
-
-
-def run_factory_phase(phase: str) -> list[Any]:
-    """Install callbacks and policies in stable priority and registration order."""
-    target = _FACTORY_TARGETS[phase]
-    results = []
-    for _, name, factory in sorted(_REGISTRY.factories.get(phase, []), key=lambda entry: entry[0]):
-        result = factory()
-        # Output policy is declarative. Other phases produce live provider functions.
-        if phase == "output_policy":
-            configure_app(runtime={"output_policy": result})
-        else:
-            register_provider(target, name, result)
-        results.append(result)
-    return results
-
-
-def run_all_factory_phases() -> None:
-    """Run setup in the same phase order as the Go registry."""
-    for phase in _FACTORY_TARGETS:
-        run_factory_phase(phase)

@@ -9,29 +9,6 @@ import (
 	"strings"
 )
 
-// RegisterSmallModel connects the model that finds what to remember, and writes summaries and skill drafts.
-func RegisterSmallModel(m *Model) { DefaultRegistry().registerRole("small", m) }
-
-// RegisterDecisionModel connects the model that answers yes/no and choice questions about finished runs.
-func RegisterDecisionModel(m *Model) { DefaultRegistry().registerRole("decision", m) }
-
-// RegisterMemory connects the project's own memory. Harnest stores nothing: Save receives what was found, and what Load
-// returns is added to the user's message. Either may be left out.
-func RegisterMemory(cfg MemoryConfig) { DefaultRegistry().RegisterMemory(cfg) }
-
-// RegisterCompaction turns on saved summaries for long conversations. Steps that are left out use Harnest's version.
-func RegisterCompaction(cfg CompactionFeature) { DefaultRegistry().RegisterCompaction(cfg) }
-
-// RegisterEvalsImprovement turns on scoring of finished runs. Steps that are left out use Harnest's version.
-func RegisterEvalsImprovement(cfg EvalsImprovementConfig) {
-	DefaultRegistry().RegisterEvalsImprovement(cfg)
-}
-
-// RegisterSkillsImprovement turns on learning skills from repeated workflows. Steps that are left out use Harnest's version.
-func RegisterSkillsImprovement(cfg SkillsImprovementConfig) {
-	DefaultRegistry().RegisterSkillsImprovement(cfg)
-}
-
 // Who shares learned skills.
 const (
 	// ScopeAgent gives every learned skill to everyone who uses the agent. This is the default.
@@ -154,8 +131,8 @@ type featureStep struct {
 	unit *HookUnitDef
 }
 
-// RegisterMemory connects the project's own memory on this registry.
-func (r *Registry) RegisterMemory(cfg MemoryConfig) {
+// registerMemory connects the project's own memory on this registry.
+func (r *Registry) registerMemory(cfg MemoryConfig) {
 	r.registerFeature("memory", settings{
 		"capture": textMap(cfg.Capture), "idleMinutes": positive(cfg.IdleMinutes), "maxBytes": positive(cfg.MaxBytes),
 	}, cfg.Units,
@@ -166,16 +143,16 @@ func (r *Registry) RegisterMemory(cfg MemoryConfig) {
 	)
 }
 
-// RegisterCompaction turns on saved summaries on this registry.
-func (r *Registry) RegisterCompaction(cfg CompactionFeature) {
+// registerCompaction turns on saved summaries on this registry.
+func (r *Registry) registerCompaction(cfg CompactionFeature) {
 	r.registerFeature("compaction", settings{"keepMessages": positive(cfg.KeepMessages)}, cfg.Units,
 		optionStep("when", cfg.When, option("near_context_limit", NearContextLimit(0.8))),
 		resultStep("summarize", "summarize_history", cfg.Summarize, SummarizeHistory),
 	)
 }
 
-// RegisterEvalsImprovement turns on scoring on this registry.
-func (r *Registry) RegisterEvalsImprovement(cfg EvalsImprovementConfig) {
+// registerEvalsImprovement turns on scoring on this registry.
+func (r *Registry) registerEvalsImprovement(cfg EvalsImprovementConfig) {
 	r.registerFeature("evals_improvement", settings{
 		"checks": textMap(cfg.Checks), "passScore": positive(cfg.PassScore),
 		"dailyLimit": positive(cfg.DailyLimit), "version": text(cfg.Version),
@@ -186,8 +163,8 @@ func (r *Registry) RegisterEvalsImprovement(cfg EvalsImprovementConfig) {
 	)
 }
 
-// RegisterSkillsImprovement turns on learning skills on this registry.
-func (r *Registry) RegisterSkillsImprovement(cfg SkillsImprovementConfig) {
+// registerSkillsImprovement turns on learning skills on this registry.
+func (r *Registry) registerSkillsImprovement(cfg SkillsImprovementConfig) {
 	chosen := settings{}
 	// The default stays implicit so every SDK compiles the same project to the same document.
 	if cfg.Scope != "" && cfg.Scope != ScopeAgent {

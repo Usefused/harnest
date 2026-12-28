@@ -1,6 +1,8 @@
 // Zero-dependency TypeScript/JavaScript Agent, Graph, Model, and lifecycle IR authoring in @harnest/sdk.
 
 import { shapes } from "./portable.js";
+import { STEP, createFeatureMethods } from "./features.js";
+import { createProviderMethods } from "./providers.js";
 import { hook, isUnit, tool } from "./index.js";
 
 export const START = "START";
@@ -43,7 +45,6 @@ const state = createEmptyState();
 /** Allocate an empty in-memory app authoring state container. */
 function createEmptyState() {
   return {
-    factories: new Map(),
     models: new Map(),
     agents: new Map(),
     subagentIds: new Set(),
@@ -356,18 +357,22 @@ function appendRuntimeHook(phase, unitName, order) {
   }
 }
 
-export const lifecycle = new Proxy(
-  { on: registerLifecycleHook },
-  {
-    get(target, prop) {
-      if (prop in target || typeof prop === "symbol") return target[prop];
-      const phase = toSnakePhase(String(prop));
-      // Expose camelCase and snake_case helpers (e.g. lifecycle.beforeModel / lifecycle.before_model).
-      if (!LIFECYCLE_PHASES.has(phase)) return undefined;
-      return (optionsOrFn) => registerLifecycleHook(phase, optionsOrFn);
-    },
+const lifecycleTarget = Object.freeze({
+  on: registerLifecycleHook,
+  ...createFeatureMethods(registerFeature, registerModelRole),
+  ...createProviderMethods(bindProvider, configureApp),
+});
+
+export const lifecycle = new Proxy(lifecycleTarget, {
+  get(target, prop) {
+    // Serve explicit feature, provider, and symbol lookups before phase hook fallback.
+    if (prop in target || typeof prop === "symbol") return target[prop];
+    const phase = toSnakePhase(String(prop));
+    // Expose camelCase and snake_case helpers (e.g. lifecycle.beforeModel / lifecycle.before_model).
+    if (!LIFECYCLE_PHASES.has(phase)) return undefined;
+    return (optionsOrFn) => registerLifecycleHook(phase, optionsOrFn);
   },
-);
+});
 
 /** Resolve any anonymous default-exported `lifecycle/*.ts` hook units against discovered `[name, unit]` pairs. */
 function bindNamedFolderHooks(folderUnits) {
@@ -462,7 +467,7 @@ function addLifecycle(doc) {
 }
 
 /** Remember a background model, which must name its own connection. */
-export function registerModelRole(role, item) {
+function registerModelRole(role, item) {
   if (!item || item[APP_ENTITY] !== "model") throw new TypeError(`the ${role} model must be created with model()`);
   if (state.modelRoles.has(role)) throw new Error(`the ${role} model is registered more than once`);
   const { model: name, modelEnv } = item.toRoleIR();
@@ -472,7 +477,7 @@ export function registerModelRole(role, item) {
 }
 
 /** Describe a feature for the compiler and register a unit for every replaced step. */
-export function registerFeature(name, settings, steps) {
+function registerFeature(name, settings, steps) {
   // Two files that both turn on a feature would silently replace each other.
   if (state.features.has(name)) throw new Error(`${name} is registered more than once`);
   const spec = { steps: {} };
@@ -485,9 +490,6 @@ export function registerFeature(name, settings, steps) {
   if (chosen.length > 0) spec.settings = Object.fromEntries(chosen);
   state.features.set(name, spec);
 }
-
-/** Property that marks Harnest's version of a step. */
-export const STEP = Symbol.for("harnest.step");
 
 /** Return the builtin behind fn, or register fn as the unit that runs the step. */
 function describeStep(feature, step, fn) {
@@ -502,11 +504,14 @@ function describeStep(feature, step, fn) {
   return { unit };
 }
 
-/** Register a private implementation of a runtime interface. */
-export function registerProvider(kind, name, run) {
+/** Register a private implementation of a runtime interface behind a typed lifecycle.* registrar. */
+function bindProvider(kind, name, run) {
   // A portable binding must have a unique name in its interface.
-  if (!shapes.Providers.includes(kind) || !name?.trim() || typeof run !== "function") throw new TypeError("invalid provider registration");
+  if (!shapes.Providers.includes(kind) || typeof name !== "string" || !name.trim() || typeof run !== "function") {
+    throw new TypeError("invalid provider registration");
+  }
   const key = "provider_" + kind + "_" + Buffer.from(name).toString("hex");
+  // Prevent two registrations from silently shadowing the same provider slot.
   if (state.inlineUnits.has(key)) throw new Error(key + " is registered more than once");
   state.inlineUnits.set(key, hook({ name: key, description: "Implements " + kind, run }));
   state.bindings.set(key, { kind, name });
@@ -528,50 +533,4 @@ export function configureApp(options) {
       Object.defineProperty(target, name, { value: key === "crons" ? { ...item, name } : item, enumerable: true });
     }
   }
-}
-
-
-const factoryTargets = Object.freeze({
-  "session_store": "sessionStore",
-  "asset_store": "assetStore",
-  "credential_provider": "credentialProvider",
-  "http_routes": "httpRoute",
-  "output_policy": "outputPolicy",
-  "telemetry_exporter": "spanExporter",
-  "resource": "resource",
-  "custom_store": "customStore",
-  "memory_store": "memoryStore",
-  "durability_store": "durabilityStore",
-  "durability_codec": "durabilityCodec",
-  "skill_source": "skillSource"
-});
-
-/** Queue an ordered factory for the explicit application setup phase. */
-export function registerFactory(phase, factory, { name = "default", order = 0 } = {}) {
-  // Reject invalid phases before any resource is created.
-  if (!Object.hasOwn(factoryTargets, phase) || typeof factory !== "function") throw new TypeError("invalid factory " + phase);
-  const entries = state.factories.get(phase) ?? [];
-  entries.push({ name, order, factory });
-  state.factories.set(phase, entries);
-}
-
-/** Apply one phase in stable priority and registration order. */
-export function runFactoryPhase(phase) {
-  // Unknown phases must fail even when no callbacks are registered.
-  if (!Object.hasOwn(factoryTargets, phase)) throw new TypeError("invalid factory " + phase);
-  const results = [];
-  const entries = [...(state.factories.get(phase) ?? [])].sort((a, b) => a.order - b.order);
-  for (const { name, factory } of entries) {
-    const value = factory();
-    // Policies are declarative while the other phases produce live service handlers.
-    if (phase === "output_policy") configureApp({ runtime: { outputPolicy: value } });
-    else registerProvider(factoryTargets[phase], name, value);
-    results.push(value);
-  }
-  return results;
-}
-
-/** Apply all factory phases in Go registry order. */
-export function runAllFactoryPhases() {
-  for (const phase of Object.keys(factoryTargets)) runFactoryPhase(phase);
 }

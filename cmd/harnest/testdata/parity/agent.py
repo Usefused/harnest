@@ -1,6 +1,7 @@
-"""Defines the Python version of the portable runtime fixture."""
+"""Defines the Python version of the portable runtime fixture using the unified lifecycle.* API."""
 
-from harnest.sdk import tool, Agent, Model, configure_app, every_turns, sample_runs, register_provider, register_memory, register_evals_improvement
+from harnest.sdk import tool, Agent, Model, configure_app, every_turns, sample_runs, lifecycle
+
 
 @tool
 async def probe(ctx) -> str:
@@ -52,86 +53,6 @@ def judge(ctx, run):
     return {"scores": {"ok": 1}}
 
 
-async def provider(ctx, req):
-    """Respond deterministically to each service reached by the fixture."""
-    record(req["operation"])
-    data = req["input"] or {}
-    # Keep the final answer dependent on the entire request pipeline.
-    match req["operation"]:
-        # Resource initialization must be visible to providers in the same app.
-        case "resource.start":
-            resources.add(req["name"])
-            return None
-        case "resource.close":
-            resources.discard(req["name"])
-            return None
-        # Exercise the same private callbacks on both transports.
-        case "eval.score":
-            return {"passed": 1}
-        case "token.scope":
-            return {"max_model_calls": 3}
-        case "approval.request":
-            return {"approved": True}
-        case "client_tool.request":
-            return {"output": "done"}
-        case "resource.get":
-            return {"ready": "state" in resources}
-        case "model.before":
-            data["prepared"] = True
-        case "model.stream":
-            # A child does not load its parent’s memory.
-            if data.get("model_id") == "child":
-                record("child.stream")
-                return {"text": "child"}
-            # Require both the memory and model lifecycle callbacks.
-            assert "state" in resources, "missing app resource"
-            assert data["prepared"] and "remember-ada" in str(data["messages"])
-            # Request the tool only on the first inference.
-            if "probed" not in resources:
-                resources.add("probed")
-                calls = [{"id": "p", "name": "probe", "arguments": {}}]
-                # Bundle fixtures additionally supply a governed Python framework unit.
-                if "governed" in str(data.get("tools")):
-                    calls.append({"id": "g", "name": "governed", "arguments": {"prompt": "check"}})
-                return {"tool_calls": calls}
-            await ctx.model_delta("answer")
-            return {"text": "answer"}
-        case "model.after":
-            return {"text": "answer!"}
-        case "token.count":
-            return {"tokens": 5}
-        case "token.select":
-            return data.get("tools")
-        case "store.durability.encode":
-            return {"data": "b2s="}
-        case "store.durability.decode":
-            return {"value": {"codec": data["data"]}}
-        case "store.session.put":
-            sessions[data["session"]["id"]] = data["session"]
-            return None
-        case "store.session.get":
-            return {"session": sessions.get(data["session_id"])}
-        case "store.memory.get":
-            return {"value": "note", "found": True}
-        case "store.asset.get":
-            return {"asset": {"id": "asset"}}
-        case "sandbox.run":
-            return {"status": "ok", "stdout": "box"}
-        case "skill.resource":
-            return {"content": "note"}
-        case "skill.list":
-            return {"items": [{"id": "sample", "name": "sample", "description": "Example"}]}
-        case "store.durability.acquire_lease":
-            return {"acquired": True}
-        case "store.custom":
-            return {"result": data["method"]}
-        case "credential.resolve":
-            return {"credential": "fixture"}
-        case "http.request":
-            return {"status": 201, "body": "b2s="}
-    return data
-
-
 configure_app(crons={"reminder": {"dynamic": True, "agent_turn": True, "agent_managed": True, "max_retries": 0}}, runtime={
     "auth": {"mode": "header", "headerName": "X-User"},
     "decisions": {"safe": {"kind": "predicate", "prompt": "Safe?"}},
@@ -139,32 +60,103 @@ configure_app(crons={"reminder": {"dynamic": True, "agent_turn": True, "agent_ma
     "output_policy": {"thinking": False},
     "feedback_config": {"enabled": False, "ttl_seconds": 25},
 })
-register_memory(
+lifecycle.memory(
     capture={"notes": "Notes"}, when=every_turns(1),
     load=lambda _, q: "remember-" + q["user_id"],
     extract=lambda _, data: {"fields": {"notes": "fixture"}},
     save=lambda _, snapshot: record("memory.save"),
 )
-register_evals_improvement(select=sample_runs(1), judge=judge)
-register_provider("modelProvider", "local", provider)
-register_provider("modelLifecycle", "default", provider)
-register_provider("sessionStore", "default", provider)
-register_provider("assetStore", "default", provider)
-register_provider("memoryStore", "default", provider)
-register_provider("durabilityStore", "default", provider)
-register_provider("durabilityCodec", "default", provider)
-register_provider("customStore", "records", provider)
-register_provider("credentialProvider", "default", provider)
-register_provider("skillSource", "library", provider)
-register_provider("spanExporter", "default", provider)
-register_provider("sandboxProvider", "box", provider)
-register_provider("httpRoute", "/fixture", provider)
-register_provider("onlineEvaluator", "default", provider)
-register_provider("evalExporter", "default", provider)
-register_provider("interaction", "default", provider)
-register_provider("tokenScope", "review", provider)
-register_provider("resource", "state", provider)
-register_provider("tokenCounter", "review", provider)
-register_provider("tokenObserver", "review", provider)
-register_provider("toolSelector", "review", provider)
-register_provider("requestTransform", "review", provider)
+lifecycle.evals_improvement(select=sample_runs(1), judge=judge)
+
+
+@lifecycle.model_provider("local")
+async def stream_local(ctx, data):
+    """Stream deterministic fixture responses once resource and lifecycle preconditions hold."""
+    record("model.stream")
+    # A child does not load its parent’s memory.
+    if data.get("model_id") == "child":
+        record("child.stream")
+        return {"text": "child"}
+    # Require both the memory and model lifecycle callbacks.
+    assert "state" in resources, "missing app resource"
+    assert data["prepared"] and "remember-ada" in str(data["messages"])
+    # Request the tool only on the first inference.
+    if "probed" not in resources:
+        resources.add("probed")
+        calls = [{"id": "p", "name": "probe", "arguments": {}}]
+        # Bundle fixtures additionally supply a governed Python framework unit.
+        if "governed" in str(data.get("tools")):
+            calls.append({"id": "g", "name": "governed", "arguments": {"prompt": "check"}})
+        return {"tool_calls": calls}
+    await ctx.model_delta("answer")
+    return {"text": "answer"}
+
+
+def _before_model(data):
+    """Mark outgoing requests so stream_local can verify model_lifecycle ran."""
+    record("model.before")
+    data["prepared"] = True
+    return data
+
+
+def _after_model(_res):
+    """Rewrite final response text deterministically."""
+    record("model.after")
+    return {"text": "answer!"}
+
+
+lifecycle.model_lifecycle(
+    before=_before_model,
+    after=_after_model,
+    on_error=lambda: record("model.error"),
+    close=lambda: record("model.close"),
+)
+
+
+def _put_session(req):
+    """Persist session record for read-after-write verification."""
+    record("store.session.put")
+    sessions[req["session"]["id"]] = req["session"]
+
+
+def _get_session(req):
+    """Fetch persisted session record by ID."""
+    record("store.session.get")
+    return sessions.get(req["session_id"])
+
+
+lifecycle.session_store(put=_put_session, get=_get_session)
+lifecycle.asset_store(get=lambda _req: (record("store.asset.get"), {"id": "asset"})[1])
+lifecycle.memory_store(get=lambda _req: (record("store.memory.get"), {"value": "note", "found": True})[1])
+lifecycle.durability_store(acquire_lease=lambda _req: (record("store.durability.acquire_lease"), True)[1])
+lifecycle.durability_codec(
+    encode=lambda _req: (record("store.durability.encode"), "b2s=")[1],
+    decode=lambda req: (record("store.durability.decode"), {"codec": req["data"]})[1],
+)
+lifecycle.custom_store("records", lambda req: (record("store.custom"), req["method"])[1])
+lifecycle.credentials(lambda _req: (record("credential.resolve"), "fixture")[1])
+lifecycle.skill_source(
+    "library",
+    list=lambda _req: (record("skill.list"), {"items": [{"id": "sample", "name": "sample", "description": "Example"}]})[1],
+    resource=lambda _req: (record("skill.resource"), {"content": "note"})[1],
+)
+lifecycle.telemetry(export=lambda _b: record("telemetry.export"), shutdown=lambda: record("telemetry.shutdown"))
+lifecycle.sandbox_provider("box", lambda _req: (record("sandbox.run"), {"status": "ok", "stdout": "box"})[1])
+lifecycle.http_route("/fixture", lambda _req: (record("http.request"), {"status": 201, "body": "b2s="})[1])
+lifecycle.online_evaluator(lambda _lease: (record("eval.score"), {"passed": 1})[1])
+lifecycle.eval_exporter(lambda _ev: record("eval.export"))
+lifecycle.interaction(
+    approve=lambda _req: (record("approval.request"), {"approved": True})[1],
+    client_tool=lambda _req: (record("client_tool.request"), {"output": "done"})[1],
+)
+lifecycle.token_scope("review", lambda _req: (record("token.scope"), {"max_model_calls": 3})[1])
+lifecycle.resource(
+    "state",
+    start=lambda: (record("resource.start"), resources.add("state")),
+    close=lambda: (record("resource.close"), resources.discard("state")),
+    get=lambda: (record("resource.get"), {"ready": "state" in resources})[1],
+)
+lifecycle.token_counter("review", lambda _req: (record("token.count"), {"tokens": 5})[1])
+lifecycle.token_observer("review", lambda _rep: record("token.observe"))
+lifecycle.tool_selector("review", lambda req: (record("token.select"), req.get("tools"))[1])
+lifecycle.request_transform("review", lambda req: (record("token.transform"), req)[1])

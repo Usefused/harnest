@@ -28,7 +28,7 @@ import (
 )
 
 func init() {
-	harnest.RegisterEvalsImprovement(harnest.EvalsImprovementConfig{
+	harnest.Lifecycle.EvalsImprovement(harnest.EvalsImprovementConfig{
 		Select:    harnest.SampleRuns(1.0),
 		PassScore: 0.9,
 		// Test cases must not use up the limit of live runs.
@@ -55,7 +55,7 @@ func Score(source, answer, expected string) (float64, string) {
 	},
 	"python": {
 		"lifecycle/evals_improvement.py": `from company_evals import score
-from harnest.sdk import register_evals_improvement, sample_runs
+from harnest.sdk import lifecycle, sample_runs
 
 
 def judge(run):
@@ -63,7 +63,7 @@ def judge(run):
     return {"scores": {"house_style": value}, "reasons": {"house_style": reason}}
 
 
-register_evals_improvement(select=sample_runs(1.0), pass_score=0.9, daily_limit=1, version="house-7", judge=judge)
+lifecycle.evals_improvement(select=sample_runs(1.0), pass_score=0.9, daily_limit=1, version="house-7", judge=judge)
 `,
 		"company_evals.py": `"""This team's evaluation package."""
 
@@ -76,10 +76,10 @@ def score(source, answer, expected):
 `,
 	},
 	"ts": {
-		"lifecycle/evals_improvement.ts": `import { registerEvalsImprovement, sampleRuns } from "@harnest/sdk";
+		"lifecycle/evals_improvement.ts": `import { lifecycle, sampleRuns } from "@harnest/sdk";
 import { score } from "../company/evals.js";
 
-registerEvalsImprovement({
+lifecycle.evalsImprovement({
   select: sampleRuns(1.0),
   passScore: 0.9,
   dailyLimit: 1,
@@ -140,22 +140,22 @@ import (
 )
 
 func init() {
-	harnest.RegisterEvalsImprovement(harnest.EvalsImprovementConfig{
+	harnest.Lifecycle.EvalsImprovement(harnest.EvalsImprovementConfig{
 		Judge: func(_ context.Context, run harnest.RunToJudge) (harnest.Judgement, error) {
 			return harnest.Judgement{Scores: map[string]float64{"house_style": lib.ScoreHouseStyle(run.Expected, run.Answer)}}, nil
 		},
 	})
 }
 `,
-	"python": `from harnest.sdk import register_evals_improvement
+	"python": `from harnest.sdk import lifecycle
 from lib.house_style import score_house_style
 
-register_evals_improvement(judge=lambda run: {"scores": {"house_style": score_house_style(run["expected"], run["answer"])}})
+lifecycle.evals_improvement(judge=lambda run: {"scores": {"house_style": score_house_style(run["expected"], run["answer"])}})
 `,
-	"ts": `import { registerEvalsImprovement } from "@harnest/sdk";
+	"ts": `import { lifecycle } from "@harnest/sdk";
 import { scoreHouseStyle } from "../lib/house_style";
 
-registerEvalsImprovement({
+lifecycle.evalsImprovement({
   judge: (_ctx, run) => ({ scores: { house_style: scoreHouseStyle(run.expected, run.answer) } }),
 });
 `,

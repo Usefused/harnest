@@ -3,10 +3,10 @@
 Both have their own address and key, so nothing is sent to your agent's model by accident.
 """
 
-from harnest.sdk import Model, register_decision_model, register_small_model
+from harnest.sdk import Model, lifecycle
 
 # Finds what to remember, and writes summaries and skill drafts. A small, cheap model is enough.
-register_small_model(
+lifecycle.small_model(
     Model(
         "small",
         provider="openai_compatible",
@@ -18,7 +18,7 @@ register_small_model(
 )
 
 # Answers yes/no and choice questions about finished runs.
-register_decision_model(
+lifecycle.decision_model(
     Model(
         "decision",
         provider="openai_compatible",

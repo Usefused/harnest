@@ -83,12 +83,12 @@ save_proposal = _builtin("skills_improvement.on_proposal", "save_proposal", one_
 release_skill = _builtin("skills_improvement.on_proposal", "release_skill", one_of_many=True)
 
 
-def register_small_model(model: Model) -> None:
+def _register_small_model(model: Model) -> None:
     """Connect the model that finds what to remember, and writes summaries and skill drafts."""
     _register_role("small", model)
 
 
-def register_decision_model(model: Model) -> None:
+def _register_decision_model(model: Model) -> None:
     """Connect the model that answers yes/no and choice questions about finished runs."""
     _register_role("decision", model)
 
@@ -104,7 +104,7 @@ def _register_role(role: str, model: Model) -> None:
     roles[role] = model
 
 
-def register_memory(
+def _register_memory(
     *,
     capture: Mapping[str, str] | None = None,
     idle_minutes: float | None = None,
@@ -135,7 +135,7 @@ def register_memory(
     )
 
 
-def register_compaction(
+def _register_compaction(
     *, keep_messages: int | None = None, when: Step | None = None, summarize: Step | None = None
 ) -> None:
     """Shorten long conversations with a saved summary. The full conversation stays stored."""
@@ -146,7 +146,7 @@ def register_compaction(
     )
 
 
-def register_evals_improvement(
+def _register_evals_improvement(
     *,
     checks: Mapping[str, str] | None = None,
     pass_score: float | None = None,
@@ -172,7 +172,7 @@ def register_evals_improvement(
     )
 
 
-def register_skills_improvement(
+def _register_skills_improvement(
     *,
     capture: Step | None = None,
     decide: Step | None = None,

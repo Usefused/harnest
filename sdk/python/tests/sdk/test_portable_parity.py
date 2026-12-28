@@ -1,10 +1,10 @@
-"""Checks the portable resource factories, judge policies and asset callback arguments."""
+"""Checks typed lifecycle resources, output policy, judge policies and asset callback arguments."""
 
 import unittest
 from datetime import datetime, timezone
 from harnest.sdk import (
     Agent, Model, BoundJudge, DailyBudget, ThresholdPolicy, ChoicePolicy,
-    register_factory, run_all_factory_phases, predicate, reset_app_registry,
+    lifecycle, predicate, reset_app_registry,
 )
 from harnest.sdk import AssetsProxy, build_app_description
 
@@ -21,24 +21,15 @@ class PortableParity(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("modelEnv", custom)
         self.assertNotIn("baseUrlEnv", custom)
 
-    def test_factories(self):
-        """Check stable priorities, IR providers and declarative output settings."""
+    def test_typed_resources_and_output_policy(self):
+        """Check typed lifecycle resources and declarative output settings reach portable IR."""
         reset_app_registry()
         self.addCleanup(reset_app_registry)
         root = Agent("root", instructions="ok", model=Model(provider="fake", model="fixture"))
-        log = []
-
-        def factory(order):
-            """Build the callback after recording execution order."""
-            log.append(order)
-            return lambda *_: None
-
-        for priority in (2, 1):
-            register_factory("resource", lambda n=priority: factory(n), name=f"handle{priority}", order=priority)
-        register_factory("output_policy", lambda: {"thinking": False})
-        run_all_factory_phases()
+        lifecycle.resource("handle1", start=lambda: None, get=lambda: {"id": 1})
+        lifecycle.resource("handle2", start=lambda: None, get=lambda: {"id": 2})
+        lifecycle.output_policy({"thinking": False})
         runtime = build_app_description(root)["runtime"]
-        self.assertEqual(log, [1, 2])
         self.assertEqual(len(runtime["bindings"]), 2)
         self.assertIs(runtime["outputPolicy"]["thinking"], False)
 

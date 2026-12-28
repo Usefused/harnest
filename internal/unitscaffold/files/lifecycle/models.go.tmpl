@@ -6,7 +6,7 @@ import "github.com/usefused/harnest/sdk/go/harnest"
 
 func init() {
 	// Finds what to remember, and writes summaries and skill drafts. A small, cheap model is enough.
-	harnest.RegisterSmallModel(harnest.NewModel(harnest.ModelConfig{
+	harnest.Lifecycle.SmallModel(harnest.NewModel(harnest.ModelConfig{
 		ID:         "small",
 		Provider:   "openai_compatible",
 		ModelEnv:   "SMALL_MODEL",
@@ -16,7 +16,7 @@ func init() {
 	}))
 
 	// Answers yes/no and choice questions about finished runs.
-	harnest.RegisterDecisionModel(harnest.NewModel(harnest.ModelConfig{
+	harnest.Lifecycle.DecisionModel(harnest.NewModel(harnest.ModelConfig{
 		ID:         "decision",
 		Provider:   "openai_compatible",
 		ModelEnv:   "DECISION_MODEL",

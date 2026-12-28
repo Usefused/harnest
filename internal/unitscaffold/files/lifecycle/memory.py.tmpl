@@ -3,7 +3,7 @@
 Idle until you connect save or load. Delete this file to turn it off.
 """
 
-from harnest.sdk import every_turns, extract_memory, register_memory
+from harnest.sdk import every_turns, extract_memory, lifecycle
 
 # Output: receives what was found. Write by its id, because a retry sends the same snapshot again.
 # async def save(ctx, snapshot):
@@ -13,7 +13,7 @@ from harnest.sdk import every_turns, extract_memory, register_memory
 # async def load(ctx, query):
 #     return await db.memories_of(query["user_id"])
 
-register_memory(
+lifecycle.memory(
     # What should become a memory, in your own words. The small model looks for nothing else.
     capture={
         # "preferences": "Lasting preferences the user stated",

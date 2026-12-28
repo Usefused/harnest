@@ -15,7 +15,7 @@ package lifecycle
 {{- end}}
 
 func init() {
-	harnest.RegisterSkillsImprovement(harnest.SkillsImprovementConfig{
+	harnest.Lifecycle.SkillsImprovement(harnest.SkillsImprovementConfig{
 {{- if eq .Scope "user"}}
 		// Skills are separate for each signed-in user. ScopeAgent shares them with everyone.
 		Scope: harnest.ScopeUser,

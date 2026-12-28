@@ -11,12 +11,7 @@ from harnest.sdk import (
     build_app_description,
     every_turns,
     extract_memory,
-    register_compaction,
-    register_decision_model,
-    register_evals_improvement,
-    register_memory,
-    register_skills_improvement,
-    register_small_model,
+    lifecycle,
     reset_app_registry,
     same_tool_sequence,
     sample_runs,
@@ -43,7 +38,7 @@ class FeatureRegistrationTests(unittest.TestCase):
 
     def test_named_and_omitted_builtins_are_the_same(self) -> None:
         """Naming Harnest's step must not create a unit."""
-        register_memory(when=every_turns(10), extract=extract_memory)
+        lifecycle.memory(when=every_turns(10), extract=extract_memory)
         want = {
             "when": {"builtin": "every_turns", "with": {"turns": 10}},
             "extract": {"builtin": "extract_memory"},
@@ -61,10 +56,10 @@ class FeatureRegistrationTests(unittest.TestCase):
         def on_result(result):
             """Report scores."""
 
-        register_memory(capture={"decisions": "Choices"}, idle_minutes=5, save=save)
-        register_evals_improvement(checks={"polite": "Was it polite?"}, select=sample_runs(1), on_result=on_result)
-        register_compaction(keep_messages=6)
-        register_skills_improvement(decide=same_tool_sequence(3), capture="capture_refunds")
+        lifecycle.memory(capture={"decisions": "Choices"}, idle_minutes=5, save=save)
+        lifecycle.evals_improvement(checks={"polite": "Was it polite?"}, select=sample_runs(1), on_result=on_result)
+        lifecycle.compaction(keep_messages=6)
+        lifecycle.skills_improvement(decide=same_tool_sequence(3), capture="capture_refunds")
         features = self.features()
         self.assertEqual(features["memory"]["steps"]["save"], {"unit": "memory_save"})
         self.assertEqual(features["memory"]["settings"], {"capture": {"decisions": "Choices"}, "idleMinutes": 5})
@@ -81,7 +76,7 @@ class FeatureRegistrationTests(unittest.TestCase):
 
     def test_an_empty_capture_is_left_out(self) -> None:
         """The generated file lists nothing until the project says what a memory is."""
-        register_memory(capture={}, load="crm_notes")
+        lifecycle.memory(capture={}, load="crm_notes")
         memory = self.features()["memory"]
         self.assertNotIn("settings", memory)
         self.assertEqual(memory["steps"]["load"], {"unit": "crm_notes"})
@@ -91,14 +86,14 @@ class FeatureRegistrationTests(unittest.TestCase):
         """The default must compile to the same document as leaving it out."""
         for scope, settings in (("agent", None), ("user", {"scope": "user"})):
             reset_app_registry()
-            register_skills_improvement(scope=scope)
+            lifecycle.skills_improvement(scope=scope)
             self.assertEqual(self.features()["skills_improvement"].get("settings"), settings)
 
     def test_a_feature_cannot_be_registered_twice(self) -> None:
         """The second file would silently win."""
-        register_memory()
+        lifecycle.memory()
         with self.assertRaisesRegex(ValueError, "more than once"):
-            register_memory()
+            lifecycle.memory()
 
     def test_a_wrapped_step_asks_the_host(self) -> None:
         """Harnest's version runs in the runtime with the data that the wrapper passes."""
@@ -138,8 +133,8 @@ class ModelConnectionTests(unittest.TestCase):
 
     def test_background_models_get_no_agent_defaults(self) -> None:
         """A forgotten key must stay missing instead of becoming OPENAI_API_KEY."""
-        register_small_model(Model("small", model_env="SMALL_MODEL", base_url_env="SMALL_MODEL_BASE_URL"))
-        register_decision_model(Model("decision", model="d-1", api_style="jev", api_key_env="DECISION_MODEL_API_KEY"))
+        lifecycle.small_model(Model("small", model_env="SMALL_MODEL", base_url_env="SMALL_MODEL_BASE_URL"))
+        lifecycle.decision_model(Model("decision", model="d-1", api_style="jev", api_key_env="DECISION_MODEL_API_KEY"))
         desc = build_app_description()
         self.assertEqual(desc["runtime"]["modelRoles"], {"small": "small", "decision": "decision"})
         self.assertEqual(desc["models"]["small"], {
@@ -151,7 +146,7 @@ class ModelConnectionTests(unittest.TestCase):
     def test_background_model_needs_a_name(self) -> None:
         """Without a name there is nothing to connect, and the agent's model is not a fallback."""
         with self.assertRaisesRegex(ValueError, "model or model_env"):
-            register_small_model(Model("small"))
+            lifecycle.small_model(Model("small"))
 
     def test_connection_settings_use_ir_names(self) -> None:
         """Headers, certificates and sampling settings must reach the runtime."""

@@ -8,13 +8,9 @@ import {
   buildNodeAppWorker,
   everyTurns,
   extractMemory,
+  lifecycle,
   model,
   recordScores,
-  registerDecisionModel,
-  registerEvalsImprovement,
-  registerMemory,
-  registerSkillsImprovement,
-  registerSmallModel,
   resetAppRegistry,
   sampleRuns,
 } from "../index.js";
@@ -23,7 +19,7 @@ import { RUN_STEP } from "../protocol.js";
 beforeEach(resetAppRegistry);
 
 test("named and omitted builtins compile to the same steps", () => {
-  registerMemory({ when: everyTurns(10), extract: extractMemory });
+  lifecycle.memory({ when: everyTurns(10), extract: extractMemory });
   const { units, appDescription } = buildNodeAppWorker([]);
   assert.deepEqual(units, []);
   assert.deepEqual(appDescription().runtime.features, {
@@ -38,8 +34,8 @@ test("named and omitted builtins compile to the same steps", () => {
 });
 
 test("replaced steps become units named after the step", () => {
-  registerMemory({ capture: { decisions: "Choices" }, save: async () => {} });
-  registerEvalsImprovement({ select: sampleRuns(1), onResult: () => {} });
+  lifecycle.memory({ capture: { decisions: "Choices" }, save: async () => {} });
+  lifecycle.evalsImprovement({ select: sampleRuns(1), onResult: () => {} });
   const { units, appDescription } = buildNodeAppWorker([]);
   const { features } = appDescription().runtime;
   assert.deepEqual(features.memory.steps.save, { unit: "memory_save" });
@@ -52,7 +48,7 @@ test("replaced steps become units named after the step", () => {
 });
 
 test("an empty capture is left out", () => {
-  registerMemory({ capture: {}, load: "crm_notes" });
+  lifecycle.memory({ capture: {}, load: "crm_notes" });
   const { memory } = buildNodeAppWorker([]).appDescription().runtime.features;
   assert.equal(memory.settings, undefined);
   assert.deepEqual(memory.steps.load, { unit: "crm_notes" });
@@ -62,14 +58,14 @@ test("an empty capture is left out", () => {
 test("only a scope that differs from the default is written", () => {
   for (const [scope, settings] of [["agent", undefined], ["user", { scope: "user" }]]) {
     resetAppRegistry();
-    registerSkillsImprovement({ scope });
+    lifecycle.skillsImprovement({ scope });
     assert.deepEqual(buildNodeAppWorker([]).appDescription().runtime.features.skills_improvement.settings, settings);
   }
 });
 
 test("a feature cannot be registered twice", () => {
-  registerMemory();
-  assert.throws(() => registerMemory(), /more than once/);
+  lifecycle.memory();
+  assert.throws(() => lifecycle.memory(), /more than once/);
 });
 
 test("a wrapped step asks the host with its options", async () => {
@@ -85,8 +81,8 @@ test("a wrapped step asks the host with its options", async () => {
 });
 
 test("background models get no agent defaults", () => {
-  registerSmallModel(model({ name: "small", modelEnv: "SMALL_MODEL", baseUrlEnv: "SMALL_MODEL_BASE_URL" }));
-  registerDecisionModel(model({ name: "decision", model: "d-1", apiStyle: "jev" }));
+  lifecycle.smallModel(model({ name: "small", modelEnv: "SMALL_MODEL", baseUrlEnv: "SMALL_MODEL_BASE_URL" }));
+  lifecycle.decisionModel(model({ name: "decision", model: "d-1", apiStyle: "jev" }));
   const { models, runtime } = buildAppDescription();
   assert.deepEqual(runtime.modelRoles, { small: "small", decision: "decision" });
   assert.deepEqual(models.small, {
@@ -98,7 +94,7 @@ test("background models get no agent defaults", () => {
   });
   assert.equal(models.decision.apiKeyEnv, undefined);
   resetAppRegistry();
-  assert.throws(() => registerSmallModel(model({ name: "small" })), /model or modelEnv/);
+  assert.throws(() => lifecycle.smallModel(model({ name: "small" })), /model or modelEnv/);
 });
 
 test("connection settings and MCP servers use the IR's names", () => {

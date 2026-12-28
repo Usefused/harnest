@@ -13,27 +13,26 @@ type IRBindingSpec struct {
 	Name string `json:"name"`
 }
 
-// ProviderRequest carries the operation and arguments shared by all SDKs.
-type ProviderRequest struct {
+// providerRequest carries the internal wire operation and arguments shared by all SDKs.
+type providerRequest struct {
 	Name      string         `json:"name"`
 	Operation string         `json:"operation"`
 	Input     map[string]any `json:"input"`
 }
 
-// RegisterProvider attaches an application service to the default registry.
-func RegisterProvider(kind, name string, run func(*Ctx, ProviderRequest) (any, error)) {
-	DefaultRegistry().RegisterProvider(kind, name, run)
-}
-
-// RegisterProvider keeps callbacks local to this application and emits only their unit references.
-func (r *Registry) RegisterProvider(kind, name string, run func(*Ctx, ProviderRequest) (any, error)) {
+// bindProvider keeps typed provider callbacks local to this application and emits only their unit references.
+func (r *Registry) bindProvider(kind, name string, run func(*Ctx, providerRequest) (any, error)) {
+	// Guard against nil registries.
+	if r == nil {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.registerProviderLocked(kind, name, run)
 }
 
 // registerProviderLocked installs a callback while the caller holds the registry lock.
-func (r *Registry) registerProviderLocked(kind, name string, run func(*Ctx, ProviderRequest) (any, error)) {
+func (r *Registry) registerProviderLocked(kind, name string, run func(*Ctx, providerRequest) (any, error)) {
 	key := fmt.Sprintf("provider_%s_%x", kind, name)
 	// The registry reports errors before emitting a partial application manifest.
 	if strings.TrimSpace(name) == "" || run == nil || r.hookUnits[key] != nil {
@@ -88,7 +87,7 @@ func (r *Registry) bindTokenCallbacks(name string, p *TokenPolicy) {
 }
 
 // invokeCallback reconstructs typed Go arguments at the same protocol boundary as other workers.
-func (p *TokenPolicy) invokeCallback(ctx *Ctx, req ProviderRequest) (any, error) {
+func (p *TokenPolicy) invokeCallback(ctx *Ctx, req providerRequest) (any, error) {
 	data, err := json.Marshal(req.Input)
 	// Reject a non-JSON payload before applying policy.
 	if err != nil {

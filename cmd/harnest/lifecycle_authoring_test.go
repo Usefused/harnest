@@ -79,8 +79,8 @@ func TestLifecycleRuntimeSettingsReachIR(t *testing.T) {
 import "github.com/usefused/harnest/sdk/go/harnest"
 
 func init() {
-	harnest.RegisterSkillsImprovement(harnest.SkillsImprovementConfig{Decide: harnest.SameToolSequence(4)})
-	harnest.RegisterServerConfig(harnest.ServerConfig{A2A: true, MaxConcurrentRequests: 7})
+	harnest.Lifecycle.SkillsImprovement(harnest.SkillsImprovementConfig{Decide: harnest.SameToolSequence(4)})
+	harnest.Lifecycle.ServerConfig(harnest.ServerConfig{A2A: true, MaxConcurrentRequests: 7})
 }
 `
 	for _, flags := range [][]string{{"--minimal"}, {"--lang", "go", "--minimal"}} {

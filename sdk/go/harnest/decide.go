@@ -12,7 +12,7 @@ import (
 // Decide asks the decision model questions about input, all in one call. Build them with Predicate, Choice and Score.
 // Each answer has the name of its question. Your code decides what to do with it.
 //
-// It works with the context of every hook and tool, and needs only the model that RegisterDecisionModel connects. The
+// It works with the context of every hook and tool, and needs only the model that Lifecycle.DecisionModel connects. The
 // model treats input as data, so put text from users there and not into a question.
 func Decide(ctx context.Context, input any, questions ...DecisionRequest) (map[string]DecisionResult, error) {
 	// No questions still send a list.

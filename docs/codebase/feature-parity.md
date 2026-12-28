@@ -4,7 +4,7 @@ Harnest is built and maintained by [Fused](https://usefused.com). This matrix fo
 
 All six paths use the same Go Loop. Embedded apps can opt into the full runtime HTTP server. Live Go, Python and TypeScript roots can use the same providers and unit operations. Hosts can also open a trusted compiled bundle to use its packaged extensions and mixed-language units.
 
-[Agent Loop](#agent-loop) · [Agent Harness](#agent-harness) · [Lifecycle steps](#lifecycle-steps) · [Providers](#application-providers) · [Unit calls](#unit-host-operations) · [Hooks and factories](#hooks-and-factories) · [Verification](#verification)
+[Agent Loop](#agent-loop) · [Agent Harness](#agent-harness) · [Lifecycle steps](#lifecycle-steps) · [Providers](#application-providers) · [Unit calls](#unit-host-operations) · [Lifecycle hooks](#lifecycle-hooks) · [Verification](#verification)
 
 ## Reading the matrix
 
@@ -172,7 +172,7 @@ The [Go agent](../../internal/goruntime/loop/agent.go) executes turns for every 
 | Embedding | Full | Full | Full | Full | Full | Full | All three SDKs can host live roots and launch compiled directories via [bundle loading](../../internal/embeddedapp/project.go). |
 | Framework governance | Full | Full | Full | Full | Full | Full | `govern()` adds a pack to ADK and LangGraph objects in Python. All roots can do the same inside a Python unit. Embedded Go and TS need a compiled bundle with that unit. Supply the framework, Python and the company CLI. |
 | Lifecycle hooks | Full | Full | Full | Full | Full | Full | Invocation, model, tool and MCP phases run in the Loop. HTTP, session, feedback and evaluation phases run through served requests. |
-| Resource factories | Full | Full | Full | Full | Full | Full | All three SDKs can run the 12 ordered setup phases. Portable factories return live callbacks or an output policy. |
+| Typed lifecycle providers | Full | Full | Full | Full | Full | Full | All three SDKs expose the 22 typed providers, 6 lifecycle features, and output policy directly on `lifecycle` (`harnest.Lifecycle` in Go). |
 | Extensions and plugins | Full | Full | Full | Partial | Partial | Partial | Live apps declare extensions. Compiled bundles preserve merged plugin contributions. Discovery and installation require project tooling. |
 | Packs | Full | Full | Full | Partial | Partial | Partial | Embedded hosts can open a compiled agent that was made from a pack. Building the company CLI, and creating and upgrading agents with it, use project tools. |
 
@@ -237,7 +237,7 @@ The [22 IR binding kinds](../../internal/agentir/bindings.go) describe services 
 | `httpRoute`, `interaction`, `tokenScope` | Full | Full | Full | Full | Full | Full |
 | `onlineEvaluator`, `evalExporter` | Full | Full | Full | Full | Full | Full |
 
-[Go registration](../../sdk/go/harnest/bindings.go) · [Python registration](../../sdk/python/harnest/sdk/app.py) · [TS registration](../../sdk/node/app.js) · [Binding dispatch](../../cmd/harnest-agent/goappbridge/bindings.go) · [Model and token callbacks](../../cmd/harnest-agent/goappbridge/provider_model.go)
+[Go registration](../../sdk/go/harnest/lifecycle_providers.go) · [Python registration](../../sdk/python/harnest/sdk/providers.py) · [TS registration](../../sdk/node/providers.js) · [Binding dispatch](../../cmd/harnest-agent/goappbridge/bindings.go) · [Model and token callbacks](../../cmd/harnest-agent/goappbridge/provider_model.go)
 
 ## Unit host operations
 
@@ -275,9 +275,9 @@ These [42 calls](../../sdk/protocol/PROTOCOL.md#calls-back-into-harnest) go in t
 - [Interaction providers](../../cmd/harnest-agent/goappbridge/bindings.go) answer inline calls. Without a responder the host reports a pending wait. Explicit Loop suspensions and declared client tools have their own resume paths.
 - [Embedded serving](../../internal/goruntime/embedded_server.go) starts on loopback by default and stops with the runtime. [Workspace routes](../../internal/embeddedapp/project.go) require an explicit project directory. The Python host must keep its event loop available while serving callbacks.
 
-## Hooks and factories
+## Lifecycle hooks
 
-The [27 runtime phases](../../internal/goruntime/contract/types.go) are declared in [Go](../../sdk/go/harnest/lifecycle.go), [Python](../../sdk/python/harnest/sdk/app.py) and [TS](../../sdk/node/app.js). HTTP authentication, session management, feedback and online review hooks require the [server path](../../internal/goruntime/httpserver/hooks.go).
+The [27 runtime phases](../../internal/goruntime/contract/types.go) are declared in [Go](../../sdk/go/harnest/lifecycle_namespace.go), [Python](../../sdk/python/harnest/sdk/app.py) and [TS](../../sdk/node/app.js). HTTP authentication, session management, feedback and online review hooks require the [server path](../../internal/goruntime/httpserver/hooks.go).
 
 | Names | Go C | Py C | TS C | Go E | Py E | TS E |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -291,18 +291,9 @@ The [27 runtime phases](../../internal/goruntime/contract/types.go) are declared
 | `feedback_configure`, `feedback_before`, `feedback_after`, `feedback_on_error` | Full | Full | Full | Full | Full | Full |
 | `online_eval` | Full | Full | Full | Full | Full | Full |
 
-The [12 setup phases](../../sdk/go/harnest/factory_phases.go) run explicitly. [Python](../../sdk/python/harnest/sdk/app.py) and [TS](../../sdk/node/app.js) install results through portable providers and application configuration.
-
-| Names | Go C | Py C | TS C | Go E | Py E | TS E |
-| --- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `session_store`, `asset_store`, `custom_store`, `memory_store` | Full | Full | Full | Full | Full | Full |
-| `durability_store`, `durability_codec` | Full | Full | Full | Full | Full | Full |
-| `credential_provider`, `skill_source`, `resource` | Full | Full | Full | Full | Full | Full |
-| `http_routes`, `output_policy`, `telemetry_exporter` | Full | Full | Full | Full | Full | Full |
-
 ## Verification
 
 - [SDK parity tests](../../cmd/harnest/sdk_parity_test.go) compile, serve and run the same fixture through Go, Python and TS. They check all 22 binding kinds, callbacks, streamed deltas, UI events, active leases, nested child turns, skill resources, live interactions, managed resources and loading compiled bundles. They check offline suite results and online score delivery. Live sidecar fixtures also run named and inline tasks. A [pack fixture](../../cmd/harnest/testdata/parity/governed.py) uses a real company CLI from a Python unit in each compiled project and each embedded bundle loader. The [ADK](../../sdk/python/tests/test_pack_adk.py) and [LangGraph](../../sdk/python/tests/test_pack_langgraph.py) tests run real apps with a pack.
 - [Runtime tests](../../internal/goruntime/turn_operations_test.go) check child isolation, leases, MCP allowlists, named questions and token scopes. [Evaluation tests](../../internal/goruntime/evals/worker_test.go) cover retries, storage, export and shutdown.
-- [Matrix checks](../../scripts/check_feature_parity.py) verify the feature inventory, SDK packaging for all three languages, protocol operations, providers, hooks, factory phases, ratings and totals. CI rejects differences between languages within a mode. Only the 13 rows with explicit limits may fall below Full, and their current ratings are the minimum. The slim build also checks that metadata reaches child agents without optional worker backends. The [CI workflow](../../.github/workflows/ci.yml) requires the three toolchains and checks SDK types.
+- [Matrix checks](../../scripts/check_feature_parity.py) verify the feature inventory, SDK packaging for all three languages, protocol operations, typed providers, lifecycle hooks, ratings and totals. CI rejects differences between languages within a mode. Only the 13 rows with explicit limits may fall below Full, and their current ratings are the minimum. The slim build also checks that metadata reaches child agents without optional worker backends. The [CI workflow](../../.github/workflows/ci.yml) requires the three toolchains and checks SDK types.
 - The suite uses local providers and mock services. It does not execute 600 independent end-to-end scenarios, live cloud calls or external deployments.

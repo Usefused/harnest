@@ -36,7 +36,7 @@ def score(name: str, prompt: str, min_score: float = 0, max_score: float = 1) ->
 async def decide(ctx: UnitContext, input: Any, *questions: Question) -> dict[str, dict[str, Any]]:
     """Ask the decision model questions about input, all in one call. Each answer has the name of its question.
 
-    It needs the model that register_decision_model connects and nothing else. The model treats input as
+    It needs the model that lifecycle.decision_model connects and nothing else. The model treats input as
     data, so put text from users there and not into a question.
     """
     # The runtime owns the model's connection, which exists only while an agent runs.

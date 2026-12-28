@@ -25,8 +25,8 @@ func TestSDKParityTypeScriptExtension(t *testing.T) {
 	}
 	assertFilesContain(t, source, map[string]string{"extension.yaml": "entrypoint: extension.ts", "extension.ts": "export const extension"})
 	writeE2EFile(t, filepath.Join(source, "extension.ts"), `// Register a resource to prove the entrypoint was loaded.
-import { registerProvider } from "@harnest/sdk";
-registerProvider("resource", "audit", () => null);
+import { lifecycle } from "@harnest/sdk";
+lifecycle.resource("audit", {});
 `, 0644)
 	writeE2EFile(t, filepath.Join(source, "tools", "audit_note.ts"), `// Returns a value from the installed extension.
 import { tool, s } from "@harnest/sdk";

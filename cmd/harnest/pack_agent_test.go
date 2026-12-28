@@ -177,6 +177,7 @@ func TestTeamCannotChangeTheOriginal(t *testing.T) {
 		"extensions/x/extension.yaml":      "name: x\n",
 		"tools/refund-order.py":            "",
 		"tools/price.go":                   "package tools\n\nimport h \"github.com/usefused/harnest/sdk/go/harnest\"\n\nfunc init() { h.BeforeModel(nil) }\n",
+		"tools/lifecycle_abuse.go":         "package tools\n\nimport h \"github.com/usefused/harnest/sdk/go/harnest\"\n\nfunc init() { h.Lifecycle.BeforeModel(nil) }\n",
 		"subagents/helper/_README.md":      "allowed\n",
 		"subagents/helper/instructions.md": "Help.\n",
 	} {
@@ -198,6 +199,7 @@ spec:
 		"extensions/x: only the pack",
 		"tools/refund-order.py: the pack already has tools/refund_order.go",
 		"tools/price.go:5: only the pack can call harnest.BeforeModel",
+		"tools/lifecycle_abuse.go:5: only the pack can call harnest.Lifecycle",
 		"spec.entrypoint can only be set by the pack",
 		"spec.interfaces.cli is set by the pack",
 		"spec.environment.OPENAI_MODEL is set by the pack",

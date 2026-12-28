@@ -5,14 +5,9 @@ import {
   captureWorkflow,
   choice,
   decide,
+  lifecycle,
   model,
   predicate,
-  registerCompaction,
-  registerDecisionModel,
-  registerEvalsImprovement,
-  registerMemory,
-  registerSkillsImprovement,
-  registerSmallModel,
   run,
   sameToolSequence,
   sampleRuns,
@@ -20,9 +15,9 @@ import {
   score,
 } from "../index.js";
 
-registerSmallModel(model({ name: "small", modelEnv: "SMALL_MODEL" }));
-registerDecisionModel(model({ name: "decision", modelEnv: "DECISION_MODEL" }));
-registerMemory({
+lifecycle.smallModel(model({ name: "small", modelEnv: "SMALL_MODEL" }));
+lifecycle.decisionModel(model({ name: "decision", modelEnv: "DECISION_MODEL" }));
+lifecycle.memory({
   capture: { decisions: "Choices" },
   idleMinutes: 5,
   when: (_ctx, progress) => progress.turns >= 2 && !progress.idle,
@@ -43,8 +38,8 @@ registerMemory({
   },
   load: (_ctx, query) => ({ user: query.user_id }),
 });
-registerCompaction({ summarize: (_ctx, history) => ({ summary: `${history.previous_summary} 2 more.` }) });
-registerEvalsImprovement({
+lifecycle.compaction({ summarize: (_ctx, history) => ({ summary: `${history.previous_summary} 2 more.` }) });
+lifecycle.evalsImprovement({
   checks: { resolved: "Solved?" },
   passScore: 0.7,
   dailyLimit: 100,
@@ -58,7 +53,7 @@ registerEvalsImprovement({
         : {},
   }),
 });
-registerSkillsImprovement({
+lifecycle.skillsImprovement({
   capture: (ctx, run) => (run.outcome === "succeeded" ? captureWorkflow(ctx, run) : null),
   decide: (ctx, input) => sameToolSequence(3)(ctx, input),
   draft: (_ctx, input) => ({

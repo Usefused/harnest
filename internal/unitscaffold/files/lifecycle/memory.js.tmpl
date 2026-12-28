@@ -1,8 +1,8 @@
 // Connects your own memory. You say what a memory is, and your functions store and return it. Harnest keeps nothing.
 // Idle until you connect save or load. Delete this file to turn it off.
-import { everyTurns, extractMemory, registerMemory } from "@harnest/sdk";
+import { everyTurns, extractMemory, lifecycle } from "@harnest/sdk";
 
-registerMemory({
+lifecycle.memory({
   // What should become a memory, in your own words. The small model looks for nothing else.
   capture: {
     // preferences: "Lasting preferences the user stated",

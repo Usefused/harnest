@@ -538,7 +538,7 @@ import (
 )
 
 func init() {
-	harnest.RegisterMemory(harnest.MemoryConfig{
+	harnest.Lifecycle.Memory(harnest.MemoryConfig{
 		Capture: map[string]string{"preferences": "Lasting preferences the user stated"},
 		When:    harnest.EveryTurns(TURNS),
 		Extract: EXTRACT,
@@ -606,7 +606,7 @@ func load(ctx context.Context, q harnest.MemoryQuery) (any, error) {
 import json
 import urllib.request
 
-from harnest.sdk import decide, every_turns, extract_memory, predicate, register_memory
+from harnest.sdk import decide, every_turns, extract_memory, lifecycle, predicate
 
 
 async def choose(ctx, conversation):
@@ -635,7 +635,7 @@ def load(query):
         return json.load(answer)
 
 
-register_memory(
+lifecycle.memory(
     capture={"preferences": "Lasting preferences the user stated"},
     when=every_turns(TURNS),
     extract=EXTRACT,
@@ -644,7 +644,7 @@ register_memory(
 )
 `,
 	"ts": `// Connects this team's own memory.
-import { decide, everyTurns, extractMemory, predicate, registerMemory } from "@harnest/sdk";
+import { decide, everyTurns, extractMemory, lifecycle, predicate } from "@harnest/sdk";
 
 // Lets the decision model pick from what the small model found.
 const choose = async (ctx, input) => {
@@ -659,7 +659,7 @@ const choose = async (ctx, input) => {
 // Replaces the small model.
 const extract = async () => ({ fields: { preferences: ["own extract"] } });
 
-registerMemory({
+lifecycle.memory({
   capture: { preferences: "Lasting preferences the user stated" },
   when: everyTurns(TURNS),
   extract: EXTRACT,

@@ -1144,8 +1144,7 @@ def serve_protocol(
     _serve(units, stdin=stdin, stdout=stdout, app_description=app_description)
 
 
-from .app import END, LIFECYCLE_PHASES, START, Agent, Graph, Model, build_app_description, lifecycle, reset_app_registry
-from .app import register_provider, configure_app, register_factory, run_factory_phase, run_all_factory_phases
+from .app import END, LIFECYCLE_PHASES, START, Agent, Graph, Model, build_app_description, configure_app, lifecycle, reset_app_registry
 from .decisions import BoundJudge, DailyBudget, ChoicePolicy, ThresholdPolicy, choice, decide, predicate, score
 from .portable import TokenPolicy, OutputPolicy, SkillSelection, Retry, Compaction, ProviderKind, RuntimeOptions, FeedbackConfig
 from .features import (
@@ -1157,12 +1156,6 @@ from .features import (
     judge_run,
     near_context_limit,
     record_scores,
-    register_compaction,
-    register_decision_model,
-    register_evals_improvement,
-    register_memory,
-    register_skills_improvement,
-    register_small_model,
     release_skill,
     same_tool_sequence,
     sample_runs,
@@ -1228,8 +1221,8 @@ __all__ = [
     "UnitContext",
     "UnitDefinition",
     "build_app_description",
-    "register_factory", "run_factory_phase", "run_all_factory_phases", "BoundJudge", "DailyBudget", "ChoicePolicy", "ThresholdPolicy",
-    "configure_app", "register_provider", "TokenPolicy", "OutputPolicy", "SkillSelection", "Retry", "Compaction", "ProviderKind", "RuntimeOptions", "FeedbackConfig",
+    "BoundJudge", "DailyBudget", "ChoicePolicy", "ThresholdPolicy",
+    "configure_app", "TokenPolicy", "OutputPolicy", "SkillSelection", "Retry", "Compaction", "ProviderKind", "RuntimeOptions", "FeedbackConfig",
     "cron",
     "hook",
     "lifecycle",
@@ -1254,12 +1247,6 @@ __all__ += [
     "judge_run",
     "near_context_limit",
     "record_scores",
-    "register_compaction",
-    "register_decision_model",
-    "register_evals_improvement",
-    "register_memory",
-    "register_skills_improvement",
-    "register_small_model",
     "release_skill",
     "same_tool_sequence",
     "sample_runs",

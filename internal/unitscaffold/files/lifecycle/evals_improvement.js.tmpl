@@ -1,7 +1,7 @@
 // Scores finished runs in the background. Delete this file to turn scoring off.
-import { judgeRun, recordScores, registerEvalsImprovement, sampleRuns } from "@harnest/sdk";
+import { judgeRun, lifecycle, recordScores, sampleRuns } from "@harnest/sdk";
 
-registerEvalsImprovement({
+lifecycle.evalsImprovement({
   checks: {
     resolved: "Did the agent solve what the user asked for?",
     grounded: "Is every claim in the answer backed by the conversation or a tool result?",

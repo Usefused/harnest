@@ -131,7 +131,7 @@ func TestMinimalInitCanAddThemLater(t *testing.T) {
 	if _, _, err := executeForTest(t, defaultSystem(), "add", "lifecycle", "skills_improvement", "--project", minimal); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(readProjectFile(minimal, "lifecycle/skills_improvement.py"), "register_skills_improvement") {
+	if !strings.Contains(readProjectFile(minimal, "lifecycle/skills_improvement.py"), "lifecycle.skills_improvement") {
 		t.Error("add must write the same file init does")
 	}
 }

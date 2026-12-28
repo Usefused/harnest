@@ -8,11 +8,11 @@ import {
   captureWorkflow,
   {{if .SameTools}}sameToolSequence{{else}}decideSkill{{end}},
   draftSkill,
-  registerSkillsImprovement,
+  lifecycle,
   saveProposal,
 } from "@harnest/sdk";
 
-registerSkillsImprovement({
+lifecycle.skillsImprovement({
 {{- if eq .Scope "user"}}
   // Skills are separate for each signed-in user. "agent" shares them with everyone.
 {{- else}}

@@ -98,23 +98,27 @@ var RootAgent = harnest.NewAgent(harnest.AgentConfig{
   `.ApprovalTimeout`, `.ClientToolTimeout`, `.Permission`, `.PrivateInput`,
   `.PrivateInputResponse`, `.OnResume`), `Task[In]`, `Cron`, `NewMCPServer`
   (`MCPConfig`), `NewExtension`, `RegisterExtension`.
-- **Lifecycle hooks (`lifecycle.go`):** `OnAuthenticate`, `BeforeAgent`,
-  `AfterAgent`, `OnEvent`, `OnAgentError`, `BeforeModel`, `AfterModel`,
-  `AfterModelMutator`, `OnModelError`, `BeforeTool`, `AfterTool`, `OnToolError`,
-  `BeforeMCP`, `AfterMCP`, `OnMCPError`, `HTTPScope`, `BeforeHTTP`, `AfterHTTP`,
+- **Unified lifecycle namespace (`lifecycle_namespace.go`, `lifecycle_providers.go`):**
+  `harnest.Lifecycle` (and `reg.Lifecycle()`) is the single entry point for all
+  27 phase hooks (`OnAuthenticate`, `BeforeAgent`, `AfterAgent`, `OnEvent`,
+  `OnAgentError`, `BeforeModel`, `AfterModel`, `AfterModelMutator`,
+  `OnModelError`, `BeforeTool`, `AfterTool`, `OnToolError`, `BeforeMCP`,
+  `AfterMCP`, `OnMCPError`, `HTTPScope`, `BeforeHTTP`, `AfterHTTP`,
   `OnHTTPError`, `HTTPAgentPrincipal`, `HTTPAgentRuntimePrincipal`,
   `BeforeCreateSession`, `BeforeListSessions`, `OnSessionCreated`,
-  `BeforeFeedback`, `AfterFeedback`, `OnFeedbackError`, `OnlineEval`,
-  `WithOrder`.
-- **Stores & providers (`providers.go`):** `RegisterSessionStore`,
-  `RegisterProtectedStateKeys`, `RegisterAssetStore`, `RegisterMemoryStore`,
-  `RegisterDurabilityStore`, `RegisterDurabilityCodec`, `RegisterCustomStore`,
-  `RegisterCredentialProvider`, `RegisterScopedCredentialProvider`,
-  `RegisterSkillSource`, `RegisterSandbox`, `RegisterSandboxProvider`,
-  `RegisterSmallModel`, `RegisterDecisionModel`, `Decide`, `RegisterMemory`,
-  `RegisterCompaction`, `RegisterEvalsImprovement`, `RegisterSkillsImprovement`,
-  `RegisterServerConfig`, `RegisterHTTPRoute`, `ConfigureFeedback`, `RegisterOutputPolicy`, `RegisterTelemetryExporter`,
-  `RegisterResource`.
+  `ConfigureFeedback`, `BeforeFeedback`, `AfterFeedback`, `OnFeedbackError`,
+  `OnlineEval`), all 6 lifecycle features (`SmallModel`, `DecisionModel`,
+  `Memory`, `Compaction`, `EvalsImprovement`, `SkillsImprovement`, plus
+  `Decide`), runtime policies (`OutputPolicy`, `ProtectedStateKeys`,
+  `ServerConfig`, `Sandbox`, `Extension`), and all 22 typed portable providers
+  (`ModelProvider`, `ModelLifecycle`, `SessionStore`, `AssetStore`,
+  `MemoryStore`, `DurabilityStore`, `DurabilityCodec`, `CustomStore`,
+  `Credentials`, `SkillSource`, `Telemetry`, `SandboxProvider`, `HTTPRoute`,
+  `Resource`, `TokenCounter`, `TokenObserver`, `ToolSelector`,
+  `RequestTransform`, `TokenScope`, `Interaction`, `OnlineEvaluator`,
+  `EvalExporter`). Native Go interface registrations (`RegisterSessionStore`,
+  `RegisterMemoryStore`, etc. in `providers.go`) also remain available for
+  Go-native store modules.
 
 Heavy database drivers are kept out of the default ~24 MB CLI binary in opt-in
 Go store modules:

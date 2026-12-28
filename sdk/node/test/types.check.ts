@@ -1,6 +1,6 @@
 // Compile-time checks for index.d.ts. Run: npx -p typescript@5 tsc -p test
 // Lines marked @ts-expect-error must fail to type-check; the rest must pass.
-import { Runtime, BoundJudge, DailyBudget, ChoicePolicy, ThresholdPolicy, registerFactory, agent, registerProvider, configureApp, cron, HostError, s, task, tool, type Infer, type Resumption, type SandboxResult } from "../index.js";
+import { Runtime, BoundJudge, DailyBudget, ChoicePolicy, ThresholdPolicy, agent, configureApp, cron, HostError, lifecycle, s, task, tool, type Infer, type Resumption, type SandboxResult } from "../index.js";
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 const assert = <T extends true>(_: T) => {};
@@ -121,10 +121,10 @@ tool({
   },
 });
 
-import { choice, decide, everyTurns, extractMemory, model, predicate, registerMemory, registerSmallModel } from "../index.js";
+import { choice, decide, everyTurns, extractMemory, model, predicate } from "../index.js";
 
-registerSmallModel(model({ name: "small", modelEnv: "SMALL_MODEL", headersEnv: { "X-Team": "TEAM" }, caFile: "ca.pem" }));
-registerMemory({
+lifecycle.smallModel(model({ name: "small", modelEnv: "SMALL_MODEL", headersEnv: { "X-Team": "TEAM" }, caFile: "ca.pem" }));
+lifecycle.memory({
   when: everyTurns(10),
   async save(ctx, snapshot) {
     const owner: string = snapshot.user_id;
@@ -133,7 +133,7 @@ registerMemory({
   // @ts-expect-error extract must return the fields that were found
   extract: async () => "nothing",
 });
-registerMemory({
+lifecycle.memory({
   capture: { decisions: "Choices" },
   async extract(ctx, input) {
     const found = await extractMemory(ctx, input);
@@ -144,18 +144,35 @@ registerMemory({
   },
 });
 
-// Schema-generated settings and typed streaming providers are part of the public SDK.
+// Schema-generated settings and typed streaming providers are part of the unified lifecycle namespace.
 agent({
   name: "review", history: "turn", maxTokens: 500, maxToolConcurrency: 2,
   model: model({ providerPackage: "fixture", topP: 0.7, retry: { maxAttempts: 2 } }),
   tokenPolicy: { enforce: false, onExceed: "warn" }, outputPolicy: { toolActivity: false },
 });
-registerProvider("modelProvider", "fixture", async (ctx, request) => {
-  await ctx.modelDelta(request.operation);
+lifecycle.modelProvider("fixture", async (ctx, request) => {
+  await ctx.modelDelta(request.model_id ?? "echo");
   return { text: "answer" };
 });
-// @ts-expect-error providers cannot silently fall back on an unknown kind
-registerProvider("unsupported", "fixture", () => null);
+lifecycle.modelLifecycle({
+  before: (_, req) => ({ ...req, prepared: true }),
+  after: (_, res) => ({ ...res, text: `${res.text ?? ""}!` }),
+});
+lifecycle.sessionStore({
+  get: (_, { session_id }) => ({ id: session_id }),
+  put: () => {},
+});
+lifecycle.credentials(async (_, req) => req.audience ?? "token");
+lifecycle.customStore("records", {
+  read: (_, args) => args,
+});
+lifecycle.durabilityCodec({
+  encode: (_, { value }) => JSON.stringify(value),
+  decode: (_, { data }) => JSON.parse(data),
+});
+lifecycle.outputPolicy({ thinking: false });
+// @ts-expect-error unknown lifecycle methods must fail type-checking
+lifecycle.unsupported("fixture", () => null);
 // @ts-expect-error onExceed must be one of the IR modes
 agent({ name: "review", tokenPolicy: { onExceed: "ignore" } });
 
@@ -179,9 +196,9 @@ const canShip = new ThresholdPolicy(0.7).allows(0.9);
 const mode = new ChoicePolicy(["strict", "business"]).resolve("strict");
 const judge = new BoundJudge(async question => question.prompt, { prompt: "Safe?" }, new DailyBudget(2));
 const judged: Promise<string | undefined> = judge.evaluate("review");
-registerFactory("resource", () => null);
-registerProvider("onlineEvaluator", "default", async (_, request) => ({ ok: request.operation === "eval.score" }));
+lifecycle.resource("state", { start: () => {}, get: () => ({ ready: true }) });
+lifecycle.onlineEvaluator(async (_, lease) => ({ ok: Boolean(lease) }));
 // @ts-expect-error remote listeners require an explicit boolean opt-in
 live.serve({ allowRemote: "yes" });
-// @ts-expect-error factory phase names must come from the shared inventory
-registerFactory("unregistered", () => null);
+// @ts-expect-error credentials must return a string or Credential
+lifecycle.credentials(() => 42);

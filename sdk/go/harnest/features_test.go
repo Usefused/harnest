@@ -32,8 +32,8 @@ func saveElsewhere(context.Context, MemorySnapshot) error { return nil }
 // own save and load stay out until they are connected.
 func TestDefaultStepsCompileToBuiltins(t *testing.T) {
 	named, empty := NewRegistry(), NewRegistry()
-	named.RegisterMemory(MemoryConfig{When: EveryTurns(10), Extract: ExtractMemory})
-	empty.RegisterMemory(MemoryConfig{})
+	named.Lifecycle().Memory(MemoryConfig{When: EveryTurns(10), Extract: ExtractMemory})
+	empty.Lifecycle().Memory(MemoryConfig{})
 	want := `{"memory":{"steps":{"extract":{"builtin":"extract_memory"},"when":{"builtin":"every_turns","with":{"turns":10}}}}}`
 	for name, reg := range map[string]*Registry{"named": named, "empty": empty} {
 		doc, got := emitRuntime(t, reg)
@@ -49,12 +49,12 @@ func TestDefaultStepsCompileToBuiltins(t *testing.T) {
 // TestReplacedStepsCompileToUnits checks unit names, options and settings.
 func TestReplacedStepsCompileToUnits(t *testing.T) {
 	reg := NewRegistry()
-	reg.RegisterMemory(MemoryConfig{
+	reg.Lifecycle().Memory(MemoryConfig{
 		Capture: map[string]string{"decisions": "Choices"}, IdleMinutes: 5,
 		When: EveryTurns(3), Save: saveElsewhere,
 		Load: func(context.Context, MemoryQuery) (any, error) { return nil, nil },
 	})
-	reg.RegisterEvalsImprovement(EvalsImprovementConfig{
+	reg.Lifecycle().EvalsImprovement(EvalsImprovementConfig{
 		Select: func(context.Context, FinishedRun) (bool, error) { return true, nil },
 	})
 	doc, _ := emitRuntime(t, reg)
@@ -76,14 +76,14 @@ func TestReplacedStepsCompileToUnits(t *testing.T) {
 // TestMemoryHooksMayLiveInAnotherLanguage checks a hook that is only named, and that a wrong step name is reported.
 func TestMemoryHooksMayLiveInAnotherLanguage(t *testing.T) {
 	reg := NewRegistry()
-	reg.RegisterMemory(MemoryConfig{Units: map[string]string{"load": "crm_notes"}})
+	reg.Lifecycle().Memory(MemoryConfig{Units: map[string]string{"load": "crm_notes"}})
 	doc, _ := emitRuntime(t, reg)
 	steps := doc.Runtime.Features["memory"].Steps
 	if _, saves := steps["save"]; saves || steps["load"].Unit != "crm_notes" {
 		t.Fatalf("memory steps: %+v", steps)
 	}
 	wrong := NewRegistry()
-	wrong.RegisterMemory(MemoryConfig{Units: map[string]string{"store": "crm_notes"}})
+	wrong.Lifecycle().Memory(MemoryConfig{Units: map[string]string{"store": "crm_notes"}})
 	if _, err := wrong.BuildManifest(nil); err == nil || !strings.Contains(err.Error(), `memory has no step "store"`) {
 		t.Fatalf("got %v", err)
 	}
@@ -92,7 +92,7 @@ func TestMemoryHooksMayLiveInAnotherLanguage(t *testing.T) {
 // TestBackgroundModelsHaveNoDefaultName checks roles, and that an unset model does not become the agent's default.
 func TestBackgroundModelsHaveNoDefaultName(t *testing.T) {
 	reg := NewRegistry()
-	reg.registerRole("small", NewModel(ModelConfig{ID: "small", Provider: "openai_compatible", ModelEnv: "SMALL_MODEL", TLS: &ModelTLS{CAFile: "ca.pem"}}))
+	reg.Lifecycle().SmallModel(NewModel(ModelConfig{ID: "small", Provider: "openai_compatible", ModelEnv: "SMALL_MODEL", TLS: &ModelTLS{CAFile: "ca.pem"}}))
 	doc, _ := emitRuntime(t, reg)
 	small := doc.Models["small"]
 	if doc.Runtime.ModelRoles.Small != "small" || small.Model != "" || *small.ModelEnv != "SMALL_MODEL" || small.TLS.CAFile != "ca.pem" {
@@ -104,15 +104,15 @@ func TestBackgroundModelsHaveNoDefaultName(t *testing.T) {
 func TestConflictingRegistrationsFailTheCompile(t *testing.T) {
 	cases := map[string]func(*Registry){
 		"memory is registered more than once": func(r *Registry) {
-			r.RegisterMemory(MemoryConfig{})
-			r.RegisterMemory(MemoryConfig{})
+			r.Lifecycle().Memory(MemoryConfig{})
+			r.Lifecycle().Memory(MemoryConfig{})
 		},
 		"small model is registered more than once": func(r *Registry) {
-			r.registerRole("small", &Model{})
-			r.registerRole("small", &Model{})
+			r.Lifecycle().SmallModel(&Model{})
+			r.Lifecycle().SmallModel(&Model{})
 		},
 		`hook "memory_save" has the name of a lifecycle step`: func(r *Registry) {
-			r.RegisterMemory(MemoryConfig{Save: saveElsewhere})
+			r.Lifecycle().Memory(MemoryConfig{Save: saveElsewhere})
 			hook := NewHookFunc(func(*Ctx) (any, error) { return nil, nil })
 			hook.name = "memory_save"
 			r.RegisterHookUnit(hook)
@@ -140,7 +140,7 @@ func TestWrappedStepCallsTheHost(t *testing.T) {
 	}))
 	defer host.Close()
 	reg := NewRegistry()
-	reg.RegisterEvalsImprovement(EvalsImprovementConfig{OnResult: func(ctx context.Context, r EvalResult) error {
+	reg.Lifecycle().EvalsImprovement(EvalsImprovementConfig{OnResult: func(ctx context.Context, r EvalResult) error {
 		r.Scores["checked"] = 1
 		ctx, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()

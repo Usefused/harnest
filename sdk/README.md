@@ -10,11 +10,15 @@ Python alongside two stdio NDJSON wire protocols:
   used by embedded native `Runtime` loops via the hidden `harnest sidecar` server,
   and by Google ADK / LangGraph apps with a company's pack via `acme sidecar`.
 
-Go's `RegisterProvider`, Python's `register_provider` and TypeScript's `registerProvider` all
-take a kind, a name and a callback. The [provider protocol](protocol/PROTOCOL.md#application-providers)
-defines the operation names and result shapes. `ConfigureApp`, `configure_app` and `configureApp`
-supply application defaults and resource declarations. The [parity fixtures](../cmd/harnest/testdata/parity/)
-exercise those APIs in compiled and embedded applications.
+All three SDKs register phase hooks, lifecycle features, background models, and all 22
+typed runtime providers through one unified `lifecycle` entry point (`harnest.Lifecycle` in
+Go, `lifecycle` in Python and TypeScript) — for example `lifecycle.beforeModel(...)`,
+`lifecycle.modelProvider("litellm", ...)`, `lifecycle.sessionStore(...)`, and
+`lifecycle.memory(...)`. The [provider protocol](protocol/PROTOCOL.md#application-providers)
+defines the underlying wire operations and result shapes. `ConfigureApp`, `configure_app` and
+`configureApp` supply declarative application defaults and resource declarations. The
+[parity fixtures](../cmd/harnest/testdata/parity/) exercise those APIs in compiled and
+embedded applications.
 
 | Directory | What it holds |
 | --- | --- |

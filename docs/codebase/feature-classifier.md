@@ -15,7 +15,7 @@ This inventory classifies behavior across Go, Python and TypeScript. A row can c
 
 - [Agent Loop](#agent-loop) — [Prepare](#1-prepare-the-turn) · [Decide and act](#2-decide-and-act) · [Pause, resume and finish](#3-pause-resume-and-finish)
 - [Agent Harness](#agent-harness) — [Build](#1-authoring-compilation-and-distribution) · [Capabilities](#2-models-tools-and-external-capabilities) · [State](#3-state-memory-and-durability) · [Orchestration](#4-orchestration-and-background-work) · [Governance](#5-identity-safety-and-governance) · [Serving](#6-serving-embedding-and-extensibility) · [Evaluation](#7-evaluation-feedback-and-learning) · [Developer tools](#8-observability-and-developer-tools)
-- [Where the categories meet](#where-the-categories-meet) — [Lifecycle features](#the-four-lifecycle-features) · [Application providers](#application-providers) · [Unit host operations](#unit-host-operations) · [Hook phases](#hook-phases) · [Resource factories](#resource-factories)
+- [Where the categories meet](#where-the-categories-meet) — [Lifecycle features](#the-four-lifecycle-features) · [Application providers](#application-providers) · [Unit host operations](#unit-host-operations) · [Hook phases](#hook-phases)
 
 ## Agent Loop
 
@@ -167,7 +167,7 @@ The Harness supplies the environment in which a Loop runs. It can also coordinat
 | Embedding | Run, stream, cancel, resume and shut down in a Go host or through the Python and Node sidecar. Go also exposes tool names, an HTTP handler and an in-memory HTTP transport. |
 | Framework governance | Give existing Python ADK and LangGraph applications the instructions, tools, rules and hooks of a company's pack while their own runners retain control of execution. Use a direct Python host or a Python unit under any project root. |
 | Lifecycle hooks | Order invocation, model, tool, MCP, HTTP, session, identity, feedback and evaluation callbacks. Pass supported rewrites and redactions forward to later callbacks in the same phase. |
-| Resource factories | Let an application run [ordered factories](#resource-factories) and register the returned stores, policies, routes and services. |
+| Typed lifecycle providers | Register runtime providers, stores, routes, resources, model gateways, and output policies directly on the unified `lifecycle` (`harnest.Lifecycle` in Go) namespace with typed callbacks and zero raw wire dispatch. |
 | Extensions and plugins | Compose reusable extension packages with dependencies, capabilities and contributions. Install Agent Plugins that supply skills and MCP servers. |
 | Packs | Compile an agent into a company CLI. Create agents from it that add resources but cannot change the original, and upgrade them to new versions. |
 
@@ -276,16 +276,6 @@ The Harness registers and orders the callbacks. The Loop applies the results of 
 | Evaluation | `online_eval` |
 
 [Runtime phase definitions](../../internal/goruntime/contract/types.go) · [Loop hook handling](../../internal/goruntime/loop/hooks.go) · [Hook rewrites](../../internal/goruntime/contract/hook_rewrites.go)
-
-### Resource factories
-
-The [Go](../../sdk/go/harnest/factory_phases.go), [Python](../../sdk/python/harnest/sdk/app.py) and [TypeScript](../../sdk/node/app.js) registries expose 12 ordered factory phases. Run one or all during setup. Go accepts native service objects. Python and TypeScript factories yield portable provider callbacks or a declarative output policy.
-
-| Resource group | Factory phases |
-| --- | --- |
-| Storage and recovery | `session_store`, `asset_store`, `custom_store`, `memory_store`, `durability_store`, `durability_codec` |
-| Credentials and capabilities | `credential_provider`, `skill_source`, `resource` |
-| Serving and visibility | `http_routes`, `output_policy`, `telemetry_exporter` |
 
 ## Repository verification
 

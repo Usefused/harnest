@@ -452,14 +452,8 @@ export interface ModelDefinition {
   toIR(): Record<string, unknown>;
 }
 
-import type { PortableAgentOptions, PortableModelOptions, ProviderKind, RuntimeOptions } from "./portable.js";
+import type { OutputPolicy, PortableAgentOptions, PortableModelOptions, RuntimeOptions } from "./portable.js";
 export type * from "./portable.js";
-export interface ProviderRequest {
-  operation: string;
-  name: string;
-  input: Record<string, unknown>;
-}
-export function registerProvider(kind: ProviderKind, name: string, run: (ctx: Ctx, request: ProviderRequest) => unknown): void;
 export type ScheduledTarget = {
   queue?: string;
   durable?: boolean;
@@ -534,6 +528,35 @@ export interface GraphOptions {
   outputSchema?: Record<string, unknown>;
 }
 
+export type LifecyclePhase =
+  | "authenticate"
+  | "before_invoke"
+  | "after_invoke"
+  | "on_event"
+  | "on_error"
+  | "before_model"
+  | "after_model"
+  | "on_model_error"
+  | "before_tool"
+  | "after_tool"
+  | "on_tool_error"
+  | "http_scope"
+  | "before_create_session"
+  | "before_list_sessions"
+  | "session_created"
+  | "before_http"
+  | "after_http"
+  | "on_http_error"
+  | "http_agent_principal"
+  | "before_mcp"
+  | "after_mcp"
+  | "on_mcp_error"
+  | "feedback_configure"
+  | "feedback_before"
+  | "feedback_after"
+  | "feedback_on_error"
+  | "online_eval";
+
 export interface LifecycleHookConfig {
   name?: string;
   description?: string;
@@ -546,27 +569,529 @@ export type LifecycleRegistrar = (
   configOrFn: LifecycleHookConfig | ((ctx: Ctx, request: Record<string, unknown>) => unknown),
 ) => UnitDefinition;
 
+/** Wire model message exchanged with custom model providers and token callbacks. */
+export interface ModelMessage {
+  role: string;
+  content?: unknown;
+  name?: string;
+  tool_call_id?: string;
+  tool_calls?: ModelToolCall[];
+  [key: string]: unknown;
+}
+
+/** One tool invocation requested by a model. */
+export interface ModelToolCall {
+  id: string;
+  name: string;
+  arguments?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+/** Tool schema passed to custom model providers and token callbacks. */
+export interface ModelToolSchema {
+  name: string;
+  description?: string;
+  parameters?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+/** Token usage counts returned by a model call. */
+export interface ModelUsage {
+  input_tokens?: number;
+  output_tokens?: number;
+  total_tokens?: number;
+  cached_input_tokens?: number;
+  [key: string]: unknown;
+}
+
+/** Input passed to a custom lifecycle.modelProvider handler. Extra fields added by modelLifecycle.before are preserved. */
+export interface ModelStreamRequest {
+  model_id?: string;
+  model?: Record<string, unknown>;
+  messages?: ModelMessage[];
+  tools?: ModelToolSchema[];
+  tool_choice?: unknown;
+  response_format?: Record<string, unknown>;
+  max_output_tokens?: number;
+  [key: string]: unknown;
+}
+
+/** Authoritative final response returned by lifecycle.modelProvider or rewritten by lifecycle.modelLifecycle.after. */
+export interface ModelStreamResult {
+  text?: string;
+  reasoning?: string;
+  tool_calls?: ModelToolCall[];
+  usage?: ModelUsage;
+  [key: string]: unknown;
+}
+
+/** Hooks customizing one model ID's request, response, error, and shutdown lifecycle. */
+export interface ModelLifecycleHooks {
+  before?: (ctx: Ctx, request: ModelStreamRequest) => Awaitable<ModelStreamRequest | null | undefined | void>;
+  after?: (ctx: Ctx, response: ModelStreamResult) => Awaitable<ModelStreamResult | null | undefined | void>;
+  onError?: (ctx: Ctx) => Awaitable<void>;
+  close?: (ctx: Ctx) => Awaitable<void>;
+}
+
+/** Stored conversation session record managed by lifecycle.sessionStore. */
+export interface SessionRecord {
+  id: string;
+  user_id?: string;
+  messages?: ModelMessage[];
+  state?: Record<string, unknown>;
+  server_state?: Record<string, unknown>;
+  metadata?: Record<string, unknown>;
+  hidden?: boolean;
+  ttl_seconds?: number;
+  expires_at?: string;
+  created_at?: string;
+  updated_at?: string;
+  checkpoint?: Record<string, unknown> | null;
+  [key: string]: unknown;
+}
+
+/** Result returned by journal or memory key lookups. */
+export interface FoundValue<T = unknown> {
+  value?: T;
+  found: boolean;
+}
+
+/** Hooks implementing a custom session and durable journal backend. */
+export interface SessionStoreHooks {
+  get?: (ctx: Ctx, input: { session_id: string }) => Awaitable<SessionRecord | null | undefined>;
+  put?: (ctx: Ctx, input: { session: SessionRecord }) => Awaitable<void>;
+  list?: (ctx: Ctx, input: { user_id: string }) => Awaitable<SessionRecord[]>;
+  delete?: (ctx: Ctx, input: { session_id: string }) => Awaitable<void>;
+  getJournal?: (ctx: Ctx, input: { session_id: string; key: string }) => Awaitable<FoundValue>;
+  putJournal?: (ctx: Ctx, input: { session_id: string; key: string; value: unknown }) => Awaitable<void>;
+}
+
+/** Stored binary/media asset metadata and payload. */
+export interface AssetRecord {
+  id: string;
+  session_id?: string;
+  user_id?: string;
+  filename?: string;
+  mime_type?: string;
+  size_bytes?: number;
+  data?: string;
+  created_at?: string;
+  [key: string]: unknown;
+}
+
+/** Upload payload received by lifecycle.assetStore.put. */
+export interface AssetPutRequest {
+  id?: string;
+  session_id?: string;
+  user_id?: string;
+  filename?: string;
+  mime_type: string;
+  data: string;
+  [key: string]: unknown;
+}
+
+/** Hooks implementing a custom binary/media asset store. */
+export interface AssetStoreHooks {
+  get?: (ctx: Ctx, input: { asset_id: string }) => Awaitable<AssetRecord | null | undefined>;
+  put?: (ctx: Ctx, input: AssetPutRequest) => Awaitable<AssetRecord>;
+  delete?: (ctx: Ctx, input: { asset_id: string }) => Awaitable<void>;
+}
+
+/** Hooks implementing a custom scoped long-term key-value memory store. */
+export interface MemoryStoreHooks {
+  get?: (ctx: Ctx, input: { scope: string; key: string }) => Awaitable<FoundValue>;
+  put?: (ctx: Ctx, input: { scope: string; key: string; value: unknown }) => Awaitable<void>;
+  search?: (ctx: Ctx, input: { scope: string; prefix: string; limit: number }) => Awaitable<Record<string, unknown>>;
+  delete?: (ctx: Ctx, input: { scope: string; key: string }) => Awaitable<void>;
+}
+
+/** Durable run status record managed by lifecycle.durabilityStore. */
+export interface RunStatusRecord {
+  run_id: string;
+  session_id: string;
+  user_id?: string;
+  status: string;
+  response?: Record<string, unknown>;
+  error?: string;
+  updated_at?: string;
+  [key: string]: unknown;
+}
+
+/** Durable wait/continuation record managed by lifecycle.durabilityStore. */
+export interface WaitRecord {
+  continuation_id: string;
+  run_id: string;
+  session_id: string;
+  user_id?: string;
+  reason: string;
+  message?: string;
+  payload?: Record<string, unknown>;
+  state?: Record<string, unknown>;
+  status: string;
+  created_at?: string;
+  [key: string]: unknown;
+}
+
+/** Durable A2A protocol task record managed by lifecycle.durabilityStore. */
+export interface A2ATaskRecord {
+  id: string;
+  context_id?: string;
+  user_id?: string;
+  state: string;
+  payload?: Record<string, unknown>;
+  updated_at?: string;
+  [key: string]: unknown;
+}
+
+/** Hooks implementing a custom durability store for run statuses, waits, leases, and A2A tasks. */
+export interface DurabilityStoreHooks {
+  saveRunStatus?: (ctx: Ctx, record: RunStatusRecord) => Awaitable<void>;
+  getRunStatus?: (ctx: Ctx, input: { run_id: string }) => Awaitable<RunStatusRecord | null | undefined>;
+  listRunStatuses?: (ctx: Ctx, input: { user_id: string; limit: number }) => Awaitable<RunStatusRecord[]>;
+  saveWait?: (ctx: Ctx, record: WaitRecord) => Awaitable<void>;
+  getWait?: (ctx: Ctx, input: { continuation_id: string }) => Awaitable<WaitRecord | null | undefined>;
+  listWaits?: (ctx: Ctx, input: { user_id: string }) => Awaitable<WaitRecord[]>;
+  deleteWait?: (ctx: Ctx, input: { continuation_id: string }) => Awaitable<void>;
+  acquireLease?: (ctx: Ctx, input: { run_id: string; owner: string; ttl_ms: number }) => Awaitable<boolean>;
+  releaseLease?: (ctx: Ctx, input: { run_id: string; owner: string }) => Awaitable<void>;
+  saveA2ATask?: (ctx: Ctx, record: A2ATaskRecord) => Awaitable<void>;
+  getA2ATask?: (ctx: Ctx, input: { task_id: string }) => Awaitable<A2ATaskRecord | null | undefined>;
+  listA2ATasks?: (ctx: Ctx, input: { user_id: string; limit: number; offset: number }) => Awaitable<A2ATaskRecord[]>;
+}
+
+/** Hooks implementing a custom durability serialization codec. */
+export interface DurabilityCodecHooks {
+  encode: (ctx: Ctx, input: { value: unknown }) => Awaitable<string | Uint8Array>;
+  decode: (ctx: Ctx, input: { data: string }) => Awaitable<unknown>;
+}
+
+/** Request passed to a function-style lifecycle.customStore handler. */
+export interface CustomStoreRequest {
+  store: string;
+  method: string;
+  args: Record<string, unknown>;
+}
+
+/** Either a dynamic dispatcher function or a static map of named custom store methods. */
+export type CustomStoreHandler =
+  | ((ctx: Ctx, request: CustomStoreRequest) => Awaitable<unknown>)
+  | Record<string, (ctx: Ctx, args: Record<string, unknown>) => Awaitable<unknown>>;
+
+/** Scoped credential lookup request passed to lifecycle.credentials. */
+export interface CredentialRequest {
+  name?: string;
+  audience?: string;
+  scopes?: string[];
+  framework?: string;
+  agent_name?: string;
+  invocation_id?: string;
+  session_id?: string;
+  principal?: Record<string, unknown>;
+}
+
+/** Summary entry returned by lifecycle.skillSource.list. */
+export interface SkillDescriptor {
+  id: string;
+  name: string;
+  description: string;
+  version?: string;
+  tags?: string[];
+  resources?: string[];
+}
+
+/** Paginated skill listing returned by lifecycle.skillSource.list. */
+export interface SkillPage {
+  items: SkillDescriptor[];
+  next_cursor?: string;
+}
+
+/** Full skill document returned by lifecycle.skillSource.load. */
+export interface SkillDocument {
+  descriptor: SkillDescriptor;
+  content: string;
+}
+
+/** Supporting file returned by lifecycle.skillSource.resource. */
+export interface SkillResource {
+  skill_id?: string;
+  version?: string;
+  path?: string;
+  content: string;
+}
+
+/** Hooks implementing a dynamic progressive-disclosure skill source. */
+export interface SkillSourceHooks {
+  list?: (ctx: Ctx, input: { source: string; query: string; cursor: string; limit: number }) => Awaitable<SkillPage>;
+  load?: (ctx: Ctx, input: { source: string; id: string; version: string }) => Awaitable<SkillDocument>;
+  resource?: (ctx: Ctx, input: { source: string; id: string; path: string; version: string }) => Awaitable<SkillResource>;
+}
+
+/** Completed telemetry span forwarded to lifecycle.telemetry. */
+export interface ExportedSpan {
+  trace_id: string;
+  span_id: string;
+  parent_id?: string;
+  name: string;
+  start_time: string;
+  end_time: string;
+  attributes?: Record<string, unknown>;
+  error?: string;
+}
+
+/** Hooks implementing a custom telemetry span exporter. */
+export interface TelemetryHooks {
+  export?: (ctx: Ctx, batch: { spans: ExportedSpan[] }) => Awaitable<void>;
+  shutdown?: (ctx: Ctx) => Awaitable<void>;
+}
+
+/** Code execution request passed to lifecycle.sandboxProvider. */
+export interface SandboxRunRequest {
+  name: string;
+  code: string;
+  files?: SandboxFile[];
+  timeout_seconds?: number;
+  session_id?: string;
+  call_id?: string;
+}
+
+/** Incoming HTTP request forwarded to lifecycle.httpRoute. */
+export interface HTTPRouteRequest {
+  method: string;
+  url: string;
+  headers: Record<string, string[]>;
+  body?: string;
+}
+
+/** HTTP response returned by lifecycle.httpRoute. Binary bodies may be Uint8Array or base64 strings. */
+export interface HTTPRouteResponse {
+  status: number;
+  headers?: Record<string, string[]>;
+  body?: string | Uint8Array;
+}
+
+/** Hooks managing startup, projection, and shutdown for a named application resource. */
+export interface ResourceHooks<Projection = unknown> {
+  start?: (ctx: Ctx) => Awaitable<void>;
+  close?: (ctx: Ctx) => Awaitable<void>;
+  get?: (ctx: Ctx) => Awaitable<Projection>;
+}
+
+/** Token count estimate returned by lifecycle.tokenCounter. */
+export interface TokenCount {
+  tokens: number;
+  estimated?: boolean;
+}
+
+/** Content-free token budget observation passed to lifecycle.tokenObserver. */
+export interface TokenReport {
+  agent_name?: string;
+  phase?: string;
+  model_calls?: number;
+  estimated_input_tokens?: number;
+  input_tokens_estimated?: boolean;
+  max_input_tokens?: number;
+  max_output_tokens?: number;
+  context_window?: number;
+  reserve_output_tokens?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  total_tokens?: number;
+  cached_input_tokens?: number;
+  dropped_messages?: number;
+  truncated_tool_results?: number;
+  selected_tools?: number;
+  removed_tools?: number;
+  dry_run?: boolean;
+  exceeded?: boolean;
+  actions?: string[];
+  [key: string]: unknown;
+}
+
+/** Trusted run identity passed to lifecycle.tokenScope. */
+export interface TokenScopeRequest {
+  run_id: string;
+  session_id: string;
+  user_id: string;
+}
+
+/** Per-run token policy overrides returned by lifecycle.tokenScope. */
+export interface TokenScopePatch {
+  enabled?: boolean;
+  observe?: boolean;
+  enforce?: boolean;
+  max_input_tokens?: number;
+  max_output_tokens?: number;
+  max_total_tokens?: number;
+  max_model_calls?: number;
+  context_window?: number;
+  reserve_output_tokens?: number;
+  output_token_parameter?: "max_tokens" | "max_completion_tokens" | "max_output_tokens";
+  keep_recent_turns?: number;
+  max_tool_result_chars?: number;
+  on_exceed?: "error" | "compact" | "truncate" | "warn";
+  dry_run?: boolean;
+}
+
+/** Live human approval prompt delivered to lifecycle.interaction.approve. */
+export interface ApprovalRequest {
+  message?: string;
+  tool_name?: string;
+  input?: Record<string, unknown>;
+  state?: unknown;
+  [key: string]: unknown;
+}
+
+/** Decision returned by lifecycle.interaction.approve. */
+export interface ApprovalDecision {
+  approved: boolean;
+  reason?: string;
+}
+
+/** Client-hosted tool call forwarded to lifecycle.interaction.clientTool. */
+export interface ClientToolRequest {
+  name?: string;
+  input?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+/** Result returned by lifecycle.interaction.clientTool. */
+export interface ClientToolResult {
+  output?: unknown;
+  is_err?: boolean;
+  error?: string;
+}
+
+/** Hooks handling live approvals and client-hosted tool execution. */
+export interface InteractionHooks {
+  approve?: (ctx: Ctx, request: ApprovalRequest) => Awaitable<ApprovalDecision>;
+  clientTool?: (ctx: Ctx, request: ClientToolRequest) => Awaitable<ClientToolResult>;
+}
+
+/** Options for lifecycle.memory(). */
+export interface MemoryFeatureOptions {
+  /**
+   * Names each kind of detail and describes it for the small model, which looks for nothing else. Required with save,
+   * unless extract is your own function.
+   */
+  capture?: Record<string, string>;
+  /** How long a conversation rests before the remaining turns are read. The default is 30. */
+  idleMinutes?: number;
+  /** Limits what load adds to one run. The default is 4000. */
+  maxBytes?: number;
+  when?: LifecycleStep<MemoryProgress, boolean> | string;
+  /** Finds the details to save. Await extractMemory inside your own function to judge what it found before save. */
+  extract?: LifecycleStep<MemoryInput, MemoryExtract> | string;
+  /** The output hook: receives what was found. A retry sends the same snapshot again, so write by its id. */
+  save?: LifecycleStep<MemorySnapshot, unknown> | string;
+  /** The input hook: returns what the agent should know about the user, as text or any JSON value. */
+  load?: LifecycleStep<MemoryQuery, unknown> | string;
+}
+
+/** Options for lifecycle.compaction(). */
+export interface CompactionFeatureOptions {
+  keepMessages?: number;
+  when?: LifecycleStep<ContextUse, boolean> | string;
+  summarize?: LifecycleStep<History, Summary> | string;
+}
+
+/** Options for lifecycle.evalsImprovement(). */
+export interface EvalsImprovementOptions {
+  /** Names each yes/no question about a run. */
+  checks?: Record<string, string>;
+  /** The lowest score that passes in `harnest test --evals`. The default is 0.5. */
+  passScore?: number;
+  /** The most evaluator calls for live runs in one day (UTC). Runs beyond it are stored without scores, with the reason. */
+  dailyLimit?: number;
+  /** Stored with every score. Raise it when your own evaluator changes. */
+  version?: string;
+  select?: LifecycleStep<FinishedRun, boolean> | string;
+  /** The project's evaluator. It scores live runs and every case of `harnest test --evals`. */
+  judge?: LifecycleStep<RunToJudge, Judgement> | string;
+  onResult?: LifecycleStep<EvalResult, unknown> | string;
+}
+
+/** Options for lifecycle.skillsImprovement(). */
+export interface SkillsImprovementOptions {
+  /** "agent" is the default and shares skills with everyone. "user" keeps those of each signed-in user separate. */
+  scope?: "agent" | "user";
+  capture?: LifecycleStep<WorkflowRun, Workflow | null | undefined> | string;
+  decide?: LifecycleStep<DecideInput, SkillDecision> | string;
+  draft?: LifecycleStep<DraftInput, SkillDraft | null | undefined> | string;
+  /**
+   * Decides what happens to a finished draft: saveProposal, the default, releaseSkill, or your own function, which can
+   * await either one.
+   */
+  onProposal?: LifecycleStep<SkillProposal, unknown> | string;
+}
+
+/** Unified entry point for everything registered in lifecycle/: phase hooks, runtime providers, and features. */
 export interface LifecycleNamespace {
+  // Phase hooks (all 27 canonical runtime phases).
   on(
-    phase: string,
+    phase: LifecyclePhase,
     configOrFn: LifecycleHookConfig | ((ctx: Ctx, request: Record<string, unknown>) => unknown),
   ): UnitDefinition;
-  readonly [phase: string]: unknown;
-  beforeModel: LifecycleRegistrar;
-  afterModel: LifecycleRegistrar;
-  beforeTool: LifecycleRegistrar;
-  afterTool: LifecycleRegistrar;
+  authenticate: LifecycleRegistrar;
   beforeInvoke: LifecycleRegistrar;
   afterInvoke: LifecycleRegistrar;
-  authenticate: LifecycleRegistrar;
   onEvent: LifecycleRegistrar;
   onError: LifecycleRegistrar;
-  beforeMcp: LifecycleRegistrar;
-  afterMcp: LifecycleRegistrar;
+  beforeModel: LifecycleRegistrar;
+  afterModel: LifecycleRegistrar;
+  onModelError: LifecycleRegistrar;
+  beforeTool: LifecycleRegistrar;
+  afterTool: LifecycleRegistrar;
+  onToolError: LifecycleRegistrar;
+  httpScope: LifecycleRegistrar;
+  beforeCreateSession: LifecycleRegistrar;
+  beforeListSessions: LifecycleRegistrar;
+  sessionCreated: LifecycleRegistrar;
   beforeHttp: LifecycleRegistrar;
   afterHttp: LifecycleRegistrar;
-  sessionCreated: LifecycleRegistrar;
+  onHttpError: LifecycleRegistrar;
+  httpAgentPrincipal: LifecycleRegistrar;
+  beforeMcp: LifecycleRegistrar;
+  afterMcp: LifecycleRegistrar;
+  onMcpError: LifecycleRegistrar;
+  feedbackConfigure: LifecycleRegistrar;
+  feedbackBefore: LifecycleRegistrar;
+  feedbackAfter: LifecycleRegistrar;
+  feedbackOnError: LifecycleRegistrar;
   onlineEval: LifecycleRegistrar;
+
+  // Lifecycle features and background model roles.
+  smallModel(model: ModelDefinition): void;
+  decisionModel(model: ModelDefinition): void;
+  memory(options?: MemoryFeatureOptions): void;
+  compaction(options?: CompactionFeatureOptions): void;
+  evalsImprovement(options?: EvalsImprovementOptions): void;
+  skillsImprovement(options?: SkillsImprovementOptions): void;
+  outputPolicy(policy: OutputPolicy): void;
+
+  // Typed runtime providers (all 22 portable application bindings).
+  modelProvider(name: string, run: (ctx: Ctx, request: ModelStreamRequest) => Awaitable<ModelStreamResult>): void;
+  modelLifecycle(hooks: ModelLifecycleHooks): void;
+  modelLifecycle(modelId: string, hooks: ModelLifecycleHooks): void;
+  sessionStore(hooks: SessionStoreHooks): void;
+  assetStore(hooks: AssetStoreHooks): void;
+  memoryStore(hooks: MemoryStoreHooks): void;
+  durabilityStore(hooks: DurabilityStoreHooks): void;
+  durabilityCodec(hooks: DurabilityCodecHooks): void;
+  customStore(name: string, handler: CustomStoreHandler): void;
+  credentials(run: (ctx: Ctx, request: CredentialRequest) => Awaitable<string | Credential>): void;
+  skillSource(name: string, hooks: SkillSourceHooks): void;
+  telemetry(hooksOrFn: TelemetryHooks | ((ctx: Ctx, batch: { spans: ExportedSpan[] }) => Awaitable<void>)): void;
+  sandboxProvider(name: string, run: (ctx: Ctx, request: SandboxRunRequest) => Awaitable<SandboxResult>): void;
+  httpRoute(pattern: string, run: (ctx: Ctx, request: HTTPRouteRequest) => Awaitable<HTTPRouteResponse>): void;
+  resource<Projection = unknown>(name: string, hooks: ResourceHooks<Projection>): void;
+  tokenCounter(agentId: string, run: (ctx: Ctx, input: { messages: ModelMessage[]; tools: ModelToolSchema[] }) => Awaitable<TokenCount>): void;
+  tokenObserver(agentId: string, run: (ctx: Ctx, report: TokenReport) => Awaitable<void>): void;
+  toolSelector(agentId: string, run: (ctx: Ctx, input: { messages: ModelMessage[]; tools: ModelToolSchema[] }) => Awaitable<ModelToolSchema[]>): void;
+  requestTransform(agentId: string, run: (ctx: Ctx, input: { messages: ModelMessage[]; tools: ModelToolSchema[] }) => Awaitable<{ messages?: ModelMessage[]; tools?: ModelToolSchema[] } | null | undefined | void>): void;
+  tokenScope(agentId: string, run: (ctx: Ctx, input: TokenScopeRequest) => Awaitable<TokenScopePatch>): void;
+  interaction(hooks: InteractionHooks): void;
+  onlineEvaluator(run: (ctx: Ctx, lease: Record<string, unknown>) => Awaitable<Record<string, unknown>>): void;
+  evalExporter(run: (ctx: Ctx, event: Record<string, unknown>) => Awaitable<void>): void;
 }
 
 export function model(options?: ModelOptions): ModelDefinition;
@@ -865,68 +1390,6 @@ export interface SkillProposal extends SkillDraft {
 /** A function that does the work of one lifecycle step. A string names a hook in another lifecycle file instead. */
 export type LifecycleStep<Input, Output> = (ctx: Ctx, input: Input) => Awaitable<Output>;
 
-/** Connect the model that finds what to remember, and writes summaries and skill drafts. */
-export function registerSmallModel(model: ModelDefinition): void;
-/** Connect the model that answers yes/no and choice questions about finished runs. */
-export function registerDecisionModel(model: ModelDefinition): void;
-
-/** Connect the project's own memory. Harnest stores nothing. Either of save and load may be left out. */
-export function registerMemory(options?: {
-  /**
-   * Names each kind of detail and describes it for the small model, which looks for nothing else. Required with save,
-   * unless extract is your own function.
-   */
-  capture?: Record<string, string>;
-  /** How long a conversation rests before the remaining turns are read. The default is 30. */
-  idleMinutes?: number;
-  /** Limits what load adds to one run. The default is 4000. */
-  maxBytes?: number;
-  when?: LifecycleStep<MemoryProgress, boolean> | string;
-  /** Finds the details to save. Await extractMemory inside your own function to judge what it found before save. */
-  extract?: LifecycleStep<MemoryInput, MemoryExtract> | string;
-  /** The output hook: receives what was found. A retry sends the same snapshot again, so write by its id. */
-  save?: LifecycleStep<MemorySnapshot, unknown> | string;
-  /** The input hook: returns what the agent should know about the user, as text or any JSON value. */
-  load?: LifecycleStep<MemoryQuery, unknown> | string;
-}): void;
-
-/** Shorten long conversations with a saved summary. The full conversation stays stored. */
-export function registerCompaction(options?: {
-  keepMessages?: number;
-  when?: LifecycleStep<ContextUse, boolean> | string;
-  summarize?: LifecycleStep<History, Summary> | string;
-}): void;
-
-/** Score finished runs in the background. */
-export function registerEvalsImprovement(options?: {
-  /** Names each yes/no question about a run. */
-  checks?: Record<string, string>;
-  /** The lowest score that passes in `harnest test --evals`. The default is 0.5. */
-  passScore?: number;
-  /** The most evaluator calls for live runs in one day (UTC). Runs beyond it are stored without scores, with the reason. */
-  dailyLimit?: number;
-  /** Stored with every score. Raise it when your own evaluator changes. */
-  version?: string;
-  select?: LifecycleStep<FinishedRun, boolean> | string;
-  /** The project's evaluator. It scores live runs and every case of `harnest test --evals`. */
-  judge?: LifecycleStep<RunToJudge, Judgement> | string;
-  onResult?: LifecycleStep<EvalResult, unknown> | string;
-}): void;
-
-/** Turn workflows that the agent repeats into skill drafts. */
-export function registerSkillsImprovement(options?: {
-  /** "agent" is the default and shares skills with everyone. "user" keeps those of each signed-in user separate. */
-  scope?: "agent" | "user";
-  capture?: LifecycleStep<WorkflowRun, Workflow | null | undefined> | string;
-  decide?: LifecycleStep<DecideInput, SkillDecision> | string;
-  draft?: LifecycleStep<DraftInput, SkillDraft | null | undefined> | string;
-  /**
-   * Decides what happens to a finished draft: saveProposal, the default, releaseSkill, or your own function, which can
-   * await either one.
-   */
-  onProposal?: LifecycleStep<SkillProposal, unknown> | string;
-}): void;
-
 /** One question for the decision model. Build it with predicate, choice or score. */
 export interface Question {
   readonly kind: "predicate" | "choice" | "score";
@@ -956,7 +1419,7 @@ export function choice(name: string, prompt: string, ...choices: string[]): Ques
 export function score(name: string, prompt: string, min?: number, max?: number): Question;
 /**
  * Ask the decision model questions about input, all in one call. Each answer has the name of its question. Works in any
- * hook or tool, and needs only the model that registerDecisionModel connects. The model treats input as data, so put
+ * hook or tool, and needs only the model that lifecycle.decisionModel connects. The model treats input as data, so put
  * text from users there and not into a question.
  */
 export function decide(ctx: Ctx, input: unknown, ...questions: (Question | { name: string })[]): Promise<Record<string, DecisionAnswer>>;
@@ -985,10 +1448,6 @@ export function saveProposal(ctx: Ctx, proposal: SkillProposal): Promise<void>;
  */
 export function releaseSkill(ctx: Ctx, proposal: SkillProposal): Promise<void>;
 
-export type FactoryPhase = "session_store" | "asset_store" | "credential_provider" | "http_routes" | "output_policy" | "telemetry_exporter" | "resource" | "custom_store" | "memory_store" | "durability_store" | "durability_codec" | "skill_source";
-export function registerFactory(phase: FactoryPhase, factory: () => unknown, options?: {name?: string; order?: number}): void;
-export function runFactoryPhase(phase: FactoryPhase): unknown[];
-export function runAllFactoryPhases(): void;
 export class ThresholdPolicy {
   constructor(minimum: number, inclusive?: boolean);
   allows(score: number): boolean;

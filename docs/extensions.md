@@ -106,21 +106,25 @@ Declarative extensions under `extensions/<name>/` may also ship `extension.yaml`
 
 ## Providers & runtime policies in Go
 
-`sdk/go/harnest/providers.go` exposes registration functions for runtime
-backends and policies:
+`harnest.Lifecycle` (and `reg.Lifecycle()`) provides the unified registration
+surface for phase hooks, background features, typed portable providers, and
+runtime policies:
 
-- **Stores:** `RegisterSessionStore`, `RegisterProtectedStateKeys`,
-  `RegisterAssetStore`, `RegisterMemoryStore`, `RegisterDurabilityStore`,
-  `RegisterDurabilityCodec`, `RegisterCustomStore`
-- **Credentials & skills:** `RegisterCredentialProvider`,
-  `RegisterScopedCredentialProvider`, `RegisterSkillSource`
-- **Background work:** `RegisterSmallModel(m)`, `RegisterDecisionModel(m)`,
-  `RegisterSkillsImprovement(cfg)`
-- **Output policy & telemetry:** `RegisterOutputPolicy(harnest.OutputPolicy{...})`,
-  `RegisterTelemetryExporter(exp)`, `ConfigureFeedback(cfg)`
-- **Server & lifecycle:** `RegisterServerConfig(cfg)`,
-  `RegisterHTTPRoute(pattern, handler)`, `RegisterResource(name, res)`
-- **Sandboxes:** `RegisterSandbox(cfg)`, `RegisterSandboxProvider(name, fn)`
+- **Stores:** `Lifecycle.SessionStore`, `Lifecycle.AssetStore`,
+  `Lifecycle.MemoryStore`, `Lifecycle.DurabilityStore`,
+  `Lifecycle.DurabilityCodec`, `Lifecycle.CustomStore`,
+  `Lifecycle.ProtectedStateKeys` (native Go interface registrars such as
+  `RegisterSessionStore` and `RegisterMemoryStore` also live in `providers.go`)
+- **Models, credentials & skills:** `Lifecycle.ModelProvider`,
+  `Lifecycle.ModelLifecycle`, `Lifecycle.Credentials`, `Lifecycle.SkillSource`
+- **Background work:** `Lifecycle.SmallModel(m)`, `Lifecycle.DecisionModel(m)`,
+  `Lifecycle.Memory(cfg)`, `Lifecycle.Compaction(cfg)`,
+  `Lifecycle.EvalsImprovement(cfg)`, `Lifecycle.SkillsImprovement(cfg)`
+- **Output policy & telemetry:** `Lifecycle.OutputPolicy(harnest.OutputPolicy{...})`,
+  `Lifecycle.Telemetry(hooks)`, `Lifecycle.ConfigureFeedback(cfg)`
+- **Server, sandboxes & resources:** `Lifecycle.ServerConfig(cfg)`,
+  `Lifecycle.HTTPRoute(pattern, fn)`, `Lifecycle.Resource(name, hooks)`,
+  `Lifecycle.Sandbox(cfg)`, `Lifecycle.SandboxProvider(name, fn)`
 
 ### Output policy
 

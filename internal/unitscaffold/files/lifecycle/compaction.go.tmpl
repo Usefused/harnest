@@ -4,7 +4,7 @@ package lifecycle
 import "github.com/usefused/harnest/sdk/go/harnest"
 
 func init() {
-	harnest.RegisterCompaction(harnest.CompactionFeature{
+	harnest.Lifecycle.Compaction(harnest.CompactionFeature{
 		KeepMessages: 4, // the newest messages always stay word for word
 
 		// Swap any step for your own function.

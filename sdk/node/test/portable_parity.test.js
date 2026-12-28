@@ -1,8 +1,8 @@
-// Exercises ordered resource factories, typed judge budgets and embedded task declarations.
+// Exercises unified lifecycle providers, output policy, and typed judge budgets.
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  BoundJudge, DailyBudget, ChoicePolicy, ThresholdPolicy, registerFactory, runAllFactoryPhases,
+  BoundJudge, DailyBudget, ChoicePolicy, ThresholdPolicy, lifecycle,
   resetAppRegistry, buildAppDescription, agent, model, predicate,
 } from "../index.js";
 
@@ -16,21 +16,14 @@ test("custom model connection is isolated from OpenAI environment", () => {
   resetAppRegistry();
 });
 
-/** Check explicit ordering, live callback bindings and declarative policies. */
-test("ordered factory output reaches portable IR", () => {
+/** Check typed resource registrations and declarative outputPolicy reach portable IR. */
+test("typed lifecycle resources and outputPolicy reach portable IR", () => {
   resetAppRegistry();
   const root = agent({name: "root", instructions: "ok", model: model({model: "fixture", provider: "fake"})});
-  const log = [];
-  for (const order of [2, 1]) {
-    registerFactory("resource", () => {
-      log.push(order);
-      return () => null;
-    }, { name: "handle" + order, order });
-  }
-  registerFactory("output_policy", () => ({ thinking: false }));
-  runAllFactoryPhases();
+  lifecycle.resource("handle1", { start: () => {}, get: () => ({ id: 1 }) });
+  lifecycle.resource("handle2", { start: () => {}, get: () => ({ id: 2 }) });
+  lifecycle.outputPolicy({ thinking: false });
   const { runtime } = buildAppDescription(root);
-  assert.deepEqual(log, [1, 2]);
   assert.equal(Object.keys(runtime.bindings).length, 2);
   assert.equal(runtime.outputPolicy.thinking, false);
   resetAppRegistry();

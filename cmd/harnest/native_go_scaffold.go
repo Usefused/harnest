@@ -198,7 +198,7 @@ import (
 
 func init() {
 	// Inspect or enrich incoming HTTP requests before route dispatch.
-	harnest.BeforeHTTP(func(ctx context.Context, hc *harnest.HTTPHookContext) error {
+	harnest.Lifecycle.BeforeHTTP(func(ctx context.Context, hc *harnest.HTTPHookContext) error {
 		return nil
 	})
 }

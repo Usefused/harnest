@@ -36,9 +36,10 @@ type stepCase struct {
 
 // registerFixture registers the project that the shared cases describe.
 func registerFixture(r *Registry) {
-	r.registerRole("small", NewModel(ModelConfig{ID: "small", ModelEnv: "SMALL_MODEL"}))
-	r.registerRole("decision", NewModel(ModelConfig{ID: "decision", ModelEnv: "DECISION_MODEL"}))
-	r.RegisterMemory(MemoryConfig{
+	lc := r.Lifecycle()
+	lc.SmallModel(NewModel(ModelConfig{ID: "small", ModelEnv: "SMALL_MODEL"}))
+	lc.DecisionModel(NewModel(ModelConfig{ID: "decision", ModelEnv: "DECISION_MODEL"}))
+	lc.Memory(MemoryConfig{
 		Capture: map[string]string{"decisions": "Choices"}, IdleMinutes: 5,
 		When: func(_ context.Context, p MemoryProgress) (bool, error) { return p.Turns >= 2 && !p.Idle, nil },
 		Extract: func(ctx context.Context, in MemoryInput) (MemoryExtract, error) {
@@ -58,10 +59,10 @@ func registerFixture(r *Registry) {
 		},
 		Load: func(_ context.Context, q MemoryQuery) (any, error) { return map[string]any{"user": q.UserID}, nil },
 	})
-	r.RegisterCompaction(CompactionFeature{Summarize: func(_ context.Context, h History) (Summary, error) {
+	lc.Compaction(CompactionFeature{Summarize: func(_ context.Context, h History) (Summary, error) {
 		return Summary{Summary: h.PreviousSummary + " 2 more."}, nil
 	}})
-	r.RegisterEvalsImprovement(EvalsImprovementConfig{
+	lc.EvalsImprovement(EvalsImprovementConfig{
 		Checks: map[string]string{"resolved": "Solved?"}, PassScore: 0.7, DailyLimit: 100, Version: "3",
 		Select: func(ctx context.Context, run FinishedRun) (bool, error) { return SampleRuns(0.5)(ctx, run) },
 		Judge: func(_ context.Context, run RunToJudge) (Judgement, error) {
@@ -72,7 +73,7 @@ func registerFixture(r *Registry) {
 			return Judgement{Scores: map[string]float64{"resolved": float64(len(run.Checks))}, Reasons: reasons}, nil
 		},
 	})
-	r.RegisterSkillsImprovement(SkillsImprovementConfig{
+	lc.SkillsImprovement(SkillsImprovementConfig{
 		Capture: func(ctx context.Context, run WorkflowRun) (*Workflow, error) {
 			if run.Outcome != "succeeded" {
 				return nil, nil

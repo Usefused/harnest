@@ -4,7 +4,9 @@
 {{- if or .Python .TS}}{{$save = "save"}}{{$load = "load"}}{{end -}}
 # Application lifecycle
 
-Optional: Yes. Delete this folder if the agent needs no custom lifecycle hooks, auth, or storage providers.
+Optional: Yes. Delete this folder if the agent needs no custom lifecycle hooks, providers, or background features.
+
+**Filenames in `lifecycle/` are purely organizational.** Unlike `tools/`, `tasks/`, and `cron/`, Harnest does not tie filenames in `lifecycle/` to hook or feature behavior — what a file does is determined solely by the {{if .Go}}`harnest.Lifecycle.*`{{else}}`lifecycle.*`{{end}} registrations inside it.
 
 ## Files that `harnest init` wrote
 
@@ -51,7 +53,7 @@ OnResult: func(ctx context.Context, result harnest.EvalResult) error {
 
 {{if .Python -}}
 `decide` asks the decision model your own questions, all in one call, from any hook or tool. It needs only
-`models.py`. Build questions with `predicate`, `choice` and `score` from `harnest`.
+`models.py`. Build questions with `predicate`, `choice` and `score` from `harnest.sdk`.
 {{else if .TS -}}
 `decide` asks the decision model your own questions, all in one call, from any hook or tool. It needs only
 `models.ts`. Build questions with `predicate`, `choice` and `score` from `@harnest/sdk`.
@@ -248,61 +250,64 @@ OnProposal: func(ctx context.Context, p harnest.SkillProposal) error {
 A released skill reaches everyone who shares the agent's skills, so release without a person only what can do no harm.{{if .Polyglot}} In
 Python the functions are `release_skill` and `save_proposal`, in TypeScript `releaseSkill` and `saveProposal`.{{end}}
 
-## Your own hooks
+## Your own hooks and providers
 
 {{if .Polyglot -}}
-Every hook lives in this folder. Create one with `harnest add lifecycle audit`, which uses the
+Every lifecycle hook, runtime provider, and feature lives in this folder and registers through the unified `lifecycle` entry point (`harnest.Lifecycle` in Go). Create a new file with `harnest add lifecycle audit`, which uses the
 language you chose with `harnest init --lang`. Files in different languages can sit side by side, whatever language the agent uses.
 
-- **Python** (`lifecycle/audit.py`): decorate a function with `@lifecycle.before_model` from `harnest`.
-- **TypeScript / JavaScript** (`lifecycle/audit.ts`): `export default lifecycle.beforeModel(...)` from `@harnest/sdk`.
-- **Go** (`lifecycle/audit.go`, `package lifecycle`): see below.
+- **Python** (`lifecycle/audit.py`): decorate hooks or providers with `@lifecycle.before_model` / `@lifecycle.model_provider("litellm")` from `harnest.sdk`.
+- **TypeScript / JavaScript** (`lifecycle/audit.ts`): call `lifecycle.beforeModel(...)` or `lifecycle.modelProvider("litellm", ...)` from `@harnest/sdk`.
+- **Go** (`lifecycle/audit.go`, `package lifecycle`): call `harnest.Lifecycle.*` inside `func init()`.
 
 An after-agent or after-model hook can change the answer, so Harnest sends the
 answer only when it is complete instead of streaming it.
 
-In Go, register listeners in `func init()` using `github.com/usefused/harnest/sdk/go/harnest`:
+In Go, register listeners and providers in `func init()` using `harnest.Lifecycle` from `github.com/usefused/harnest/sdk/go/harnest`:
 {{else if .Go -}}
-Every hook lives in this folder. Create one with `harnest add lifecycle audit`, which writes
+Every lifecycle hook, runtime provider, and feature lives in this folder and registers through `harnest.Lifecycle`. Create a new file with `harnest add lifecycle audit`, which writes
 `lifecycle/audit.go` (`package lifecycle`).
 
 An after-agent or after-model hook can change the answer, so Harnest sends the
 answer only when it is complete instead of streaming it.
 
-Register listeners in `func init()` using `github.com/usefused/harnest/sdk/go/harnest`:
+Register listeners and providers in `func init()` using `harnest.Lifecycle` from `github.com/usefused/harnest/sdk/go/harnest`:
 {{else if .Python -}}
-Every hook lives in this folder. Create one with `harnest add lifecycle audit`, which writes
+Every lifecycle hook, runtime provider, and feature lives in this folder and registers through `from harnest.sdk import lifecycle`. Create a new file with `harnest add lifecycle audit`, which writes
 `lifecycle/audit.py`.
 
 An after-invoke or after-model hook can change the answer, so Harnest sends the
 answer only when it is complete instead of streaming it.
 
-Decorate hook functions using `from harnest.sdk import lifecycle`:
+Register phase hooks, features, and runtime providers on `lifecycle`:
 
-- **HTTP & Auth:** `@lifecycle.authenticate`, `@lifecycle.before_http`, `@lifecycle.after_http`
+- **HTTP & Auth:** `@lifecycle.authenticate`, `@lifecycle.before_http`, `@lifecycle.after_http`, `@lifecycle.http_route("/custom")`
 - **Agent:** `@lifecycle.before_invoke`, `@lifecycle.after_invoke`, `@lifecycle.on_event`, `@lifecycle.on_error`
-- **Model:** `@lifecycle.before_model`, `@lifecycle.after_model`
+- **Model & Providers:** `@lifecycle.before_model`, `@lifecycle.after_model`, `@lifecycle.model_provider("litellm")`, `lifecycle.model_lifecycle(...)`
 - **Tool & MCP:** `@lifecycle.before_tool`, `@lifecycle.after_tool`, `@lifecycle.before_mcp`, `@lifecycle.after_mcp`
-- **Session & Evals:** `@lifecycle.session_created`, `@lifecycle.online_eval`
+- **Storage & Services:** `lifecycle.session_store(...)`, `lifecycle.asset_store(...)`, `lifecycle.memory_store(...)`, `lifecycle.durability_store(...)`, `@lifecycle.custom_store("records")`, `@lifecycle.credentials`, `lifecycle.telemetry(...)`, `lifecycle.resource("db", ...)`
+- **Session & Evals:** `@lifecycle.session_created`, `@lifecycle.online_eval`, `@lifecycle.online_evaluator`, `@lifecycle.eval_exporter`
 {{else if .TS -}}
-Every hook lives in this folder. Create one with `harnest add lifecycle audit`, which writes
+Every lifecycle hook, runtime provider, and feature lives in this folder and registers through `import { lifecycle } from "@harnest/sdk"`. Create a new file with `harnest add lifecycle audit`, which writes
 `lifecycle/audit.ts`.
 
 An after-invoke or after-model hook can change the answer, so Harnest sends the
 answer only when it is complete instead of streaming it.
 
-Default-export a hook from `@harnest/sdk` (for example `export default lifecycle.beforeModel(...)`):
+Register phase hooks, features, and runtime providers on `lifecycle`:
 
-- **HTTP & Auth:** `lifecycle.authenticate`, `lifecycle.beforeHttp`, `lifecycle.afterHttp`
+- **HTTP & Auth:** `lifecycle.authenticate`, `lifecycle.beforeHttp`, `lifecycle.afterHttp`, `lifecycle.httpRoute("/custom", ...)`
 - **Agent:** `lifecycle.beforeInvoke`, `lifecycle.afterInvoke`, `lifecycle.onEvent`, `lifecycle.onError`
-- **Model:** `lifecycle.beforeModel`, `lifecycle.afterModel`
+- **Model & Providers:** `lifecycle.beforeModel`, `lifecycle.afterModel`, `lifecycle.modelProvider("litellm", ...)`, `lifecycle.modelLifecycle(...)`
 - **Tool & MCP:** `lifecycle.beforeTool`, `lifecycle.afterTool`, `lifecycle.beforeMcp`, `lifecycle.afterMcp`
-- **Session & Evals:** `lifecycle.sessionCreated`, `lifecycle.onlineEval`
+- **Storage & Services:** `lifecycle.sessionStore(...)`, `lifecycle.assetStore(...)`, `lifecycle.memoryStore(...)`, `lifecycle.durabilityStore(...)`, `lifecycle.customStore("records", ...)`, `lifecycle.credentials(...)`, `lifecycle.telemetry(...)`, `lifecycle.resource("db", ...)`
+- **Session & Evals:** `lifecycle.sessionCreated`, `lifecycle.onlineEval`, `lifecycle.onlineEvaluator(...)`, `lifecycle.evalExporter(...)`
 {{end -}}
 {{if .ShowGo}}
-- **HTTP & Auth:** `harnest.OnAuthenticate`, `harnest.HTTPAgentRuntimePrincipal`, `harnest.HTTPScope`, `harnest.BeforeHTTP` (`hc.SetHeader`, `hc.RewriteRequest`, `hc.Finish`), `harnest.AfterHTTP`, `harnest.OnHTTPError`, `harnest.RegisterHTTPRoute`
-- **Agent:** `harnest.BeforeAgent`, `harnest.AfterAgent`, `harnest.OnEvent`, `harnest.OnAgentError`
-- **Model:** `harnest.BeforeModel`, `harnest.AfterModel`, `harnest.AfterModelMutator`, `harnest.OnModelError`
-- **Tool & MCP:** `harnest.BeforeTool`, `harnest.AfterTool`, `harnest.OnToolError`, `harnest.BeforeMCP`, `harnest.AfterMCP`, `harnest.OnMCPError`
-- **Session, Feedback & Evals:** `harnest.BeforeCreateSession`, `harnest.BeforeListSessions`, `harnest.OnSessionCreated`, `harnest.BeforeFeedback`, `harnest.AfterFeedback`, `harnest.OnFeedbackError`, `harnest.OnlineEval`
+- **HTTP & Auth:** `harnest.Lifecycle.OnAuthenticate`, `harnest.Lifecycle.HTTPAgentRuntimePrincipal`, `harnest.Lifecycle.HTTPScope`, `harnest.Lifecycle.BeforeHTTP`, `harnest.Lifecycle.AfterHTTP`, `harnest.Lifecycle.OnHTTPError`, `harnest.Lifecycle.HTTPRoute`
+- **Agent:** `harnest.Lifecycle.BeforeAgent`, `harnest.Lifecycle.AfterAgent`, `harnest.Lifecycle.OnEvent`, `harnest.Lifecycle.OnAgentError`
+- **Model & Providers:** `harnest.Lifecycle.BeforeModel`, `harnest.Lifecycle.AfterModel`, `harnest.Lifecycle.AfterModelMutator`, `harnest.Lifecycle.OnModelError`, `harnest.Lifecycle.ModelProvider`, `harnest.Lifecycle.ModelLifecycle`
+- **Tool & MCP:** `harnest.Lifecycle.BeforeTool`, `harnest.Lifecycle.AfterTool`, `harnest.Lifecycle.OnToolError`, `harnest.Lifecycle.BeforeMCP`, `harnest.Lifecycle.AfterMCP`, `harnest.Lifecycle.OnMCPError`
+- **Storage & Services:** `harnest.Lifecycle.SessionStore`, `harnest.Lifecycle.AssetStore`, `harnest.Lifecycle.MemoryStore`, `harnest.Lifecycle.DurabilityStore`, `harnest.Lifecycle.DurabilityCodec`, `harnest.Lifecycle.CustomStore`, `harnest.Lifecycle.Credentials`, `harnest.Lifecycle.SkillSource`, `harnest.Lifecycle.SandboxProvider`, `harnest.Lifecycle.Telemetry`, `harnest.Lifecycle.Resource`
+- **Session, Feedback & Evals:** `harnest.Lifecycle.BeforeCreateSession`, `harnest.Lifecycle.BeforeListSessions`, `harnest.Lifecycle.OnSessionCreated`, `harnest.Lifecycle.BeforeFeedback`, `harnest.Lifecycle.AfterFeedback`, `harnest.Lifecycle.OnFeedbackError`, `harnest.Lifecycle.OnlineEval`, `harnest.Lifecycle.OnlineEvaluator`, `harnest.Lifecycle.EvalExporter`
 {{end -}}

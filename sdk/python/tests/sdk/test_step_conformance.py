@@ -14,13 +14,8 @@ from harnest.sdk import (
     capture_workflow,
     choice,
     decide,
+    lifecycle,
     predicate,
-    register_compaction,
-    register_decision_model,
-    register_evals_improvement,
-    register_memory,
-    register_skills_improvement,
-    register_small_model,
     reset_app_registry,
     same_tool_sequence,
     sample_runs,
@@ -90,9 +85,9 @@ def register_fixture() -> None:
         """Wrap Harnest's store."""
         await save_proposal(ctx, proposal)
 
-    register_small_model(Model("small", model_env="SMALL_MODEL"))
-    register_decision_model(Model("decision", model_env="DECISION_MODEL"))
-    register_memory(
+    lifecycle.small_model(Model("small", model_env="SMALL_MODEL"))
+    lifecycle.decision_model(Model("decision", model_env="DECISION_MODEL"))
+    lifecycle.memory(
         capture={"decisions": "Choices"},
         idle_minutes=5,
         when=lambda progress: progress["turns"] >= 2 and not progress["idle"],
@@ -100,11 +95,11 @@ def register_fixture() -> None:
         save=save,
         load=lambda query: {"user": query["user_id"]},
     )
-    register_compaction(summarize=lambda ctx, history: {"summary": f"{history['previous_summary']} 2 more."})
-    register_evals_improvement(
+    lifecycle.compaction(summarize=lambda ctx, history: {"summary": f"{history['previous_summary']} 2 more."})
+    lifecycle.evals_improvement(
         checks={"resolved": "Solved?"}, pass_score=0.7, daily_limit=100, version="3", select=select, judge=judge
     )
-    register_skills_improvement(
+    lifecycle.skills_improvement(
         capture=capture,
         decide=group,
         draft=lambda skill: {

@@ -5,7 +5,7 @@ package lifecycle
 import "github.com/usefused/harnest/sdk/go/harnest"
 
 func init() {
-	harnest.RegisterMemory(harnest.MemoryConfig{
+	harnest.Lifecycle.Memory(harnest.MemoryConfig{
 		// What should become a memory, in your own words. The small model looks for nothing else.
 		Capture: map[string]string{
 			// "preferences": "Lasting preferences the user stated",
