@@ -6,7 +6,7 @@ import (
 	"os"
 
 	"github.com/usefused/harnest/sdk/go/conformance/units"
-	"github.com/usefused/harnest/sdk/go/unit"
+	"github.com/usefused/harnest/sdk/go/internal/unit"
 )
 
 // fixtureApp is the fixed app description that describe.app returns when
@@ -19,7 +19,7 @@ func fixtureApp() (any, error) {
 		"models":     map[string]any{"default": map[string]any{"provider": "openai", "model": "gpt-4o", "apiKeyEnv": "OPENAI_API_KEY", "apiStyle": "chat_completions"}},
 		"agents":     map[string]any{"root": map[string]any{"name": "root", "model": "default", "tools": []string{"echo"}}},
 		"capabilities": map[string]any{
-			"phases": []string{"before_model"}, "modelLifecycles": []string{}, "sessionStore": false,
+			"phases": []string{"before_model"}, "sessionStore": false,
 			"protectedStateKeys": []string{}, "assetStore": false, "memoryStore": false, "durabilityStore": false,
 			"customStores": []string{}, "credentialProvider": false, "skillSources": []string{}, "httpRoutes": []string{},
 			"outputPolicy": nil, "feedbackConfig": nil, "telemetryExporter": false, "resources": []string{}, "sandboxProviders": []string{},

@@ -32,7 +32,6 @@ type ModelConfig struct {
 	ThinkingBudget   *int
 	ReasoningEffort  string
 	PromptCache      bool
-	ProviderPackage  string
 	Headers          map[string]string
 	Temperature      *float64
 	MaxOutputTokens  *int
@@ -40,16 +39,6 @@ type ModelConfig struct {
 	MaxAttempts      int
 	InitialBackoff   int
 	AllowEmptyAPIKey bool
-	AzureDeployment  string
-	AzureAPIVersion  string
-	AzureBearerToken string
-	BedrockRegion    string
-	AWSAccessKeyID   string
-	AWSSecretKey     string
-	AWSSessionToken  string
-	VertexProject    string
-	VertexLocation   string
-	CredentialsFile  string
 	Lifecycle        ModelLifecycle
 	TLS              *TLSFiles
 }
@@ -142,16 +131,9 @@ func ResolveModelConfig(spec agentir.ModelSpec) ModelConfig {
 		BaseURL:         resolveBaseURL(spec),
 		APIKey:          resolveEnvValue(spec.APIKeyEnv),
 		APIStyle:        spec.APIStyle,
-		ProviderPackage: strings.TrimSpace(derefString(spec.ProviderPackage)),
 		ReasoningEffort: derefString(spec.ReasoningEffort),
 		MaxAttempts:     3,
 		InitialBackoff:  250,
-		AzureDeployment: derefString(spec.AzureDeployment),
-		AzureAPIVersion: derefString(spec.AzureAPIVersion),
-		BedrockRegion:   derefString(spec.BedrockRegion),
-		VertexProject:   derefString(spec.VertexProject),
-		VertexLocation:  derefString(spec.VertexLocation),
-		CredentialsFile: derefString(spec.CredentialsFile),
 	}
 	// Apply tri-state thinking flag preferring ThinkingEnabled over legacy Thinking.
 	if eff := spec.EffectiveThinking(); eff != nil {
@@ -210,10 +192,6 @@ func resolveBaseURL(spec agentir.ModelSpec) string {
 	if strings.EqualFold(spec.Provider, "ollama") {
 		return "http://127.0.0.1:11434/v1"
 	}
-	// Resolve cloud provider defaults without altering pre-existing Ollama/OpenAI/Anthropic/Gemini behavior.
-	if cloudURL := resolveCloudBaseURL(spec); cloudURL != "" {
-		return cloudURL
-	}
 	switch spec.APIStyle {
 	case APIStyleAnthropicMessages:
 		return "https://api.anthropic.com"
@@ -221,22 +199,6 @@ func resolveBaseURL(spec agentir.ModelSpec) string {
 		return "https://generativelanguage.googleapis.com"
 	default:
 		return "https://api.openai.com/v1"
-	}
-}
-
-// resolveCloudBaseURL returns the default HTTPS base URL for Bedrock, Vertex AI, and Azure OpenAI when unset.
-func resolveCloudBaseURL(spec agentir.ModelSpec) string {
-	switch normalizeProviderName(spec.Provider) {
-	case "bedrock":
-		region := firstNonEmpty(derefString(spec.BedrockRegion), firstNonEmpty(os.Getenv("AWS_REGION"), firstNonEmpty(os.Getenv("AWS_DEFAULT_REGION"), "us-east-1")))
-		return "https://bedrock-runtime." + region + ".amazonaws.com"
-	case "vertex", "vertex_ai":
-		location := firstNonEmpty(derefString(spec.VertexLocation), firstNonEmpty(os.Getenv("GOOGLE_CLOUD_LOCATION"), "us-central1"))
-		return "https://" + location + "-aiplatform.googleapis.com"
-	case "azure", "azure_openai":
-		return strings.TrimRight(strings.TrimSpace(os.Getenv("AZURE_OPENAI_ENDPOINT")), "/")
-	default:
-		return ""
 	}
 }
 

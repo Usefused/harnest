@@ -50,20 +50,39 @@ func TestRootCommandRegistersNativeSubcommands(t *testing.T) {
 	}
 }
 
-// TestInitCreatesStandardLoopFolders verifies guided init writes standard folders without Python manifests.
+// TestInitCreatesStandardLoopFolders verifies default init creates essential folders while --full creates every standard folder.
 func TestInitCreatesStandardLoopFolders(t *testing.T) {
 	project := filepath.Join(t.TempDir(), "support-agent")
 	if _, _, err := executeForTest(t, defaultSystem(), "init", project); err != nil {
 		t.Fatalf("init failed: %v", err)
 	}
-	for _, dir := range append([]string{"lib", "models", "tests/unit", "tests/smoke"}, managedResourceDirectories...) {
+	for _, dir := range defaultStarterDirectories {
 		info, err := os.Stat(filepath.Join(project, filepath.FromSlash(dir)))
+		// Require every essential starter folder to exist on default init.
 		if err != nil || !info.IsDir() {
 			t.Fatalf("expected directory %s in %s", dir, project)
 		}
 	}
+	for _, omitted := range []string{"lib", "models", "tasks", "cron", "subagents", "extensions", "agent-plugins", "sandbox", "skills", "tests/unit", "tests/smoke"} {
+		// Ensure non-essential folders stay out of default init unless --full is requested.
+		if _, err := os.Stat(filepath.Join(project, filepath.FromSlash(omitted))); err == nil {
+			t.Fatalf("unexpected non-default directory %s in %s", omitted, project)
+		}
+	}
 	if _, err := os.Stat(filepath.Join(project, "pyproject.toml")); err == nil {
 		t.Fatal("unexpected pyproject.toml in native loop scaffold")
+	}
+
+	fullProject := filepath.Join(t.TempDir(), "full-agent")
+	if _, _, err := executeForTest(t, defaultSystem(), "init", fullProject, "--full"); err != nil {
+		t.Fatalf("init --full failed: %v", err)
+	}
+	for _, dir := range allStarterDirectories() {
+		info, err := os.Stat(filepath.Join(fullProject, filepath.FromSlash(dir)))
+		// Require --full to scaffold every standard capability directory.
+		if err != nil || !info.IsDir() {
+			t.Fatalf("expected directory %s in %s", dir, fullProject)
+		}
 	}
 }
 

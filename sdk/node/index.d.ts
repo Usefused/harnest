@@ -326,7 +326,7 @@ export interface Resumption<State = unknown> {
 type Result = unknown;
 type Awaitable<T> = T | Promise<T>;
 
-interface Common<Input> {
+interface CommonMeta {
   /** Optional explicit unit name when declared inline inside agent.ts or graph. */
   name?: string;
   /** What the unit does. Models read this for tools. */
@@ -334,6 +334,9 @@ interface Common<Input> {
   /** Harnest stops a call that runs longer than this. */
   durable?: boolean;
   timeoutSeconds?: number;
+}
+
+interface Common<Input> extends CommonMeta {
   run(ctx: Ctx, input: Input): Awaitable<Result | Suspension>;
 }
 
@@ -347,17 +350,14 @@ interface SchemaInput {
   input?: JSONSchema;
 }
 
-export interface ToolOptions<Input, State> extends Common<Input> {
+interface ToolOptionsBase<Input, State> extends CommonMeta {
   /** Ask a human before every call. Placeholders such as {order_id} use the input. */
   approval?: string;
   /** After a denial of approval, tell the model (the default) or end the run. */
   onDeny?: "tell_model" | "end_run";
-  /** Mark this tool as executed by the client/browser session. */
-  clientTool?: boolean;
   /** Agent Runtime Principal permission required to expose and run this tool. */
   permission?: string;
-  /** Mark this tool as collecting one-shot private input excluded from durable history. */
-  privateInput?: boolean;
+  /** Canned confirmation message returned to the model after client-collected private input. */
   privateInputResponse?: string;
   outputSchema?: Record<string, unknown>;
   /** TTL in seconds for pending human approval waits on this tool. */
@@ -367,6 +367,33 @@ export interface ToolOptions<Input, State> extends Common<Input> {
   /** Handle the decision after run() returned ctx.requestApproval(...). */
   onResume?(ctx: Ctx, decision: Resumption<State>): Awaitable<Result>;
 }
+
+export type ToolOptions<Input, State> =
+  | (ToolOptionsBase<Input, State> & {
+      /** Mark this tool as executed by the client/browser session. */
+      clientTool?: false;
+      /** Mark this tool as collecting one-shot private input excluded from durable history. */
+      privateInput?: false;
+      run(ctx: Ctx, input: Input): Awaitable<Result | Suspension>;
+    })
+  | (ToolOptionsBase<Input, State> &
+      (
+        | {
+            /** Mark this tool as executed by the client/browser session. */
+            clientTool: true;
+            /** Mark this tool as collecting one-shot private input excluded from durable history. */
+            privateInput?: boolean;
+          }
+        | {
+            /** Mark this tool as executed by the client/browser session. */
+            clientTool?: boolean;
+            /** Mark this tool as collecting one-shot private input excluded from durable history. */
+            privateInput: true;
+          }
+      ) & {
+        /** Optional stub; client-hosted and private-input tools execute on the client. */
+        run?(ctx: Ctx, input: Input): Awaitable<Result | Suspension>;
+      });
 
 export interface HookOptions<Input> extends Common<Input> {}
 

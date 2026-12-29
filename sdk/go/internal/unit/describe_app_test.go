@@ -1,4 +1,4 @@
-// Conformance and edge-case tests for describe.app and protocol negotiation in sdk/go/unit.
+// Conformance and edge-case tests for describe.app and protocol negotiation in sdk/go/internal/unit.
 package unit_test
 
 import (
@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/usefused/harnest/sdk/go/unit"
+	"github.com/usefused/harnest/sdk/go/internal/unit"
 )
 
 type appCaseSuite struct {
@@ -33,11 +33,11 @@ func TestAppCasesConformance(t *testing.T) {
 	}
 }
 
-// buildConformanceBinary compiles ../conformance into a temporary executable.
+// buildConformanceBinary compiles ../../conformance into a temporary executable.
 func buildConformanceBinary(t *testing.T) string {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), "conformance")
-	build := exec.Command("go", "build", "-o", binary, "../conformance")
+	build := exec.Command("go", "build", "-o", binary, "../../conformance")
 	// Fail immediately if the conformance binary fails to compile.
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build conformance binary: %v\n%s", err, output)
@@ -48,7 +48,7 @@ func buildConformanceBinary(t *testing.T) string {
 // loadAppSuites reads and decodes sdk/protocol/conformance/app_cases.json.
 func loadAppSuites(t *testing.T) []appCaseSuite {
 	t.Helper()
-	raw, err := os.ReadFile("../../protocol/conformance/app_cases.json")
+	raw, err := os.ReadFile("../../../protocol/conformance/app_cases.json")
 	// Fail when the shared fixture file cannot be read.
 	if err != nil {
 		t.Fatalf("read app_cases.json: %v", err)

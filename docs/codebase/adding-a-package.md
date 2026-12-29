@@ -96,7 +96,7 @@ Each language has one SDK that projects import: `sdk/go/harnest`, `@harnest/sdk`
 and `harnest.sdk`.
 
 - `sdk/go/` (`embed.go`) — Go SDK (`sdk/go/harnest`), built on the Unit Protocol
-  package `sdk/go/unit`, which projects never import.
+  internal package `sdk/go/internal/unit`, which projects never import.
 - `sdk/node/` (`embed.go`) — `@harnest/sdk` JS/TS library,
   including embedded `Runtime` and `SidecarClient`.
 - `sdk/python/harnest/` (`embed.go`) — the Python package. `harnest.sdk` holds

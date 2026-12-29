@@ -1,10 +1,8 @@
-// Model connectors, environment defaults, and per-model HTTP lifecycle interfaces for Harnest by Fused.
+// Model connectors, environment defaults, and wire types for Harnest by Fused.
 package harnest
 
 import (
-	"context"
 	"errors"
-	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -30,7 +28,7 @@ func Float64(v float64) *float64 { return &v }
 // String returns a pointer to v for optional string configuration fields.
 func String(v string) *string { return &v }
 
-// ModelConfig configures an LLM endpoint, credentials, generation defaults, and optional custom lifecycle.
+// ModelConfig configures an LLM endpoint, credentials, generation defaults, and optional private TLS certificates.
 type ModelConfig struct {
 	ID               string            `json:"id,omitempty"`
 	Provider         string            `json:"provider,omitempty"`
@@ -48,20 +46,12 @@ type ModelConfig struct {
 	ThinkingBudget   *int              `json:"thinking_budget,omitempty"`
 	ReasoningEffort  string            `json:"reasoning_effort,omitempty"`
 	PromptCache      *bool             `json:"prompt_cache,omitempty"`
-	ProviderPackage  string            `json:"provider_package,omitempty"`
-	AzureDeployment  string            `json:"azure_deployment,omitempty"`
-	AzureAPIVersion  string            `json:"azure_api_version,omitempty"`
-	BedrockRegion    string            `json:"bedrock_region,omitempty"`
-	VertexProject    string            `json:"vertex_project,omitempty"`
-	VertexLocation   string            `json:"vertex_location,omitempty"`
-	CredentialsFile  string            `json:"credentials_file,omitempty"`
 	Temperature      *float64          `json:"temperature,omitempty"`
 	MaxOutputTokens  *int              `json:"max_output_tokens,omitempty"`
 	TopP             *float64          `json:"top_p,omitempty"`
 	MaxAttempts      int               `json:"max_attempts,omitempty"`
 	InitialBackoffMs int               `json:"initial_backoff_ms,omitempty"`
 	AllowEmptyAPIKey bool              `json:"allow_empty_api_key,omitempty"`
-	Lifecycle        ModelLifecycle    `json:"-"`
 	TLS              *ModelTLS         `json:"tls,omitempty"`
 }
 
@@ -70,41 +60,6 @@ type ModelTLS struct {
 	CAFile   string `json:"caFile,omitempty"`
 	CertFile string `json:"certFile,omitempty"`
 	KeyFile  string `json:"keyFile,omitempty"`
-}
-
-// ModelLifecycle customizes per-model HTTP transport (such as custom mTLS) and request/response hooks.
-type ModelLifecycle interface {
-	CreateTransport(ctx context.Context, model ModelConfig) (*http.Client, error)
-	BeforeRequest(ctx context.Context, req *http.Request, body map[string]any, model ModelConfig) (map[string]any, error)
-	AfterResponse(ctx context.Context, res ModelStreamResult, model ModelConfig) (ModelStreamResult, error)
-	OnError(ctx context.Context, err error, model ModelConfig)
-	Close(ctx context.Context, model ModelConfig) error
-}
-
-// BaseModelLifecycle provides no-op defaults for ModelLifecycle so authors override only needed hooks.
-type BaseModelLifecycle struct{}
-
-// CreateTransport returns nil so the default stdlib HTTP client is used unless overridden.
-func (BaseModelLifecycle) CreateTransport(context.Context, ModelConfig) (*http.Client, error) {
-	return nil, nil
-}
-
-// BeforeRequest returns body unmodified before dialing the upstream model endpoint.
-func (BaseModelLifecycle) BeforeRequest(_ context.Context, _ *http.Request, body map[string]any, _ ModelConfig) (map[string]any, error) {
-	return body, nil
-}
-
-// AfterResponse returns res unmodified after streaming finishes.
-func (BaseModelLifecycle) AfterResponse(_ context.Context, res ModelStreamResult, _ ModelConfig) (ModelStreamResult, error) {
-	return res, nil
-}
-
-// OnError observes an upstream or lifecycle failure without additional side effects.
-func (BaseModelLifecycle) OnError(context.Context, error, ModelConfig) {}
-
-// Close releases per-model resources when shutting down.
-func (BaseModelLifecycle) Close(context.Context, ModelConfig) error {
-	return nil
 }
 
 // ModelContentPart represents a text, multimodal, or tool-call segment inside a ModelMessage.
@@ -139,12 +94,11 @@ type ModelToolSchema struct {
 	InputSchema map[string]any `json:"input_schema,omitempty"`
 }
 
-// ModelToolCall captures one model-requested tool call parsed from an SSE stream.
+// ModelToolCall captures one model-requested tool call returned by a model provider.
 type ModelToolCall struct {
 	ID        string         `json:"id"`
 	Name      string         `json:"name"`
 	Arguments map[string]any `json:"arguments"`
-	rawArgs   string
 }
 
 // ModelUsage records prompt, completion, and cached token counts for a model turn.
@@ -162,7 +116,7 @@ type ModelStreamResult struct {
 	Usage     ModelUsage      `json:"usage"`
 }
 
-// ModelStreamRequest carries conversation messages, instructions, and tools to POST /model/stream.
+// ModelStreamRequest carries conversation messages, instructions, and tools to a Lifecycle.ModelProvider handler.
 type ModelStreamRequest struct {
 	ModelID      string            `json:"model_id,omitempty"`
 	Model        *ModelConfig      `json:"model,omitempty"`
@@ -172,24 +126,11 @@ type ModelStreamRequest struct {
 	OutputSchema map[string]any    `json:"output_schema,omitempty"`
 }
 
-// ModelStreamEvent represents one NDJSON event line emitted during POST /model/stream.
-type ModelStreamEvent struct {
-	Type     string             `json:"type"`
-	Text     string             `json:"text,omitempty"`
-	ToolCall *ModelToolCall     `json:"tool_call,omitempty"`
-	Usage    *ModelUsage        `json:"usage,omitempty"`
-	Result   *ModelStreamResult `json:"result,omitempty"`
-	Error    string             `json:"error,omitempty"`
-	Data     map[string]any     `json:"data,omitempty"`
-}
-
-// Model wraps a normalized ModelConfig and caches any custom HTTP transport created by ModelLifecycle.
+// Model wraps a normalized ModelConfig for IR compilation and registry discovery.
 type Model struct {
 	cfg ModelConfig
 	// authored is the model name from the project, without the default that agents get.
 	authored string
-	mu       sync.Mutex
-	client   *http.Client
 }
 
 // IsCompiling reports whether offline IR compilation is active (HARNEST_COMPILING=1).
@@ -354,159 +295,6 @@ func normalizeModelConfig(cfg ModelConfig) ModelConfig {
 	cfg.Headers = cloneStringMap(cfg.Headers)
 	cfg.HeadersEnv = cloneStringMap(cfg.HeadersEnv)
 	return cfg
-}
-
-// resolveRuntimeModelConfig resolves live environment variables and per-call overrides for streaming.
-func (m *Model) resolveRuntimeModelConfig(override *ModelConfig) ModelConfig {
-	cfg := m.Config()
-	// Prefer live ModelEnv value over static compile-time fallback when set.
-	if envModel := readTrimmedEnv(cfg.ModelEnv); envModel != "" {
-		cfg.Model = envModel
-	}
-	// Prefer live BaseURLEnv value over static BaseURL when set.
-	if envURL := readTrimmedEnv(cfg.BaseURLEnv); envURL != "" {
-		cfg.BaseURL = envURL
-	}
-	// Resolve API key from environment only when literal APIKey was not set directly in Go.
-	if strings.TrimSpace(cfg.APIKey) == "" && cfg.APIKeyEnv != "" {
-		cfg.APIKey = readTrimmedEnv(cfg.APIKeyEnv)
-	}
-	// Default BaseURL by protocol when neither literal nor environment URL was supplied.
-	if strings.TrimSpace(cfg.BaseURL) == "" {
-		cfg.BaseURL = defaultProviderBaseURL(cfg.Provider, cfg.APIStyle)
-	}
-	cfg.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
-	cfg.Headers = mergeResolvedHeaders(cfg.Headers, cfg.HeadersEnv)
-	applyModelCallOverride(&cfg, override)
-	// Strip optional "openai/" LiteLLM wire-protocol prefix while keeping slashes in real model slugs.
-	if strings.HasPrefix(cfg.Model, "openai/") {
-		cfg.Model = strings.TrimPrefix(cfg.Model, "openai/")
-	}
-	return cfg
-}
-
-// applyModelCallOverride overlays per-request model, thinking, caching, retry, cloud, or sampling overrides sent by the runtime loop.
-func applyModelCallOverride(dst *ModelConfig, override *ModelConfig) {
-	// Skip when caller passed no per-turn override block.
-	if override == nil {
-		return
-	}
-	applyModelIdentityOverrides(dst, override)
-	applyModelThinkingAndCloudOverrides(dst, override)
-	applyModelSamplingOverrides(dst, override)
-}
-
-// applyModelIdentityOverrides copies model slug, endpoint URL, wire style, package, and API key overrides.
-func applyModelIdentityOverrides(dst, override *ModelConfig) {
-	// Honor dynamic BeforeModel model name overrides while retaining transport/lifecycle settings.
-	if strings.TrimSpace(override.Model) != "" {
-		dst.Model = strings.TrimSpace(override.Model)
-	}
-	// Allow runtime to supply resolved BaseURL when bridging from IR config.
-	if strings.TrimSpace(override.BaseURL) != "" {
-		dst.BaseURL = strings.TrimRight(strings.TrimSpace(override.BaseURL), "/")
-	}
-	// Allow runtime to supply resolved APIStyle when overridden.
-	if strings.TrimSpace(override.APIStyle) != "" {
-		dst.APIStyle = strings.TrimSpace(override.APIStyle)
-	}
-	// Forward optional provider package identifier.
-	if strings.TrimSpace(override.ProviderPackage) != "" {
-		dst.ProviderPackage = strings.TrimSpace(override.ProviderPackage)
-	}
-	// Allow runtime to supply resolved APIKey unless AllowEmptyAPIKey intentionally cleared it.
-	if strings.TrimSpace(override.APIKey) != "" && strings.TrimSpace(dst.APIKey) == "" && !dst.AllowEmptyAPIKey {
-		dst.APIKey = strings.TrimSpace(override.APIKey)
-	}
-}
-
-// applyModelThinkingAndCloudOverrides copies thinking, prompt-cache, retry, and cloud connector overrides.
-func applyModelThinkingAndCloudOverrides(dst, override *ModelConfig) {
-	if override.Thinking != nil {
-		dst.Thinking = cloneBoolPtr(override.Thinking)
-	}
-	if override.ThinkingEnabled != nil {
-		dst.ThinkingEnabled = cloneBoolPtr(override.ThinkingEnabled)
-	}
-	if override.ThinkingBudget != nil {
-		dst.ThinkingBudget = cloneIntPtr(override.ThinkingBudget)
-	}
-	if strings.TrimSpace(override.ReasoningEffort) != "" {
-		dst.ReasoningEffort = strings.TrimSpace(override.ReasoningEffort)
-	}
-	if override.PromptCache != nil {
-		dst.PromptCache = cloneBoolPtr(override.PromptCache)
-	}
-	if override.MaxAttempts > 0 {
-		dst.MaxAttempts = override.MaxAttempts
-	}
-	if override.InitialBackoffMs > 0 {
-		dst.InitialBackoffMs = override.InitialBackoffMs
-	}
-	applyModelCloudFields(dst, override)
-}
-
-// applyModelCloudFields copies Azure, Bedrock, Vertex, and CredentialsFile overrides when populated.
-func applyModelCloudFields(dst, override *ModelConfig) {
-	if strings.TrimSpace(override.AzureDeployment) != "" {
-		dst.AzureDeployment = strings.TrimSpace(override.AzureDeployment)
-	}
-	if strings.TrimSpace(override.AzureAPIVersion) != "" {
-		dst.AzureAPIVersion = strings.TrimSpace(override.AzureAPIVersion)
-	}
-	if strings.TrimSpace(override.BedrockRegion) != "" {
-		dst.BedrockRegion = strings.TrimSpace(override.BedrockRegion)
-	}
-	if strings.TrimSpace(override.VertexProject) != "" {
-		dst.VertexProject = strings.TrimSpace(override.VertexProject)
-	}
-	if strings.TrimSpace(override.VertexLocation) != "" {
-		dst.VertexLocation = strings.TrimSpace(override.VertexLocation)
-	}
-	if strings.TrimSpace(override.CredentialsFile) != "" {
-		dst.CredentialsFile = strings.TrimSpace(override.CredentialsFile)
-	}
-}
-
-// applyModelSamplingOverrides copies temperature, max output tokens, top-p, and header overrides.
-func applyModelSamplingOverrides(dst, override *ModelConfig) {
-	if override.Temperature != nil {
-		v := *override.Temperature
-		dst.Temperature = &v
-	}
-	if override.MaxOutputTokens != nil {
-		v := *override.MaxOutputTokens
-		dst.MaxOutputTokens = &v
-	}
-	if override.TopP != nil {
-		v := *override.TopP
-		dst.TopP = &v
-	}
-	if len(override.Headers) > 0 {
-		if dst.Headers == nil {
-			dst.Headers = make(map[string]string, len(override.Headers))
-		}
-		for k, v := range override.Headers {
-			dst.Headers[k] = v
-		}
-	}
-}
-
-// defaultProviderBaseURL selects the standard upstream base URL for a provider and API style.
-func defaultProviderBaseURL(provider, apiStyle string) string {
-	// Route local Ollama endpoints to their standard loopback port.
-	if strings.EqualFold(provider, "ollama") {
-		return "http://127.0.0.1:11434/v1"
-	}
-	// Select canonical cloud endpoint matching the configured wire protocol.
-	switch apiStyle {
-	case APIStyleAnthropicMessages:
-		return "https://api.anthropic.com"
-	case APIStyleGemini:
-		return "https://generativelanguage.googleapis.com"
-	default:
-		return "https://api.openai.com/v1"
-	}
 }
 
 // mergeResolvedHeaders combines static headers with headers resolved from environment variables.

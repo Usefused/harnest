@@ -192,6 +192,14 @@ func (s *Server) addOptionalStoreEndpoints(endpoints map[string]string) {
 	if s.onlineEvalEnabled() {
 		endpoints["onlineEvaluations"] = "/evaluations/online"
 	}
+	// Advertise user-scoped MCP OAuth 2.1 routes when at least one OAuth MCP server is configured.
+	if s.mcpOAuthEnabled() {
+		endpoints["mcpOAuthStatus"] = "/mcp/oauth/status"
+		endpoints["mcpOAuthServerStatus"] = "/mcp/{server}/oauth/status"
+		endpoints["mcpOAuthStart"] = "/mcp/{server}/oauth/start"
+		endpoints["mcpOAuthCallback"] = "/mcp/{server}/oauth/callback"
+		endpoints["mcpOAuthDisconnect"] = "/mcp/{server}/oauth"
+	}
 }
 
 // buildAgentCard merges runtime.agentCard (from agent-card.yaml) with compiled IR defaults.

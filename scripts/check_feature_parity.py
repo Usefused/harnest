@@ -80,7 +80,7 @@ def phases(path: str) -> list[str]:
 def check_sdk_packaging() -> None:
     """Reject helpers available only in the source checkout of any SDK."""
     packages = {
-        "go": ("go.mod", "unit/*.go", "harnest/*.go"),
+        "go": ("go.mod", "internal/unit/*.go", "harnest/*.go"),
         "node": ("package.json", "*.js", "*.d.ts"),
         "python/harnest": ("*.py", "sdk/*.py"),
     }
@@ -103,7 +103,7 @@ def check_operations() -> list[str]:
     source += (dispatch / "dispatch_ext.go").read_text().split("func dispatchTurnOperation(")[0]
     routed = set(re.findall(r'"([a-z_]+\.[a-z_]+)"', "\n".join(re.findall(r"^\s*case (.+):$", source, re.M))))
     require(len(ops) == len(set(ops)) and routed == set(ops), f"host operations disagree: {routed ^ set(ops)}")
-    for folder, pattern in (("go/unit", "*.go"), ("python/harnest/sdk", "*.py"), ("node", "*.js")):
+    for folder, pattern in (("go/internal/unit", "*.go"), ("python/harnest/sdk", "*.py"), ("node", "*.js")):
         files = (ROOT / "sdk" / folder).glob(pattern)
         helpers = "\n".join(p.read_text() for p in files if not p.name.endswith("_test.go"))
         missing = [op for op in ops if f'"{op}"' not in helpers]

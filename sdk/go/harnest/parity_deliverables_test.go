@@ -1,6 +1,6 @@
 // Unit tests covering AgentRuntimePrincipal hooks, reserved _harnest* state guards,
-// cloud/thinking ModelConfig IR emission, agent token/output policy IR emission,
-// RegisterModelProvider bridge wiring, and RemoteAgent/A2AClient helpers.
+// thinking/TLS ModelConfig IR emission, agent token/output policy IR emission,
+// RemoteAgent/A2AClient helpers, and DeferredModel behavior.
 package harnest_test
 
 import (
@@ -13,7 +13,7 @@ import (
 	"testing"
 
 	"github.com/usefused/harnest/sdk/go/harnest"
-	"github.com/usefused/harnest/sdk/go/unit"
+	"github.com/usefused/harnest/sdk/go/internal/unit"
 )
 
 // TestHTTPAgentRuntimePrincipalAndLegacyCompat verifies both AgentRuntimePrincipal and *AuthPrincipal work on PhaseHTTPAgentPrincipal.
@@ -75,24 +75,23 @@ func TestReservedHarnestStateKeysRejected(t *testing.T) {
 	}
 }
 
-// TestCloudModelAndAgentPoliciesInIR verifies cloud/thinking model fields and agent token/output policies emit into IR and describe.app.
-func TestCloudModelAndAgentPoliciesInIR(t *testing.T) {
+// TestModelThinkingAndAgentPoliciesInIR verifies thinking/TLS model fields and agent token/output policies emit into IR and describe.app.
+func TestModelThinkingAndAgentPoliciesInIR(t *testing.T) {
 	reg := harnest.NewRegistry()
-	model := harnest.BedrockModel("anthropic.claude-sonnet", func(c *harnest.ModelConfig) {
-		c.ThinkingEnabled = harnest.Bool(true)
-		c.ThinkingBudget = harnest.Int(2048)
-		c.ProviderPackage = "bedrock-pkg"
-		c.AzureDeployment = "az-dep"
-		c.AzureAPIVersion = "2025-01-01"
-		c.BedrockRegion = "us-east-1"
-		c.VertexProject = "gcp-proj"
-		c.VertexLocation = "us-central1"
-		c.CredentialsFile = "/var/run/creds/vertex.json"
+	model := harnest.NewModel(harnest.ModelConfig{
+		ID:              "claude",
+		Provider:        "anthropic",
+		Model:           "claude-sonnet-4-5",
+		APIStyle:        harnest.APIStyleAnthropicMessages,
+		ThinkingEnabled: harnest.Bool(true),
+		ThinkingBudget:  harnest.Int(2048),
+		PromptCache:     harnest.Bool(true),
+		TLS:             &harnest.ModelTLS{CAFile: "certs/ca.pem"},
 	})
 	pol := harnest.DefaultOutputPolicy()
 	pol.AgentMetadataMode = harnest.AgentMetadataModeRaw
 	agent := harnest.NewAgent(harnest.AgentConfig{
-		Name:         "cloud_agent",
+		Name:         "policy_agent",
 		Instruction:  "Work.",
 		Model:        model,
 		TokenPolicy:  &harnest.TokenPolicy{MaxInputTokens: 4000, MaxOutputTokens: 1000, MaxTotalTokens: 5000, KeepRecentTurns: 6, MaxToolResultChars: 2048, OnExceed: "truncate", DryRun: true},
@@ -102,8 +101,8 @@ func TestCloudModelAndAgentPoliciesInIR(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildAppDescription failed: %v", err)
 	}
-	assertCloudModelIR(t, desc.Models["bedrock"])
-	assertAgentPolicyIR(t, desc.Agents["cloud_agent"])
+	assertModelThinkingAndTLSIR(t, desc.Models["claude"])
+	assertAgentPolicyIR(t, desc.Agents["policy_agent"])
 }
 
 // assertOptString verifies an optional *string IR field equals want.
@@ -133,18 +132,15 @@ func assertOptBool(t *testing.T, field string, got *bool, want bool) {
 	}
 }
 
-// assertCloudModelIR checks all 8 cloud and thinking fields on the emitted IRModelSpec.
-func assertCloudModelIR(t *testing.T, m harnest.IRModelSpec) {
+// assertModelThinkingAndTLSIR checks thinking, promptCache, and TLS fields on the emitted IRModelSpec.
+func assertModelThinkingAndTLSIR(t *testing.T, m harnest.IRModelSpec) {
 	t.Helper()
 	assertOptBool(t, "thinkingEnabled", m.ThinkingEnabled, true)
 	assertOptInt(t, "thinkingBudget", m.ThinkingBudget, 2048)
-	assertOptString(t, "providerPackage", m.ProviderPackage, "bedrock-pkg")
-	assertOptString(t, "bedrockRegion", m.BedrockRegion, "us-east-1")
-	assertOptString(t, "azureDeployment", m.AzureDeployment, "az-dep")
-	assertOptString(t, "azureApiVersion", m.AzureAPIVersion, "2025-01-01")
-	assertOptString(t, "vertexProject", m.VertexProject, "gcp-proj")
-	assertOptString(t, "vertexLocation", m.VertexLocation, "us-central1")
-	assertOptString(t, "credentialsFile", m.CredentialsFile, "/var/run/creds/vertex.json")
+	assertOptBool(t, "promptCache", m.PromptCache, true)
+	if m.TLS == nil || m.TLS.CAFile != "certs/ca.pem" {
+		t.Fatalf("expected TLS CAFile=certs/ca.pem, got %+v", m.TLS)
+	}
 }
 
 // assertAgentPolicyIR checks emitted tokenPolicy and outputPolicy blocks on IRAgentSpec.
@@ -160,41 +156,6 @@ func assertAgentPolicyIR(t *testing.T, a harnest.IRAgentSpec) {
 	assertOptBool(t, "dryRun", a.TokenPolicy.DryRun, true)
 	assertOptBool(t, "subagentMessages", a.OutputPolicy.SubagentMessages, false)
 	assertOptString(t, "agentMetadataMode", a.OutputPolicy.AgentMetadataMode, harnest.AgentMetadataModeRaw)
-}
-
-// TestModelProviderBridgeAndCapabilities verifies RegisterModelProvider is advertised in capabilities and invoked by /model/stream.
-func TestModelProviderBridgeAndCapabilities(t *testing.T) {
-	reg := harnest.NewRegistry()
-	called := false
-	sseSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n"))
-	}))
-	defer sseSrv.Close()
-	reg.RegisterModelProvider("acme", harnest.ModelProviderFunc(func(cfg harnest.ModelConfig) (*harnest.Model, error) {
-		called = true
-		cfg.BaseURL = sseSrv.URL
-		cfg.AllowEmptyAPIKey = true
-		return harnest.NewModel(cfg), nil
-	}))
-	manifest, err := reg.BuildManifest(nil)
-	if err != nil || !reflect.DeepEqual(manifest.Capabilities.ModelProviders, []string{"acme"}) {
-		t.Fatalf("expected modelProviders=[acme], got %+v (err=%v)", manifest.Capabilities.ModelProviders, err)
-	}
-	srv, err := reg.StartServer(context.Background(), nil, "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("StartServer failed: %v", err)
-	}
-	defer srv.Shutdown(context.Background())
-	body := `{"model_id":"dynamic","model":{"provider":"acme","model":"acme-1","api_style":"chat_completions"},"messages":[{"role":"user","text":"hello"}]}`
-	resp, err := http.Post("http://"+srv.Addr()+"/model/stream", "application/json", strings.NewReader(body))
-	if err != nil {
-		t.Fatalf("POST /model/stream: %v", err)
-	}
-	defer resp.Body.Close()
-	if !called {
-		t.Fatalf("expected registered ModelProvider to be invoked for inline model config")
-	}
 }
 
 // TestRemoteAgentAndA2AClient exercises RemoteAgent Audience/Scopes, AsTool/AsNode graph lowering, and A2AClient send/stream/cancel.

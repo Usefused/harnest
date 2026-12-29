@@ -56,6 +56,8 @@ type addMCPOptions struct {
 	TokenEnv    string
 	TokenHeader string
 	TokenPrefix string
+	OAuth       bool
+	OAuthScopes []string
 }
 
 // newAddCommand groups incremental resource scaffolds for minimal agents.
@@ -91,9 +93,11 @@ func (a *application) newAddMCPCommand() *cobra.Command {
 The command stores only an environment-variable reference, never a token value.
 Choose the destination header and token prefix to match the server's auth scheme.`,
 		Example: `  harnest add mcp catalog --url https://mcp.example.com/mcp --token-env CATALOG_MCP_TOKEN
-  harnest add mcp internal --url https://mcp.example.com/mcp --token-env INTERNAL_KEY --token-header X-API-Key --token-prefix=`,
+  harnest add mcp internal --url https://mcp.example.com/mcp --token-env INTERNAL_KEY --token-header X-API-Key --token-prefix=
+  harnest add mcp github --url https://api.githubcopilot.com/mcp/ --oauth --oauth-scope repo`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, arguments []string) error {
+			// Reject invalid URL, transport, token-env, or OAuth combinations before writing YAML.
 			if err := options.validate(
 				command.Flags().Changed("token-header"),
 				command.Flags().Changed("token-prefix"),
@@ -107,15 +111,7 @@ Choose the destination header and token prefix to match the server's auth scheme
 				return err
 			}
 			fmt.Fprintf(command.OutOrStdout(), "Added mcp %q at %s\n", normalized, created)
-			if options.TokenEnv == "" {
-				fmt.Fprintln(command.OutOrStdout(), "Next: run `harnest test .` from the agent folder")
-			} else {
-				fmt.Fprintf(
-					command.OutOrStdout(),
-					"Next: export %s, then run `harnest test .` from the agent folder\n",
-					options.TokenEnv,
-				)
-			}
+			printAddMCPNextStep(command, options, normalized)
 			return nil
 		},
 	}
@@ -126,7 +122,32 @@ Choose the destination header and token prefix to match the server's auth scheme
 	flags.StringVar(&options.TokenEnv, "token-env", "", "environment variable containing the token")
 	flags.StringVar(&options.TokenHeader, "token-header", "Authorization", "HTTP header that receives the token")
 	flags.StringVar(&options.TokenPrefix, "token-prefix", "Bearer ", "text placed before the token; use --token-prefix= for a raw token")
+	flags.BoolVar(&options.OAuth, "oauth", false, "enable per-user OAuth 2.1 authorization-code + PKCE flow")
+	flags.StringArrayVar(&options.OAuthScopes, "oauth-scope", nil, "OAuth scope to request (repeatable; requires --oauth)")
 	return command
+}
+
+// printAddMCPNextStep prints tailored post-scaffold guidance for OAuth, token-env, or public MCP connections.
+func printAddMCPNextStep(command *cobra.Command, options addMCPOptions, name string) {
+	// Point OAuth servers to the user-scoped start route rather than a shared env var.
+	if options.OAuth {
+		fmt.Fprintf(
+			command.OutOrStdout(),
+			"Next: run `harnest serve .` and authorize users via POST /mcp/%s/oauth/start\n",
+			name,
+		)
+		return
+	}
+	// Public MCP servers need no exported credentials before running tests.
+	if options.TokenEnv == "" {
+		fmt.Fprintln(command.OutOrStdout(), "Next: run `harnest test .` from the agent folder")
+		return
+	}
+	fmt.Fprintf(
+		command.OutOrStdout(),
+		"Next: export %s, then run `harnest test .` from the agent folder\n",
+		options.TokenEnv,
+	)
 }
 
 // validate rejects unsafe or ineffective remote MCP settings before filesystem writes.
@@ -137,7 +158,30 @@ func (options addMCPOptions) validate(headerChanged, prefixChanged bool) error {
 	if options.Transport != "streamable-http" && options.Transport != "sse" {
 		return fmt.Errorf("--transport must be streamable-http or sse")
 	}
+	// Validate OAuth flags and mutual exclusion with static bearer tokens before checking token flags.
+	if err := options.validateOAuth(); err != nil {
+		return err
+	}
 	return options.validateToken(headerChanged, prefixChanged)
+}
+
+// validateOAuth verifies OAuth scope syntax and rejects mixing per-user OAuth with static token-env credentials.
+func (options addMCPOptions) validateOAuth() error {
+	// Require --oauth whenever --oauth-scope is supplied so scopes are never silently ignored.
+	if len(options.OAuthScopes) > 0 && !options.OAuth {
+		return fmt.Errorf("--oauth-scope requires --oauth")
+	}
+	// Prevent combining per-user OAuth 2.1 with a shared static token-env header.
+	if options.OAuth && options.TokenEnv != "" {
+		return fmt.Errorf("--oauth cannot be combined with --token-env")
+	}
+	for _, scope := range options.OAuthScopes {
+		// Reject blank scopes before rendering mcp/<name>.yaml.
+		if strings.TrimSpace(scope) == "" {
+			return fmt.Errorf("--oauth-scope entries must be non-empty")
+		}
+	}
+	return nil
 }
 
 // validateToken keeps auth settings explicit while allowing public MCP servers.

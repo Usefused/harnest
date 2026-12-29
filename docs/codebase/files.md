@@ -82,7 +82,6 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`client.go`](../../cmd/harnest-agent/goappbridge/client.go): Spawns compiled .harnest/bin/agent-app --serve-app workers and populates goruntime.BuildOptions over authenticated loopback HTTP.
 - [`inproc.go`](../../cmd/harnest-agent/goappbridge/inproc.go): In-process zero-TCP, zero-subprocess Go App runtime attachment for single-binary Harnest executables.
 - [`metadata.go`](../../cmd/harnest-agent/goappbridge/metadata.go): Metadata types and persistence helpers for compiled Go App sidecars (.harnest/go-app.json) in Harnest by Fused.
-- [`model_stream.go`](../../cmd/harnest-agent/goappbridge/model_stream.go): Streams LLM inference turns over POST /model/stream for Go models declaring custom ModelLifecycle transports or hooks.
 - [`provider_model.go`](../../cmd/harnest-agent/goappbridge/provider_model.go): Adapts application units to streaming models, model lifecycles and token policy callbacks.
 - [`proxies.go`](../../cmd/harnest-agent/goappbridge/proxies.go): HTTP runtime bridge proxies for Go tools, lifecycle hooks, credentials, skills, telemetry, sandboxes, and custom routes.
 - [`stores.go`](../../cmd/harnest-agent/goappbridge/stores.go): HTTP runtime bridge proxies for CustomStore, SessionStore, AssetStore, MemoryStore, DurabilityStore, and DurabilityCodec.
@@ -241,6 +240,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`decisions.go`](../../internal/goruntime/contract/decisions.go): File decisions.go defines typed decision request, result, capability, and provider contracts.
 - [`extensions.go`](../../internal/goruntime/contract/extensions.go): File extensions.go defines lifecycle and capability contracts for runtime extensions.
 - [`hook_rewrites.go`](../../internal/goruntime/contract/hook_rewrites.go): Lets hooks in one phase build on each other: a later hook sees and may replace what an earlier hook rewrote.
+- [`mcp_oauth.go`](../../internal/goruntime/contract/mcp_oauth.go): Package contract defines per-user MCP OAuth 2.1 token records and pluggable token persistence interfaces.
 - [`scheduled_run.go`](../../internal/goruntime/contract/scheduled_run.go): File scheduled_run.go marks runs that a schedule started, so features can tell them from a user's request.
 - [`session.go`](../../internal/goruntime/contract/session.go): Package contract coordinates revision-aware session updates across runtime and transport writers.
 - [`session_lease.go`](../../internal/goruntime/contract/session_lease.go): File session_lease.go implements the exclusive session lease protocol and the server-state / application-data mutation surfaces Python exposes on SessionLease.
@@ -337,6 +337,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`routes_durability.go`](../../internal/goruntime/httpserver/routes_durability.go): Package httpserver durability routes implement the v0.5.1 response controls: POST /responses/{id}/cancel, GET /responses/{id}/events, POST /responses/{id}/signals/{name}, and GET /responses/{id}/steps.
 - [`routes_feedback.go`](../../internal/goruntime/httpserver/routes_feedback.go): Package httpserver feedback routes expose the v0.5.1 owner-scoped response/session feedback API and the reviewer inbox (/responses/{responseId}/feedback, /sessions/{sessionId}/feedback, and /feedback/inbox[/{responseId}]).
 - [`routes_live.go`](../../internal/goruntime/httpserver/routes_live.go): Package httpserver live routes implement the v0.5.1 /live bidirectional WebSocket protocol (connect, response.create, response.cancel, client_tool.result, approval.decision, session.close).
+- [`routes_mcp_oauth.go`](../../internal/goruntime/httpserver/routes_mcp_oauth.go): Package httpserver exposes user-scoped MCP OAuth 2.1 status, PKCE start, callback, and disconnect routes.
 - [`routes_meta.go`](../../internal/goruntime/httpserver/routes_meta.go): Package httpserver meta routes serve the v0.5.1 /healthz liveness signal and /agent discovery payload.
 - [`routes_online_eval.go`](../../internal/goruntime/httpserver/routes_online_eval.go): Package httpserver online evaluation routes serve payload-free v0.5.1 online evaluation summaries to authorized reviewers over HEAD and GET /evaluations/online.
 - [`routes_openapi.go`](../../internal/goruntime/httpserver/routes_openapi.go): Package httpserver OpenAPI routes serve the dynamic v0.5.1 OpenAPI 3.1.0 JSON/YAML schemas and public /docs and /redoc viewers.
@@ -366,19 +367,15 @@ Start with [README.md](README.md) for how the pieces fit together.
 ### internal/goruntime/llm/
 
 - [`anthropic.go`](../../internal/goruntime/llm/anthropic.go): Package llm implements native streaming HTTP clients for OpenAI, Anthropic, and Gemini model APIs.
-- [`azure.go`](../../internal/goruntime/llm/azure.go): Package llm implements a native Azure OpenAI Chat Completions and Responses API client supporting api-key and Entra ID bearer auth.
-- [`bedrock.go`](../../internal/goruntime/llm/bedrock.go): Package llm implements a native AWS Bedrock Converse and ConverseStream client with stdlib SigV4 signing.
 - [`client.go`](../../internal/goruntime/llm/client.go): Package llm implements native streaming HTTP clients for OpenAI, Anthropic, and Gemini model APIs.
 - [`gemini.go`](../../internal/goruntime/llm/gemini.go): Package llm implements native streaming HTTP clients for OpenAI, Anthropic, and Gemini model APIs.
 - [`multimodal.go`](../../internal/goruntime/llm/multimodal.go): Package llm provides shared header expansion and multimodal content-part serialization helpers.
 - [`openai_chat.go`](../../internal/goruntime/llm/openai_chat.go): Package llm implements native streaming HTTP clients for OpenAI, Anthropic, and Gemini model APIs.
 - [`openai_responses.go`](../../internal/goruntime/llm/openai_responses.go): Package llm implements native streaming HTTP clients for OpenAI, Anthropic, and Gemini model APIs.
-- [`registry.go`](../../internal/goruntime/llm/registry.go): Package llm provides a pluggable model provider registry for custom and built-in Go providers.
 - [`retry.go`](../../internal/goruntime/llm/retry.go): Package llm implements native streaming HTTP clients for OpenAI, Anthropic, and Gemini model APIs.
 - [`sse.go`](../../internal/goruntime/llm/sse.go): Package llm implements native streaming HTTP clients for OpenAI, Anthropic, and Gemini model APIs.
 - [`tls.go`](../../internal/goruntime/llm/tls.go): Connects models that sit behind a private certificate authority or require a client certificate.
 - [`types.go`](../../internal/goruntime/llm/types.go): Package llm implements native streaming HTTP clients for OpenAI, Anthropic, and Gemini model APIs.
-- [`vertex.go`](../../internal/goruntime/llm/vertex.go): Package llm implements a native Google Vertex AI Gemini client with bearer/ADC/service-account authentication.
 
 ### internal/goruntime/loop/
 
@@ -399,6 +396,11 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`capabilities.go`](../../internal/goruntime/mcp/capabilities.go): Package mcp defines MCP resource, prompt, and subscription methods over JSON-RPC 2.0.
 - [`capabilities_tools.go`](../../internal/goruntime/mcp/capabilities_tools.go): File capabilities_tools.go exposes MCP resources/prompts as model-callable tools and manages background resource subscriptions.
 - [`client.go`](../../internal/goruntime/mcp/client.go): Package mcp implements a native Go MCP JSON-RPC 2.0 client across streamable HTTP, SSE, and stdio transports.
+- [`oauth_client.go`](../../internal/goruntime/mcp/oauth_client.go): Package mcp integrates OAuth 2.1 lazy startup, per-user Bearer token injection, session isolation, and 401 refresh onto Client.
+- [`oauth_dcr.go`](../../internal/goruntime/mcp/oauth_dcr.go): Package mcp implements RFC 7591 Dynamic Client Registration and static OAuth client credential resolution.
+- [`oauth_discovery.go`](../../internal/goruntime/mcp/oauth_discovery.go): Package mcp implements RFC 9728 Protected Resource Metadata and RFC 8414 / OIDC Authorization Server Metadata discovery.
+- [`oauth_manager.go`](../../internal/goruntime/mcp/oauth_manager.go): Package mcp implements the per-user OAuth 2.1 authorization-code + PKCE (S256) flow and token refresh manager.
+- [`oauth_store.go`](../../internal/goruntime/mcp/oauth_store.go): Package mcp implements per-user OAuth 2.1 token storage, error envelopes, and SSRF-checked HTTP helpers.
 - [`openapi.go`](../../internal/goruntime/mcp/openapi.go): File openapi.go adapts OpenAPI 3.0/3.1 specifications into MCP-compatible tool schemas and HTTP executors.
 - [`transport.go`](../../internal/goruntime/mcp/transport.go): Package mcp implements a native Go MCP JSON-RPC 2.0 client across streamable HTTP, SSE, and stdio transports.
 - [`types.go`](../../internal/goruntime/mcp/types.go): Package mcp implements a native Go MCP JSON-RPC 2.0 client across streamable HTTP, SSE, and stdio transports.
@@ -582,7 +584,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 
 ### sdk/go/
 
-- [`embed.go`](../../sdk/go/embed.go): Package sdkgo embeds the Fused Go SDK files (unit and harnest) for zero-Python offline compilation and editor sync.
+- [`embed.go`](../../sdk/go/embed.go): Package sdkgo embeds the Fused Go SDK files for zero-Python offline compilation and editor sync.
 
 ### sdk/go/conformance/
 
@@ -598,7 +600,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`app.go`](../../sdk/go/harnest/app.go): CLI and runtime bridge entrypoint (RunApp: --emit-ir and --serve-app) for Harnest by Fused.
 - [`app_description.go`](../../sdk/go/harnest/app_description.go): describe.app support: the language-neutral AppDescription shared by --emit-ir, --serve-units, and the in-process unit runner for Harnest by Fused.
 - [`bindings.go`](../../sdk/go/harnest/bindings.go): Registers portable application services as private Go units.
-- [`bridge.go`](../../sdk/go/harnest/bridge.go): Local HTTP runtime bridge handlers (--serve-app) for tools, hooks, model streaming, skills, telemetry, sandboxes, and custom routes.
+- [`bridge.go`](../../sdk/go/harnest/bridge.go): Local HTTP runtime bridge handlers (--serve-app) for tools, hooks, skills, telemetry, sandboxes, and custom routes.
 - [`bridge_stores.go`](../../sdk/go/harnest/bridge_stores.go): HTTP bridge endpoints for CustomStore, SessionStore, AssetStore, MemoryStore, and DurabilityStore in --serve-app.
 - [`decide.go`](../../sdk/go/harnest/decide.go): Asks the project's decision model from any hook or tool.
 - [`extension.go`](../../sdk/go/harnest/extension.go): Extension authoring builders and capability contribution registries for Harnest by Fused.
@@ -611,16 +613,32 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`lifecycle_dispatch.go`](../../sdk/go/harnest/lifecycle_dispatch.go): Ordered lifecycle hook execution and HookRequest-to-HookResponse state merging for Harnest by Fused.
 - [`lifecycle_namespace.go`](../../sdk/go/harnest/lifecycle_namespace.go): Unified lifecycle namespace exposing phase hooks, lifecycle features, background model roles, runtime policies, and typed portable providers through harnest.Lifecycle and reg.Lifecycle().
 - [`lifecycle_providers.go`](../../sdk/go/harnest/lifecycle_providers.go): Typed portable runtime provider registrars on LifecycleNamespace covering all 22 IR binding kinds.
-- [`model.go`](../../sdk/go/harnest/model.go): Model connectors, environment defaults, and per-model HTTP lifecycle interfaces for Harnest by Fused.
-- [`model_stream.go`](../../sdk/go/harnest/model_stream.go): Standard-library SSE streaming client for OpenAI Chat Completions and Responses with ModelLifecycle hooks.
+- [`model.go`](../../sdk/go/harnest/model.go): Model connectors, environment defaults, and wire types for Harnest by Fused.
 - [`model_tls.go`](../../sdk/go/harnest/model_tls.go): Connects models that sit behind a private certificate authority or require a client certificate.
-- [`parity.go`](../../sdk/go/harnest/parity.go): Authoring parity constructors and types mirroring Python v0.5.1 (model providers, cloud model connectors, token policies, runtime principals, remote/subagents, typed decisions, sandbox network policies, custom HTTP routes, and private one-shot client inputs) for Harnest by Fused.
+- [`parity.go`](../../sdk/go/harnest/parity.go): Authoring parity constructors and types (token policies, runtime principals, remote/subagents, typed decisions, sandbox network policies, custom HTTP routes, and private one-shot client inputs) for Harnest by Fused.
 - [`providers.go`](../../sdk/go/harnest/providers.go): Runtime provider interfaces and registration functions (stores, credentials, skills, routes, telemetry, sandboxes) for Harnest by Fused.
 - [`remote_a2a.go`](../../sdk/go/harnest/remote_a2a.go): Pure-stdlib A2A client, result/update projections, and RemoteAgent tool/graph-node helpers for Harnest by Fused.
 - [`schema.go`](../../sdk/go/harnest/schema.go): Package harnest provides the Go authoring SDK for Harnest by Fused.
 - [`tools.go`](../../sdk/go/harnest/tools.go): Tool, client tool, queued task, cron schedule, and MCP server authoring definitions for Harnest by Fused.
 - [`unit_runner.go`](../../sdk/go/harnest/unit_runner.go): In-process unit.Run NDJSON pipe runner for executing Go tools, tasks, and crons inside --serve-app.
 - [`unit_runner_callbacks.go`](../../sdk/go/harnest/unit_runner_callbacks.go): Extended reverse host callback dispatchers (assets, credentials, session state, journals, UI events, client tools, memory, skills, MCP, and resources) for unitRunner.
+
+### sdk/go/internal/unit/
+
+- [`cron.go`](../../sdk/go/internal/unit/cron.go): Package unit schedules registered task references and worker-local functions through cron.create.
+- [`ctx.go`](../../sdk/go/internal/unit/ctx.go): Ctx carries one call's identity, deadline, and requested effects.
+- [`ctx_ext.go`](../../sdk/go/internal/unit/ctx_ext.go): Extended host context accessors (session state, credentials, assets, UI events, client tools, journals, memory, skills, MCP, and invocation resources) for Harnest units.
+- [`deadline.go`](../../sdk/go/internal/unit/deadline.go): A per-call deadline that pauses while the unit waits on Harnest.
+- [`decide.go`](../../sdk/go/internal/unit/decide.go): Lets a unit ask the project's decision model.
+- [`describe_app.go`](../../sdk/go/internal/unit/describe_app.go): App-level describe.app support: optional app description provider, stable failure kinds, and the RunWith entry point (see sdk/protocol/PROTOCOL.md).
+- [`errors.go`](../../sdk/go/internal/unit/errors.go): Errors that units return and how they map to protocol failures.
+- [`host.go`](../../sdk/go/internal/unit/host.go): Calls back into Harnest during a unit call: other tools, sandboxes, and custom stores, matched to replies by request id and sequence number.
+- [`protocol.go`](../../sdk/go/internal/unit/protocol.go): Protocol messages and request dispatch (version 1, see sdk/protocol).
+- [`run.go`](../../sdk/go/internal/unit/run.go): The newline-delimited JSON loop used in both exec and serve mode.
+- [`schema.go`](../../sdk/go/internal/unit/schema.go): JSON Schema generation from Go input types.
+- [`step.go`](../../sdk/go/internal/unit/step.go): Lets a unit that replaces a lifecycle step still run Harnest's own version.
+- [`turn.go`](../../sdk/go/internal/unit/turn.go): Exposes owner-scoped session leases and turn-local child agent calls.
+- [`unit.go`](../../sdk/go/internal/unit/unit.go): Package unit declares Harnest tools, tasks, cron jobs, and private hooks written in Go.
 
 ### sdk/go/stores/postgres/
 
@@ -629,23 +647,6 @@ Start with [README.md](README.md) for how the pieces fit together.
 ### sdk/go/stores/redis/
 
 - [`redis.go`](../../sdk/go/stores/redis/redis.go): Package redis provides an opt-in Redis harnest.SessionStore backed by go-redis/v9.
-
-### sdk/go/unit/
-
-- [`cron.go`](../../sdk/go/unit/cron.go): Package unit schedules registered task references and worker-local functions through cron.create.
-- [`ctx.go`](../../sdk/go/unit/ctx.go): Ctx carries one call's identity, deadline, and requested effects.
-- [`ctx_ext.go`](../../sdk/go/unit/ctx_ext.go): Extended host context accessors (session state, credentials, assets, UI events, client tools, journals, memory, skills, MCP, and invocation resources) for Harnest units.
-- [`deadline.go`](../../sdk/go/unit/deadline.go): A per-call deadline that pauses while the unit waits on Harnest.
-- [`decide.go`](../../sdk/go/unit/decide.go): Lets a unit ask the project's decision model.
-- [`describe_app.go`](../../sdk/go/unit/describe_app.go): App-level describe.app support: optional app description provider, stable failure kinds, and the RunWith entry point (see sdk/protocol/PROTOCOL.md).
-- [`errors.go`](../../sdk/go/unit/errors.go): Errors that units return and how they map to protocol failures.
-- [`host.go`](../../sdk/go/unit/host.go): Calls back into Harnest during a unit call: other tools, sandboxes, and custom stores, matched to replies by request id and sequence number.
-- [`protocol.go`](../../sdk/go/unit/protocol.go): Protocol messages and request dispatch (version 1, see sdk/protocol).
-- [`run.go`](../../sdk/go/unit/run.go): The newline-delimited JSON loop used in both exec and serve mode.
-- [`schema.go`](../../sdk/go/unit/schema.go): JSON Schema generation from Go input types.
-- [`step.go`](../../sdk/go/unit/step.go): Lets a unit that replaces a lifecycle step still run Harnest's own version.
-- [`turn.go`](../../sdk/go/unit/turn.go): Exposes owner-scoped session leases and turn-local child agent calls.
-- [`unit.go`](../../sdk/go/unit/unit.go): Package unit declares Harnest tools, tasks, cron jobs, and private hooks written in Go.
 
 ### sdk/node/
 

@@ -50,6 +50,7 @@ type Config struct {
 	Skills              *skills.Loader
 	SkillSelector       skills.Selector
 	Tools               map[string]ToolBinding
+	DynamicTools        func(ctx context.Context, principal contract.Principal) map[string]ToolBinding
 	Subagents           map[string]SubagentBinding
 	CompactionChars     int
 	ResolveModelClient  func(provider, model string) (llm.Client, llm.ModelConfig, bool)
@@ -168,6 +169,7 @@ type turnState struct {
 	emit             contract.EmitFunc
 	baseInstr        string
 	tools            []contract.ToolSchema
+	toolBindings     map[string]ToolBinding
 	extraTools       []contract.ToolSchema
 	stepHiddenTools  map[string]bool
 	stepAllowedTools map[string]bool
@@ -181,6 +183,31 @@ type turnState struct {
 	summaryFailed bool
 	savedMessages int
 	resumed       bool
+}
+
+// resolveTools returns live dynamic tool bindings when configured, or static cfg.Tools otherwise.
+func (cfg Config) resolveTools(ctx context.Context, principal contract.Principal) map[string]ToolBinding {
+	// Skip dynamic resolution when no OAuth/dynamic tool provider is registered.
+	if cfg.DynamicTools == nil {
+		return cfg.Tools
+	}
+	dyn := cfg.DynamicTools(ctx, principal)
+	// Fall back to static tools when the dynamic resolver returned an empty map.
+	if len(dyn) == 0 {
+		return cfg.Tools
+	}
+	return dyn
+}
+
+// lookupTool fetches the active ToolBinding for name from per-turn bindings before falling back to cfg.Tools.
+func (s *turnState) lookupTool(cfg Config, name string) (ToolBinding, bool) {
+	// Prefer per-turn resolved bindings so lazily discovered OAuth MCP tools are immediately executable.
+	if s != nil && s.toolBindings != nil {
+		b, ok := s.toolBindings[name]
+		return b, ok
+	}
+	b, ok := cfg.Tools[name]
+	return b, ok
 }
 
 // appendMessage appends a message to both the active LLM prompt window and the full persisted transcript.

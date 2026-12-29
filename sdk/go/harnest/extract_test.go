@@ -29,7 +29,6 @@ import (
 	"os"
 
 	"github.com/usefused/harnest/sdk/go/harnest"
-	"github.com/usefused/harnest/sdk/go/unit"
 )
 
 type GreetInput struct {
@@ -38,7 +37,7 @@ type GreetInput struct {
 
 // main declares a sample offline Fused Harnest agent and invokes RunApp.
 func main() {
-	greet := harnest.Tool("greet_user", "Greet a user by name", func(_ *unit.Ctx, in GreetInput) (any, error) {
+	greet := harnest.Tool("greet_user", "Greet a user by name", func(_ *harnest.Ctx, in GreetInput) (any, error) {
 		return map[string]string{"greeting": "Hello, " + in.Name}, nil
 	})
 	harnest.BeforeModel(func(_ context.Context, _ harnest.ModelContext, req harnest.ModelCallRequest) (harnest.ModelCallRequest, error) {
@@ -85,7 +84,7 @@ func TestExtractToOfflineGoBuild(t *testing.T) {
 // stageOfflineAgentProject extracts sdkgo and writes sample go.mod and agent.go into projectDir.
 func stageOfflineAgentProject(t *testing.T, projectDir string) {
 	t.Helper()
-	// Extract embedded go.mod, unit/*.go, and harnest/*.go into sdk subdirectory.
+	// Extract embedded go.mod, internal/unit/*.go, and harnest/*.go into sdk subdirectory.
 	if err := sdkgo.ExtractTo(filepath.Join(projectDir, "sdk")); err != nil {
 		t.Fatalf("sdkgo.ExtractTo failed: %v", err)
 	}

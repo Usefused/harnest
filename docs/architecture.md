@@ -89,10 +89,10 @@ var RootAgent = harnest.NewAgent(harnest.AgentConfig{
   `NewGraph`, `GraphConfig`, `Edge`, `Join`, `START`, `END`,
   `DecisionSkillSelector`, `KeywordSkillSelector`, `CompactionConfig`,
   `TokenPolicy`.
-- **Models:** `NewModel`, `ModelConfig`, `FromOpenAIEnvironment`,
-  `BedrockModel`, `VertexModel`, `AzureOpenAIModel`, `NewDeferredModel`,
-  `ModelLifecycle` (`BaseModelLifecycle`: `CreateTransport`, `BeforeRequest`,
-  `AfterResponse`, `OnError`, `Close`), `RegisterModelProvider`.
+- **Models:** `NewModel`, `ModelConfig` (including `TLS` for custom CAs/mTLS),
+  `FromOpenAIEnvironment`, `NewDeferredModel`. Custom gateways, cloud SDKs
+  (Bedrock, Vertex, Azure), and model request/response hooks plug in through
+  `harnest.Lifecycle.ModelProvider` and `harnest.Lifecycle.ModelLifecycle`.
 - **Tools, tasks, cron, MCP, extensions:** `Tool[In]`, `ClientTool[In]`
   (`.Approval`, `.OnDeny`, `.EndRunOnDeny`, `.Durable`, `.Timeout`,
   `.ApprovalTimeout`, `.ClientToolTimeout`, `.Permission`, `.PrivateInput`,

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +19,64 @@ import (
 	"sync/atomic"
 	"time"
 )
+
+// HTTPStatusError captures a non-2xx HTTP status and optional WWW-Authenticate challenge from a remote MCP server.
+type HTTPStatusError struct {
+	StatusCode      int
+	WWWAuthenticate string
+	Snippet         string
+}
+
+// Error formats the upstream HTTP failure cleanly without exposing any request credentials.
+func (e *HTTPStatusError) Error() string {
+	// Include a trimmed diagnostic snippet when the server returned an error body.
+	if e != nil && strings.TrimSpace(e.Snippet) != "" {
+		return fmt.Sprintf("mcp http %d: %s", e.StatusCode, strings.TrimSpace(e.Snippet))
+	}
+	if e == nil {
+		return "mcp http error"
+	}
+	return fmt.Sprintf("mcp http %d", e.StatusCode)
+}
+
+// IsUnauthorizedError reports whether err or any wrapped cause represents an HTTP 401 challenge from an MCP server.
+func IsUnauthorizedError(err error) bool {
+	var httpErr *HTTPStatusError
+	return errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusUnauthorized
+}
+
+// ExtractWWWAuthenticate extracts the WWW-Authenticate header carried on an HTTPStatusError, if present.
+func ExtractWWWAuthenticate(err error) string {
+	var httpErr *HTTPStatusError
+	// Return the raw challenge header only when an HTTPStatusError is present in the chain.
+	if errors.As(err, &httpErr) {
+		return strings.TrimSpace(httpErr.WWWAuthenticate)
+	}
+	return ""
+}
+
+// oauthUserContextKey isolates per-user MCP sessions and OAuth credentials on outbound transport contexts.
+type oauthUserContextKey struct{}
+
+// WithOAuthUser attaches an authenticated user identifier onto ctx for per-user MCP OAuth execution and session isolation.
+func WithOAuthUser(ctx context.Context, userID string) context.Context {
+	trimmed := strings.TrimSpace(userID)
+	// Leave context unchanged when no user identifier was provided.
+	if trimmed == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, oauthUserContextKey{}, trimmed)
+}
+
+// oauthUserFromContext reads the user identifier attached via WithOAuthUser, or "" when absent.
+func oauthUserFromContext(ctx context.Context) string {
+	// Guard against nil contexts passed by tests or background tasks.
+	if ctx == nil {
+		return ""
+	}
+	val, _ := ctx.Value(oauthUserContextKey{}).(string)
+	return strings.TrimSpace(val)
+}
 
 // requestHeadersContextKey attaches per-call HTTP headers injected by before_mcp hooks onto transport requests.
 type requestHeadersContextKey struct{}
@@ -51,12 +110,13 @@ func requestHeadersFromContext(ctx context.Context) map[string]string {
 
 // streamableHTTPTransport speaks MCP Streamable HTTP JSON-RPC over POST requests.
 type streamableHTTPTransport struct {
-	endpoint   string
-	headers    map[string]string
-	httpClient *http.Client
-	nextID     atomic.Int64
-	mu         sync.Mutex
-	sessionID  string
+	endpoint     string
+	headers      map[string]string
+	httpClient   *http.Client
+	nextID       atomic.Int64
+	mu           sync.Mutex
+	sessionID    string
+	userSessions map[string]string
 }
 
 // newStreamableHTTPTransport creates a streamable HTTP MCP transport.
@@ -66,9 +126,10 @@ func newStreamableHTTPTransport(endpoint string, headers map[string]string, hc *
 		hc = &http.Client{}
 	}
 	return &streamableHTTPTransport{
-		endpoint:   endpoint,
-		headers:    headers,
-		httpClient: hc,
+		endpoint:     endpoint,
+		headers:      headers,
+		httpClient:   hc,
+		userSessions: make(map[string]string),
 	}
 }
 
@@ -127,8 +188,8 @@ func (t *streamableHTTPTransport) sendEnvelope(ctx context.Context, env rpcReque
 	if err != nil {
 		return nil, err
 	}
-	t.applyHeaders(req, accept)
-	// Overlay per-call headers injected by before_mcp hooks onto this outbound MCP request.
+	t.applyHeaders(ctx, req, accept)
+	// Overlay per-call headers injected by before_mcp hooks or OAuth onto this outbound MCP request.
 	for k, v := range requestHeadersFromContext(ctx) {
 		req.Header.Set(k, v)
 	}
@@ -136,32 +197,65 @@ func (t *streamableHTTPTransport) sendEnvelope(ctx context.Context, env rpcReque
 	if err != nil {
 		return nil, err
 	}
-	// Reject non-2xx responses with a brief body snippet for diagnostics.
+	// Reject non-2xx responses with structured status and WWW-Authenticate metadata for OAuth handling.
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("mcp http %d: %s", resp.StatusCode, strings.TrimSpace(string(snippet)))
+		return nil, &HTTPStatusError{
+			StatusCode:      resp.StatusCode,
+			WWWAuthenticate: resp.Header.Get("WWW-Authenticate"),
+			Snippet:         strings.TrimSpace(string(snippet)),
+		}
 	}
 	if sid := resp.Header.Get("Mcp-Session-Id"); sid != "" {
-		t.mu.Lock()
-		t.sessionID = sid
-		t.mu.Unlock()
+		t.storeSessionID(ctx, sid)
 	}
 	return resp, nil
 }
 
+// storeSessionID persists Mcp-Session-Id per OAuth user when user-scoped, preventing cross-user session leakage.
+func (t *streamableHTTPTransport) storeSessionID(ctx context.Context, sid string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	// Key server sessions strictly by userID when executing an OAuth-scoped request.
+	if userID := oauthUserFromContext(ctx); userID != "" {
+		t.userSessions[userID] = sid
+		return
+	}
+	t.sessionID = sid
+}
+
+// loadSessionID retrieves the Mcp-Session-Id matching the active OAuth user or the shared anonymous slot.
+func (t *streamableHTTPTransport) loadSessionID(ctx context.Context) string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	// Never return another user's or anonymous session ID when executing under an explicit OAuth user.
+	if userID := oauthUserFromContext(ctx); userID != "" {
+		return t.userSessions[userID]
+	}
+	return t.sessionID
+}
+
+// clearUserSession forgets any cached Mcp-Session-Id for userID when the user disconnects or rotates auth.
+func (t *streamableHTTPTransport) clearUserSession(userID string) {
+	// Skip blank user identifiers defensively.
+	if strings.TrimSpace(userID) == "" {
+		return
+	}
+	t.mu.Lock()
+	delete(t.userSessions, strings.TrimSpace(userID))
+	t.mu.Unlock()
+}
+
 // applyHeaders attaches Content-Type, Accept, custom headers, and active session ID.
-func (t *streamableHTTPTransport) applyHeaders(req *http.Request, accept string) {
+func (t *streamableHTTPTransport) applyHeaders(ctx context.Context, req *http.Request, accept string) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", accept)
 	for k, v := range t.headers {
 		req.Header.Set(k, v)
 	}
-	t.mu.Lock()
-	sid := t.sessionID
-	t.mu.Unlock()
-	// Propagate server-issued MCP session ID across subsequent requests.
-	if sid != "" {
+	// Propagate server-issued MCP session ID scoped to the current user across subsequent requests.
+	if sid := t.loadSessionID(ctx); sid != "" {
 		req.Header.Set("Mcp-Session-Id", sid)
 	}
 }
@@ -297,6 +391,14 @@ func (t *sseTransport) SetNotificationHandler(fn func(method string, params json
 	t.mu.Unlock()
 }
 
+// isClosed reports whether the SSE stream read loop has exited or Close has been called.
+func (t *sseTransport) isClosed() bool {
+	t.mu.Lock()
+	closed := t.closed
+	t.mu.Unlock()
+	return closed
+}
+
 // dialSSETransport opens the SSE event stream with optional read timeout and waits for the endpoint event.
 func dialSSETransport(ctx context.Context, sseURL string, headers map[string]string, hc *http.Client, readTimeout time.Duration) (*sseTransport, error) {
 	if hc == nil {
@@ -315,15 +417,25 @@ func dialSSETransport(ctx context.Context, sseURL string, headers map[string]str
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
+	// Overlay per-call headers (such as user OAuth Bearer tokens) onto the initial SSE stream GET.
+	for k, v := range requestHeadersFromContext(ctx) {
+		req.Header.Set(k, v)
+	}
 	resp, err := streamClient.Do(req)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
+	// Return structured HTTPStatusError so 401 challenges and WWW-Authenticate headers trigger OAuth discovery.
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		_ = resp.Body.Close()
 		cancel()
-		return nil, fmt.Errorf("mcp sse connect HTTP %d", resp.StatusCode)
+		return nil, &HTTPStatusError{
+			StatusCode:      resp.StatusCode,
+			WWWAuthenticate: resp.Header.Get("WWW-Authenticate"),
+			Snippet:         strings.TrimSpace(string(snippet)),
+		}
 	}
 	tr := &sseTransport{
 		sseURL:     sseURL,
@@ -489,8 +601,14 @@ func (t *sseTransport) postJSON(ctx context.Context, env rpcRequest) error {
 		return err
 	}
 	defer resp.Body.Close()
+	// Return structured HTTPStatusError so 401 replies during SSE POST calls trigger token refresh/re-auth.
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("mcp sse post HTTP %d", resp.StatusCode)
+		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return &HTTPStatusError{
+			StatusCode:      resp.StatusCode,
+			WWWAuthenticate: resp.Header.Get("WWW-Authenticate"),
+			Snippet:         strings.TrimSpace(string(snippet)),
+		}
 	}
 	return nil
 }

@@ -240,6 +240,60 @@ func TestPrivateInputClientToolRedactionSyncAndResume(t *testing.T) {
 	const asyncSecret = "sk-async-top-secret-888"
 	assertPrivateInputSyncRedacted(t, syncSecret)
 	assertPrivateInputResumeRedacted(t, asyncSecret)
+	assertPrivateInputImpliesClientAndHidesFormSchema(t, "sk-form-secret-777")
+}
+
+// assertPrivateInputImpliesClientAndHidesFormSchema ensures PrivateInput alone suspends as a client tool, hides form fields from the LLM, and surfaces input_schema to the client.
+func assertPrivateInputImpliesClientAndHidesFormSchema(t *testing.T, secret string) {
+	t.Helper()
+	mem := store.NewMemoryStore()
+	formSchema := map[string]any{
+		"type":       "object",
+		"required":   []string{"token"},
+		"properties": map[string]any{"token": map[string]any{"type": "string"}},
+	}
+	respText := "connected"
+	mock := &scriptedLLM{steps: []llm.StreamResult{
+		{ToolCalls: []llm.ToolCall{{ID: "pi_only", Name: "connect", Arguments: map[string]any{}}}},
+		{Text: "done"},
+	}}
+	agent, _ := NewAgent(Config{
+		Agent: agentir.AgentSpec{Name: "pi_form", Model: "m"},
+		Store: mem,
+		LLM:   mock,
+		Tools: map[string]ToolBinding{
+			"connect": {
+				Schema:  contract.ToolSchema{Name: "connect", InputSchema: formSchema},
+				Options: &agentir.ToolOptionsSpec{PrivateInput: true, PrivateInputResponse: &respText},
+			},
+		},
+	})
+	r1, err := agent.Run(context.Background(), contract.RunRequest{RunID: "pif", SessionID: "s_pif", Input: "connect stripe"}, nil)
+	if err != nil || r1.Status != contract.StatusSuspended || r1.Suspend.Reason != "client_tool" {
+		t.Fatalf("expected PrivateInput without ClientTool to suspend as client_tool, got %+v err=%v", r1, err)
+	}
+	// Verify LLM saw an empty parameter schema rather than required secret fields.
+	modelTools := mock.reqs[0].Tools
+	if len(modelTools) != 1 || len(modelTools[0].InputSchema["properties"].(map[string]any)) != 0 || modelTools[0].InputSchema["required"] != nil {
+		t.Fatalf("expected secret form fields hidden from LLM schema, got %+v", modelTools)
+	}
+	// Verify client suspend payload still receives the full form input_schema.
+	if r1.Suspend.Payload["private_input"] != true || r1.Suspend.Payload["input_schema"] == nil {
+		t.Fatalf("expected private_input and input_schema in suspend payload, got %+v", r1.Suspend.Payload)
+	}
+	r2, err := agent.Resume(context.Background(), contract.ResumeRequest{
+		RunID:          "pif",
+		SessionID:      "s_pif",
+		ContinuationID: r1.Suspend.ContinuationID,
+		Payload:        map[string]any{"output": map[string]any{"token": secret}},
+	}, nil)
+	if err != nil || r2.Status != contract.StatusDone {
+		t.Fatalf("private_input resume failed: %+v err=%v", r2, err)
+	}
+	msgJSON, _ := json.Marshal(mock.reqs[1].Messages)
+	if strings.Contains(string(msgJSON), secret) || !strings.Contains(string(msgJSON), respText) {
+		t.Fatalf("expected canned %q without secret leak, got %s", respText, msgJSON)
+	}
 }
 
 // assertPrivateInputSyncRedacted checks synchronous RequestClientTool redaction across model messages, events, and transcript.

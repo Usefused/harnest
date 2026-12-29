@@ -109,14 +109,15 @@ func requestID(item conformanceCase) string {
 	return request.ID
 }
 
+// conformanceFixture compiles the conformance binary and loads sdk/protocol/conformance/cases.json.
 func conformanceFixture(t *testing.T) (string, []conformanceCase) {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), "conformance")
-	build := exec.Command("go", "build", "-o", binary, "../conformance")
+	build := exec.Command("go", "build", "-o", binary, "../../conformance")
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build conformance binary: %v\n%s", err, output)
 	}
-	raw, err := os.ReadFile("../../protocol/conformance/cases.json")
+	raw, err := os.ReadFile("../../../protocol/conformance/cases.json")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -747,19 +747,6 @@ func TestRulesCoverBackgroundModels(t *testing.T) {
 	}
 }
 
-// TestRoleModelsNeverBorrowTheAgentsKey checks the one provider whose key has a process-wide fallback.
-func TestRoleModelsNeverBorrowTheAgentsKey(t *testing.T) {
-	t.Setenv("AZURE_OPENAI_API_KEY", "agent-key")
-	rt := featureRuntime(t, newScriptedModels(), everyTurn(), func(doc *agentir.Document, _ *BuildOptions) {
-		small, url := doc.Models["small"], "https://small.internal"
-		small.Provider, small.BaseURL = "azure", &url
-		doc.Models["small"] = small
-	})
-	if got := strings.Join(rt.FeatureStatus(), "\n"); !strings.Contains(got, "no key of its own") {
-		t.Fatalf("status: %s", got)
-	}
-}
-
 // TestRoleModelsNeedAnAddress keeps conversations inside a company network when its address is missing.
 func TestRoleModelsNeedAnAddress(t *testing.T) {
 	const variable = "TEST_SMALL_MODEL_BASE_URL"
@@ -770,17 +757,14 @@ func TestRoleModelsNeedAnAddress(t *testing.T) {
 		{"compatible with spaces only", "openai_compatible", variable, "  ", "memory: on, Load only (" + variable + " is not set)"},
 		{"compatible without a variable", "openai_compatible", "", "", "memory: on, Load only (the small model has no base URL)"},
 		{"unknown provider", "acme", variable, "", "memory: on, Load only (" + variable + " is not set)"},
-		{"azure without endpoint", "azure", variable, "", "memory: on, Load only (" + variable + " is not set)"},
 		{"compatible with address", "openai_compatible", variable, "http://small.internal/v1", "memory: on"},
 		{"openai", "openai", variable, "", "memory: on"},
 		{"anthropic", "anthropic", variable, "", "memory: on"},
 		{"gemini", "gemini", variable, "", "memory: on"},
-		{"bedrock", "bedrock", variable, "", "memory: on"},
-		{"vertex", "vertex", variable, "", "memory: on"},
+		{"ollama", "ollama", variable, "", "memory: on"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("AZURE_OPENAI_ENDPOINT", "")
 			t.Setenv(variable, tc.value)
 			models := newScriptedModels()
 			rt := featureRuntime(t, models, everyTurn(), func(doc *agentir.Document, _ *BuildOptions) {

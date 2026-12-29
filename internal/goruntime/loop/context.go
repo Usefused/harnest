@@ -124,11 +124,26 @@ func extractQueryText(input any) string {
 	return ""
 }
 
+// modelVisibleToolSchema hides client-collected private_input form fields from the LLM while preserving tool identity.
+func modelVisibleToolSchema(binding ToolBinding) contract.ToolSchema {
+	schema := binding.Schema
+	// Private input schemas describe the client form, not arguments the model should fabricate.
+	if isPrivateInputTool(binding) {
+		schema.InputSchema = map[string]any{"type": "object", "properties": map[string]any{}}
+	}
+	return schema
+}
+
 // buildActiveTools deterministically orders tool schemas for prompt-cache prefix stability.
 func buildActiveTools(cfg Config, extra []contract.ToolSchema) []contract.ToolSchema {
+	return buildActiveToolsFromBindings(cfg, cfg.Tools, extra)
+}
+
+// buildActiveToolsFromBindings deterministically orders schemas from bindings, subagents, skills, and extra tools.
+func buildActiveToolsFromBindings(cfg Config, bindings map[string]ToolBinding, extra []contract.ToolSchema) []contract.ToolSchema {
 	byName := make(map[string]contract.ToolSchema)
-	for name, b := range cfg.Tools {
-		byName[name] = b.Schema
+	for name, b := range bindings {
+		byName[name] = modelVisibleToolSchema(b)
 	}
 	// Expose each subagent as a callable delegation tool.
 	for name, sub := range cfg.Subagents {

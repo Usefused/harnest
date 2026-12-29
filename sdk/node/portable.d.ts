@@ -80,6 +80,18 @@ export interface Retry {
   initialBackoffMs?: number;
 }
 
+export interface MCPOAuth {
+  enabled?: boolean;
+  scopes?: ReadonlyArray<string>;
+  clientId?: string;
+  clientSecretEnv?: string;
+  authorizationUrl?: string;
+  tokenUrl?: string;
+  registrationUrl?: string;
+  redirectUrl?: string;
+  resource?: string;
+}
+
 export interface PortableAgentOptions {
   history?: "session" | "turn" | "none";
   inputSchema?: Record<string, unknown>;
@@ -101,13 +113,6 @@ export interface PortableModelOptions {
   retry?: Retry;
   thinkingEnabled?: boolean;
   thinkingBudget?: number;
-  providerPackage?: string;
-  azureDeployment?: string;
-  azureApiVersion?: string;
-  bedrockRegion?: string;
-  vertexProject?: string;
-  vertexLocation?: string;
-  credentialsFile?: string;
   topP?: number;
 }
 

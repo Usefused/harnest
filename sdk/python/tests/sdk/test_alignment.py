@@ -67,6 +67,21 @@ class PythonUnitAlignmentTests(unittest.TestCase):
         bad_cron = cron(name="c", description="Bad cron.", schedule="* * * * *", run=lambda _c, _d: None)
         self.assertEqual(bad_cron.problems, [])
 
+        # Confirm private_input automatically implies client_tool in runtime describe.
+        @tool(description="Collect token.", private_input=True, private_input_response="connected")
+        def connect_secret(token: str) -> None:
+            return None
+
+        priv_resp = asyncio.run(
+            Dispatcher({"connect_secret": connect_secret}).handle_line(
+                json.dumps({"v": 1, "id": "d-priv", "op": "describe"}), None
+            )
+        )
+        priv_opts = priv_resp["describe"]["units"][0]["options"]
+        self.assertEqual(priv_opts["client_tool"], True)
+        self.assertEqual(priv_opts["private_input"], True)
+        self.assertEqual(priv_opts["private_input_response"], "connected")
+
     def test_ast_describe_extracts_extended_tool_options(self) -> None:
         """Static AST describe extracts all 5 extended tool options from decorator kwargs."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -97,6 +112,19 @@ class PythonUnitAlignmentTests(unittest.TestCase):
                     "approval_timeout_seconds": 60,
                     "client_tool_timeout_seconds": 45,
                 },
+            )
+            # Confirm static AST describe also implies client_tool=True for private_input-only decorators.
+            (tools_dir / "secret.py").write_text(
+                "from harnest.sdk import tool\n"
+                "@tool(description='Collect token', private_input=True, private_input_response='connected')\n"
+                "def secret(token: str) -> None:\n"
+                "    return None\n",
+                encoding="utf-8",
+            )
+            by_name = {u["name"]: u["options"] for u in describe_directory(Path(tmp))["describe"]["units"]}
+            self.assertEqual(
+                by_name["secret"],
+                {"client_tool": True, "private_input": True, "private_input_response": "connected"},
             )
 
     def test_extended_ctx_fields_parsed_on_invoke(self) -> None:

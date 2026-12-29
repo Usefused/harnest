@@ -147,7 +147,7 @@ lifecycle.memory({
 // Schema-generated settings and typed streaming providers are part of the unified lifecycle namespace.
 agent({
   name: "review", history: "turn", maxTokens: 500, maxToolConcurrency: 2,
-  model: model({ providerPackage: "fixture", topP: 0.7, retry: { maxAttempts: 2 } }),
+  model: model({ provider: "fixture", topP: 0.7, retry: { maxAttempts: 2 } }),
   tokenPolicy: { enforce: false, onExceed: "warn" }, outputPolicy: { toolActivity: false },
 });
 lifecycle.modelProvider("fixture", async (ctx, request) => {
@@ -202,3 +202,9 @@ lifecycle.onlineEvaluator(async (_, lease) => ({ ok: Boolean(lease) }));
 live.serve({ allowRemote: "yes" });
 // @ts-expect-error credentials must return a string or Credential
 lifecycle.credentials(() => 42);
+
+// Client-hosted and private-input tools do not require a server run() handler, while server tools still do.
+tool({ description: "Open a URL.", clientTool: true, input: { url: s.string() } });
+tool({ description: "Collect API token.", privateInput: true, privateInputResponse: "connected", input: { token: s.string() } });
+// @ts-expect-error regular server tools still require run()
+tool({ description: "Missing run.", input: { q: s.string() } });

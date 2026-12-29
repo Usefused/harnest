@@ -1,4 +1,4 @@
-// Local HTTP runtime bridge handlers (--serve-app) for tools, hooks, model streaming, skills, telemetry, sandboxes, and custom routes.
+// Local HTTP runtime bridge handlers (--serve-app) for tools, hooks, skills, telemetry, sandboxes, and custom routes.
 package harnest
 
 import (
@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 )
 
 // AppBridgeTokenEnv names the environment variable holding the shared loopback Bearer token for --serve-app.
@@ -22,7 +21,6 @@ func (s *AppServer) registerBridgeRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /tool/execute", s.handleToolExecute)
 	mux.HandleFunc("POST /tool/resume", s.handleToolResume)
 	mux.HandleFunc("POST /hook/run", s.handleHookRun)
-	mux.HandleFunc("POST /model/stream", s.handleModelStream)
 	mux.HandleFunc("POST /credential/resolve", s.handleCredentialResolve)
 	mux.HandleFunc("POST /skill/list", s.handleSkillList)
 	mux.HandleFunc("POST /skill/load", s.handleSkillLoad)
@@ -94,95 +92,6 @@ func (s *AppServer) handleHookRun(w http.ResponseWriter, r *http.Request) {
 	ctx := s.units.withHookHost(r.Context(), req.HookRequest, req.CallbackURL, req.CallbackToken)
 	resp := s.reg.RunHookPhase(ctx, req.HookRequest)
 	writeBridgeJSON(w, http.StatusOK, resp)
-}
-
-// handleModelStream streams NDJSON LLM events using the model's custom ModelLifecycle via POST /model/stream.
-func (s *AppServer) handleModelStream(w http.ResponseWriter, r *http.Request) {
-	var req ModelStreamRequest
-	// Reject malformed JSON model stream payloads before switching to NDJSON streaming headers.
-	if !decodeBridgeJSON(w, r, &req) {
-		return
-	}
-	model, err := s.resolveStreamModel(req.ModelID, req.Model)
-	// Return HTTP 500 when a registered custom ModelProvider fails to build the inline model config.
-	if err != nil {
-		writeBridgeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	// Return HTTP 404 when no matching model was registered or supplied.
-	if model == nil {
-		writeBridgeError(w, http.StatusNotFound, fmt.Sprintf("model %q is not registered", req.ModelID))
-		return
-	}
-	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.WriteHeader(http.StatusOK)
-
-	var writeMu sync.Mutex
-	flusher, _ := w.(http.Flusher)
-	writeEvent := func(ev ModelStreamEvent) {
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		encoded, err := json.Marshal(ev)
-		// Skip unserializable events defensively.
-		if err != nil {
-			return
-		}
-		_, _ = w.Write(append(encoded, '\n'))
-		// Flush immediately so incremental tokens reach the runtime without buffering.
-		if flusher != nil {
-			flusher.Flush()
-		}
-	}
-
-	res, err := model.Stream(r.Context(), req, writeEvent)
-	// Emit terminal error event line when upstream streaming or lifecycle hooks fail.
-	if err != nil {
-		writeEvent(ModelStreamEvent{
-			Type:  "error",
-			Error: err.Error(),
-			Data:  map[string]any{"error": err.Error()},
-		})
-		return
-	}
-	writeEvent(ModelStreamEvent{
-		Type:   "done",
-		Result: &res,
-	})
-}
-
-// resolveStreamModel resolves a registered *Model, custom ModelProvider, or ephemeral inline ModelConfig.
-func (s *AppServer) resolveStreamModel(modelID string, inline *ModelConfig) (*Model, error) {
-	targetID := strings.TrimSpace(modelID)
-	// Default empty model_id to "default".
-	if targetID == "" {
-		targetID = "default"
-	}
-	s.reg.mu.RLock()
-	found := s.reg.models[targetID]
-	// Fall back to the single registered model when only one exists.
-	if found == nil && len(s.reg.models) == 1 {
-		for _, m := range s.reg.models {
-			// Background models have their own address and key, so a conversation must never reach one by accident.
-			if !s.reg.isRoleModel(m) {
-				found = m
-			}
-		}
-	}
-	s.reg.mu.RUnlock()
-
-	// Return registered model immediately when present in registry.
-	if found != nil {
-		return found, nil
-	}
-	// Delegate inline configs to a registered custom ModelProvider matching inline.Provider when available.
-	if inline != nil {
-		if provider, ok := s.reg.ModelProvider(inline.Provider); ok {
-			return provider.BuildModel(*inline)
-		}
-		return &Model{cfg: normalizeModelConfig(*inline)}, nil
-	}
-	return nil, nil
 }
 
 // handleCredentialResolve resolves an ephemeral credential via POST /credential/resolve.

@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/usefused/harnest/sdk/go/unit"
+	"github.com/usefused/harnest/sdk/go/internal/unit"
 )
 
 // stepFixture is sdk/protocol/conformance/step_cases.json.

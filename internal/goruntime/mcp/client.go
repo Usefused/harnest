@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"harnest.dev/harnest/internal/agentir"
@@ -23,17 +24,19 @@ const (
 // PermissionClassifier derives a required permission name from tool name and MCPToolAnnotations.
 type PermissionClassifier func(name string, annotations MCPToolAnnotations) string
 
-// ClientOptions carries optional runtime security callbacks and approval denial behavior for ConnectWithOptions.
+// ClientOptions carries optional runtime security callbacks, OAuth manager, and approval denial behavior for ConnectWithOptions.
 type ClientOptions struct {
 	PermissionClassifier PermissionClassifier
 	URLChecker           func(rawURL string) error
 	ApprovalOnDeny       string
+	OAuthManager         *OAuthManager
 }
 
 // Client manages an initialized connection to one MCP server and its filtered tool catalog.
 type Client struct {
 	name                 string
 	transport            rpcTransport
+	mu                   sync.RWMutex
 	tools                []contract.ToolSchema
 	prefix               string
 	remoteNames          map[string]string
@@ -50,6 +53,13 @@ type Client struct {
 	resourcesAllow       []string
 	promptsEnabled       bool
 	promptsAllow         []string
+	oauth                *OAuthManager
+	oauthPending         bool
+	spec                 agentir.MCPServerSpec
+	baseHeaders          map[string]string
+	httpClient           *http.Client
+	userInitialized      map[string]bool
+	userTransports       map[string]rpcTransport
 }
 
 // Connect dials an MCP server declared by spec, completes initialize handshake, and discovers tools.
@@ -73,6 +83,10 @@ func ConnectWithOptions(ctx context.Context, name string, spec agentir.MCPServer
 	// Abort early if required credential environment variables are absent.
 	if err != nil {
 		return nil, err
+	}
+	// Delegate OAuth-enabled remote MCP servers to lazy startup so 401 never crashes agent boot.
+	if spec.OAuth.IsEnabled() {
+		return connectOAuthClient(ctx, name, spec, headers, hc, opts)
 	}
 	tr, err := openTransport(ctx, spec, headers, hc)
 	if err != nil {
@@ -113,6 +127,9 @@ func newClientFromSpec(name string, tr rpcTransport, spec agentir.MCPServerSpec,
 		resourcesAllow:       cloneStringSlice(spec.ResourcesAllow),
 		promptsEnabled:       spec.Prompts,
 		promptsAllow:         cloneStringSlice(spec.PromptsAllow),
+		spec:                 spec,
+		userInitialized:      make(map[string]bool),
+		userTransports:       make(map[string]rpcTransport),
 	}
 }
 
@@ -164,8 +181,19 @@ func (c *Client) bootstrap(ctx context.Context, allow, deny []string) error {
 	if err := validateConfiguredToolNames(discovered, allow, c.Approval, c.prefix); err != nil {
 		return fmt.Errorf("mcp %q policy validation: %w", c.name, err)
 	}
-	c.tools, c.remoteNames, c.annotations = filterTools(discovered, allow, deny, c.prefix)
+	tools, remoteNames, annotations := filterTools(discovered, allow, deny, c.prefix)
+	c.setDiscoveredTools(tools, remoteNames, annotations)
 	return nil
+}
+
+// setDiscoveredTools atomically replaces the discovered tool catalog and marks OAuth discovery complete.
+func (c *Client) setDiscoveredTools(tools []contract.ToolSchema, remoteNames map[string]string, annotations map[string]MCPToolAnnotations) {
+	c.mu.Lock()
+	c.tools = tools
+	c.remoteNames = remoteNames
+	c.annotations = annotations
+	c.oauthPending = false
+	c.mu.Unlock()
 }
 
 // validateConfiguredToolNames rejects typos in allowTools and approval.Tools at connect time.
@@ -199,14 +227,27 @@ func buildKnownToolNames(discovered []mcpTool, prefix string) map[string]struct{
 	return known
 }
 
-// callRPC wraps transport.Call with per-request TimeoutSeconds and MaxContentBytes checks.
+// callRPC wraps transport.Call with per-user OAuth injection, TimeoutSeconds, and MaxContentBytes checks.
 func (c *Client) callRPC(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	if c == nil || c.transport == nil {
+	// Reject nil clients defensively before inspecting transport or OAuth state.
+	if c == nil {
+		return nil, fmt.Errorf("mcp client is closed")
+	}
+	// Route OAuth-enabled MCP clients through per-user Bearer token lookup, session init, and 401 refresh.
+	if c.oauth != nil {
+		return c.callOAuthRPC(ctx, method, params)
+	}
+	return c.callTransportRPC(ctx, c.transport, method, params)
+}
+
+// callTransportRPC executes one JSON-RPC call on tr with configured timeout and response size guardrails.
+func (c *Client) callTransportRPC(ctx context.Context, tr rpcTransport, method string, params any) (json.RawMessage, error) {
+	if tr == nil {
 		return nil, fmt.Errorf("mcp client %q is closed", c.name)
 	}
 	callCtx, cancel := withOptionalTimeout(ctx, c.timeout)
 	defer cancel()
-	raw, err := c.transport.Call(callCtx, method, params)
+	raw, err := tr.Call(callCtx, method, params)
 	if err != nil {
 		return nil, err
 	}
@@ -259,15 +300,17 @@ func (c *Client) Tools() []contract.ToolSchema {
 	if c == nil {
 		return nil
 	}
+	c.mu.RLock()
 	out := make([]contract.ToolSchema, len(c.tools))
 	copy(out, c.tools)
+	c.mu.RUnlock()
 	return out
 }
 
 // CallTool invokes a named (possibly prefixed) tool via MCP tools/call and maps the response to contract.ToolCallResult.
 func (c *Client) CallTool(ctx context.Context, name string, args map[string]any) (contract.ToolCallResult, error) {
-	// Reject nil clients defensively.
-	if c == nil || c.transport == nil {
+	// Reject nil clients or closed non-OAuth transports defensively.
+	if c == nil || (c.transport == nil && c.oauth == nil) {
 		return contract.ToolCallResult{}, fmt.Errorf("mcp client %q is closed", c.name)
 	}
 	// Ensure arguments marshal as an object rather than JSON null.
@@ -349,13 +392,18 @@ func (c *Client) ApprovalOnDenyForTool(_ string) string {
 
 // AnnotationsForTool returns the MCPToolAnnotations advertised for name, if any.
 func (c *Client) AnnotationsForTool(name string) MCPToolAnnotations {
-	if c == nil || len(c.annotations) == 0 {
+	if c == nil {
+		return MCPToolAnnotations{}
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if len(c.annotations) == 0 {
 		return MCPToolAnnotations{}
 	}
 	if ann, ok := c.annotations[name]; ok {
 		return ann
 	}
-	return c.annotations[c.resolveRemoteToolName(name)]
+	return c.annotations[c.resolveRemoteToolNameLocked(name)]
 }
 
 // AuthorizeTool verifies that principal holds the required permission for name, failing closed when active without a permission.
@@ -403,6 +451,13 @@ func (c *Client) ResolveApprovalDenial(toolName, reason string) (contract.ToolCa
 
 // resolveRemoteToolName translates a prefixed tool name back to the server's unprefixed name.
 func (c *Client) resolveRemoteToolName(name string) string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.resolveRemoteToolNameLocked(name)
+}
+
+// resolveRemoteToolNameLocked resolves remote tool names while c.mu is already held.
+func (c *Client) resolveRemoteToolNameLocked(name string) string {
 	if remote, ok := c.remoteNames[name]; ok {
 		return remote
 	}
@@ -457,13 +512,20 @@ func cloneStringMap(src map[string]string) map[string]string {
 	return out
 }
 
-// Close releases underlying transport sockets or child processes.
+// Close releases underlying transport sockets, per-user OAuth SSE streams, or child processes.
 func (c *Client) Close() error {
 	// Guard against nil clients during cleanup deferrals.
-	if c == nil || c.transport == nil {
+	if c == nil {
 		return nil
 	}
-	return c.transport.Close()
+	firstErr := c.closeAllUserTransports()
+	if c.transport == nil {
+		return firstErr
+	}
+	if err := c.transport.Close(); err != nil && firstErr == nil {
+		return err
+	}
+	return firstErr
 }
 
 // mapToolCallResult converts MCP content items and isError flag into a canonical ToolCallResult.

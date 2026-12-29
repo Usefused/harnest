@@ -327,7 +327,7 @@ The normative JSON Schema is published at
 | `runtime` | object | Server, storage, telemetry, permissions, secrets, auth, learning config |
 | `capabilities` | object | Required. Runtime hooks, stores, and providers hosted by the worker |
 
-`capabilities` fields: `phases`, `modelLifecycles`, `sessionStore`,
+`capabilities` fields: `phases`, `sessionStore`,
 `protectedStateKeys`, `assetStore`, `memoryStore`, `durabilityStore`,
 `durabilityCodec` (optional boolean), `customStores`, `credentialProvider`,
 `skillSources`, `httpRoutes`, `outputPolicy` (`{thinking}` or `null`),

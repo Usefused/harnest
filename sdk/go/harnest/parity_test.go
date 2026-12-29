@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/usefused/harnest/sdk/go/harnest"
-	"github.com/usefused/harnest/sdk/go/unit"
+	"github.com/usefused/harnest/sdk/go/internal/unit"
 )
 
 type fakeDecisionProvider struct{}
@@ -35,31 +35,16 @@ func (fakeDecisionProvider) Decide(_ context.Context, req harnest.DecisionReques
 	}
 }
 
-// TestAuthoringParityTypes covers model providers, cloud models, OutputPolicy, principals, decisions, policies, and PrivateInput.
+// TestAuthoringParityTypes covers OutputPolicy, principals, decisions, policies, and PrivateInput.
 func TestAuthoringParityTypes(t *testing.T) {
 	reg := harnest.ResetDefaultRegistry()
-	reg.RegisterModelProvider("custom", harnest.ModelProviderFunc(func(cfg harnest.ModelConfig) (*harnest.Model, error) {
-		return harnest.NewModel(cfg), nil
-	}))
-	if _, ok := reg.ModelProvider("custom"); !ok {
-		t.Fatalf("expected custom model provider registration")
-	}
-	assertCloudModelsAndAgents(t)
+	assertAgentsAndRoutes(t)
 	assertPoliciesAndDecisions(t, reg)
 }
 
-// assertCloudModelsAndAgents verifies Bedrock, Vertex, AzureOpenAI, RemoteAgent, SubAgent, PrivateInput, and CustomHTTPRoute.
-func assertCloudModelsAndAgents(t *testing.T) {
+// assertAgentsAndRoutes verifies RemoteAgent, SubAgent, PrivateInput, and CustomHTTPRoute.
+func assertAgentsAndRoutes(t *testing.T) {
 	t.Helper()
-	if harnest.BedrockModel("anthropic.claude").Config().Provider != "bedrock" {
-		t.Fatalf("expected bedrock provider")
-	}
-	if harnest.VertexModel("gemini-2.5").Config().Provider != "vertex" {
-		t.Fatalf("expected vertex provider")
-	}
-	if harnest.AzureOpenAIModel("gpt-4o").Config().Provider != "azure_openai" {
-		t.Fatalf("expected azure_openai provider")
-	}
 	remote := harnest.NewRemoteAgent(harnest.RemoteAgentConfig{Name: "billing", URL: "https://example.com"})
 	if remote.Name() != "billing" {
 		t.Fatalf("unexpected remote agent name: %q", remote.Name())
@@ -101,7 +86,7 @@ func assertOutputPolicyAndPrincipal(t *testing.T, reg *harnest.Registry) {
 	}
 	reg.RegisterOutputPolicy(pol)
 	caps := harnest.AppCapabilities{
-		Phases: []string{}, ModelLifecycles: []string{}, ProtectedStateKeys: []string{},
+		Phases: []string{}, ProtectedStateKeys: []string{},
 		CustomStores: []string{}, SkillSources: []string{}, HTTPRoutes: []string{},
 		Resources: []string{}, SandboxProviders: []string{}, OutputPolicy: &pol,
 	}

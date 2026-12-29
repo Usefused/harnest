@@ -17,7 +17,6 @@ import (
 	"testing"
 
 	"github.com/usefused/harnest/sdk/go/harnest"
-	"github.com/usefused/harnest/sdk/go/unit"
 	"harnest.dev/harnest/embedded"
 )
 
@@ -68,7 +67,7 @@ func newTestEmbeddedRuntime(t *testing.T, name, token, gatewayURL string, server
 	type echoIn struct {
 		Value string `json:"value"`
 	}
-	serverTool := harnest.Tool("echo_server", "Echoes a value on the server.", func(ctx *unit.Ctx, in echoIn) (any, error) {
+	serverTool := harnest.Tool("echo_server", "Echoes a value on the server.", func(ctx *harnest.Ctx, in echoIn) (any, error) {
 		cred, err := ctx.Credentials().ResolveWithScopes(ctx, "demo-api", []string{"read"})
 		if err != nil || cred.Reveal() != token {
 			return nil, errors.New("missing scoped credential")

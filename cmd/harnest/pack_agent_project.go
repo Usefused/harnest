@@ -208,7 +208,8 @@ func writeAgentFromPack(pack *packbinary.LoadedPack, directory, name string) err
 			files[file] = string(data)
 		}
 	}
-	return writeNewScaffold(directory, files, false)
+	// Pack-derived team projects start with only their own root files and inherit everything else from the pack.
+	return writeNewScaffold(directory, files, nil)
 }
 
 // renderAgentFromPackConfig writes only what belongs to the team.

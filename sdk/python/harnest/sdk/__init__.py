@@ -951,11 +951,15 @@ def _build_unit(
     # Only dynamic targets may be delegated to Loop.
     if agent_managed and not dynamic:
         problems.append("agent_managed requires dynamic=True")
+    # Any private-input flag or canned response makes the tool client-collected.
+    has_private_resp = isinstance(private_input_response, str) and bool(private_input_response.strip())
+    is_private = bool(private_input) or has_private_resp
+    is_client = bool(client_tool) or is_private
     _check_extended_tool_options(
         kind,
-        client_tool=client_tool,
+        client_tool=is_client,
         permission=permission,
-        private_input=private_input,
+        private_input=is_private,
         approval_timeout_seconds=approval_timeout_seconds,
         client_tool_timeout_seconds=client_tool_timeout_seconds,
         problems=problems,
@@ -969,9 +973,11 @@ def _build_unit(
         on_resume=on_resume,
         approval=approval,
         on_deny=on_deny,
-        client_tool=bool(client_tool),
+        client_tool=is_client,
         permission=permission.strip() if isinstance(permission, str) and permission.strip() else None,
-        private_input=bool(private_input), private_input_response=private_input_response, output_schema=output_schema,
+        private_input=is_private,
+        private_input_response=private_input_response.strip() if has_private_resp else private_input_response,
+        output_schema=output_schema,
         approval_timeout_seconds=approval_timeout_seconds,
         client_tool_timeout_seconds=client_tool_timeout_seconds,
         durable=durable,
@@ -1146,7 +1152,7 @@ def serve_protocol(
 
 from .app import END, LIFECYCLE_PHASES, START, Agent, Graph, Model, build_app_description, configure_app, lifecycle, reset_app_registry
 from .decisions import BoundJudge, DailyBudget, ChoicePolicy, ThresholdPolicy, choice, decide, predicate, score
-from .portable import TokenPolicy, OutputPolicy, SkillSelection, Retry, Compaction, ProviderKind, RuntimeOptions, FeedbackConfig
+from .portable import TokenPolicy, OutputPolicy, SkillSelection, Retry, Compaction, MCPOAuth, ProviderKind, RuntimeOptions, FeedbackConfig
 from .features import (
     capture_workflow,
     decide_skill,
@@ -1222,7 +1228,7 @@ __all__ = [
     "UnitDefinition",
     "build_app_description",
     "BoundJudge", "DailyBudget", "ChoicePolicy", "ThresholdPolicy",
-    "configure_app", "TokenPolicy", "OutputPolicy", "SkillSelection", "Retry", "Compaction", "ProviderKind", "RuntimeOptions", "FeedbackConfig",
+    "configure_app", "TokenPolicy", "OutputPolicy", "SkillSelection", "Retry", "Compaction", "MCPOAuth", "ProviderKind", "RuntimeOptions", "FeedbackConfig",
     "cron",
     "hook",
     "lifecycle",

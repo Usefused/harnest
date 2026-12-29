@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/usefused/harnest/sdk/go/unit"
+	"github.com/usefused/harnest/sdk/go/internal/unit"
 )
 
 const scalarApprovalStateKey = "__harnest_scalar_state__"
@@ -474,7 +474,7 @@ func (u *unitRunner) dispatchFrame(raw []byte) {
 func (u *unitRunner) handleHostCallback(reqID string, pending *pendingUnitCall, call unitHostCall) {
 	val, kind, err := u.executeHostOp(pending, call)
 	reply := map[string]any{"seq": call.Seq}
-	// Encode either structured host error or JSON ok payload per sdk/go/unit/host.go protocol.
+	// Encode either structured host error or JSON ok payload per sdk/go/internal/unit/host.go protocol.
 	if err != nil {
 		// Default empty host error kinds to generic "error".
 		if kind == "" {

@@ -26,8 +26,9 @@ harnest units sync
 harnest doctor
 ```
 
-`init` refuses a non-empty destination. Use `--minimal` for core files only or
-`--example` for ignored starter samples. Run `harnest units sync` after adding
+`init` refuses a non-empty destination. Default `init` scaffolds `tools/`, `mcp/`,
+`lifecycle/`, and `tests/evals/`; use `--minimal` for core files only, `--full` for
+all capability folders, or `--example` for ignored starter samples. Run `harnest units sync` after adding
 or updating unit manifests or dependencies. Use `harnest upgrade` to move a
 project to the current layout.
 

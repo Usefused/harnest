@@ -5,6 +5,7 @@ package goruntime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,10 +16,11 @@ import (
 
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/contract"
+	"harnest.dev/harnest/internal/goruntime/httpserver"
 	"harnest.dev/harnest/internal/goruntime/mcp"
 )
 
-// init isolates concrete MCP transports, capability tools, and subscriptions from core runtime consumers.
+// init isolates concrete MCP transports, OAuth 2.1 manager, capability tools, and subscriptions from core runtime consumers.
 func init() {
 	attachMCPHeaders = mcp.WithRequestHeaders
 	connectMCP = func(ctx context.Context, id string, spec agentir.MCPServerSpec, hc *http.Client) (mcpClient, error) {
@@ -40,6 +42,175 @@ func init() {
 		return mc.CallCapabilityTool(ctx, name, args)
 	}
 	startMCPSubscription = startClientSubscription
+	initMCPOAuthHooks()
+}
+
+// initMCPOAuthHooks registers slim-safe OAuth 2.1 factory, discovery, and error-formatting hooks for goruntime.
+func initMCPOAuthHooks() {
+	newMCPOAuthRuntime = func(
+		tokenStore contract.MCPOAuthTokenStore,
+		hc *http.Client,
+		urlChecker func(string) error,
+		getClient func(string) mcpClient,
+	) (httpserver.MCPOAuthService, any) {
+		mgr := mcp.NewOAuthManager(mcp.OAuthManagerConfig{
+			TokenStore: tokenStore,
+			HTTPClient: hc,
+			URLChecker: urlChecker,
+			OnDisconnect: func(userID, serverID string) {
+				// Tear down per-user SSE streams and cached MCP session IDs when a user disconnects.
+				if mc, ok := getClient(serverID).(*mcp.Client); ok && mc != nil {
+					mc.CloseUserSession(userID)
+				}
+			},
+		})
+		return &mcpOAuthHTTPAdapter{mgr: mgr, getClient: getClient}, mgr
+	}
+	registerMCPOAuthServer = func(rawMgr any, serverID string, spec agentir.MCPServerSpec) {
+		if mgr, ok := rawMgr.(*mcp.OAuthManager); ok && mgr != nil {
+			mgr.RegisterServer(serverID, spec)
+		}
+	}
+	mcpClientIsOAuthPending = func(client mcpClient) bool {
+		mc, ok := client.(*mcp.Client)
+		return ok && mc != nil && mc.IsOAuthPending()
+	}
+	mcpDiscoverUserTools = func(ctx context.Context, client mcpClient, userID string) error {
+		mc, ok := client.(*mcp.Client)
+		if !ok || mc == nil {
+			return nil
+		}
+		return mc.DiscoverToolsForUser(ctx, userID)
+	}
+	formatMCPOAuthRequired = formatMCPOAuthRequiredResult
+}
+
+// formatMCPOAuthRequiredResult converts an *mcp.OAuthRequiredError into a structured, secret-free ToolCallResult.
+func formatMCPOAuthRequiredResult(err error) (contract.ToolCallResult, bool) {
+	authErr, ok := mcp.IsOAuthRequired(err)
+	// Leave non-OAuth errors untouched so standard MCP error handling applies.
+	if !ok {
+		return contract.ToolCallResult{}, false
+	}
+	return contract.ToolCallResult{
+		IsErr: true,
+		Error: authErr.Error(),
+		Output: map[string]any{
+			"code":       "oauth_authorization_required",
+			"server":     authErr.ServerID,
+			"startPath":  authErr.StartPath,
+			"statusPath": authErr.StatusPath,
+			"reason":     authErr.Reason,
+			"message":    authErr.Error(),
+		},
+	}, true
+}
+
+// mcpOAuthHTTPAdapter bridges *mcp.OAuthManager to httpserver.MCPOAuthService and triggers lazy tool discovery on callback.
+type mcpOAuthHTTPAdapter struct {
+	mgr       *mcp.OAuthManager
+	getClient func(string) mcpClient
+}
+
+// HasServers reports whether any OAuth-enabled MCP server is registered on the manager.
+func (a *mcpOAuthHTTPAdapter) HasServers() bool {
+	return a != nil && a.mgr != nil && a.mgr.HasServers()
+}
+
+// Status returns secret-free connection status entries for userID.
+func (a *mcpOAuthHTTPAdapter) Status(ctx context.Context, userID, serverID string) ([]httpserver.MCPOAuthStatus, error) {
+	items, err := a.mgr.Status(ctx, userID, serverID)
+	if err != nil {
+		return nil, mapMCPOAuthError(err)
+	}
+	out := make([]httpserver.MCPOAuthStatus, 0, len(items))
+	for _, item := range items {
+		out = append(out, httpserver.MCPOAuthStatus{
+			Server:    item.Server,
+			Connected: item.Connected,
+			ExpiresAt: item.ExpiresAt,
+			Scopes:    item.Scopes,
+			StartPath: item.StartPath,
+		})
+	}
+	return out, nil
+}
+
+// StartFlow begins a PKCE S256 authorization flow for the authenticated user and target MCP server.
+func (a *mcpOAuthHTTPAdapter) StartFlow(ctx context.Context, req httpserver.MCPOAuthStartRequest) (httpserver.MCPOAuthStartResult, error) {
+	res, err := a.mgr.StartFlow(ctx, mcp.OAuthStartRequest{
+		UserID:             req.UserID,
+		ServerID:           req.ServerID,
+		DefaultRedirectURI: req.DefaultRedirectURI,
+		ReturnURL:          req.ReturnURL,
+		Scopes:             req.Scopes,
+	})
+	if err != nil {
+		return httpserver.MCPOAuthStartResult{}, mapMCPOAuthError(err)
+	}
+	return httpserver.MCPOAuthStartResult{
+		Server:           res.Server,
+		AuthorizationURL: res.AuthorizationURL,
+		State:            res.State,
+		ExpiresAt:        res.ExpiresAt,
+	}, nil
+}
+
+// CompleteFlow exchanges the authorization code, stores tokens, and triggers lazy tool discovery when pending.
+func (a *mcpOAuthHTTPAdapter) CompleteFlow(ctx context.Context, req httpserver.MCPOAuthCallbackRequest) (httpserver.MCPOAuthCallbackResult, error) {
+	res, err := a.mgr.CompleteFlow(ctx, mcp.OAuthCallbackRequest{
+		ServerID:            req.ServerID,
+		Code:                req.Code,
+		State:               req.State,
+		ExpectedRedirectURI: req.ExpectedRedirectURI,
+	})
+	if err != nil {
+		return httpserver.MCPOAuthCallbackResult{}, mapMCPOAuthError(err)
+	}
+	// Populate the server's MCP tool catalog immediately on first user connection so subsequent turns see its tools.
+	if a.getClient != nil {
+		if mc, ok := a.getClient(res.Server).(*mcp.Client); ok && mc != nil && mc.IsOAuthPending() {
+			_ = mc.DiscoverToolsForUser(ctx, res.UserID)
+		}
+	}
+	return httpserver.MCPOAuthCallbackResult{
+		Server:    res.Server,
+		Connected: res.Connected,
+		ExpiresAt: res.ExpiresAt,
+		Scopes:    res.Scopes,
+		ReturnURL: res.ReturnURL,
+	}, nil
+}
+
+// AbortFlow removes a pending PKCE state when the authorization server redirected with an error.
+func (a *mcpOAuthHTTPAdapter) AbortFlow(serverID, state string) {
+	a.mgr.AbortFlow(serverID, state)
+}
+
+// Disconnect clears the user's OAuth tokens and tears down any user-scoped MCP transport session.
+func (a *mcpOAuthHTTPAdapter) Disconnect(ctx context.Context, userID, serverID string) error {
+	return mapMCPOAuthError(a.mgr.Disconnect(ctx, userID, serverID))
+}
+
+// mapMCPOAuthError translates typed mcp OAuth domain errors into httpserver.MCPOAuthError kinds.
+func mapMCPOAuthError(err error) error {
+	// Pass nil errors through unchanged.
+	if err == nil {
+		return nil
+	}
+	var notFound *mcp.OAuthNotFoundError
+	if errors.As(err, &notFound) {
+		return &httpserver.MCPOAuthError{Kind: httpserver.MCPOAuthErrNotFound, Message: notFound.Error()}
+	}
+	var validation *mcp.OAuthValidationError
+	if errors.As(err, &validation) {
+		return &httpserver.MCPOAuthError{Kind: httpserver.MCPOAuthErrValidation, Message: validation.Error()}
+	}
+	var upstream *mcp.OAuthUpstreamError
+	if errors.As(err, &upstream) {
+		return &httpserver.MCPOAuthError{Kind: httpserver.MCPOAuthErrUpstream, Message: upstream.Error()}
+	}
+	return &httpserver.MCPOAuthError{Kind: httpserver.MCPOAuthErrUpstream, Message: err.Error()}
 }
 
 // connectMCPOrOpenAPI dispatches OpenAPI specs to mcp.FromOpenAPI and all other transports to mcp.ConnectWithOptions.
@@ -48,9 +219,11 @@ func connectMCPOrOpenAPI(ctx context.Context, id string, spec agentir.MCPServerS
 	if strings.EqualFold(strings.TrimSpace(spec.Transport), "openapi") {
 		return connectOpenAPIMCP(id, spec, hc, opts)
 	}
+	oauthMgr, _ := opts.OAuthManager.(*mcp.OAuthManager)
 	return mcp.ConnectWithOptions(ctx, id, spec, hc, mcp.ClientOptions{
 		URLChecker:     opts.URLChecker,
 		ApprovalOnDeny: opts.ApprovalOnDeny,
+		OAuthManager:   oauthMgr,
 	})
 }
 

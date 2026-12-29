@@ -480,16 +480,21 @@ func TestNativeInitFileBasedAutoDiscoveryE2E(t *testing.T) {
 	tmp := t.TempDir()
 	agentDir := filepath.Join(tmp, "file-based-agent")
 	runCLICommand(t, "init", agentDir, "--framework", "harnest")
-	assertNativeScaffoldLayout(t, agentDir, true, false)
+	assertNativeScaffoldLayout(t, agentDir, defaultStarterDirectories, false)
 
-	// Verify --minimal omits optional folders and --example includes underscore reference files.
+	// Verify --full scaffolds all standard folders and guides without starter example files.
+	fullDir := filepath.Join(tmp, "full-scaffold")
+	runCLICommand(t, "init", fullDir, "--framework", "harnest", "--full")
+	assertNativeScaffoldLayout(t, fullDir, allStarterDirectories(), false)
+
+	// Verify --minimal omits optional folders and --example includes all folders plus underscore reference files.
 	minDir := filepath.Join(tmp, "min-scaffold")
 	runCLICommand(t, "init", minDir, "--framework", "harnest", "--minimal")
-	assertNativeScaffoldLayout(t, minDir, false, false)
+	assertNativeScaffoldLayout(t, minDir, nil, false)
 
 	exDir := filepath.Join(tmp, "ex-scaffold")
 	runCLICommand(t, "init", exDir, "--framework", "harnest", "--example")
-	assertNativeScaffoldLayout(t, exDir, true, true)
+	assertNativeScaffoldLayout(t, exDir, allStarterDirectories(), true)
 
 	// Drop a single-file Go tool, an MCP YAML, and a skill with zero edits to config.yaml.
 	mockLLM := newNativeE2EMockLLM(t)
@@ -550,8 +555,8 @@ func assertSyncedNativeSDKs(t *testing.T, agentDir string) {
 	}
 }
 
-// assertNativeScaffoldLayout checks required files, full standard Harnest directories, and profile-specific guides/examples.
-func assertNativeScaffoldLayout(t *testing.T, dir string, expectGuides, expectExamples bool) {
+// assertNativeScaffoldLayout checks required files, expected standard directories/guides, and profile-specific examples.
+func assertNativeScaffoldLayout(t *testing.T, dir string, expectedDirs []string, expectExamples bool) {
 	t.Helper()
 	for _, rel := range []string{"config.yaml", "instructions.md", "agent-card.yaml"} {
 		// Ensure every zero-code native root file is present.
@@ -563,9 +568,10 @@ func assertNativeScaffoldLayout(t *testing.T, dir string, expectGuides, expectEx
 	if fileExists(filepath.Join(dir, "agent.yaml")) {
 		t.Fatalf("unexpected legacy agent.yaml in %s", dir)
 	}
-	assertNativeStandardDirs(t, dir, expectGuides)
+	assertNativeStandardDirs(t, dir, expectedDirs)
 	assertNativeExampleAssets(t, dir, expectExamples)
-	if expectGuides {
+	// Verify tools/_README.md content whenever tools/ is part of the scaffold profile.
+	if len(expectedDirs) > 0 {
 		assertToolsGuideFollows051Model(t, dir)
 	}
 }
@@ -593,18 +599,22 @@ func assertToolsGuideFollows051Model(t *testing.T, dir string) {
 	}
 }
 
-// assertNativeStandardDirs verifies every managedResourceDirectories entry plus lib/models/tests matches profile expectations and rejects units/.
-func assertNativeStandardDirs(t *testing.T, dir string, expectGuides bool) {
+// assertNativeStandardDirs verifies exactly expectedDirs receive folders and _README.md guides, and rejects units/.
+func assertNativeStandardDirs(t *testing.T, dir string, expectedDirs []string) {
 	t.Helper()
 	// Ensure no top-level units/ folder is ever generated in any scaffold profile.
 	if _, err := os.Stat(filepath.Join(dir, "units")); err == nil {
 		t.Fatalf("unexpected units/ directory in scaffold %s", dir)
 	}
-	dirs := append([]string{"lib", "models", "tests/unit", "tests/smoke"}, managedResourceDirectories...)
-	for _, rel := range dirs {
+	want := make(map[string]bool, len(expectedDirs))
+	for _, rel := range expectedDirs {
+		want[rel] = true
+	}
+	for _, rel := range allStarterDirectories() {
 		readmeExists := fileExists(filepath.Join(dir, rel, "_README.md"))
-		if readmeExists != expectGuides {
-			t.Fatalf("guide %s/_README.md exists=%t, want %t", rel, readmeExists, expectGuides)
+		// Require guide presence to match the active profile's exact directory set.
+		if readmeExists != want[rel] {
+			t.Fatalf("guide %s/_README.md exists=%t, want %t", rel, readmeExists, want[rel])
 		}
 	}
 }

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/usefused/harnest/sdk/go/unit"
+	"github.com/usefused/harnest/sdk/go/internal/unit"
 )
 
 // SuspendInfo describes why an execution turn paused and how to resume it, matching contract.SuspendInfo.

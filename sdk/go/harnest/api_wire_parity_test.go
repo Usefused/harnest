@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/usefused/harnest/sdk/go/harnest"
-	"github.com/usefused/harnest/sdk/go/unit"
+	"github.com/usefused/harnest/sdk/go/internal/unit"
 )
 
 // TestToolDefOptionsAndPrivateInputIR verifies PrivateInput, PrivateInputResponse, Permission, and timeout IR emission.
@@ -25,16 +25,22 @@ func TestToolDefOptionsAndPrivateInputIR(t *testing.T) {
 		return map[string]any{"ok": true}, nil
 	}).PrivateInput().PrivateInputResponse("Key stored safely.").Permission("keys:write").ApprovalTimeout(90).ClientToolTimeout(45)
 	reg.RegisterTool(tool)
-	if !tool.IsPrivateInput() {
-		t.Fatalf("expected tool.IsPrivateInput()=true")
+	if !tool.IsPrivateInput() || !tool.IsClientTool() {
+		t.Fatalf("expected tool.IsPrivateInput() and tool.IsClientTool() to both be true")
+	}
+	folderPriv := harnest.NewPrivateInput[struct {
+		Token string `json:"token"`
+	}]().PrivateInputResponse("connected")
+	if !folderPriv.IsPrivateInput() || !folderPriv.IsClientTool() {
+		t.Fatalf("expected NewPrivateInput to mark both privateInput and clientTool")
 	}
 	manifest, err := reg.BuildManifest(nil)
 	if err != nil {
 		t.Fatalf("BuildManifest failed: %v", err)
 	}
 	opts := manifest.IR.Tools["capture_key"].Options
-	if opts == nil || !opts.PrivateInput {
-		t.Fatalf("expected privateInput=true in IR options, got %+v", opts)
+	if opts == nil || !opts.PrivateInput || !opts.ClientTool {
+		t.Fatalf("expected privateInput=true and clientTool=true in IR options, got %+v", opts)
 	}
 	assertOptString(t, "privateInputResponse", opts.PrivateInputResponse, "Key stored safely.")
 	assertOptString(t, "permission", opts.Permission, "keys:write")
@@ -54,7 +60,7 @@ func TestOutputPolicyFullWireRoundTripAndPartialDefault(t *testing.T) {
 		PersistRawAgentMetadata: true,
 	}
 	caps := harnest.AppCapabilities{
-		Phases: []string{}, ModelLifecycles: []string{}, ProtectedStateKeys: []string{},
+		Phases: []string{}, ProtectedStateKeys: []string{},
 		CustomStores: []string{}, SkillSources: []string{}, HTTPRoutes: []string{},
 		Resources: []string{}, SandboxProviders: []string{}, OutputPolicy: &full,
 	}
@@ -170,81 +176,6 @@ func assertToolAndEvalMutations(t *testing.T, ctx context.Context, reg *harnest.
 	ev := harnest.InvokeHook(ctx, reg, harnest.HookRequest{Phase: harnest.PhaseOnlineEval, Payload: map[string]any{"output_text": "hello"}})
 	if ev.Scores["len"] != 5 {
 		t.Fatalf("expected output_text length 5 in online_eval, got %+v", ev.Scores)
-	}
-}
-
-// TestModelLifecycleAnthropicAndGeminiStreaming verifies anthropic_messages and gemini SSE streaming including thinking and tool calls.
-func TestModelLifecycleAnthropicAndGeminiStreaming(t *testing.T) {
-	assertAnthropicStreaming(t)
-	assertGeminiStreaming(t)
-}
-
-// assertAnthropicStreaming exercises anthropic_messages SSE parsing, headers, and PromptCache/Thinking payload fields.
-func assertAnthropicStreaming(t *testing.T) {
-	t.Helper()
-	var seenKey string
-	var seenBody map[string]any
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		seenKey = r.Header.Get("x-api-key")
-		_ = json.NewDecoder(r.Body).Decode(&seenBody)
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = w.Write([]byte(strings.Join([]string{
-			`data: {"type":"message_start","message":{"usage":{"input_tokens":10,"cache_read_input_tokens":4}}}`,
-			``,
-			`data: {"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"hmm"}}`,
-			``,
-			`data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}`,
-			``,
-			`data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"c1","name":"ping"}}`,
-			``,
-			`data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"a\":1}"}}`,
-			``,
-			`data: {"type":"message_delta","usage":{"output_tokens":5}}`,
-			``,
-			``,
-		}, "\n")))
-	}))
-	defer srv.Close()
-	m := harnest.NewModel(harnest.ModelConfig{
-		ID: "ant", Provider: "anthropic", Model: "claude-sonnet", BaseURL: srv.URL, APIKey: "sk-ant",
-		APIStyle: harnest.APIStyleAnthropicMessages, ThinkingEnabled: harnest.Bool(true), ThinkingBudget: harnest.Int(2048), PromptCache: harnest.Bool(true),
-	})
-	res, err := m.Stream(context.Background(), harnest.ModelStreamRequest{
-		Instructions: "Be concise.", Messages: []harnest.ModelMessage{{Role: "user", Text: "yo"}},
-	}, nil)
-	if err != nil || seenKey != "sk-ant" || res.Text != "hi" || res.Reasoning != "hmm" || len(res.ToolCalls) != 1 || res.Usage.CachedTokens != 4 {
-		t.Fatalf("unexpected Anthropic stream: res=%+v key=%q err=%v", res, seenKey, err)
-	}
-	if seenBody["thinking"] == nil {
-		t.Fatalf("expected thinking block in Anthropic payload: %+v", seenBody)
-	}
-}
-
-// assertGeminiStreaming exercises gemini SSE parsing, x-goog-api-key header, thought parts, and functionCall parts.
-func assertGeminiStreaming(t *testing.T) {
-	t.Helper()
-	var seenKey string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		seenKey = r.Header.Get("x-goog-api-key")
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = w.Write([]byte(strings.Join([]string{
-			`data: {"candidates":[{"content":{"parts":[{"text":"plan","thought":true},{"text":"done"}]}}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":3}}`,
-			``,
-			`data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"lookup","args":{"id":"42"}}}]}}]}`,
-			``,
-			``,
-		}, "\n")))
-	}))
-	defer srv.Close()
-	m := harnest.NewModel(harnest.ModelConfig{
-		ID: "gem", Provider: "google", Model: "gemini-2.5-pro", BaseURL: srv.URL, APIKey: "gk-123",
-		APIStyle: harnest.APIStyleGemini, ThinkingEnabled: harnest.Bool(true), ThinkingBudget: harnest.Int(1024),
-	})
-	res, err := m.Stream(context.Background(), harnest.ModelStreamRequest{
-		Messages: []harnest.ModelMessage{{Role: "user", Text: "go"}},
-	}, nil)
-	if err != nil || seenKey != "gk-123" || res.Text != "done" || res.Reasoning != "plan" || len(res.ToolCalls) != 1 || res.Usage.InputTokens != 8 {
-		t.Fatalf("unexpected Gemini stream: res=%+v key=%q err=%v", res, seenKey, err)
 	}
 }
 

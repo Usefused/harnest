@@ -93,6 +93,7 @@ func (a *Agent) newTurnState(ctx context.Context, req contract.RunRequest, initi
 	if err != nil {
 		return nil, err
 	}
+	bindings := a.cfg.resolveTools(ctx, req.Principal)
 	st := &turnState{
 		runID:        req.RunID,
 		sessionID:    req.SessionID,
@@ -112,7 +113,8 @@ func (a *Agent) newTurnState(ctx context.Context, req contract.RunRequest, initi
 		loadedSkills: make(map[string]struct{}),
 		doom:         doomTracker{threshold: effectiveDoomThreshold(a.cfg.Agent)},
 		baseInstr:    baseInstr,
-		tools:        buildActiveTools(a.cfg, req.Tools),
+		tools:        buildActiveToolsFromBindings(a.cfg, bindings, req.Tools),
+		toolBindings: bindings,
 		extraTools:   append([]contract.ToolSchema(nil), req.Tools...),
 	}
 	// Scheduled runs cannot recursively schedule work or wait for a live client.
@@ -1020,9 +1022,10 @@ func (a *Agent) restoreTurnState(ctx context.Context, cp checkpointState, req co
 			count:     cp.DoomCount,
 			nudged:    cp.Nudged,
 		},
-		baseInstr:  baseInstr,
-		tools:      buildActiveTools(a.cfg, extraTools),
-		extraTools: append([]contract.ToolSchema(nil), extraTools...),
+		baseInstr:    baseInstr,
+		tools:        buildActiveToolsFromBindings(a.cfg, a.cfg.resolveTools(ctx, req.Principal), extraTools),
+		toolBindings: a.cfg.resolveTools(ctx, req.Principal),
+		extraTools:   append([]contract.ToolSchema(nil), extraTools...),
 	}
 	st.emit = wrapEventEmitter(ctx, a.cfg, st, emit)
 	return st, nil
@@ -1054,7 +1057,7 @@ func (a *Agent) applyResumePayload(ctx context.Context, st *turnState, cp checkp
 
 // resolveSuspendedSlot resumes the exact suspended slot by persisted reason and returns done=true on terminal denial or re-suspend.
 func (a *Agent) resolveSuspendedSlot(ctx context.Context, st *turnState, cp checkpointState, tc llm.ToolCall, outs []toolOutcome, req contract.ResumeRequest) (batchAction, bool, error) {
-	binding := a.cfg.Tools[tc.Name]
+	binding, _ := st.lookupTool(a.cfg, tc.Name)
 	if cp.SuspendReason == "subagent_suspend" && cp.SubagentSuspend != nil {
 		out, err := a.resumeSuspendedSubagent(ctx, st, tc, cp.SubagentSuspend, req)
 		return finishSuspendedSlot(outs, cp.SuspendIndex, out, err)
@@ -1163,7 +1166,7 @@ func isResumingClientTool(persistedReason string, binding ToolBinding) bool {
 	if requiresApproval(binding.Options) {
 		return false
 	}
-	return binding.Options != nil && binding.Options.ClientTool
+	return isClientToolBinding(binding)
 }
 
 // resumeClientToolOutcome maps client-submitted tool output into a toolOutcome, redacting PrivateInput payloads.

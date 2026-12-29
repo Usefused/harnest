@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/usefused/harnest/sdk/go/unit"
+	"github.com/usefused/harnest/sdk/go/internal/unit"
 )
 
 // skillLearningCallbacks defines the minimal local interface for skill learning reverse host ops.

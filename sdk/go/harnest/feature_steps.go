@@ -6,7 +6,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/usefused/harnest/sdk/go/unit"
+	"github.com/usefused/harnest/sdk/go/internal/unit"
 )
 
 // Message is one line of a conversation. Tool calls and results are rendered as text. The role "schedule" marks a

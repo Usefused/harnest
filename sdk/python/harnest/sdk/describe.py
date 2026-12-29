@@ -206,6 +206,13 @@ def _extract_options(kind: str, meta: dict[str, Any]) -> dict[str, Any]:
     # Hooks only advertise durable and timeout_seconds per PROTOCOL.md.
     if kind == "hook":
         return {k: v for k, v in options.items() if k in {"durable", "timeout_seconds"}}
+    # Any private-input marker or canned response makes the tool client-collected in static describe too.
+    has_private_resp = isinstance(options.get("private_input_response"), str) and bool(
+        options["private_input_response"].strip()
+    )
+    if kind == "tool" and (options.get("private_input") is True or has_private_resp):
+        options["private_input"] = True
+        options["client_tool"] = True
     return options
 
 

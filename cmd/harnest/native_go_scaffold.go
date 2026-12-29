@@ -12,7 +12,15 @@ import (
 	sdknode "harnest.dev/harnest/sdk/node"
 )
 
-// managedResourceDirectories lists every optional capability folder created in guided/example scaffolds.
+// defaultStarterDirectories lists the essential capability folders created by default `harnest init`.
+var defaultStarterDirectories = []string{
+	"tools",
+	"mcp",
+	"lifecycle",
+	"tests/evals",
+}
+
+// managedResourceDirectories lists every optional capability folder created in --full and --example scaffolds.
 var managedResourceDirectories = []string{
 	"tools",
 	"tasks",
@@ -25,6 +33,26 @@ var managedResourceDirectories = []string{
 	"sandbox",
 	"skills",
 	"tests/evals",
+}
+
+// allStarterDirectories returns every standard project directory created by --full and --example scaffolds.
+func allStarterDirectories() []string {
+	return append([]string{"lib", "tests/unit", "tests/smoke"}, managedResourceDirectories...)
+}
+
+// starterDirectoriesForProfile selects which capability folders a given init profile creates.
+func starterDirectoriesForProfile(profile scaffoldProfile) []string {
+	switch profile {
+	// Omit all optional folders in --minimal scaffolds.
+	case scaffoldMinimalProfile:
+		return nil
+	// Include every standard folder when --full or --example is requested.
+	case scaffoldFullProfile, scaffoldExampleProfile:
+		return allStarterDirectories()
+	// Default init creates only the essential folders most agents need.
+	default:
+		return defaultStarterDirectories
+	}
 }
 
 // renderNativeStarterConfigYAML renders config.yaml for zero-boilerplate native agents or code-first Go/Python/TS bundles.
@@ -250,9 +278,10 @@ func ensureNativeGoProjectManifestAndSDK(root string) error {
 // createNativeStarterScaffoldWithLanguage writes zero-code or code-first (--lang go|python|ts) native starter scaffolds.
 func createNativeStarterScaffoldWithLanguage(directory, name, lang string, profile scaffoldProfile) error {
 	title := agentscaffold.Title(name)
-	includeOptional := profile != scaffoldMinimalProfile
+	dirs := starterDirectoriesForProfile(profile)
+	includeLifecycle := profile != scaffoldMinimalProfile
 	files := map[string]string{
-		"config.yaml":     renderNativeStarterConfigYAML(name, title, lang, includeOptional),
+		"config.yaml":     renderNativeStarterConfigYAML(name, title, lang, includeLifecycle),
 		"instructions.md": "Be concise, accurate, and helpful.\n",
 		"agent-card.yaml": renderNativeStarterAgentCardYAML(name),
 		".gitignore":      starterGitignore,
@@ -267,17 +296,17 @@ func createNativeStarterScaffoldWithLanguage(directory, name, lang string, profi
 		files["agent.ts"] = renderNativeStarterAgentTS(name)
 		files["package.json"] = renderNativeStarterPackageJSON(name)
 	}
-	// Populate every standard folder, guide and default lifecycle file outside --minimal mode.
-	if includeOptional {
+	// Populate profile-selected folder guides and default lifecycle files outside --minimal mode.
+	if includeLifecycle {
 		addLifecycleDefaults(files, name, lang)
-		addNativeFolderGuidesForLanguage(files, name, lang, profile == scaffoldExampleProfile)
+		addNativeFolderGuidesForLanguage(files, name, lang, dirs, profile == scaffoldExampleProfile)
 	}
 	// Write all scaffold files atomically before extracting any IDE SDK caches.
-	if err := writeNewScaffold(directory, files, includeOptional); err != nil {
+	if err := writeNewScaffold(directory, files, dirs); err != nil {
 		return err
 	}
 	// Extract the embedded language SDK right during `init` so editors have instant offline autocomplete.
-	if includeOptional {
+	if includeLifecycle {
 		lang = lifecycleDefaultLanguage(lang)
 	}
 	return extractStarterSDKForInit(directory, lang)
@@ -335,10 +364,10 @@ func renderNativeStarterPackageJSON(name string) string {
 `, name)
 }
 
-// addNativeFolderGuidesForLanguage populates standard Harnest resource folder guides and optional --example assets.
-func addNativeFolderGuidesForLanguage(files map[string]string, agentName, lang string, includeExamples bool) {
-	unitscaffold.WriteFolderGuides(files, lang)
-	// Keep default guided scaffolds inert; only --example installs starter skills/plugins/evals/code samples.
+// addNativeFolderGuidesForLanguage populates folder guides for dirs and optional --example starter assets.
+func addNativeFolderGuidesForLanguage(files map[string]string, agentName, lang string, dirs []string, includeExamples bool) {
+	unitscaffold.WriteSelectedFolderGuides(files, dirs, lang)
+	// Keep default and --full scaffolds inert; only --example installs starter skills/plugins/evals/code samples.
 	if includeExamples {
 		addNativeExampleAssetsForLanguage(files, agentName, lang)
 	}

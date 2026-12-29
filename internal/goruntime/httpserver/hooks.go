@@ -238,12 +238,21 @@ func (s *Server) serveWebSocketUpgradeWithHooks(w http.ResponseWriter, r *http.R
 
 // isPublicDiscoveryPath reports routes that must stay reachable without caller authentication.
 func isPublicDiscoveryPath(path string) bool {
+	// Permit browser redirects from external OAuth 2.1 authorization servers; the handler validates server-issued PKCE state.
+	if isMCPOAuthCallbackPath(path) {
+		return true
+	}
 	switch path {
 	case "/healthz", "/openapi.json", "/openapi.yaml", "/docs", "/redoc", "/.well-known/agent-card.json":
 		return true
 	default:
 		return false
 	}
+}
+
+// isMCPOAuthCallbackPath reports whether path matches /mcp/{server}/oauth/callback exactly.
+func isMCPOAuthCallbackPath(path string) bool {
+	return strings.HasPrefix(path, "/mcp/") && strings.HasSuffix(path, "/oauth/callback") && strings.Count(path, "/") == 4
 }
 
 // serveHTTPWithHooks authenticates first (except public discovery), then runs http_scope, before_http, after_http, and on_http_error.

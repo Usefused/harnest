@@ -13,7 +13,7 @@ function fixtureApp() {
     models: { default: { provider: "openai", model: "gpt-4o", apiKeyEnv: "OPENAI_API_KEY", apiStyle: "chat_completions" } },
     agents: { root: { name: "root", model: "default", tools: ["echo"] } },
     capabilities: {
-      phases: ["before_model"], modelLifecycles: [], sessionStore: false, protectedStateKeys: [],
+      phases: ["before_model"], sessionStore: false, protectedStateKeys: [],
       assetStore: false, memoryStore: false, durabilityStore: false, customStores: [],
       credentialProvider: false, skillSources: [], httpRoutes: [], outputPolicy: null, feedbackConfig: null,
       telemetryExporter: false, resources: [], sandboxProviders: [],

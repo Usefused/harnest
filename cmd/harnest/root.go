@@ -25,8 +25,7 @@ plus polyglot units in Go, TypeScript/JavaScript, Python (stdlib unit SDK), or W
     instructions.md      root instructions
     agent.go             optional Go root agent (created with --lang go)
     go.mod               optional Go module for native units and lifecycle hooks
-    lib/                 reusable Go helper packages
-    models/              shared Go structs or JSON Schema data models
+    lib/                 reusable helper code, types, and schemas
     tools/               discovered tools (Go, TS/JS, Python, or WASM)
     tasks/               queued durable tasks
     cron/                scheduled UTC jobs

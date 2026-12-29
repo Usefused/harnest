@@ -23,7 +23,6 @@ import (
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/hostops"
 	"harnest.dev/harnest/internal/goruntime/httpserver"
-	"harnest.dev/harnest/internal/goruntime/llm"
 )
 
 const (
@@ -266,10 +265,10 @@ func (b *Bridge) Close(ctx context.Context) error {
 	return b.closeErr
 }
 
-// populateBuildOptions wires tools, hooks, model lifecycles, stores, skills, credentials, telemetry, sandboxes, routes, and teardown into opts.
+// populateBuildOptions wires tools, hooks, policies, stores, skills, credentials, telemetry, sandboxes, routes, and teardown into opts.
 func (b *Bridge) populateBuildOptions(doc *agentir.Document, caps Capabilities, opts *goruntime.BuildOptions) {
 	b.populateToolsAndHooks(doc, caps, opts)
-	b.populateModelsAndPolicies(caps, opts)
+	applyBridgePolicyOverrides(caps, opts)
 	b.populateStoresAndProviders(caps, opts)
 	b.populateRoutesAndResources(caps, opts)
 }
@@ -295,35 +294,6 @@ func (b *Bridge) populateToolsAndHooks(doc *agentir.Document, caps Capabilities,
 	}
 }
 
-// populateModelsAndPolicies wires ModelLifecycle streaming tags, ModelProvider factories, LLMClient proxy, OutputPolicy, and FeedbackConfig.
-func (b *Bridge) populateModelsAndPolicies(caps Capabilities, opts *goruntime.BuildOptions) {
-	wireModelLifecycleTags(caps.ModelLifecycles, opts)
-	providers := b.registerBridgeModelProviders(caps.ModelProviders)
-	// Wrap LLMClient whenever the Go App advertises custom ModelLifecycles or ModelProviders.
-	if len(caps.ModelLifecycles) > 0 || len(providers) > 0 {
-		fallback := opts.LLMClient
-		// Construct default stdlib LLM HTTPClient for models that do not route through agent-app.
-		if fallback == nil {
-			fallback = llm.NewHTTPClient(opts.HTTPClient)
-		}
-		opts.LLMClient = &llmStreamProxy{bridge: b, fallback: fallback, providers: providers}
-	}
-	applyBridgePolicyOverrides(caps, opts)
-}
-
-// wireModelLifecycleTags registers modelLifecycleTag entries for every advertised Go ModelLifecycle model ID.
-func wireModelLifecycleTags(modelIDs []string, opts *goruntime.BuildOptions) {
-	if len(modelIDs) == 0 {
-		return
-	}
-	if opts.ModelLifecycles == nil {
-		opts.ModelLifecycles = make(map[string]llm.ModelLifecycle, len(modelIDs))
-	}
-	for _, modelID := range modelIDs {
-		opts.ModelLifecycles[modelID] = modelLifecycleTag{modelID: modelID}
-	}
-}
-
 // applyBridgePolicyOverrides copies manifest OutputPolicy and FeedbackConfig when caller did not supply overrides.
 func applyBridgePolicyOverrides(caps Capabilities, opts *goruntime.BuildOptions) {
 	if opts.OutputPolicy == nil && caps.OutputPolicy != nil {
@@ -334,27 +304,6 @@ func applyBridgePolicyOverrides(caps Capabilities, opts *goruntime.BuildOptions)
 		cp := *caps.FeedbackConfig
 		opts.FeedbackConfig = &cp
 	}
-}
-
-// registerBridgeModelProviders registers bridge-backed llm.ProviderFactory entries for each advertised ModelProvider name.
-func (b *Bridge) registerBridgeModelProviders(names []string) map[string]struct{} {
-	if len(names) == 0 {
-		return nil
-	}
-	providers := make(map[string]struct{}, len(names))
-	factory := func(_ llm.ModelConfig, _ *http.Client) (llm.Client, error) {
-		return &providerStreamClient{bridge: b}, nil
-	}
-	for _, raw := range names {
-		key := normalizeProviderKey(raw)
-		// Skip blank entries so invalid manifest values cannot shadow provider resolution.
-		if key == "" {
-			continue
-		}
-		providers[key] = struct{}{}
-		llm.RegisterModelProvider(key, factory)
-	}
-	return providers
 }
 
 // populateStoresAndProviders wires session, asset, memory, durability, custom stores, credentials, skills, telemetry, and sandboxes.

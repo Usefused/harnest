@@ -287,10 +287,24 @@ func dispatchWiredTool(ctx context.Context, rt *Runtime, req contract.ToolCallRe
 		return exec.Execute(ctx, req)
 	}
 	if serverID, client, ok := findMCPToolClient(rt, req.Name); ok {
-		return executeMCPToolWithHooks(ctx, rt.Hooks, serverID, client, req.Name, req)
+		res, err := executeMCPToolWithHooks(ctx, rt.Hooks, serverID, client, req.Name, req)
+		// Surface OAuth-required errors as structured actionable tool results for external loops too.
+		if err != nil && formatMCPOAuthRequired != nil {
+			if formatted, isOAuth := formatMCPOAuthRequired(err); isOAuth {
+				return formatted, nil
+			}
+		}
+		return res, err
 	}
 	if serverID, client, ok := findMCPCapabilityClient(rt, req.Name); ok {
-		return executeMCPCapabilityWithHooks(ctx, rt.Hooks, serverID, client, req.Name, req)
+		res, err := executeMCPCapabilityWithHooks(ctx, rt.Hooks, serverID, client, req.Name, req)
+		// Surface OAuth-required errors as structured actionable tool results for external capability calls too.
+		if err != nil && formatMCPOAuthRequired != nil {
+			if formatted, isOAuth := formatMCPOAuthRequired(err); isOAuth {
+				return formatted, nil
+			}
+		}
+		return res, err
 	}
 	return contract.ToolCallResult{IsErr: true, Error: fmt.Sprintf("unknown tool %q", req.Name)}, nil
 }

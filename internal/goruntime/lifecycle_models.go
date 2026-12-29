@@ -44,20 +44,16 @@ func (r *Runtime) roleModel(role string) (llm.ModelConfig, string) {
 func (r *Runtime) hasApplicationModel(cfg llm.ModelConfig) bool {
 	for _, b := range r.Document.Runtime.Bindings {
 		// A different provider cannot supply this model's connection.
-		if b.Kind == "modelProvider" && (strings.EqualFold(b.Name, cfg.Provider) || strings.EqualFold(b.Name, cfg.ProviderPackage)) {
+		if b.Kind == "modelProvider" && strings.EqualFold(b.Name, cfg.Provider) {
 			return true
 		}
 	}
 	return false
 }
 
-// connectionProblem finds settings that would send a request to the wrong place or with the wrong key.
-func connectionProblem(role string, spec agentir.ModelSpec, cfg llm.ModelConfig) string {
+// connectionProblem finds settings that would send a request to the wrong place.
+func connectionProblem(role string, spec agentir.ModelSpec, _ llm.ModelConfig) string {
 	custom := namedValue(spec.BaseURL, spec.BaseURLEnv) != ""
-	// Azure falls back to the process-wide key, which belongs to the agent's model.
-	if custom && cfg.APIKey == "" && strings.HasPrefix(strings.ToLower(spec.Provider), "azure") {
-		return "the " + role + " model has no key of its own"
-	}
 	// A guessed address could send conversations out of a company network.
 	if !custom && !hasOwnAddress(spec) {
 		return missingAddress(role, spec)
@@ -72,11 +68,8 @@ func hasOwnAddress(spec agentir.ModelSpec) bool {
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(spec.Provider)) {
-	case "openai", "anthropic", "gemini", "bedrock", "vertex", "vertex_ai", "ollama":
+	case "openai", "anthropic", "gemini", "ollama":
 		return true
-	case "azure", "azure_openai":
-		// The agent's Azure models use the same variable.
-		return strings.TrimSpace(os.Getenv("AZURE_OPENAI_ENDPOINT")) != ""
 	default:
 		return false
 	}
@@ -146,13 +139,11 @@ type applicationModels struct {
 	fallback  llm.Client
 }
 
-// Stream gives explicitly named provider packages precedence over provider names.
+// Stream routes requests to an application-registered provider matching cfg.Provider before falling back to HTTP.
 func (c applicationModels) Stream(ctx context.Context, req llm.StreamRequest, emit contract.EmitFunc) (llm.StreamResult, error) {
-	for _, name := range []string{req.Model.ProviderPackage, req.Model.Provider} {
-		// Only a provider belonging to this application may see the request.
-		if client := c.providers[strings.ToLower(strings.TrimSpace(name))]; client != nil {
-			return client.Stream(ctx, req, emit)
-		}
+	// Only a provider belonging to this application may see the request.
+	if client := c.providers[strings.ToLower(strings.TrimSpace(req.Model.Provider))]; client != nil {
+		return client.Stream(ctx, req, emit)
 	}
 	return c.fallback.Stream(ctx, req, emit)
 }

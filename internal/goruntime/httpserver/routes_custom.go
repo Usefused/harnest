@@ -26,6 +26,7 @@ var reservedCustomRoutePrefixes = []string{
 	"/a2a",
 	"/feedback",
 	"/evaluations",
+	"/mcp",
 	"/_harnest",
 	"/.well-known",
 }

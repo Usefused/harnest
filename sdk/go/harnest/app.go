@@ -65,7 +65,7 @@ func (s *AppServer) Shutdown(ctx context.Context) error {
 	return errors.Join(resErr, httpErr)
 }
 
-// closeResources tears down ManagedResources (in reverse startup order), SpanExporter, ModelLifecycles, and unitRunner once.
+// closeResources tears down ManagedResources (in reverse startup order), SpanExporter, and unitRunner once.
 func (s *AppServer) closeResources(ctx context.Context) error {
 	s.closeOnce.Do(func() {
 		var errs []error
@@ -76,7 +76,7 @@ func (s *AppServer) closeResources(ctx context.Context) error {
 				errs = append(errs, fmt.Errorf("close resource %q: %w", s.startedResources[i].name, err))
 			}
 		}
-		errs = append(errs, s.closeTelemetryAndModels(ctx)...)
+		errs = append(errs, s.closeTelemetry(ctx)...)
 		// Shut down the in-process unit pipe runner when initialized.
 		if s.units != nil {
 			_ = s.units.Close()
@@ -86,28 +86,18 @@ func (s *AppServer) closeResources(ctx context.Context) error {
 	return s.closeErr
 }
 
-// closeTelemetryAndModels flushes any registered SpanExporter and closes all registered ModelLifecycles.
-func (s *AppServer) closeTelemetryAndModels(ctx context.Context) []error {
+// closeTelemetry flushes and shuts down any registered SpanExporter.
+func (s *AppServer) closeTelemetry(ctx context.Context) []error {
 	s.reg.mu.RLock()
 	exporter := s.reg.telemetryExporter
-	models := make([]*Model, 0, len(s.reg.models))
-	for _, m := range s.reg.models {
-		models = append(models, m)
-	}
 	s.reg.mu.RUnlock()
 
 	var errs []error
 	// Flush and shut down custom telemetry exporter when registered.
 	if exporter != nil {
-		// Capture exporter shutdown errors without skipping model lifecycle cleanup.
+		// Record exporter shutdown errors cleanly for joined teardown reporting.
 		if err := exporter.Shutdown(ctx); err != nil {
 			errs = append(errs, fmt.Errorf("shutdown telemetry exporter: %w", err))
-		}
-	}
-	for _, m := range models {
-		// Close each model's custom ModelLifecycle when present.
-		if err := m.Close(ctx); err != nil {
-			errs = append(errs, fmt.Errorf("close model %q: %w", m.ID(), err))
 		}
 	}
 	return errs

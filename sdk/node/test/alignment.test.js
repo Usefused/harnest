@@ -155,6 +155,20 @@ test("extended tool options describe and validation", async () => {
   assert.ok(bad.failed.message.includes("permission must be a non-empty string"));
   assert.ok(bad.failed.message.includes("approvalTimeoutSeconds must be a positive integer"));
   assert.ok(bad.failed.message.includes("clientToolTimeoutSeconds must be a positive integer"));
+
+  // Confirm privateInput implies clientTool and omits any requirement for a server run() handler.
+  const privOnly = tool({
+    description: "Collect API token privately.",
+    privateInput: true,
+    privateInputResponse: "connected",
+    input: { token: s.string("API token") },
+  });
+  const privDesc = await handle(new Map([["connect", privOnly]]), JSON.stringify({ v: 1, id: "t-3", op: "describe" }));
+  assert.deepEqual(privDesc.describe.units[0].options, {
+    client_tool: true,
+    private_input: true,
+    private_input_response: "connected",
+  });
 });
 
 // Verifies Credential redaction, extended Ctx metadata, and all extended Ctx host helpers.

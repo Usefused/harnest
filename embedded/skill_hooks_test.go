@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/usefused/harnest/sdk/go/harnest"
-	"github.com/usefused/harnest/sdk/go/unit"
 	"harnest.dev/harnest/embedded"
 )
 
@@ -64,7 +63,7 @@ func TestEmbeddedSkillUnlock(t *testing.T) {
 	var calls, executions atomic.Int32
 	gateway := newInspectionGateway(t, &calls)
 	// Count actual executions independently from the tool schemas sent to the gateway.
-	repo := harnest.Tool("repo", "Inspect the repository.", func(_ *unit.Ctx, _ struct{}) (any, error) {
+	repo := harnest.Tool("repo", "Inspect the repository.", func(_ *harnest.Ctx, _ struct{}) (any, error) {
 		executions.Add(1)
 		return "inspection completed", nil
 	})

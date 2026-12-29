@@ -79,6 +79,7 @@ type Config struct {
 	Work                   contract.TaskDispatcher
 	Telemetry              contract.TelemetryRecorder
 	Hooks                  contract.HookExecutor
+	MCPOAuth               MCPOAuthService
 	FeedbackConfig         *contract.FeedbackConfig
 	ProtectedStateKeys     []string
 	ProtectedStatePrefixes []string
@@ -116,6 +117,7 @@ type Server struct {
 	work                   contract.TaskDispatcher
 	telemetry              contract.TelemetryRecorder
 	hooks                  contract.HookExecutor
+	mcpOAuth               MCPOAuthService
 	feedbackCfg            *contract.FeedbackConfig
 	protectedStateKeys     []string
 	protectedStatePrefixes []string
@@ -182,6 +184,7 @@ func New(cfg Config) (*Server, error) {
 		work:                   cfg.Work,
 		telemetry:              cfg.Telemetry,
 		hooks:                  cfg.Hooks,
+		mcpOAuth:               cfg.MCPOAuth,
 		feedbackCfg:            resolveStartupFeedbackConfig(cfg.FeedbackConfig, cfg.Hooks, cfg.Document.Metadata.Name),
 		protectedStateKeys:     append([]string(nil), cfg.ProtectedStateKeys...),
 		protectedStatePrefixes: append([]string(nil), cfg.ProtectedStatePrefixes...),
@@ -340,6 +343,10 @@ func (s *Server) registerRoutes() error {
 	s.mountDurabilityRoutes()
 	s.mountOptionalProtocolRoutes()
 	s.mountOptionalStoreRoutes()
+	// Mount user-scoped MCP OAuth 2.1 routes only when at least one OAuth MCP server is configured.
+	if s.mcpOAuthEnabled() {
+		s.mountMCPOAuthRoutes()
+	}
 	return s.mountCustomRoutes()
 }
 

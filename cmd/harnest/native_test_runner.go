@@ -420,11 +420,6 @@ func resolveEvalJudgeLLM(doc *agentir.Document, factory engine.EvaluationFactory
 		return nil, llm.ModelConfig{}, false
 	}
 	var client llm.Client = llm.NewHTTPClient(&http.Client{Timeout: 60 * time.Second})
-	if fn, found := llm.ResolveModelProvider(cfg.Provider); found {
-		if custom, err := fn(cfg, &http.Client{Timeout: 60 * time.Second}); err == nil && custom != nil {
-			client = custom
-		}
-	}
 	return client, cfg, true
 }
 

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 	"time"
 
 	"harnest.dev/harnest/internal/goruntime/contract"
@@ -142,41 +141,13 @@ func attachRequestBytes(httpReq *http.Request, raw []byte) {
 	}
 }
 
-// streamProtocol makes unselected wire protocols unreachable to the linker and checks registered providers.
+// streamProtocol makes unselected wire protocols unreachable to the linker and validates thinking config.
 func streamProtocol(ctx context.Context, hc *http.Client, req StreamRequest, emit contract.EmitFunc) (StreamResult, error) {
-	// Reject mutually exclusive thinking configuration before dispatching to any provider.
+	// Reject mutually exclusive thinking configuration before dispatching to any protocol.
 	if err := validateThinkingConfig(req.Model); err != nil {
 		return StreamResult{}, err
 	}
-	// Dispatch explicitly requested providerPackage first and fail closed when unregistered.
-	if pkg := strings.TrimSpace(req.Model.ProviderPackage); pkg != "" {
-		return invokeProviderPackage(ctx, pkg, hc, req, emit)
-	}
-	// Dispatch registered cloud or custom Go providers by name before APIStyle fallback.
-	if factory, ok := ResolveModelProvider(req.Model.Provider); ok {
-		return invokeProviderFactory(ctx, factory, hc, req, emit)
-	}
 	return streamByAPIStyle(ctx, hc, req, emit)
-}
-
-// invokeProviderPackage validates and dispatches a registered ModelConfig.ProviderPackage factory.
-func invokeProviderPackage(ctx context.Context, pkg string, hc *http.Client, req StreamRequest, emit contract.EmitFunc) (StreamResult, error) {
-	factory, ok := ResolveModelProvider(pkg)
-	// Reject unknown provider packages explicitly rather than silently falling back to an unrelated wire protocol.
-	if !ok {
-		return StreamResult{}, fmt.Errorf("providerPackage %q is not registered", pkg)
-	}
-	return invokeProviderFactory(ctx, factory, hc, req, emit)
-}
-
-// invokeProviderFactory instantiates a registered provider Client and streams the request.
-func invokeProviderFactory(ctx context.Context, factory ProviderFactory, hc *http.Client, req StreamRequest, emit contract.EmitFunc) (StreamResult, error) {
-	providerClient, err := factory(req.Model, hc)
-	// Propagate factory initialization errors immediately.
-	if err != nil {
-		return StreamResult{}, err
-	}
-	return providerClient.Stream(ctx, req, emit)
 }
 
 // streamByAPIStyle routes directly to the linked built-in wire protocol matching Model.APIStyle.

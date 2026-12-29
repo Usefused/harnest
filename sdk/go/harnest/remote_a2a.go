@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/usefused/harnest/sdk/go/unit"
+	"github.com/usefused/harnest/sdk/go/internal/unit"
 )
 
 const defaultA2ATimeout = 300 * time.Second

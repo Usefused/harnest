@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/usefused/harnest/sdk/go/unit"
+	"github.com/usefused/harnest/sdk/go/internal/unit"
 )
 
 // dynamicUnitInput wraps arbitrary Go input types in a struct so unit.Tool and unit.Task accept structs and maps uniformly.
@@ -39,7 +39,7 @@ type ToolDef struct {
 }
 
 // Tool declares a server-executed Go tool whose input schema is reflected from In.
-func Tool[In any](name, description string, fn func(*unit.Ctx, In) (any, error)) *ToolDef {
+func Tool[In any](name, description string, fn func(*Ctx, In) (any, error)) *ToolDef {
 	trimmed := strings.TrimSpace(name)
 	def := NewTool(fn).WithDescription(description)
 	def.name = trimmed
@@ -153,7 +153,7 @@ func (t *ToolDef) Timeout(d time.Duration) *ToolDef {
 }
 
 // OnResume attaches the continuation callback invoked after mid-call Ctx.RequestApproval completes.
-func (t *ToolDef) OnResume(fn func(*unit.Ctx, unit.Resumption) (any, error)) *ToolDef {
+func (t *ToolDef) OnResume(fn func(*Ctx, Resumption) (any, error)) *ToolDef {
 	// Client tools have no server unit handler, so ignore nil receivers or nil unitDefs.
 	if t == nil || t.unitDef == nil || fn == nil {
 		return t
@@ -221,6 +221,8 @@ func (t *ToolDef) PrivateInput() *ToolDef {
 	if t == nil {
 		return nil
 	}
+	// Private input is always collected by the client UI rather than a server handler.
+	t.clientTool = true
 	t.privateInput = true
 	return t
 }
@@ -231,6 +233,8 @@ func (t *ToolDef) PrivateInputResponse(msg string) *ToolDef {
 	if t == nil {
 		return nil
 	}
+	// Private input is always collected by the client UI rather than a server handler.
+	t.clientTool = true
 	t.privateInput = true
 	t.privateInputResponse = strings.TrimSpace(msg)
 	return t
@@ -263,7 +267,7 @@ type TaskDef struct {
 }
 
 // Task declares a queued background task with default queue "default" and 3 retries.
-func Task[In any](name, description string, fn func(*unit.Ctx, In) (any, error)) *TaskDef {
+func Task[In any](name, description string, fn func(*Ctx, In) (any, error)) *TaskDef {
 	trimmed := strings.TrimSpace(name)
 	def := NewTask(fn).Description(description)
 	def.name = trimmed
@@ -382,7 +386,7 @@ type CronDef struct {
 }
 
 // Cron declares an inline scheduled job executed on a five-column UTC cron expression.
-func Cron(name, schedule string, fn func(*unit.Ctx) (any, error)) *CronDef {
+func Cron(name, schedule string, fn func(*Ctx) (any, error)) *CronDef {
 	trimmed := strings.TrimSpace(name)
 	def := NewCron(schedule, fn)
 	def.name = trimmed
@@ -514,6 +518,19 @@ func (c *CronDef) unitRegistration() (unit.Registration, bool) {
 	return unit.Named(c.name, c.unitDef).WithDoc(nonEmptyText(c.description, c.name)), true
 }
 
+// MCPOAuthConfig configures OAuth 2.1 authorization-code + PKCE user authorization for a remote MCP server.
+type MCPOAuthConfig struct {
+	Enabled          *bool    `json:"enabled,omitempty"`
+	Scopes           []string `json:"scopes,omitempty"`
+	ClientID         string   `json:"client_id,omitempty"`
+	ClientSecretEnv  string   `json:"client_secret_env,omitempty"`
+	AuthorizationURL string   `json:"authorization_url,omitempty"`
+	TokenURL         string   `json:"token_url,omitempty"`
+	RegistrationURL  string   `json:"registration_url,omitempty"`
+	RedirectURL      string   `json:"redirect_url,omitempty"`
+	Resource         string   `json:"resource,omitempty"`
+}
+
 // MCPConfig configures a Model Context Protocol server transport, filtering, and capabilities.
 type MCPConfig struct {
 	Transport             string            `json:"transport,omitempty"`
@@ -539,6 +556,7 @@ type MCPConfig struct {
 	Subscriptions         []string          `json:"subscriptions,omitempty"`
 	OpenAPISpec           string            `json:"openapi_spec,omitempty"`
 	MaxContentBytes       int64             `json:"max_content_bytes,omitempty"`
+	OAuth                 *MCPOAuthConfig   `json:"oauth,omitempty"`
 }
 
 // MCPServer pairs a logical MCP server name with its connection and filtering policy.

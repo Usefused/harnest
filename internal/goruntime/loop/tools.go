@@ -33,7 +33,7 @@ type batchAction struct {
 // executeToolBatch runs a step's tool calls concurrently up to maxToolConcurrency in deterministic order.
 func executeToolBatch(ctx context.Context, cfg Config, st *turnState, calls []llm.ToolCall, startIdx int, prior []toolOutcome) batchAction {
 	// Scan for interactive boundaries (approval or clientTool) sequentially at their exact slot before parallel dispatch.
-	if boundaryIdx := findNextInteractiveIndex(cfg, calls, startIdx); boundaryIdx >= 0 {
+	if boundaryIdx := findNextInteractiveIndex(cfg, st, calls, startIdx); boundaryIdx >= 0 {
 		return handleInteractivePrefix(ctx, cfg, st, calls, startIdx, boundaryIdx, prior)
 	}
 	outs := make([]toolOutcome, len(calls))
@@ -65,7 +65,7 @@ func handleInteractivePrefix(ctx context.Context, cfg Config, st *turnState, cal
 		}
 	}
 	tc := calls[boundaryIdx]
-	binding := cfg.Tools[tc.Name]
+	binding, _ := st.lookupTool(cfg, tc.Name)
 	// Try synchronous callbacks first if host provided an interactive resolver.
 	resolved, outcome, suspend, failCode, failMsg := resolveInteractiveCall(ctx, cfg, st, tc, binding)
 	if !resolved {
@@ -157,14 +157,21 @@ func withSuspendedCallIdentity(payload map[string]any, call llm.ToolCall) map[st
 	return out
 }
 
+// isClientToolBinding reports whether binding delegates execution to the client session, including private input tools.
+func isClientToolBinding(binding ToolBinding) bool {
+	// Private input is always collected by the client UI, even if an older descriptor omitted client_tool.
+	return binding.Options != nil && (binding.Options.ClientTool || binding.Options.PrivateInput)
+}
+
 // findNextInteractiveIndex finds the earliest tool call in [startIdx, len) needing approval or client execution.
-func findNextInteractiveIndex(cfg Config, calls []llm.ToolCall, startIdx int) int {
+func findNextInteractiveIndex(cfg Config, st *turnState, calls []llm.ToolCall, startIdx int) int {
 	for i := startIdx; i < len(calls); i++ {
-		binding, ok := cfg.Tools[calls[i].Name]
+		binding, ok := st.lookupTool(cfg, calls[i].Name)
 		if !ok || binding.Options == nil {
 			continue
 		}
-		if requiresApproval(binding.Options) || binding.Options.ClientTool {
+		// Pause sequentially before tools requiring approval, client execution, or private client input.
+		if requiresApproval(binding.Options) || isClientToolBinding(binding) {
 			return i
 		}
 	}
@@ -181,7 +188,7 @@ func requiresApproval(opts *agentir.ToolOptionsSpec) bool {
 
 // resolveInteractiveCall checks tool permission, then approval before client execution so dual-flagged tools require confirmation first.
 func resolveInteractiveCall(ctx context.Context, cfg Config, st *turnState, tc llm.ToolCall, binding ToolBinding) (bool, toolOutcome, *contract.SuspendInfo, string, string) {
-	_, bound := cfg.Tools[tc.Name]
+	_, bound := st.lookupTool(cfg, tc.Name)
 	// Reject unauthorized tools before requesting approval or delegating to the client session.
 	if errMsg := checkBoundToolPermission(ctx, cfg, st, tc.Name, binding, bound); errMsg != "" {
 		return true, toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: errMsg}, Err: errMsg}, nil, "", ""
@@ -282,7 +289,7 @@ func interpolateApprovalPrompt(template string, args map[string]any) string {
 
 // trySyncClientTool invokes HarnessCallbacks.RequestClientTool or emits a client_tool suspension.
 func trySyncClientTool(ctx context.Context, cfg Config, st *turnState, tc llm.ToolCall) (bool, toolOutcome, *contract.SuspendInfo, string, string) {
-	binding, bound := cfg.Tools[tc.Name]
+	binding, bound := st.lookupTool(cfg, tc.Name)
 	// Reject unauthorized client tools immediately before invoking callbacks or suspending the run.
 	if errMsg := checkBoundToolPermission(ctx, cfg, st, tc.Name, binding, bound); errMsg != "" {
 		return true, toolOutcome{Call: tc, Result: contract.ToolCallResult{IsErr: true, Error: errMsg}, Err: errMsg}, nil, "", ""
@@ -308,20 +315,28 @@ func trySyncClientTool(ctx context.Context, cfg Config, st *turnState, tc llm.To
 		"call_id":   tc.ID,
 		"input":     tc.Arguments,
 	}
-	// Signal private input to client UIs so secret entry can be masked during collection.
-	if isPrivateInputTool(binding) {
-		payload["private_input"] = true
-	}
-	// Propagate explicit client tool timeout into SuspendInfo payload for UI/host enforcement.
-	if binding.Options != nil && binding.Options.ClientToolTimeoutSeconds != nil && *binding.Options.ClientToolTimeoutSeconds > 0 {
-		payload["timeout_seconds"] = *binding.Options.ClientToolTimeoutSeconds
-	}
+	applyClientToolSuspendMetadata(payload, binding)
 	return false, toolOutcome{}, &contract.SuspendInfo{
 		Reason:         "client_tool",
 		ContinuationID: contID,
 		Message:        fmt.Sprintf("Client execution required for tool %q", tc.Name),
 		Payload:        payload,
 	}, "", ""
+}
+
+// applyClientToolSuspendMetadata attaches private-input markers, form schema, and timeout overrides onto a client-tool wait payload.
+func applyClientToolSuspendMetadata(payload map[string]any, binding ToolBinding) {
+	// Signal private input and its expected form schema to client UIs so secret entry can be masked and validated.
+	if isPrivateInputTool(binding) {
+		payload["private_input"] = true
+		if len(binding.Schema.InputSchema) > 0 {
+			payload["input_schema"] = binding.Schema.InputSchema
+		}
+	}
+	// Propagate explicit client tool timeout into SuspendInfo payload for UI/host enforcement.
+	if binding.Options != nil && binding.Options.ClientToolTimeoutSeconds != nil && *binding.Options.ClientToolTimeoutSeconds > 0 {
+		payload["timeout_seconds"] = *binding.Options.ClientToolTimeoutSeconds
+	}
 }
 
 // trySyncApproval invokes HarnessCallbacks.RequestApproval or emits an approval suspension.
@@ -464,7 +479,7 @@ func executeBoundOrCallbackTool(ctx context.Context, cfg Config, st *turnState, 
 	if visErr := checkStepToolVisibility(st, tc.Name); visErr != "" {
 		return blockHiddenOrEndRun(spanCtx, span, cfg, st, tc, visErr)
 	}
-	binding, bound := cfg.Tools[tc.Name]
+	binding, bound := st.lookupTool(cfg, tc.Name)
 	// Reject unauthorized tool calls at execution time even if hallucinated despite schema filtering.
 	if errMsg := checkBoundToolPermission(spanCtx, cfg, st, tc.Name, binding, bound); errMsg != "" {
 		return failToolOutcome(spanCtx, span, cfg, st, tc, errMsg)

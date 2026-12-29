@@ -301,7 +301,7 @@ func deriveIdempotencyKey(explicit, invocationID, callID string) string {
 	if explicit != "" {
 		return explicit
 	}
-	// Combine invocation and call IDs deterministically matching sdk/go/unit/ctx.go.
+	// Combine invocation and call IDs deterministically matching sdk/go/internal/unit/ctx.go.
 	if invocationID != "" && callID != "" {
 		return invocationID + ":" + callID
 	}

@@ -257,7 +257,7 @@ The [unit protocol](../../sdk/protocol/PROTOCOL.md#calls-back-into-harnest) name
 | Skills and learning | `skill.list`, `skill.load`, `skill.load_resource`, `skill.record_outcome`, `skill.propose` |
 | Decisions, model streams and lifecycle steps | `decision.evaluate`, `model.delta`, `step.run` |
 
-The [Go](../../sdk/go/unit/ctx_ext.go), [Python](../../sdk/python/harnest/sdk/__init__.py) and [TypeScript](../../sdk/node/protocol.js) helpers use these routes. Leases and programmatic delegation share [turn ownership](../../internal/goruntime/turn_operations.go). Live interactions require an application responder. A later approval uses the Loop’s suspension and continuation APIs.
+The [Go](../../sdk/go/internal/unit/ctx_ext.go), [Python](../../sdk/python/harnest/sdk/__init__.py) and [TypeScript](../../sdk/node/protocol.js) helpers use these routes. Leases and programmatic delegation share [turn ownership](../../internal/goruntime/turn_operations.go). Live interactions require an application responder. A later approval uses the Loop’s suspension and continuation APIs.
 
 ### Hook phases
 

@@ -377,7 +377,14 @@ type mcpCapabilityToolExecutor struct {
 
 // Execute invokes the bound MCP capability tool wrapped with principal authorization and MCP lifecycle hooks.
 func (e *mcpCapabilityToolExecutor) Execute(ctx context.Context, call contract.ToolCallRequest) (contract.ToolCallResult, error) {
-	return executeMCPCapabilityWithHooks(ctx, e.hooks, e.serverID, e.client, e.toolName, call)
+	res, err := executeMCPCapabilityWithHooks(ctx, e.hooks, e.serverID, e.client, e.toolName, call)
+	// Surface OAuth-required errors as structured actionable tool results without crashing the turn.
+	if err != nil && formatMCPOAuthRequired != nil {
+		if formatted, ok := formatMCPOAuthRequired(err); ok {
+			return formatted, nil
+		}
+	}
+	return res, err
 }
 
 // skillSelectionOptions holds resolved defaults for DecisionSkillSelector construction.

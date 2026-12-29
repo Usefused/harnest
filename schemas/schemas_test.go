@@ -35,16 +35,16 @@ func TestIRAndAppDescribeSchemasAllowEmittedFields(t *testing.T) {
 		assertSchemaProps(t, file, doc, "$defs.toolSpec.properties.options.properties",
 			[]string{"privateInput", "privateInputResponse", "permission", "approvalTimeoutSeconds", "clientToolTimeoutSeconds"})
 		assertSchemaProps(t, file, doc, "$defs.modelSpec.properties",
-			[]string{"thinkingEnabled", "thinkingBudget", "promptCache", "providerPackage", "azureDeployment", "azureApiVersion", "bedrockRegion", "vertexProject", "vertexLocation", "credentialsFile"})
+			[]string{"thinkingEnabled", "thinkingBudget", "promptCache", "tls"})
 		assertSchemaProps(t, file, doc, "$defs.agentSpec.properties",
 			[]string{"tokenPolicy", "outputPolicy"})
 		assertSchemaProps(t, file, doc, "$defs.tokenPolicySpec.properties",
 			[]string{"maxInputTokens", "maxOutputTokens", "maxTotalTokens", "maxModelCalls", "contextWindow", "reserveOutputTokens", "outputTokenParameter", "onExceed", "keepRecentTurns", "maxToolResultChars", "dryRun", "enabled", "observe", "enforce"})
 		assertSchemaProps(t, file, doc, "properties",
 			[]string{"dataModels", "remoteAgents", "hooks"})
-		// App-describe additionally carries capabilities.modelProviders, phaseCounts, and full outputPolicy.
+		// App-describe additionally carries capabilities.phaseCounts and full outputPolicy.
 		if file == "app-describe.schema.json" {
-			assertSchemaProps(t, file, doc, "$defs.capabilitiesSpec.properties", []string{"modelProviders", "phaseCounts"})
+			assertSchemaProps(t, file, doc, "$defs.capabilitiesSpec.properties", []string{"phaseCounts"})
 			assertSchemaProps(t, file, doc, "$defs.outputPolicySpec.properties", []string{"thinking", "toolActivity", "subagentMessages", "decisionResults", "agentMetadataMode"})
 		}
 	}

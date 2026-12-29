@@ -223,6 +223,8 @@ func (d *Definition) Permission(perm string) *Definition {
 // PrivateInput marks this tool as collecting one-shot private client input excluded from durable history.
 func (d *Definition) PrivateInput() *Definition {
 	d.requireToolKind("PrivateInput")
+	// Private input is always collected by the client UI rather than a server handler.
+	d.clientTool = true
 	d.privateInput = true
 	return d
 }

@@ -22,11 +22,9 @@ const (
 	AppBridgeTokenEnv = "HARNEST_APP_BRIDGE_TOKEN"
 )
 
-// Capabilities records which Go lifecycle hooks, model transports, stores, and routes a compiled agent-app hosts.
+// Capabilities records which Go lifecycle hooks, stores, and routes a compiled agent-app hosts.
 type Capabilities struct {
 	Phases             []string                 `json:"phases,omitempty"`
-	ModelLifecycles    []string                 `json:"modelLifecycles,omitempty"`
-	ModelProviders     []string                 `json:"modelProviders,omitempty"`
 	SessionStore       bool                     `json:"sessionStore,omitempty"`
 	ProtectedStateKeys []string                 `json:"protectedStateKeys,omitempty"`
 	AssetStore         bool                     `json:"assetStore,omitempty"`

@@ -9,7 +9,6 @@ var folderGuideTemplates = []struct {
 	template string
 }{
 	{"lib", "guides/lib.md.tmpl"},
-	{"models", "guides/models.md.tmpl"},
 	{"tools", "guides/tools.md.tmpl"},
 	{"tasks", "guides/tasks.md.tmpl"},
 	{"cron", "guides/cron.md.tmpl"},
@@ -38,6 +37,22 @@ func GuideFolders() []string {
 func WriteFolderGuides(files map[string]string, lang string) {
 	ctx := guideContext(lang)
 	for _, entry := range folderGuideTemplates {
+		files[entry.folder+"/_README.md"] = Render(entry.template, ctx)
+	}
+}
+
+// WriteSelectedFolderGuides populates files with `<folder>/_README.md` guides only for the requested folders.
+func WriteSelectedFolderGuides(files map[string]string, folders []string, lang string) {
+	ctx := guideContext(lang)
+	selected := make(map[string]bool, len(folders))
+	for _, folder := range folders {
+		selected[folder] = true
+	}
+	for _, entry := range folderGuideTemplates {
+		// Emit only guides whose directory belongs to the active scaffold profile.
+		if !selected[entry.folder] {
+			continue
+		}
 		files[entry.folder+"/_README.md"] = Render(entry.template, ctx)
 	}
 }

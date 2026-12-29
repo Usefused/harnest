@@ -1,6 +1,5 @@
-// Authoring parity constructors and types mirroring Python v0.5.1 (model providers,
-// cloud model connectors, token policies, runtime principals, remote/subagents,
-// typed decisions, sandbox network policies, custom HTTP routes,
+// Authoring parity constructors and types (token policies, runtime principals,
+// remote/subagents, typed decisions, sandbox network policies, custom HTTP routes,
 // and private one-shot client inputs) for Harnest by Fused.
 package harnest
 
@@ -13,107 +12,6 @@ import (
 	"sync"
 	"time"
 )
-
-// ModelProvider constructs configured *Model instances for a custom provider key.
-type ModelProvider interface {
-	BuildModel(cfg ModelConfig) (*Model, error)
-}
-
-// ModelProviderFunc adapts a plain function into a ModelProvider.
-type ModelProviderFunc func(cfg ModelConfig) (*Model, error)
-
-// BuildModel invokes the underlying provider constructor function.
-func (f ModelProviderFunc) BuildModel(cfg ModelConfig) (*Model, error) {
-	return f(cfg)
-}
-
-// RegisterModelProvider registers a named custom model provider on r.
-func (r *Registry) RegisterModelProvider(name string, provider ModelProvider) {
-	trimmed := strings.TrimSpace(name)
-	// Ignore nil registries, blank provider keys, or nil provider implementations.
-	if r == nil || trimmed == "" || provider == nil {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	// Lazily allocate the provider map for zero-value test registries.
-	if r.modelProviders == nil {
-		r.modelProviders = make(map[string]ModelProvider)
-	}
-	r.modelProviders[trimmed] = provider
-}
-
-// ModelProvider looks up a registered custom model provider by name.
-func (r *Registry) ModelProvider(name string) (ModelProvider, bool) {
-	// Return cleanly when queried against a nil registry.
-	if r == nil {
-		return nil, false
-	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	p, ok := r.modelProviders[strings.TrimSpace(name)]
-	return p, ok
-}
-
-// RegisterModelProvider registers a named custom model provider on DefaultRegistry.
-func RegisterModelProvider(name string, provider ModelProvider) {
-	DefaultRegistry().RegisterModelProvider(name, provider)
-}
-
-// BedrockModel constructs a Model configured for Amazon Bedrock Anthropic/Converse models.
-func BedrockModel(modelID string, opts ...func(*ModelConfig)) *Model {
-	cfg := ModelConfig{
-		ID:               "bedrock",
-		Provider:         "bedrock",
-		Model:            strings.TrimSpace(modelID),
-		APIStyle:         APIStyleAnthropicMessages,
-		AllowEmptyAPIKey: true,
-	}
-	// Apply caller-supplied overrides while preserving Bedrock provider defaults.
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&cfg)
-		}
-	}
-	return NewModel(cfg)
-}
-
-// VertexModel constructs a Model configured for Google Cloud Vertex AI Gemini models.
-func VertexModel(modelID string, opts ...func(*ModelConfig)) *Model {
-	cfg := ModelConfig{
-		ID:               "vertex",
-		Provider:         "vertex",
-		Model:            strings.TrimSpace(modelID),
-		APIStyle:         APIStyleGemini,
-		AllowEmptyAPIKey: true,
-	}
-	// Apply caller-supplied overrides while preserving Vertex provider defaults.
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&cfg)
-		}
-	}
-	return NewModel(cfg)
-}
-
-// AzureOpenAIModel constructs a Model configured for Azure OpenAI deployments.
-func AzureOpenAIModel(deployment string, opts ...func(*ModelConfig)) *Model {
-	cfg := ModelConfig{
-		ID:         "azure_openai",
-		Provider:   "azure_openai",
-		Model:      strings.TrimSpace(deployment),
-		APIKeyEnv:  "AZURE_OPENAI_API_KEY",
-		BaseURLEnv: "AZURE_OPENAI_ENDPOINT",
-		APIStyle:   APIStyleChatCompletions,
-	}
-	// Apply caller-supplied overrides while preserving Azure OpenAI defaults.
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&cfg)
-		}
-	}
-	return NewModel(cfg)
-}
 
 // ToolSelectorFunc filters or ranks tool schemas prior to a model call under a TokenPolicy.
 type ToolSelectorFunc func(ctx context.Context, messages []ModelMessage, tools []ModelToolSchema) ([]ModelToolSchema, error)

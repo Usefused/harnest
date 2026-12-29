@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/usefused/harnest/sdk/go/unit"
+	"github.com/usefused/harnest/sdk/go/internal/unit"
 )
 
 // TestTimeoutSubSecondCeiling verifies positive sub-second Timeout durations ceil to 1s instead of 0s.

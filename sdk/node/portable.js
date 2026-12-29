@@ -72,6 +72,17 @@ export const shapes = {
     "maxAttempts",
     "initialBackoffMs"
   ],
+  "MCPOAuth": [
+    "enabled",
+    "scopes",
+    "clientId",
+    "clientSecretEnv",
+    "authorizationUrl",
+    "tokenUrl",
+    "registrationUrl",
+    "redirectUrl",
+    "resource"
+  ],
   "PortableAgentOptions": [
     "history",
     "inputSchema",
@@ -92,13 +103,6 @@ export const shapes = {
     "retry",
     "thinkingEnabled",
     "thinkingBudget",
-    "providerPackage",
-    "azureDeployment",
-    "azureApiVersion",
-    "bedrockRegion",
-    "vertexProject",
-    "vertexLocation",
-    "credentialsFile",
     "topP"
   ],
   "ScheduledTarget": [

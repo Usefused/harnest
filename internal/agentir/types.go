@@ -273,13 +273,6 @@ type ModelSpec struct {
 	ThinkingBudget  *int              `json:"thinkingBudget,omitempty" yaml:"thinkingBudget,omitempty"`
 	ReasoningEffort *string           `json:"reasoningEffort,omitempty" yaml:"reasoningEffort,omitempty"`
 	PromptCache     *bool             `json:"promptCache,omitempty" yaml:"promptCache,omitempty"`
-	ProviderPackage *string           `json:"providerPackage,omitempty" yaml:"providerPackage,omitempty"`
-	AzureDeployment *string           `json:"azureDeployment,omitempty" yaml:"azureDeployment,omitempty"`
-	AzureAPIVersion *string           `json:"azureApiVersion,omitempty" yaml:"azureApiVersion,omitempty"`
-	BedrockRegion   *string           `json:"bedrockRegion,omitempty" yaml:"bedrockRegion,omitempty"`
-	VertexProject   *string           `json:"vertexProject,omitempty" yaml:"vertexProject,omitempty"`
-	VertexLocation  *string           `json:"vertexLocation,omitempty" yaml:"vertexLocation,omitempty"`
-	CredentialsFile *string           `json:"credentialsFile,omitempty" yaml:"credentialsFile,omitempty"`
 	HeadersEnv      map[string]string `json:"headersEnv,omitempty" yaml:"headersEnv,omitempty"`
 	Generation      *GenerationSpec   `json:"generation,omitempty" yaml:"generation,omitempty"`
 	Retry           *RetrySpec        `json:"retry,omitempty" yaml:"retry,omitempty"`
@@ -805,6 +798,33 @@ type ExtensionSpec struct {
 	Contributes  map[string][]string `json:"contributes,omitempty" yaml:"contributes,omitempty"`
 }
 
+// MCPOAuthSpec configures user-scoped OAuth 2.1 authorization-code + PKCE access for a remote MCP server.
+type MCPOAuthSpec struct {
+	Enabled          *bool    `json:"enabled,omitempty" yaml:"enabled,omitempty"`
+	Scopes           []string `json:"scopes,omitempty" yaml:"scopes,omitempty"`
+	ClientID         *string  `json:"clientId,omitempty" yaml:"clientId,omitempty"`
+	ClientSecretEnv  *string  `json:"clientSecretEnv,omitempty" yaml:"clientSecretEnv,omitempty"`
+	AuthorizationURL *string  `json:"authorizationUrl,omitempty" yaml:"authorizationUrl,omitempty"`
+	TokenURL         *string  `json:"tokenUrl,omitempty" yaml:"tokenUrl,omitempty"`
+	RegistrationURL  *string  `json:"registrationUrl,omitempty" yaml:"registrationUrl,omitempty"`
+	RedirectURL      *string  `json:"redirectUrl,omitempty" yaml:"redirectUrl,omitempty"`
+	Resource         *string  `json:"resource,omitempty" yaml:"resource,omitempty"`
+}
+
+// IsEnabled reports whether OAuth 2.1 user authorization is active for this MCP server.
+func (o *MCPOAuthSpec) IsEnabled() bool {
+	// Treat a nil oauth block as disabled so existing servers remain unaffected.
+	if o == nil {
+		return false
+	}
+	// Honor an explicit enabled flag when authors write enabled: true or enabled: false.
+	if o.Enabled != nil {
+		return *o.Enabled
+	}
+	// A present oauth block (e.g. oauth: {} or oauth: { scopes: [...] }) implicitly enables OAuth.
+	return true
+}
+
 // MCPServerSpec declares an MCP server connection, policy, and capability flags.
 type MCPServerSpec struct {
 	Transport             string            `json:"transport" yaml:"transport"`
@@ -828,6 +848,7 @@ type MCPServerSpec struct {
 	Subscriptions         []string          `json:"subscriptions,omitempty" yaml:"subscriptions,omitempty"`
 	OpenAPISpec           *string           `json:"openApiSpec,omitempty" yaml:"openApiSpec,omitempty"`
 	MaxContentBytes       *int64            `json:"maxContentBytes,omitempty" yaml:"maxContentBytes,omitempty"`
+	OAuth                 *MCPOAuthSpec     `json:"oauth,omitempty" yaml:"oauth,omitempty"`
 }
 
 // SkillSpec points to a progressive-disclosure skill markdown bundle.

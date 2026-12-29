@@ -393,42 +393,6 @@
           ],
           "minimum": 0
         },
-        "providerPackage": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "azureDeployment": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "azureApiVersion": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "bedrockRegion": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "vertexProject": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "vertexLocation": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "tls": {
           "type": [
             "object",
@@ -446,12 +410,6 @@
               "type": "string"
             }
           }
-        },
-        "credentialsFile": {
-          "type": [
-            "string",
-            "null"
-          ]
         }
       }
     },
@@ -1495,6 +1453,76 @@
           ]
         },
         "openapiSpec": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "oauth": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/mcpOAuthSpec"
+            }
+          ]
+        }
+      }
+    },
+    "mcpOAuthSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "scopes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "clientId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "clientSecretEnv": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "authorizationUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tokenUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "registrationUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "redirectUrl": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resource": {
           "type": [
             "string",
             "null"
@@ -2558,7 +2586,6 @@
       "additionalProperties": false,
       "required": [
         "phases",
-        "modelLifecycles",
         "sessionStore",
         "protectedStateKeys",
         "assetStore",
@@ -2576,13 +2603,6 @@
       ],
       "properties": {
         "phases": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1
-          }
-        },
-        "modelLifecycles": {
           "type": "array",
           "items": {
             "type": "string",
@@ -2666,13 +2686,6 @@
           }
         },
         "sandboxProviders": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "minLength": 1
-          }
-        },
-        "modelProviders": {
           "type": "array",
           "items": {
             "type": "string",

@@ -74,33 +74,25 @@ func TestCredentialProxyForwardsSessionAndRequestMetadata(t *testing.T) {
 	}
 }
 
-// TestBuildWireModelStreamRequestForwardsCloudAndThinking verifies thinking, retry, package, and cloud connector fields are sent.
-func TestBuildWireModelStreamRequestForwardsCloudAndThinking(t *testing.T) {
+// TestBuildWireModelStreamRequestForwardsThinkingAndRetry verifies thinking, caching, and retry fields are sent.
+func TestBuildWireModelStreamRequestForwardsThinkingAndRetry(t *testing.T) {
 	enabled := true
 	budget := 4096
-	body := buildWireModelStreamRequest("cloud", llm.StreamRequest{
+	body := buildWireModelStreamRequest("claude", llm.StreamRequest{
 		Model: llm.ModelConfig{
-			Provider:        "bedrock",
-			Model:           "anthropic.claude",
+			Provider:        "anthropic",
+			Model:           "claude-sonnet-4-5",
 			APIStyle:        llm.APIStyleAnthropicMessages,
 			ThinkingEnabled: &enabled,
 			ThinkingBudget:  &budget,
 			PromptCache:     true,
-			ProviderPackage: "bedrock-pkg",
-			AzureDeployment: "az-1",
-			AzureAPIVersion: "2025-01-01",
-			BedrockRegion:   "us-west-2",
-			VertexProject:   "gcp-p",
-			VertexLocation:  "europe-west4",
-			CredentialsFile: "/tmp/creds.json",
 			MaxAttempts:     4,
 			InitialBackoff:  500,
 		},
 	})
 	m := body["model"].(map[string]any)
-	if m["bedrock_region"] != "us-west-2" || m["vertex_project"] != "gcp-p" || m["azure_deployment"] != "az-1" ||
-		m["credentials_file"] != "/tmp/creds.json" || m["provider_package"] != "bedrock-pkg" || m["prompt_cache"] != true {
-		t.Fatalf("missing cloud/cache/package overrides in wire request: %+v", m)
+	if m["provider"] != "anthropic" || m["prompt_cache"] != true || m["thinking_budget"] == nil {
+		t.Fatalf("missing provider/cache/thinking overrides in wire request: %+v", m)
 	}
 	if m["max_attempts"] != 4 || m["initial_backoff_ms"] != 500 {
 		t.Fatalf("missing retry overrides in wire request: %+v", m)

@@ -10,7 +10,7 @@ import (
 
 // TestInitDefaultsToNativeLoopAndSupportsGo verifies `harnest init` creates zero-code loop agents by default.
 func TestInitDefaultsToNativeLoopAndSupportsGo(t *testing.T) {
-	for _, flags := range [][]string{nil, {"--minimal"}, {"--example"}, {"--framework", "harnest"}} {
+	for _, flags := range [][]string{nil, {"--full"}, {"--minimal"}, {"--example"}, {"--framework", "harnest"}} {
 		project := filepath.Join(t.TempDir(), "loop-agent")
 		args := append([]string{"init", project}, flags...)
 		stdout, _, err := executeForTest(t, defaultSystem(), args...)
@@ -31,6 +31,7 @@ func TestInitDefaultsToNativeLoopAndSupportsGo(t *testing.T) {
 func TestInitNativeLangGoScaffoldsAgentGoAndOfflineSDK(t *testing.T) {
 	for _, flags := range [][]string{
 		{"--lang", "go"},
+		{"--lang", "go", "--full"},
 		{"--lang", "go", "--minimal"},
 		{"--lang", "go", "--example"},
 		{"--framework", "harnest", "--lang", "go"},

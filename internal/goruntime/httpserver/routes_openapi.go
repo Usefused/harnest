@@ -174,6 +174,17 @@ func (s *Server) addStoreOpenAPIPaths(paths map[string]any) {
 			"get":  map[string]any{"summary": "List online evaluation summaries"},
 		}
 	}
+	// Include user-scoped MCP OAuth 2.1 endpoints when at least one OAuth MCP server is configured.
+	if s.mcpOAuthEnabled() {
+		paths["/mcp/oauth/status"] = opGet("List MCP OAuth connection status for the authenticated user")
+		paths["/mcp/{server}/oauth/status"] = opGet("Get MCP OAuth connection status for one server")
+		paths["/mcp/{server}/oauth/start"] = opPost("Start MCP OAuth 2.1 authorization-code + PKCE flow")
+		paths["/mcp/{server}/oauth/callback"] = opGet("Complete MCP OAuth 2.1 authorization callback")
+		paths["/mcp/{server}/oauth"] = map[string]any{
+			"delete": map[string]any{"summary": "Disconnect authenticated user from an OAuth MCP server"},
+		}
+		paths["/mcp/{server}/oauth/disconnect"] = opPost("Disconnect authenticated user from an OAuth MCP server")
+	}
 }
 
 // opGet builds a minimal OpenAPI GET path item.

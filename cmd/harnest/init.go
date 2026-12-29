@@ -20,14 +20,16 @@ type scaffoldProfile string
 
 const (
 	scaffoldGuidedProfile  scaffoldProfile = "guided"
+	scaffoldFullProfile    scaffoldProfile = "full"
 	scaffoldMinimalProfile scaffoldProfile = "minimal"
 	scaffoldExampleProfile scaffoldProfile = "example"
 )
 
-// newInitCommand exposes guided, minimal, and example native Harnest scaffold profiles with optional packs.
+// newInitCommand exposes default, full, minimal, and example native Harnest scaffold profiles with optional packs.
 func (a *application) newInitCommand() *cobra.Command {
 	var framework string
 	var language string
+	var full bool
 	var example bool
 	var minimal bool
 	var pack bool
@@ -36,15 +38,16 @@ func (a *application) newInitCommand() *cobra.Command {
 		Short: "Create a native Harnest loop agent",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(command *cobra.Command, arguments []string) error {
-			return a.runInit(command, arguments, framework, language, example, minimal, pack)
+			return a.runInit(command, arguments, framework, language, full, example, minimal, pack)
 		},
 	}
 	command.Flags().StringVar(&framework, "framework", frameworks.LoopName, "agent runtime engine (built-in: "+frameworks.LoopName+")")
 	command.Flags().StringVar(&language, "lang", "", "language of the project, which harnest add then follows: go, python, or ts (omit for config.yaml + instructions.md with Go files)")
-	command.Flags().BoolVar(&example, "example", false, "include starter skills, plugin, evalset, and _example snippets")
+	command.Flags().BoolVar(&full, "full", false, "create all standard capability folders and guides")
+	command.Flags().BoolVar(&example, "example", false, "include all capability folders plus starter skills, plugin, evalset, and _example snippets")
 	command.Flags().BoolVar(&minimal, "minimal", false, "create only files required to validate and run the agent")
 	command.Flags().BoolVar(&pack, "pack", false, "create an agent that other agents are made from; compiling it gives a company CLI")
-	command.MarkFlagsMutuallyExclusive("example", "minimal")
+	command.MarkFlagsMutuallyExclusive("full", "example", "minimal")
 	return command
 }
 
@@ -59,7 +62,7 @@ func initDirectory(arguments []string) string {
 
 // runInit validates the target directory, framework, and starter language, then writes the agent.
 func (a *application) runInit(
-	command *cobra.Command, arguments []string, framework, language string, example, minimal, pack bool,
+	command *cobra.Command, arguments []string, framework, language string, full, example, minimal, pack bool,
 ) error {
 	// Reject legacy Python frameworks with clear guidance pointing to the harnest-python branch.
 	if err := frameworks.ValidateEngineSelection(strings.TrimSpace(framework), ""); err != nil {
@@ -77,7 +80,7 @@ func (a *application) runInit(
 	if err != nil {
 		return err
 	}
-	profile := scaffoldProfileForFlags(minimal, example)
+	profile := scaffoldProfileForFlags(minimal, full, example)
 	if err := createNativeStarterScaffoldWithLanguage(absolute, name, lang, profile); err != nil {
 		return err
 	}
@@ -110,10 +113,14 @@ func validateInitLanguage(language string) (string, error) {
 }
 
 // scaffoldProfileForFlags converts mutually exclusive CLI flags into a scaffold profile.
-func scaffoldProfileForFlags(minimal, example bool) scaffoldProfile {
+func scaffoldProfileForFlags(minimal, full, example bool) scaffoldProfile {
 	// Prefer minimal output when --minimal is requested.
 	if minimal {
 		return scaffoldMinimalProfile
+	}
+	// Create every standard capability folder when --full is requested.
+	if full {
+		return scaffoldFullProfile
 	}
 	// Include inert examples and starter assets when --example is requested.
 	if example {
@@ -152,7 +159,7 @@ func deploymentName(base string) (string, error) {
 }
 
 // writeNewScaffold creates the destination directory (if needed) and writes every file atomically, refusing overwrites.
-func writeNewScaffold(directory string, files map[string]string, includeOptional bool) error {
+func writeNewScaffold(directory string, files map[string]string, dirs []string) error {
 	if err := prepareScaffoldDirectory(directory); err != nil {
 		return err
 	}
@@ -163,15 +170,14 @@ func writeNewScaffold(directory string, files map[string]string, includeOptional
 	sort.Strings(paths)
 	var created []string
 	var createdDirs []string
-	if includeOptional {
-		for _, dir := range append([]string{"lib", "models", "tests/unit", "tests/smoke"}, managedResourceDirectories...) {
-			full := filepath.Join(directory, filepath.FromSlash(dir))
-			if err := os.MkdirAll(full, 0o755); err != nil {
-				rollbackScaffold(created, createdDirs)
-				return fmt.Errorf("create scaffold directory %s: %w", full, err)
-			}
-			createdDirs = append(createdDirs, full)
+	for _, dir := range dirs {
+		full := filepath.Join(directory, filepath.FromSlash(dir))
+		// Roll back any partially created directories if filesystem creation fails.
+		if err := os.MkdirAll(full, 0o755); err != nil {
+			rollbackScaffold(created, createdDirs)
+			return fmt.Errorf("create scaffold directory %s: %w", full, err)
 		}
+		createdDirs = append(createdDirs, full)
 	}
 	for _, rel := range paths {
 		target := filepath.Join(directory, filepath.FromSlash(rel))

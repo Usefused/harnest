@@ -216,6 +216,10 @@ func inspectConnectedMCPServer(
 		return nil, err
 	}
 	defer client.Close()
+	// Surface consistent OAuth connect guidance across both full and --catalog inspection when startup hit 401.
+	if client.IsOAuthPending() {
+		return nil, fmt.Errorf("MCP server %q requires user OAuth authorization; run `harnest serve` and connect via POST /mcp/%s/oauth/start", serverID, serverID)
+	}
 	// Return only the single requested catalog when --catalog is set.
 	if strings.TrimSpace(catalog) != "" {
 		return inspectSelectedMCPCatalog(ctx, client, strings.TrimSpace(catalog))

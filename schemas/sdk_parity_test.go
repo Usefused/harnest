@@ -36,6 +36,7 @@ func TestSDKParityFields(t *testing.T) {
 			"cronSpec":                   {agentir.CronSpec{}, harnest.IRCronSpec{}},
 			"hookUnitSpec":               {agentir.HookUnitSpec{}, harnest.IRHookUnitSpec{}},
 			"toolSpec.options":           {agentir.ToolOptionsSpec{}, harnest.IRToolOptionsSpec{}},
+			"mcpOAuthSpec":               {agentir.MCPOAuthSpec{}, harnest.IRMCPOAuthSpec{}},
 		} {
 			fields := schemaFields(doc, path)
 			for _, v := range types {
@@ -115,7 +116,7 @@ func TestSDKParityCapabilities(t *testing.T) {
 	runtime := jsonFields(agentir.RuntimeSpec{})
 	aliases := map[string]string{
 		"telemetryExporter": "spanExporter", "phases": "hooks", "phaseCounts": "hooks",
-		"modelProviders": "modelProvider", "modelLifecycles": "modelLifecycle", "customStores": "customStore",
+		"customStores": "customStore",
 		"skillSources": "skillSource", "httpRoutes": "httpRoute", "resources": "resource", "sandboxProviders": "sandboxProvider",
 	}
 	for _, key := range native {

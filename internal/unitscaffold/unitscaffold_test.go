@@ -56,6 +56,18 @@ func TestRenderFolderGuidesFormatting(t *testing.T) {
 			assertCleanMarkdownGuide(t, folder, lang, out)
 		}
 	}
+	selected := []string{"tools", "mcp", "lifecycle", "tests/evals"}
+	subset := map[string]string{}
+	WriteSelectedFolderGuides(subset, selected, "ts")
+	// Confirm selective guide rendering emits only the requested folder guides.
+	if len(subset) != len(selected) {
+		t.Fatalf("WriteSelectedFolderGuides wrote %d guides, want %d", len(subset), len(selected))
+	}
+	for _, folder := range selected {
+		if _, ok := subset[folder+"/_README.md"]; !ok {
+			t.Fatalf("WriteSelectedFolderGuides missing %s/_README.md", folder)
+		}
+	}
 }
 
 // assertCleanMarkdownGuide ensures rendered Markdown guides start with a heading, end with one newline, and avoid prose blank-line runs.

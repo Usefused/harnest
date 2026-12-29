@@ -18,10 +18,9 @@ type AppManifest struct {
 	Capabilities AppCapabilities `json:"capabilities"`
 }
 
-// AppCapabilities advertises which Go lifecycle phases, model transports, stores, and routes the app binary hosts.
+// AppCapabilities advertises which Go lifecycle phases, stores, and routes the app binary hosts.
 type AppCapabilities struct {
 	Phases             []string        `json:"phases"`
-	ModelLifecycles    []string        `json:"modelLifecycles"`
 	SessionStore       bool            `json:"sessionStore"`
 	ProtectedStateKeys []string        `json:"protectedStateKeys"`
 	AssetStore         bool            `json:"assetStore"`
@@ -37,7 +36,6 @@ type AppCapabilities struct {
 	TelemetryExporter  bool            `json:"telemetryExporter"`
 	Resources          []string        `json:"resources"`
 	SandboxProviders   []string        `json:"sandboxProviders"`
-	ModelProviders     []string        `json:"modelProviders,omitempty"`
 	PhaseCounts        map[string]int  `json:"phaseCounts,omitempty"`
 }
 
@@ -199,13 +197,6 @@ type IRModelSpec struct {
 	ThinkingBudget  *int              `json:"thinkingBudget,omitempty"`
 	ReasoningEffort *string           `json:"reasoningEffort,omitempty"`
 	PromptCache     *bool             `json:"promptCache,omitempty"`
-	ProviderPackage *string           `json:"providerPackage,omitempty"`
-	AzureDeployment *string           `json:"azureDeployment,omitempty"`
-	AzureAPIVersion *string           `json:"azureApiVersion,omitempty"`
-	BedrockRegion   *string           `json:"bedrockRegion,omitempty"`
-	VertexProject   *string           `json:"vertexProject,omitempty"`
-	VertexLocation  *string           `json:"vertexLocation,omitempty"`
-	CredentialsFile *string           `json:"credentialsFile,omitempty"`
 	HeadersEnv      map[string]string `json:"headersEnv,omitempty"`
 	Generation      *IRGenerationSpec `json:"generation,omitempty"`
 	Retry           *IRRetrySpec      `json:"retry,omitempty"`
@@ -513,6 +504,19 @@ type IRExtensionSpec struct {
 	Contributes  map[string][]string `json:"contributes,omitempty"`
 }
 
+// IRMCPOAuthSpec serializes user-scoped OAuth 2.1 settings for a remote MCP server into canonical Harnest IR.
+type IRMCPOAuthSpec struct {
+	Enabled          *bool    `json:"enabled,omitempty"`
+	Scopes           []string `json:"scopes,omitempty"`
+	ClientID         *string  `json:"clientId,omitempty"`
+	ClientSecretEnv  *string  `json:"clientSecretEnv,omitempty"`
+	AuthorizationURL *string  `json:"authorizationUrl,omitempty"`
+	TokenURL         *string  `json:"tokenUrl,omitempty"`
+	RegistrationURL  *string  `json:"registrationUrl,omitempty"`
+	RedirectURL      *string  `json:"redirectUrl,omitempty"`
+	Resource         *string  `json:"resource,omitempty"`
+}
+
 // IRMCPServerSpec serializes an MCPServer into canonical Harnest IR.
 type IRMCPServerSpec struct {
 	Transport             string            `json:"transport"`
@@ -536,6 +540,7 @@ type IRMCPServerSpec struct {
 	Subscriptions         []string          `json:"subscriptions,omitempty"`
 	OpenAPISpec           *string           `json:"openApiSpec,omitempty"`
 	MaxContentBytes       *int64            `json:"maxContentBytes,omitempty"`
+	OAuth                 *IRMCPOAuthSpec   `json:"oauth,omitempty"`
 }
 
 // IRPythonRuntimeSpec declares Python runtime packaging requirements inside IRRuntimeSpec.
@@ -1149,13 +1154,6 @@ func buildIRModelSpec(cfg ModelConfig) IRModelSpec {
 		ThinkingBudget:  cloneIntPtr(cfg.ThinkingBudget),
 		ReasoningEffort: optStringPtr(cfg.ReasoningEffort),
 		PromptCache:     cloneBoolPtr(cfg.PromptCache),
-		ProviderPackage: optStringPtr(cfg.ProviderPackage),
-		AzureDeployment: optStringPtr(cfg.AzureDeployment),
-		AzureAPIVersion: optStringPtr(cfg.AzureAPIVersion),
-		BedrockRegion:   optStringPtr(cfg.BedrockRegion),
-		VertexProject:   optStringPtr(cfg.VertexProject),
-		VertexLocation:  optStringPtr(cfg.VertexLocation),
-		CredentialsFile: optStringPtr(cfg.CredentialsFile),
 		HeadersEnv:      cloneStringMap(cfg.HeadersEnv),
 		TLS:             cfg.TLS,
 	}
@@ -1199,9 +1197,10 @@ func buildIRToolOptions(t *ToolDef) *IRToolOptionsSpec {
 		TimeoutSeconds:           durationToSecondsPtr(t.timeout),
 		ApprovalTimeoutSeconds:   optPosIntPtr(t.approvalTimeoutSeconds),
 		ClientToolTimeoutSeconds: optPosIntPtr(t.clientToolTimeoutSecs),
-		ClientTool:               t.clientTool,
-		PrivateInput:             t.privateInput,
-		PrivateInputResponse:     optStringPtr(t.privateInputResponse),
+		// Private input tools are always client-collected even when constructed via chained options.
+		ClientTool:           t.clientTool || t.privateInput,
+		PrivateInput:         t.privateInput,
+		PrivateInputResponse: optStringPtr(t.privateInputResponse),
 	}
 	// Omit options block completely when every flag remains at its default zero value.
 	if isEmptyToolOptions(opts) {
@@ -1306,6 +1305,32 @@ func buildIRMCPServerSpec(cfg MCPConfig) IRMCPServerSpec {
 		Subscriptions:         append([]string(nil), cfg.Subscriptions...),
 		OpenAPISpec:           optStringPtr(cfg.OpenAPISpec),
 		MaxContentBytes:       optPosInt64Ptr(cfg.MaxContentBytes),
+		OAuth:                 buildIRMCPOAuth(cfg.OAuth),
+	}
+}
+
+// buildIRMCPOAuth converts an optional Go SDK MCPOAuthConfig into canonical IRMCPOAuthSpec.
+func buildIRMCPOAuth(oauth *MCPOAuthConfig) *IRMCPOAuthSpec {
+	// Omit oauth from IR when the server does not configure user OAuth 2.1.
+	if oauth == nil {
+		return nil
+	}
+	var enabled *bool
+	// Copy explicit Enabled pointer so caller mutations cannot alter serialized IR.
+	if oauth.Enabled != nil {
+		v := *oauth.Enabled
+		enabled = &v
+	}
+	return &IRMCPOAuthSpec{
+		Enabled:          enabled,
+		Scopes:           append([]string(nil), oauth.Scopes...),
+		ClientID:         optStringPtr(oauth.ClientID),
+		ClientSecretEnv:  optStringPtr(oauth.ClientSecretEnv),
+		AuthorizationURL: optStringPtr(oauth.AuthorizationURL),
+		TokenURL:         optStringPtr(oauth.TokenURL),
+		RegistrationURL:  optStringPtr(oauth.RegistrationURL),
+		RedirectURL:      optStringPtr(oauth.RedirectURL),
+		Resource:         optStringPtr(oauth.Resource),
 	}
 }
 
@@ -1382,29 +1407,13 @@ func (r *Registry) buildCapabilities() AppCapabilities {
 	}
 	sort.Strings(phases)
 
-	lifecycles := make([]string, 0, len(r.models))
-	for id, m := range r.models {
-		// Advertise models that attach a custom Go ModelLifecycle so runtime routes streaming through /model/stream.
-		if m != nil && m.cfg.Lifecycle != nil {
-			lifecycles = append(lifecycles, id)
-		}
-	}
-	sort.Strings(lifecycles)
-
 	resources := make([]string, 0, len(r.resources))
 	for _, nr := range r.resources {
 		resources = append(resources, nr.name)
 	}
 
-	var modelProviders []string
-	// Emit modelProviders only when custom providers are registered to stay compatible with closed base schemas.
-	if len(r.modelProviders) > 0 {
-		modelProviders = sortedMapKeys(r.modelProviders)
-	}
-
 	return AppCapabilities{
 		Phases:             phases,
-		ModelLifecycles:    lifecycles,
 		SessionStore:       r.sessionStore != nil,
 		ProtectedStateKeys: nonNilStrings(r.protectedStateKeys),
 		AssetStore:         r.assetStore != nil,
@@ -1420,7 +1429,6 @@ func (r *Registry) buildCapabilities() AppCapabilities {
 		TelemetryExporter:  r.telemetryExporter != nil,
 		Resources:          resources,
 		SandboxProviders:   sortedMapKeys(r.sandboxProviders),
-		ModelProviders:     modelProviders,
 		PhaseCounts:        phaseCounts,
 	}
 }

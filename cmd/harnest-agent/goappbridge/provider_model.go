@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"harnest.dev/harnest/internal/goruntime"
 	"harnest.dev/harnest/internal/goruntime/contract"
@@ -77,6 +78,58 @@ func (p *unitProvider) Stream(ctx context.Context, req llm.StreamRequest, emit c
 
 // discardModelDelta acknowledges streaming for a non-streaming invocation.
 func discardModelDelta(contract.StreamEvent) {}
+
+// wireModelStreamResult decodes the final model response returned by a modelProvider or modelLifecycle unit.
+type wireModelStreamResult struct {
+	Text      string         `json:"text"`
+	Reasoning string         `json:"reasoning"`
+	ToolCalls []llm.ToolCall `json:"tool_calls"`
+	Usage     llm.Usage      `json:"usage"`
+}
+
+// normalizeProviderKey trims and lowercases provider identifiers for case-insensitive lookup.
+func normalizeProviderKey(name string) string {
+	return strings.ToLower(strings.TrimSpace(name))
+}
+
+// resolveStreamModelID returns the model identifier sent to custom model providers.
+func resolveStreamModelID(cfg llm.ModelConfig) string {
+	// Prefer explicit model slug when configured, falling back to provider name.
+	if m := strings.TrimSpace(cfg.Model); m != "" {
+		return m
+	}
+	return strings.TrimSpace(cfg.Provider)
+}
+
+// buildWireModelStreamRequest constructs the JSON request passed to portable modelProvider units.
+func buildWireModelStreamRequest(modelID string, req llm.StreamRequest) map[string]any {
+	modelOverride := map[string]any{
+		"provider":            strings.TrimSpace(req.Model.Provider),
+		"model":               req.Model.Model,
+		"base_url":            req.Model.BaseURL,
+		"api_style":           req.Model.APIStyle,
+		"thinking":            req.Model.Thinking,
+		"thinking_enabled":    req.Model.ThinkingEnabled,
+		"thinking_budget":     req.Model.ThinkingBudget,
+		"reasoning_effort":    req.Model.ReasoningEffort,
+		"prompt_cache":        req.Model.PromptCache,
+		"headers":             req.Model.Headers,
+		"temperature":         req.Model.Temperature,
+		"max_output_tokens":   req.Model.MaxOutputTokens,
+		"top_p":               req.Model.TopP,
+		"max_attempts":        req.Model.MaxAttempts,
+		"initial_backoff_ms":  req.Model.InitialBackoff,
+		"allow_empty_api_key": req.Model.AllowEmptyAPIKey,
+	}
+	return map[string]any{
+		"model_id":      modelID,
+		"model":         modelOverride,
+		"instructions":  req.Instructions,
+		"messages":      req.Messages,
+		"tools":         req.Tools,
+		"output_schema": req.OutputSchema,
+	}
+}
 
 // response preserves usage, reasoning and tool calls returned on the wire.
 func (w wireModelStreamResult) response() llm.StreamResult {

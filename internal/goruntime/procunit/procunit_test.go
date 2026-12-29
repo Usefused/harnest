@@ -1,4 +1,4 @@
-// Package procunit tests compiled Go sdk/go/unit binaries end-to-end in exec and serve modes with reverse callbacks.
+// Package procunit tests compiled Go sdk/go/harnest binaries end-to-end in exec and serve modes with reverse callbacks.
 package procunit
 
 import (
@@ -17,7 +17,7 @@ import (
 	"harnest.dev/harnest/internal/goruntime/contract"
 )
 
-// TestProcUnitWithRealSDKGoBinaryE2E builds a real Go unit using sdk/go/unit and runs Describe, exec, serve, and reverse tool.call.
+// TestProcUnitWithRealSDKGoBinaryE2E builds a real Go unit using sdk/go/harnest and runs Describe, exec, serve, and reverse tool.call.
 func TestProcUnitWithRealSDKGoBinaryE2E(t *testing.T) {
 	dir := t.TempDir()
 	binRel := buildRealSDKGoUnitBinary(t, dir)
@@ -78,7 +78,7 @@ func verifyProcUnitMode(t *testing.T, dir, binRel, mode string) {
 	}
 }
 
-// buildRealSDKGoUnitBinary compiles a real Go program using Harnest's sdk/go/unit library.
+// buildRealSDKGoUnitBinary compiles a real Go program using Harnest's sdk/go/harnest library.
 func buildRealSDKGoUnitBinary(t *testing.T, baseDir string) string {
 	t.Helper()
 	sdkGoDir := locateSDKGoDir(t)
@@ -92,22 +92,22 @@ func buildRealSDKGoUnitBinary(t *testing.T, baseDir string) string {
 	}
 	mainGo := `package main
 
-import "github.com/usefused/harnest/sdk/go/unit"
+import "github.com/usefused/harnest/sdk/go/harnest"
 
 type GreetIn struct {
 	Name string ` + "`json:\"name\"`" + `
 }
 
-var Greet = unit.Tool(func(ctx *unit.Ctx, in GreetIn) (any, error) {
+var Greet = harnest.Tool("greet", "Greet a user by name.", func(ctx *harnest.Ctx, in GreetIn) (any, error) {
 	var suffix map[string]string
 	if err := ctx.CallTool("get_suffix", map[string]any{}, &suffix); err != nil {
 		return nil, err
 	}
 	return map[string]string{"greeting": "Hello " + in.Name + " (suffix=" + suffix["val"] + ")"}, nil
-}).Description("Greet a user by name.")
+})
 
 func main() {
-	unit.Run(unit.Named("greet", Greet))
+	harnest.RunUnits(Greet)
 }
 `
 	if err := os.WriteFile(filepath.Join(srcDir, "main.go"), []byte(mainGo), 0644); err != nil {
@@ -121,7 +121,7 @@ func main() {
 	cmd := exec.Command("go", "build", "-ldflags=-s -w", "-o", outAbs, ".")
 	cmd.Dir = srcDir
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build sdk/go/unit fixture: %v\n%s", err, out)
+		t.Fatalf("go build sdk/go/harnest fixture: %v\n%s", err, out)
 	}
 	return filepath.ToSlash(outRel)
 }
@@ -393,16 +393,16 @@ func buildResumableGoUnitBinary(t *testing.T, baseDir string) string {
 
 import (
 	"fmt"
-	"github.com/usefused/harnest/sdk/go/unit"
+	"github.com/usefused/harnest/sdk/go/harnest"
 )
 
 type Req struct {
 	Amount int ` + "`json:\"amount\"`" + `
 }
 
-var ApproveMe = unit.Tool(func(ctx *unit.Ctx, in Req) (any, error) {
+var ApproveMe = harnest.Tool("approve_me", "Approve amount.", func(ctx *harnest.Ctx, in Req) (any, error) {
 	return ctx.RequestApproval(fmt.Sprintf("Approve %d?", in.Amount), in)
-}).Durable().OnResume(func(ctx *unit.Ctx, d unit.Resumption) (any, error) {
+}).Durable().OnResume(func(ctx *harnest.Ctx, d harnest.Resumption) (any, error) {
 	if !d.Approved {
 		return map[string]any{"status": "declined"}, nil
 	}
@@ -412,10 +412,10 @@ var ApproveMe = unit.Tool(func(ctx *unit.Ctx, in Req) (any, error) {
 	}
 	ctx.DeferTask("send_receipt", map[string]any{"amount": in.Amount})
 	return map[string]any{"status": "approved", "amount": in.Amount}, nil
-}).Description("Approve amount.")
+})
 
 func main() {
-	unit.Run(unit.Named("approve_me", ApproveMe))
+	harnest.RunUnits(ApproveMe)
 }
 `
 	if err := os.WriteFile(filepath.Join(srcDir, "main.go"), []byte(mainGo), 0o644); err != nil {

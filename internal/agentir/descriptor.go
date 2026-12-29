@@ -69,9 +69,12 @@ func (d UnitDescriptor) optionalString(name string) *string {
 
 // ToolOptions translates tool metadata at both protocol entry points.
 func (d UnitDescriptor) ToolOptions(defaultTimeout int) *ToolOptionsSpec {
+	privateResponse := d.optionalString("private_input_response")
+	// Any private-input marker or canned response makes the tool a client-collected private input tool.
+	privateInput := d.OptionBool("private_input") || privateResponse != nil
 	opts := ToolOptionsSpec{
-		Durable: d.OptionBool("durable"), ClientTool: d.OptionBool("client_tool"),
-		PrivateInput: d.OptionBool("private_input"), PrivateInputResponse: d.optionalString("private_input_response"),
+		Durable: d.OptionBool("durable"), ClientTool: d.OptionBool("client_tool") || privateInput,
+		PrivateInput: privateInput, PrivateInputResponse: privateResponse,
 		Permission: d.optionalString("permission"), OnDeny: d.optionalString("on_deny"),
 		TimeoutSeconds: d.timeout(defaultTimeout), ApprovalTimeoutSeconds: d.Positive("approval_timeout_seconds"),
 		ClientToolTimeoutSeconds: d.Positive("client_tool_timeout_seconds"),

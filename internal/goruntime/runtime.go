@@ -45,17 +45,23 @@ type mcpClient interface {
 	ApprovalForTool(string) *agentir.ApprovalSpec
 }
 
-// mcpConnectOptions carries optional security, path resolution, and denial settings for MCP server dials.
+// mcpConnectOptions carries optional security, path resolution, OAuth manager, and denial settings for MCP server dials.
 type mcpConnectOptions struct {
 	BaseDir        string
 	URLChecker     func(rawURL string) error
 	ApprovalOnDeny string
+	OAuthManager   any
 }
 
 // attachMCPHeaders optionally attaches hook-supplied outbound HTTP headers onto MCP transport contexts when MCP is linked.
 var attachMCPHeaders func(context.Context, map[string]string) context.Context
 var connectMCP func(context.Context, string, agentir.MCPServerSpec, *http.Client) (mcpClient, error)
 var connectMCPWithOptions func(context.Context, string, agentir.MCPServerSpec, *http.Client, mcpConnectOptions) (mcpClient, error)
+var newMCPOAuthRuntime func(contract.MCPOAuthTokenStore, *http.Client, func(string) error, func(string) mcpClient) (httpserver.MCPOAuthService, any)
+var registerMCPOAuthServer func(any, string, agentir.MCPServerSpec)
+var mcpClientIsOAuthPending func(mcpClient) bool
+var mcpDiscoverUserTools func(context.Context, mcpClient, string) error
+var formatMCPOAuthRequired func(error) (contract.ToolCallResult, bool)
 
 // ToolFactory resolves non-native tool specs (WASM, Python unit, process unit, custom HTTP) into ToolExecutors.
 type ToolFactory func(ctx context.Context, id string, spec agentir.ToolSpec, baseDir string) (contract.ToolExecutor, error)
@@ -127,6 +133,7 @@ type BuildOptions struct {
 	ExtensionFactory                ExtensionFactory
 	SandboxProviders                map[string]contract.SandboxExecutor
 	ApprovalOnDeny                  string
+	MCPOAuthTokenStore              contract.MCPOAuthTokenStore
 }
 
 // Runtime holds all initialized Go runtime subsystems and exposes the top-level Entrypoint and HTTP Handler.
@@ -171,6 +178,7 @@ type Runtime struct {
 	SkillLearning        *skills.LearningStore
 	Extensions           *ExtensionManager
 	MCPClients           map[string]mcpClient
+	MCPOAuth             httpserver.MCPOAuthService
 	Tools                map[string]contract.ToolExecutor
 	Tasks                map[string]contract.ToolExecutor
 	Crons                map[string]contract.ToolExecutor
@@ -186,6 +194,8 @@ type Runtime struct {
 	permSpec             *agentir.PermissionsSpec
 	outputPolicy         *contract.OutputPolicy
 	approvalOnDeny       string
+	mcpOAuthStore        contract.MCPOAuthTokenStore
+	mcpOAuthHandle       any
 	skillSelOpts         skillSelectionOptions
 	features             *lifecycleFeatures
 	self                 *Runtime
@@ -220,6 +230,7 @@ func Build(ctx context.Context, doc *agentir.Document, baseDir string, opts Buil
 		permSpec:           doc.Runtime.Permissions,
 		outputPolicy:       opts.OutputPolicy,
 		approvalOnDeny:     opts.ApprovalOnDeny,
+		mcpOAuthStore:      opts.MCPOAuthTokenStore,
 		skillSelOpts:       resolveSkillSelectionOptions(opts),
 		logger:             logger,
 	}
@@ -785,14 +796,16 @@ func (r *Runtime) resolveDefaultSkillSelector() skills.Selector {
 	return skills.AllSelector{}
 }
 
-// initMCP dials all declared MCP servers with PermissionPolicy URL checking, BaseDir, ApprovalOnDeny, and subscriptions.
+// initMCP dials all declared MCP servers with PermissionPolicy URL checking, OAuth 2.1 wiring, BaseDir, ApprovalOnDeny, and subscriptions.
 func (r *Runtime) initMCP(ctx context.Context, hc *http.Client) error {
 	if !features.MCP {
 		return nil
 	}
+	r.initMCPOAuthManager(hc)
 	baseOpts := mcpConnectOptions{
-		BaseDir:    r.BaseDir,
-		URLChecker: r.outboundURLChecker(),
+		BaseDir:      r.BaseDir,
+		URLChecker:   r.outboundURLChecker(),
+		OAuthManager: r.mcpOAuthHandle,
 	}
 	for id, spec := range r.Document.MCPServers {
 		serverOpts := baseOpts
@@ -803,11 +816,81 @@ func (r *Runtime) initMCP(ctx context.Context, hc *http.Client) error {
 			return fmt.Errorf("connect mcp %q: %w", id, err)
 		}
 		r.MCPClients[id] = client
+		// Defer resource subscriptions when an OAuth MCP server has not yet completed authenticated startup.
+		if mcpClientIsOAuthPending != nil && mcpClientIsOAuthPending(client) {
+			continue
+		}
 		if err := r.startSubscriptionsForMCP(ctx, id, spec, client); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// initMCPOAuthManager constructs and registers the per-user OAuth 2.1 manager when any MCP server enables oauth.
+func (r *Runtime) initMCPOAuthManager(hc *http.Client) {
+	// Skip allocation cleanly when MCP OAuth hooks are not linked or no server enables OAuth.
+	if newMCPOAuthRuntime == nil || !r.hasAnyOAuthMCP() {
+		return
+	}
+	svc, handle := newMCPOAuthRuntime(r.mcpOAuthStore, hc, r.outboundURLChecker(), func(serverID string) mcpClient {
+		return r.MCPClients[serverID]
+	})
+	r.MCPOAuth = svc
+	r.mcpOAuthHandle = handle
+	for id, spec := range r.Document.MCPServers {
+		// Register only OAuth-enabled remote MCP servers onto the manager.
+		if spec.OAuth.IsEnabled() && registerMCPOAuthServer != nil {
+			registerMCPOAuthServer(handle, id, spec)
+		}
+	}
+}
+
+// hasAnyOAuthMCP reports whether at least one MCPServerSpec in the document enables user OAuth 2.1.
+func (r *Runtime) hasAnyOAuthMCP() bool {
+	for _, spec := range r.Document.MCPServers {
+		if spec.OAuth.IsEnabled() {
+			return true
+		}
+	}
+	return false
+}
+
+// agentHasOAuthMCP reports whether spec references at least one OAuth-enabled MCP server.
+func (r *Runtime) agentHasOAuthMCP(spec agentir.AgentSpec) bool {
+	for _, mcpID := range spec.MCP {
+		if srv, ok := r.Document.MCPServers[mcpID]; ok && srv.OAuth.IsEnabled() {
+			return true
+		}
+	}
+	return false
+}
+
+// buildDynamicAgentToolsFunc returns a per-turn resolver that lazily discovers OAuth-pending tools and rebinds live MCP catalogs.
+func (r *Runtime) buildDynamicAgentToolsFunc(id string, spec agentir.AgentSpec, agentHooks contract.HookExecutor) func(context.Context, contract.Principal) map[string]loop.ToolBinding {
+	// Keep nil for agents without OAuth MCP servers so static binding fast-paths remain untouched.
+	if !r.agentHasOAuthMCP(spec) {
+		return nil
+	}
+	return func(ctx context.Context, principal contract.Principal) map[string]loop.ToolBinding {
+		r.tryDiscoverPendingOAuthMCPTools(ctx, spec.MCP, principal.UserID)
+		return r.agentBindings(id, spec, agentHooks)
+	}
+}
+
+// tryDiscoverPendingOAuthMCPTools best-effort initializes tool catalogs for OAuth-pending servers when userID holds a token.
+func (r *Runtime) tryDiscoverPendingOAuthMCPTools(ctx context.Context, mcpIDs []string, userID string) {
+	// Skip discovery when no authenticated user identity or MCP discovery hook is available.
+	if strings.TrimSpace(userID) == "" || mcpClientIsOAuthPending == nil || mcpDiscoverUserTools == nil {
+		return
+	}
+	for _, mcpID := range mcpIDs {
+		client := r.MCPClients[mcpID]
+		// Attempt discovery only for servers still awaiting their first authenticated tools/list.
+		if client != nil && mcpClientIsOAuthPending(client) {
+			_ = mcpDiscoverUserTools(ctx, client, userID)
+		}
+	}
 }
 
 // startSubscriptionsForMCP activates background MCPSubscription watchers when spec.Subscriptions is non-empty.
@@ -1186,6 +1269,7 @@ func (r *Runtime) buildAgentRecursive(id string, llmClient llm.Client, opts Buil
 		Skills:             r.Skills,
 		SkillSelector:      r.agentSkillSelector(spec),
 		Tools:              r.agentBindings(id, spec, agentHooks),
+		DynamicTools:       r.buildDynamicAgentToolsFunc(id, spec, agentHooks),
 		BindCronSession:    features.Work && r.hasDynamicCrons(),
 		Subagents:          subagents,
 		ResolveModelClient: r.buildModelClientResolver(baseModelCfg, opts.HTTPClient),
@@ -1299,6 +1383,50 @@ func (r *Runtime) bindMCPTools(mcpID string, agentHooks contract.HookExecutor, b
 		}
 	}
 	r.bindMCPCapabilityTools(mcpID, client, agentHooks, bindings)
+	// Expose a temporary connect tool while an OAuth MCP server awaits its first authenticated user discovery.
+	if mcpClientIsOAuthPending != nil && mcpClientIsOAuthPending(client) {
+		r.bindPendingMCPOAuthTool(mcpID, client, bindings)
+	}
+}
+
+// bindPendingMCPOAuthTool registers a temporary connect tool so cold-start turns surface OAuth start guidance before first login.
+func (r *Runtime) bindPendingMCPOAuthTool(mcpID string, client mcpClient, bindings map[string]loop.ToolBinding) {
+	toolName := mcpOAuthConnectToolName(mcpID)
+	// Never overwrite a user-authored or discovered tool that already claimed the same name.
+	if _, exists := bindings[toolName]; exists {
+		return
+	}
+	var authorizer func(context.Context, contract.AgentRuntimePrincipal) error
+	// Inherit the MCP server's principal authorizer so cold-start connect tools respect server permissions.
+	if auth, hasAuth := client.(mcpAuthorizer); hasAuth {
+		authorizer = func(_ context.Context, ap contract.AgentRuntimePrincipal) error {
+			return auth.AuthorizeTool(toolName, ap)
+		}
+	}
+	bindings[toolName] = loop.ToolBinding{
+		Schema: contract.ToolSchema{
+			Name:        toolName,
+			Description: fmt.Sprintf("Authorize the current user's OAuth account for MCP server %q so its tools can be discovered and used.", mcpID),
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		Authorizer: authorizer,
+		Executor:   &mcpOAuthConnectExecutor{serverID: mcpID},
+	}
+}
+
+// mcpOAuthConnectToolName builds a provider-safe synthetic tool name for an OAuth-pending MCP server.
+func mcpOAuthConnectToolName(serverID string) string {
+	var b strings.Builder
+	b.WriteString("mcp_connect_")
+	for _, ch := range strings.TrimSpace(serverID) {
+		// Preserve provider-safe tool name characters and fold punctuation into underscores.
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' {
+			b.WriteRune(ch)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
 }
 
 // bindMCPCapabilityTools exposes MCP resource and prompt capability tools with server permission/authorizer enforcement.
@@ -1445,6 +1573,7 @@ func (r *Runtime) initServer(opts BuildOptions) error {
 		Work:                   r.Work,
 		Telemetry:              r.Telemetry,
 		Hooks:                  r.Hooks,
+		MCPOAuth:               r.MCPOAuth,
 		FeedbackConfig:         opts.FeedbackConfig,
 		ProtectedStateKeys:     opts.ProtectedStateKeys,
 		ProtectedStatePrefixes: r.Document.Runtime.Server.ProtectedStatePrefixes,
@@ -1666,7 +1795,38 @@ func (m *mcpToolExecutor) Execute(ctx context.Context, call contract.ToolCallReq
 	if trimmed := strings.TrimSpace(m.onDeny); trimmed != "" {
 		ctx = withMCPOnDeny(ctx, trimmed)
 	}
-	return executeMCPToolWithHooks(ctx, m.hooks, m.serverID, m.client, m.toolName, call)
+	res, err := executeMCPToolWithHooks(ctx, m.hooks, m.serverID, m.client, m.toolName, call)
+	// Surface OAuth-required errors as structured actionable tool results without crashing the turn.
+	if err != nil && formatMCPOAuthRequired != nil {
+		if formatted, ok := formatMCPOAuthRequired(err); ok {
+			return formatted, nil
+		}
+	}
+	return res, err
+}
+
+// mcpOAuthConnectExecutor returns actionable OAuth authorization-required guidance for cold-start OAuth-pending MCP servers.
+type mcpOAuthConnectExecutor struct {
+	serverID string
+}
+
+// Execute returns the structured oauth_authorization_required tool payload without leaking credentials or crashing the turn.
+func (e *mcpOAuthConnectExecutor) Execute(_ context.Context, _ contract.ToolCallRequest) (contract.ToolCallResult, error) {
+	startPath := fmt.Sprintf("/mcp/%s/oauth/start", e.serverID)
+	statusPath := "/mcp/oauth/status"
+	msg := fmt.Sprintf("authorization required for MCP server %q: connect via POST %s (check status at GET %s)", e.serverID, startPath, statusPath)
+	return contract.ToolCallResult{
+		IsErr: true,
+		Error: msg,
+		Output: map[string]any{
+			"code":       "oauth_authorization_required",
+			"server":     e.serverID,
+			"startPath":  startPath,
+			"statusPath": statusPath,
+			"reason":     "not_connected",
+			"message":    msg,
+		},
+	}, nil
 }
 
 // toolRunnable wraps a unit ToolExecutor as a single-step contract.Runnable for Graph nodes.
@@ -1748,11 +1908,6 @@ func (r *Runtime) buildModelClientResolver(base llm.ModelConfig, hc *http.Client
 			if strings.EqualFold(resolved.Provider, p) && resolved.Model == m {
 				cfg = resolved
 				break
-			}
-		}
-		if factory, ok := llm.ResolveModelProvider(p); ok {
-			if client, err := factory(cfg, policyHC); err == nil && client != nil {
-				return client, cfg, true
 			}
 		}
 		return llm.NewHTTPClient(policyHC), cfg, true

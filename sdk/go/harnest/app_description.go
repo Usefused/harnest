@@ -12,7 +12,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/usefused/harnest/sdk/go/unit"
+	"github.com/usefused/harnest/sdk/go/internal/unit"
 )
 
 // AppDescription is the app field of a describe.app response. It flattens the

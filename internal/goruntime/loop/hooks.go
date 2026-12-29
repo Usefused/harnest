@@ -404,7 +404,7 @@ func boundToolPermission(binding ToolBinding) string {
 func filterToolsByPermission(ctx context.Context, tools []contract.ToolSchema, cfg Config, st *turnState) []contract.ToolSchema {
 	out := make([]contract.ToolSchema, 0, len(tools))
 	for _, t := range tools {
-		binding, bound := cfg.Tools[t.Name]
+		binding, bound := st.lookupTool(cfg, t.Name)
 		// Retain non-bound tools (such as built-in skill loaders or subagents) unchanged.
 		if !bound {
 			out = append(out, t)

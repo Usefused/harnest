@@ -2,7 +2,6 @@
 package harnest_test
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -16,7 +15,7 @@ import (
 	"time"
 
 	"github.com/usefused/harnest/sdk/go/harnest"
-	"github.com/usefused/harnest/sdk/go/unit"
+	"github.com/usefused/harnest/sdk/go/internal/unit"
 )
 
 type trackedResource struct {
@@ -369,15 +368,11 @@ func TestServeAppBridgeEndToEnd(t *testing.T) {
 	stores := newInMemBridgeStores()
 	wireBridgeProvidersAndTools(t, reg, stores)
 
-	llmUpstream := newPlainSSEUpstream(t)
-	defer llmUpstream.Close()
-
 	model := harnest.NewModel(harnest.ModelConfig{
-		ID:        "default",
-		Model:     "gpt-4o",
-		BaseURL:   llmUpstream.URL + "/v1",
-		APIKey:    "k_test",
-		Lifecycle: harnest.BaseModelLifecycle{},
+		ID:      "default",
+		Model:   "gpt-4o",
+		BaseURL: "https://api.openai.com/v1",
+		APIKey:  "k_test",
 	})
 	root := harnest.NewAgent(harnest.AgentConfig{
 		Name:        "bridge_agent",
@@ -476,17 +471,6 @@ func registerBridgeTestTools() {
 		}
 		return map[string]any{"local": localOut, "remote": remoteOut, "sandbox": sbxRes.Stdout}, nil
 	})
-}
-
-// newPlainSSEUpstream creates a mock OpenAI Chat Completions SSE server for POST /model/stream bridge tests.
-func newPlainSSEUpstream(t *testing.T) *httptest.Server {
-	t.Helper()
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Bridge \"}}]}\n\n")
-		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Stream\"}}]}\n\n")
-		fmt.Fprint(w, "data: [DONE]\n\n")
-	}))
 }
 
 // verifyAuthEnforcement asserts 401 on missing or wrong HARNEST_APP_BRIDGE_TOKEN and 200 on valid Bearer token.
@@ -588,7 +572,7 @@ func verifyReverseHostCallback(t *testing.T, baseURL string) {
 	}
 }
 
-// verifyBridgeHooksModelSkillsAndRoutes exercises /hook/run, /model/stream NDJSON, /credential/resolve, /skill/*, /sandbox/run, and /custom-route/.
+// verifyBridgeHooksModelSkillsAndRoutes exercises /hook/run, /credential/resolve, /skill/*, /sandbox/run, and /custom-route/.
 func verifyBridgeHooksModelSkillsAndRoutes(t *testing.T, baseURL string) {
 	t.Helper()
 	var hookResp harnest.HookResponse
@@ -597,8 +581,6 @@ func verifyBridgeHooksModelSkillsAndRoutes(t *testing.T, baseURL string) {
 	if hookResp.ModelOverride != "gpt-4.1" {
 		t.Fatalf("expected /hook/run model_override=gpt-4.1, got %#v", hookResp)
 	}
-
-	verifyNDJSONModelStreamEndpoint(t, baseURL)
 
 	var credResp map[string]string
 	postBridgeJSON(t, baseURL+"/credential/resolve", map[string]any{
@@ -631,47 +613,6 @@ func verifyBridgeHooksModelSkillsAndRoutes(t *testing.T, baseURL string) {
 	}
 
 	verifyCustomRouteAndSandboxEndpoints(t, baseURL)
-}
-
-// verifyNDJSONModelStreamEndpoint streams NDJSON lines from POST /model/stream and asserts incremental deltas + done result.
-func verifyNDJSONModelStreamEndpoint(t *testing.T, baseURL string) {
-	t.Helper()
-	body, _ := json.Marshal(harnest.ModelStreamRequest{
-		ModelID:  "default",
-		Messages: []harnest.ModelMessage{{Role: "user", Text: "hello"}},
-	})
-	req, _ := http.NewRequest(http.MethodPost, baseURL+"/model/stream", bytes.NewReader(body))
-	req.Header.Set("Authorization", "Bearer bridge_secret_123")
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	// Require successful HTTP connection to /model/stream.
-	if err != nil {
-		t.Fatalf("POST /model/stream failed: %v", err)
-	}
-	defer resp.Body.Close()
-
-	scanner := bufio.NewScanner(resp.Body)
-	var finalText string
-	var deltaCount int
-	for scanner.Scan() {
-		var ev harnest.ModelStreamEvent
-		// Require every NDJSON frame to parse cleanly.
-		if err := json.Unmarshal(scanner.Bytes(), &ev); err != nil {
-			t.Fatalf("decode NDJSON line: %v", err)
-		}
-		// Count text.delta frames emitted before done.
-		if ev.Type == "text.delta" {
-			deltaCount++
-		}
-		// Capture final aggregated text from terminal done event.
-		if ev.Type == "done" && ev.Result != nil {
-			finalText = ev.Result.Text
-		}
-	}
-	// Confirm both incremental deltas and final result arrived.
-	if deltaCount != 2 || finalText != "Bridge Stream" {
-		t.Fatalf("unexpected /model/stream events: deltas=%d final=%q", deltaCount, finalText)
-	}
 }
 
 // verifyCustomRouteAndSandboxEndpoints verifies /sandbox/run, /store/custom, and /custom-route/custom.

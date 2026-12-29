@@ -123,7 +123,12 @@ function define(kind, options) {
   if (!options || typeof options !== "object") {
     return Object.freeze({ [DEFINITION]: true, kind, problems: [`${kind}() needs an options object`] });
   }
-  if (typeof options.run !== "function") problems.push(`${kind}() needs a run function`);
+  // Any private-input flag or canned response makes the tool client-collected, so a server run() is optional.
+  const hasPrivateResp = typeof options.privateInputResponse === "string" && options.privateInputResponse.trim().length > 0;
+  const privateInput = options.privateInput === true || hasPrivateResp;
+  const clientTool = options.clientTool === true || privateInput;
+  const needsRun = !(kind === "tool" && clientTool);
+  if (needsRun && typeof options.run !== "function") problems.push(`${kind}() needs a run function`);
   if (typeof options.description !== "string" || !options.description.trim()) {
     problems.push(`${kind}() needs a description`);
   }
@@ -138,10 +143,10 @@ function define(kind, options) {
     input: input ?? { type: "object", properties: {} },
     approval: options.approval,
     onDeny: options.onDeny,
-    clientTool: options.clientTool,
+    clientTool: kind === "tool" ? clientTool : options.clientTool,
     permission: typeof options.permission === "string" ? options.permission.trim() : options.permission,
-    privateInput: options.privateInput,
-    privateInputResponse: options.privateInputResponse,
+    privateInput: kind === "tool" ? privateInput : options.privateInput,
+    privateInputResponse: hasPrivateResp ? options.privateInputResponse.trim() : options.privateInputResponse,
     outputSchema: options.outputSchema,
     approvalTimeoutSeconds: options.approvalTimeoutSeconds,
     clientToolTimeoutSeconds: options.clientToolTimeoutSeconds,

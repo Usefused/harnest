@@ -24,6 +24,7 @@ SHAPES = {
     "SkillSelection": DEFS["skillSelectionSpec"]["properties"],
     "Compaction": AGENT["loop"]["properties"]["compaction"]["properties"],
     "Retry": MODEL["retry"]["properties"],
+    "MCPOAuth": DEFS["mcpOAuthSpec"]["properties"],
     "PortableAgentOptions": {**{k: v for k, v in AGENT.items() if k not in AGENT_SPECIAL}, **AGENT["loop"]["properties"]},
     "PortableModelOptions": {**{k: v for k, v in MODEL.items() if k not in MODEL_SPECIAL}, "topP": MODEL["generation"]["properties"]["topP"]},
 }

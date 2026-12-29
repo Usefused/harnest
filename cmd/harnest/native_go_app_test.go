@@ -117,27 +117,24 @@ func assertGoLifecycleAndExtensionScaffolds(t *testing.T, project string) {
 	})
 }
 
-// writeGoAppTestSources populates agent.go (custom ModelLifecycle + native Go tool), lifecycle/audit_turn.go, and extensions/billing_ext/extension.go.
+// writeGoAppTestSources populates agent.go (portable ModelLifecycle hook + native Go tool), lifecycle/audit_turn.go, and extensions/billing_ext/extension.go.
 func writeGoAppTestSources(t *testing.T, project string) {
 	t.Helper()
-	agentSrc := `// Root agent with custom Go ModelLifecycle and native Go tool for E2E verification.
+	agentSrc := `// Root agent with unified Lifecycle.ModelLifecycle hook and native Go tool for E2E verification.
 package agent
 
 import (
-	"context"
-	"net/http"
-
 	"github.com/usefused/harnest/sdk/go/harnest"
 )
 
-type headerLifecycle struct {
-	harnest.BaseModelLifecycle
-}
-
-// BeforeRequest injects a custom header proving model streaming executed inside agent-app.
-func (headerLifecycle) BeforeRequest(_ context.Context, req *http.Request, body map[string]any, _ harnest.ModelConfig) (map[string]any, error) {
-	req.Header.Set("X-Go-App-Model-Hook", "active")
-	return body, nil
+func init() {
+	// Inject a custom request body field proving portable Lifecycle.ModelLifecycle intercepted the LLM request.
+	harnest.Lifecycle.ModelLifecycle("default", harnest.ModelLifecycleHooks{
+		Before: func(_ *harnest.Ctx, body map[string]any) (map[string]any, error) {
+			body["harnest_model_hook"] = "active"
+			return body, nil
+		},
+	})
 }
 
 type mulInput struct {
@@ -155,7 +152,6 @@ var customModel = harnest.NewModel(harnest.ModelConfig{
 	ModelEnv:   "OPENAI_MODEL",
 	BaseURLEnv: "OPENAI_BASE_URL",
 	APIKeyEnv:  "OPENAI_API_KEY",
-	Lifecycle:  headerLifecycle{},
 })
 
 // RootAgent configures the root Fused Harnest agent for this Go App bundle.
@@ -290,11 +286,11 @@ func newGoAppMockLLM(t *testing.T, seenHeader *sync.Map) *httptest.Server {
 	var mu sync.Mutex
 	var calls int
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Record whether the custom Go ModelLifecycle BeforeRequest header arrived upstream.
-		if r.Header.Get("X-Go-App-Model-Hook") == "active" {
+		body, _ := io.ReadAll(r.Body)
+		// Record whether the unified Lifecycle.ModelLifecycle Before hook mutated the upstream request body.
+		if strings.Contains(string(body), `"harnest_model_hook":"active"`) {
 			seenHeader.Store("active", true)
 		}
-		body, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		calls++
 		step := calls
@@ -351,9 +347,9 @@ func assertGoAppServeInProcess(t *testing.T, project, llmURL string, seenHeader 
 	waitForServeHealth(t, baseURL, done, &serveExited)
 	verifyGoAppLiveEndpoints(t, baseURL)
 
-	// Confirm the custom Go ModelLifecycle BeforeRequest hook intercepted the upstream LLM HTTP request.
+	// Confirm the unified Lifecycle.ModelLifecycle Before hook intercepted the upstream LLM HTTP request.
 	if _, ok := seenHeader.Load("active"); !ok {
-		t.Fatal("expected X-Go-App-Model-Hook: active from Go ModelLifecycle.BeforeRequest")
+		t.Fatal("expected harnest_model_hook=active from Lifecycle.ModelLifecycle.Before")
 	}
 
 	cancel()

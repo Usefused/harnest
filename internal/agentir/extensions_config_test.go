@@ -11,8 +11,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// TestModelSpecTriStateThinkingAndProviders verifies tri-state thinking semantics and provider extension fields round-trip.
-func TestModelSpecTriStateThinkingAndProviders(t *testing.T) {
+// TestModelSpecTriStateThinking verifies tri-state thinking and prompt cache fields round-trip.
+func TestModelSpecTriStateThinking(t *testing.T) {
 	raw := []byte(`{
 		"apiVersion": "harnest.dev/ir/v1",
 		"metadata": {"name": "models-test"},
@@ -21,30 +21,25 @@ func TestModelSpecTriStateThinkingAndProviders(t *testing.T) {
 			"unset": {"provider": "openai", "model": "gpt-4o", "apiStyle": "responses"},
 			"legacyFalse": {"provider": "openai", "model": "gpt-4o", "apiStyle": "responses", "thinking": false},
 			"explicitTrue": {
-				"provider": "azure",
-				"model": "gpt-4o",
-				"apiStyle": "chat_completions",
+				"provider": "anthropic",
+				"model": "claude-sonnet-4-5",
+				"apiStyle": "anthropic_messages",
 				"thinking": false,
 				"thinkingEnabled": true,
 				"thinkingBudget": 1024,
-				"providerPackage": "litellm",
-				"azureDeployment": "prod-gpt4o",
-				"azureApiVersion": "2024-10-21",
-				"bedrockRegion": "us-east-1",
-				"vertexProject": "proj-1",
-				"vertexLocation": "us-central1"
+				"promptCache": true
 			}
 		},
 		"agents": {"a": {"name": "a", "model": "explicitTrue"}},
 		"runtime": {"python": {"required": false, "packaging": "none"}}
 	}`)
 	doc, err := Decode(raw)
-	// Confirm additive provider and thinking fields decode strictly under DisallowUnknownFields.
+	// Confirm additive thinking and prompt cache fields decode strictly under DisallowUnknownFields.
 	if err != nil {
 		t.Fatalf("Decode failed: %v", err)
 	}
 	assertModelThinkingStates(t, doc.Models)
-	assertModelProviderFields(t, doc.Models["explicitTrue"])
+	assertModelThinkingBudget(t, doc.Models["explicitTrue"])
 }
 
 // assertModelThinkingStates checks unset, explicit false, and explicit ThinkingEnabled precedence.
@@ -64,16 +59,14 @@ func assertModelThinkingStates(t *testing.T, models map[string]ModelSpec) {
 	}
 }
 
-// assertModelProviderFields verifies Azure, Bedrock, Vertex, and thinking budget fields survive JSON decoding.
-func assertModelProviderFields(t *testing.T, m ModelSpec) {
+// assertModelThinkingBudget verifies thinking budget and promptCache survive JSON decoding.
+func assertModelThinkingBudget(t *testing.T, m ModelSpec) {
 	t.Helper()
 	if m.ThinkingBudget == nil || *m.ThinkingBudget != 1024 {
 		t.Fatalf("unexpected thinkingBudget: %v", m.ThinkingBudget)
 	}
-	if derefString(m.ProviderPackage) != "litellm" || derefString(m.AzureDeployment) != "prod-gpt4o" ||
-		derefString(m.AzureAPIVersion) != "2024-10-21" || derefString(m.BedrockRegion) != "us-east-1" ||
-		derefString(m.VertexProject) != "proj-1" || derefString(m.VertexLocation) != "us-central1" {
-		t.Fatalf("provider extension fields did not round-trip: %+v", m)
+	if m.PromptCache == nil || !*m.PromptCache {
+		t.Fatalf("expected promptCache=true, got %+v", m.PromptCache)
 	}
 }
 

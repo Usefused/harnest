@@ -74,6 +74,17 @@ class Retry(TypedDict, total=False):
     max_attempts: int
     initial_backoff_ms: int
 
+class MCPOAuth(TypedDict, total=False):
+    enabled: bool
+    scopes: list[str]
+    client_id: str
+    client_secret_env: str
+    authorization_url: str
+    token_url: str
+    registration_url: str
+    redirect_url: str
+    resource: str
+
 class PortableAgentOptions(TypedDict, total=False):
     history: Literal["session", "turn", "none"]
     input_schema: dict[str, Any]
@@ -94,13 +105,6 @@ class PortableModelOptions(TypedDict, total=False):
     retry: Retry
     thinking_enabled: bool
     thinking_budget: int
-    provider_package: str
-    azure_deployment: str
-    azure_api_version: str
-    bedrock_region: str
-    vertex_project: str
-    vertex_location: str
-    credentials_file: str
     top_p: float
 
 ProviderKind = Literal["modelProvider", "modelLifecycle", "sessionStore", "assetStore", "memoryStore", "durabilityStore", "durabilityCodec", "customStore", "credentialProvider", "skillSource", "spanExporter", "sandboxProvider", "httpRoute", "resource", "tokenCounter", "tokenObserver", "toolSelector", "requestTransform", "tokenScope", "interaction", "onlineEvaluator", "evalExporter"]
@@ -178,6 +182,17 @@ FIELDS = {
         "max_attempts": "maxAttempts",
         "initial_backoff_ms": "initialBackoffMs"
     },
+    "MCPOAuth": {
+        "enabled": "enabled",
+        "scopes": "scopes",
+        "client_id": "clientId",
+        "client_secret_env": "clientSecretEnv",
+        "authorization_url": "authorizationUrl",
+        "token_url": "tokenUrl",
+        "registration_url": "registrationUrl",
+        "redirect_url": "redirectUrl",
+        "resource": "resource"
+    },
     "PortableAgentOptions": {
         "history": "history",
         "input_schema": "inputSchema",
@@ -198,13 +213,6 @@ FIELDS = {
         "retry": "retry",
         "thinking_enabled": "thinkingEnabled",
         "thinking_budget": "thinkingBudget",
-        "provider_package": "providerPackage",
-        "azure_deployment": "azureDeployment",
-        "azure_api_version": "azureApiVersion",
-        "bedrock_region": "bedrockRegion",
-        "vertex_project": "vertexProject",
-        "vertex_location": "vertexLocation",
-        "credentials_file": "credentialsFile",
         "top_p": "topP"
     },
     "ScheduledTarget": {

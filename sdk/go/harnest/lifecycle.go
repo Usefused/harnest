@@ -653,7 +653,6 @@ type Registry struct {
 	features                 map[string]IRFeatureSpec
 	registrationErr          error
 	serverCfg                *ServerConfig
-	modelProviders           map[string]ModelProvider
 	lifecycle                lifecycleRegistry
 }
 
@@ -678,7 +677,6 @@ func NewRegistry() *Registry {
 		httpMux:          http.NewServeMux(),
 		sandboxProviders: make(map[string]SandboxProviderFunc),
 		sandboxConfigs:   make(map[string]SandboxConfig),
-		modelProviders:   make(map[string]ModelProvider),
 	}
 }
 
@@ -698,7 +696,7 @@ func ResetDefaultRegistry() *Registry {
 	return fresh
 }
 
-// RegisterModel records a Model in the registry so its configuration and ModelLifecycle are discoverable.
+// RegisterModel records a Model in the registry so its configuration is discoverable during IR compilation.
 func (r *Registry) RegisterModel(m *Model) {
 	// Ignore nil registries or nil models.
 	if r == nil || m == nil {
@@ -800,7 +798,7 @@ func (r *Registry) registerAgentResources(agent *Agent) {
 	}
 	cfg := agent.Config()
 	r.bindTokenCallbacks(cfg.Name, cfg.TokenPolicy)
-	// Register the agent's model so any custom ModelLifecycle is discoverable by --serve-app.
+	// Register the agent's model so it is included in IR compilation.
 	if cfg.Model != nil {
 		r.RegisterModel(cfg.Model)
 	}

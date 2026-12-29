@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/usefused/harnest/sdk/go/unit"
+	"github.com/usefused/harnest/sdk/go/internal/unit"
 )
 
 // Ctx carries per-call identity, deadlines, sandboxes, task deferral, approvals, state, and UI events for Go tools, tasks, crons, and hooks.
@@ -83,6 +83,11 @@ func NewClientTool[In any]() *ToolDef {
 		inputSchema: SchemaFor[In](),
 		clientTool:  true,
 	}
+}
+
+// NewPrivateInput declares a folder-discovered client-collected private input tool (`tools/<name>.go`).
+func NewPrivateInput[In any]() *ToolDef {
+	return NewClientTool[In]().PrivateInput()
 }
 
 // WithDescription sets explicit model-visible documentation on a ToolDef, overriding any doc comment.
@@ -497,4 +502,25 @@ func (r *Registry) RegisterHookUnit(h *HookUnitDef) {
 		r.hookUnits = make(map[string]*HookUnitDef)
 	}
 	r.hookUnits[h.name] = h
+}
+
+// UnitRunnable marks named Go unit definitions (*ToolDef, *TaskDef, *CronDef, *HookUnitDef)
+// that can be served by a standalone stdio worker binary via RunUnits.
+type UnitRunnable interface {
+	unitRegistration() (unit.Registration, bool)
+}
+
+// RunUnits serves the supplied named tools, tasks, crons, or hooks over the Harnest stdio unit protocol.
+func RunUnits(units ...UnitRunnable) {
+	regs := make([]unit.Registration, 0, len(units))
+	for _, item := range units {
+		// Skip nil or schema-only entries that have no server handler.
+		if item == nil {
+			continue
+		}
+		if reg, ok := item.unitRegistration(); ok {
+			regs = append(regs, reg)
+		}
+	}
+	unit.Run(regs...)
 }

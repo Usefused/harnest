@@ -722,6 +722,10 @@ func invokeMCPWithHooks(
 	if deniedRes, denied, denyErr := checkMCPToolAuthorization(ctx, client, toolName); denied {
 		return deniedRes, denyErr
 	}
+	// Propagate the caller's authenticated user ID onto ctx so per-user OAuth MCP tokens stay strictly user-scoped.
+	if uid := strings.TrimSpace(call.Principal.UserID); uid != "" {
+		ctx = contract.WithRunUser(ctx, uid)
+	}
 	// Fast-path direct invocation when no lifecycle hooks are configured.
 	if hooks == nil {
 		return fn(ctx, toolName, call.Input)

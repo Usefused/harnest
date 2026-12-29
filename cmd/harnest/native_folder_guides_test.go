@@ -11,7 +11,6 @@ import (
 // allScaffoldGuidePaths lists every _README.md written by guided `harnest init` scaffolds.
 var allScaffoldGuidePaths = []string{
 	"lib/_README.md",
-	"models/_README.md",
 	"tools/_README.md",
 	"tasks/_README.md",
 	"cron/_README.md",
@@ -47,7 +46,6 @@ func TestInitLangScopesGeneratedFolderReadmes(t *testing.T) {
 			},
 			required: map[string][]string{
 				"lib/_README.md":         {"package lib", "go.mod"},
-				"models/_README.md":      {"package models", "harnest.SchemaFor"},
 				"tools/_README.md":       {"tools/lookup.go", "sdk/go/harnest"},
 				"tasks/_README.md":       {"tasks/prepare_report.go", "harnest.NewTask"},
 				"cron/_README.md":        {"cron/daily_report.go", "harnest.NewCron"},
@@ -69,7 +67,6 @@ func TestInitLangScopesGeneratedFolderReadmes(t *testing.T) {
 			},
 			required: map[string][]string{
 				"lib/_README.md":         {"lib/audit.py", "from lib.audit import record_change"},
-				"models/_README.md":      {"models/SupportResponse.schema.json", "TypedDict", ".harnest/sdk/models/models.py"},
 				"tools/_README.md":       {"tools/lookup.py", "from harnest.sdk import tool"},
 				"tasks/_README.md":       {"tasks/prepare_report.py", "from harnest.sdk import task"},
 				"cron/_README.md":        {"cron/daily_report.py", "from harnest.sdk import cron"},
@@ -90,7 +87,6 @@ func TestInitLangScopesGeneratedFolderReadmes(t *testing.T) {
 			},
 			required: map[string][]string{
 				"lib/_README.md":         {"lib/audit.ts", `from "../lib/audit.ts"`},
-				"models/_README.md":      {"models/SupportResponse.schema.json", "TypeScript interfaces", ".harnest/sdk/models/models.ts"},
 				"tools/_README.md":       {"tools/lookup.ts", "@harnest/sdk"},
 				"tasks/_README.md":       {"tasks/prepare_report.ts", "@harnest/sdk"},
 				"cron/_README.md":        {"cron/daily_report.ts", "@harnest/sdk"},
@@ -107,9 +103,9 @@ func TestInitLangScopesGeneratedFolderReadmes(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.initFlag, func(t *testing.T) {
 			project := filepath.Join(t.TempDir(), "scoped-agent")
-			// Exercise the full `harnest init --lang` CLI path so normalization aliases are covered.
-			if _, _, err := executeForTest(t, defaultSystem(), "init", project, "--lang", tc.initFlag); err != nil {
-				t.Fatalf("init --lang %s failed: %v", tc.initFlag, err)
+			// Use --full to exercise every generated _README.md guide across all 15 standard folders.
+			if _, _, err := executeForTest(t, defaultSystem(), "init", project, "--lang", tc.initFlag, "--full"); err != nil {
+				t.Fatalf("init --lang %s --full failed: %v", tc.initFlag, err)
 			}
 			assertLanguageScopedGuides(t, project, tc)
 		})
@@ -156,9 +152,9 @@ func assertRequiredGuideTokens(t *testing.T, rel, contents string, required []st
 // TestInitWithoutLangKeepsPolyglotFolderReadmes verifies omitted --lang continues documenting Go, TypeScript, and Python units.
 func TestInitWithoutLangKeepsPolyglotFolderReadmes(t *testing.T) {
 	project := filepath.Join(t.TempDir(), "polyglot-agent")
-	// Initialize without --lang to verify multi-language guides remain intact for polyglot projects.
-	if _, _, err := executeForTest(t, defaultSystem(), "init", project); err != nil {
-		t.Fatalf("init without --lang failed: %v", err)
+	// Initialize with --full and without --lang to verify multi-language guides stay intact across all folders.
+	if _, _, err := executeForTest(t, defaultSystem(), "init", project, "--full"); err != nil {
+		t.Fatalf("init --full without --lang failed: %v", err)
 	}
 	for rel, tokens := range map[string][]string{
 		"tools/_README.md":     {"tools/lookup.go", "tools/lookup.ts", "tools/lookup.py", "spec.units"},

@@ -18,7 +18,7 @@ import (
 	"testing"
 
 	"github.com/usefused/harnest/sdk/go/harnest"
-	"github.com/usefused/harnest/sdk/go/unit"
+	"github.com/usefused/harnest/sdk/go/internal/unit"
 )
 
 // TestServeUnitsMatchesEmitIR verifies --serve-units describe.app and --emit-ir share one source of truth.

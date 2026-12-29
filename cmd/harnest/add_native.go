@@ -30,18 +30,36 @@ func addNativeMCPResource(options addMCPOptions, requestedName string) (string, 
 	return addAgentResource(options.Project, requestedName, scaffold)
 }
 
-// nativeMCPYAMLSource renders a secret-free declarative MCP YAML config with env placeholders.
+// nativeMCPYAMLSource renders a secret-free declarative MCP YAML config with env placeholders or OAuth settings.
 func nativeMCPYAMLSource(options addMCPOptions) string {
 	transport := strings.ReplaceAll(options.Transport, "-", "_")
 	var b strings.Builder
 	fmt.Fprintf(&b, "transport: %s\n", transport)
 	fmt.Fprintf(&b, "url: %s\n", options.URL)
+	// Emit static env-backed headers only when token-env auth was selected.
 	if options.TokenEnv != "" {
 		b.WriteString("headersEnv:\n")
 		fmt.Fprintf(&b, "  %s: %q\n", options.TokenHeader, options.TokenPrefix+"${"+options.TokenEnv+"}")
 	}
+	// Emit declarative OAuth 2.1 block when --oauth is enabled.
+	if options.OAuth {
+		writeNativeMCPOAuthYAML(&b, options.OAuthScopes)
+	}
 	b.WriteString("allowTools: []\ndenyTools: []\n")
 	return b.String()
+}
+
+// writeNativeMCPOAuthYAML appends the secret-free oauth YAML section for an OAuth-enabled MCP connection.
+func writeNativeMCPOAuthYAML(b *strings.Builder, scopes []string) {
+	b.WriteString("oauth:\n  enabled: true\n")
+	// Emit explicit scopes list only when the author supplied one or more --oauth-scope flags.
+	if len(scopes) == 0 {
+		return
+	}
+	b.WriteString("  scopes:\n")
+	for _, scope := range scopes {
+		fmt.Fprintf(b, "    - %q\n", strings.TrimSpace(scope))
+	}
 }
 
 // addNativeSubagentResource creates subagents/<name>/instructions.md for native Go bundles.

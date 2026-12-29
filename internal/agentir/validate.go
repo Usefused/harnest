@@ -4,9 +4,13 @@ package agentir
 import (
 	"fmt"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 )
+
+// mcpOAuthEnvVarPattern matches uppercase POSIX environment variable names so inline secrets are rejected.
+var mcpOAuthEnvVarPattern = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
 
 // ValidateDeep checks structural, cross-reference, graph, and runtime invariants on a Document.
 func ValidateDeep(d *Document) error {
@@ -1054,9 +1058,14 @@ func validateMCPServersDeep(servers map[string]MCPServerSpec) error {
 	return nil
 }
 
-// validateMCPServer checks transport-specific fields, policy limits, approval, and filters.
+// validateMCPServer checks transport-specific fields, OAuth settings, policy limits, approval, and filters.
 func validateMCPServer(id string, srv MCPServerSpec) error {
+	// Verify transport-specific endpoint or command prerequisites before checking optional settings.
 	if err := validateMCPTransport(id, srv); err != nil {
+		return err
+	}
+	// Validate optional OAuth 2.1 settings against transport, env var, and URL invariants.
+	if err := validateMCPOAuth(id, srv); err != nil {
 		return err
 	}
 	if err := validateMCPLimitsAndApproval(id, srv); err != nil {
@@ -1069,6 +1078,90 @@ func validateMCPServer(id string, srv MCPServerSpec) error {
 		return err
 	}
 	return validateNonBlankList("mcpServer "+id+".promptsAllow", srv.PromptsAllow)
+}
+
+// validateMCPOAuth enforces transport restrictions, env var reference syntax, and HTTP(S) URLs on MCPOAuthSpec.
+func validateMCPOAuth(id string, srv MCPServerSpec) error {
+	// Skip OAuth validation when the server does not declare an oauth block.
+	if srv.OAuth == nil {
+		return nil
+	}
+	// Native MCP OAuth 2.1 only applies to remote HTTP/SSE MCP transports, never local stdio or OpenAPI bridges.
+	if srv.Transport != "streamable_http" && srv.Transport != "sse" {
+		return fmt.Errorf("mcpServer %q: oauth is only supported on streamable_http and sse transports", id)
+	}
+	oauth := srv.OAuth
+	// Reject blank scope strings that would produce malformed space-delimited OAuth scope parameters.
+	if err := validateNonBlankList("mcpServer "+id+".oauth.scopes", oauth.Scopes); err != nil {
+		return err
+	}
+	// Reject explicitly blank clientId values while permitting nil for RFC 7591 dynamic client registration.
+	if oauth.ClientID != nil && strings.TrimSpace(*oauth.ClientID) == "" {
+		return fmt.Errorf("mcpServer %q: oauth.clientId must be non-empty when set", id)
+	}
+	// Require clientSecretEnv to name an uppercase environment variable paired with a static clientId.
+	if err := validateMCPOAuthSecretEnv(id, oauth); err != nil {
+		return err
+	}
+	return validateMCPOAuthURLs(id, oauth)
+}
+
+// validateMCPOAuthSecretEnv ensures clientSecretEnv references an uppercase env var name and is paired with clientId.
+func validateMCPOAuthSecretEnv(id string, oauth *MCPOAuthSpec) error {
+	// Omit validation when confidential client authentication is not configured.
+	if oauth.ClientSecretEnv == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(*oauth.ClientSecretEnv)
+	// Enforce uppercase env var naming so raw tokens or literal secrets cannot be pasted into config files.
+	if !mcpOAuthEnvVarPattern.MatchString(trimmed) {
+		return fmt.Errorf("mcpServer %q: oauth.clientSecretEnv must name an uppercase environment variable (never an inline secret)", id)
+	}
+	// Reject orphaned clientSecretEnv without clientId because dynamic registration ignores static client secrets.
+	if oauth.ClientID == nil || strings.TrimSpace(*oauth.ClientID) == "" {
+		return fmt.Errorf("mcpServer %q: oauth.clientSecretEnv requires oauth.clientId", id)
+	}
+	return nil
+}
+
+// validateMCPOAuthURLs validates every optional explicit OAuth endpoint and resource URL on MCPOAuthSpec.
+func validateMCPOAuthURLs(id string, oauth *MCPOAuthSpec) error {
+	fields := []struct {
+		name string
+		val  *string
+	}{
+		{"authorizationUrl", oauth.AuthorizationURL},
+		{"tokenUrl", oauth.TokenURL},
+		{"registrationUrl", oauth.RegistrationURL},
+		{"redirectUrl", oauth.RedirectURL},
+		{"resource", oauth.Resource},
+	}
+	for _, f := range fields {
+		// Validate each explicitly configured URL override as an absolute http(s) URL without embedded credentials.
+		if err := validateOptionalMCPOAuthURL(id, f.name, f.val); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateOptionalMCPOAuthURL checks that an optional OAuth URL override is an absolute http:// or https:// URL without userinfo.
+func validateOptionalMCPOAuthURL(id, field string, raw *string) error {
+	// Allow omitted optional URL overrides so discovery or request-origin derivation can fill them in.
+	if raw == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(*raw)
+	parsed, err := url.ParseRequestURI(trimmed)
+	// Reject blank, relative, non-HTTP(S), or hostless URLs before runtime OAuth flows attempt to dial them.
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return fmt.Errorf("mcpServer %q: oauth.%s must be a valid http:// or https:// URL", id, field)
+	}
+	// Reject embedded URL userinfo so credentials are never hardcoded inside declarative MCP specs.
+	if parsed.User != nil {
+		return fmt.Errorf("mcpServer %q: oauth.%s must not contain embedded credentials", id, field)
+	}
+	return nil
 }
 
 // validateMCPTransport checks transport-specific endpoint or command requirements.
@@ -1510,7 +1603,8 @@ func documentUsesPython(d *Document) bool {
 func (d *Document) UnitRuntimes() []ToolRuntimeSpec {
 	units := make([]ToolRuntimeSpec, 0, len(d.Tools)+len(d.Tasks)+len(d.Crons)+len(d.Hooks))
 	for _, tool := range d.Tools {
-		if tool.Options == nil || !tool.Options.ClientTool {
+		// Private input tools are always client-collected and never require a server runtime worker.
+		if tool.Options == nil || (!tool.Options.ClientTool && !tool.Options.PrivateInput) {
 			units = append(units, tool.Runtime)
 		}
 	}
@@ -1545,8 +1639,8 @@ func (d *Document) NeedsScheduler() bool {
 // HasCronWorkers reports whether a tool can create a worker-local schedule with no static task.
 func (d *Document) HasCronWorkers() bool {
 	for _, tool := range d.Tools {
-		// A client-only tool has no server dispatcher to hold a closure.
-		if tool.Options != nil && tool.Options.ClientTool {
+		// A client-only or private-input tool has no server dispatcher to hold a closure.
+		if tool.Options != nil && (tool.Options.ClientTool || tool.Options.PrivateInput) {
 			continue
 		}
 		// Include only Unit runtimes that can service another invocation after a tool returns.

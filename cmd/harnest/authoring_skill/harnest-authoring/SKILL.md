@@ -21,7 +21,7 @@ Build agents on the pure-Go Harnest Loop engine. Never edit `.harnest/`.
 ## Modify safely
 
 1. Preserve unrelated changes. Never run `init` over existing work. Use
-   `--minimal` for core files or `--example` for samples. Prefer
+   `--minimal` for core files, `--full` for all folders, or `--example` for samples. Prefer
    `harnest add tool|subagent|task|cron|eval|mcp NAME` from the agent root.
 2. Put capabilities beside their owning scope (root or `subagents/<name>/`).
    Harnest discovers tools, tasks, cron jobs, hooks, `mcp/<name>.yaml`,

@@ -12,9 +12,10 @@ import (
 
 // GuestTools lists what the app can call: tools, MCP tools, subagents and skills. Tools that a Harnest client answers are left out.
 func (a *Agent) GuestTools() []contract.ToolSchema {
+	bindings := a.cfg.resolveTools(context.Background(), contract.Principal{})
 	var out []contract.ToolSchema
-	for _, tool := range buildActiveTools(a.cfg, nil) {
-		if !needsClient(a.cfg.Tools[tool.Name]) {
+	for _, tool := range buildActiveToolsFromBindings(a.cfg, bindings, nil) {
+		if !needsClient(bindings[tool.Name]) {
 			out = append(out, tool)
 		}
 	}
@@ -41,7 +42,8 @@ func (a *Agent) GuestHoldsAnswer() bool {
 
 // GuestApproval returns the question for a person and what follows a refusal, or false when the tool may run.
 func (a *Agent) GuestApproval(name string, args map[string]any) (prompt, onDeny string, needed bool) {
-	binding, bound := a.cfg.Tools[name]
+	bindings := a.cfg.resolveTools(context.Background(), contract.Principal{})
+	binding, bound := bindings[name]
 	if !bound || !requiresApproval(binding.Options) {
 		return "", "", false
 	}
@@ -57,7 +59,8 @@ func (a *Agent) GuestApproval(name string, args map[string]any) (prompt, onDeny 
 func (a *Agent) CallGuestTool(ctx context.Context, req contract.ToolCallRequest) (contract.ToolCallResult, error) {
 	ctx = contract.WithSessionID(ctx, req.SessionID)
 	ctx = contract.WithRunUser(ctx, req.Principal.UserID)
-	st := &turnState{runID: req.InvocationID, sessionID: req.SessionID, principal: req.Principal, state: map[string]any{}}
+	bindings := a.cfg.resolveTools(ctx, req.Principal)
+	st := &turnState{runID: req.InvocationID, sessionID: req.SessionID, principal: req.Principal, state: map[string]any{}, toolBindings: bindings}
 	call := llm.ToolCall{ID: req.CallID, Name: req.Name, Arguments: req.Input}
 	res, err := a.runGuestTool(ctx, st, call)
 	if err != nil {
@@ -85,7 +88,7 @@ func (a *Agent) runGuestTool(ctx context.Context, st *turnState, call llm.ToolCa
 	if !a.hasGuestTool(call.Name) {
 		return contract.ToolCallResult{}, fmt.Errorf("unknown tool %q", call.Name)
 	}
-	binding, bound := a.cfg.Tools[call.Name]
+	binding, bound := st.lookupTool(a.cfg, call.Name)
 	problem := checkBoundToolPermission(ctx, a.cfg, st, call.Name, binding, bound)
 	if problem == "" {
 		problem = validateBoundToolInput(binding, bound, call.Arguments)
