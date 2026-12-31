@@ -243,6 +243,19 @@ func TestPrivateInputClientToolRedactionSyncAndResume(t *testing.T) {
 	assertPrivateInputImpliesClientAndHidesFormSchema(t, "sk-form-secret-777")
 }
 
+// assertPrivateInputSuspendPayload verifies the LLM saw empty form fields while the client suspend payload kept input_schema.
+func assertPrivateInputSuspendPayload(t *testing.T, modelTools []contract.ToolSchema, suspendPayload map[string]any) {
+	t.Helper()
+	// Verify LLM saw an empty parameter schema rather than required secret fields.
+	if len(modelTools) != 1 || len(modelTools[0].InputSchema["properties"].(map[string]any)) != 0 || modelTools[0].InputSchema["required"] != nil {
+		t.Fatalf("expected secret form fields hidden from LLM schema, got %+v", modelTools)
+	}
+	// Verify client suspend payload still receives the full form input_schema.
+	if suspendPayload["private_input"] != true || suspendPayload["input_schema"] == nil {
+		t.Fatalf("expected private_input and input_schema in suspend payload, got %+v", suspendPayload)
+	}
+}
+
 // assertPrivateInputImpliesClientAndHidesFormSchema ensures PrivateInput alone suspends as a client tool, hides form fields from the LLM, and surfaces input_schema to the client.
 func assertPrivateInputImpliesClientAndHidesFormSchema(t *testing.T, secret string) {
 	t.Helper()
@@ -272,15 +285,7 @@ func assertPrivateInputImpliesClientAndHidesFormSchema(t *testing.T, secret stri
 	if err != nil || r1.Status != contract.StatusSuspended || r1.Suspend.Reason != "client_tool" {
 		t.Fatalf("expected PrivateInput without ClientTool to suspend as client_tool, got %+v err=%v", r1, err)
 	}
-	// Verify LLM saw an empty parameter schema rather than required secret fields.
-	modelTools := mock.reqs[0].Tools
-	if len(modelTools) != 1 || len(modelTools[0].InputSchema["properties"].(map[string]any)) != 0 || modelTools[0].InputSchema["required"] != nil {
-		t.Fatalf("expected secret form fields hidden from LLM schema, got %+v", modelTools)
-	}
-	// Verify client suspend payload still receives the full form input_schema.
-	if r1.Suspend.Payload["private_input"] != true || r1.Suspend.Payload["input_schema"] == nil {
-		t.Fatalf("expected private_input and input_schema in suspend payload, got %+v", r1.Suspend.Payload)
-	}
+	assertPrivateInputSuspendPayload(t, mock.reqs[0].Tools, r1.Suspend.Payload)
 	r2, err := agent.Resume(context.Background(), contract.ResumeRequest{
 		RunID:          "pif",
 		SessionID:      "s_pif",

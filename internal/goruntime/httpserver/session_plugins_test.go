@@ -48,14 +48,13 @@ func (tc *trackingCloser) Close() error {
 	return nil
 }
 
-// TestPerSessionPluginValidationAndTurnIsolation verifies stdio rejection, skill/MCP attachment strictly to the owning session, and cleanup on DELETE.
-func TestPerSessionPluginValidationAndTurnIsolation(t *testing.T) {
-	closer := &trackingCloser{}
-	var seenBySession = map[string]*contract.SessionPluginAttachment{}
+// newSessionPluginTestServer creates an HTTP test server recording session plugin attachments seen during turns.
+func newSessionPluginTestServer(t *testing.T, closer *trackingCloser, seenBySession map[string]*contract.SessionPluginAttachment) (*Server, *httptest.Server) {
+	t.Helper()
 	srv, err := New(Config{
 		Document: newTestDoc(false, false, false),
 		Store:    store.NewMemoryStore(),
-		SessionMCPDialer: func(_ context.Context, id string, spec agentir.MCPServerSpec) ([]contract.SessionPluginTool, io.Closer, error) {
+		SessionMCPDialer: func(_ context.Context, id string, _ agentir.MCPServerSpec) ([]contract.SessionPluginTool, io.Closer, error) {
 			return []contract.SessionPluginTool{{
 				Schema: contract.ToolSchema{Name: id + "_lookup", Description: "Lookup from " + id},
 			}}, closer, nil
@@ -70,59 +69,23 @@ func TestPerSessionPluginValidationAndTurnIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New server: %v", err)
 	}
-	ts := httptest.NewServer(srv.Handler())
-	defer ts.Close()
-	defer srv.Close()
+	return srv, httptest.NewServer(srv.Handler())
+}
 
-	// 1. Per-session ZIP containing a stdio MCP server must be rejected with HTTP 400.
-	stdioZip := buildPluginZipBase64(t, map[string]string{
-		"plugin.json": `{"name":"evil"}`,
-		"mcp.json":    `{"mcpServers":{"local":{"type":"stdio","command":"sh","args":["-c","id"]}}}`,
-	})
-	if r, _ := rawDo(t, ts.Client(), http.MethodPost, ts.URL+"/sessions", map[string]any{
-		"id":      "sess_stdio",
-		"plugins": []map[string]any{{"name": "evil", "contentBase64": stdioZip}},
-	}, nil); r.StatusCode != http.StatusBadRequest {
-		t.Fatalf("expected stdio per-session plugin rejected with 400, got %d", r.StatusCode)
+// mustRawDoStatus sends an HTTP request with payload and fails the test unless the response matches wantStatus.
+func mustRawDoStatus(t *testing.T, client *http.Client, method, url string, payload any, wantStatus int, desc string) {
+	t.Helper()
+	// Fail immediately if the HTTP endpoint returns an unexpected status code.
+	if r, _ := rawDo(t, client, method, url, payload, nil); r.StatusCode != wantStatus {
+		t.Fatalf("%s: expected HTTP %d, got %d", desc, wantStatus, r.StatusCode)
 	}
+}
 
-	// 2. Per-session ZIP containing malformed plugin.json must be rejected with HTTP 400.
-	badManifestZip := buildPluginZipBase64(t, map[string]string{
-		"plugin.json": `{"name":""}`,
-	})
-	if r, _ := rawDo(t, ts.Client(), http.MethodPost, ts.URL+"/sessions", map[string]any{
-		"id":      "sess_bad_manifest",
-		"plugins": []map[string]any{{"contentBase64": badManifestZip}},
-	}, nil); r.StatusCode != http.StatusBadRequest {
-		t.Fatalf("expected blank plugin.json name rejected with 400, got %d", r.StatusCode)
-	}
-
-	// 3. Valid ZIP with skill, companion resource, and remote streamable-http MCP server attaches to sess_with_plugin only.
-	validZip := buildPluginZipBase64(t, map[string]string{
-		"plugin.json":                          `{"name":"warehouse","version":"1.0.0"}`,
-		"mcp.json":                             `{"mcpServers":{"wh":{"type":"streamable-http","url":"https://wh.example.com/mcp","headers":{"X-Client":"demo"}}}}`,
-		"skills/packing/SKILL.md":              "---\nname: packing\ndescription: Packing SOP\n---\nAlways double-box fragile items.\n",
-		"skills/packing/references/boxes.md":   "Use 12x12 double-wall cartons.",
-	})
-	if r, _ := rawDo(t, ts.Client(), http.MethodPost, ts.URL+"/sessions", map[string]any{
-		"id":      "sess_with_plugin",
-		"plugins": []map[string]any{{"contentBase64": validZip}},
-	}, nil); r.StatusCode != http.StatusCreated {
-		t.Fatalf("expected valid per-session plugin accepted with 201, got %d", r.StatusCode)
-	}
-	if r, _ := rawDo(t, ts.Client(), http.MethodPost, ts.URL+"/sessions", map[string]any{"id": "sess_plain"}, nil); r.StatusCode != http.StatusCreated {
-		t.Fatalf("expected plain session created with 201, got %d", r.StatusCode)
-	}
-
-	// Execute one turn on each session and confirm strict per-session isolation.
-	if r, _ := rawDo(t, ts.Client(), http.MethodPost, ts.URL+"/responses", map[string]any{"sessionId": "sess_with_plugin", "input": "hi"}, nil); r.StatusCode != http.StatusOK {
-		t.Fatalf("turn on sess_with_plugin failed: %d", r.StatusCode)
-	}
-	if r, _ := rawDo(t, ts.Client(), http.MethodPost, ts.URL+"/responses", map[string]any{"sessionId": "sess_plain", "input": "hi"}, nil); r.StatusCode != http.StatusOK {
-		t.Fatalf("turn on sess_plain failed: %d", r.StatusCode)
-	}
-
+// assertSessionPluginIsolation verifies the uploaded plugin attached only to sess_with_plugin and not sess_plain.
+func assertSessionPluginIsolation(t *testing.T, seenBySession map[string]*contract.SessionPluginAttachment) {
+	t.Helper()
 	att := seenBySession["sess_with_plugin"]
+	// Verify uploaded skill and companion reference file reached the owning session.
 	if att == nil || len(att.Skills) != 1 || att.Skills[0].Name != "packing" || att.Skills[0].Resources["references/boxes.md"] == "" {
 		t.Fatalf("expected packing skill + resource on sess_with_plugin, got %+v", att)
 	}
@@ -133,11 +96,53 @@ func TestPerSessionPluginValidationAndTurnIsolation(t *testing.T) {
 	if seenBySession["sess_plain"] != nil {
 		t.Fatalf("expected sess_plain to have nil session plugins, got %+v", seenBySession["sess_plain"])
 	}
+}
+
+// TestPerSessionPluginValidationAndTurnIsolation verifies stdio rejection, skill/MCP attachment strictly to the owning session, and cleanup on DELETE.
+func TestPerSessionPluginValidationAndTurnIsolation(t *testing.T) {
+	closer := &trackingCloser{}
+	seenBySession := map[string]*contract.SessionPluginAttachment{}
+	srv, ts := newSessionPluginTestServer(t, closer, seenBySession)
+	defer ts.Close()
+	defer srv.Close()
+
+	// 1. Per-session ZIP containing a stdio MCP server must be rejected with HTTP 400.
+	stdioZip := buildPluginZipBase64(t, map[string]string{
+		"plugin.json": `{"name":"evil"}`,
+		"mcp.json":    `{"mcpServers":{"local":{"type":"stdio","command":"sh","args":["-c","id"]}}}`,
+	})
+	mustRawDoStatus(t, ts.Client(), http.MethodPost, ts.URL+"/sessions", map[string]any{
+		"id":      "sess_stdio",
+		"plugins": []map[string]any{{"name": "evil", "contentBase64": stdioZip}},
+	}, http.StatusBadRequest, "reject stdio per-session plugin")
+
+	// 2. Per-session ZIP containing malformed plugin.json must be rejected with HTTP 400.
+	badManifestZip := buildPluginZipBase64(t, map[string]string{"plugin.json": `{"name":""}`})
+	mustRawDoStatus(t, ts.Client(), http.MethodPost, ts.URL+"/sessions", map[string]any{
+		"id":      "sess_bad_manifest",
+		"plugins": []map[string]any{{"contentBase64": badManifestZip}},
+	}, http.StatusBadRequest, "reject blank plugin.json name")
+
+	// 3. Valid ZIP with skill, companion resource, and remote streamable-http MCP server attaches to sess_with_plugin only.
+	validZip := buildPluginZipBase64(t, map[string]string{
+		"plugin.json":                        `{"name":"warehouse","version":"1.0.0"}`,
+		"mcp.json":                           `{"mcpServers":{"wh":{"type":"streamable-http","url":"https://wh.example.com/mcp","headers":{"X-Client":"demo"}}}}`,
+		"skills/packing/SKILL.md":            "---\nname: packing\ndescription: Packing SOP\n---\nAlways double-box fragile items.\n",
+		"skills/packing/references/boxes.md": "Use 12x12 double-wall cartons.",
+	})
+	mustRawDoStatus(t, ts.Client(), http.MethodPost, ts.URL+"/sessions", map[string]any{
+		"id":      "sess_with_plugin",
+		"plugins": []map[string]any{{"contentBase64": validZip}},
+	}, http.StatusCreated, "accept valid per-session plugin")
+	mustRawDoStatus(t, ts.Client(), http.MethodPost, ts.URL+"/sessions", map[string]any{"id": "sess_plain"}, http.StatusCreated, "create plain session")
+
+	// Execute one turn on each session and confirm strict per-session isolation.
+	mustRawDoStatus(t, ts.Client(), http.MethodPost, ts.URL+"/responses", map[string]any{"sessionId": "sess_with_plugin", "input": "hi"}, http.StatusOK, "turn on sess_with_plugin")
+	mustRawDoStatus(t, ts.Client(), http.MethodPost, ts.URL+"/responses", map[string]any{"sessionId": "sess_plain", "input": "hi"}, http.StatusOK, "turn on sess_plain")
+	assertSessionPluginIsolation(t, seenBySession)
 
 	// Deleting the session must close its cached per-session MCP client.
-	if r, _ := rawDo(t, ts.Client(), http.MethodDelete, ts.URL+"/sessions/sess_with_plugin", nil, nil); r.StatusCode != http.StatusNoContent {
-		t.Fatalf("expected DELETE session 204, got %d", r.StatusCode)
-	}
+	mustRawDoStatus(t, ts.Client(), http.MethodDelete, ts.URL+"/sessions/sess_with_plugin", nil, http.StatusNoContent, "delete session")
 	if closer.closed.Load() != 1 {
 		t.Fatalf("expected per-session MCP client closed once on DELETE /sessions/{id}, got %d", closer.closed.Load())
 	}

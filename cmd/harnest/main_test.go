@@ -50,40 +50,46 @@ func TestRootCommandRegistersNativeSubcommands(t *testing.T) {
 	}
 }
 
+// assertStarterDirsExist verifies that every relative path in dirs exists as a directory under project.
+func assertStarterDirsExist(t *testing.T, project string, dirs []string) {
+	t.Helper()
+	for _, dir := range dirs {
+		info, err := os.Stat(filepath.Join(project, filepath.FromSlash(dir)))
+		// Require every expected starter folder to exist as a directory.
+		if err != nil || !info.IsDir() {
+			t.Fatalf("expected directory %s in %s", dir, project)
+		}
+	}
+}
+
+// assertStarterPathsAbsent verifies that none of the relative paths exist under project.
+func assertStarterPathsAbsent(t *testing.T, project string, relPaths []string) {
+	t.Helper()
+	for _, rel := range relPaths {
+		// Ensure non-default directories or files are omitted unless requested.
+		if _, err := os.Stat(filepath.Join(project, filepath.FromSlash(rel))); err == nil {
+			t.Fatalf("unexpected path %s in %s", rel, project)
+		}
+	}
+}
+
 // TestInitCreatesStandardLoopFolders verifies default init creates essential folders while --full creates every standard folder.
 func TestInitCreatesStandardLoopFolders(t *testing.T) {
 	project := filepath.Join(t.TempDir(), "support-agent")
 	if _, _, err := executeForTest(t, defaultSystem(), "init", project); err != nil {
 		t.Fatalf("init failed: %v", err)
 	}
-	for _, dir := range defaultStarterDirectories {
-		info, err := os.Stat(filepath.Join(project, filepath.FromSlash(dir)))
-		// Require every essential starter folder to exist on default init.
-		if err != nil || !info.IsDir() {
-			t.Fatalf("expected directory %s in %s", dir, project)
-		}
-	}
-	for _, omitted := range []string{"lib", "models", "tasks", "cron", "subagents", "extensions", "agent-plugins", "sandbox", "skills", "tests/unit", "tests/smoke"} {
-		// Ensure non-essential folders stay out of default init unless --full is requested.
-		if _, err := os.Stat(filepath.Join(project, filepath.FromSlash(omitted))); err == nil {
-			t.Fatalf("unexpected non-default directory %s in %s", omitted, project)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(project, "pyproject.toml")); err == nil {
-		t.Fatal("unexpected pyproject.toml in native loop scaffold")
-	}
+	assertStarterDirsExist(t, project, defaultStarterDirectories)
+	assertStarterPathsAbsent(t, project, []string{
+		"lib", "models", "tasks", "cron", "subagents", "extensions",
+		"agent-plugins", "sandbox", "skills", "tests/unit", "tests/smoke", "pyproject.toml",
+	})
 
 	fullProject := filepath.Join(t.TempDir(), "full-agent")
 	if _, _, err := executeForTest(t, defaultSystem(), "init", fullProject, "--full"); err != nil {
 		t.Fatalf("init --full failed: %v", err)
 	}
-	for _, dir := range allStarterDirectories() {
-		info, err := os.Stat(filepath.Join(fullProject, filepath.FromSlash(dir)))
-		// Require --full to scaffold every standard capability directory.
-		if err != nil || !info.IsDir() {
-			t.Fatalf("expected directory %s in %s", dir, fullProject)
-		}
-	}
+	assertStarterDirsExist(t, fullProject, allStarterDirectories())
 }
 
 // TestServeValidateReloadConstraints verifies --reload rejects remote binds and --output.

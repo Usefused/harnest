@@ -8,9 +8,9 @@ import (
 	"testing"
 )
 
-// TestMCPAllowEmptySliceSurvivesJSONRoundTrip verifies explicit empty allowlists serialize as [] while nil omits the key.
-func TestMCPAllowEmptySliceSurvivesJSONRoundTrip(t *testing.T) {
-	url := "https://mcp.example.com"
+// assertMCPAllowEmptyRoundTrip verifies explicit empty allowlists survive JSON round-trip as non-nil empty slices.
+func assertMCPAllowEmptyRoundTrip(t *testing.T, url string) {
+	t.Helper()
 	denyAll := MCPServerSpec{
 		Transport:      "streamable_http",
 		URL:            &url,
@@ -36,7 +36,11 @@ func TestMCPAllowEmptySliceSurvivesJSONRoundTrip(t *testing.T) {
 	if decoded.PromptsAllow == nil || len(decoded.PromptsAllow) != 0 {
 		t.Fatalf("expected non-nil empty PromptsAllow, got %#v (%s)", decoded.PromptsAllow, rawDeny)
 	}
+}
 
+// assertMCPAllowNilOmitted verifies nil allowlist slices are omitted from serialized JSON rather than emitted as null.
+func assertMCPAllowNilOmitted(t *testing.T, url string) {
+	t.Helper()
 	unrestricted := MCPServerSpec{
 		Transport: "streamable_http",
 		URL:       &url,
@@ -57,6 +61,13 @@ func TestMCPAllowEmptySliceSurvivesJSONRoundTrip(t *testing.T) {
 	if _, exists := openMap["promptsAllow"]; exists {
 		t.Fatalf("expected nil PromptsAllow to be omitted, got %s", rawOpen)
 	}
+}
+
+// TestMCPAllowEmptySliceSurvivesJSONRoundTrip verifies explicit empty allowlists serialize as [] while nil omits the key.
+func TestMCPAllowEmptySliceSurvivesJSONRoundTrip(t *testing.T) {
+	url := "https://mcp.example.com"
+	assertMCPAllowEmptyRoundTrip(t, url)
+	assertMCPAllowNilOmitted(t, url)
 }
 
 // TestDiscoverSkillResourcesRelativeAndNestedSubagents verifies skill-relative companion paths and multi-level folder subagents.

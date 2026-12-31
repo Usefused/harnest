@@ -121,16 +121,38 @@ func (ps *sessionPluginStore) closeAll() {
 	}
 }
 
+// closeAllClosers closes every non-nil io.Closer in closers, ignoring individual close errors.
+func closeAllClosers(closers []io.Closer) {
+	for _, c := range closers {
+		// Guard against nil closers returned by stateless dialers.
+		if c != nil {
+			_ = c.Close()
+		}
+	}
+}
+
 // closeCachedSessionMCP closes all underlying MCP transports belonging to one session cache entry.
 func closeCachedSessionMCP(cached *cachedSessionMCP) {
 	if cached == nil {
 		return
 	}
-	for _, c := range cached.closers {
-		if c != nil {
-			_ = c.Close()
+	closeAllClosers(cached.closers)
+}
+
+// collectSessionPluginResources aggregates uploaded plugin skills and deduplicated MCP specs across entries.
+func collectSessionPluginResources(entries []sessionPluginEntry) ([]contract.SessionSkill, map[string]agentir.MCPServerSpec) {
+	var skills []contract.SessionSkill
+	mcpSpecs := map[string]agentir.MCPServerSpec{}
+	for _, entry := range entries {
+		skills = append(skills, entry.Skills...)
+		for id, spec := range entry.MCPSpecs {
+			// Keep the first plugin declaration when duplicate MCP server IDs appear in one session.
+			if _, exists := mcpSpecs[id]; !exists {
+				mcpSpecs[id] = spec
+			}
 		}
 	}
+	return skills, mcpSpecs
 }
 
 // attachSessionPlugins loads uploaded plugin skills and lazily connects HTTP/SSE MCP tools scoped to sessionID.
@@ -144,16 +166,7 @@ func (s *Server) attachSessionPlugins(ctx context.Context, sessionID string) (co
 	if len(entries) == 0 {
 		return ctx, nil
 	}
-	var skills []contract.SessionSkill
-	mcpSpecs := map[string]agentir.MCPServerSpec{}
-	for _, entry := range entries {
-		skills = append(skills, entry.Skills...)
-		for id, spec := range entry.MCPSpecs {
-			if _, exists := mcpSpecs[id]; !exists {
-				mcpSpecs[id] = spec
-			}
-		}
-	}
+	skills, mcpSpecs := collectSessionPluginResources(entries)
 	tools, err := s.sessionPlugins.ensureMCPTools(ctx, sessionID, mcpSpecs, s.sessionMCPDialer)
 	// Surface per-session MCP dial failures instead of silently omitting declared plugin tools.
 	if err != nil {
@@ -168,28 +181,23 @@ func (s *Server) attachSessionPlugins(ctx context.Context, sessionID string) (co
 	}), nil
 }
 
-// ensureMCPTools lazily connects and caches remote HTTP/SSE MCP tools for sessionID.
-func (ps *sessionPluginStore) ensureMCPTools(
+// cachedMCPTools returns a defensive copy of already-connected MCP tools for sessionID when cached.
+func (ps *sessionPluginStore) cachedMCPTools(sessionID string) ([]contract.SessionPluginTool, bool) {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	// Serve directly from cache once the session's remote MCP servers have been dialed.
+	if cached, ok := ps.mcpByID[sessionID]; ok && cached.connected {
+		return append([]contract.SessionPluginTool(nil), cached.tools...), true
+	}
+	return nil, false
+}
+
+// dialSessionMCPServers connects all specs in deterministic ID order, closing partial connections on failure.
+func dialSessionMCPServers(
 	ctx context.Context,
-	sessionID string,
 	specs map[string]agentir.MCPServerSpec,
 	dialer SessionMCPDialer,
-) ([]contract.SessionPluginTool, error) {
-	// Skip dialing when the session's uploaded plugins declare no MCP servers.
-	if len(specs) == 0 {
-		return nil, nil
-	}
-	ps.mu.Lock()
-	if cached, ok := ps.mcpByID[sessionID]; ok && cached.connected {
-		tools := append([]contract.SessionPluginTool(nil), cached.tools...)
-		ps.mu.Unlock()
-		return tools, nil
-	}
-	ps.mu.Unlock()
-	if dialer == nil {
-		return nil, fmt.Errorf("per-session MCP plugin support is unavailable on this server")
-	}
-
+) ([]contract.SessionPluginTool, []io.Closer, error) {
 	ids := make([]string, 0, len(specs))
 	for id := range specs {
 		ids = append(ids, id)
@@ -201,39 +209,36 @@ func (ps *sessionPluginStore) ensureMCPTools(
 		tools, closer, err := dialer(ctx, id, specs[id])
 		// Close already-opened session MCP connections before reporting a dial error.
 		if err != nil {
-			for _, c := range closers {
-				if c != nil {
-					_ = c.Close()
-				}
-			}
-			return nil, fmt.Errorf("connect per-session plugin MCP server %q: %w", id, err)
+			closeAllClosers(closers)
+			return nil, nil, fmt.Errorf("connect per-session plugin MCP server %q: %w", id, err)
 		}
 		if closer != nil {
 			closers = append(closers, closer)
 		}
 		connectedTools = append(connectedTools, tools...)
 	}
+	return connectedTools, closers, nil
+}
 
+// storeConnectedMCPTools commits newly dialed MCP tools unless the session was deleted or populated concurrently.
+func (ps *sessionPluginStore) storeConnectedMCPTools(
+	sessionID string,
+	connectedTools []contract.SessionPluginTool,
+	closers []io.Closer,
+) []contract.SessionPluginTool {
 	ps.mu.Lock()
-	// Verify session was not deleted or populated concurrently while dialing outside the lock.
+	// Discard connections if the session was deleted while dialing outside the lock.
 	if _, stillPresent := ps.byID[sessionID]; !stillPresent {
 		ps.mu.Unlock()
-		for _, c := range closers {
-			if c != nil {
-				_ = c.Close()
-			}
-		}
-		return nil, nil
+		closeAllClosers(closers)
+		return nil
 	}
+	// Reuse the winning concurrent dialer's tools and close redundant transports.
 	if existing, ok := ps.mcpByID[sessionID]; ok && existing.connected {
 		tools := append([]contract.SessionPluginTool(nil), existing.tools...)
 		ps.mu.Unlock()
-		for _, c := range closers {
-			if c != nil {
-				_ = c.Close()
-			}
-		}
-		return tools, nil
+		closeAllClosers(closers)
+		return tools
 	}
 	ps.mcpByID[sessionID] = &cachedSessionMCP{
 		connected: true,
@@ -241,7 +246,31 @@ func (ps *sessionPluginStore) ensureMCPTools(
 		closers:   closers,
 	}
 	ps.mu.Unlock()
-	return connectedTools, nil
+	return connectedTools
+}
+
+// ensureMCPTools lazily connects and caches remote HTTP/SSE MCP tools for sessionID.
+func (ps *sessionPluginStore) ensureMCPTools(
+	ctx context.Context,
+	sessionID string,
+	specs map[string]agentir.MCPServerSpec,
+	dialer SessionMCPDialer,
+) ([]contract.SessionPluginTool, error) {
+	// Skip dialing when the session's uploaded plugins declare no MCP servers.
+	if len(specs) == 0 {
+		return nil, nil
+	}
+	if cached, ok := ps.cachedMCPTools(sessionID); ok {
+		return cached, nil
+	}
+	if dialer == nil {
+		return nil, fmt.Errorf("per-session MCP plugin support is unavailable on this server")
+	}
+	connectedTools, closers, err := dialSessionMCPServers(ctx, specs, dialer)
+	if err != nil {
+		return nil, err
+	}
+	return ps.storeConnectedMCPTools(sessionID, connectedTools, closers), nil
 }
 
 // validateAndParsePluginZip validates base64, ZIP structure/safety, plugin.json, mcp.json (no stdio), and skills/.
@@ -281,35 +310,51 @@ func validateAndParsePluginZip(name, encoded string) (sessionPluginEntry, error)
 	}, nil
 }
 
+// validateSafeZipEntry rejects path traversal, absolute paths, and symlink entries inside uploaded plugin archives.
+func validateSafeZipEntry(f *zip.File) error {
+	clean := filepath.Clean(f.Name)
+	// Reject absolute paths and parent traversal segments inside uploaded plugin ZIPs.
+	if filepath.IsAbs(f.Name) || strings.HasPrefix(f.Name, "/") || strings.HasPrefix(clean, "..") || strings.Contains(clean, string(filepath.Separator)+"..") {
+		return fmt.Errorf("plugin zip contains unsafe path %q", f.Name)
+	}
+	// Reject symlink entries so archives cannot smuggle path escapes.
+	if f.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("plugin zip contains disallowed symlink %q", f.Name)
+	}
+	return nil
+}
+
+// readSafeZipEntry reads up to remaining+1 bytes from f so callers can enforce cumulative decompression caps.
+func readSafeZipEntry(f *zip.File, remaining int64) ([]byte, error) {
+	rc, err := f.Open()
+	if err != nil {
+		return nil, fmt.Errorf("read plugin zip entry %q: %w", f.Name, err)
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(rc, remaining+1))
+	_ = rc.Close()
+	if readErr != nil {
+		return nil, fmt.Errorf("read plugin zip entry %q: %w", f.Name, readErr)
+	}
+	return raw, nil
+}
+
 // extractSafeZipFiles reads all regular files from zr while rejecting traversal, symlinks, and decompression bombs.
 func extractSafeZipFiles(zr *zip.Reader) (map[string][]byte, []string, error) {
 	files := make(map[string][]byte, len(zr.File))
 	order := make([]string, 0, len(zr.File))
 	var totalBytes int64
 	for _, f := range zr.File {
-		// Reject absolute paths, backslashes, and parent traversal segments inside uploaded plugin ZIPs.
-		clean := filepath.Clean(f.Name)
-		if filepath.IsAbs(f.Name) || strings.HasPrefix(f.Name, "/") || strings.HasPrefix(clean, "..") || strings.Contains(clean, string(filepath.Separator)+"..") {
-			return nil, nil, fmt.Errorf("plugin zip contains unsafe path %q", f.Name)
-		}
-		// Reject symlink entries so archives cannot smuggle path escapes.
-		if f.Mode()&os.ModeSymlink != 0 {
-			return nil, nil, fmt.Errorf("plugin zip contains disallowed symlink %q", f.Name)
+		if err := validateSafeZipEntry(f); err != nil {
+			return nil, nil, err
 		}
 		order = append(order, f.Name)
 		// Skip directory entries when buffering file bytes.
 		if f.FileInfo().IsDir() {
 			continue
 		}
-		rc, err := f.Open()
+		raw, err := readSafeZipEntry(f, maxSessionPluginUncompressedBytes-totalBytes)
 		if err != nil {
-			return nil, nil, fmt.Errorf("read plugin zip entry %q: %w", f.Name, err)
-		}
-		remaining := maxSessionPluginUncompressedBytes - totalBytes
-		raw, readErr := io.ReadAll(io.LimitReader(rc, remaining+1))
-		_ = rc.Close()
-		if readErr != nil {
-			return nil, nil, fmt.Errorf("read plugin zip entry %q: %w", f.Name, readErr)
+			return nil, nil, err
 		}
 		totalBytes += int64(len(raw))
 		// Enforce cumulative uncompressed size cap to mitigate decompression bombs.
@@ -322,6 +367,41 @@ func extractSafeZipFiles(zr *zip.Reader) (map[string][]byte, []string, error) {
 	return files, order, nil
 }
 
+// singleZipRootFolder returns the sole top-level directory shared by all non-macOS metadata files, or "".
+func singleZipRootFolder(files map[string][]byte) string {
+	var commonRoot string
+	for p := range files {
+		// Ignore macOS archive metadata entries when detecting a single wrapper folder.
+		if strings.HasPrefix(p, "__MACOSX/") {
+			continue
+		}
+		slash := strings.IndexByte(p, '/')
+		// If any real file lives at archive root, there is no single wrapper folder.
+		if slash <= 0 {
+			return ""
+		}
+		root := p[:slash]
+		if commonRoot == "" {
+			commonRoot = root
+		} else if commonRoot != root {
+			return ""
+		}
+	}
+	return commonRoot
+}
+
+// hasRecognizedPluginContent reports whether prefix wraps plugin.json, mcp.json, or a skills/ directory.
+func hasRecognizedPluginContent(files map[string][]byte, prefix string) bool {
+	for p := range files {
+		rel := strings.TrimPrefix(p, prefix)
+		// Confirm the wrapper folder actually holds Agent Plugin files before stripping it.
+		if rel == "plugin.json" || rel == "mcp.json" || strings.HasPrefix(rel, "skills/") {
+			return true
+		}
+	}
+	return false
+}
+
 // stripOptionalRootDir strips a single shared top-level folder when the archive was zipped with a wrapper directory.
 func stripOptionalRootDir(files map[string][]byte) map[string][]byte {
 	// Keep paths intact if top-level plugin files already live at archive root.
@@ -331,37 +411,13 @@ func stripOptionalRootDir(files map[string][]byte) map[string][]byte {
 	if _, hasMCP := files["mcp.json"]; hasMCP {
 		return files
 	}
-	var commonRoot string
-	for p := range files {
-		if strings.HasPrefix(p, "__MACOSX/") {
-			continue
-		}
-		slash := strings.IndexByte(p, '/')
-		// If any real file is at root, do not strip a folder prefix.
-		if slash <= 0 {
-			return files
-		}
-		root := p[:slash]
-		if commonRoot == "" {
-			commonRoot = root
-		} else if commonRoot != root {
-			return files
-		}
-	}
+	commonRoot := singleZipRootFolder(files)
 	if commonRoot == "" {
 		return files
 	}
 	prefix := commonRoot + "/"
 	// Strip only when the single wrapper folder holds recognizable plugin structure.
-	hasPluginContent := false
-	for p := range files {
-		rel := strings.TrimPrefix(p, prefix)
-		if rel == "plugin.json" || rel == "mcp.json" || strings.HasPrefix(rel, "skills/") {
-			hasPluginContent = true
-			break
-		}
-	}
-	if !hasPluginContent {
+	if !hasRecognizedPluginContent(files, prefix) {
 		return files
 	}
 	out := make(map[string][]byte, len(files))
@@ -397,6 +453,32 @@ func validateUploadedPluginManifest(fallbackName string, files map[string][]byte
 	return trimmed, nil
 }
 
+// normalizeUploadedMCPTransport validates and canonicalizes a per-session MCP server transport, blocking stdio.
+func normalizeUploadedMCPTransport(id, rawTransport string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(rawTransport)) {
+	case "streamable-http", "streamable_http":
+		return "streamable_http", nil
+	case "sse":
+		return "sse", nil
+	case "stdio":
+		// Strictly block subprocess execution from untrusted per-session uploads.
+		return "", fmt.Errorf("per-session plugin MCP server %q cannot use stdio transport; use streamable-http or sse", id)
+	default:
+		return "", fmt.Errorf("per-session plugin MCP server %q has unsupported transport %q", id, rawTransport)
+	}
+}
+
+// validateStaticMCPHeaders rejects blank names or CR/LF header injection in uploaded plugin MCP headers.
+func validateStaticMCPHeaders(id string, headers map[string]string) error {
+	for hdr, val := range headers {
+		// Prevent HTTP header smuggling via blank keys or CR/LF sequences.
+		if strings.TrimSpace(hdr) == "" || strings.ContainsAny(hdr, "\r\n") || strings.ContainsAny(val, "\r\n") {
+			return fmt.Errorf("per-session plugin MCP server %q has invalid header %q", id, hdr)
+		}
+	}
+	return nil
+}
+
 // parseUploadedPluginMCP decodes mcp.json, rejects stdio subprocess servers, and validates remote HTTP/SSE endpoints.
 func parseUploadedPluginMCP(files map[string][]byte) (map[string]agentir.MCPServerSpec, error) {
 	raw, exists := files["mcp.json"]
@@ -422,26 +504,17 @@ func parseUploadedPluginMCP(files map[string][]byte) (map[string]agentir.MCPServ
 		if rawTransport == "" {
 			rawTransport = strings.TrimSpace(entry.Type)
 		}
-		switch strings.ToLower(rawTransport) {
-		case "streamable-http", "streamable_http":
-			spec.Transport = "streamable_http"
-		case "sse":
-			spec.Transport = "sse"
-		case "stdio":
-			// Strictly block subprocess execution from untrusted per-session uploads.
-			return nil, fmt.Errorf("per-session plugin MCP server %q cannot use stdio transport; use streamable-http or sse", id)
-		default:
-			return nil, fmt.Errorf("per-session plugin MCP server %q has unsupported transport %q", id, rawTransport)
+		transport, err := normalizeUploadedMCPTransport(id, rawTransport)
+		if err != nil {
+			return nil, err
 		}
+		spec.Transport = transport
 		// Require an explicit http:// or https:// endpoint URL for remote per-session MCP servers.
 		if spec.URL == nil || !isValidHTTPURL(*spec.URL) {
 			return nil, fmt.Errorf("per-session plugin MCP server %q requires a valid http(s) url", id)
 		}
-		// Reject blank or CR/LF-injected static headers on uploaded plugin MCP configs.
-		for hdr, val := range spec.Headers {
-			if strings.TrimSpace(hdr) == "" || strings.ContainsAny(hdr, "\r\n") || strings.ContainsAny(val, "\r\n") {
-				return nil, fmt.Errorf("per-session plugin MCP server %q has invalid header %q", id, hdr)
-			}
+		if err := validateStaticMCPHeaders(id, spec.Headers); err != nil {
+			return nil, err
 		}
 		out[id] = spec
 	}
@@ -457,20 +530,21 @@ func isValidHTTPURL(raw string) bool {
 	return u.Scheme == "http" || u.Scheme == "https"
 }
 
-// parseUploadedPluginSkills extracts public skills/<dir>/SKILL.md bundles and companion resource files from an archive.
-func parseUploadedPluginSkills(files map[string][]byte) []contract.SessionSkill {
-	type skillBucket struct {
-		dir       string
-		mdRaw     []byte
-		resources map[string]string
-	}
-	buckets := map[string]*skillBucket{}
+// uploadedSkillBucket groups SKILL.md bytes and companion resources for one skills/<dir>/ folder.
+type uploadedSkillBucket struct {
+	dir       string
+	mdRaw     []byte
+	resources map[string]string
+}
+
+// collectUploadedSkillBuckets groups public skills/<dir>/* entries into per-skill buckets.
+func collectUploadedSkillBuckets(files map[string][]byte) map[string]*uploadedSkillBucket {
+	buckets := map[string]*uploadedSkillBucket{}
 	for p, data := range files {
 		if !strings.HasPrefix(p, "skills/") {
 			continue
 		}
-		rest := strings.TrimPrefix(p, "skills/")
-		parts := strings.SplitN(rest, "/", 2)
+		parts := strings.SplitN(strings.TrimPrefix(p, "skills/"), "/", 2)
 		// Require skills/<skill-dir>/<file> layout and ignore hidden/private entries.
 		if len(parts) != 2 || !isPublicZipSegment(parts[0]) || !allPublicZipSegments(parts[1]) {
 			continue
@@ -478,7 +552,7 @@ func parseUploadedPluginSkills(files map[string][]byte) []contract.SessionSkill 
 		skillDir, relPath := parts[0], parts[1]
 		b, ok := buckets[skillDir]
 		if !ok {
-			b = &skillBucket{dir: skillDir, resources: map[string]string{}}
+			b = &uploadedSkillBucket{dir: skillDir, resources: map[string]string{}}
 			buckets[skillDir] = b
 		}
 		if relPath == "SKILL.md" {
@@ -487,6 +561,12 @@ func parseUploadedPluginSkills(files map[string][]byte) []contract.SessionSkill 
 			b.resources[relPath] = string(data)
 		}
 	}
+	return buckets
+}
+
+// parseUploadedPluginSkills extracts public skills/<dir>/SKILL.md bundles and companion resource files from an archive.
+func parseUploadedPluginSkills(files map[string][]byte) []contract.SessionSkill {
+	buckets := collectUploadedSkillBuckets(files)
 	dirs := make([]string, 0, len(buckets))
 	for d, b := range buckets {
 		// Include only skill directories that contain a SKILL.md document.
@@ -503,10 +583,9 @@ func parseUploadedPluginSkills(files map[string][]byte) []contract.SessionSkill 
 		if skillName == "" {
 			skillName = d
 		}
-		desc := firstString(fm, "description")
 		out = append(out, contract.SessionSkill{
 			Name:        skillName,
-			Description: desc,
+			Description: firstString(fm, "description"),
 			Frontmatter: fm,
 			Body:        body,
 			Resources:   b.resources,

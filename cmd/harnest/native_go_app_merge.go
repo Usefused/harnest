@@ -212,6 +212,22 @@ func mergeDiscoveredSubagentsIntoGoDoc(appDoc *agentir.Document, rootID string, 
 	}
 }
 
+// backgroundRoleModelSet returns the set of model IDs assigned to background roles (small/decision).
+func backgroundRoleModelSet(roles *agentir.ModelRolesSpec) map[string]bool {
+	out := make(map[string]bool)
+	// Return empty set when no explicit model roles are configured.
+	if roles == nil {
+		return out
+	}
+	if id := strings.TrimSpace(roles.Small); id != "" {
+		out[id] = true
+	}
+	if id := strings.TrimSpace(roles.Decision); id != "" {
+		out[id] = true
+	}
+	return out
+}
+
 // resolveFallbackModelID selects the Go root agent's model ID or a non-role configured model in appDoc.Models.
 func resolveFallbackModelID(appDoc *agentir.Document, rootID string) string {
 	if rootID != "" {
@@ -220,15 +236,7 @@ func resolveFallbackModelID(appDoc *agentir.Document, rootID string) string {
 		}
 	}
 	// Exclude background role-only models (such as scaffolded "small" and "decision") so folder subagents inherit "default".
-	roleModels := make(map[string]bool)
-	if appDoc.Runtime.ModelRoles != nil {
-		if id := strings.TrimSpace(appDoc.Runtime.ModelRoles.Small); id != "" {
-			roleModels[id] = true
-		}
-		if id := strings.TrimSpace(appDoc.Runtime.ModelRoles.Decision); id != "" {
-			roleModels[id] = true
-		}
-	}
+	roleModels := backgroundRoleModelSet(appDoc.Runtime.ModelRoles)
 	if _, hasDefault := appDoc.Models["default"]; hasDefault && !roleModels["default"] {
 		return "default"
 	}

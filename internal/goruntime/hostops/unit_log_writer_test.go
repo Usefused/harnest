@@ -31,6 +31,15 @@ func (r *recordingLogCallbacks) RecordUnitLog(ctx context.Context, severity, bod
 	r.mu.Unlock()
 }
 
+// assertRecordedUnitLog verifies severity, body, unit attribute, and call_id attribute on a captured unit log.
+func assertRecordedUnitLog(t *testing.T, got recordedUnitLog, wantSeverity, wantBody, wantUnit, wantCallID string) {
+	t.Helper()
+	// Verify parsed unit log fields match the canonical stderr prefix format.
+	if got.severity != wantSeverity || got.body != wantBody || got.attrs["unit"] != wantUnit || got.attrs["call_id"] != wantCallID {
+		t.Fatalf("unexpected log record: got %+v, want severity=%q body=%q unit=%q call_id=%q", got, wantSeverity, wantBody, wantUnit, wantCallID)
+	}
+}
+
 // TestUnitLogWriterForwardsCorrelatedLogs verifies canonical "[call_id] LEVEL unit: msg" lines forward with call context while preserving raw stderr.
 func TestUnitLogWriterForwardsCorrelatedLogs(t *testing.T) {
 	type traceKey struct{}
@@ -62,13 +71,9 @@ func TestUnitLogWriterForwardsCorrelatedLogs(t *testing.T) {
 	if len(cb.records) != 2 {
 		t.Fatalf("expected 2 forwarded unit logs (ignoring traceback), got %d: %+v", len(cb.records), cb.records)
 	}
-	if cb.records[0].severity != "info" || cb.records[0].body != "found 3 items" || cb.records[0].attrs["unit"] != "search_catalog" || cb.records[0].attrs["call_id"] != "call_42" {
-		t.Fatalf("unexpected first log record: %+v", cb.records[0])
-	}
+	assertRecordedUnitLog(t, cb.records[0], "info", "found 3 items", "search_catalog", "call_42")
 	if cb.records[0].ctx.Value(traceKey{}) != "trace-abc-123" {
 		t.Fatalf("expected correlated invocation context on forwarded log record")
 	}
-	if cb.records[1].severity != "warning" || cb.records[1].body != "slow query" {
-		t.Fatalf("unexpected second log record: %+v", cb.records[1])
-	}
+	assertRecordedUnitLog(t, cb.records[1], "warning", "slow query", "search_catalog", "call_42")
 }

@@ -244,6 +244,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`scheduled_run.go`](../../internal/goruntime/contract/scheduled_run.go): File scheduled_run.go marks runs that a schedule started, so features can tell them from a user's request.
 - [`session.go`](../../internal/goruntime/contract/session.go): Package contract coordinates revision-aware session updates across runtime and transport writers.
 - [`session_lease.go`](../../internal/goruntime/contract/session_lease.go): File session_lease.go implements the exclusive session lease protocol and the server-state / application-data mutation surfaces Python exposes on SessionLease.
+- [`session_plugins.go`](../../internal/goruntime/contract/session_plugins.go): File session_plugins.go carries validated per-session uploaded plugin skills and MCP tool bindings across turn contexts.
 - [`tokens.go`](../../internal/goruntime/contract/tokens.go): File tokens.go defines token budgeting policies, enforcement reports, and budget-exceeded errors.
 - [`types.go`](../../internal/goruntime/contract/types.go): Package contract defines the shared execution interfaces and canonical turn types for the Go native runtime.
 
@@ -320,6 +321,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 
 - [`dispatch.go`](../../internal/goruntime/hostops/dispatch.go): Package hostops unifies reverse host-operation callback dispatch, permission checks, and protocol wire helpers across Fused unit runtimes.
 - [`dispatch_ext.go`](../../internal/goruntime/hostops/dispatch_ext.go): File dispatch_ext.go dispatches additive companion callback interfaces and maps out-of-process HookResponse fields.
+- [`unit_log_writer.go`](../../internal/goruntime/hostops/unit_log_writer.go): File unit_log_writer.go intercepts worker stderr lines formatted as "[call_id] LEVEL unit: message" and forwards them to OTLP log telemetry.
 - [`wire.go`](../../internal/goruntime/hostops/wire.go): File wire.go provides shared permissions, protocol v1 suspend/effects decoding, wire ctx metadata, and tail-buffer helpers.
 
 ### internal/goruntime/httpserver/
@@ -345,6 +347,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`routes_protocols.go`](../../internal/goruntime/httpserver/routes_protocols.go): Package httpserver protocol routes mount the v0.5.1 opt-in A2A Agent Card, card-declared A2A JSON-RPC bindings, and the canonical POST /agui SSE bridge.
 - [`routes_responses.go`](../../internal/goruntime/httpserver/routes_responses.go): Package httpserver response routes serve the v0.5.1 POST /responses JSON and SSE contract, GET /responses/{responseId} polling, and the shared turn execution, framing, and receipt helpers.
 - [`routes_sessions.go`](../../internal/goruntime/httpserver/routes_sessions.go): Package httpserver exposes the native Go HTTP, SSE, A2A, AG-UI, and live runtime endpoints.
+- [`session_plugins.go`](../../internal/goruntime/httpserver/session_plugins.go): File session_plugins.go validates uploaded per-session ZIP plugin archives, extracts skills/MCP specs, and caches per-session MCP tools.
 - [`stream_frames.go`](../../internal/goruntime/httpserver/stream_frames.go): Package httpserver stream frame helpers translate internal StreamEvents into the v0.5.1 response.* wire frames and fold them into the public "output" items and "usage" totals.
 - [`tls.go`](../../internal/goruntime/httpserver/tls.go): Package httpserver exposes the native Go HTTP, SSE, A2A, AG-UI, and live runtime endpoints.
 - [`types.go`](../../internal/goruntime/httpserver/types.go): Package httpserver exposes the native Go HTTP, SSE, A2A, AG-UI, and live runtime endpoints.

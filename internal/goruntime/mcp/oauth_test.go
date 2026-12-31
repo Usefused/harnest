@@ -636,10 +636,8 @@ func TestOAuthSSELazyStartupAndPerUserStream(t *testing.T) {
 	client.CloseUserSession("alice")
 }
 
-// TestOAuthStaticClientSecretPostNegotiation verifies RFC 8414 negotiation of client_secret_post when Basic is unsupported.
-func TestOAuthStaticClientSecretPostNegotiation(t *testing.T) {
-	t.Setenv("TEST_POST_CLIENT_SECRET", "post-secret-val")
-	var gotPostSecret, gotBasicAuth bool
+// newClientSecretPostOAuthServer starts an OAuth test server advertising only client_secret_post and recording auth style.
+func newClientSecretPostOAuthServer(gotPostSecret, gotBasicAuth *bool) *httptest.Server {
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -654,11 +652,11 @@ func TestOAuthStaticClientSecretPostNegotiation(t *testing.T) {
 		case "/token":
 			_ = r.ParseForm()
 			if _, _, ok := r.BasicAuth(); ok {
-				gotBasicAuth = true
+				*gotBasicAuth = true
 			}
 			// Verify confidential credentials were posted in the form body rather than HTTP Basic.
 			if r.FormValue("client_id") == "post-cid" && r.FormValue("client_secret") == "post-secret-val" {
-				gotPostSecret = true
+				*gotPostSecret = true
 			}
 			writeOAuthTestJSON(w, http.StatusOK, map[string]any{
 				"access_token": "post-access-tok",
@@ -669,6 +667,14 @@ func TestOAuthStaticClientSecretPostNegotiation(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
+	return srv
+}
+
+// TestOAuthStaticClientSecretPostNegotiation verifies RFC 8414 negotiation of client_secret_post when Basic is unsupported.
+func TestOAuthStaticClientSecretPostNegotiation(t *testing.T) {
+	t.Setenv("TEST_POST_CLIENT_SECRET", "post-secret-val")
+	var gotPostSecret, gotBasicAuth bool
+	srv := newClientSecretPostOAuthServer(&gotPostSecret, &gotBasicAuth)
 	defer srv.Close()
 
 	mcpURL := srv.URL + "/mcp"

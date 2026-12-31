@@ -39,18 +39,18 @@ type AgentConfig struct {
 // Scalar values retain exact environment references; the server decoder owns
 // their type/range validation and resolves references only at runtime startup.
 type AgentServerSettings struct {
-	A2A                   any                      `yaml:"a2a,omitempty" json:"a2a,omitempty"`
-	AGUI                  any                      `yaml:"agui,omitempty" json:"agui,omitempty"`
-	FrameworkServer       any                      `yaml:"frameworkServer,omitempty" json:"frameworkServer,omitempty"`
-	OpenAPI               any                      `yaml:"openapi,omitempty" json:"openapi,omitempty"`
-	Live                  any                      `yaml:"live,omitempty" json:"live,omitempty"`
-	AgentPrincipal        any                      `yaml:"agentPrincipal,omitempty" json:"agentPrincipal,omitempty"`
-	Host                  any                      `yaml:"host,omitempty" json:"host,omitempty"`
-	Port                  any                      `yaml:"port,omitempty" json:"port,omitempty"`
-	AllowRemote           any                      `yaml:"allowRemote,omitempty" json:"allowRemote,omitempty"`
-	MaxConcurrentRequests any                      `yaml:"maxConcurrentRequests,omitempty" json:"maxConcurrentRequests,omitempty"`
-	HTTP                  *AgentHTTPSettings       `yaml:"http,omitempty" json:"http,omitempty"`
-	Limits                *AgentServerLimits       `yaml:"limits,omitempty" json:"limits,omitempty"`
+	A2A                    any                      `yaml:"a2a,omitempty" json:"a2a,omitempty"`
+	AGUI                   any                      `yaml:"agui,omitempty" json:"agui,omitempty"`
+	FrameworkServer        any                      `yaml:"frameworkServer,omitempty" json:"frameworkServer,omitempty"`
+	OpenAPI                any                      `yaml:"openapi,omitempty" json:"openapi,omitempty"`
+	Live                   any                      `yaml:"live,omitempty" json:"live,omitempty"`
+	AgentPrincipal         any                      `yaml:"agentPrincipal,omitempty" json:"agentPrincipal,omitempty"`
+	Host                   any                      `yaml:"host,omitempty" json:"host,omitempty"`
+	Port                   any                      `yaml:"port,omitempty" json:"port,omitempty"`
+	AllowRemote            any                      `yaml:"allowRemote,omitempty" json:"allowRemote,omitempty"`
+	MaxConcurrentRequests  any                      `yaml:"maxConcurrentRequests,omitempty" json:"maxConcurrentRequests,omitempty"`
+	HTTP                   *AgentHTTPSettings       `yaml:"http,omitempty" json:"http,omitempty"`
+	Limits                 *AgentServerLimits       `yaml:"limits,omitempty" json:"limits,omitempty"`
 	Playground             *AgentPlaygroundSettings `yaml:"playground,omitempty" json:"playground,omitempty"`
 	TLS                    *ServerTLSSpec           `yaml:"tls,omitempty" json:"tls,omitempty"`
 	ProtectedStatePrefixes []string                 `yaml:"protectedStatePrefixes,omitempty" json:"protectedStatePrefixes,omitempty"`

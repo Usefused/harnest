@@ -300,6 +300,27 @@ type nativeServerLimits struct {
 	MaxRequestBytes int64 `yaml:"maxRequestBytes" json:"maxRequestBytes"`
 }
 
+// isPOSIXIdentStart reports whether ch is an ASCII letter or underscore permitted to start an env var name.
+func isPOSIXIdentStart(ch byte) bool {
+	return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch == '_'
+}
+
+// isPOSIXEnvIdent validates that name conforms to standard POSIX environment variable syntax.
+func isPOSIXEnvIdent(name string) bool {
+	// Require a non-empty identifier beginning with a letter or underscore.
+	if len(name) == 0 || !isPOSIXIdentStart(name[0]) {
+		return false
+	}
+	for i := 1; i < len(name); i++ {
+		ch := name[i]
+		// Allow ASCII letters, digits, and underscores in subsequent positions.
+		if !isPOSIXIdentStart(ch) && (ch < '0' || ch > '9') {
+			return false
+		}
+	}
+	return true
+}
+
 // pureEnvRefName extracts VAR when s is strictly a single ${VAR} environment reference.
 func pureEnvRefName(s string) (string, bool) {
 	// Require exact ${...} delimiters so partial paths like "/certs/${ENV}/tls.crt" stay strings.
@@ -307,14 +328,9 @@ func pureEnvRefName(s string) (string, bool) {
 		return "", false
 	}
 	name := s[2 : len(s)-1]
-	for i := 0; i < len(name); i++ {
-		ch := name[i]
-		isAlpha := (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch == '_'
-		isDigit := ch >= '0' && ch <= '9'
-		// Enforce standard POSIX identifier rules matching schemas/server.schema.json environmentReference.
-		if (i == 0 && !isAlpha) || (i > 0 && !isAlpha && !isDigit) {
-			return "", false
-		}
+	// Enforce standard POSIX identifier rules matching schemas/server.schema.json environmentReference.
+	if !isPOSIXEnvIdent(name) {
+		return "", false
 	}
 	return name, true
 }

@@ -5,6 +5,17 @@ import (
 	"testing"
 )
 
+// assertExpandedHTTPServerFields checks the HTTP host, port, and allowRemote fields decoded from quoted env refs.
+func assertExpandedHTTPServerFields(t *testing.T, httpCfg *nativeHTTPSettings) {
+	t.Helper()
+	if httpCfg == nil || httpCfg.Host != "127.0.0.1" || httpCfg.Port != 19512 {
+		t.Fatalf("unexpected HTTP config: %+v", httpCfg)
+	}
+	if httpCfg.AllowRemote == nil || !*httpCfg.AllowRemote {
+		t.Fatalf("expected AllowRemote=true, got %+v", httpCfg.AllowRemote)
+	}
+}
+
 // TestParseNativeServerConfigYAMLQuotedEnvRefs verifies quoted and unquoted ${VAR} placeholders decode into typed fields.
 func TestParseNativeServerConfigYAMLQuotedEnvRefs(t *testing.T) {
 	t.Setenv("TEST_SRV_HOST", "127.0.0.1")
@@ -31,12 +42,7 @@ protectedStatePrefixes:
 	if err := parseNativeServerConfigYAML(raw, &parsed); err != nil {
 		t.Fatalf("parseNativeServerConfigYAML failed: %v", err)
 	}
-	if parsed.HTTP == nil || parsed.HTTP.Host != "127.0.0.1" || parsed.HTTP.Port != 19512 {
-		t.Fatalf("unexpected HTTP config: %+v", parsed.HTTP)
-	}
-	if parsed.HTTP.AllowRemote == nil || !*parsed.HTTP.AllowRemote {
-		t.Fatalf("expected AllowRemote=true, got %+v", parsed.HTTP.AllowRemote)
-	}
+	assertExpandedHTTPServerFields(t, parsed.HTTP)
 	if parsed.Limits == nil || parsed.Limits.MaxRequestBytes != 2097152 {
 		t.Fatalf("unexpected Limits config: %+v", parsed.Limits)
 	}

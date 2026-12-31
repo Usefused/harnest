@@ -16,13 +16,14 @@ import (
 	"harnest.dev/harnest/internal/goruntime/store"
 )
 
-// TestAnonymousFeedbackClaimAndInboxWithoutAuth verifies unauthenticated anonymous callers can vote, read back, and query their scoped inbox.
-func TestAnonymousFeedbackClaimAndInboxWithoutAuth(t *testing.T) {
+// newAnonymousFeedbackTestServer builds an unauthenticated feedback-enabled server with one recorded neutral response.
+func newAnonymousFeedbackTestServer(t *testing.T) *Server {
+	t.Helper()
 	anonAuth, err := security.NewAuthenticator(nil)
 	if err != nil {
 		t.Fatalf("NewAuthenticator(nil): %v", err)
 	}
-	// Mirror runtime.go:1608 which installs an anonymous authenticator yielding security.AnonymousUserID when no auth is configured.
+	// Mirror runtime.go which installs an anonymous authenticator yielding security.AnonymousUserID when no auth is configured.
 	doc := newTestDoc(false, false, false)
 	doc.Runtime.Server.Feedback = true
 	srv, err := New(Config{
@@ -37,57 +38,74 @@ func TestAnonymousFeedbackClaimAndInboxWithoutAuth(t *testing.T) {
 		t.Fatalf("New server: %v", err)
 	}
 	srv.recordResponse(context.Background(), "resp_anon_1", security.AnonymousUserID, "sess_anon_1", "completed", map[string]any{"id": "resp_anon_1", "status": "completed"}, "")
+	return srv
+}
+
+// serveFeedbackTestReq dispatches one synthetic HTTP request with optional JSON body and cookie against handler.
+func serveFeedbackTestReq(handler http.Handler, method, path, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
+	var reader *strings.Reader
+	if body != "" {
+		reader = strings.NewReader(body)
+	}
+	var req *http.Request
+	if reader != nil {
+		req = httptest.NewRequest(method, path, reader)
+		req.Header.Set("Content-Type", "application/json")
+	} else {
+		req = httptest.NewRequest(method, path, nil)
+	}
+	// Attach browser ownership cookie when exercising follow-up scoped requests.
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
+// mustFindResponseCookie finds the named cookie in rec or fails the test if missing or blank.
+func mustFindResponseCookie(t *testing.T, rec *httptest.ResponseRecorder, name string) *http.Cookie {
+	t.Helper()
+	for _, c := range rec.Result().Cookies() {
+		// Capture the minted anonymous ownership cookie for follow-up reads and inbox calls.
+		if c.Name == name && strings.TrimSpace(c.Value) != "" {
+			return c
+		}
+	}
+	t.Fatalf("expected non-empty %s Set-Cookie header, got %+v", name, rec.Result().Cookies())
+	return nil
+}
+
+// TestAnonymousFeedbackClaimAndInboxWithoutAuth verifies unauthenticated anonymous callers can vote, read back, and query their scoped inbox.
+func TestAnonymousFeedbackClaimAndInboxWithoutAuth(t *testing.T) {
+	srv := newAnonymousFeedbackTestServer(t)
+	h := srv.Handler()
 
 	// First PUT without a cookie should claim the unvoted neutral response and mint _harnest_fb_anon.
-	putReq := httptest.NewRequest(http.MethodPut, "/responses/resp_anon_1/feedback?sessionId=sess_anon_1", strings.NewReader(`{"rating":"positive"}`))
-	putReq.Header.Set("Content-Type", "application/json")
-	putRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(putRec, putReq)
+	putRec := serveFeedbackTestReq(h, http.MethodPut, "/responses/resp_anon_1/feedback?sessionId=sess_anon_1", `{"rating":"positive"}`, nil)
 	if putRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on anonymous PUT feedback, got %d: %s", putRec.Code, putRec.Body.String())
 	}
-	var anonCookie *http.Cookie
-	for _, c := range putRec.Result().Cookies() {
-		// Capture the minted anonymous ownership cookie for follow-up reads and inbox calls.
-		if c.Name == feedbackAnonCookieName {
-			anonCookie = c
-		}
-	}
-	if anonCookie == nil || strings.TrimSpace(anonCookie.Value) == "" {
-		t.Fatalf("expected %s Set-Cookie header on anonymous PUT, got %+v", feedbackAnonCookieName, putRec.Result().Cookies())
-	}
+	anonCookie := mustFindResponseCookie(t, putRec, feedbackAnonCookieName)
 
 	// Follow-up GET with the same cookie should succeed and return the submitted vote.
-	getReq := httptest.NewRequest(http.MethodGet, "/responses/resp_anon_1/feedback?sessionId=sess_anon_1", nil)
-	getReq.AddCookie(anonCookie)
-	getRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(getRec, getReq)
+	getRec := serveFeedbackTestReq(h, http.MethodGet, "/responses/resp_anon_1/feedback?sessionId=sess_anon_1", "", anonCookie)
 	if getRec.Code != http.StatusOK || !strings.Contains(getRec.Body.String(), `"positive"`) {
 		t.Fatalf("expected 200 with positive vote, got %d: %s", getRec.Code, getRec.Body.String())
 	}
 
 	// Anonymous local Playground HEAD/GET /feedback/inbox must return 204/200 scoped to the cookie rather than 403.
-	headReq := httptest.NewRequest(http.MethodHead, "/feedback/inbox", nil)
-	headReq.AddCookie(anonCookie)
-	headRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(headRec, headReq)
-	if headRec.Code != http.StatusNoContent {
+	if headRec := serveFeedbackTestReq(h, http.MethodHead, "/feedback/inbox", "", anonCookie); headRec.Code != http.StatusNoContent {
 		t.Fatalf("expected 204 on anonymous HEAD /feedback/inbox, got %d", headRec.Code)
 	}
-	inboxReq := httptest.NewRequest(http.MethodGet, "/feedback/inbox", nil)
-	inboxReq.AddCookie(anonCookie)
-	inboxRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(inboxRec, inboxReq)
+	inboxRec := serveFeedbackTestReq(h, http.MethodGet, "/feedback/inbox", "", anonCookie)
 	if inboxRec.Code != http.StatusOK || !strings.Contains(inboxRec.Body.String(), "resp_anon_1") {
 		t.Fatalf("expected 200 inbox containing resp_anon_1, got %d: %s", inboxRec.Code, inboxRec.Body.String())
 	}
 
 	// A different anonymous browser cookie must be blocked from reading the claimed response.
-	otherReq := httptest.NewRequest(http.MethodGet, "/responses/resp_anon_1/feedback?sessionId=sess_anon_1", nil)
-	otherReq.AddCookie(&http.Cookie{Name: feedbackAnonCookieName, Value: "different-browser-token"})
-	otherRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(otherRec, otherReq)
-	if otherRec.Code != http.StatusNotFound {
+	foreignCookie := &http.Cookie{Name: feedbackAnonCookieName, Value: "different-browser-token"}
+	if otherRec := serveFeedbackTestReq(h, http.MethodGet, "/responses/resp_anon_1/feedback?sessionId=sess_anon_1", "", foreignCookie); otherRec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for foreign anonymous cookie, got %d: %s", otherRec.Code, otherRec.Body.String())
 	}
 }

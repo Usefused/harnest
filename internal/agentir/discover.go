@@ -1379,6 +1379,26 @@ func mergeSubagentTools(doc *Document, tools map[string]ToolSpec, refs []string,
 	return out
 }
 
+// rebasePythonToolRuntime rebases relative Python module and entrypoint paths under a subagent folder prefix.
+func rebasePythonToolRuntime(rt *ToolRuntimeSpec, prefix string) {
+	if hasNonEmpty(rt.Module) {
+		modPrefix := strings.ReplaceAll(prefix, "/", ".")
+		// Prepend dotted subagent module path when not already prefixed.
+		if !strings.HasPrefix(*rt.Module, modPrefix+".") {
+			joined := modPrefix + "." + *rt.Module
+			rt.Module = &joined
+		}
+	}
+	// Rebase relative Python entrypoint paths onto the subagent folder so workers resolve the file from bundle root.
+	if hasNonEmpty(rt.Entrypoint) && !filepath.IsAbs(*rt.Entrypoint) {
+		cleanEntry := filepath.ToSlash(*rt.Entrypoint)
+		if !strings.HasPrefix(cleanEntry, prefix+"/") {
+			joined := filepath.ToSlash(filepath.Join(prefix, cleanEntry))
+			rt.Entrypoint = &joined
+		}
+	}
+}
+
 // rebaseToolSpec rebases WASM module paths and Python module names when prefix is non-empty.
 func rebaseToolSpec(spec *ToolSpec, doc *Document, id, prefix string) string {
 	key := id
@@ -1393,21 +1413,7 @@ func rebaseToolSpec(spec *ToolSpec, doc *Document, id, prefix string) string {
 		spec.Runtime.Module = &joined
 	}
 	if spec.Runtime.Kind == "python_unit" {
-		if hasNonEmpty(spec.Runtime.Module) {
-			modPrefix := strings.ReplaceAll(prefix, "/", ".")
-			if !strings.HasPrefix(*spec.Runtime.Module, modPrefix+".") {
-				joined := modPrefix + "." + *spec.Runtime.Module
-				spec.Runtime.Module = &joined
-			}
-		}
-		// Rebase relative Python entrypoint paths onto the subagent folder so workers resolve the file from bundle root.
-		if hasNonEmpty(spec.Runtime.Entrypoint) && !filepath.IsAbs(*spec.Runtime.Entrypoint) {
-			cleanEntry := filepath.ToSlash(*spec.Runtime.Entrypoint)
-			if !strings.HasPrefix(cleanEntry, prefix+"/") {
-				joined := filepath.ToSlash(filepath.Join(prefix, cleanEntry))
-				spec.Runtime.Entrypoint = &joined
-			}
-		}
+		rebasePythonToolRuntime(&spec.Runtime, prefix)
 	}
 	return key
 }
