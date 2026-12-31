@@ -100,7 +100,9 @@ type BuildOptions struct {
 	SandboxRunner                   sandbox.CommandRunner
 	SecretBackend                   security.SecretBackend
 	HookUnits                       map[string]contract.HookExecutor
+	PackHooks                       contract.HookExecutor
 	GlobalHooks                     contract.HookExecutor
+	Closers                         []io.Closer
 	ModelLifecycles                 map[string]llm.ModelLifecycle
 	SessionStore                    contract.SessionStore
 	ProtectedStateKeys              []string
@@ -189,6 +191,7 @@ type Runtime struct {
 	Handler              http.Handler
 	logger               *slog.Logger
 	hookUnits            map[string]contract.HookExecutor
+	packHooks            contract.HookExecutor
 	extraClosers         []any
 	startedResources     []contract.ManagedResource
 	permSpec             *agentir.PermissionsSpec
@@ -227,6 +230,7 @@ func Build(ctx context.Context, doc *agentir.Document, baseDir string, opts Buil
 		Agents:             make(map[string]contract.Runnable),
 		Graphs:             make(map[string]contract.Runnable),
 		hookUnits:          make(map[string]contract.HookExecutor),
+		packHooks:          opts.PackHooks,
 		permSpec:           doc.Runtime.Permissions,
 		outputPolicy:       opts.OutputPolicy,
 		approvalOnDeny:     opts.ApprovalOnDeny,

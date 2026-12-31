@@ -143,13 +143,19 @@ func (h *hookUnitProxy) RunPhase(ctx context.Context, req contract.HookRequest) 
 	return resp, nil
 }
 
-// registerUnitProxy binds a toolProxy under both its IR map ID and authored Name in dst.
+// registerUnitProxy binds a toolProxy under both its IR map ID and authored Name in dst without replacing pre-bound executors.
 func (b *Bridge) registerUnitProxy(dst map[string]contract.ToolExecutor, id, name string, sym *string) {
+	// Keep pre-bound executors (such as attached company Pack tools) intact instead of routing them through the app bridge.
+	if _, exists := dst[id]; exists {
+		return
+	}
 	proxy := &toolProxy{bridge: b, symbol: resolveNativeSymbol(id, name, sym)}
 	dst[id] = proxy
 	// Index by authored name as well so direct name lookups match immediately.
 	if strings.TrimSpace(name) != "" {
-		dst[name] = proxy
+		if _, exists := dst[name]; !exists {
+			dst[name] = proxy
+		}
 	}
 }
 

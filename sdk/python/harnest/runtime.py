@@ -125,7 +125,7 @@ def govern(target: Any, *, pack: str | os.PathLike[str], approval_handler: Appro
         from .langgraph import govern as govern_langgraph
 
         return govern_langgraph(target, pack=pack, approval_handler=approval_handler)
-    raise TypeError("govern() is for ADK and LangGraph apps. Make a Harnest agent from a pack with the company CLI's init command.")
+    raise TypeError("govern() is for ADK and LangGraph apps. For a Harnest agent, pass pack= to Runtime(agent, pack=...) or create a project with the company CLI's init command.")
 
 
 async def run_governed(
@@ -221,11 +221,13 @@ class Runtime:
         self._owned_adk_runner = False
         self._compiled_graph: Any = None
         self._adk_sessions: set[tuple[str, str]] = set()
-        # Only a Harnest agent runs in this client. A pack has its own connection.
+        self._pack = os.fspath(pack) if pack is not None else ""
+        # Only a Harnest agent runs in this client. External ADK/LangGraph apps run through GovernanceCore.
         self._client = SidecarClient(binary=binary, cwd=cwd, env=env, on_call=self._handle_reverse_call)
         if framework == "harnest":
-            if pack is not None:
-                raise ValueError("a Harnest agent gets a pack from the company CLI: create it with `init`, compile it, and open it with Runtime.from_bundle()")
+            # A compiled bundle already includes its Pack; reject conflicting live pack= attachment.
+            if self._bundle is not None and self._pack:
+                raise ValueError("a compiled bundle already includes its pack; pass pack= only to a live Runtime(agent, pack=...)")
             return
         if pack is None:
             raise ValueError("an ADK or LangGraph app needs pack=, the name or path of your company CLI")
@@ -296,6 +298,9 @@ class Runtime:
         else:
             descriptors, self._handlers = _collect_units_and_handlers(self._units)
             params.update(app=build_app_description(self._app_root), units=descriptors)
+            # Forward optional company CLI Pack to attach instructions, tools, rules, and hooks inside the sidecar loop.
+            if self._pack:
+                params["pack"] = self._pack
         await self._client.start()
         try:
             hello = await self._client.request("loop.init", params)

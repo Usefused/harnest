@@ -57,17 +57,18 @@ spec:
 
 Rules only restrict: a denied tool stays blocked when it is also allowed. [rules.go](../../internal/agentir/rules.go) defines them, [validate_rules.go](../../internal/agentir/validate_rules.go) checks them, and `checkModelRules` stops the build when the agent's own model is not allowed. `rules.Evaluator` ([internal/rules/](../../internal/rules/rules.go)) runs ahead of all hooks, so no hook can allow what a rule blocks. A team can add rules in an agent made from a pack where the original has none.
 
-## ADK and LangGraph apps
+## ADK, LangGraph, and live embedded apps
 
-An app that runs its own turns cannot be made from a pack, so the company CLI lends it the original ([../frameworks.md](../frameworks.md) shows the use):
+An app that runs its own turns (ADK or LangGraph) or embeds a live in-memory Harnest agent (`embedded.Start(..., embedded.Options{Pack: "acme"})`, Python `Runtime(agent, pack="acme")`, or Node `Runtime.start(agent, { pack: "acme" })`) cannot be compiled from a folder, so the company CLI lends it the original ([../frameworks.md](../frameworks.md) shows ADK/LangGraph use):
 
-1. `govern(app, pack="acme")` starts `acme sidecar`. `sidecarPack` ([sidecar.go](../../cmd/harnest/sidecar.go)) builds the original as `serve` does, in a temporary folder, with the Go program from the CLI and without the original's schedules. Databases with a relative path are placed in the app's working directory.
+1. `govern(app, pack="acme")` or a live embedded host with `Pack`/`pack` starts `acme sidecar`. `sidecarPack` ([sidecar.go](../../cmd/harnest/sidecar.go)) builds the original as `serve` does, in a temporary folder, with the Go program from the CLI and without the original's schedules. Databases with a relative path are placed in the app's working directory.
 2. `Runtime.Guest()` ([guest.go](../../internal/goruntime/guest.go)) is the root agent without its turn loop: instructions with the skill index, tool schemas, and `CallTool`. Subagents and skills are tools here, as in the Loop.
 3. [internal/sidecar/pack.go](../../internal/sidecar/pack.go) answers `sidecar.hello` with that content. For each step that the app reports (`policy.*`) it runs the same hook chain as a Harnest agent, with the same payload. A tool that declares its own approval is reported as `require_approval`.
-4. `GovernanceCore` ([governance.py](../../sdk/python/harnest/governance.py)) is the Python client. Its connection lives on a background event loop, so synchronous and asynchronous code of any thread can share it. `run_blocking` finishes the same coroutines for synchronous callers.
-5. [adk.py](../../sdk/python/harnest/adk.py) is an ADK plugin that runs first, and adds the tools to the root agent. [langgraph.py](../../sdk/python/harnest/langgraph.py) gives the graph object a subclass whose `stream` and `astream` mark the current run. Wrappers around LangChain's `BaseTool.run` and `BaseChatModel._generate_with_cache` act only while such a run is active, so models and tools are found wherever a node creates them.
+4. For live embedded Harnest agents across Go, Python, and TypeScript, [internal/embeddedapp/pack.go](../../internal/embeddedapp/pack.go) attaches the Pack's instructions, tools, `spec.rules`, and lifecycle hooks directly into `goruntime` ahead of the embedding app's own hooks.
+5. `GovernanceCore` ([governance.py](../../sdk/python/harnest/governance.py)) is the Python client for ADK and LangGraph. Its connection lives on a background event loop, so synchronous and asynchronous code of any thread can share it. `run_blocking` finishes the same coroutines for synchronous callers.
+6. [adk.py](../../sdk/python/harnest/adk.py) is an ADK plugin that runs first, and adds the tools to the root agent. [langgraph.py](../../sdk/python/harnest/langgraph.py) gives the graph object a subclass whose `stream` and `astream` mark the current run. Wrappers around LangChain's `BaseTool.run` and `BaseChatModel._generate_with_cache` act only while such a run is active, so models and tools are found wherever a node creates them.
 
-The company CLI refuses `loop.*` requests, because an embedded agent would run there without the pack.
+The company CLI itself still refuses `loop.*` requests directly; embedded Python and TypeScript apps run `harnest sidecar` and pass `pack` in `loop.init`.
 
 ## Where to change it
 

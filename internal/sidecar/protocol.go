@@ -144,6 +144,7 @@ type PackToolCall struct {
 type LoopInitRequest struct {
 	Workspace embeddedapp.Workspace     `json:"workspace,omitempty"`
 	Bundle    string                    `json:"bundle,omitempty"`
+	Pack      string                    `json:"pack,omitempty"`
 	App       json.RawMessage           `json:"app"`
 	Units     []procunit.UnitDescriptor `json:"units,omitempty"`
 	BaseDir   string                    `json:"base_dir,omitempty"`

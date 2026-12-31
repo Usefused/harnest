@@ -104,6 +104,10 @@ func (s *Server) openLoopBundle(ctx context.Context, req LoopInitRequest, opts g
 	if len(req.Units) > 0 || len(req.App) > 0 {
 		return HelloResult{}, fmt.Errorf("compile registrations into the bundle")
 	}
+	// A compiled bundle already includes its pack; reject redundant live Pack attachment.
+	if strings.TrimSpace(req.Pack) != "" {
+		return HelloResult{}, fmt.Errorf("a compiled bundle already includes its pack")
+	}
 	rt, err := embeddedapp.OpenBundle(ctx, req.Bundle, opts)
 	if err != nil {
 		return HelloResult{}, err
@@ -112,16 +116,26 @@ func (s *Server) openLoopBundle(ctx context.Context, req LoopInitRequest, opts g
 	return s.handleHello(ctx)
 }
 
+// attachLoopPack opens and merges an optional company CLI Pack onto doc and opts for a live embedded sidecar runtime.
+func attachLoopPack(ctx context.Context, packRef, baseDir string, doc *agentir.Document, opts *goruntime.BuildOptions) (*embeddedapp.PackAttachment, error) {
+	// Skip Pack loading when no company CLI Pack was requested.
+	if strings.TrimSpace(packRef) == "" {
+		return nil, nil
+	}
+	packAtt, err := embeddedapp.OpenPack(ctx, packRef, baseDir)
+	if err != nil {
+		return nil, err
+	}
+	if err := packAtt.Apply(doc, opts); err != nil {
+		_ = packAtt.Close()
+		return nil, err
+	}
+	return packAtt, nil
+}
+
 // openLiveLoop builds an agent whose code runs in the host process.
 func (s *Server) openLiveLoop(ctx context.Context, req LoopInitRequest, opts goruntime.BuildOptions) (HelloResult, error) {
 	doc, hostTools, hostHooks, err := buildEmbeddedLoopDoc(req, s)
-	if err != nil {
-		return HelloResult{}, err
-	}
-	if err := doc.ValidateDeep(); err != nil {
-		return HelloResult{}, err
-	}
-	stageDir, err := os.MkdirTemp("", "harnest-sidecar-loop-*")
 	if err != nil {
 		return HelloResult{}, err
 	}
@@ -129,8 +143,28 @@ func (s *Server) openLiveLoop(ctx context.Context, req LoopInitRequest, opts gor
 	opts.BindProvider = goappbridge.BindProvider
 	opts.NativeGoTools = hostTools
 	opts.HookUnits = hostHooks
+	packAtt, err := attachLoopPack(ctx, req.Pack, req.BaseDir, doc, &opts)
+	if err != nil {
+		return HelloResult{}, err
+	}
+	if err := doc.ValidateDeep(); err != nil {
+		if packAtt != nil {
+			_ = packAtt.Close()
+		}
+		return HelloResult{}, err
+	}
+	stageDir, err := os.MkdirTemp("", "harnest-sidecar-loop-*")
+	if err != nil {
+		if packAtt != nil {
+			_ = packAtt.Close()
+		}
+		return HelloResult{}, err
+	}
 	rt, err := goruntime.BuildFull(ctx, doc, stageDir, opts)
 	if err != nil {
+		if packAtt != nil {
+			_ = packAtt.Close()
+		}
 		_ = os.RemoveAll(stageDir)
 		return HelloResult{}, err
 	}

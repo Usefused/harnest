@@ -67,6 +67,7 @@ export class Runtime {
   constructor(appRoot, options = {}) {
     this.units = Object.entries(options.units ?? {});
     this.appRoot = appRoot;
+    this.pack = options.pack ? String(options.pack) : "";
     this.workspace = { directory: options.workspace ?? "", editable: options.editable ?? false };
     this.client = new SidecarClient({
       binary: options.binary,
@@ -80,8 +81,9 @@ export class Runtime {
 
   /** Construct a host for a trusted compiled directory without importing ambient units. */
   static fromBundle(directory, options = {}) {
-    // Compiled workers must remain the only registration source.
+    // Compiled workers must remain the only registration source, and compiled bundles already include their Pack.
     if (!directory || Object.keys(options.units ?? {}).length) throw new TypeError("a bundle needs a directory and its own units");
+    if (options.pack) throw new TypeError("a compiled bundle already includes its pack; pass pack only to Runtime.start(agent, { pack })");
     const runtime = new Runtime(null, options);
     runtime.bundle = directory;
     return runtime;
@@ -115,6 +117,8 @@ export class Runtime {
     // A running host keeps its existing workers and stores.
     if (this.initialized) return {};
     const params = this.bundle ? { bundle: this.bundle } : this._describeLive();
+    // Forward optional company CLI Pack when starting a live embedded agent.
+    if (this.pack) params.pack = this.pack;
     await this.client.start();
     let hello;
     try {

@@ -37,6 +37,7 @@ type Options struct {
 	Workspace              Workspace
 	Registry               *harnest.Registry
 	Name                   string
+	Pack                   string
 	BaseDir                string
 	MaxConcurrency         int
 	MaxBodyBytes           int64
@@ -150,6 +151,10 @@ func StartBundle(ctx context.Context, dir string, options Options) (*Runtime, er
 	if opts.Registry != nil {
 		return nil, errors.New("compile registrations into the bundle")
 	}
+	// A compiled bundle already carries its Pack; reject conflicting live Pack attachment.
+	if strings.TrimSpace(opts.Pack) != "" {
+		return nil, errors.New("a compiled bundle already includes its pack; pass Pack only to embedded.Start")
+	}
 	build, err := opts.buildOptions()
 	if err != nil {
 		return nil, err
@@ -183,6 +188,10 @@ func Start(ctx context.Context, root any, opts Options) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
+	packAtt, err := openEmbeddedPack(ctx, norm, &build)
+	if err != nil {
+		return nil, err
+	}
 	reg := norm.registry()
 	starter := func(startCtx context.Context, cbTransport http.RoundTripper) (http.Handler, json.RawMessage, json.RawMessage, func(context.Context) error, error) {
 		handler, manifest, cleanup, err := reg.StartInProcess(startCtx, root, cbTransport)
@@ -208,17 +217,43 @@ func Start(ctx context.Context, root any, opts Options) (*Runtime, error) {
 		starter,
 		func(doc *agentir.Document, caps goappbridge.Capabilities) error {
 			customizeEmbeddedDoc(doc, caps, norm)
+			// Apply attached company Pack instructions, tools, and rules ahead of IR validation.
+			if packAtt != nil {
+				return packAtt.ApplyDoc(doc, build.NativeGoTools)
+			}
 			return nil
 		},
 		build,
 	)
 	if err != nil {
+		// Release the company CLI sidecar when runtime assembly fails before ownership transfers.
+		if packAtt != nil {
+			_ = packAtt.Close()
+		}
 		return nil, err
 	}
 	return &Runtime{
 		wired:   wired,
 		handler: wrapEmbeddedHandler(wired.Handler, norm.RequestTimeout, norm.MaxBodyBytes),
 	}, nil
+}
+
+// openEmbeddedPack starts an optional company CLI Pack and pre-wires its hooks, tools map, and closer onto build.
+func openEmbeddedPack(ctx context.Context, opts Options, build *goruntime.BuildOptions) (*embeddedapp.PackAttachment, error) {
+	// Skip Pack setup when the caller did not request a company CLI Pack.
+	if strings.TrimSpace(opts.Pack) == "" {
+		return nil, nil
+	}
+	packAtt, err := embeddedapp.OpenPack(ctx, opts.Pack, opts.BaseDir)
+	if err != nil {
+		return nil, err
+	}
+	if build.NativeGoTools == nil {
+		build.NativeGoTools = make(map[string]contract.ToolExecutor)
+	}
+	build.PackHooks = packAtt.HookExecutor()
+	build.Closers = append(build.Closers, packAtt)
+	return packAtt, nil
 }
 
 // normalizeOptions fills safe defaults for unset concurrency, body size, and timeout limits.

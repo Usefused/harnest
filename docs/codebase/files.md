@@ -175,6 +175,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 
 ### internal/embeddedapp/
 
+- [`pack.go`](../../internal/embeddedapp/pack.go): Attaches a compiled company CLI Pack (instructions, tools, rules, and lifecycle hooks) to live embedded runtimes.
 - [`project.go`](../../internal/embeddedapp/project.go): Shares embedded project loading and opt-in local development routes across SDKs.
 
 ### internal/features/

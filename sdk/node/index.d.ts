@@ -1201,6 +1201,7 @@ declare global {
 export interface EmbeddedRuntimeOptions extends SidecarOptions {
   workspace?: string;
   editable?: boolean;
+  pack?: string;
   units?: Record<string, UnitDefinition>;
 }
 

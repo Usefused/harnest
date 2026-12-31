@@ -8,9 +8,9 @@ import (
 	"harnest.dev/harnest/internal/rules"
 )
 
-// sharedHooks returns what runs around every agent's turn: the rules, the app-wide hooks, then the host's hooks.
+// sharedHooks returns what runs around every agent's turn: the rules, attached pack hooks, app-wide hooks, then host hooks.
 func (r *Runtime) sharedHooks(globalHooks contract.HookExecutor) contract.HookExecutor {
-	return chainHookExecutors(r.Rules.AsHookExecutor(), r.buildAgentHookExecutor(r.Document.Runtime.Hooks), globalHooks)
+	return chainHookExecutors(r.Rules.AsHookExecutor(), r.packHooks, r.buildAgentHookExecutor(r.Document.Runtime.Hooks), globalHooks)
 }
 
 // applyToolRules removes blocked tools and adds the required approvals.

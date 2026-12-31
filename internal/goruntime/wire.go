@@ -58,7 +58,7 @@ func BuildFull(ctx context.Context, doc *agentir.Document, baseDir string, opts 
 	}
 	var rtPtr *Runtime
 	cb := &wiredCallbacks{rt: &rtPtr, custom: opts.Callbacks}
-	var closers []io.Closer
+	closers := append([]io.Closer(nil), opts.Closers...)
 	merged := applyDefaultFactories(doc, cb, opts, &closers)
 	// Provider hooks share the same worker factories and cleanup as all other units.
 	if err := bindProviders(ctx, doc, baseDir, &merged); err != nil {

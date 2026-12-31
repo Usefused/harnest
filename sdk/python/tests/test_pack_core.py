@@ -119,12 +119,15 @@ class TestPackSetup(unittest.TestCase):
             GovernanceCore(resolve_sidecar_binary())
 
     def test_harnest_agents_use_the_company_cli(self) -> None:
-        """A live Harnest agent cannot take a pack, so it must not look as if it had one."""
+        """govern() stays ADK/LangGraph-only, compiled bundles reject extra pack=, and live Runtime accepts pack=."""
         agent = Agent(name="live", model=Model(provider="openai", model="gpt-4o"))
-        with self.assertRaisesRegex(ValueError, "from_bundle"):
-            Runtime(agent, pack="acme")
-        with self.assertRaisesRegex(TypeError, "init"):
+        with self.assertRaisesRegex(TypeError, "Runtime"):
             govern(agent, pack="acme")
+        with self.assertRaisesRegex(ValueError, "already includes its pack"):
+            Runtime.from_bundle("/tmp/compiled-agent", pack="acme")
+        rt = Runtime(agent, pack=company_cli())
+        self.assertEqual(rt.framework, "harnest")
+        self.assertEqual(rt._pack, company_cli())
 
     def test_missing_python_packages(self) -> None:
         """Packages of the pack's Python tools are checked before the first call."""
