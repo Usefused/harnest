@@ -91,8 +91,9 @@ func readBoundedBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byt
 
 // readJSONObject enforces application/json, the body size limit, UTF-8 JSON, and a top-level object.
 func (s *Server) readJSONObject(w http.ResponseWriter, r *http.Request) (map[string]any, bool) {
-	// Reject non-JSON media types so CSRF form posts cannot reach mutating routes.
-	if normalizeMediaType(r.Header.Get("Content-Type")) != "application/json" {
+	// Accept standard JSON and A2A v1.0 media types while rejecting form posts for CSRF safety.
+	mediaType := normalizeMediaType(r.Header.Get("Content-Type"))
+	if mediaType != "application/json" && mediaType != "application/a2a+json" {
 		writeErrorJSON(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
 		return nil, false
 	}

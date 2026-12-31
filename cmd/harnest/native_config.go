@@ -139,13 +139,13 @@ func mergeServerTopLevelFieldsIntoIR(dst *agentir.ServerRuntimeSpec, src *engine
 	applyServerStringField(&dst.AgentPrincipal, src.AgentPrincipal)
 }
 
-// applyServerStringField updates dst when raw is a non-empty string after trimming.
+// applyServerStringField updates dst when raw is a non-empty string after ${VAR} expansion and trimming.
 func applyServerStringField(dst **string, raw any) {
 	s, ok := raw.(string)
 	if !ok {
 		return
 	}
-	trimmed := strings.TrimSpace(s)
+	trimmed := expandConfigEnvRef(s)
 	// Ignore empty strings so existing IR defaults stay intact.
 	if trimmed != "" {
 		*dst = &trimmed
@@ -225,13 +225,13 @@ func mergeServerTLSIntoIR(dst *agentir.ServerRuntimeSpec, tls *engine.ServerTLSS
 	dst.TLS = spec
 }
 
-// trimmedConfigString extracts a trimmed non-empty string from an untyped YAML scalar.
+// trimmedConfigString extracts a trimmed non-empty string from an untyped YAML scalar, expanding ${VAR} references.
 func trimmedConfigString(raw any) (string, bool) {
 	s, ok := raw.(string)
 	if !ok {
 		return "", false
 	}
-	trimmed := strings.TrimSpace(s)
+	trimmed := expandConfigEnvRef(s)
 	return trimmed, trimmed != ""
 }
 

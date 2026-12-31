@@ -92,6 +92,32 @@ type rpcTransport interface {
 	Close() error
 }
 
+// resolveCombinedHeaders merges static MCP headers with env-resolved headersEnv (headersEnv takes precedence).
+func resolveCombinedHeaders(staticHeaders, headersEnv map[string]string) (map[string]string, error) {
+	// Skip allocation when neither static nor env-backed headers were declared.
+	if len(staticHeaders) == 0 && len(headersEnv) == 0 {
+		return nil, nil
+	}
+	combined := make(map[string]string, len(staticHeaders)+len(headersEnv))
+	for rawName, rawVal := range staticHeaders {
+		name := strings.TrimSpace(rawName)
+		// Reject blank header names or CR/LF control bytes to prevent outbound HTTP header injection.
+		if name == "" || strings.ContainsAny(name, "\r\n") || strings.ContainsAny(rawVal, "\r\n") {
+			return nil, fmt.Errorf("invalid static MCP header %q", rawName)
+		}
+		combined[name] = rawVal
+	}
+	envResolved, err := resolveHeaders(headersEnv)
+	// Propagate missing required credential env errors before dialing remote servers.
+	if err != nil {
+		return nil, err
+	}
+	for name, val := range envResolved {
+		combined[name] = val
+	}
+	return combined, nil
+}
+
 // resolveHeaders resolves HTTP header values from bare env var names or ${VAR} templates in headersEnv.
 func resolveHeaders(headersEnv map[string]string) (map[string]string, error) {
 	// Skip allocation when no env-backed headers were declared.

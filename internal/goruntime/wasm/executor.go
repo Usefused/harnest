@@ -255,6 +255,8 @@ func (e *Executor) Execute(ctx context.Context, call contract.ToolCallRequest) (
 	if ctxErr := execCtx.Err(); ctxErr != nil {
 		return contract.ToolCallResult{}, fmt.Errorf("wasm tool %q aborted: %w", call.Name, ctxErr)
 	}
+	// Forward any structured "[call_id] LEVEL unit: message" stderr lines into OTLP log telemetry.
+	hostops.ForwardUnitLogBytes(execCtx, e.cfg.Callbacks, stderrBuf.Bytes())
 	// Reject truncated stdout instead of parsing a partial JSON payload as text success.
 	if stdoutBuf.truncated {
 		return errorResult(fmt.Sprintf("wasm tool %q stdout exceeded %d byte limit", call.Name, e.maxOutputBytes)), nil

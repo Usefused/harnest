@@ -233,8 +233,14 @@ func parseCredentialLookup(raw string) (string, []string) {
 }
 
 // resolveRuntimeCredential resolves credentials via ScopedCredentialProvider, CredentialProvider, Principal.Credentials, and SecretResolver.
+// resolveRuntimeCredential resolves a credential via CredentialProvider ("audience" or "audience|scope1,scope2"), Principal.Credentials, or SecretResolver.
 func resolveRuntimeCredential(ctx context.Context, rt *Runtime, name string, principal contract.Principal) (string, error) {
 	audience, scopes := parseCredentialLookup(name)
+	return resolveRuntimeCredentialWithScopes(ctx, rt, name, audience, scopes, principal)
+}
+
+// resolveRuntimeCredentialWithScopes resolves a credential using explicit scopes before falling back to principal credentials or secrets.
+func resolveRuntimeCredentialWithScopes(ctx context.Context, rt *Runtime, name, audience string, scopes []string, principal contract.Principal) (string, error) {
 	tok, providerErr := queryCredentialProvider(ctx, rt.CredentialProvider, name, audience, scopes, principal)
 	if providerErr == nil && tok != "" {
 		return tok, nil

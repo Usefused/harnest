@@ -301,6 +301,7 @@ func writeNativeDirectoryCompileArtifacts(output string, doc *agentir.Document) 
 	if err := writeNativeJSONReport(filepath.Join(output, agentpack.BuildReportFile), report); err != nil {
 		return err
 	}
-	serverYAML := "apiVersion: harnest.dev/v1alpha1\nkind: Server\nspec:\n  http:\n    host: 127.0.0.1\n    port: 1907\n"
+	// Emit canonical top-level http: matching schemas/server.schema.json and harnest-agent --server-config.
+	serverYAML := "apiVersion: harnest.dev/v1alpha1\nkind: Server\nhttp:\n  host: 127.0.0.1\n  port: 1907\n"
 	return os.WriteFile(filepath.Join(output, "server.yaml"), []byte(serverYAML), 0o644)
 }

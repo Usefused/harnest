@@ -29,9 +29,24 @@ func (b credentialBindings) secrets() []string {
 	return slices.DeleteFunc(slices.Collect(maps.Values(b)), func(value string) bool { return value == "" })
 }
 
+// canonicalStudioPath resolves symlinks when available so aliases like /var and /private/var hash identically.
+func canonicalStudioPath(path string) string {
+	cleaned := filepath.Clean(path)
+	// Convert relative paths before symlink evaluation so containment checks compare comparable roots.
+	if abs, err := filepath.Abs(cleaned); err == nil {
+		cleaned = abs
+	}
+	// Resolve symlinks on existing paths so Studio server and direct helpers derive identical credential filenames.
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil {
+		return resolved
+	}
+	return cleaned
+}
+
 // credentialFile returns the private file of a project. HARNEST_BUILDER_CREDENTIALS_DIR can move the folder.
 func credentialFile(root string) (string, error) {
 	folder := os.Getenv("HARNEST_BUILDER_CREDENTIALS_DIR")
+	// Default to the user's private Studio credentials directory outside any workspace.
 	if folder == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -39,11 +54,13 @@ func credentialFile(root string) (string, error) {
 		}
 		folder = filepath.Join(home, ".harnest", "studio-credentials")
 	}
+	canonRoot := canonicalStudioPath(root)
+	canonFolder := canonicalStudioPath(folder)
 	// A token inside the project could end up in version control.
-	if rel, err := filepath.Rel(root, folder); err == nil && filepath.IsLocal(rel) {
+	if rel, err := filepath.Rel(canonRoot, canonFolder); err == nil && filepath.IsLocal(rel) {
 		return "", errors.New("store Studio's credentials outside the agent's folder")
 	}
-	return filepath.Join(folder, sha256Hex([]byte(root))+".json"), nil
+	return filepath.Join(folder, sha256Hex([]byte(canonRoot))+".json"), nil
 }
 
 // projectBindings returns the saved tokens of a project. Most projects have none.

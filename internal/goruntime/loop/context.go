@@ -21,18 +21,88 @@ const (
 	loadSkillResourceToolName = "load_skill_resource"
 )
 
-// agentHasSkills reports whether progressive-disclosure skills (filesystem or dynamic SkillSource) are active for cfg.
-func agentHasSkills(cfg Config) bool {
-	return features.Skills && cfg.Skills != nil && (len(cfg.Agent.Skills) > 0 || cfg.Skills.HasSources())
+// sessionSkillsFromCtx extracts any per-session uploaded plugin skills bound on ctx.
+func sessionSkillsFromCtx(ctx context.Context) []contract.SessionSkill {
+	att := contract.SessionPluginsFromContext(ctx)
+	if att == nil || len(att.Skills) == 0 {
+		return nil
+	}
+	return att.Skills
 }
 
-// agentHasSkillResources reports whether any active skill declares auxiliary resources or dynamic SkillSources are registered.
-func agentHasSkillResources(cfg Config) bool {
+// mergeSessionToolBindings returns a tool map combining base agent bindings with any per-session uploaded plugin MCP tools.
+func mergeSessionToolBindings(ctx context.Context, base map[string]ToolBinding) map[string]ToolBinding {
+	att := contract.SessionPluginsFromContext(ctx)
+	// Fast path: return base unmodified when no per-session plugin tools are active.
+	if att == nil || len(att.Tools) == 0 {
+		return base
+	}
+	merged := make(map[string]ToolBinding, len(base)+len(att.Tools))
+	for name, b := range base {
+		merged[name] = b
+	}
+	for _, st := range att.Tools {
+		// Never overwrite a statically declared agent tool with an uploaded session plugin tool.
+		if _, exists := merged[st.Schema.Name]; exists {
+			continue
+		}
+		merged[st.Schema.Name] = ToolBinding{
+			Schema:   st.Schema,
+			Executor: st.Executor,
+		}
+	}
+	return merged
+}
+
+// sessionSkillSummaries converts uploaded per-session plugin skills into progressive-disclosure index summaries.
+func sessionSkillSummaries(ctx context.Context) []skills.Summary {
+	sessSkills := sessionSkillsFromCtx(ctx)
+	if len(sessSkills) == 0 {
+		return nil
+	}
+	out := make([]skills.Summary, 0, len(sessSkills))
+	for _, s := range sessSkills {
+		var resNames []string
+		for k := range s.Resources {
+			resNames = append(resNames, k)
+		}
+		sort.Strings(resNames)
+		out = append(out, skills.Summary{
+			Name:        s.Name,
+			Description: s.Description,
+			Resources:   resNames,
+		})
+	}
+	return out
+}
+
+// agentHasSkills reports whether progressive-disclosure skills (filesystem, dynamic SkillSource, or per-session plugin) are active.
+func agentHasSkills(ctx context.Context, cfg Config) bool {
+	if !features.Skills {
+		return false
+	}
+	if len(sessionSkillsFromCtx(ctx)) > 0 {
+		return true
+	}
+	return cfg.Skills != nil && (len(cfg.Agent.Skills) > 0 || cfg.Skills.HasSources())
+}
+
+// agentHasSkillResources reports whether any active static, dynamic, or per-session skill exposes auxiliary resources.
+func agentHasSkillResources(ctx context.Context, cfg Config) bool {
+	for _, s := range sessionSkillsFromCtx(ctx) {
+		// Expose load_skill_resource when an uploaded per-session skill carries companion files.
+		if len(s.Resources) > 0 {
+			return true
+		}
+	}
+	if cfg.Skills == nil {
+		return false
+	}
 	// Dynamic SkillSources may serve supporting resources for any skill on demand.
 	if cfg.Skills.HasSources() {
 		return true
 	}
-	for _, s := range cfg.Skills.AgentSummaries(context.Background(), cfg.Agent.Skills) {
+	for _, s := range cfg.Skills.AgentSummaries(ctx, cfg.Agent.Skills) {
 		// Expose load_skill_resource whenever at least one attached skill declares resources.
 		if len(s.Resources) > 0 {
 			return true
@@ -48,8 +118,8 @@ func buildBaseInstructions(ctx context.Context, cfg Config, query string) (strin
 	if strings.TrimSpace(cfg.Instruction) != "" {
 		parts = append(parts, strings.TrimSpace(cfg.Instruction))
 	}
-	// Append concise skill summaries whenever static or pluggable SkillSource skills are active.
-	if agentHasSkills(cfg) {
+	// Append concise skill summaries whenever static, pluggable SkillSource, or per-session plugin skills are active.
+	if agentHasSkills(ctx, cfg) {
 		idx, err := buildSkillIndexPrompt(ctx, cfg, query)
 		// Propagate strict DecisionSkillSelector errors instead of silently ignoring fallback=ERROR.
 		if err != nil {
@@ -70,7 +140,21 @@ func buildBaseInstructions(ctx context.Context, cfg Config, query string) (strin
 
 // buildSkillIndexPrompt applies an optional skills.Selector before formatting the progressive-disclosure index.
 func buildSkillIndexPrompt(ctx context.Context, cfg Config, query string) (string, error) {
-	cands := cfg.Skills.AgentSummaries(ctx, cfg.Agent.Skills)
+	var cands []skills.Summary
+	seen := map[string]struct{}{}
+	if cfg.Skills != nil {
+		for _, s := range cfg.Skills.AgentSummaries(ctx, cfg.Agent.Skills) {
+			cands = append(cands, s)
+			seen[s.Name] = struct{}{}
+		}
+	}
+	// Append per-session uploaded plugin skills without clobbering identically named agent skills.
+	for _, s := range sessionSkillSummaries(ctx) {
+		if _, exists := seen[s.Name]; !exists {
+			cands = append(cands, s)
+			seen[s.Name] = struct{}{}
+		}
+	}
 	// Format all active agent summaries directly when no selector is configured.
 	if cfg.SkillSelector == nil {
 		return skills.FormatPrompt(cands), nil
@@ -136,11 +220,11 @@ func modelVisibleToolSchema(binding ToolBinding) contract.ToolSchema {
 
 // buildActiveTools deterministically orders tool schemas for prompt-cache prefix stability.
 func buildActiveTools(cfg Config, extra []contract.ToolSchema) []contract.ToolSchema {
-	return buildActiveToolsFromBindings(cfg, cfg.Tools, extra)
+	return buildActiveToolsFromBindings(context.Background(), cfg, cfg.Tools, extra)
 }
 
 // buildActiveToolsFromBindings deterministically orders schemas from bindings, subagents, skills, and extra tools.
-func buildActiveToolsFromBindings(cfg Config, bindings map[string]ToolBinding, extra []contract.ToolSchema) []contract.ToolSchema {
+func buildActiveToolsFromBindings(ctx context.Context, cfg Config, bindings map[string]ToolBinding, extra []contract.ToolSchema) []contract.ToolSchema {
 	byName := make(map[string]contract.ToolSchema)
 	for name, b := range bindings {
 		byName[name] = modelVisibleToolSchema(b)
@@ -150,10 +234,10 @@ func buildActiveToolsFromBindings(cfg Config, bindings map[string]ToolBinding, e
 		byName[name] = subagentToolSchema(name, sub.Description)
 	}
 	// Inject load_skill and optional load_skill_resource tools whenever progressive-disclosure skills are available.
-	if agentHasSkills(cfg) {
+	if agentHasSkills(ctx, cfg) {
 		byName[loadSkillToolName] = loadSkillToolSchema()
 		// Expose load_skill_resource when attached skills declare resources or dynamic SkillSources are registered.
-		if agentHasSkillResources(cfg) {
+		if agentHasSkillResources(ctx, cfg) {
 			byName[loadSkillResourceToolName] = loadSkillResourceToolSchema()
 		}
 	}

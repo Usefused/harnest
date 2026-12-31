@@ -162,6 +162,10 @@ def configure_app(*, runtime: RuntimeOptions | None = None, **sections: Mapping[
                 if not (item.get("agentTurn") or item.get("task")):
                     raise ValueError("cron requires an agent turn or task")
                 item["name"] = name
+            # Normalize Python snake_case MCPOAuth keys to canonical camelCase IR fields without mutating caller dicts.
+            if key == "mcpServers" and isinstance(item, Mapping) and isinstance(item.get("oauth"), Mapping):
+                item = dict(item)
+                item["oauth"] = _options("MCPOAuth", item["oauth"])
             target[name] = item
 
 

@@ -1064,6 +1064,10 @@ func validateMCPServer(id string, srv MCPServerSpec) error {
 	if err := validateMCPTransport(id, srv); err != nil {
 		return err
 	}
+	// Reject malformed static HTTP header names or CRLF injection sequences in mcp.json or mcp/*.yaml.
+	if err := validateMCPHeaders(id, srv.Headers); err != nil {
+		return err
+	}
 	// Validate optional OAuth 2.1 settings against transport, env var, and URL invariants.
 	if err := validateMCPOAuth(id, srv); err != nil {
 		return err
@@ -1078,6 +1082,20 @@ func validateMCPServer(id string, srv MCPServerSpec) error {
 		return err
 	}
 	return validateNonBlankList("mcpServer "+id+".promptsAllow", srv.PromptsAllow)
+}
+
+// validateMCPHeaders ensures static MCP header entries have non-empty names and contain no CR/LF injection characters.
+func validateMCPHeaders(id string, headers map[string]string) error {
+	for name, val := range headers {
+		// Reject blank header names or control newlines that could split outbound HTTP headers.
+		if strings.TrimSpace(name) == "" || strings.ContainsAny(name, "\r\n") {
+			return fmt.Errorf("mcpServer %q: invalid static header name %q", id, name)
+		}
+		if strings.ContainsAny(val, "\r\n") {
+			return fmt.Errorf("mcpServer %q: static header %q contains CR/LF control characters", id, name)
+		}
+	}
+	return nil
 }
 
 // validateMCPOAuth enforces transport restrictions, env var reference syntax, and HTTP(S) URLs on MCPOAuthSpec.

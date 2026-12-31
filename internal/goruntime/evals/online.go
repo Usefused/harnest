@@ -200,6 +200,16 @@ func (r *PolicyRegistry) RegisterOnline(p OnlinePolicy) error {
 	return nil
 }
 
+// HasOnlinePolicies reports whether at least one turn-level OnlinePolicy is registered.
+func (r *PolicyRegistry) HasOnlinePolicies() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return len(r.online) > 0
+}
+
 // RegisterToolCall adds or replaces a named ToolCallPolicy.
 func (r *PolicyRegistry) RegisterToolCall(p ToolCallPolicy) error {
 	if strings.TrimSpace(p.Name) == "" {

@@ -14,7 +14,7 @@ import (
 func (a *Agent) GuestTools() []contract.ToolSchema {
 	bindings := a.cfg.resolveTools(context.Background(), contract.Principal{})
 	var out []contract.ToolSchema
-	for _, tool := range buildActiveToolsFromBindings(a.cfg, bindings, nil) {
+	for _, tool := range buildActiveToolsFromBindings(context.Background(), a.cfg, bindings, nil) {
 		if !needsClient(bindings[tool.Name]) {
 			out = append(out, tool)
 		}
@@ -82,7 +82,7 @@ func (a *Agent) hasGuestTool(name string) bool {
 
 // runGuestTool chooses between a subagent, a skill and an ordinary tool.
 func (a *Agent) runGuestTool(ctx context.Context, st *turnState, call llm.ToolCall) (contract.ToolCallResult, error) {
-	if sub, ok := a.cfg.Subagents[call.Name]; ok && !isSkillLoader(a.cfg, call.Name) {
+	if sub, ok := a.cfg.Subagents[call.Name]; ok && !isSkillLoader(ctx, a.cfg, call.Name) {
 		return executeSubagentTool(ctx, a.cfg, st, call, sub).Result, nil
 	}
 	if !a.hasGuestTool(call.Name) {

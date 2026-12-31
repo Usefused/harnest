@@ -199,21 +199,48 @@ func mergeDiscoveredSubagentsIntoGoDoc(appDoc *agentir.Document, rootID string, 
 		if appDoc.Agents == nil {
 			appDoc.Agents = make(map[string]agentir.AgentSpec)
 		}
-		if _, already := appDoc.Agents[subID]; !already {
+		if existing, already := appDoc.Agents[subID]; already {
+			// Merge folder-discovered subagent capabilities onto an explicit code-first subagent declaration.
+			existing.Tools = appendUniqueStrings(existing.Tools, subSpec.Tools...)
+			existing.Skills = appendUniqueStrings(existing.Skills, subSpec.Skills...)
+			existing.MCP = appendUniqueStrings(existing.MCP, subSpec.MCP...)
+			existing.Sandboxes = appendUniqueStrings(existing.Sandboxes, subSpec.Sandboxes...)
+			appDoc.Agents[subID] = existing
+		} else {
 			appDoc.Agents[subID] = subSpec
 		}
 	}
 }
 
-// resolveFallbackModelID selects the Go root agent's model ID or the sole model in appDoc.Models.
+// resolveFallbackModelID selects the Go root agent's model ID or a non-role configured model in appDoc.Models.
 func resolveFallbackModelID(appDoc *agentir.Document, rootID string) string {
 	if rootID != "" {
 		if m := appDoc.Agents[rootID].Model; m != "" {
 			return m
 		}
 	}
+	// Exclude background role-only models (such as scaffolded "small" and "decision") so folder subagents inherit "default".
+	roleModels := make(map[string]bool)
+	if appDoc.Runtime.ModelRoles != nil {
+		if id := strings.TrimSpace(appDoc.Runtime.ModelRoles.Small); id != "" {
+			roleModels[id] = true
+		}
+		if id := strings.TrimSpace(appDoc.Runtime.ModelRoles.Decision); id != "" {
+			roleModels[id] = true
+		}
+	}
+	if _, hasDefault := appDoc.Models["default"]; hasDefault && !roleModels["default"] {
+		return "default"
+	}
+	ids := make([]string, 0, len(appDoc.Models))
 	for id := range appDoc.Models {
-		return id
+		if !roleModels[id] {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	if len(ids) > 0 {
+		return ids[0]
 	}
 	return ""
 }

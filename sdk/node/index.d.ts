@@ -473,6 +473,7 @@ export function isUnit(value: unknown): value is UnitDefinition;
 
 export const START: "START";
 export const END: "END";
+export const LIFECYCLE_PHASES: ReadonlySet<LifecyclePhase>;
 
 export interface ModelDefinition {
   readonly name: string;
@@ -1127,6 +1128,14 @@ export function graph(options: GraphOptions): GraphDefinition;
 export const lifecycle: LifecycleNamespace;
 export function isAppRoot(value: unknown): value is AgentDefinition | GraphDefinition;
 export function buildAppDescription(explicitRoot?: unknown): Record<string, unknown> | null;
+/** Combine folder units with inline units and build the describe.app worker bundle. */
+export function buildNodeAppWorker(
+  folderUnits?: ReadonlyArray<readonly [string, UnitDefinition]>,
+  explicitRoot?: unknown,
+): {
+  units: ReadonlyArray<readonly [string, UnitDefinition]>;
+  appDescription: () => Record<string, unknown> | null;
+};
 export function resetAppRegistry(): void;
 
 export interface SidecarOptions {

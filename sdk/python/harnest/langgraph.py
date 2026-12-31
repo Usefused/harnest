@@ -119,10 +119,12 @@ class _GraphPack:
         self._team_tools = {name for node in nodes for name in node.tools_by_name}
         core.check_names(sorted(self._team_tools))
         self.tools = [self._make_tool(spec) for spec in core.tools]
+        # Refuse attaching Pack tools when the graph lacks a ToolNode to execute them (create_react_agent omits ToolNode on an empty list).
         if self.tools and not nodes:
             raise ValueError(
                 f"pack {core.pack_name} has tools, but this graph has no ToolNode to run them. "
-                "Create the agent with a ToolNode, which may be empty: ToolNode([])."
+                "Add a ToolNode to your StateGraph (which may be empty: ToolNode([])), "
+                "or pass at least one tool to create_react_agent."
             )
         for node in nodes:
             node.tools_by_name.update({tool.name: tool for tool in self.tools})

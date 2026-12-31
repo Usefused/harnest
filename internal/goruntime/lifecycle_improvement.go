@@ -16,9 +16,10 @@ import (
 	features "harnest.dev/harnest/internal/nativefeatures"
 )
 
-// addEvals turns on scoring of finished runs.
+// addEvals turns on scoring of finished runs unless HARNEST_EVAL_ONLINE=off disables online evaluation.
 func (f *lifecycleFeatures) addEvals() {
-	if !features.EvalsImprovement || !f.start(agentir.FeatureEvalsImprovement) {
+	// Respect HARNEST_EVAL_ONLINE=off so disabling online evaluation suppresses background evals_improvement too.
+	if !evals.LoadEnvConfig().OnlineEnabled || !features.EvalsImprovement || !f.start(agentir.FeatureEvalsImprovement) {
 		return
 	}
 	// A store of the host application may not count calls. The limit then holds for this process only.

@@ -911,8 +911,14 @@ func (s *Server) buildOnlineEvalEvent(principal contract.Principal, runID, sessi
 
 // runOnlineEvalPolicies runs s.evalPolicies.Process and EvaluateToolObservations when wired, or records direct captures.
 func (s *Server) runOnlineEvalPolicies(ctx context.Context, envCfg evals.EnvConfig, ev evals.OnlineEvent, principal contract.Principal, runID, sessionID string, res contract.RunResult) {
-	// Without a PolicyRegistry, record directly to LocalCaptureStore when capture is enabled and sampled.
-	if s.evalPolicies == nil {
+	// Run registered ToolCallPolicies over observed tool calls whenever a registry is attached.
+	if s.evalPolicies != nil && len(ev.Observations) > 0 {
+		if toolScores, err := s.evalPolicies.EvaluateToolObservations(ctx, ev.Observations); err == nil && len(toolScores) > 0 {
+			ev.Metadata["tool_observations"] = toolScores
+		}
+	}
+	// Without any registered turn-level online policies, record directly to LocalCaptureStore when capture is enabled and sampled.
+	if s.evalPolicies == nil || !s.evalPolicies.HasOnlinePolicies() {
 		fields := map[string]any{
 			"output_text": res.Text,
 			"outcome":     ev.Outcome,
@@ -921,12 +927,6 @@ func (s *Server) runOnlineEvalPolicies(ctx context.Context, envCfg evals.EnvConf
 			s.exportOnlineEvalCapture(ctx, ev, fields)
 		}
 		return
-	}
-	// Run registered ToolCallPolicies over observed tool calls before evaluating turn-level policies.
-	if len(ev.Observations) > 0 {
-		if toolScores, err := s.evalPolicies.EvaluateToolObservations(ctx, ev.Observations); err == nil && len(toolScores) > 0 {
-			ev.Metadata["tool_observations"] = toolScores
-		}
 	}
 	decisions, _ := s.evalPolicies.Process(ctx, ev)
 	for _, dec := range decisions {

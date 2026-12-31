@@ -140,16 +140,18 @@ func (s *Server) resumeContinuation(w http.ResponseWriter, r *http.Request, prin
 	}
 	rec := newTurnRecorder(s, req)
 	res, err := s.resumeTurn(runCtx, principal, req, rec.observe)
-	s.writeContinuationOutcome(w, runCtx, principal, req, pending, kind, res, rec.output, err)
+	s.writeContinuationOutcome(w, runCtx, principal, req, pending, kind, res, rec, err)
 }
 
 // writeContinuationOutcome maps a resumed RunResult onto the v0.5.1 approval or client-tool JSON shapes.
-func (s *Server) writeContinuationOutcome(w http.ResponseWriter, ctx context.Context, principal contract.Principal, req parsedResponseReq, pending *contract.WaitRecord, kind continuationKind, res contract.RunResult, out *turnOutput, err error) {
+func (s *Server) writeContinuationOutcome(w http.ResponseWriter, ctx context.Context, principal contract.Principal, req parsedResponseReq, pending *contract.WaitRecord, kind continuationKind, res contract.RunResult, rec *turnRecorder, err error) {
 	denied := kind.reason == suspendReasonApproval && (s.isEndRunApprovalDenial(pending, req.Payload) || (err == nil && isDeniedRunResult(res)))
 	// An onDeny="end_run" denial ends the run and answers with the compact denial receipt.
 	if denied {
 		s.deleteContinuation(ctx, req.ContinuationID)
 		receipt := buildDeniedApprovalJSON(req.RunID, req.SessionID, req.ContinuationID)
+		// Emit a terminal replay frame so GET /responses/{id}/events finishes immediately after denial.
+		rec.appendTerminal(contract.RunResult{}, receipt)
 		s.recordResponse(ctx, req.RunID, principal.UserID, req.SessionID, "denied", receipt, "")
 		s.traces.finish(req.RunID, "denied", "", "")
 		writeJSON(w, http.StatusOK, map[string]any{"id": req.ContinuationID, "status": "denied"})
@@ -166,9 +168,11 @@ func (s *Server) writeContinuationOutcome(w http.ResponseWriter, ctx context.Con
 		s.persistResumeStateDelta(ctx, principal.UserID, req.SessionID, res.StateDelta)
 	}
 	s.maybeRunOnlineEval(ctx, principal, req.RunID, req.SessionID, nil, res)
-	wire := s.buildResponseJSONWithOutput(ctx, req.RunID, req.SessionID, principal.UserID, req.Metadata, res, out)
+	wire := s.buildResponseJSONWithOutput(ctx, req.RunID, req.SessionID, principal.UserID, req.Metadata, res, rec.output)
 	s.attachContinuationID(wire, res, req.ContinuationID, kind)
 	status := statusFromWire(wire)
+	// Record the terminal SSE replay frame so GET /responses/{id}/events closes cleanly after continuation resume.
+	rec.appendTerminal(res, wire)
 	s.recordResponse(ctx, req.RunID, principal.UserID, req.SessionID, status, wire, "")
 	s.traces.finish(req.RunID, status, res.Text, "")
 	writeJSON(w, http.StatusOK, wire)
@@ -309,15 +313,17 @@ func suspendToolName(payload map[string]any, fallback string) string {
 	return firstNonEmptyStr(firstString(payload, "tool_name", "toolName", "name", "action", "tool"), fallback)
 }
 
-// validateClientToolOutput checks body output against an explicit response schema or private-input IR schema.
+// validateClientToolOutput checks body output against an explicit response schema, private-input InputSchema, or client-tool OutputSchema.
 func (s *Server) validateClientToolOutput(payload map[string]any, output any) string {
 	var fallback map[string]any
-	// Fall back to the IR tool InputSchema only for privateInput tools, because regular tools describe arguments there.
+	// Private-input tools declare their prompt schema in InputSchema; regular client tools declare result contracts in OutputSchema.
 	if s.isPrivateInputWait(payload) {
 		fallback = s.toolInputSchema(payload)
+	} else {
+		fallback = s.toolOutputSchema(payload)
 	}
 	schema := resolvePrivateInputSchema(payload, fallback)
-	// Skip validation when neither an explicit payload schema nor a private-input IR schema applies.
+	// Skip validation when neither an explicit payload schema nor an IR tool schema applies.
 	if len(schema) == 0 {
 		return ""
 	}
@@ -350,6 +356,21 @@ func (s *Server) toolInputSchema(payload map[string]any) map[string]any {
 		return nil
 	}
 	return spec.InputSchema
+}
+
+// toolOutputSchema looks up the compiled IR OutputSchema for the client tool named in a wait payload.
+func (s *Server) toolOutputSchema(payload map[string]any) map[string]any {
+	toolName := suspendToolName(payload, "")
+	// Skip IR lookup when the wait payload omits a tool identifier.
+	if toolName == "" {
+		return nil
+	}
+	spec, exists := s.doc.Tools[toolName]
+	// Return nil when the tool is undeclared or defines no outputSchema.
+	if !exists || len(spec.OutputSchema) == 0 {
+		return nil
+	}
+	return spec.OutputSchema
 }
 
 // validateValueAgainstSchema validates value against a JSON Schema subset and returns a path-only error message.

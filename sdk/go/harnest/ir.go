@@ -524,6 +524,7 @@ type IRMCPServerSpec struct {
 	Command               []string          `json:"command,omitempty"`
 	Cwd                   *string           `json:"cwd,omitempty"`
 	Env                   map[string]string `json:"env,omitempty"`
+	Headers               map[string]string `json:"headers,omitempty"`
 	HeadersEnv            map[string]string `json:"headersEnv,omitempty"`
 	Prefix                *string           `json:"prefix,omitempty"`
 	AllowTools            []string          `json:"allowTools,omitempty"`
@@ -541,6 +542,27 @@ type IRMCPServerSpec struct {
 	OpenAPISpec           *string           `json:"openApiSpec,omitempty"`
 	MaxContentBytes       *int64            `json:"maxContentBytes,omitempty"`
 	OAuth                 *IRMCPOAuthSpec   `json:"oauth,omitempty"`
+}
+
+// MarshalJSON preserves explicit empty resourcesAllow/promptsAllow slices as [] while omitting nil slices.
+func (s IRMCPServerSpec) MarshalJSON() ([]byte, error) {
+	type alias IRMCPServerSpec
+	aux := struct {
+		alias
+		ResourcesAllow *[]string `json:"resourcesAllow,omitempty"`
+		PromptsAllow   *[]string `json:"promptsAllow,omitempty"`
+	}{alias: alias(s)}
+	// Keep non-nil empty resource allowlists in emitted IR so deny-all policies survive compilation.
+	if s.ResourcesAllow != nil {
+		v := s.ResourcesAllow
+		aux.ResourcesAllow = &v
+	}
+	// Keep non-nil empty prompt allowlists in emitted IR so deny-all policies survive compilation.
+	if s.PromptsAllow != nil {
+		v := s.PromptsAllow
+		aux.PromptsAllow = &v
+	}
+	return json.Marshal(aux)
 }
 
 // IRPythonRuntimeSpec declares Python runtime packaging requirements inside IRRuntimeSpec.
@@ -1000,6 +1022,13 @@ func (r *Registry) attachFolderToolsLocked(doc *IRDocument) {
 		// Attach subagent-local Go tools when the subagent spec is already lowered in doc.Agents.
 		if sub, ok := doc.Agents[subID]; ok {
 			sub.Tools = appendUniqueNonEmpty(sub.Tools, tools...)
+			doc.Agents[subID] = sub
+		}
+	}
+	for subID, sandboxes := range r.subagentSandboxes {
+		// Attach subagent-local Go sandboxes strictly to the owning subagent spec.
+		if sub, ok := doc.Agents[subID]; ok {
+			sub.Sandboxes = appendUniqueNonEmpty(sub.Sandboxes, sandboxes...)
 			doc.Agents[subID] = sub
 		}
 	}

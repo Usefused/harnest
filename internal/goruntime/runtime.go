@@ -671,6 +671,8 @@ func (r *Runtime) Close() error {
 	r.evaluator.Close()
 	firstErr := r.closeBackground(nil)
 	firstErr = closeAny(r.Telemetry, firstErr)
+	// Tear down per-session plugin MCP connections owned by the HTTP server.
+	firstErr = closeAny(r.Server, firstErr)
 	for _, client := range r.MCPClients {
 		if err := client.Close(); err != nil && firstErr == nil {
 			firstErr = err
@@ -1337,8 +1339,10 @@ func (r *Runtime) collectAgentTools(spec agentir.AgentSpec, agentHooks contract.
 				Description: derefStr(toolSpec.Description),
 				InputSchema: toolSpec.InputSchema,
 			},
-			Options:  toolSpec.Options,
-			Executor: r.Tools[toolID],
+			// Preserve compiled tool outputSchema so loop execution validates tool return payloads.
+			OutputSchema: toolSpec.OutputSchema,
+			Options:      toolSpec.Options,
+			Executor:     r.Tools[toolID],
 		}
 	}
 	for _, mcpID := range spec.MCP {
@@ -1574,6 +1578,7 @@ func (r *Runtime) initServer(opts BuildOptions) error {
 		Telemetry:              r.Telemetry,
 		Hooks:                  r.Hooks,
 		MCPOAuth:               r.MCPOAuth,
+		SessionMCPDialer:       r.dialSessionPluginMCP,
 		FeedbackConfig:         opts.FeedbackConfig,
 		ProtectedStateKeys:     opts.ProtectedStateKeys,
 		ProtectedStatePrefixes: r.Document.Runtime.Server.ProtectedStatePrefixes,
@@ -1598,6 +1603,53 @@ func (r *Runtime) initServer(opts BuildOptions) error {
 	r.Server = srv
 	r.Handler = srv.Handler()
 	return nil
+}
+
+// dialSessionPluginMCP connects one validated per-session remote HTTP/SSE MCP server and adapts its tools for turn execution.
+func (r *Runtime) dialSessionPluginMCP(ctx context.Context, id string, spec agentir.MCPServerSpec) ([]contract.SessionPluginTool, io.Closer, error) {
+	// Guard against slim builds compiled without MCP transport support.
+	if connectMCPWithOptions == nil {
+		return nil, nil, fmt.Errorf("MCP support is not compiled into this binary")
+	}
+	hc := &http.Client{Timeout: 30 * time.Second}
+	opts := mcpConnectOptions{
+		ApprovalOnDeny: effectiveMCPOnDeny(spec, r.approvalOnDeny),
+		URLChecker:     r.outboundURLChecker(),
+		BaseDir:        r.BaseDir,
+	}
+	client, err := dialMCPServer(ctx, id, spec, hc, opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	onDeny := effectiveMCPOnDeny(spec, r.approvalOnDeny)
+	var tools []contract.SessionPluginTool
+	for _, schema := range client.Tools() {
+		tools = append(tools, contract.SessionPluginTool{
+			Schema: schema,
+			Executor: &mcpToolExecutor{
+				serverID: id,
+				client:   client,
+				toolName: schema.Name,
+				hooks:    r.Hooks,
+				onDeny:   onDeny,
+			},
+		})
+	}
+	// Expose MCP resource/prompt capability tools when enabled in the uploaded plugin's mcp.json.
+	if mcpCapabilityTools != nil {
+		for _, schema := range mcpCapabilityTools(client) {
+			tools = append(tools, contract.SessionPluginTool{
+				Schema: schema,
+				Executor: &mcpCapabilityToolExecutor{
+					serverID: id,
+					client:   client,
+					toolName: schema.Name,
+					hooks:    r.Hooks,
+				},
+			})
+		}
+	}
+	return tools, client, nil
 }
 
 // resolveAuthFunc preserves an explicit AuthFunc or constructs one from doc.Runtime.Auth.

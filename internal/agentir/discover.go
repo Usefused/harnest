@@ -495,7 +495,8 @@ func collectSkillResources(absBase, skillDir string) []string {
 		if !ok {
 			return nil
 		}
-		if rel, err := filepath.Rel(absBase, resolved); err == nil {
+		// Store resource paths relative to the skill directory because runtime skill loaders join resources onto skillDir.
+		if rel, err := filepath.Rel(skillDir, resolved); err == nil {
 			resources = append(resources, filepath.ToSlash(rel))
 		}
 		return nil
@@ -1270,17 +1271,63 @@ func mergeSubagentDoc(doc *Document, rootID, absBase, subDir, subName string, su
 	}
 	mergeMapIfAbsent(&doc.Models, subDoc.Models)
 	mergeMapIfAbsent(&doc.Sandboxes, subDoc.Sandboxes)
-	subAgent := subDoc.Agents[subRootID]
-	subAgent.Name = subName
-	prefixSubagentInstruction(&subAgent, prefix)
-	subAgent.Skills = mergeSubagentSkills(doc, subDoc.Skills, subAgent.Skills, prefix)
-	subAgent.Tools = mergeSubagentTools(doc, subDoc.Tools, subAgent.Tools, prefix)
-	subAgent.MCP = mergeSubagentMCP(doc, subDoc.MCPServers, subAgent.MCP)
-	// Preserve any explicit earlier agent entry with the same ID.
-	if _, exists := doc.Agents[subName]; !exists {
-		doc.Agents[subName] = subAgent
+	subAgent := rebaseSubagentSpec(doc, subDoc, subDoc.Agents[subRootID], subName, prefix)
+	// Merge discovered folder capabilities onto an existing code-first subagent instead of dropping them.
+	mergeAgentIntoDoc(doc, subName, subAgent)
+	// Propagate nested descendant folder subagents discovered under this subagent directory.
+	descIDs := sortedAgentIDsExcluding(subDoc.Agents, subRootID)
+	for _, descID := range descIDs {
+		descAgent := rebaseSubagentSpec(doc, subDoc, subDoc.Agents[descID], descID, prefix)
+		mergeAgentIntoDoc(doc, descID, descAgent)
 	}
 	attachSubagentToRoot(doc, rootID, subName)
+}
+
+// rebaseSubagentSpec rebases one child agent's instruction, skill, tool, and MCP references onto prefix.
+func rebaseSubagentSpec(doc, subDoc *Document, agent AgentSpec, name, prefix string) AgentSpec {
+	agent.Name = name
+	prefixSubagentInstruction(&agent, prefix)
+	agent.Skills = mergeSubagentSkills(doc, subDoc.Skills, agent.Skills, prefix)
+	agent.Tools = mergeSubagentTools(doc, subDoc.Tools, agent.Tools, prefix)
+	agent.MCP = mergeSubagentMCP(doc, subDoc.MCPServers, agent.MCP)
+	return agent
+}
+
+// mergeAgentIntoDoc inserts agent into doc.Agents or merges folder capabilities onto an existing declaration.
+func mergeAgentIntoDoc(doc *Document, name string, agent AgentSpec) {
+	// Merge discovered folder capabilities onto an existing code-first subagent instead of clobbering it.
+	if existing, exists := doc.Agents[name]; exists {
+		existing.Tools = appendUniqueAll(existing.Tools, agent.Tools)
+		existing.Skills = appendUniqueAll(existing.Skills, agent.Skills)
+		existing.MCP = appendUniqueAll(existing.MCP, agent.MCP)
+		existing.Sandboxes = appendUniqueAll(existing.Sandboxes, agent.Sandboxes)
+		existing.Subagents = appendUniqueAll(existing.Subagents, agent.Subagents)
+		doc.Agents[name] = existing
+		return
+	}
+	doc.Agents[name] = agent
+}
+
+// sortedAgentIDsExcluding returns sorted map keys from agents omitting skipID for deterministic merging.
+func sortedAgentIDsExcluding(agents map[string]AgentSpec, skipID string) []string {
+	ids := make([]string, 0, len(agents))
+	for id := range agents {
+		// Skip the subagent root already merged under its folder name.
+		if id == skipID {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// appendUniqueAll appends every element of src into dst without introducing duplicates.
+func appendUniqueAll(dst, src []string) []string {
+	for _, item := range src {
+		dst = appendUnique(dst, item)
+	}
+	return dst
 }
 
 // prefixSubagentInstruction rebases a child agent's relative instruction file path to the bundle root.
@@ -1308,22 +1355,13 @@ func mergeSubagentSkills(doc *Document, skills map[string]SkillSpec, refs []stri
 				key = strings.ReplaceAll(prefix, "/", "_") + "_" + id
 			}
 			spec.Path = filepath.ToSlash(filepath.Join(prefix, spec.Path))
-			spec.Resources = rebasePaths(spec.Resources, prefix)
+			// Keep spec.Resources relative to spec.Path's skill directory rather than double-prefixing them.
 		}
 		spec.Name = key
 		doc.Skills[key] = spec
 		out = appendUnique(out, key)
 	}
 	return out
-}
-
-// rebasePaths prefixes every relative resource path with prefix.
-func rebasePaths(paths []string, prefix string) []string {
-	rebased := make([]string, 0, len(paths))
-	for _, p := range paths {
-		rebased = append(rebased, filepath.ToSlash(filepath.Join(prefix, p)))
-	}
-	return rebased
 }
 
 // mergeSubagentTools rebases child WASM/python_unit paths relative to the bundle root and merges tools without clobbering.
@@ -1354,11 +1392,21 @@ func rebaseToolSpec(spec *ToolSpec, doc *Document, id, prefix string) string {
 		joined := filepath.ToSlash(filepath.Join(prefix, *spec.Runtime.Module))
 		spec.Runtime.Module = &joined
 	}
-	if spec.Runtime.Kind == "python_unit" && hasNonEmpty(spec.Runtime.Module) {
-		modPrefix := strings.ReplaceAll(prefix, "/", ".")
-		if !strings.HasPrefix(*spec.Runtime.Module, modPrefix+".") {
-			joined := modPrefix + "." + *spec.Runtime.Module
-			spec.Runtime.Module = &joined
+	if spec.Runtime.Kind == "python_unit" {
+		if hasNonEmpty(spec.Runtime.Module) {
+			modPrefix := strings.ReplaceAll(prefix, "/", ".")
+			if !strings.HasPrefix(*spec.Runtime.Module, modPrefix+".") {
+				joined := modPrefix + "." + *spec.Runtime.Module
+				spec.Runtime.Module = &joined
+			}
+		}
+		// Rebase relative Python entrypoint paths onto the subagent folder so workers resolve the file from bundle root.
+		if hasNonEmpty(spec.Runtime.Entrypoint) && !filepath.IsAbs(*spec.Runtime.Entrypoint) {
+			cleanEntry := filepath.ToSlash(*spec.Runtime.Entrypoint)
+			if !strings.HasPrefix(cleanEntry, prefix+"/") {
+				joined := filepath.ToSlash(filepath.Join(prefix, cleanEntry))
+				spec.Runtime.Entrypoint = &joined
+			}
 		}
 	}
 	return key

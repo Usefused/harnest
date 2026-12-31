@@ -627,6 +627,7 @@ type Registry struct {
 	folderTools              []string
 	subagentTools            map[string][]string
 	folderSandboxes          []string
+	subagentSandboxes        map[string][]string
 	folderMCP                []string
 	mcpServers               map[string]*MCPServer
 	extensions               map[string]*Extension

@@ -242,6 +242,7 @@ func connectOpenAPIMCP(id string, spec agentir.MCPServerSpec, hc *http.Client, o
 	}
 	client, err := mcp.FromOpenAPI(raw, mcp.OpenAPIClientOptions{
 		BaseURL:          derefStr(spec.URL),
+		Headers:          spec.Headers,
 		HeadersEnv:       spec.HeadersEnv,
 		OperationIDs:     spec.AllowTools,
 		DenyOperationIDs: spec.DenyTools,
@@ -277,6 +278,7 @@ func loadOpenAPISpecBytes(baseDir, rawSpec string) ([]byte, error) {
 // openAPIMCPAdapter adapts mcp.OpenAPIClient to mcpClient, authorization, and ApprovalOnDeny semantics.
 type openAPIMCPAdapter struct {
 	client          *mcp.OpenAPIClient
+	prefix          string
 	approval        *agentir.ApprovalSpec
 	approvalOnDeny  string
 	permission      string
@@ -285,7 +287,14 @@ type openAPIMCPAdapter struct {
 
 // newOpenAPIMCPAdapter wraps client with IR approval and permission policies.
 func newOpenAPIMCPAdapter(client *mcp.OpenAPIClient, spec agentir.MCPServerSpec, onDeny string) *openAPIMCPAdapter {
-	normDeny := strings.ToLower(strings.TrimSpace(onDeny))
+	// Prefer per-server spec.Approval.OnDeny before falling back to runtime options or default error policy.
+	normDeny := ""
+	if spec.Approval != nil && spec.Approval.OnDeny != nil {
+		normDeny = strings.ToLower(strings.TrimSpace(*spec.Approval.OnDeny))
+	}
+	if normDeny == "" {
+		normDeny = strings.ToLower(strings.TrimSpace(onDeny))
+	}
 	if normDeny == "" {
 		normDeny = mcp.ApprovalOnDenyError
 	}
@@ -298,11 +307,30 @@ func newOpenAPIMCPAdapter(client *mcp.OpenAPIClient, spec agentir.MCPServerSpec,
 	}
 	return &openAPIMCPAdapter{
 		client:          client,
+		prefix:          strings.TrimSpace(derefStr(spec.Prefix)),
 		approval:        spec.Approval,
 		approvalOnDeny:  normDeny,
 		permission:      strings.TrimSpace(derefStr(spec.Permission)),
 		toolPermissions: toolPerms,
 	}
+}
+
+// openAPIToolMatches reports whether candidate matches target directly or after stripping the configured prefix.
+func (a *openAPIMCPAdapter) openAPIToolMatches(candidate, target string) bool {
+	if candidate == target {
+		return true
+	}
+	// Allow approval/permission configs to name either prefixed or unprefixed operationIds.
+	if a.prefix != "" {
+		prefixed := a.prefix + "_" + candidate
+		if prefixed == target {
+			return true
+		}
+		if strings.TrimPrefix(target, a.prefix+"_") == candidate {
+			return true
+		}
+	}
+	return false
 }
 
 // Close satisfies io.Closer for stateless OpenAPI HTTP clients.
@@ -311,9 +339,16 @@ func (a *openAPIMCPAdapter) Close() error { return nil }
 // Tools returns the generated OpenAPI tool schemas.
 func (a *openAPIMCPAdapter) Tools() []contract.ToolSchema { return a.client.Tools() }
 
-// CallTool dispatches the generated HTTP operation for name.
+// CallTool dispatches the generated HTTP operation for name, accepting either prefixed or unprefixed operationIds.
 func (a *openAPIMCPAdapter) CallTool(ctx context.Context, name string, args map[string]any) (contract.ToolCallResult, error) {
-	return a.client.CallTool(ctx, name, args)
+	res, err := a.client.CallTool(ctx, name, args)
+	// Retry with the configured prefix when callers supply an unprefixed operationId.
+	if err != nil && a.prefix != "" && !strings.HasPrefix(name, a.prefix+"_") {
+		if prefixedRes, prefixedErr := a.client.CallTool(ctx, a.prefix+"_"+name, args); prefixedErr == nil {
+			return prefixedRes, nil
+		}
+	}
+	return res, err
 }
 
 // ApprovalForTool returns the server approval specification when it applies to name.
@@ -325,7 +360,7 @@ func (a *openAPIMCPAdapter) ApprovalForTool(name string) *agentir.ApprovalSpec {
 		return a.approval
 	}
 	for _, t := range a.approval.Tools {
-		if t == name {
+		if a.openAPIToolMatches(t, name) {
 			return a.approval
 		}
 	}
@@ -337,6 +372,12 @@ func (a *openAPIMCPAdapter) AuthorizeTool(name string, principal contract.AgentR
 	perm := a.permission
 	if specific := a.toolPermissions[name]; specific != "" {
 		perm = specific
+	} else if a.prefix != "" {
+		// Fall back to unprefixed operationId key in toolPermissions when prefix is configured.
+		unprefixed := strings.TrimPrefix(name, a.prefix+"_")
+		if specific := a.toolPermissions[unprefixed]; specific != "" {
+			perm = specific
+		}
 	}
 	// Fail closed when an active AgentRuntimePrincipal enforces permissions on an unannotated tool.
 	if perm == "" {

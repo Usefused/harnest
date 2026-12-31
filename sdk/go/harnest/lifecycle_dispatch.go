@@ -699,12 +699,13 @@ func buildFeedbackHookContext(st *hookRunState) *FeedbackHookContext {
 		ResponseID: stringFromMap(st.req.Payload, "response_id"),
 		SessionID:  firstString(st.req.SessionID, stringFromMap(st.req.Payload, "session_id")),
 		UserID:     firstString(st.req.Principal.UserID, stringFromMap(st.req.Payload, "user_id")),
-		Vote:       stringFromMap(st.req.Payload, "vote"),
-		Reason:     stringFromMap(st.req.Payload, "reason"),
-		Comment:    stringFromMap(st.req.Payload, "comment"),
-		Metadata:   st.req.Metadata,
-		Principal:  st.req.Principal,
-		Payload:    st.req.Payload,
+		// Support both legacy "vote" and canonical HTTP "rating" payload keys.
+		Vote:      firstString(stringFromMap(st.req.Payload, "vote"), stringFromMap(st.req.Payload, "rating")),
+		Reason:    stringFromMap(st.req.Payload, "reason"),
+		Comment:   stringFromMap(st.req.Payload, "comment"),
+		Metadata:  st.req.Metadata,
+		Principal: st.req.Principal,
+		Payload:   st.req.Payload,
 	}
 }
 
@@ -715,9 +716,12 @@ func runFeedbackHook(ctx context.Context, st *hookRunState, fn func(context.Cont
 	if err := fn(ctx, fc); err != nil {
 		return err
 	}
-	// Write back mutated feedback vote into Payload when non-empty.
+	// Write back mutated feedback vote into Payload (preserving canonical "rating" when present).
 	if fc.Vote != "" {
 		st.req.Payload["vote"] = fc.Vote
+		if _, hasRating := st.req.Payload["rating"]; hasRating {
+			st.req.Payload["rating"] = fc.Vote
+		}
 	}
 	// Write back mutated feedback reason into Payload when non-empty.
 	if fc.Reason != "" {

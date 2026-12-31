@@ -600,7 +600,12 @@ func classifyTurnFailure(res contract.RunResult, err error) *turnFailure {
 		}
 		return &turnFailure{status: http.StatusInternalServerError, detail: "Internal Server Error", message: err.Error()}
 	}
-	// Failed results (other than approval denials) are invocation exceptions in v0.5.1.
+	// Failed results due to agent inputSchema validation are client errors (HTTP 400).
+	if res.Status == contract.StatusFailed && res.ErrorCode == "invalid_input" {
+		msg := firstNonEmptyStr(res.ErrorMessage, "Invalid input")
+		return &turnFailure{status: http.StatusBadRequest, detail: msg, message: msg}
+	}
+	// Failed results (other than approval denials and input validation) are invocation exceptions in v0.5.1.
 	if res.Status == contract.StatusFailed && !isDeniedRunResult(res) {
 		return &turnFailure{status: http.StatusInternalServerError, detail: "Internal Server Error", message: firstNonEmptyStr(res.ErrorMessage, "invocation failed")}
 	}
@@ -684,6 +689,12 @@ func (s *Server) executeTurn(ctx context.Context, principal contract.Principal, 
 			return nil
 		})
 	}
+	// Mount any per-session uploaded plugin skills and remote MCP tools scoped strictly to req.SessionID.
+	var pluginErr error
+	ctx, pluginErr = s.attachSessionPlugins(ctx, req.SessionID)
+	if pluginErr != nil {
+		return contract.RunResult{}, pluginErr
+	}
 	// Route continuation requests through Runnable.Resume.
 	if req.ContinuationID != "" {
 		return s.resumeTurn(ctx, principal, req, emit)
@@ -703,6 +714,11 @@ func (s *Server) executeTurn(ctx context.Context, principal contract.Principal, 
 func (s *Server) resumeTurn(ctx context.Context, principal contract.Principal, req parsedResponseReq, emit contract.EmitFunc) (contract.RunResult, error) {
 	resumeReq, err := s.prepareResumeRequest(ctx, principal, req)
 	// Abort before calling Runnable.Resume when wait validation fails.
+	if err != nil {
+		return contract.RunResult{}, err
+	}
+	// Re-attach per-session uploaded plugin skills and MCP tools for direct /approvals or /client-tools resumes.
+	ctx, err = s.attachSessionPlugins(ctx, resumeReq.SessionID)
 	if err != nil {
 		return contract.RunResult{}, err
 	}

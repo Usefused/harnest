@@ -218,12 +218,27 @@ func resolveEntrypointValue(bundle engine.Bundle, explicit string) string {
 }
 
 // serverFeatureEnabled decodes a config.yaml server toggle from a bool, string, or {enabled: bool} map.
+// expandConfigEnvRef expands ${VAR} placeholders from the process environment for server config scalars.
+func expandConfigEnvRef(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	// Preserve plain literals unchanged when no ${...} placeholder is present.
+	if !strings.Contains(trimmed, "${") {
+		return trimmed
+	}
+	return strings.TrimSpace(os.Expand(trimmed, func(key string) string {
+		if val, ok := os.LookupEnv(key); ok {
+			return val
+		}
+		return ""
+	}))
+}
+
 func serverFeatureEnabled(raw any) (bool, bool) {
 	switch v := raw.(type) {
 	case bool:
 		return v, true
 	case string:
-		if parsed, err := strconv.ParseBool(strings.TrimSpace(v)); err == nil {
+		if parsed, err := strconv.ParseBool(expandConfigEnvRef(v)); err == nil {
 			return parsed, true
 		}
 	case map[string]any:
@@ -609,8 +624,11 @@ func applyBundleServerHTTP(cfg *resolvedNativeServe, server *engine.AgentServerS
 // applyBundleBindDefaults copies host, port, and allowRemote from config.yaml unless overridden by CLI flags.
 func applyBundleBindDefaults(cfg *resolvedNativeServe, h *engine.AgentHTTPSettings, overrides serveOverrides) {
 	if !overrides.host {
-		if s, ok := h.Host.(string); ok && strings.TrimSpace(s) != "" {
-			cfg.host = strings.TrimSpace(s)
+		// Expand ${VAR} placeholders in server.http.host just like native_config.go does during compilation.
+		if s, ok := h.Host.(string); ok {
+			if expanded := strings.TrimSpace(expandConfigEnvRef(s)); expanded != "" {
+				cfg.host = expanded
+			}
 		}
 	}
 	if !overrides.port {
@@ -639,7 +657,7 @@ func applyBundleLimitDefaults(cfg *resolvedNativeServe, h *engine.AgentHTTPSetti
 	}
 }
 
-// parseConfigInt64 converts YAML numeric or numeric-string values to int64.
+// parseConfigInt64 converts YAML numeric, numeric-string, or ${VAR}-expanded values to int64.
 func parseConfigInt64(raw any) (int64, bool) {
 	switch v := raw.(type) {
 	case int:
@@ -649,14 +667,14 @@ func parseConfigInt64(raw any) (int64, bool) {
 	case float64:
 		return int64(v), true
 	case string:
-		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+		n, err := strconv.ParseInt(expandConfigEnvRef(v), 10, 64)
 		return n, err == nil
 	default:
 		return 0, false
 	}
 }
 
-// parseConfigFloat64 converts YAML numeric or numeric-string values to float64.
+// parseConfigFloat64 converts YAML numeric, numeric-string, or ${VAR}-expanded values to float64.
 func parseConfigFloat64(raw any) (float64, bool) {
 	switch v := raw.(type) {
 	case int:
@@ -666,7 +684,7 @@ func parseConfigFloat64(raw any) (float64, bool) {
 	case float64:
 		return v, true
 	case string:
-		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		f, err := strconv.ParseFloat(expandConfigEnvRef(v), 64)
 		return f, err == nil
 	default:
 		return 0, false

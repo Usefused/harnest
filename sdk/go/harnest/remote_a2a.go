@@ -187,20 +187,37 @@ func (c *A2AClient) SendStream(ctx context.Context, req A2ASendRequest, onUpdate
 	return readA2ASSEStream(resp.Body, onUpdate)
 }
 
+// a2aWellKnownBases returns candidate base URLs for agent-card discovery, preferring origin root over sub-paths like /a2a.
+func a2aWellKnownBases(endpoint string) []string {
+	trimmed := strings.TrimRight(strings.TrimSpace(endpoint), "/")
+	// Fall back directly when the endpoint cannot be parsed as an absolute HTTP(S) URL.
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return []string{trimmed}
+	}
+	origin := parsed.Scheme + "://" + parsed.Host
+	// Try the origin root first per RFC 8615 / A2A well-known discovery, then keep the full endpoint path as a fallback.
+	if origin != trimmed {
+		return []string{origin, trimmed}
+	}
+	return []string{trimmed}
+}
+
 // Connect fetches the remote A2A agent card from /.well-known/agent-card.json (falling back to /.well-known/agent.json).
 func (c *A2AClient) Connect(ctx context.Context, token string) (map[string]any, error) {
 	// Reject nil client receivers explicitly.
 	if c == nil {
 		return nil, errors.New("harnest: a2a client is nil")
 	}
-	base := strings.TrimRight(c.endpoint, "/")
 	var lastErr error
-	for _, suffix := range []string{"/.well-known/agent-card.json", "/.well-known/agent.json"} {
-		card, err := c.fetchAgentCard(ctx, base+suffix, token)
-		if err == nil {
-			return card, nil
+	for _, base := range a2aWellKnownBases(c.endpoint) {
+		for _, suffix := range []string{"/.well-known/agent-card.json", "/.well-known/agent.json"} {
+			card, err := c.fetchAgentCard(ctx, base+suffix, token)
+			if err == nil {
+				return card, nil
+			}
+			lastErr = err
 		}
-		lastErr = err
 	}
 	return nil, lastErr
 }
@@ -595,7 +612,7 @@ func parseA2AJSON(raw []byte) (A2AResult, error) {
 	return extractA2AResult(env.Result), nil
 }
 
-// extractA2AResult projects a decoded A2A task or message object onto A2AResult.
+// extractA2AResult projects a decoded A2A task, artifact, or message object onto A2AResult.
 func extractA2AResult(m map[string]any) A2AResult {
 	if m == nil {
 		return A2AResult{State: "completed"}
@@ -610,7 +627,26 @@ func extractA2AResult(m map[string]any) A2AResult {
 	if status, ok := m["status"].(map[string]any); ok {
 		res.State = firstString(stringFromMap(status, "state"), res.State)
 	}
+	// Read direct message parts first when the payload is a plain A2A message.
 	extractA2AParts(m["parts"], &res)
+	// Extract task artifacts before status.message so servers emitting both do not duplicate reply text.
+	if artifacts, ok := m["artifacts"].([]any); ok {
+		for _, item := range artifacts {
+			if art, isObj := item.(map[string]any); isObj {
+				extractA2AParts(art["parts"], &res)
+			}
+		}
+	}
+	// Handle single-artifact SSE update frames.
+	if artifact, ok := m["artifact"].(map[string]any); ok {
+		extractA2AParts(artifact["parts"], &res)
+	}
+	// Fall back to status.message.parts when neither top-level parts nor artifacts populated text/data.
+	if status, ok := m["status"].(map[string]any); ok {
+		if msg, hasMsg := status["message"].(map[string]any); hasMsg {
+			extractA2AParts(msg["parts"], &res)
+		}
+	}
 	return res
 }
 

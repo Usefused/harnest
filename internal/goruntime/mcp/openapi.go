@@ -20,6 +20,7 @@ import (
 // OpenAPIClientOptions configures OpenAPI-to-MCP conversion, env headers, filtering, and outbound URL policy.
 type OpenAPIClientOptions struct {
 	BaseURL          string
+	Headers          map[string]string
 	HeadersEnv       map[string]string
 	OperationIDs     []string
 	DenyOperationIDs []string
@@ -87,7 +88,7 @@ func FromOpenAPI(raw []byte, opts OpenAPIClientOptions) (*OpenAPIClient, error) 
 	if baseURL == "" {
 		return nil, fmt.Errorf("openapi client requires base_url or servers[0].url")
 	}
-	headers, err := resolveHeaders(opts.HeadersEnv)
+	headers, err := resolveCombinedHeaders(opts.Headers, opts.HeadersEnv)
 	if err != nil {
 		return nil, err
 	}

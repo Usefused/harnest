@@ -386,19 +386,23 @@ func mapA2AStatus(result map[string]any, stateStr string, statusObj map[string]a
 	}
 }
 
-// extractA2AParts collects text and structured data from top-level parts, status.message.parts, or artifacts.
+// extractA2AParts collects text and structured data from top-level parts, artifacts, or status.message.parts without duplicating identical task replies.
 func extractA2AParts(result map[string]any) (string, any) {
 	var texts []string
 	var data any
 	appendFromParts(&texts, &data, result["parts"])
-	if status, ok := result["status"].(map[string]any); ok {
-		appendFromMessage(&texts, &data, status["message"])
-	}
+	// Prefer artifact parts over status.message.parts so servers emitting both do not double the reply text.
 	if artifacts, ok := result["artifacts"].([]any); ok {
 		for _, art := range artifacts {
 			if am, ok := art.(map[string]any); ok {
 				appendFromParts(&texts, &data, am["parts"])
 			}
+		}
+	}
+	// Fall back to status.message.parts only when neither top-level parts nor artifacts supplied text or data.
+	if len(texts) == 0 && data == nil {
+		if status, ok := result["status"].(map[string]any); ok {
+			appendFromMessage(&texts, &data, status["message"])
 		}
 	}
 	return strings.Join(texts, "\n"), data

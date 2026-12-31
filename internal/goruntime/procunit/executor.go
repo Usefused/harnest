@@ -18,6 +18,7 @@ import (
 
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/contract"
+	"harnest.dev/harnest/internal/goruntime/hostops"
 )
 
 const (
@@ -316,7 +317,8 @@ func (e *Executor) spawnWorker(mode string) (*serveWorker, error) {
 		done:    make(chan struct{}),
 		stderr:  stderrBuf,
 	}
-	cmd.Stderr = &lockedBuffer{mu: &w.stderrM, buf: stderrBuf}
+	// Tee worker stderr through UnitLogWriter so Node/TS/Go process_unit ctx.log() lines export via OTLP /v1/logs.
+	cmd.Stderr = hostops.NewUnitLogWriter(&lockedBuffer{mu: &w.stderrM, buf: stderrBuf}, func() contract.HarnessCallbacks { return e.cfg.Callbacks }, w.lookupCallContext)
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
 		_ = stdout.Close()
@@ -324,6 +326,27 @@ func (e *Executor) spawnWorker(mode string) (*serveWorker, error) {
 	}
 	go e.readWorkerLoop(w, stdout)
 	return w, nil
+}
+
+// lookupCallContext returns the active invocation context matching callID for OTLP trace/span log correlation.
+func (w *serveWorker) lookupCallContext(callID string) context.Context {
+	w.pendMu.Lock()
+	defer w.pendMu.Unlock()
+	var fallback context.Context
+	for _, p := range w.pending {
+		// Match exact call_id when concurrent invocations share one serve worker.
+		if callID != "" && p.call.CallID == callID {
+			return p.ctx
+		}
+		if fallback == nil {
+			fallback = p.ctx
+		}
+	}
+	// Fall back to the sole in-flight context when only one invocation is active.
+	if len(w.pending) == 1 {
+		return fallback
+	}
+	return nil
 }
 
 // sendOnWorker sends an encoded protocol frame on w and waits for a terminal response or context cancellation.

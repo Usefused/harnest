@@ -336,9 +336,10 @@ func (s *Scheduler) buildQueuedJob(effect contract.DeferTaskEffect) queuedJob {
 	return job
 }
 
-// scheduleDelayed waits for delay before pushing job onto its queue, aborting if ctx or CancelTask cancels.
+// scheduleDelayed waits for delay before pushing job onto its queue, surviving caller request completion while honoring CancelTask.
 func (s *Scheduler) scheduleDelayed(ctx context.Context, job queuedJob, delay time.Duration) {
-	jobCtx, cancel := s.registerJobCancel(ctx, job.id)
+	// Detach from caller HTTP request cancellation so delayed tasks survive turn completion while still honoring CancelTask.
+	jobCtx, cancel := s.registerJobCancel(context.WithoutCancel(ctx), job.id)
 	s.mu.Lock()
 	s.delayedJobs[job.id] = PersistedDelayedJob{
 		ID:            job.id,

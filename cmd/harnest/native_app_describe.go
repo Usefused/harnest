@@ -23,12 +23,35 @@ func extractPythonSDK(sdkPythonRoot string) error {
 	return harnestpy.ExtractAllTo(filepath.Join(sdkPythonRoot, "harnest"))
 }
 
-// hasPythonAppOrLifecycle reports whether the bundle defines a Python root entrypoint or lifecycle/*.py hooks.
+// hasPythonAppOrLifecycle reports whether the bundle defines a Python root entrypoint, root lifecycle/*.py, or extension lifecycle/*.py hooks.
 func hasPythonAppOrLifecycle(bundleDir, entry string, hasExplicit bool) bool {
 	if isPythonRootEntrypoint(bundleDir, entry, hasExplicit) {
 		return true
 	}
-	return hasPublicFilesWithExts(filepath.Join(bundleDir, "lifecycle"), ".py")
+	if hasPublicFilesWithExts(filepath.Join(bundleDir, "lifecycle"), ".py") {
+		return true
+	}
+	return len(pythonExtensionLifecycleTargets(bundleDir)) > 0
+}
+
+// pythonExtensionLifecycleTargets discovers extension-contributed lifecycle/*.py directories so @lifecycle.* hooks bind into runtime.hooks.
+func pythonExtensionLifecycleTargets(bundleDir string) []pythonDescribeTarget {
+	extensions, err := agentir.OrderedExtensionSpecs(bundleDir)
+	// Ignore invalid extension manifests here so main validation surfaces the manifest error directly.
+	if err != nil {
+		return nil
+	}
+	var out []pythonDescribeTarget
+	for _, ext := range extensions {
+		for _, dir := range ext.Contributes["lifecycle"] {
+			rel := filepath.ToSlash(filepath.Join(ext.Path, dir))
+			// Include each extension lifecycle directory that contains at least one public Python hook file.
+			if hasPublicFilesWithExts(filepath.Join(bundleDir, filepath.FromSlash(rel)), ".py") {
+				out = append(out, pythonDescribeTarget{spec: rel, modulePath: rel})
+			}
+		}
+	}
+	return out
 }
 
 // hasNodeAppOrLifecycle reports whether the bundle defines a TS/JS root entrypoint or lifecycle/*.{ts,js} hooks.
@@ -136,6 +159,8 @@ func resolvePythonDescribeTargets(bundleDir, entry string, hasExplicit, ownsRoot
 	if hasPublicFilesWithExts(filepath.Join(bundleDir, "lifecycle"), ".py") {
 		out = append(out, pythonDescribeTarget{spec: "lifecycle", modulePath: "lifecycle"})
 	}
+	// Include Python extension lifecycle directories so extension @lifecycle.* hooks bind into runtime.hooks.
+	out = append(out, pythonExtensionLifecycleTargets(bundleDir)...)
 	return out
 }
 

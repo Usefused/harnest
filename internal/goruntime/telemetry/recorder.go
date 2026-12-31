@@ -103,7 +103,8 @@ func NewFromIR(spec agentir.TelemetryRuntimeSpec, serviceName string) *Recorder 
 	logLevel := env.logLevel
 	logConsole := env.logConsole
 	return NewRecorder(Config{
-		ServiceName:  firstNonEmptyEnv(serviceName, env.serviceName),
+		// Prefer explicit OTEL_SERVICE_NAME over the default IR agent name, matching line 93.
+		ServiceName:  firstNonEmptyEnv(env.serviceName, serviceName),
 		Enabled:      enabled,
 		Endpoint:     endpoint,
 		Headers:      env.tracesHeaders,

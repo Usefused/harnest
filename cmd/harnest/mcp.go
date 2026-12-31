@@ -257,7 +257,12 @@ func inspectSelectedMCPCatalog(ctx context.Context, client *goruntimemcp.Client,
 		}
 		return map[string]any{"resources": resources}, nil
 	case "resource-templates":
-		return map[string]any{"resourceTemplates": []any{}}, nil
+		templates, err := listOptionalMCPResourceTemplates(ctx, client)
+		// Propagate transport or protocol errors from resources/templates/list.
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"resourceTemplates": templates}, nil
 	case "prompts":
 		prompts, err := listOptionalMCPPrompts(ctx, client)
 		// Propagate transport or protocol errors from prompts/list.
@@ -467,6 +472,23 @@ func listOptionalMCPPrompts(ctx context.Context, client *goruntimemcp.Client) ([
 		return []goruntimemcp.Prompt{}, nil
 	}
 	return prompts, nil
+}
+
+// listOptionalMCPResourceTemplates calls resources/templates/list and treats JSON-RPC -32601 as an empty catalog.
+func listOptionalMCPResourceTemplates(ctx context.Context, client *goruntimemcp.Client) ([]goruntimemcp.ResourceTemplate, error) {
+	templates, err := client.ListResourceTemplates(ctx)
+	// Servers without resource-template support return JSON-RPC -32601; treat as zero templates during inspection.
+	if err != nil {
+		if isMCPMethodNotFound(err) {
+			return []goruntimemcp.ResourceTemplate{}, nil
+		}
+		return nil, err
+	}
+	// Normalize nil slice to empty slice for consistent JSON array marshaling.
+	if templates == nil {
+		return []goruntimemcp.ResourceTemplate{}, nil
+	}
+	return templates, nil
 }
 
 // isMCPMethodNotFound reports whether err represents a JSON-RPC 2.0 -32601 method-not-found error.

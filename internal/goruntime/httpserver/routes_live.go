@@ -536,6 +536,13 @@ func (s *Server) handleLiveClientToolResult(ctx context.Context, lc *liveConn, p
 		s.writeProtocolError(ctx, lc, rec, principal.UserID, errMsg)
 		return
 	}
+	// Enforce privateInput and declared client-tool outputSchema before resuming the live turn.
+	if pending, _ := s.lookupContinuation(ctx, contID); pending != nil {
+		if schemaErr := s.validateClientToolOutput(pending.Payload, raw["output"]); schemaErr != "" {
+			s.writeProtocolError(ctx, lc, rec, principal.UserID, schemaErr)
+			return
+		}
+	}
 	rec.mu.Lock()
 	rec.req.ContinuationID = contID
 	rec.req.Reason = suspendReasonClientTool

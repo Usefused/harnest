@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	features "harnest.dev/harnest/internal/nativefeatures"
@@ -80,6 +79,7 @@ type Config struct {
 	Telemetry              contract.TelemetryRecorder
 	Hooks                  contract.HookExecutor
 	MCPOAuth               MCPOAuthService
+	SessionMCPDialer       SessionMCPDialer
 	FeedbackConfig         *contract.FeedbackConfig
 	ProtectedStateKeys     []string
 	ProtectedStatePrefixes []string
@@ -118,6 +118,7 @@ type Server struct {
 	telemetry              contract.TelemetryRecorder
 	hooks                  contract.HookExecutor
 	mcpOAuth               MCPOAuthService
+	sessionMCPDialer       SessionMCPDialer
 	feedbackCfg            *contract.FeedbackConfig
 	protectedStateKeys     []string
 	protectedStatePrefixes []string
@@ -185,6 +186,7 @@ func New(cfg Config) (*Server, error) {
 		telemetry:              cfg.Telemetry,
 		hooks:                  cfg.Hooks,
 		mcpOAuth:               cfg.MCPOAuth,
+		sessionMCPDialer:       cfg.SessionMCPDialer,
 		feedbackCfg:            resolveStartupFeedbackConfig(cfg.FeedbackConfig, cfg.Hooks, cfg.Document.Metadata.Name),
 		protectedStateKeys:     append([]string(nil), cfg.ProtectedStateKeys...),
 		protectedStatePrefixes: append([]string(nil), cfg.ProtectedStatePrefixes...),
@@ -627,59 +629,14 @@ func stringifyInputValue(input any) string {
 	return string(raw)
 }
 
-// sessionPluginEntry retains validated plugin archive metadata uploaded on POST /sessions.
-type sessionPluginEntry struct {
-	Name    string
-	Files   []string
-	Archive []byte
-}
-
-// sessionPluginStore holds validated per-session plugin archives in memory until session deletion.
-type sessionPluginStore struct {
-	mu   sync.Mutex
-	byID map[string][]sessionPluginEntry
-}
-
-// newSessionPluginStore creates an empty per-session plugin archive store.
-func newSessionPluginStore() *sessionPluginStore {
-	return &sessionPluginStore{byID: map[string][]sessionPluginEntry{}}
-}
-
-// put saves validated plugin entries for sessionID.
-func (ps *sessionPluginStore) put(sessionID string, entries []sessionPluginEntry) {
-	// Skip empty plugin slices or missing session IDs.
-	if ps == nil || sessionID == "" || len(entries) == 0 {
-		return
-	}
-	ps.mu.Lock()
-	ps.byID[sessionID] = append([]sessionPluginEntry(nil), entries...)
-	ps.mu.Unlock()
-}
-
-// get returns a copy of stored plugin entries for sessionID, or nil when absent.
-func (ps *sessionPluginStore) get(sessionID string) []sessionPluginEntry {
-	// Skip lookup when store is nil or sessionID is empty.
-	if ps == nil || sessionID == "" {
+// Close releases per-session MCP plugin connections held in memory by the server.
+func (s *Server) Close() error {
+	// Skip shutdown when receiver is nil.
+	if s == nil {
 		return nil
 	}
-	ps.mu.Lock()
-	entries := ps.byID[sessionID]
-	ps.mu.Unlock()
-	if len(entries) == 0 {
-		return nil
-	}
-	return append([]sessionPluginEntry(nil), entries...)
-}
-
-// delete removes stored plugin archives for sessionID.
-func (ps *sessionPluginStore) delete(sessionID string) {
-	// Ignore blank session IDs.
-	if ps == nil || sessionID == "" {
-		return
-	}
-	ps.mu.Lock()
-	delete(ps.byID, sessionID)
-	ps.mu.Unlock()
+	s.sessionPlugins.closeAll()
+	return nil
 }
 
 // durabilitySessionCleaner is optionally implemented by DurabilityStores that can purge session statuses.

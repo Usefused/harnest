@@ -832,6 +832,7 @@ type MCPServerSpec struct {
 	Command               []string          `json:"command,omitempty" yaml:"command,omitempty"`
 	Cwd                   *string           `json:"cwd,omitempty" yaml:"cwd,omitempty"`
 	Env                   map[string]string `json:"env,omitempty" yaml:"env,omitempty"`
+	Headers               map[string]string `json:"headers,omitempty" yaml:"headers,omitempty"`
 	HeadersEnv            map[string]string `json:"headersEnv,omitempty" yaml:"headersEnv,omitempty"`
 	Prefix                *string           `json:"prefix,omitempty" yaml:"prefix,omitempty"`
 	AllowTools            []string          `json:"allowTools,omitempty" yaml:"allowTools,omitempty"`
@@ -849,6 +850,27 @@ type MCPServerSpec struct {
 	OpenAPISpec           *string           `json:"openApiSpec,omitempty" yaml:"openApiSpec,omitempty"`
 	MaxContentBytes       *int64            `json:"maxContentBytes,omitempty" yaml:"maxContentBytes,omitempty"`
 	OAuth                 *MCPOAuthSpec     `json:"oauth,omitempty" yaml:"oauth,omitempty"`
+}
+
+// MarshalJSON preserves explicit empty resourcesAllow/promptsAllow slices as [] while omitting nil slices.
+func (s MCPServerSpec) MarshalJSON() ([]byte, error) {
+	type alias MCPServerSpec
+	aux := struct {
+		alias
+		ResourcesAllow *[]string `json:"resourcesAllow,omitempty"`
+		PromptsAllow   *[]string `json:"promptsAllow,omitempty"`
+	}{alias: alias(s)}
+	// Keep non-nil empty resource allowlists in JSON so compiled IR never fails open to allow-all.
+	if s.ResourcesAllow != nil {
+		v := s.ResourcesAllow
+		aux.ResourcesAllow = &v
+	}
+	// Keep non-nil empty prompt allowlists in JSON so compiled IR never fails open to allow-all.
+	if s.PromptsAllow != nil {
+		v := s.PromptsAllow
+		aux.PromptsAllow = &v
+	}
+	return json.Marshal(aux)
 }
 
 // SkillSpec points to a progressive-disclosure skill markdown bundle.

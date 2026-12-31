@@ -215,6 +215,9 @@
         },
         "agentPrincipal": {
           "$ref": "#/$defs/agentPrincipal"
+        },
+        "protectedStatePrefixes": {
+          "$ref": "#/$defs/protectedStatePrefixes"
         }
       }
     },
@@ -225,7 +228,7 @@
     },
     "agui": {
       "oneOf": [{"type": "boolean"}, {"$ref": "#/$defs/environmentReference"}],
-      "default": true,
+      "default": false,
       "description": "Expose the AG-UI SSE transport at POST /agui."
     },
     "frameworkServer": {
@@ -235,7 +238,7 @@
     },
     "openapi": {
       "oneOf": [{"type": "boolean"}, {"$ref": "#/$defs/environmentReference"}],
-      "default": true,
+      "default": false,
       "description": "Expose Swagger, ReDoc, and JSON/YAML OpenAPI resources."
     },
     "live": {
@@ -252,6 +255,14 @@
       "enum": ["optional", "required"],
       "default": "optional",
       "description": "Require a principal for HTTP agent invocations. Custom AgentInvoker routes pass one explicitly; /responses, live, AG-UI and A2A use @lifecycle.http.agent_principal. Advanced ADK native routes remain available outside this grant policy."
+    },
+    "protectedStatePrefixes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Session state key prefixes that HTTP clients cannot write via POST /sessions or PATCH /sessions/{id}."
     }
   },
   "additionalProperties": false,
@@ -307,6 +318,9 @@
     },
     "agentPrincipal": {
       "$ref": "#/$defs/agentPrincipal"
+    },
+    "protectedStatePrefixes": {
+      "$ref": "#/$defs/protectedStatePrefixes"
     }
   }
 }

@@ -151,7 +151,17 @@ func startProcess(
 		return nil, fmt.Errorf("open agent-app stdout: %w", err)
 	}
 	stderr := hostops.NewTailBuffer(maxStderrCaptureBytes)
-	cmd.Stderr = stderr
+	b := &Bridge{
+		token:        token,
+		httpClient:   &http.Client{Timeout: defaultRPCRequestTimout},
+		streamClient: &http.Client{},
+		cmd:          cmd,
+		stdin:        stdinPipe,
+		stderr:       stderr,
+		callbacks:    callbacksFn,
+	}
+	// Tee agent-app stderr through UnitLogWriter so Go ctx.Log() lines export via OTLP /v1/logs with trace correlation.
+	cmd.Stderr = hostops.NewUnitLogWriter(stderr, callbacksFn, b.lookupCallContext)
 	// Surface missing binary or exec permission errors clearly.
 	if err := cmd.Start(); err != nil {
 		_ = stdinPipe.Close()
@@ -168,17 +178,39 @@ func startProcess(
 		_ = killAndWait(cmd, doneCh)
 		return nil, err
 	}
-	return &Bridge{
-		baseURL:      "http://" + addr,
-		token:        token,
-		httpClient:   &http.Client{Timeout: defaultRPCRequestTimout},
-		streamClient: &http.Client{},
-		cmd:          cmd,
-		stdin:        stdinPipe,
-		doneCh:       doneCh,
-		stderr:       stderr,
-		callbacks:    callbacksFn,
-	}, nil
+	b.baseURL = "http://" + addr
+	b.doneCh = doneCh
+	return b, nil
+}
+
+// lookupCallContext finds the active Go unit invocation context matching callID for OTLP trace/span log correlation.
+func (b *Bridge) lookupCallContext(callID string) context.Context {
+	var matched, fallback context.Context
+	count := 0
+	b.activeCalls.Range(func(_, val any) bool {
+		ac, ok := val.(activeCallback)
+		if !ok {
+			return true
+		}
+		count++
+		if fallback == nil {
+			fallback = ac.ctx
+		}
+		// Match exact call_id when multiple Go unit calls execute concurrently.
+		if callID != "" && ac.call.CallID == callID {
+			matched = ac.ctx
+			return false
+		}
+		return true
+	})
+	if matched != nil {
+		return matched
+	}
+	// Fall back to the sole in-flight context when only one Go unit call is active.
+	if count == 1 {
+		return fallback
+	}
+	return nil
 }
 
 // awaitHandshakeAddr reads the first stdout JSON line `{"addr": "127.0.0.1:<port>"}` and drains subsequent stdout asynchronously.

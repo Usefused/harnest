@@ -382,12 +382,22 @@ func (s *Server) runOrResumeA2ATurn(ctx context.Context, principal contract.Prin
 		}
 	}
 	pending := s.findPendingA2AWait(ctx, principal.UserID, taskID)
+	effectiveSessID := sessID
+	if pending != nil {
+		effectiveSessID = firstNonEmptyStr(pending.SessionID, sessID)
+	}
+	// Mount any per-session uploaded plugin skills and remote MCP tools for A2A turns on this session.
+	var pluginErr error
+	ctx, pluginErr = s.attachSessionPlugins(ctx, effectiveSessID)
+	if pluginErr != nil {
+		return contract.RunResult{}, pluginErr
+	}
 	// Resume the suspended continuation when the caller replied with its taskId.
 	if pending != nil {
 		payload := buildA2AResumePayload(inputText, inputData)
 		res, err := s.runnable.Resume(ctx, contract.ResumeRequest{
 			RunID:          pending.RunID,
-			SessionID:      firstNonEmptyStr(pending.SessionID, sessID),
+			SessionID:      effectiveSessID,
 			ContinuationID: pending.ContinuationID,
 			Reason:         pending.Reason,
 			State:          pending.State,
@@ -541,7 +551,13 @@ func (s *Server) streamA2ATask(w http.ResponseWriter, r *http.Request, principal
 	w.WriteHeader(http.StatusOK)
 
 	taskID := extractA2ATaskID(params)
-	sessID := extractA2ASessionID(params, taskID)
+	// Pin the minted taskID into a shallow copy of params so executeA2ASend emits the same task ID across all SSE frames.
+	streamParams := make(map[string]any, len(params)+1)
+	for k, v := range params {
+		streamParams[k] = v
+	}
+	streamParams["id"] = taskID
+	sessID := extractA2ASessionID(streamParams, taskID)
 	policy := s.entrypointOutputPolicy()
 	seq := 0
 	emit := func(ev contract.StreamEvent) {
@@ -551,7 +567,7 @@ func (s *Server) streamA2ATask(w http.ResponseWriter, r *http.Request, principal
 		}
 		writeA2ASSEFrame(w, flusher, rpcID, jsonRPC, frame)
 	}
-	task, rpcErr := s.executeA2ASend(r.Context(), w, r, principal, params, emit)
+	task, rpcErr := s.executeA2ASend(r.Context(), w, r, principal, streamParams, emit)
 	// Emit terminal error frame on failure.
 	if rpcErr != nil {
 		if jsonRPC {

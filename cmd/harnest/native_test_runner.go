@@ -23,6 +23,7 @@ import (
 	"harnest.dev/harnest/internal/goruntime"
 	"harnest.dev/harnest/internal/goruntime/evals"
 	"harnest.dev/harnest/internal/goruntime/llm"
+	"harnest.dev/harnest/internal/goruntime/pyunit"
 	"harnest.dev/harnest/internal/pythonhost"
 )
 
@@ -161,21 +162,62 @@ func isNodeTestFile(name string) bool {
 		strings.HasSuffix(name, ".test.ts")
 }
 
-// runPythonTestsInDir invokes unittest discovery when any test_*.py file exists under dir.
+// runPythonTestsInDir invokes unittest discovery using the resolved Harnest Python (HARNEST_PYTHON / .venv) and local SDK path.
 func runPythonTestsInDir(ctx context.Context, bundleDir, dir string, extraEnv []string, out, errOut io.Writer) error {
 	if !hasMatchingFiles(dir, func(name string) bool { return strings.HasPrefix(name, "test_") && strings.HasSuffix(name, ".py") }) {
 		return nil
 	}
-	python, err := pythonhost.Find()
+	// Prefer pyunit.ResolvePython so HARNEST_PYTHON and project .venv/bin/python match runtime execution.
+	python, err := pyunit.ResolvePython(agentir.PythonRuntimeSpec{Required: true, Packaging: "host"}, bundleDir)
 	if err != nil {
-		return fmt.Errorf("run Python unit tests: %w", err)
+		python, err = pythonhost.Find()
+		if err != nil {
+			return fmt.Errorf("run Python unit tests: %w", err)
+		}
 	}
 	cmd := exec.CommandContext(ctx, python, "-m", "unittest", "discover", "-s", dir, "-p", "test_*.py")
 	cmd.Dir = bundleDir
-	cmd.Env = append(os.Environ(), extraEnv...)
+	cmd.Env = withPythonTestPath(append(os.Environ(), extraEnv...), bundleDir)
 	cmd.Stdout = out
 	cmd.Stderr = errOut
 	return cmd.Run()
+}
+
+// withPythonTestPath prepends the synced .harnest/sdk/python and bundle root onto PYTHONPATH for Python unit tests.
+func withPythonTestPath(env []string, bundleDir string) []string {
+	var paths []string
+	sdkDir := filepath.Join(bundleDir, ".harnest", "sdk", "python")
+	// Include local synced SDK when present so tests can import harnest.sdk without global installation.
+	if info, err := os.Stat(sdkDir); err == nil && info.IsDir() {
+		paths = append(paths, sdkDir)
+	}
+	if strings.TrimSpace(bundleDir) != "" {
+		paths = append(paths, bundleDir)
+	}
+	if len(paths) == 0 {
+		return env
+	}
+	prefix := strings.Join(paths, string(os.PathListSeparator))
+	out := make([]string, 0, len(env)+1)
+	found := false
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "PYTHONPATH=") {
+			existing := strings.TrimPrefix(entry, "PYTHONPATH=")
+			if existing != "" {
+				out = append(out, "PYTHONPATH="+prefix+string(os.PathListSeparator)+existing)
+			} else {
+				out = append(out, "PYTHONPATH="+prefix)
+			}
+			found = true
+			continue
+		}
+		out = append(out, entry)
+	}
+	// Add PYTHONPATH when the caller environment did not already define it.
+	if !found {
+		out = append(out, "PYTHONPATH="+prefix)
+	}
+	return out
 }
 
 // collectMatchingFiles gathers sorted regular file paths matching pred inside dir.
@@ -373,26 +415,36 @@ func selectActiveEvalRunners(cfg *engine.AgentEvaluation, selected []string) []e
 	return out
 }
 
-// registerSelectedEvalJudges registers the selected rubric judges.
+// registerSelectedEvalJudges registers default and explicitly selected rubric judges from spec.evaluation.judges.
 func registerSelectedEvalJudges(registry *evals.MetricRegistry, doc *agentir.Document, cfg *engine.AgentEvaluation, selected map[string]string) []string {
-	if cfg == nil || len(selected) == 0 {
+	if cfg == nil || (len(cfg.Judges) == 0 && len(selected) == 0) {
 		return nil
 	}
-	names := make([]string, 0, len(selected))
-	for name := range selected {
+	effective := make(map[string]string, len(cfg.Judges)+len(selected))
+	// Start from each configured judge's default implementation before applying CLI --eval-judge overrides.
+	for name, judgeCfg := range cfg.Judges {
+		if def := strings.TrimSpace(judgeCfg.Default); def != "" {
+			effective[name] = def
+		}
+	}
+	for name, impl := range selected {
+		effective[name] = impl
+	}
+	names := make([]string, 0, len(effective))
+	for name := range effective {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 	var registered []string
 	for _, name := range names {
-		if registerOneEvalJudge(registry, doc, cfg, name, selected[name]) {
+		if registerOneEvalJudge(registry, doc, cfg, name, effective[name]) {
 			registered = append(registered, name)
 		}
 	}
 	return registered
 }
 
-// registerOneEvalJudge binds the rubric judge to its model.
+// registerOneEvalJudge binds the rubric judge to its model under the declared judge metric name.
 func registerOneEvalJudge(registry *evals.MetricRegistry, doc *agentir.Document, cfg *engine.AgentEvaluation, name, impl string) bool {
 	judgeCfg, ok := cfg.Judges[name]
 	if !ok {
@@ -403,7 +455,8 @@ func registerOneEvalJudge(registry *evals.MetricRegistry, doc *agentir.Document,
 		return false
 	}
 	client, modelCfg, ok := resolveEvalJudgeLLM(doc, factory)
-	return ok && registry.Register(name, evals.NewLLMRubricJudge(client, modelCfg)) == nil
+	// Stamp the metric with name so custom judges under spec.evaluation.judges.<name> match criteria.<name>.
+	return ok && registry.Register(name, evals.NewNamedLLMRubricJudge(name, client, modelCfg)) == nil
 }
 
 // resolveEvalJudgeLLM builds an llm.Client and ModelConfig when judge options or HARNEST_EVAL_JUDGE_MODEL select a configured model.
@@ -423,6 +476,46 @@ func resolveEvalJudgeLLM(doc *agentir.Document, factory engine.EvaluationFactory
 	return client, cfg, true
 }
 
+// evalJudgeProviderSpec builds an IR ModelSpec with canonical APIStyle and env defaults for a provider:model reference.
+func evalJudgeProviderSpec(provider, model string) agentir.ModelSpec {
+	p := strings.ToLower(strings.TrimSpace(provider))
+	strPtr := func(s string) *string { return &s }
+	// Map canonical provider families to wire API styles and standard API key / base URL environment variables.
+	switch p {
+	case "anthropic":
+		return agentir.ModelSpec{
+			Provider:   p,
+			Model:      model,
+			APIStyle:   llm.APIStyleAnthropicMessages,
+			APIKeyEnv:  strPtr("ANTHROPIC_API_KEY"),
+			BaseURLEnv: strPtr("ANTHROPIC_BASE_URL"),
+		}
+	case "gemini", "google":
+		return agentir.ModelSpec{
+			Provider:   "gemini",
+			Model:      model,
+			APIStyle:   llm.APIStyleGemini,
+			APIKeyEnv:  strPtr("GEMINI_API_KEY"),
+			BaseURLEnv: strPtr("GEMINI_BASE_URL"),
+		}
+	case "ollama":
+		return agentir.ModelSpec{
+			Provider:   p,
+			Model:      model,
+			APIStyle:   llm.APIStyleChatCompletions,
+			BaseURLEnv: strPtr("OLLAMA_BASE_URL"),
+		}
+	default:
+		return agentir.ModelSpec{
+			Provider:   p,
+			Model:      model,
+			APIStyle:   llm.APIStyleChatCompletions,
+			APIKeyEnv:  strPtr("OPENAI_API_KEY"),
+			BaseURLEnv: strPtr("OPENAI_BASE_URL"),
+		}
+	}
+}
+
 // lookupEvalJudgeModelConfig resolves modelRef against IR models or parses a "provider:model" string.
 func lookupEvalJudgeModelConfig(doc *agentir.Document, modelRef string) (llm.ModelConfig, bool) {
 	if doc != nil && doc.Models != nil {
@@ -434,7 +527,8 @@ func lookupEvalJudgeModelConfig(doc *agentir.Document, modelRef string) (llm.Mod
 	if !ok || strings.TrimSpace(provider) == "" || strings.TrimSpace(model) == "" {
 		return llm.ModelConfig{}, false
 	}
-	return llm.ModelConfig{Provider: strings.TrimSpace(provider), Model: strings.TrimSpace(model)}, true
+	// Resolve provider wire style and standard env vars so provider:model judge options execute against live endpoints.
+	return llm.ResolveModelConfig(evalJudgeProviderSpec(provider, strings.TrimSpace(model))), true
 }
 
 // hasJudgeModelCredentials reports whether cfg has an API key env/value or explicit baseURL suitable for live judging.

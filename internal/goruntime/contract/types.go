@@ -115,6 +115,26 @@ func (p AgentRuntimePrincipal) HasPermission(perm string) bool {
 	return false
 }
 
+// callerPrincipalContextKey is the unexported context key carrying the active caller Principal.
+type callerPrincipalContextKey struct{}
+
+// WithPrincipal returns a derived context carrying the active caller Principal for scoped host callbacks.
+func WithPrincipal(ctx context.Context, p Principal) context.Context {
+	return context.WithValue(ctx, callerPrincipalContextKey{}, p)
+}
+
+// PrincipalFromContext returns the active caller Principal stored on ctx, or an empty Principal when absent.
+func PrincipalFromContext(ctx context.Context) Principal {
+	// Return zero value safely when callers pass a nil context.
+	if ctx == nil {
+		return Principal{}
+	}
+	if p, ok := ctx.Value(callerPrincipalContextKey{}).(Principal); ok {
+		return p
+	}
+	return Principal{}
+}
+
 // agentPrincipalContextKey is the unexported context key carrying an active AgentRuntimePrincipal.
 type agentPrincipalContextKey struct{}
 
@@ -920,6 +940,11 @@ type CredentialRevoker interface {
 // ScopedCredentialCallbacks resolves opaque credentials with explicit OAuth/provider scopes.
 type ScopedCredentialCallbacks interface {
 	ResolveCredentialWithScopes(ctx context.Context, name string, scopes []string) (Credential, error)
+}
+
+// UnitLogCallbacks receives parsed structured unit log lines (ctx.Log / ctx.log) for OTLP log export.
+type UnitLogCallbacks interface {
+	RecordUnitLog(ctx context.Context, severity, body string, attrs map[string]any)
 }
 
 // DecisionCallbacks lets units ask the decision model questions about an input. Answers are keyed by question name.

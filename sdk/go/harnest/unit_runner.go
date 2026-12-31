@@ -373,13 +373,14 @@ func translateUnitEnvelope(env unitWireEnvelope, runID, callID string) BridgeToo
 	if env.Failed != nil {
 		return BridgeToolCallResult{IsErr: true, Error: env.Failed.Message}
 	}
-	// Map mid-call Ctx.RequestApproval onto SuspendInfo.
+	// Map mid-call Ctx.RequestApproval onto SuspendInfo, preserving callID as the resumption handle.
 	if env.Suspend != nil {
 		return BridgeToolCallResult{
 			Suspend: &SuspendInfo{
-				Reason:  nonEmptyText(env.Suspend.Reason, "approval"),
-				Message: env.Suspend.Message,
-				State:   decodeSuspendStateMap(env.Suspend.State),
+				Reason:         nonEmptyText(env.Suspend.Reason, "approval"),
+				Message:        env.Suspend.Message,
+				ContinuationID: callID,
+				State:          decodeSuspendStateMap(env.Suspend.State),
 			},
 		}
 	}

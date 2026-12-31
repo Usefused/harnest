@@ -42,8 +42,8 @@ func (a *application) prebuiltGoApp(bundle engine.Bundle) (string, error) {
 	if pack == nil {
 		return "", nil
 	}
-	// ADK and LangGraph apps use the original itself.
-	if bundle.Directory == pack.AgentDir() {
+	// ADK and LangGraph apps use the original itself; canonicalize paths so symlinked temp/cache roots match on macOS.
+	if evalSymlinksOrAbs(bundle.Directory) == evalSymlinksOrAbs(pack.AgentDir()) {
 		return pack.GoApp(), nil
 	}
 	// Only an agent made from a pack is loaded from a combined copy.

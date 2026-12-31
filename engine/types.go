@@ -51,8 +51,9 @@ type AgentServerSettings struct {
 	MaxConcurrentRequests any                      `yaml:"maxConcurrentRequests,omitempty" json:"maxConcurrentRequests,omitempty"`
 	HTTP                  *AgentHTTPSettings       `yaml:"http,omitempty" json:"http,omitempty"`
 	Limits                *AgentServerLimits       `yaml:"limits,omitempty" json:"limits,omitempty"`
-	Playground            *AgentPlaygroundSettings `yaml:"playground,omitempty" json:"playground,omitempty"`
-	TLS                   *ServerTLSSpec           `yaml:"tls,omitempty" json:"tls,omitempty"`
+	Playground             *AgentPlaygroundSettings `yaml:"playground,omitempty" json:"playground,omitempty"`
+	TLS                    *ServerTLSSpec           `yaml:"tls,omitempty" json:"tls,omitempty"`
+	ProtectedStatePrefixes []string                 `yaml:"protectedStatePrefixes,omitempty" json:"protectedStatePrefixes,omitempty"`
 }
 
 // ServerTLSSpec carries optional server TLS certificate, key, and mTLS settings.

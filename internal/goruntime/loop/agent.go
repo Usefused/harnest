@@ -93,7 +93,7 @@ func (a *Agent) newTurnState(ctx context.Context, req contract.RunRequest, initi
 	if err != nil {
 		return nil, err
 	}
-	bindings := a.cfg.resolveTools(ctx, req.Principal)
+	bindings := mergeSessionToolBindings(ctx, a.cfg.resolveTools(ctx, req.Principal))
 	st := &turnState{
 		runID:        req.RunID,
 		sessionID:    req.SessionID,
@@ -113,7 +113,7 @@ func (a *Agent) newTurnState(ctx context.Context, req contract.RunRequest, initi
 		loadedSkills: make(map[string]struct{}),
 		doom:         doomTracker{threshold: effectiveDoomThreshold(a.cfg.Agent)},
 		baseInstr:    baseInstr,
-		tools:        buildActiveToolsFromBindings(a.cfg, bindings, req.Tools),
+		tools:        buildActiveToolsFromBindings(ctx, a.cfg, bindings, req.Tools),
 		toolBindings: bindings,
 		extraTools:   append([]contract.ToolSchema(nil), req.Tools...),
 	}
@@ -995,6 +995,7 @@ func (a *Agent) restoreTurnState(ctx context.Context, cp checkpointState, req co
 	sessionID := firstNonEmpty(req.SessionID, cp.SessionID)
 	tokenState := contract.NewTokenBudgetState()
 	tokenState.SetCalls(a.cfg.Agent.Name, cp.ModelCalls)
+	resumeBindings := mergeSessionToolBindings(ctx, a.cfg.resolveTools(ctx, req.Principal))
 	st := &turnState{
 		resumed:     true,
 		runID:       firstNonEmpty(req.RunID, cp.RunID),
@@ -1023,8 +1024,8 @@ func (a *Agent) restoreTurnState(ctx context.Context, cp checkpointState, req co
 			nudged:    cp.Nudged,
 		},
 		baseInstr:    baseInstr,
-		tools:        buildActiveToolsFromBindings(a.cfg, a.cfg.resolveTools(ctx, req.Principal), extraTools),
-		toolBindings: a.cfg.resolveTools(ctx, req.Principal),
+		tools:        buildActiveToolsFromBindings(ctx, a.cfg, resumeBindings, extraTools),
+		toolBindings: resumeBindings,
 		extraTools:   append([]contract.ToolSchema(nil), extraTools...),
 	}
 	st.emit = wrapEventEmitter(ctx, a.cfg, st, emit)
@@ -1169,7 +1170,7 @@ func isResumingClientTool(persistedReason string, binding ToolBinding) bool {
 	return isClientToolBinding(binding)
 }
 
-// resumeClientToolOutcome maps client-submitted tool output into a toolOutcome, redacting PrivateInput payloads.
+// resumeClientToolOutcome maps client-submitted tool output into a toolOutcome, validating OutputSchema and redacting PrivateInput payloads.
 func resumeClientToolOutcome(tc llm.ToolCall, binding ToolBinding, payload map[string]any) toolOutcome {
 	isErr, _ := payload["is_error"].(bool)
 	errText, _ := payload["error"].(string)
@@ -1177,6 +1178,13 @@ func resumeClientToolOutcome(tc llm.ToolCall, binding ToolBinding, payload map[s
 		Output: payload["output"],
 		IsErr:  isErr,
 		Error:  errText,
+	}
+	// Validate non-error client tool outputs against ToolBinding.OutputSchema matching server tools.
+	if !res.IsErr {
+		if schemaErr := validateToolOutputSchema(binding.OutputSchema, res.Output); schemaErr != nil {
+			res = contract.ToolCallResult{IsErr: true, Error: schemaErr.Error()}
+			return toolOutcome{Call: tc, Result: sanitizePrivateInputResult(binding, res), Err: schemaErr.Error()}
+		}
 	}
 	return toolOutcome{
 		Call:   tc,

@@ -59,6 +59,27 @@ def _registers_feature(tree: ast.Module) -> bool:
     )
 
 
+def _extract_module_constants(tree: ast.Module) -> dict[str, Any]:
+    """Collect statically evaluable top-level literal assignments for decorator keyword lookup."""
+    constants: dict[str, Any] = {}
+    for stmt in tree.body:
+        # Handle plain assignments like ORDER_SCHEMA = {...}.
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+            try:
+                constants[stmt.targets[0].id] = ast.literal_eval(stmt.value)
+            except Exception:
+                # Ignore dynamic expressions that cannot be safely evaluated statically.
+                continue
+        # Handle type-annotated assignments like ORDER_SCHEMA: dict[str, Any] = {...}.
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
+            try:
+                constants[stmt.target.id] = ast.literal_eval(stmt.value)
+            except Exception:
+                # Ignore dynamic annotated expressions during static inspection.
+                continue
+    return constants
+
+
 def _extract_decorated_units(
     tree: ast.Module,
     stem: str,
@@ -66,6 +87,7 @@ def _extract_decorated_units(
     default_kind: str,
 ) -> list[dict[str, Any]]:
     """Collect functions decorated with @tool, @task, @cron, or @hook."""
+    constants = _extract_module_constants(tree)
     found: list[dict[str, Any]] = []
     for node in tree.body:
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -74,7 +96,7 @@ def _extract_decorated_units(
         kind = _decorator_kind(decorators)
         if kind is None:
             continue
-        found.append(_build_descriptor(node, stem, rel_file, kind or default_kind, decorators))
+        found.append(_build_descriptor(node, stem, rel_file, kind or default_kind, decorators, constants))
     return found
 
 
@@ -85,13 +107,14 @@ def _extract_fallback_units(
     default_kind: str,
 ) -> list[dict[str, Any]]:
     """Collect top-level public functions when a unit file uses no SDK decorators."""
+    constants = _extract_module_constants(tree)
     found: list[dict[str, Any]] = []
     for node in tree.body:
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         if node.name.startswith("_"):
             continue
-        found.append(_build_descriptor(node, stem, rel_file, default_kind, _decorator_names(node)))
+        found.append(_build_descriptor(node, stem, rel_file, default_kind, _decorator_names(node), constants))
     return found
 
 
@@ -101,9 +124,10 @@ def _build_descriptor(
     rel_file: str,
     kind: str,
     decorators: list[str],
+    constants: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble one unit descriptor dictionary from an AST function node."""
-    meta = _extract_decorator_kwargs(node)
+    meta = _extract_decorator_kwargs(node, constants or {})
     default_name = stem if node.name in {"run", "main", "handler"} else node.name
     unit_name = str(meta.get("name") or default_name)
     doc = (ast.get_docstring(node) or "").strip()
@@ -152,25 +176,33 @@ def _expr_name(node: ast.expr) -> str:
     return ""
 
 
-def _extract_decorator_kwargs(node: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, Any]:
-    """Safely evaluate literal keyword arguments on a unit decorator call."""
+def _extract_decorator_kwargs(
+    node: ast.FunctionDef | ast.AsyncFunctionDef,
+    constants: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Safely evaluate literal or module-constant keyword arguments on a unit decorator call."""
     for dec in node.decorator_list:
         if not isinstance(dec, ast.Call):
             continue
         if _expr_name(dec.func).rsplit(".", 1)[-1] not in _DECORATOR_KINDS:
             continue
-        return _eval_call_keywords(dec)
+        return _eval_call_keywords(dec, constants or {})
     return {}
 
 
-def _eval_call_keywords(call: ast.Call) -> dict[str, Any]:
-    """Extract constant or dict-literal keyword values from an AST call node."""
+def _eval_call_keywords(call: ast.Call, constants: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Extract constant, literal, or module-constant keyword values from an AST call node."""
+    lookup = constants or {}
     meta: dict[str, Any] = {}
     for kw in call.keywords:
         if kw.arg is None:
             continue
         if kw.arg == "on_resume":
             meta["on_resume"] = True
+            continue
+        # Resolve references to top-level literal constants such as output_schema=ORDER_SCHEMA.
+        if isinstance(kw.value, ast.Name) and kw.value.id in lookup:
+            meta[kw.arg] = lookup[kw.value.id]
             continue
         try:
             meta[kw.arg] = ast.literal_eval(kw.value)
@@ -219,7 +251,11 @@ def _extract_options(kind: str, meta: dict[str, Any]) -> dict[str, Any]:
 def _infer_input_schema(node: ast.FunctionDef | ast.AsyncFunctionDef) -> dict[str, Any]:
     """Infer a minimal JSON Schema object from function parameter names, annotations, and defaults."""
     params = list(node.args.posonlyargs) + list(node.args.args)
-    if params and params[0].arg in {"ctx", "context"}:
+    # Strip leading UnitContext parameters by name or type annotation to match runtime loader.py.
+    if params and (
+        params[0].arg in {"ctx", "context"}
+        or _expr_name(params[0].annotation) in {"UnitContext", "harnest.sdk.UnitContext"}
+    ):
         params = params[1:]
     defaults_offset = len(params) - len(node.args.defaults)
     properties: dict[str, Any] = {}

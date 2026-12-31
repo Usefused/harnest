@@ -266,6 +266,7 @@ func assignTimeoutField(cfg *nativeServeFlags, val string) error {
 
 type nativeServerFile struct {
 	Server                      *nativeServerSettings   `yaml:"server" json:"server"`
+	Spec                        *nativeServerSettings   `yaml:"spec" json:"spec"`
 	HTTP                        *nativeHTTPSettings     `yaml:"http" json:"http"`
 	Limits                      *nativeServerLimits     `yaml:"limits" json:"limits"`
 	TLS                         *agentir.TLSRuntimeSpec `yaml:"tls" json:"tls"`
@@ -299,6 +300,73 @@ type nativeServerLimits struct {
 	MaxRequestBytes int64 `yaml:"maxRequestBytes" json:"maxRequestBytes"`
 }
 
+// pureEnvRefName extracts VAR when s is strictly a single ${VAR} environment reference.
+func pureEnvRefName(s string) (string, bool) {
+	// Require exact ${...} delimiters so partial paths like "/certs/${ENV}/tls.crt" stay strings.
+	if len(s) < 4 || !strings.HasPrefix(s, "${") || !strings.HasSuffix(s, "}") {
+		return "", false
+	}
+	name := s[2 : len(s)-1]
+	for i := 0; i < len(name); i++ {
+		ch := name[i]
+		isAlpha := (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch == '_'
+		isDigit := ch >= '0' && ch <= '9'
+		// Enforce standard POSIX identifier rules matching schemas/server.schema.json environmentReference.
+		if (i == 0 && !isAlpha) || (i > 0 && !isAlpha && !isDigit) {
+			return "", false
+		}
+	}
+	return name, true
+}
+
+// expandServerYAMLNode resolves ${VAR} placeholders inside a parsed YAML tree so quoted "${PORT}" decodes into typed fields.
+func expandServerYAMLNode(node *yaml.Node) {
+	if node == nil {
+		return
+	}
+	// Expand scalar leaves while re-typing standalone ${VAR} references for int/bool/float targets.
+	if node.Kind == yaml.ScalarNode {
+		if envName, isPure := pureEnvRefName(node.Value); isPure {
+			if val, ok := os.LookupEnv(envName); ok {
+				node.Value = val
+				node.Style = 0
+				node.Tag = ""
+			} else {
+				node.Value = ""
+				node.Style = 0
+				node.Tag = "!!null"
+			}
+			return
+		}
+		if strings.Contains(node.Value, "$") {
+			node.Value = os.Expand(node.Value, func(key string) string {
+				if val, ok := os.LookupEnv(key); ok {
+					return val
+				}
+				return ""
+			})
+		}
+		return
+	}
+	for _, child := range node.Content {
+		expandServerYAMLNode(child)
+	}
+}
+
+// parseNativeServerConfigYAML parses server.yaml and expands both unquoted and quoted ${VAR} references cleanly.
+func parseNativeServerConfigYAML(data []byte, out *nativeServerFile) error {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return err
+	}
+	// Skip decoding when the config file is empty or comment-only.
+	if doc.Kind == 0 || len(doc.Content) == 0 {
+		return nil
+	}
+	expandServerYAMLNode(&doc)
+	return doc.Decode(out)
+}
+
 // mergeNativeServerConfig layers --server-config defaults underneath explicit CLI serve flags.
 func mergeNativeServerConfig(cfg *nativeServeFlags, serverConfigPath string) error {
 	// Skip file loading when the operator did not supply --server-config.
@@ -310,7 +378,7 @@ func mergeNativeServerConfig(cfg *nativeServeFlags, serverConfigPath string) err
 		return fmt.Errorf("read --server-config %s: %w", serverConfigPath, err)
 	}
 	var parsed nativeServerFile
-	if err := yaml.Unmarshal(data, &parsed); err != nil {
+	if err := parseNativeServerConfigYAML(data, &parsed); err != nil {
 		return fmt.Errorf("parse --server-config %s: %w", serverConfigPath, err)
 	}
 	httpCfg, limitsCfg, tlsCfg := selectServerSections(parsed)
@@ -327,14 +395,17 @@ func mergeNativeServerConfig(cfg *nativeServeFlags, serverConfigPath string) err
 	return nil
 }
 
-// selectProtectedStatePrefixes reads camelCase or snake_case prefixes from nested server or top-level YAML.
+// selectProtectedStatePrefixes reads camelCase or snake_case prefixes from nested server, spec, or top-level YAML.
 func selectProtectedStatePrefixes(parsed nativeServerFile) []string {
-	if parsed.Server != nil {
-		if len(parsed.Server.ProtectedStatePrefixes) > 0 {
-			return append([]string(nil), parsed.Server.ProtectedStatePrefixes...)
+	for _, block := range []*nativeServerSettings{parsed.Server, parsed.Spec} {
+		if block == nil {
+			continue
 		}
-		if len(parsed.Server.ProtectedStatePrefixesSnake) > 0 {
-			return append([]string(nil), parsed.Server.ProtectedStatePrefixesSnake...)
+		if len(block.ProtectedStatePrefixes) > 0 {
+			return append([]string(nil), block.ProtectedStatePrefixes...)
+		}
+		if len(block.ProtectedStatePrefixesSnake) > 0 {
+			return append([]string(nil), block.ProtectedStatePrefixesSnake...)
 		}
 	}
 	if len(parsed.ProtectedStatePrefixes) > 0 {
@@ -346,10 +417,13 @@ func selectProtectedStatePrefixes(parsed nativeServerFile) []string {
 	return nil
 }
 
-// selectServerSections supports both nested server: blocks and top-level http:/limits:/tls: files.
+// selectServerSections supports nested server:, spec:, and top-level http:/limits:/tls: files.
 func selectServerSections(parsed nativeServerFile) (*nativeHTTPSettings, *nativeServerLimits, *agentir.TLSRuntimeSpec) {
 	if parsed.Server != nil {
 		return mergeTopLevelHTTP(parsed.Server), parsed.Server.Limits, parsed.Server.TLS
+	}
+	if parsed.Spec != nil {
+		return mergeTopLevelHTTP(parsed.Spec), parsed.Spec.Limits, parsed.Spec.TLS
 	}
 	return parsed.HTTP, parsed.Limits, parsed.TLS
 }

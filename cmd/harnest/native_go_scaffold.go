@@ -295,6 +295,8 @@ func createNativeStarterScaffoldWithLanguage(directory, name, lang string, profi
 	case "ts":
 		files["agent.ts"] = renderNativeStarterAgentTS(name)
 		files["package.json"] = renderNativeStarterPackageJSON(name)
+		// Emit tsconfig.json immediately so strict TS type-checking covers agent.ts and folder units out of the box.
+		files["tsconfig.json"] = renderNativeStarterTSConfigJSON()
 	}
 	// Populate profile-selected folder guides and default lifecycle files outside --minimal mode.
 	if includeLifecycle {
@@ -351,7 +353,7 @@ export default agent({
 `, name)
 }
 
-// renderNativeStarterPackageJSON emits a minimal ESM package.json resolving @harnest/sdk offline.
+// renderNativeStarterPackageJSON emits a minimal ESM package.json resolving @harnest/sdk offline and installing esbuild for bundling.
 func renderNativeStarterPackageJSON(name string) string {
 	return fmt.Sprintf(`{
   "name": %q,
@@ -359,9 +361,29 @@ func renderNativeStarterPackageJSON(name string) string {
   "type": "module",
   "dependencies": {
     "@harnest/sdk": "file:.harnest/sdk/node"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "esbuild": "^0.25.0"
   }
 }
 `, name)
+}
+
+// renderNativeStarterTSConfigJSON returns a strict TypeScript configuration matching add/tsconfig.json.tmpl.
+func renderNativeStarterTSConfigJSON() string {
+	return `{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true
+  },
+  "include": ["agent.ts", "tools", "tasks", "cron", "lifecycle", "lib"]
+}
+`
 }
 
 // addNativeFolderGuidesForLanguage populates folder guides for dirs and optional --example starter assets.

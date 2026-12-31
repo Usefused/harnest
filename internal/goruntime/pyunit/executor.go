@@ -426,11 +426,6 @@ func (e *Executor) spawnWorker() (*workerProcess, error) {
 		return nil, fmt.Errorf("open python worker stdout: %w", err)
 	}
 	stderrBuf := hostops.NewTailBuffer(maxStderrBytes)
-	cmd.Stderr = stderrBuf
-
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("start python worker (%s): %w", e.pythonBin, err)
-	}
 	w := &workerProcess{
 		cmd:     cmd,
 		stdin:   stdin,
@@ -438,8 +433,35 @@ func (e *Executor) spawnWorker() (*workerProcess, error) {
 		done:    make(chan struct{}),
 		stderr:  stderrBuf,
 	}
+	// Tee worker stderr into UnitLogWriter so ctx.log() lines export to OTLP /v1/logs with trace correlation.
+	cmd.Stderr = hostops.NewUnitLogWriter(stderrBuf, func() contract.HarnessCallbacks { return e.cfg.Callbacks }, w.lookupCallContext)
+
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start python worker (%s): %w", e.pythonBin, err)
+	}
 	go e.readWorkerLoop(w, stdout)
 	return w, nil
+}
+
+// lookupCallContext returns the active invocation context matching callID for OTLP trace/span log correlation.
+func (w *workerProcess) lookupCallContext(callID string) context.Context {
+	w.pendMu.Lock()
+	defer w.pendMu.Unlock()
+	var fallback context.Context
+	for _, p := range w.pending {
+		// Prefer exact call_id match when multiple Python tool calls run concurrently on one worker.
+		if callID != "" && p.call.CallID == callID {
+			return p.ctx
+		}
+		if fallback == nil {
+			fallback = p.ctx
+		}
+	}
+	// Fall back to the sole in-flight context only when a single call is active.
+	if len(w.pending) == 1 {
+		return fallback
+	}
+	return nil
 }
 
 // workerArgs constructs the CLI arguments for `python -m harnest.sdk`.

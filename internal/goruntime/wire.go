@@ -482,6 +482,43 @@ func (w *wiredCallbacks) GetCredential(ctx context.Context, name string, princip
 	return resolveRuntimeCredential(ctx, rt, name, principal)
 }
 
+// ResolveCredentialWithScopes satisfies contract.ScopedCredentialCallbacks so explicit OAuth/provider scopes reach lifecycle.credentials.
+func (w *wiredCallbacks) ResolveCredentialWithScopes(ctx context.Context, name string, scopes []string) (contract.Credential, error) {
+	if scopedCustom, ok := w.custom.(contract.ScopedCredentialCallbacks); ok {
+		return scopedCustom.ResolveCredentialWithScopes(ctx, name, scopes)
+	}
+	rt, err := w.runtime()
+	if err != nil {
+		return contract.Credential{}, err
+	}
+	// Preserve any inline "audience|scopes" notation when explicit scopes slice is empty.
+	audience, parsedScopes := parseCredentialLookup(name)
+	effectiveScopes := scopes
+	if len(effectiveScopes) == 0 {
+		effectiveScopes = parsedScopes
+	}
+	tok, err := resolveRuntimeCredentialWithScopes(ctx, rt, name, audience, effectiveScopes, contract.PrincipalFromContext(ctx))
+	if err != nil {
+		return contract.Credential{}, err
+	}
+	return contract.NewCredential(tok), nil
+}
+
+// RecordUnitLog satisfies contract.UnitLogCallbacks so worker ctx.Log/ctx.log lines export through Telemetry.RecordLog.
+func (w *wiredCallbacks) RecordUnitLog(ctx context.Context, severity, body string, attrs map[string]any) {
+	// Delegate to custom host callbacks first when an embedding host intercepts unit logs.
+	if logCustom, ok := w.custom.(contract.UnitLogCallbacks); ok {
+		logCustom.RecordUnitLog(ctx, severity, body, attrs)
+		return
+	}
+	rt, err := w.runtime()
+	// Skip silently when runtime or telemetry recorder is unavailable.
+	if err != nil || rt == nil || rt.Telemetry == nil {
+		return
+	}
+	rt.Telemetry.RecordLog(ctx, severity, body, attrs)
+}
+
 // RunSandbox executes code inside a declared sandbox profile, enforcing per-agent non-inheriting grants when agent context is set.
 func (w *wiredCallbacks) RunSandbox(ctx context.Context, req contract.SandboxRunRequest) (contract.SandboxRunResult, error) {
 	if w.custom != nil {

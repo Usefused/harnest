@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -812,11 +813,14 @@ func (s *Server) streamAGUIEventsExt(w http.ResponseWriter, r *http.Request, pri
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
 
+	// Snapshot prior public session state before executeTurn mutates in-memory store records in place.
+	priorState := clonePublicStateMap(prior)
+	s.beginResponse(r.Context(), principal.UserID, req)
 	s.traces.start(req.RunID, req.SessionID, principal.UserID, "agui", req.Input)
 	emitter := newAGUIEmitter(w, flusher)
 	emitter.send(map[string]any{"type": "RUN_STARTED", "threadId": req.SessionID, "runId": req.RunID})
-	// Emit initial STATE_SNAPSHOT when caller supplied non-empty thread state.
-	if len(req.State) > 0 {
+	// Emit initial STATE_SNAPSHOT only for caller-supplied thread state on fresh runs (never internal resume checkpoints).
+	if req.ContinuationID == "" && len(req.State) > 0 {
 		emitter.send(map[string]any{"type": "STATE_SNAPSHOT", "snapshot": req.State})
 	}
 
@@ -840,16 +844,17 @@ func (s *Server) streamAGUIEventsExt(w http.ResponseWriter, r *http.Request, pri
 			emitter.handleEvent(ev)
 		})
 	}
-	s.finishAGUIStream(r.Context(), emitter, principal, req, res, err, prior)
+	s.finishAGUIStream(r.Context(), emitter, principal, req, res, err, prior, priorState)
 }
 
 // finishAGUIStream closes open assistant messages, handles failures/suspensions, and emits RUN_FINISHED.
-func (s *Server) finishAGUIStream(ctx context.Context, emitter *aguiEmitter, principal contract.Principal, req parsedResponseReq, res contract.RunResult, err error, prior *contract.SessionRecord) {
+func (s *Server) finishAGUIStream(ctx context.Context, emitter *aguiEmitter, principal contract.Principal, req parsedResponseReq, res contract.RunResult, err error, prior *contract.SessionRecord, priorState map[string]any) {
 	emitter.mu.Lock()
 	defer emitter.mu.Unlock()
 	emitter.closeMsgLocked()
 	// Emit RUN_ERROR when an on_deny=end_run approval denial terminates the run.
 	if err == nil && isDeniedRunResult(res) {
+		s.recordResponse(ctx, req.RunID, principal.UserID, req.SessionID, "failed", map[string]any{"id": req.RunID, "sessionId": req.SessionID, "status": "failed"}, "approval was denied")
 		s.traces.finish(req.RunID, "denied", "", "approval was denied")
 		writeAGUIEvent(emitter.w, emitter.flusher, map[string]any{"type": "RUN_ERROR", "message": "approval was denied"})
 		return
@@ -861,20 +866,34 @@ func (s *Server) finishAGUIStream(ctx context.Context, emitter *aguiEmitter, pri
 		if err != nil {
 			errMsg = err.Error()
 		}
+		s.recordResponse(ctx, req.RunID, principal.UserID, req.SessionID, "failed", map[string]any{"id": req.RunID, "sessionId": req.SessionID, "status": "failed"}, errMsg)
 		s.traces.finish(req.RunID, "failed", nil, errMsg)
 		writeAGUIEvent(emitter.w, emitter.flusher, map[string]any{"type": "RUN_ERROR", "message": errMsg})
 		return
 	}
 	s.finalizeResponseTurn(ctx, principal, req, res, prior)
+	// Emit STATE_DELTA for public session state written via ctx.Session().Set/Update or res.StateDelta.
+	if delta := s.computeAGUIStateDelta(ctx, req.SessionID, priorState, res.StateDelta); len(delta) > 0 {
+		emitAGUIStateDelta(emitter.w, emitter.flusher, delta)
+	}
 	finished := map[string]any{"type": "RUN_FINISHED", "threadId": req.SessionID, "runId": req.RunID}
 	// Register continuation and emit suspend metadata before concluding an interrupted AG-UI run.
 	if res.Status == contract.StatusSuspended && res.Suspend != nil {
 		interrupt := s.emitAGUISuspendLocked(ctx, emitter, req.RunID, req.SessionID, principal.UserID, res.Suspend)
-		finished["outcome"] = map[string]any{"type": "interrupt", "interrupts": []map[string]any{interrupt}}
+		statusVal := "requires_action"
 		// Report explicit in_progress result for external_wait pauses per AG-UI parity contract.
 		if res.Suspend.Reason == "external_wait" {
 			finished["result"] = map[string]any{"status": "in_progress"}
+			statusVal = "in_progress"
 		}
+		s.recordResponse(ctx, req.RunID, principal.UserID, req.SessionID, statusVal, map[string]any{
+			"id":             req.RunID,
+			"sessionId":      req.SessionID,
+			"status":         statusVal,
+			"outputText":     res.Text,
+			"requiredAction": interrupt["metadata"],
+		}, "")
+		finished["outcome"] = map[string]any{"type": "interrupt", "interrupts": []map[string]any{interrupt}}
 		s.traces.finish(req.RunID, "requires_action", res.Text, "")
 		writeAGUIEvent(emitter.w, emitter.flusher, finished)
 		return
@@ -883,14 +902,62 @@ func (s *Server) finishAGUIStream(ctx context.Context, emitter *aguiEmitter, pri
 	if res.Output != nil {
 		finished["result"] = res.Output
 	}
+	s.recordResponse(ctx, req.RunID, principal.UserID, req.SessionID, "completed", map[string]any{
+		"id":         req.RunID,
+		"sessionId":  req.SessionID,
+		"status":     "completed",
+		"outputText": res.Text,
+		"output":     res.Output,
+	}, "")
 	s.traces.finish(req.RunID, "completed", res.Text, "")
 	writeAGUIEvent(emitter.w, emitter.flusher, finished)
+}
+
+// clonePublicStateMap snapshots non-reserved public session state entries prior to turn execution.
+func clonePublicStateMap(rec *contract.SessionRecord) map[string]any {
+	if rec == nil || len(rec.State) == 0 {
+		return nil
+	}
+	cp := make(map[string]any, len(rec.State))
+	for k, v := range rec.State {
+		if !strings.HasPrefix(k, "_harnest") {
+			cp[k] = v
+		}
+	}
+	return cp
+}
+
+// computeAGUIStateDelta diffs current public session state against priorState and merges explicit RunResult.StateDelta.
+func (s *Server) computeAGUIStateDelta(ctx context.Context, sessionID string, priorState map[string]any, resDelta map[string]any) map[string]any {
+	delta := make(map[string]any)
+	// Include explicit StateDelta keys returned directly by the runnable.
+	for k, v := range resDelta {
+		if !strings.HasPrefix(k, "_harnest") {
+			delta[k] = v
+		}
+	}
+	// Diff persisted public session state so tool-side ctx.Session().Set/Update emits AG-UI STATE_DELTA frames.
+	if s.store != nil && sessionID != "" {
+		if cur, err := s.store.GetSession(ctx, sessionID); err == nil && cur != nil {
+			for k, v := range cur.State {
+				if strings.HasPrefix(k, "_harnest") {
+					continue
+				}
+				oldVal, existed := priorState[k]
+				if !existed || !reflect.DeepEqual(oldVal, v) {
+					delta[k] = v
+				}
+			}
+		}
+	}
+	return delta
 }
 
 // emitAGUISuspendLocked persists the WaitRecord, writes CUSTOM suspend frames, and returns an AG-UI interrupt descriptor with expiresAt.
 func (s *Server) emitAGUISuspendLocked(ctx context.Context, emitter *aguiEmitter, runID, threadID, userID string, sus *contract.SuspendInfo) map[string]any {
 	action := s.persistSuspendAction(ctx, runID, threadID, userID, sus)
 	value := map[string]any{
+		"responseId":     runID,
 		"continuationId": sus.ContinuationID,
 		"reason":         sus.Reason,
 		"message":        sus.Message,

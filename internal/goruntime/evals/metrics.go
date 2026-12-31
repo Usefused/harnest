@@ -464,6 +464,16 @@ func tokenRecall(criterion string, actCounts map[string]int) float64 {
 
 // NewLLMRubricJudge returns a MetricFunc that prompts an LLM client to grade each RubricItem as JSON pass/fail.
 func NewLLMRubricJudge(client llm.Client, model llm.ModelConfig) MetricFunc {
+	return NewNamedLLMRubricJudge(MetricResponseRubric, client, model)
+}
+
+// NewNamedLLMRubricJudge returns an LLM rubric MetricFunc stamped with metricName so custom judge keys match criteria thresholds.
+func NewNamedLLMRubricJudge(metricName string, client llm.Client, model llm.ModelConfig) MetricFunc {
+	resolvedName := strings.TrimSpace(metricName)
+	// Fall back to the canonical response_rubric_score metric name when no custom name was supplied.
+	if resolvedName == "" {
+		resolvedName = MetricResponseRubric
+	}
 	return func(ctx context.Context, mc MetricContext) (MetricScore, error) {
 		// Fail closed when no LLM client was supplied for the rubric judge.
 		if client == nil {
@@ -472,7 +482,7 @@ func NewLLMRubricJudge(client llm.Client, model llm.ModelConfig) MetricFunc {
 		// Skip rubric scoring cleanly when no rubric criteria are declared.
 		if len(mc.Rubrics) == 0 {
 			return MetricScore{
-				MetricName: MetricResponseRubric,
+				MetricName: resolvedName,
 				EvalStatus: MetricNotEvaluated,
 				Details:    map[string]any{"reason": "no rubrics provided"},
 			}, nil
@@ -486,7 +496,12 @@ func NewLLMRubricJudge(client llm.Client, model llm.ModelConfig) MetricFunc {
 		if err != nil {
 			return MetricScore{}, fmt.Errorf("llm rubric judge failed: %w", err)
 		}
-		return scoreLLMRubricOutput(res.Text, mc.Rubrics)
+		score, err := scoreLLMRubricOutput(res.Text, mc.Rubrics)
+		if err != nil {
+			return MetricScore{}, err
+		}
+		score.MetricName = resolvedName
+		return score, nil
 	}
 }
 

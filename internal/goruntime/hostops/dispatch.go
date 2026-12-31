@@ -9,6 +9,7 @@ import (
 
 	"harnest.dev/harnest/internal/goruntime/assets"
 	"harnest.dev/harnest/internal/goruntime/contract"
+	"harnest.dev/harnest/internal/goruntime/sandbox"
 )
 
 // Dispatch routes a reverse host operation to contract.HarnessCallbacks with allowlist and session-isolation enforcement.
@@ -209,6 +210,10 @@ func dispatchSandboxRunOp(
 		SessionID:      active.SessionID,
 		CallID:         active.CallID,
 	})
+	// Surface missing per-agent sandbox grants as HostError(kind="denied") instead of generic "error".
+	if errors.Is(err, sandbox.ErrSandboxAccessDenied) {
+		return nil, "denied", err.Error()
+	}
 	return okOrErr(res, err)
 }
 
@@ -437,7 +442,8 @@ func dispatchCredentialGetOp(
 	// Prefer ScopedCredentialCallbacks when explicit scopes are requested and supported by the host.
 	if len(scopes) > 0 {
 		if scopedCB, ok := cb.(contract.ScopedCredentialCallbacks); ok {
-			cred, err := scopedCB.ResolveCredentialWithScopes(ctx, name, scopes)
+			// Carry the active caller principal on ctx so ScopedCredentialCallbacks can forward principal metadata.
+			cred, err := scopedCB.ResolveCredentialWithScopes(contract.WithPrincipal(ctx, principal), name, scopes)
 			// Propagate scoped credential resolution errors cleanly.
 			if err != nil {
 				return nil, "error", err.Error()

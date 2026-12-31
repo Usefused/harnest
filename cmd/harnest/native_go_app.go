@@ -702,7 +702,8 @@ type emittedGoAppManifest struct {
 func runGoAppEmitIR(ctx context.Context, a *application, bundle engine.Bundle, binAbs string) (*emittedGoAppManifest, error) {
 	cmd := exec.CommandContext(ctx, binAbs, "--emit-ir")
 	cmd.Dir = bundle.Directory
-	cmd.Env = withCLINameEnv(configuredEnvironment(bundle), a.cliName())
+	// Mark compile-time IR emission so harnest.IsCompiling() / NewDeferredModel skip runtime factories.
+	cmd.Env = append(withCLINameEnv(configuredEnvironment(bundle), a.cliName()), "HARNEST_COMPILING=1")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

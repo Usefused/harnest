@@ -79,8 +79,8 @@ func ConnectWithOptions(ctx context.Context, name string, spec agentir.MCPServer
 			return nil, fmt.Errorf("mcp %q url denied: %w", name, err)
 		}
 	}
-	headers, err := resolveHeaders(spec.HeadersEnv)
-	// Abort early if required credential environment variables are absent.
+	headers, err := resolveCombinedHeaders(spec.Headers, spec.HeadersEnv)
+	// Abort early if static headers are invalid or required credential environment variables are absent.
 	if err != nil {
 		return nil, err
 	}

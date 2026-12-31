@@ -2,13 +2,9 @@
 package httpserver
 
 import (
-	"archive/zip"
-	"bytes"
 	"context"
-	"encoding/base64"
 	"fmt"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -287,26 +283,9 @@ func decodeSessionPluginItem(raw any) (sessionPluginEntry, error) {
 	return validatePluginZipArchive(name, encoded)
 }
 
-// validatePluginZipArchive base64-decodes and checks ZIP entries against path traversal.
+// validatePluginZipArchive validates base64, ZIP structure/safety, plugin.json, mcp.json, and skills/.
 func validatePluginZipArchive(name, encoded string) (sessionPluginEntry, error) {
-	data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encoded))
-	if err != nil {
-		return sessionPluginEntry{}, fmt.Errorf("invalid plugin zip base64")
-	}
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-	if err != nil {
-		return sessionPluginEntry{}, fmt.Errorf("invalid plugin zip archive")
-	}
-	files := make([]string, 0, len(zr.File))
-	for _, f := range zr.File {
-		// Reject absolute paths and parent traversal segments inside uploaded plugin ZIPs.
-		clean := filepath.Clean(f.Name)
-		if filepath.IsAbs(f.Name) || strings.HasPrefix(clean, "..") || strings.Contains(clean, string(filepath.Separator)+"..") {
-			return sessionPluginEntry{}, fmt.Errorf("plugin zip contains unsafe path %q", f.Name)
-		}
-		files = append(files, f.Name)
-	}
-	return sessionPluginEntry{Name: name, Files: files, Archive: data}, nil
+	return validateAndParsePluginZip(name, encoded)
 }
 
 // validateSessionLifecycleFlags validates optional ttlSeconds and hidden fields on POST /sessions.

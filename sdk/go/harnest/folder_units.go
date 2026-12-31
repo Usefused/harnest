@@ -356,7 +356,7 @@ func (r *Registry) BindFolderUnit(agentID, kind, name, doc string, def any) erro
 	case *HookUnitDef:
 		return r.bindFolderHook(kind, name, doc, v)
 	case *SandboxDef:
-		return r.bindFolderSandbox(kind, name, v)
+		return r.bindFolderSandbox(agentID, kind, name, v)
 	case *MCPServer:
 		return r.bindFolderMCP(kind, name, v)
 	default:
@@ -459,8 +459,8 @@ func (r *Registry) bindFolderHook(kind, name, doc string, h *HookUnitDef) error 
 	return nil
 }
 
-// bindFolderSandbox validates kind=="sandbox", populates cfg.Name from the filename stem, and registers s.
-func (r *Registry) bindFolderSandbox(kind, name string, s *SandboxDef) error {
+// bindFolderSandbox validates kind=="sandbox", populates cfg.Name from the filename stem, and scopes attachment to root or agentID.
+func (r *Registry) bindFolderSandbox(agentID, kind, name string, s *SandboxDef) error {
 	// Reject non-sandbox folder declarations.
 	if kind != "sandbox" || s == nil {
 		return fmt.Errorf("harnest: sandbox/%s.go must declare a sandbox (got %s)", name, kind)
@@ -469,8 +469,17 @@ func (r *Registry) bindFolderSandbox(kind, name string, s *SandboxDef) error {
 	s.cfg.Name = trimmed
 	r.RegisterSandbox(s.cfg)
 	r.mu.Lock()
-	r.folderSandboxes = appendUniqueNonEmpty(r.folderSandboxes, trimmed)
-	r.mu.Unlock()
+	defer r.mu.Unlock()
+	trimmedAgent := strings.TrimSpace(agentID)
+	// Keep subagent-local sandboxes scoped to that subagent so they never leak onto the root agent.
+	if trimmedAgent == "" {
+		r.folderSandboxes = appendUniqueNonEmpty(r.folderSandboxes, trimmed)
+		return nil
+	}
+	if r.subagentSandboxes == nil {
+		r.subagentSandboxes = make(map[string][]string)
+	}
+	r.subagentSandboxes[trimmedAgent] = appendUniqueNonEmpty(r.subagentSandboxes[trimmedAgent], trimmed)
 	return nil
 }
 

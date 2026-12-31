@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"harnest.dev/harnest/internal/agentir"
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/llm"
+	"harnest.dev/harnest/internal/goruntime/skills"
 	features "harnest.dev/harnest/internal/nativefeatures"
 )
 
@@ -428,7 +430,7 @@ func runParallelSlice(ctx context.Context, cfg Config, st *turnState, calls []ll
 func executeSingleTool(ctx context.Context, cfg Config, st *turnState, tc llm.ToolCall) toolOutcome {
 	var out toolOutcome
 	// Built-in loaders retain precedence over subagents with a conflicting name.
-	if sub, ok := cfg.Subagents[tc.Name]; ok && !isSkillLoader(cfg, tc.Name) {
+	if sub, ok := cfg.Subagents[tc.Name]; ok && !isSkillLoader(ctx, cfg, tc.Name) {
 		out = executeSubagentTool(ctx, cfg, st, tc, sub)
 	} else {
 		out = executeBoundOrCallbackTool(ctx, cfg, st, tc)
@@ -764,14 +766,17 @@ func withToolTimeout(ctx context.Context, opts *agentir.ToolOptionsSpec) (contex
 }
 
 // isSkillLoader identifies built-in tools without reserving their names in skill-free builds.
-func isSkillLoader(cfg Config, name string) bool {
-	return features.Skills && cfg.Skills != nil && (name == loadSkillToolName || name == loadSkillResourceToolName)
+func isSkillLoader(ctx context.Context, cfg Config, name string) bool {
+	if !features.Skills || (name != loadSkillToolName && name != loadSkillResourceToolName) {
+		return false
+	}
+	return cfg.Skills != nil || len(sessionSkillsFromCtx(ctx)) > 0
 }
 
 // invokeToolExecutor dispatches validated calls and returns any full-skill marker alongside the result.
 func invokeToolExecutor(ctx context.Context, cfg Config, st *turnState, tc llm.ToolCall, binding ToolBinding, bound bool) (contract.ToolCallResult, string, error) {
 	// Resolve built-ins after visibility checks and before_tool argument rewrites.
-	if isSkillLoader(cfg, tc.Name) {
+	if isSkillLoader(ctx, cfg, tc.Name) {
 		return executeLoadSkill(ctx, cfg, tc)
 	}
 	req := contract.ToolCallRequest{
@@ -798,16 +803,20 @@ func invokeToolExecutor(ctx context.Context, cfg Config, st *turnState, tc llm.T
 // executeLoadSkill checks the effective skill argument before reading a document or resource.
 func executeLoadSkill(ctx context.Context, cfg Config, tc llm.ToolCall) (contract.ToolCallResult, string, error) {
 	name := extractSkillArg(tc.Arguments, "skill_name", "skill_id", "id")
-	// Both loaders are restricted to attached skills and registered sources.
-	if !isAllowedAgentSkill(ctx, cfg, name) {
-		return contract.ToolCallResult{}, "", fmt.Errorf("skill %q is not enabled for this agent", name)
-	}
 	version := extractSkillArg(tc.Arguments, "version")
 	path := extractSkillArg(tc.Arguments, "resource", "path")
 	// Respect the canonical path parameter on the dedicated resource tool.
 	resourceTool := tc.Name == loadSkillResourceToolName
 	if resourceTool {
 		path = extractSkillArg(tc.Arguments, "path", "resource")
+	}
+	// Serve matching per-session uploaded plugin skills before falling back to static/dynamic agent skills.
+	if sessSkill, ok := findSessionSkill(ctx, name); ok {
+		return loadSessionSkillContent(sessSkill, path, resourceTool)
+	}
+	// Both loaders are restricted to attached skills and registered sources.
+	if cfg.Skills == nil || !isAllowedAgentSkill(ctx, cfg, name) {
+		return contract.ToolCallResult{}, "", fmt.Errorf("skill %q is not enabled for this agent", name)
 	}
 	// A resource read has its own hook result but does not load the whole skill.
 	if resourceTool || path != "" {
@@ -821,6 +830,50 @@ func executeLoadSkill(ctx context.Context, cfg Config, tc llm.ToolCall) (contrac
 	}
 	loaded, err := cfg.Skills.Load(ctx, name)
 	return contract.ToolCallResult{Output: loaded}, loaded.Name, err
+}
+
+// findSessionSkill locates a per-session uploaded plugin skill by name on ctx.
+func findSessionSkill(ctx context.Context, name string) (contract.SessionSkill, bool) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return contract.SessionSkill{}, false
+	}
+	for _, s := range sessionSkillsFromCtx(ctx) {
+		if s.Name == trimmed {
+			return s, true
+		}
+	}
+	return contract.SessionSkill{}, false
+}
+
+// loadSessionSkillContent returns either a single companion resource file or the full LoadedSkill payload for a session skill.
+func loadSessionSkillContent(s contract.SessionSkill, relPath string, resourceTool bool) (contract.ToolCallResult, string, error) {
+	if resourceTool || relPath != "" {
+		content, ok := s.Resources[relPath]
+		// Reject undeclared or missing companion resource paths cleanly.
+		if !ok {
+			return contract.ToolCallResult{}, "", fmt.Errorf("skill %q resource %q not found", s.Name, relPath)
+		}
+		return contract.ToolCallResult{Output: content}, "", nil
+	}
+	resNames := make([]string, 0, len(s.Resources))
+	resCopy := make(map[string]string, len(s.Resources))
+	for k, v := range s.Resources {
+		resNames = append(resNames, k)
+		resCopy[k] = v
+	}
+	sort.Strings(resNames)
+	loaded := skills.LoadedSkill{
+		Summary: skills.Summary{
+			Name:        s.Name,
+			Description: s.Description,
+			Resources:   resNames,
+		},
+		Frontmatter: s.Frontmatter,
+		Body:        s.Body,
+		Resources:   resCopy,
+	}
+	return contract.ToolCallResult{Output: loaded}, s.Name, nil
 }
 
 // extractSkillArg reads the first non-empty string argument among candidate keys.

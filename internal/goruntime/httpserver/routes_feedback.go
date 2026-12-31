@@ -18,6 +18,7 @@ import (
 
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/feedback"
+	"harnest.dev/harnest/internal/goruntime/security"
 )
 
 const (
@@ -144,8 +145,8 @@ func (fs *feedbackStateStore) readOrInit(userID, sessionID, responseID string) (
 		fs.byResp[responseID] = entry
 		return cloneFeedbackEntry(entry), true
 	}
-	// Enforce strict owner isolation across principals.
-	if entry.UserID != "" && entry.UserID != userID {
+	// Enforce strict owner isolation while letting an anonymous browser cookie read an unvoted neutral response.
+	if entry.UserID != "" && entry.UserID != userID && !canClaimAnonymousEntry(entry, userID) {
 		return feedbackStateEntry{}, false
 	}
 	// Enforce session isolation when both stored and requested session IDs are non-empty.
@@ -172,6 +173,10 @@ func (fs *feedbackStateStore) mutate(userID, sessionID, responseID string, vote 
 			UpdatedAt:  now.UnixMilli(),
 		}
 		fs.byResp[responseID] = entry
+	}
+	// Claim ownership of an unvoted anonymous neutral entry on first cookie-scoped mutation.
+	if canClaimAnonymousEntry(entry, userID) {
+		entry.UserID = userID
 	}
 	// Hide foreign response feedback entries with 404.
 	if (entry.UserID != "" && entry.UserID != userID) || (sessionID != "" && entry.SessionID != "" && entry.SessionID != sessionID) {
@@ -265,8 +270,22 @@ func (fs *feedbackStateStore) canMutate(userID, sessionID, responseID string) bo
 	if !ok {
 		return true
 	}
-	return (entry.UserID == "" || entry.UserID == userID) &&
+	// Permit mutation by the owning principal or by an anonymous cookie claiming an unvoted neutral response.
+	return (entry.UserID == "" || entry.UserID == userID || canClaimAnonymousEntry(entry, userID)) &&
 		(sessionID == "" || entry.SessionID == "" || entry.SessionID == sessionID)
+}
+
+// isAnonymousFeedbackOwner reports whether uid represents an unauthenticated neutral/anonymous identity.
+func isAnonymousFeedbackOwner(uid string) bool {
+	trimmed := strings.TrimSpace(uid)
+	// Match empty and canonical neutral/anonymous identifiers used when no auth hook is configured.
+	return trimmed == "" || trimmed == security.AnonymousUserID || strings.EqualFold(trimmed, "anonymous") || strings.EqualFold(trimmed, "default")
+}
+
+// canClaimAnonymousEntry reports whether an anon:-scoped browser cookie may claim an unvoted neutral entry.
+func canClaimAnonymousEntry(entry *feedbackStateEntry, userID string) bool {
+	// Only unvoted revision-0 neutral entries may be claimed by a cookie-scoped anonymous caller.
+	return entry != nil && entry.Revision == 0 && isAnonymousFeedbackOwner(entry.UserID) && strings.HasPrefix(userID, "anon:")
 }
 
 // cloneFeedbackEntry deep-copies a feedbackStateEntry and its optional vote pointer.
@@ -352,10 +371,19 @@ func hashAnonFeedbackCookie(raw string) string {
 	return "anon:" + hex.EncodeToString(sum[:16])
 }
 
+// isAuthenticatedFeedbackPrincipal reports whether principal identifies a verified non-anonymous user.
+func (s *Server) isAuthenticatedFeedbackPrincipal(principal contract.Principal) bool {
+	// Treat requests as anonymous when no authenticator is installed.
+	if s.auth == nil {
+		return false
+	}
+	return !isAnonymousFeedbackOwner(principal.UserID)
+}
+
 // resolveFeedbackOwnerKey scopes anonymous local feedback by an opaque cookie digest when present.
 func (s *Server) resolveFeedbackOwnerKey(r *http.Request, principal contract.Principal) string {
 	// Keep authenticated principals isolated strictly by their verified UserID.
-	if s.auth != nil {
+	if s.isAuthenticatedFeedbackPrincipal(principal) {
 		return principal.UserID
 	}
 	cookie, err := r.Cookie(feedbackAnonCookieName)
@@ -369,7 +397,7 @@ func (s *Server) resolveFeedbackOwnerKey(r *http.Request, principal contract.Pri
 // ensureFeedbackWriteOwnerKey resolves the owner key for mutating calls, minting _harnest_fb_anon when anonymous.
 func (s *Server) ensureFeedbackWriteOwnerKey(w http.ResponseWriter, r *http.Request, principal contract.Principal) string {
 	// Authenticated callers are always scoped by their verified UserID without anon cookies.
-	if s.auth != nil {
+	if s.isAuthenticatedFeedbackPrincipal(principal) {
 		return principal.UserID
 	}
 	cookie, err := r.Cookie(feedbackAnonCookieName)
@@ -882,9 +910,9 @@ func buildFeedbackInboxPage(r *http.Request, all []feedbackStateEntry, form map[
 		if len(res.items) < limit {
 			res.items = append(res.items, formatInboxItemMap(entry, form))
 			lastEntry = entry
-		} else {
+		} else if res.nextCursor == nil {
+			// Record nextCursor on the first overflow item without breaking so cohort totals count the full window.
 			res.nextCursor = feedback.EncodeInboxCursor(time.UnixMilli(lastEntry.UpdatedAt).UTC(), lastEntry.ResponseID)
-			break
 		}
 	}
 	return res
@@ -1113,7 +1141,7 @@ func (s *Server) authorizeFeedbackInbox(w http.ResponseWriter, r *http.Request) 
 		return "", true
 	}
 	// Authenticated callers without harnest:feedback:review must be rejected with 403 Forbidden.
-	if s.auth != nil {
+	if s.isAuthenticatedFeedbackPrincipal(principal) {
 		writeErrorJSON(w, http.StatusForbidden, "Feedback reviewer permission required")
 		return "", false
 	}
