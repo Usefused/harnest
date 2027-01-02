@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"time"
 
 	"harnest.dev/harnest/cmd/harnest-agent/goappbridge"
 	"harnest.dev/harnest/internal/agentir"
@@ -47,8 +46,68 @@ func (s *Server) handleLoopOp(ctx context.Context, env Envelope) (any, *RPCError
 	case "loop.host_call":
 		return wrapRPCResult(s.handleLoopHostCall(ctx, env.Params))
 	default:
+		return s.handleLoopFeedbackOp(ctx, env)
+	}
+}
+
+// handleLoopFeedbackOp dispatches direct programmatic feedback RPCs for embedded native runtimes.
+func (s *Server) handleLoopFeedbackOp(ctx context.Context, env Envelope) (any, *RPCError, bool) {
+	switch env.Op {
+	case "loop.feedback_get":
+		return wrapRPCResult(s.handleLoopFeedbackGet(ctx, env.Params))
+	case "loop.feedback_submit":
+		return wrapRPCResult(s.handleLoopFeedbackSubmit(ctx, env.Params))
+	case "loop.feedback_delete":
+		return wrapRPCResult(s.handleLoopFeedbackDelete(ctx, env.Params))
+	default:
 		return nil, &RPCError{Code: "unsupported_op", Message: fmt.Sprintf("unsupported sidecar op %q", env.Op)}, false
 	}
+}
+
+// handleLoopFeedbackGet reads feedback state for one embedded turn without HTTP transport.
+func (s *Server) handleLoopFeedbackGet(ctx context.Context, raw json.RawMessage) (contract.FeedbackStateResult, error) {
+	var req contract.FeedbackGetRequest
+	// Reject malformed parameters before touching feedback stores.
+	if err := decodeParams(raw, &req); err != nil {
+		return contract.FeedbackStateResult{}, err
+	}
+	rt, err := s.requireLoopRuntime()
+	if err != nil {
+		return contract.FeedbackStateResult{}, err
+	}
+	return rt.GetFeedback(ctx, req)
+}
+
+// handleLoopFeedbackSubmit validates and persists a user vote for one embedded turn without HTTP transport.
+func (s *Server) handleLoopFeedbackSubmit(ctx context.Context, raw json.RawMessage) (contract.FeedbackStateResult, error) {
+	var req contract.FeedbackSubmitRequest
+	// Reject malformed parameters before invoking feedback hooks or persistence.
+	if err := decodeParams(raw, &req); err != nil {
+		return contract.FeedbackStateResult{}, err
+	}
+	rt, err := s.requireLoopRuntime()
+	if err != nil {
+		return contract.FeedbackStateResult{}, err
+	}
+	return rt.SubmitFeedback(ctx, req)
+}
+
+// handleLoopFeedbackDelete withdraws a user vote for one embedded turn without HTTP transport.
+func (s *Server) handleLoopFeedbackDelete(ctx context.Context, raw json.RawMessage) (map[string]any, error) {
+	var req contract.FeedbackDeleteRequest
+	// Reject malformed parameters before modifying stored feedback state.
+	if err := decodeParams(raw, &req); err != nil {
+		return nil, err
+	}
+	rt, err := s.requireLoopRuntime()
+	if err != nil {
+		return nil, err
+	}
+	rev, err := rt.DeleteFeedback(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"revision": rev}, nil
 }
 
 // handleLoopEvaluate accepts JSON data only, never a client-supplied filesystem path.
@@ -312,6 +371,18 @@ func optionalStrPtr(raw string) *string {
 	return &trimmed
 }
 
+// finalizeLoopTurnResult binds response IDs and registers completed embedded turns for programmatic feedback.
+func finalizeLoopTurnResult(ctx context.Context, rt *goruntime.WiredRuntime, runID, userID, sessionID string, res contract.RunResult, err error) (contract.RunResult, error) {
+	// Skip feedback registration when the turn failed before producing a result.
+	if err != nil {
+		return contract.RunResult{}, err
+	}
+	res.RunID = runID
+	res.SessionID = sessionID
+	rt.RecordDirectTurn(ctx, runID, userID, sessionID, res.Status)
+	return res, nil
+}
+
 // handleLoopRun executes one embedded Harnest Loop turn and streams live events when requested.
 func (s *Server) handleLoopRun(ctx context.Context, reqID string, raw json.RawMessage) (contract.RunResult, error) {
 	var req LoopRunRequest
@@ -323,8 +394,9 @@ func (s *Server) handleLoopRun(ctx context.Context, reqID string, raw json.RawMe
 		return contract.RunResult{}, err
 	}
 	runID := strings.TrimSpace(req.RunID)
+	// Mint a unique response ID when the caller omitted RunID so feedback can reference the turn.
 	if runID == "" {
-		runID = fmt.Sprintf("run_%d", time.Now().UnixNano())
+		runID = "resp_" + rand.Text()
 	}
 	turnCtx, cleanup := s.trackRun(ctx, runID)
 	defer cleanup()
@@ -332,12 +404,14 @@ func (s *Server) handleLoopRun(ctx context.Context, reqID string, raw json.RawMe
 	turn := contract.RunRequest{RunID: runID, SessionID: req.SessionID, Input: req.Input, State: req.State, Metadata: req.Metadata, Principal: req.Principal}
 	// Formatted requests carry complete output lines over the ordered event channel.
 	if req.Format != "" {
-		return rt.RunFormatted(turnCtx, turn, req.Format, func(line string) error {
+		res, runErr := rt.RunFormatted(turnCtx, turn, req.Format, func(line string) error {
 			return s.mux.WriteEvent(reqID, contract.StreamEvent{Type: "output.line", Data: map[string]any{"line": line}})
 		})
+		return finalizeLoopTurnResult(turnCtx, rt, runID, req.Principal.UserID, req.SessionID, res, runErr)
 	}
 	emit := s.buildEmitter(reqID, req.Stream)
-	return rt.Entrypoint.Run(goruntime.WithTurnEvents(turnCtx, emit), turn, emit)
+	res, runErr := rt.Entrypoint.Run(goruntime.WithTurnEvents(turnCtx, emit), turn, emit)
+	return finalizeLoopTurnResult(turnCtx, rt, runID, req.Principal.UserID, req.SessionID, res, runErr)
 }
 
 // handleLoopResume resumes a suspended embedded Harnest Loop turn.
@@ -351,8 +425,9 @@ func (s *Server) handleLoopResume(ctx context.Context, reqID string, raw json.Ra
 		return contract.RunResult{}, err
 	}
 	runID := strings.TrimSpace(req.RunID)
+	// Mint a unique response ID when the caller omitted RunID so feedback can reference the resumed turn.
 	if runID == "" {
-		runID = fmt.Sprintf("run_%d", time.Now().UnixNano())
+		runID = "resp_" + rand.Text()
 	}
 	turnCtx, cleanup := s.trackRun(ctx, runID)
 	defer cleanup()
@@ -366,7 +441,7 @@ func (s *Server) handleLoopResume(ctx context.Context, reqID string, raw json.Ra
 	}
 	emit := s.buildEmitter(reqID, req.Stream)
 	turnCtx = goruntime.WithTurnEvents(turnCtx, emit)
-	return rt.Entrypoint.Resume(turnCtx, contract.ResumeRequest{
+	res, runErr := rt.Entrypoint.Resume(turnCtx, contract.ResumeRequest{
 		RunID:          runID,
 		SessionID:      req.SessionID,
 		ContinuationID: req.ContinuationID,
@@ -375,6 +450,7 @@ func (s *Server) handleLoopResume(ctx context.Context, reqID string, raw json.Ra
 		Payload:        payload,
 		Principal:      req.Principal,
 	}, emit)
+	return finalizeLoopTurnResult(turnCtx, rt, runID, req.Principal.UserID, req.SessionID, res, runErr)
 }
 
 // handleLoopCancel cancels an active embedded turn matching req.RunID.

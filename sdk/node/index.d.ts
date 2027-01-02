@@ -1166,6 +1166,8 @@ export interface EmbeddedResumeOptions extends Omit<EmbeddedRunOptions, "metadat
 }
 
 export interface EmbeddedRunResult {
+  run_id?: string;
+  session_id?: string;
   status: "done" | "suspend" | "failed";
   text?: string;
   output?: unknown;
@@ -1174,6 +1176,43 @@ export interface EmbeddedRunResult {
   error_code?: string;
   error_message?: string;
   metadata?: Record<string, unknown>;
+}
+
+export interface EmbeddedFeedbackVote {
+  rating: "positive" | "negative";
+  reason?: string;
+  comment?: string;
+  correction?: string;
+}
+
+export interface EmbeddedFeedbackState {
+  response_id?: string;
+  form: Record<string, unknown>;
+  vote: EmbeddedFeedbackVote | null;
+  revision: number;
+  expires_at: number;
+}
+
+export interface EmbeddedFeedbackGetOptions {
+  sessionId?: string;
+  session_id?: string;
+  userId?: string;
+  user_id?: string;
+  claims?: Record<string, unknown>;
+}
+
+export interface EmbeddedFeedbackSubmitOptions extends EmbeddedFeedbackGetOptions {
+  rating: "positive" | "negative";
+  reason?: string;
+  comment?: string;
+  correction?: string;
+  expectedRevision?: number;
+  expected_revision?: number;
+}
+
+export interface EmbeddedFeedbackDeleteOptions extends EmbeddedFeedbackGetOptions {
+  expectedRevision?: number;
+  expected_revision?: number;
 }
 
 export const PROTOCOL_VERSION: 1;
@@ -1230,6 +1269,9 @@ export declare class Runtime {
   run(input: unknown, options?: EmbeddedRunOptions): Promise<EmbeddedRunResult>;
   stream(input: unknown, options?: EmbeddedRunOptions): AsyncGenerator<StreamEventFrame, void, unknown>;
   resume(continuationId: string, options?: EmbeddedResumeOptions): Promise<EmbeddedRunResult>;
+  getFeedback(responseId: string, options?: EmbeddedFeedbackGetOptions): Promise<EmbeddedFeedbackState>;
+  submitFeedback(responseId: string, options: EmbeddedFeedbackSubmitOptions): Promise<EmbeddedFeedbackState>;
+  deleteFeedback(responseId: string, options?: EmbeddedFeedbackDeleteOptions): Promise<number>;
   close(): Promise<void>;
   [Symbol.asyncDispose](): Promise<void>;
 }

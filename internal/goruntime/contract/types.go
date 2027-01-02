@@ -305,6 +305,8 @@ type SuspendInfo struct {
 type RunResult struct {
 	// SessionHandled prevents a transport from reapplying a native commit after deletion.
 	SessionHandled bool           `json:"-"`
+	RunID          string         `json:"run_id,omitempty"`
+	SessionID      string         `json:"session_id,omitempty"`
 	Status         Status         `json:"status"`
 	Text           string         `json:"text,omitempty"`
 	Output         any            `json:"output,omitempty"`

@@ -21,6 +21,8 @@ class RunResult:
     """Terminal result returned by Runtime.run() and Runtime.resume()."""
 
     status: str
+    run_id: str = ""
+    session_id: str = ""
     text: str = ""
     output: Any = None
     state_delta: dict[str, Any] = field(default_factory=dict)
@@ -35,6 +37,8 @@ class RunResult:
         data = raw if isinstance(raw, dict) else {}
         return cls(
             status=str(data.get("status") or "done"),
+            run_id=str(data.get("run_id") or ""),
+            session_id=str(data.get("session_id") or ""),
             text=str(data.get("text") or ""),
             output=data.get("output"),
             state_delta=dict(data.get("state_delta") or {}),
@@ -524,6 +528,90 @@ class Runtime:
             params["approved"] = approved
         raw = await self._client.request("loop.resume", params, on_event=on_event)
         return RunResult.from_wire(raw)
+
+    async def get_feedback(
+        self,
+        response_id: str,
+        *,
+        session_id: str = "",
+        user_id: str = "",
+        claims: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Read the active feedback form, stored vote, revision, and expiry for a direct run without HTTP."""
+        # Direct feedback relies on the embedded native Harnest runtime's feedback store.
+        if self._framework != "harnest":
+            raise ValueError("feedback requires a native Harnest app")
+        await self.start()
+        params: dict[str, Any] = {"response_id": response_id, "session_id": session_id, "user_id": user_id}
+        if claims is not None:
+            params["claims"] = claims
+        raw = await self._client.request("loop.feedback_get", params)
+        # Fail closed instead of returning an empty dict if the sidecar sends an unexpected reply shape.
+        if not isinstance(raw, dict):
+            raise RuntimeError("invalid loop.feedback_get reply")
+        return dict(raw)
+
+    async def submit_feedback(
+        self,
+        response_id: str,
+        *,
+        rating: str,
+        reason: str = "",
+        comment: str = "",
+        correction: str = "",
+        session_id: str = "",
+        user_id: str = "",
+        claims: dict[str, Any] | None = None,
+        expected_revision: int | None = None,
+    ) -> dict[str, Any]:
+        """Validate, run feedback hooks, and persist a user vote for a direct run without HTTP."""
+        # Direct feedback relies on the embedded native Harnest runtime's feedback store.
+        if self._framework != "harnest":
+            raise ValueError("feedback requires a native Harnest app")
+        await self.start()
+        params: dict[str, Any] = {
+            "response_id": response_id,
+            "rating": rating,
+            "reason": reason,
+            "comment": comment,
+            "correction": correction,
+            "session_id": session_id,
+            "user_id": user_id,
+        }
+        if claims is not None:
+            params["claims"] = claims
+        if expected_revision is not None:
+            params["expected_revision"] = expected_revision
+        raw = await self._client.request("loop.feedback_submit", params)
+        # Fail closed instead of returning an empty dict if the sidecar sends an unexpected reply shape.
+        if not isinstance(raw, dict):
+            raise RuntimeError("invalid loop.feedback_submit reply")
+        return dict(raw)
+
+    async def delete_feedback(
+        self,
+        response_id: str,
+        *,
+        session_id: str = "",
+        user_id: str = "",
+        claims: dict[str, Any] | None = None,
+        expected_revision: int | None = None,
+    ) -> int:
+        """Withdraw a user vote for a direct run without HTTP and return the new revision."""
+        # Direct feedback relies on the embedded native Harnest runtime's feedback store.
+        if self._framework != "harnest":
+            raise ValueError("feedback requires a native Harnest app")
+        await self.start()
+        params: dict[str, Any] = {"response_id": response_id, "session_id": session_id, "user_id": user_id}
+        if claims is not None:
+            params["claims"] = claims
+        if expected_revision is not None:
+            params["expected_revision"] = expected_revision
+        raw = await self._client.request("loop.feedback_delete", params)
+        # Fail closed instead of returning revision 0 if the sidecar omits the numeric revision.
+        if not isinstance(raw, dict) or not isinstance(raw.get("revision"), int):
+            raise RuntimeError("invalid loop.feedback_delete reply")
+        return raw["revision"]
 
     async def close(self) -> None:
         """Close the embedded sidecar runtime and any owned ADK runner."""

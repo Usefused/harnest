@@ -238,6 +238,58 @@ export class Runtime {
     return this.client.request("loop.resume", params, { onEvent: options.onEvent });
   }
 
+  /** Read the active feedback form, stored vote, revision, and expiry for a direct run without HTTP. */
+  async getFeedback(responseId, options = {}) {
+    await this.start();
+    const params = {
+      response_id: responseId,
+      session_id: options.sessionId || options.session_id || "",
+      user_id: options.userId ?? options.user_id ?? "",
+    };
+    // Forward caller claims only when supplied so hooks see the same principal context.
+    if (options.claims !== undefined) params.claims = options.claims;
+    return this.client.request("loop.feedback_get", params);
+  }
+
+  /** Validate, run feedback hooks, and persist a user vote for a direct run without HTTP. */
+  async submitFeedback(responseId, options = {}) {
+    await this.start();
+    const params = {
+      response_id: responseId,
+      rating: options.rating || "",
+      reason: options.reason || "",
+      comment: options.comment || "",
+      correction: options.correction || "",
+      session_id: options.sessionId || options.session_id || "",
+      user_id: options.userId ?? options.user_id ?? "",
+    };
+    // Forward optional claims and optimistic concurrency revision when supplied.
+    if (options.claims !== undefined) params.claims = options.claims;
+    const expectedRev = options.expectedRevision ?? options.expected_revision;
+    if (expectedRev !== undefined) params.expected_revision = expectedRev;
+    return this.client.request("loop.feedback_submit", params);
+  }
+
+  /** Withdraw a user vote for a direct run without HTTP and return the new revision. */
+  async deleteFeedback(responseId, options = {}) {
+    await this.start();
+    const params = {
+      response_id: responseId,
+      session_id: options.sessionId || options.session_id || "",
+      user_id: options.userId ?? options.user_id ?? "",
+    };
+    // Forward optional claims and optimistic concurrency revision when supplied.
+    if (options.claims !== undefined) params.claims = options.claims;
+    const expectedRev = options.expectedRevision ?? options.expected_revision;
+    if (expectedRev !== undefined) params.expected_revision = expectedRev;
+    const reply = await this.client.request("loop.feedback_delete", params);
+    // Fail closed instead of silently returning revision 0 if the sidecar reply is malformed.
+    if (!reply || typeof reply.revision !== "number") {
+      throw new Error("invalid loop.feedback_delete reply");
+    }
+    return reply.revision;
+  }
+
   /** Shut down the underlying Go sidecar subprocess. */
   async close() {
     try {

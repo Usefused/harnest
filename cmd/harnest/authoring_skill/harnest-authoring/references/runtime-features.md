@@ -163,6 +163,21 @@ drafts after each run. Deleting the file turns it off. It uses the models in
   has their own, with their `user_id` in the row; needs `spec.auth`). Add
   `--user` to the CLI when several users have the same version.
 
+## User feedback
+
+- HTTP servers mount `/responses/{responseId}/feedback`,
+  `/sessions/{sessionId}/feedback`, and `/feedback/inbox` by default. Persist
+  votes across restarts with `spec.storage.feedback` (`sqlite`, or `postgres`
+  with `urlEnv`).
+- Embedded native runtimes running turns directly via `Run` / `Resume` without
+  HTTP expose programmatic feedback methods on `Runtime`:
+  - Go: `rt.GetFeedback`, `rt.SubmitFeedback`, `rt.DeleteFeedback` (using `res.RunID`)
+  - Python: `await rt.get_feedback`, `await rt.submit_feedback`, `await rt.delete_feedback` (using `res.run_id`)
+  - Node/TS: `await rt.getFeedback`, `await rt.submitFeedback`, `await rt.deleteFeedback` (using `res.run_id`)
+- Both paths share the same feedback form validation, ownership checks,
+  optimistic revision locking (`ExpectedRevision` / `expected_revision` / `expectedRevision`),
+  durable storage, outbox, and `BeforeFeedback` / `AfterFeedback` / `OnFeedbackError` hooks.
+
 ## Hooks and TLS
 
 - Declare private non-model-visible callbacks in `lifecycle/` (`kind: "hook"` via

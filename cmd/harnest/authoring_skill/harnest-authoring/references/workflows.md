@@ -53,9 +53,9 @@ them. Raise `version` in the original's `agent-card.yaml` for each release.
 Go hosts embed the Harnest Loop runtime directly in-process with zero
 subprocesses or TCP ports:
 
-- **Go (`harnest.dev/harnest/embedded`):** `embedded.Start(ctx, agent, embedded.Options{Registry: reg, Name: "...", Packs: []string{...}})`,
-  `rt.Run(...)`, `rt.Resume(...)`, `rt.Handler()`, `rt.RoundTripper()`,
-  `rt.Close()`.
+- **Go (`harnest.dev/harnest/embedded`):** `embedded.Start(ctx, agent, embedded.Options{Registry: reg, Name: "...", Pack: "..."})`,
+  `rt.Run(...)`, `rt.Resume(...)`, `rt.GetFeedback(...)`, `rt.SubmitFeedback(...)`,
+  `rt.DeleteFeedback(...)`, `rt.Handler()`, `rt.RoundTripper()`, `rt.Close()`.
 
 For Node/TS and Python, install the pure-source SDK offline from the `harnest`
 binary (stamps the binary path automatically so you never run `harnest sidecar`
@@ -68,8 +68,9 @@ harnest sdk install python                    # harnest (with harnest.sdk) + dis
 
 Use `harnest sdk export node|python --output DIR` to vendor source copies.
 
-- **Node/TS (`@harnest/sdk`):** `Runtime.start(rootAgent)`, `rt.run(...)`, `rt.stream(...)`, `rt.resume(...)`, `rt.close()`.
-- **Python (`harnest.sdk`):** `Runtime(root)`, `await rt.run(...)`, `await rt.stream(...)`, `await rt.resume(...)`.
+- **Node/TS (`@harnest/sdk`):** `Runtime.start(rootAgent, { pack })`, `rt.run(...)`, `rt.stream(...)`, `rt.resume(...)`, `rt.getFeedback(...)`, `rt.submitFeedback(...)`, `rt.deleteFeedback(...)`, `rt.close()`.
+- **Python (`harnest.sdk`):** `Runtime(root, pack=...)`, `await rt.run(...)`, `await rt.stream(...)`, `await rt.resume(...)`, `await rt.get_feedback(...)`, `await rt.submit_feedback(...)`, `await rt.delete_feedback(...)`.
+- Every direct `Run` / `Resume` returns a response ID (`res.RunID` in Go, `res.run_id` in Python/Node) that works with programmatic feedback without HTTP, running the same form validation, ownership checks, durable feedback store, outbox, and lifecycle hooks (`BeforeFeedback` / `AfterFeedback` / `OnFeedbackError`).
 
 ## Workflow C — A company's pack in an ADK or LangGraph app
 
@@ -92,8 +93,10 @@ govern(app_or_graph, pack="acme")   # company CLI on PATH, or its path
 - Rules belong in `spec.rules` of the original's `config.yaml`:
   `tools.{allow,deny,requireApproval}` and
   `models.{allowedProviders,allowedModels,tokenBudget}`.
-- An embedded Harnest agent takes no `pack`. Create it with `acme init`, compile
-  it, and open it with `Runtime.from_bundle(...)`.
+- Live embedded native Harnest agents accept `Pack` / `pack` directly on
+  `embedded.Start`, `Runtime(root, pack=...)`, or `Runtime.start(agent, { pack })`.
+  Compiled bundles opened with `StartBundle` / `from_bundle` / `fromBundle`
+  already carry their compiled pack and reject a duplicate live `pack` option.
 
 ## Validate and test
 

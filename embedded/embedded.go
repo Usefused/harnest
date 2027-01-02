@@ -3,6 +3,7 @@ package embedded
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
@@ -332,11 +333,26 @@ func (r *Runtime) RunTo(ctx context.Context, req RunRequest, format string, out 
 	if r == nil || r.wired == nil || out == nil {
 		return errors.New("RunTo requires an initialized agent and writer")
 	}
-	_, err := r.wired.RunFormatted(ctx, req.internal(), format, func(line string) error {
+	req.RunID = ensureDirectRunID(req.RunID)
+	res, err := r.wired.RunFormatted(ctx, req.internal(), format, func(line string) error {
 		_, err := io.WriteString(out, line)
 		return err
 	})
+	// Register finished formatted runs so direct callers can attach feedback by RunID.
+	if err == nil {
+		r.wired.RecordDirectTurn(ctx, req.RunID, req.UserID, req.SessionID, res.Status)
+	}
 	return err
+}
+
+// ensureDirectRunID preserves a caller-supplied RunID or mints a unique response ID for direct turns.
+func ensureDirectRunID(runID string) string {
+	trimmed := strings.TrimSpace(runID)
+	// Generate a stable response ID when direct callers omit RunID so feedback can address the turn.
+	if trimmed == "" {
+		return "resp_" + rand.Text()
+	}
+	return trimmed
 }
 
 // internal passes host identity and structured inputs verbatim to both run paths.
@@ -351,12 +367,14 @@ func (r *Runtime) Run(ctx context.Context, req RunRequest, emit func(StreamEvent
 	if r == nil || r.wired == nil || r.wired.Entrypoint == nil {
 		return RunResult{}, errors.New("embedded agent runtime is not initialized")
 	}
+	req.RunID = ensureDirectRunID(req.RunID)
 	stream := wrapEmitter(emit)
 	ctx = goruntime.WithTurnEvents(ctx, stream)
 	res, err := r.wired.Entrypoint.Run(ctx, req.internal(), stream)
 	if err != nil {
 		return RunResult{}, err
 	}
+	r.wired.RecordDirectTurn(ctx, req.RunID, req.UserID, req.SessionID, res.Status)
 	return RunResult{
 		RunID:        req.RunID,
 		SessionID:    req.SessionID,
@@ -375,6 +393,7 @@ func (r *Runtime) Resume(ctx context.Context, req ResumeRequest, emit func(Strea
 	if r == nil || r.wired == nil || r.wired.Entrypoint == nil {
 		return RunResult{}, errors.New("embedded agent runtime is not initialized")
 	}
+	req.RunID = ensureDirectRunID(req.RunID)
 	payload := map[string]any{}
 	reason := "client_tool"
 	// Encode approval decisions distinctly from client-tool outputs.
@@ -398,6 +417,7 @@ func (r *Runtime) Resume(ctx context.Context, req ResumeRequest, emit func(Strea
 	if err != nil {
 		return RunResult{}, err
 	}
+	r.wired.RecordDirectTurn(ctx, req.RunID, req.UserID, req.SessionID, res.Status)
 	return RunResult{
 		RunID:        req.RunID,
 		SessionID:    req.SessionID,
