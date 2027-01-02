@@ -1,0 +1,32 @@
+# Evaluations
+
+Optional: Yes. Delete this folder if the agent has no shared evaluation suites.
+
+Add `*.evalset.json` files and optional `test_config.json` metrics. For example,
+`tests/evals/starter.evalset.json` begins with:
+
+```json
+{
+  "eval_set_id": "starter",
+  "name": "Starter evaluation",
+  "eval_cases": [
+    {
+      "evalId": "answers_greeting",
+      "conversation": [
+        {
+          "userContent": {"role": "user", "parts": [{"text": "Say hello."}]},
+          "finalResponse": {"role": "model", "parts": [{"text": "Hello!"}]}
+        }
+      ],
+      "sessionInput": {
+        "appName": "my_agent",
+        "userId": "eval-user",
+        "state": {}
+      }
+    }
+  ]
+}
+```
+
+Run suites explicitly with `harnest test . --evals` from the agent folder. The filename stem must
+match `eval_set_id`; set `appName` to `metadata.name` from `config.yaml`.

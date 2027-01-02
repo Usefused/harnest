@@ -1,0 +1,106 @@
+# Model tools
+
+Optional: Yes. Delete this folder if the agent does not need authored tools.
+
+Drop {{if .Go}}Go {{else if .Python}}Python {{else if .TS}}TypeScript {{end}}tool files here and Harnest discovers{{if not .Python}}, builds,{{end}} and wires them to your agent
+automatically — no extra configuration edits needed. Create a starter with:
+
+```bash
+harnest add tool lookup
+```
+
+{{if .Polyglot -}}
+The file uses the language you chose with `harnest init --lang` (Go if you chose none).
+Files you write yourself in another language can sit beside it.
+
+{{end -}}
+{{if .ShowGo -}}
+## Go (`tools/lookup.go`)
+
+Write one exported variable matching the `snake_case` filename (`lookup.go` -> `Lookup`).
+No `main()` is needed — Harnest links Go folder units natively into the agent binary.
+Run `harnest units sync` {{if .Polyglot}}once{{else}}after cloning{{end}} so your editor resolves the Go SDK import.
+
+```go
+package tools
+
+import "github.com/usefused/harnest/sdk/go/harnest"
+
+type LookupInput struct {
+	Topic string `json:"topic" desc:"Topic to look up"`
+}
+
+// Return locally available information for a topic.
+var Lookup = harnest.NewTool(func(ctx *harnest.Ctx, in LookupInput) (any, error) {
+	return map[string]string{"topic": in.Topic, "status": "ok"}, nil
+})
+```
+
+{{end -}}
+{{if .ShowTS -}}
+## TypeScript{{if .Polyglot}} / JavaScript (`tools/lookup.ts` or `tools/lookup.js`){{else}} (`tools/lookup.ts`){{end}}
+
+Default-export one `tool({ ... })` from `@harnest/sdk`. Harnest bundles {{if .Polyglot}}all TS/JS units
+and npm dependencies with esbuild into a single file.{{else}}your units and
+npm dependencies with esbuild into a single worker module. Run `harnest units sync`
+after cloning so your editor resolves `@harnest/sdk`.{{end}}
+
+```ts
+import { s, tool } from "@harnest/sdk";
+
+export default tool({
+  description: "Return locally available information for a topic.",
+  input: { topic: s.string("Topic to look up") },
+  async run(ctx, input) {
+    return { topic: input.topic, status: "ok" };
+  },
+});
+```
+
+{{end -}}
+{{if .ShowPy -}}
+## Python (`tools/lookup.py`)
+
+{{if .Polyglot -}}
+Add public Python functions; Harnest runs them through the Python unit worker.
+
+```python
+def lookup(topic: str) -> dict[str, str]:
+    """Return locally available information for a topic."""
+    return {"topic": topic, "status": "ok"}
+```
+{{else -}}
+Decorate tool functions with `@tool` from `harnest.sdk` (or define public top-level functions).
+Run `harnest units sync` after cloning so your editor resolves the local SDK packages.
+
+```python
+from harnest.sdk import tool
+
+
+@tool
+def lookup(topic: str) -> dict[str, str]:
+    """Return locally available information for a topic."""
+    return {"topic": topic, "status": "ok"}
+```
+{{end}}
+{{end -}}
+{{if .Polyglot -}}
+## Any other language (Rust, Java, C#, etc.)
+
+Configure `spec.units.<language>` in `config.yaml` for any program speaking the
+Harnest unit protocol (`sdk/protocol/PROTOCOL.md`):
+
+```yaml
+spec:
+  units:
+    rust:
+      build: ["cargo", "build", "--release"]
+      artifact: target/release/my_units
+      command: ["{artifact}"]   # optional; defaults to ["{artifact}"]
+      sourceDir: rust           # or suffixes: [".rs"]
+      mode: serve               # exec (default) or serve
+```
+
+{{end -}}
+The filename (in `snake_case`) is the tool name{{if .Polyglot}}; do not claim the same name in two
+languages in the same folder{{end}}. Files starting with `_` or `.` are ignored.

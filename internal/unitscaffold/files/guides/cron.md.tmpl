@@ -1,0 +1,49 @@
+# Scheduled tasks
+
+Optional: Yes. Delete this folder if the agent has no recurring schedules.
+
+{{if .Go -}}
+Create a starter with `harnest add cron daily-report`, which writes `cron/daily_report.go`:
+
+```go
+package cron
+
+import "github.com/usefused/harnest/sdk/go/harnest"
+
+var DailyReport = harnest.NewCron("0 9 * * 1-5", func(ctx *harnest.Ctx) (any, error) {
+	return map[string]any{"status": "completed"}, nil
+})
+```
+{{else if .Python -}}
+Create a starter with `harnest add cron daily-report`, which writes `cron/daily_report.py`:
+
+```python
+from harnest.sdk import cron
+
+
+@cron(schedule="0 9 * * 1-5", queue="default", max_retries=3)
+async def daily_report(ctx, data) -> dict[str, str]:
+    """Perform the scheduled work and return a serializable result."""
+    return {"status": "completed"}
+```
+{{else if .TS -}}
+Create a starter with `harnest add cron daily-report`, which writes `cron/daily_report.ts`:
+
+```ts
+import { cron } from "@harnest/sdk";
+
+export default cron({
+  description: "Perform the scheduled daily report work.",
+  schedule: "0 9 * * 1-5",
+  async run(ctx) {
+    return { status: "completed" };
+  },
+});
+```
+{{else -}}
+Create a starter in the project's language with `harnest add cron daily-report`.
+- **Go (`cron/daily_report.go`):** `package cron` importing `github.com/usefused/harnest/sdk/go/harnest` with `var DailyReport = harnest.NewCron("0 9 * * 1-5", ...)`.
+- **TypeScript / JavaScript (`cron/daily_report.ts`):** `export default cron({ schedule: "0 9 * * 1-5", ... })`.
+- **Python (`cron/daily_report.py`):** `@cron("0 9 * * 1-5")`.
+{{end}}
+Files starting with `_` or `.` are ignored.

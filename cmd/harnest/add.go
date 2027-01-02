@@ -13,8 +13,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"harnest.dev/harnest/engine"
-	"harnest.dev/harnest/internal/frameworks"
-	"harnest.dev/harnest/internal/pysource"
 )
 
 var agentResourceNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
@@ -36,10 +34,8 @@ type agentResourceScaffold struct {
 	Directory   string
 	Description string
 	ManagedOnly bool
-	// RequiresCapability names a framework capability the scaffold needs.
-	RequiresCapability frameworks.Capability
-	Source             func(string) string
-	Next               func(string) string
+	Source      func(string) string
+	Next        func(string) string
 	// Extension is the source file suffix; empty means Python (.py).
 	Extension string
 }
@@ -60,6 +56,8 @@ type addMCPOptions struct {
 	TokenEnv    string
 	TokenHeader string
 	TokenPrefix string
+	OAuth       bool
+	OAuthScopes []string
 }
 
 // newAddCommand groups incremental resource scaffolds for minimal agents.
@@ -68,6 +66,8 @@ func (a *application) newAddCommand() *cobra.Command {
 		Use:   "add",
 		Short: "Add one capability to an existing Harnest agent",
 		Long: `Add one named, compiler-valid resource without replacing authored files.
+
+New files use the language chosen with harnest init --lang.
 
 Start with harnest init <agent> --minimal, then add only the capabilities the
 agent needs. Harnest recreates a deleted optional folder when required. Use the
@@ -93,9 +93,11 @@ func (a *application) newAddMCPCommand() *cobra.Command {
 The command stores only an environment-variable reference, never a token value.
 Choose the destination header and token prefix to match the server's auth scheme.`,
 		Example: `  harnest add mcp catalog --url https://mcp.example.com/mcp --token-env CATALOG_MCP_TOKEN
-  harnest add mcp internal --url https://mcp.example.com/mcp --token-env INTERNAL_KEY --token-header X-API-Key --token-prefix=`,
+  harnest add mcp internal --url https://mcp.example.com/mcp --token-env INTERNAL_KEY --token-header X-API-Key --token-prefix=
+  harnest add mcp github --url https://api.githubcopilot.com/mcp/ --oauth --oauth-scope repo`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, arguments []string) error {
+			// Reject invalid URL, transport, token-env, or OAuth combinations before writing YAML.
 			if err := options.validate(
 				command.Flags().Changed("token-header"),
 				command.Flags().Changed("token-prefix"),
@@ -109,15 +111,7 @@ Choose the destination header and token prefix to match the server's auth scheme
 				return err
 			}
 			fmt.Fprintf(command.OutOrStdout(), "Added mcp %q at %s\n", normalized, created)
-			if options.TokenEnv == "" {
-				fmt.Fprintln(command.OutOrStdout(), "Next: run `harnest test .` from the agent folder")
-			} else {
-				fmt.Fprintf(
-					command.OutOrStdout(),
-					"Next: export %s, then run `harnest test .` from the agent folder\n",
-					options.TokenEnv,
-				)
-			}
+			printAddMCPNextStep(command, options, normalized)
 			return nil
 		},
 	}
@@ -128,7 +122,32 @@ Choose the destination header and token prefix to match the server's auth scheme
 	flags.StringVar(&options.TokenEnv, "token-env", "", "environment variable containing the token")
 	flags.StringVar(&options.TokenHeader, "token-header", "Authorization", "HTTP header that receives the token")
 	flags.StringVar(&options.TokenPrefix, "token-prefix", "Bearer ", "text placed before the token; use --token-prefix= for a raw token")
+	flags.BoolVar(&options.OAuth, "oauth", false, "enable per-user OAuth 2.1 authorization-code + PKCE flow")
+	flags.StringArrayVar(&options.OAuthScopes, "oauth-scope", nil, "OAuth scope to request (repeatable; requires --oauth)")
 	return command
+}
+
+// printAddMCPNextStep prints tailored post-scaffold guidance for OAuth, token-env, or public MCP connections.
+func printAddMCPNextStep(command *cobra.Command, options addMCPOptions, name string) {
+	// Point OAuth servers to the user-scoped start route rather than a shared env var.
+	if options.OAuth {
+		fmt.Fprintf(
+			command.OutOrStdout(),
+			"Next: run `harnest serve .` and authorize users via POST /mcp/%s/oauth/start\n",
+			name,
+		)
+		return
+	}
+	// Public MCP servers need no exported credentials before running tests.
+	if options.TokenEnv == "" {
+		fmt.Fprintln(command.OutOrStdout(), "Next: run `harnest test .` from the agent folder")
+		return
+	}
+	fmt.Fprintf(
+		command.OutOrStdout(),
+		"Next: export %s, then run `harnest test .` from the agent folder\n",
+		options.TokenEnv,
+	)
 }
 
 // validate rejects unsafe or ineffective remote MCP settings before filesystem writes.
@@ -139,7 +158,30 @@ func (options addMCPOptions) validate(headerChanged, prefixChanged bool) error {
 	if options.Transport != "streamable-http" && options.Transport != "sse" {
 		return fmt.Errorf("--transport must be streamable-http or sse")
 	}
+	// Validate OAuth flags and mutual exclusion with static bearer tokens before checking token flags.
+	if err := options.validateOAuth(); err != nil {
+		return err
+	}
 	return options.validateToken(headerChanged, prefixChanged)
+}
+
+// validateOAuth verifies OAuth scope syntax and rejects mixing per-user OAuth with static token-env credentials.
+func (options addMCPOptions) validateOAuth() error {
+	// Require --oauth whenever --oauth-scope is supplied so scopes are never silently ignored.
+	if len(options.OAuthScopes) > 0 && !options.OAuth {
+		return fmt.Errorf("--oauth-scope requires --oauth")
+	}
+	// Prevent combining per-user OAuth 2.1 with a shared static token-env header.
+	if options.OAuth && options.TokenEnv != "" {
+		return fmt.Errorf("--oauth cannot be combined with --token-env")
+	}
+	for _, scope := range options.OAuthScopes {
+		// Reject blank scopes before rendering mcp/<name>.yaml.
+		if strings.TrimSpace(scope) == "" {
+			return fmt.Errorf("--oauth-scope entries must be non-empty")
+		}
+	}
+	return nil
 }
 
 // validateToken keeps auth settings explicit while allowing public MCP servers.
@@ -177,62 +219,67 @@ func validateRemoteMCPURL(raw string) error {
 	return nil
 }
 
-// addMCPResource reuses the standard project, mode, path, and collision policy.
-func addMCPResource(
-	options addMCPOptions, requestedName string,
-) (string, string, error) {
-	scaffold := agentResourceScaffold{
-		Kind: "mcp", Directory: "mcp", ManagedOnly: true,
-		Source: func(name string) string {
-			return mcpResourceSource(name, options)
-		},
-	}
-	return addAgentResource(options.Project, requestedName, scaffold)
+// addMCPResource writes a secret-free declarative mcp/<name>.yaml connection file.
+func addMCPResource(options addMCPOptions, requestedName string) (string, string, error) {
+	return addNativeMCPResource(options, requestedName)
 }
 
 // newAddResourceCommand binds shared project and collision policy to one kind.
 func (a *application) newAddResourceCommand(
 	scaffold agentResourceScaffold,
 ) *cobra.Command {
-	var project, language string
+	var project string
 	command := &cobra.Command{
 		Use:   scaffold.Kind + " NAME",
 		Short: scaffold.Description,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, arguments []string) error {
-			chosen, err := scaffoldForLanguage(scaffold, language)
-			// Reject unknown --lang values before inspecting or touching agent files.
-			if err != nil {
-				return err
-			}
-			created, normalized, err := addUnitResource(
-				command.OutOrStdout(), project, arguments[0], chosen,
-			)
-			if err != nil {
-				return err
-			}
-			fmt.Fprintf(
-				command.OutOrStdout(),
-				"Added %s %q at %s\n",
-				chosen.Kind,
-				normalized,
-				created,
-			)
-			// Print language-specific or kind-specific next steps when provided.
-			if chosen.Next != nil {
-				fmt.Fprintf(command.OutOrStdout(), "Next: %s\n", chosen.Next(normalized))
-			}
-			return nil
+			return runAddResource(command, scaffold, project, arguments[0])
 		},
 	}
 	command.Flags().StringVar(
 		&project, "project", ".", "Harnest agent root containing config.yaml",
 	)
-	// Only compiled-unit resource kinds accept Go, TypeScript, or JavaScript scaffolds.
-	if supportsUnitLanguages(scaffold.Kind) {
-		command.Flags().StringVar(&language, "lang", "python", "unit language: python, go, ts, or js")
-	}
 	return command
+}
+
+// runAddResource dispatches subagent folders, lifecycle files, and tools or tasks in the project's language.
+func runAddResource(
+	command *cobra.Command,
+	scaffold agentResourceScaffold,
+	project, requestedName string,
+) error {
+	// Scaffold zero-YAML subagent folders (subagents/<name>/instructions.md) for native Go bundles.
+	if scaffold.Kind == "subagent" && isNativeProjectRoot(project) {
+		created, normalized, err := addNativeSubagentResource(project, requestedName)
+		// Surface directory validation or collision errors before printing confirmation.
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(command.OutOrStdout(), "Added subagent %q at %s\n", normalized, created)
+		fmt.Fprintf(command.OutOrStdout(), "Next: customize %s; the root agent discovers and attaches it automatically\n", created)
+		return nil
+	}
+	// Lifecycle hooks have their own templates and next steps.
+	if scaffold.Kind == "lifecycle" {
+		return runAddLifecycleResource(command, scaffold, project, requestedName)
+	}
+	chosen := scaffold
+	// A subagent folder outside a loadable project only reaches the project check below.
+	if scaffold.Kind == "tool" || scaffold.Kind == "task" {
+		chosen = unitScaffold(scaffold, projectLanguage(project), unitOptions{})
+	}
+	created, normalized, err := addUnitResource(command.OutOrStdout(), project, requestedName, chosen)
+	// Propagate validation or duplicate-unit errors directly.
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(command.OutOrStdout(), "Added %s %q at %s\n", chosen.Kind, normalized, created)
+	// Print language-specific or kind-specific next steps when provided.
+	if chosen.Next != nil {
+		fmt.Fprintf(command.OutOrStdout(), "Next: %s\n", chosen.Next(normalized))
+	}
+	return nil
 }
 
 // addAgentResource validates project ownership before creating one public file.
@@ -283,25 +330,7 @@ func validateAgentResourceCompatibility(
 	}
 	mode := bundle.Config.Spec.Framework.EffectiveMode()
 	if scaffold.ManagedOnly && mode != "managed" {
-		return fmt.Errorf(
-			"harnest add %s requires managed mode; advanced mode owns this wiring in agent.py",
-			scaffold.Kind,
-		)
-	}
-	if scaffold.RequiresCapability == "" {
-		return nil
-	}
-	// Resolve metadata only for capability-gated scaffolds: a plugin's comes
-	// from harnest.lock, which exists only after harnest env sync.
-	selected, err := frameworkMetadataForBundle(bundle)
-	if err != nil {
-		return err
-	}
-	if !scaffoldSupportedBy(scaffold, selected) {
-		return fmt.Errorf(
-			"harnest add %s requires a framework that declares %s; %s does not (managed graphs wire subagents as explicit Graph nodes in agent.py)",
-			scaffold.Kind, scaffold.RequiresCapability, selected.Name,
-		)
+		return fmt.Errorf("harnest add %s requires managed mode", scaffold.Kind)
 	}
 	return nil
 }
@@ -370,85 +399,34 @@ func agentResourceScaffolds() []agentResourceScaffold {
 		{
 			Kind: "tool", Directory: "tools", ManagedOnly: true,
 			Description: "Add a managed model tool",
-			Source:      toolResourceSource,
 			Next: func(string) string {
 				return "implement the tool body and run `harnest test .` from the agent folder"
 			},
 		},
 		{
-			Kind: "subagent", Directory: "subagents", ManagedOnly: true, RequiresCapability: frameworks.RootAgentSubagents,
-			Description: "Add a managed subagent (frameworks that declare root-agent-subagents)",
-			Source:      subagentResourceSource,
+			Kind: "subagent", Directory: "subagents", ManagedOnly: true,
+			Description: "Add a managed subagent folder",
+			Source: func(name string) string {
+				return fmt.Sprintf("Handle delegated tasks for %s concisely and accurately.\n", name)
+			},
 			Next: func(string) string {
-				return "customize its instruction; the managed root agent discovers and attaches it automatically"
+				return "customize instructions.md; Harnest discovers and attaches it automatically"
 			},
 		},
 		{
 			Kind: "task", Directory: "tasks",
 			Description: "Add a queued application task",
-			Source:      taskResourceSource,
 			Next: func(string) string {
-				return "queue work with `.defer(...)` from a running agent. Use @durable.task for replay"
+				return "run `harnest test .` to validate the task unit"
 			},
 		},
 		{
 			Kind: "lifecycle", Directory: "lifecycle",
 			Description: "Add an application lifecycle hook",
-			Source:      lifecycleResourceSource,
+			Source:      renderGoLifecycleSource,
 			Next: func(string) string {
-				return "choose the grouped lifecycle phase that owns this hook"
-			},
-		},
-		{
-			Kind: "context", Directory: "lifecycle",
-			Description: "Add an invocation-scoped context provider",
-			Source:      contextResourceSource,
-			Next: func(name string) string {
-				return fmt.Sprintf("resolve the value during invocation with `context.resource(%q)`", name)
+				return "customize the lifecycle phase in lifecycle/ and run `harnest test .`"
 			},
 		},
 	}
-}
-
-// toolResourceSource returns a safe managed tool that authors can refine.
-func toolResourceSource(name string) string {
-	return pysource.Render("add/tool.py.tmpl", map[string]any{"Name": name})
-}
-
-// subagentResourceSource keeps delegated agents on the shared model configuration as their root.
-func subagentResourceSource(name string) string {
-	return pysource.Render("add/subagent.py.tmpl", map[string]any{"Name": name})
-}
-
-// taskResourceSource returns a local task with a serializable result.
-func taskResourceSource(name string) string {
-	return pysource.Render("add/task.py.tmpl", map[string]any{"Name": name})
-}
-
-// lifecycleResourceSource returns an observational agent completion hook.
-func lifecycleResourceSource(name string) string {
-	return pysource.Render("add/lifecycle.py.tmpl", map[string]any{"Name": name})
-}
-
-// contextResourceSource returns an explicit invocation-scoped provider.
-func contextResourceSource(name string) string {
-	return pysource.Render("add/context.py.tmpl", map[string]any{"Name": name})
-}
-
-// mcpResourceSource emits only configuration and an environment placeholder.
-func mcpResourceSource(name string, options addMCPOptions) string {
-	return pysource.Render("add/mcp.py.tmpl", map[string]any{
-		"Name":        name,
-		"Constructor": strings.ReplaceAll(options.Transport, "-", "_"),
-		"URL":         options.URL,
-		"TokenEnv":    options.TokenEnv,
-		"TokenHeader": options.TokenHeader,
-		"TokenValue":  options.TokenPrefix + "${" + options.TokenEnv + "}",
-	})
-}
-
-// scaffoldSupportedBy reports whether the selected framework declares the
-// capability a scaffold needs; scaffolds without a requirement fit every framework.
-func scaffoldSupportedBy(scaffold agentResourceScaffold, framework frameworks.Framework) bool {
-	return scaffold.RequiresCapability == "" || framework.Supports(scaffold.RequiresCapability)
 }

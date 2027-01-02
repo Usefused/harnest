@@ -1,0 +1,84 @@
+# Sandboxes
+
+Optional: Yes. Delete this folder if no tool executes isolated code.
+
+{{if .Go -}}
+Declare each isolated execution profile as a Go file, `sandbox/<name>.go`. Harnest attaches it to the agent that
+owns the folder. For example, `sandbox/calculations.go` can contain:
+
+```go
+package sandbox
+
+import "github.com/usefused/harnest/sdk/go/harnest"
+
+var Calculations = harnest.DockerSandbox("alpine:3.20").
+	NetworkNone().
+	TimeoutSeconds(20)
+```
+
+Tools can then execute code inside the named sandbox via `ctx.Sandbox("calculations").Run(code)`.
+Files starting with `_` or `.` are ignored.
+{{else if .Python -}}
+In Python projects, declare named sandbox profiles with `configure_app(sandboxes=...)` (for example in `agent.py` or
+`lifecycle/sandboxes.py`) and attach them via `Agent(..., sandboxes=["calculations"])`:
+
+```python
+from harnest.sdk import configure_app
+
+configure_app(
+    sandboxes={
+        "calculations": {
+            "name": "calculations",
+            "provider": "docker",
+            "image": "python:3.13-alpine",
+            "language": "python",
+            "network": {"mode": "none"},
+            "timeoutSeconds": 20,
+        }
+    }
+)
+```
+
+Tools can then execute code inside the named sandbox via `await ctx.sandboxes.calculations.run(code)`.
+{{else if .TS -}}
+In TypeScript projects, declare named sandbox profiles with `configureApp({ sandboxes: ... })` (for example in
+`agent.ts` or `lifecycle/sandboxes.ts`) and attach them via `agent({ ..., sandboxes: ["calculations"] })`:
+
+```ts
+import { configureApp } from "@harnest/sdk";
+
+configureApp({
+  sandboxes: {
+    calculations: {
+      name: "calculations",
+      provider: "docker",
+      image: "node:22-alpine",
+      language: "javascript",
+      network: { mode: "none" },
+      timeoutSeconds: 20,
+    },
+  },
+});
+```
+
+Tools can then execute code inside the named sandbox via `await ctx.sandboxes.calculations.run(code)`.
+{{else -}}
+Declare isolated execution profiles in Go as `sandbox/<name>.go`. Harnest attaches each file to the agent that
+owns the folder. For example, `sandbox/calculations.go` can contain:
+
+```go
+package sandbox
+
+import "github.com/usefused/harnest/sdk/go/harnest"
+
+var Calculations = harnest.DockerSandbox("python:3.13-alpine").
+	Language("python").
+	NetworkNone().
+	TimeoutSeconds(20)
+```
+
+Python and TypeScript apps can also declare named sandboxes via `configure_app(sandboxes=...)` or
+`configureApp({ sandboxes: ... })`. Tools invoke an assigned sandbox via `ctx.Sandbox("calculations").Run(code)`
+in Go or `await ctx.sandboxes.calculations.run(code)` in Python and TypeScript.
+Files starting with `_` or `.` are ignored.
+{{end -}}

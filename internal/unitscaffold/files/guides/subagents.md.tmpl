@@ -1,0 +1,24 @@
+# Subagents
+
+Optional: Yes. Delete this folder if the root agent does not delegate work.
+
+Add one folder per subagent containing `instructions.md` plus optional
+`skills/`, `tools/`, and `mcp/`. Harnest discovers and attaches each subagent to the
+root agent automatically, inheriting the root model when omitted.
+
+For example, place a system prompt at `subagents/billing/instructions.md`:
+
+```markdown
+Handle billing questions, invoices, and refunds concisely and accurately.
+```
+
+{{if .Go -}}
+You can also attach `harnest.NewAgent(...)` subagents directly in `agent.go`. Folders starting with `_` or `.` are ignored.
+{{else if .Python -}}
+You can also attach `Agent(...)` subagents directly via `subagents=[...]` in `agent.py`. Folders starting with `_` or `.` are ignored.
+{{else if .TS -}}
+You can also attach `agent(...)` subagents directly via `subagents: [...]` in `agent.ts`. Folders starting with `_` or `.` are ignored.
+{{else -}}
+In Go projects (`harnest init --lang go`), you can also attach `harnest.NewAgent(...)`
+subagents directly in `agent.go`. Folders starting with `_` or `.` are ignored.
+{{end -}}

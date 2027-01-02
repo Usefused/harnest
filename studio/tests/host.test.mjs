@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {apiURL,createState,createCommands,createSlots,frameState,appearanceSelection} from '../src/harnest_builder/static/host-api.js';
+import {apiURL,createState,createCommands,createSlots,frameState,appearanceSelection} from '../../internal/studio/assets/static/host-api.js';
 
 test('transport preserves query filenames while rejecting paths outside the local API',()=>{
   const origin='http://127.0.0.1:1940';
@@ -53,4 +53,11 @@ test('appearance composes one theme over defaults and recovers from stale select
   assert.deepEqual(selected.tokens,{bg:'#000',accent:'#00f'});
   assert.equal(selected.layout,'fused-studio/default');
   assert.equal(appearanceSelection(catalog,{theme:'deleted/theme'}).theme,'fused-studio/default');
+});
+
+test('a company look applies until the user saves another choice',()=>{
+  const layout=id=>({id,order:['sidebar','workspace','inspector'],hidden:[]});
+  const catalog={themes:[{id:'fused-studio/default',tokens:{accent:'#fff'}},{id:'acme/brand',tokens:{accent:'#0f0'}}],layouts:[layout('fused-studio/default')],defaults:{theme:'acme/brand',layout:'fused-studio/default'}};
+  assert.equal(appearanceSelection(catalog).theme,'acme/brand');
+  assert.equal(appearanceSelection(catalog,{theme:'fused-studio/default'}).theme,'fused-studio/default');
 });

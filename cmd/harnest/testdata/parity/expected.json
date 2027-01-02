@@ -1,0 +1,71 @@
+{
+  "agents": {
+    "review": {
+      "history": "turn",
+      "loop": {
+        "maxSteps": 3,
+        "maxTokens": 500,
+        "maxToolConcurrency": 2,
+        "doomLoopThreshold": 2
+      },
+      "tokenPolicy": {
+        "maxModelCalls": 2,
+        "enforce": false
+      },
+      "outputPolicy": {
+        "toolActivity": false
+      }
+    }
+  },
+  "models": {
+    "default": {
+      "provider": "local",
+      "model": "echo",
+      "promptCache": false,
+      "generation": {
+        "topP": 0.7
+      }
+    }
+  },
+  "runtime": {
+    "auth": {"mode": "header", "headerName": "X-User"},
+    "decisions": {"safe": {"kind": "predicate", "prompt": "Safe?"}},
+    "features": {
+      "memory": {
+        "steps": {
+          "save": {
+            "unit": "memory_save"
+          },
+          "load": {
+            "unit": "memory_load"
+          }
+        }
+      },
+      "evals_improvement": {
+        "steps": {
+          "judge": {
+            "unit": "evals_improvement_judge"
+          }
+        }
+      }
+    },
+    "protectedStateKeys": [
+      "owner"
+    ],
+    "outputPolicy": {
+      "thinking": false
+    },
+    "feedbackConfig": {
+      "enabled": false,
+      "ttlSeconds": 25
+    }
+  },
+  "crons": {
+    "reminder": {
+      "dynamic": true,
+      "agentTurn": true,
+      "agentManaged": true,
+      "maxRetries": 0
+    }
+  }
+}

@@ -1,0 +1,63 @@
+# Harnest Extensions
+
+Optional: Yes. Delete this folder if the application needs no reusable extensions.
+
+{{if .Python -}}
+Scaffold an extension with `harnest extensions init audit`, which writes
+`extensions/audit/extension.yaml` and `extension.py`:
+{{else if .TS -}}
+Scaffold an extension with `harnest extensions init audit`, which writes
+`extensions/audit/extension.yaml` and `extension.ts`:
+{{else if .Go -}}
+Scaffold an extension with `harnest extensions init audit`, which writes
+`extensions/audit/extension.yaml` and `extension.go`:
+{{else -}}
+Scaffold an extension in the project's language with `harnest extensions init audit`. In Go that writes
+`extensions/audit/extension.yaml` and `extension.go`:
+{{end}}
+```yaml
+apiVersion: harnest.dev/v1alpha1
+kind: Extension
+metadata:
+  name: audit
+  version: 0.1.0
+runtime:
+  language: {{if .Python}}python{{else if .TS}}typescript{{else}}go{{end}}
+  entrypoint: {{if .Python}}extension:extension{{else if .TS}}extension.ts{{else}}extension.go{{end}}
+capabilities: []
+```
+
+{{if .Python -}}
+Its `extension.py` identifies the extension package whose contributions are declared in `extension.yaml`:
+
+```python
+class AuditExtension:
+    """Identify the extension whose contributions are declared in extension.yaml."""
+
+    name = "audit"
+
+
+extension = AuditExtension()
+```
+{{else if .TS -}}
+Its `extension.ts` exports the extension descriptor bundled with the application worker:
+
+```ts
+export const extension = { name: "audit" } as const;
+```
+{{else -}}
+Its `extension.go` registers reusable tools, MCP servers, subagents, or lifecycle hooks{{if .Polyglot}} in Go{{end}}:
+
+```go
+package extension
+
+import "github.com/usefused/harnest/sdk/go/harnest"
+
+var Extension = harnest.NewExtension("audit", "0.1.0")
+
+func init() {
+	harnest.RegisterExtension(Extension)
+}
+```
+{{end}}
+Agent Plugins belong in `agent-plugins/` instead. Folders starting with `_` or `.` are ignored.

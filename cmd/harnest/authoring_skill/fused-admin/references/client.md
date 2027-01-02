@@ -83,18 +83,24 @@ issuance is a management mutation, not discovery. A naming conflict does not
 recover a previously issued token. Never return whole Admin responses to the
 model: they can contain `execution_token` or `token` fields.
 
-In an authored Harnest project, connect through the public MCP API:
+In an authored Harnest project, declare the Engine-hosted MCP declaratively in
+`mcp/fused.yaml`:
 
-```python
-from harnest.mcp import MCPClient
+```yaml
+transport: streamable_http
+url: ${FUSED_MCP_URL}
+headersEnv:
+  Authorization: FUSED_MCP_TOKEN
+```
 
+Or in a Go-authored agent (`agent.go` using `github.com/usefused/harnest/sdk/go/harnest`):
 
-def client() -> MCPClient:
-    """Connect to the Engine-hosted MCP with runtime-only credentials."""
-    return MCPClient.streamable_http(
-        "${FUSED_MCP_URL}",
-        headers={"Authorization": "Bearer ${FUSED_MCP_TOKEN}"},
-    )
+```go
+var fusedMCP = harnest.NewMCPServer("fused", harnest.MCPConfig{
+    Transport:  "streamable_http",
+    URL:        "${FUSED_MCP_URL}",
+    HeadersEnv: map[string]string{"Authorization": "FUSED_MCP_TOKEN"},
+})
 ```
 
 The host supplies the returned URL and execution token through those environment

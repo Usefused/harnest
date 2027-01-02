@@ -4,11 +4,14 @@ package agentpack
 
 import (
 	"archive/zip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -21,9 +24,10 @@ const BuildReportFile = "harnest-build-report.json"
 const executableFormat = "harnest.executable/v1"
 const executableManifest = "executable.json"
 
-// Executable binds a small native launcher to exactly one dependency pack.
+// Executable binds a small native launcher to either one dependency pack or a native Go IR payload.
 type Executable struct {
 	Format      string            `json:"format"`
+	NativeGo    bool              `json:"native_go,omitempty"`
 	Runtime     Reference         `json:"runtime"`
 	Embedded    bool              `json:"embedded"`
 	Environment map[string]string `json:"environment,omitempty"`
@@ -80,6 +84,99 @@ func (r RuntimePayload) WriteExecutable(output string, launcher []byte, artifact
 	return os.Rename(file.Name(), output)
 }
 
+// WriteNativeExecutable packages a compiled agent-ir artifact and optional embedded Python runtime behind the native launcher.
+func WriteNativeExecutable(output string, launcher []byte, artifact, runtimeDir, digestHex string, environment map[string]string) error {
+	return NativePayload{}.WriteExecutable(output, launcher, artifact, runtimeDir, digestHex, environment)
+}
+
+// NativePayload applies the compiler's runtime file selection to the agent tree only.
+type NativePayload struct {
+	Include func(relative string) bool
+}
+
+// WriteExecutable keeps the signed launcher and optional interpreter independent of agent file selection.
+func (p NativePayload) WriteExecutable(output string, launcher []byte, artifact, runtimeDir, digestHex string, environment map[string]string) error {
+	normalized, err := normalizeNativeDigest(artifact, digestHex)
+	// Reject invalid digests or missing IR payloads before writing executable bytes.
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(output), 0755); err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(filepath.Dir(output), ".agent-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	defer file.Close()
+	// Copy the static launcher binary prefix before appending the ZIP payload.
+	if _, err = file.Write(launcher); err != nil {
+		return err
+	}
+	if err = p.appendNativePayload(file, artifact, runtimeDir, normalized, environment); err != nil {
+		return err
+	}
+	if err = ExtendMachO(file); err != nil {
+		return err
+	}
+	if err = file.Chmod(0755); err != nil {
+		return err
+	}
+	if err = file.Close(); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), output)
+}
+
+// normalizeNativeDigest produces a 64-character lowercase SHA-256 hex string for Executable.Runtime.Digest.
+func normalizeNativeDigest(artifact, digestHex string) (string, error) {
+	trimmed := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(digestHex)), "sha256:")
+	// Derive a deterministic digest from agent-ir.json when the caller omitted one.
+	if trimmed == "" {
+		raw, err := os.ReadFile(filepath.Join(artifact, "agent-ir.json"))
+		if err != nil {
+			return "", fmt.Errorf("read agent-ir.json for digest: %w", err)
+		}
+		sum := sha256.Sum256(raw)
+		return hex.EncodeToString(sum[:]), nil
+	}
+	// Validate digest formatting to preserve ReadExecutable's objectMode check.
+	if _, err := objectMode(trimmed + "-444"); err != nil {
+		return "", fmt.Errorf("invalid native IR digest: %w", err)
+	}
+	return trimmed, nil
+}
+
+// appendNativePayload writes executable.json, the agent/ tree, and an optional embedded runtime/ tree.
+func (p NativePayload) appendNativePayload(file *os.File, artifact, runtimeDir, digestHex string, environment map[string]string) error {
+	archive := zip.NewWriter(file)
+	meta := Executable{
+		Format:      executableFormat,
+		NativeGo:    true,
+		Runtime:     Reference{Digest: digestHex, OS: runtime.GOOS, Arch: runtime.GOARCH},
+		Embedded:    strings.TrimSpace(runtimeDir) != "",
+		Environment: environment,
+	}
+	metadata, err := json.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	if err = writeZipBytes(archive, executableManifest, metadata); err != nil {
+		return err
+	}
+	if err = writeZipTree(archive, artifact, "agent", p.Include); err != nil {
+		return err
+	}
+	// Include optional embedded Python files only when requested for hybrid self-contained binaries.
+	if strings.TrimSpace(runtimeDir) != "" {
+		if err = writeZipTree(archive, runtimeDir, "runtime", nil); err != nil {
+			return err
+		}
+	}
+	return archive.Close()
+}
+
 // appendPayload uses one archive layout for attached and embedded executables.
 func (r RuntimePayload) appendPayload(file *os.File, artifact string, environment map[string]string) error {
 	var err error
@@ -88,7 +185,7 @@ func (r RuntimePayload) appendPayload(file *os.File, artifact string, environmen
 	if err = writeZipBytes(archive, executableManifest, metadata); err != nil {
 		return err
 	}
-	if err = writeZipTree(archive, artifact, "agent"); err != nil {
+	if err = writeZipTree(archive, artifact, "agent", nil); err != nil {
 		return err
 	}
 	if r.Embedded {
@@ -148,7 +245,7 @@ func (r RuntimePayload) writeRuntime(archive *zip.Writer) error {
 }
 
 // writeZipTree preserves executable tools without allowing symlinks in agent archives.
-func writeZipTree(archive *zip.Writer, root, prefix string) error {
+func writeZipTree(archive *zip.Writer, root, prefix string, include func(string) bool) error {
 	return filepath.WalkDir(root, func(filename string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -160,7 +257,11 @@ func writeZipTree(archive *zip.Writer, root, prefix string) error {
 		if err != nil {
 			return err
 		}
-		return writeZipFile(archive, filename, prefix+"/"+filepath.ToSlash(relative))
+		relative = filepath.ToSlash(relative)
+		if include != nil && !include(relative) {
+			return nil
+		}
+		return writeZipFile(archive, filename, prefix+"/"+relative)
 	})
 }
 

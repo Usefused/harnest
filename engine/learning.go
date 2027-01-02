@@ -1,55 +1,20 @@
-// Validates opt-in skill learning policy before compiling an agent.
+// Rejects the retired spec.learning setting with the command that replaces it.
 package engine
 
-import (
-	"fmt"
-	"slices"
-)
+import "errors"
 
-// AgentLearning accepts a boolean shortcut or a detailed skills policy.
+// AgentLearning is the retired spec.learning block. It is still read so the error can name the replacement.
 type AgentLearning struct {
 	Skills any `yaml:"skills" json:"skills"`
 }
 
-// validate keeps approval and evaluation from being switched off together.
+// errLearningMoved tells the owner of an older project what to run.
+var errLearningMoved = errors.New("spec.learning is now lifecycle/skills_improvement; run `harnest upgrade` to move it")
+
+// validate fails when an older project still has the block, because ignoring it would silently stop learning.
 func (l *AgentLearning) validate() error {
 	if l == nil {
 		return nil
 	}
-	if _, ok := l.Skills.(bool); ok {
-		return nil
-	}
-	fields, ok := l.Skills.(map[string]any)
-	if !ok {
-		return fmt.Errorf("spec.learning.skills must be a boolean or policy")
-	}
-	for name, value := range fields {
-		if !validLearningField(name, value) {
-			return fmt.Errorf("invalid spec.learning.skills.%s", name)
-		}
-	}
-	if fields["approval"] == "automatic" && fields["evaluation"] == "optional" {
-		return fmt.Errorf("spec.learning.skills automatic approval requires evaluation")
-	}
-	return nil
-}
-
-// validLearningField checks each YAML value without coercing strings to numbers or switches.
-func validLearningField(name string, value any) bool {
-	switch name {
-	case "enabled", "requireOutcome":
-		_, ok := value.(bool)
-		return ok
-	case "minSuccessfulRuns":
-		n, ok := value.(int)
-		return ok && n >= 2 && n <= 100
-	}
-
-	choices := map[string][]string{
-		"approval":   {"required", "automatic"},
-		"evaluation": {"required", "optional"},
-		"scope":      {"agent", "user", "team", "organization"},
-	}
-	text, ok := value.(string)
-	return ok && slices.Contains(choices[name], text)
+	return errLearningMoved
 }

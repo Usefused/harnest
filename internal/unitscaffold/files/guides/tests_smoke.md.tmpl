@@ -1,0 +1,66 @@
+# Smoke tests
+
+Optional: Yes. Delete this folder if the agent has no live integration tests.
+
+{{if .Python -}}
+Add opt-in Python smoke tests (`tests/smoke/test_*.py`) exercising live HTTP routes against
+`os.environ.get("HARNEST_TEST_BASE_URL")`:
+
+```python
+import os
+import unittest
+import urllib.request
+
+
+class SmokeTests(unittest.TestCase):
+    def test_healthz(self) -> None:
+        base = os.environ.get("HARNEST_TEST_BASE_URL")
+        if not base:
+            self.skipTest("HARNEST_TEST_BASE_URL not set")
+        with urllib.request.urlopen(base + "/healthz") as resp:
+            self.assertEqual(resp.status, 200)
+```
+{{else if .TS -}}
+Add opt-in TypeScript smoke tests (`tests/smoke/*.test.ts`) exercising live HTTP routes against
+`process.env.HARNEST_TEST_BASE_URL`:
+
+```ts
+import assert from "node:assert/strict";
+import test from "node:test";
+
+test("healthz", async (t) => {
+  const base = process.env.HARNEST_TEST_BASE_URL;
+  if (!base) {
+    t.skip("HARNEST_TEST_BASE_URL not set");
+    return;
+  }
+  const resp = await fetch(base + "/healthz");
+  assert.equal(resp.status, 200);
+});
+```
+{{else -}}
+Add opt-in Go smoke tests (`tests/smoke/*_test.go`) exercising live HTTP routes against
+`os.Getenv("HARNEST_TEST_BASE_URL")`:
+
+```go
+package smoke_test
+
+import (
+	"net/http"
+	"os"
+	"testing"
+)
+
+func TestHealthz(t *testing.T) {
+	base := os.Getenv("HARNEST_TEST_BASE_URL")
+	if base == "" {
+		t.Skip("HARNEST_TEST_BASE_URL not set")
+	}
+	resp, err := http.Get(base + "/healthz")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("healthz failed: err=%v resp=%v", err, resp)
+	}
+}
+```
+{{end}}
+Run smoke probes explicitly with `harnest test . --smoke`.

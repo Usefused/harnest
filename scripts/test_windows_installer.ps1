@@ -29,15 +29,13 @@ try {
     Set-Content $checksums ((Get-FileHash $assetPath).Hash + '  ' + $assetName) -Encoding ascii
     & $installer
     if (!$probe.Started) { throw 'Verified MSI was not started' }
-    # A pinned release without an MSI still uses the verified archive and native runtime bootstrap.
+    # A pinned release without an MSI still installs the verified pure-Go archive.
     $archiveName = [IO.Path]::ChangeExtension($assetName, '.zip')
     $archive = Join-Path $fixture $archiveName
     Copy-Item $Cli (Join-Path $fixture 'harnest.exe')
     Compress-Archive (Join-Path $fixture 'harnest.exe') $archive
     Set-Content $checksums ((Get-FileHash $archive).Hash + '  ' + $archiveName) -Encoding ascii
     $env:HARNEST_INSTALL_DIR = Join-Path $fixture 'bin with spaces'
-    $env:HARNEST_RUNTIME_DIR = Join-Path $fixture 'runtime'
-    $env:HARNEST_BOOTSTRAP_PYTHON = (Get-Command python.exe).Source
     $probe.Started = $false
     & $installer
     if ($probe.Started -or !(Test-Path (Join-Path $env:HARNEST_INSTALL_DIR 'harnest.exe'))) {

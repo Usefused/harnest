@@ -1,0 +1,313 @@
+{{- $ext := "" -}}
+{{- if .Go}}{{$ext = ".go"}}{{else if .Python}}{{$ext = ".py"}}{{else if .TS}}{{$ext = ".ts"}}{{end -}}
+{{- $save := "Save" -}}{{- $load := "Load" -}}
+{{- if or .Python .TS}}{{$save = "save"}}{{$load = "load"}}{{end -}}
+# Application lifecycle
+
+Optional: Yes. Delete this folder if the agent needs no custom lifecycle hooks, providers, or background features.
+
+**Filenames in `lifecycle/` are purely organizational.** Unlike `tools/`, `tasks/`, and `cron/`, Harnest does not tie filenames in `lifecycle/` to hook or feature behavior — what a file does is determined solely by the {{if .Go}}`harnest.Lifecycle.*`{{else}}`lifecycle.*`{{end}} registrations inside it.
+
+## Files that `harnest init` wrote
+
+Each file switches one feature on. Delete a file to switch its feature off, and bring it back with
+`harnest add lifecycle <name>`. A feature stays idle until its model has a name and
+an address (`SMALL_MODEL` and `SMALL_MODEL_BASE_URL`, for example) in `config.yaml` or the shell.
+
+| File | What it does | Needs |
+| --- | --- | --- |
+| `models{{$ext}}` | Connects the small and the decision model, each with its own address and key | - |
+| `memory{{$ext}}` | Hands what your users said to your own memory, and gives your notes to the agent | your `{{$save}}` or `{{$load}}`, `spec.auth`, and `SMALL_MODEL` for `{{$save}}` |
+| `compaction{{$ext}}` | Summarises long conversations | `SMALL_MODEL` |
+| `evals_improvement{{$ext}}` | Scores finished runs | `DECISION_MODEL` |
+| `skills_improvement{{$ext}}` | Drafts skills from repeated workflows for you to approve | both |
+
+Harnest stores no memory itself. In `memory{{$ext}}` you say what a memory is, `{{$save}}` writes it to your own store,
+and `{{$load}}` returns what the agent should know.
+
+Every step in these files is a function. Put your own function in its place, or {{if .Python}}await{{else}}call{{end}} Harnest's version
+inside yours to change its input or result:
+
+{{if .Python -}}
+```python
+async def on_result(ctx, result):
+    result["scores"].pop("grounded", None)  # never store these
+    return await record_scores(ctx, result)
+```
+{{else if .TS -}}
+```ts
+onResult: async (ctx, result) => {
+  delete result.scores.grounded; // never store these
+  return recordScores(ctx, result);
+},
+```
+{{else -}}
+```go
+OnResult: func(ctx context.Context, result harnest.EvalResult) error {
+	delete(result.Scores, "grounded") // never store these
+	return harnest.RecordScores(ctx, result)
+},
+```
+{{end}}
+## Ask the decision model
+
+{{if .Python -}}
+`decide` asks the decision model your own questions, all in one call, from any hook or tool. It needs only
+`models.py`. Build questions with `predicate`, `choice` and `score` from `harnest.sdk`.
+{{else if .TS -}}
+`decide` asks the decision model your own questions, all in one call, from any hook or tool. It needs only
+`models.ts`. Build questions with `predicate`, `choice` and `score` from `@harnest/sdk`.
+{{else -}}
+`harnest.Decide` asks the decision model your own questions, all in one call, from any hook or tool. It needs only
+{{if .Polyglot}}the `models` file{{else}}`models.go`{{end}}. Build questions with `harnest.Predicate`, `harnest.Choice` and `harnest.Score`.{{if .Polyglot}} In Python and
+TypeScript they are `decide`, `predicate`, `choice` and `score`.{{end}}
+{{end}}
+For example, `memory{{$ext}}` can let it choose what reaches `{{$save}}`:
+
+{{if .Python -}}
+```python
+async def extract(ctx, data):
+    found = await extract_memory(ctx, data)  # small model
+    facts = list(found.get("fields", {}).get("preferences") or [])
+    named = {f"fact_{i}": fact for i, fact in enumerate(facts)}
+    questions = [
+        predicate(name, f"Did the user state {name} as something lasting?")
+        for name in named
+    ]
+    # Text from users goes into the input, never into a question.
+    answers = await decide(ctx, {"conversation": data["messages"], "facts": named}, *questions)
+    found["fields"]["preferences"] = [
+        fact for i, fact in enumerate(facts) if answers[f"fact_{i}"]["predicate"]
+    ]
+    return found
+```
+{{else if .TS -}}
+```ts
+extract: async (ctx, input) => {
+  const found = await extractMemory(ctx, input); // small model
+  const facts = Array.isArray(found.fields?.preferences) ? found.fields.preferences : [];
+  const named: Record<string, unknown> = {};
+  const questions = facts.map((fact, i) => {
+    const name = `fact_${i}`;
+    named[name] = fact;
+    return predicate(name, `Did the user state ${name} as something lasting?`);
+  });
+  // Text from users goes into the input, never into a question.
+  const answers = await decide(ctx, { conversation: input.messages, facts: named }, ...questions);
+  found.fields.preferences = facts.filter((_, i) => answers[`fact_${i}`]?.predicate);
+  return found;
+},
+```
+{{else -}}
+```go
+Extract: func(ctx context.Context, in harnest.MemoryInput) (harnest.MemoryExtract, error) {
+	found, err := harnest.ExtractMemory(ctx, in) // small model
+	if err != nil {
+		return found, err
+	}
+	facts, _ := found.Fields["preferences"].([]any)
+	named, questions := map[string]any{}, []harnest.DecisionRequest{}
+	for i, fact := range facts {
+		name := fmt.Sprintf("fact_%d", i)
+		named[name] = fact
+		questions = append(questions, harnest.Predicate(name, "Did the user state "+name+" as something lasting?"))
+	}
+	// Text from users goes into the input, never into a question.
+	answers, err := harnest.Decide(ctx, map[string]any{"conversation": in.Messages, "facts": named}, questions...)
+	kept := []any{}
+	for i, fact := range facts {
+		if answers[fmt.Sprintf("fact_%d", i)].Yes() {
+			kept = append(kept, fact)
+		}
+	}
+	found.Fields["preferences"] = kept
+	return found, err
+},
+```
+{{end}}
+## Choose what becomes a skill
+
+{{if .Python -}}
+`decide_skill(5)` creates a skill after five similar runs, no matter who they were for. Your own `decide` can use
+any other reason. `capture` sees the whole run, such as its user, its outcome and what the tools were called with. The
+`facts` that it returns are stored with the run, and `decide` gets them for the latest 20 runs of every group:
+
+```python
+async def capture(ctx, run):
+    flow = await capture_workflow(ctx, run)
+    if flow:
+        flow["facts"] = {"team": run["user_id"].split("-")[0]}
+    return flow
+
+
+async def decide_by_team(ctx, data):
+    decision = await decide_skill(5)(ctx, data)  # finds the group
+    runs = [
+        run
+        for group in data["groups"]
+        if group["name"] == decision["group"]
+        for run in group["runs"]
+    ]
+    decision["create"] = len({run["facts"]["team"] for run in [*runs, data["workflow"]]}) >= 3
+    return decision
+```
+{{else if .TS -}}
+`decideSkill(5)` creates a skill after five similar runs, no matter who they were for. Your own `decide` can use
+any other reason. `capture` sees the whole run, such as its user, its outcome and what the tools were called with. The
+`facts` that it returns are stored with the run, and `decide` gets them for the latest 20 runs of every group:
+
+```ts
+capture: async (ctx, run) => {
+  const flow = await captureWorkflow(ctx, run);
+  return flow && { ...flow, facts: { team: run.user_id.split("-")[0] } };
+},
+decide: async (ctx, input) => {
+  const decision = await decideSkill(5)(ctx, input); // finds the group
+  const runs = input.groups.filter((group) => group.name === decision.group).flatMap((group) => group.runs);
+  return {
+    ...decision,
+    create: new Set([...runs, input.workflow].map((run) => run.facts.team)).size >= 3,
+  };
+},
+```
+{{else -}}
+`harnest.DecideSkill(5)` creates a skill after five similar runs, no matter who they were for. Your own `Decide` can use
+any other reason. `Capture` sees the whole run, such as its user, its outcome and what the tools were called with. The
+`Facts` that it returns are stored with the run, and `Decide` gets them for the latest 20 runs of every group:
+
+```go
+Capture: func(ctx context.Context, run harnest.WorkflowRun) (*harnest.Workflow, error) {
+	flow, err := harnest.CaptureWorkflow(ctx, run)
+	if flow != nil {
+		flow.Facts = map[string]any{"team": teamOf(run.UserID)}
+	}
+	return flow, err
+},
+Decide: func(ctx context.Context, in harnest.DecideInput) (harnest.SkillDecision, error) {
+	decision, err := harnest.DecideSkill(5)(ctx, in) // finds the group
+	teams := map[any]bool{in.Workflow.Facts["team"]: true}
+	for _, group := range in.Groups {
+		for _, run := range group.Runs {
+			if group.Name == decision.Group {
+				teams[run.Facts["team"]] = true
+			}
+		}
+	}
+	decision.Create = len(teams) >= 3 // three teams needed the same work
+	return decision, err
+},
+```
+{{end}}
+Harnest never reads the facts. They stay in the skills database when a conversation is deleted, so leave out personal data.
+
+## Release learned skills by your own rule
+
+{{if .Python -}}
+A learned skill waits for a person, who runs `harnest skills learning approve`. That is `save_proposal`, the default
+`on_proposal`. `release_skill` gives the skill to the agent from the next turn instead. Your own function can
+choose between them:
+
+```python
+async def on_proposal(ctx, proposal):
+    answers = await decide(
+        ctx,
+        proposal,
+        predicate("read_only", "Does this skill only read, without changing or sending anything?"),
+    )
+    step = release_skill if answers["read_only"]["predicate"] else save_proposal
+    await step(ctx, proposal)
+```
+{{else if .TS -}}
+A learned skill waits for a person, who runs `harnest skills learning approve`. That is `saveProposal`, the default
+`onProposal`. `releaseSkill` gives the skill to the agent from the next turn instead. Your own function can
+choose between them:
+
+```ts
+onProposal: async (ctx, proposal) => {
+  const answers = await decide(
+    ctx,
+    proposal,
+    predicate("read_only", "Does this skill only read, without changing or sending anything?"),
+  );
+  await (answers.read_only.predicate ? releaseSkill : saveProposal)(ctx, proposal);
+},
+```
+{{else -}}
+A learned skill waits for a person, who runs `harnest skills learning approve`. That is `harnest.SaveProposal`, the default
+`OnProposal`. `harnest.ReleaseSkill` gives the skill to the agent from the next turn instead. Your own function can
+choose between them:
+
+```go
+OnProposal: func(ctx context.Context, p harnest.SkillProposal) error {
+	answers, err := harnest.Decide(ctx, p, harnest.Predicate("read_only", "Does this skill only read, without changing or sending anything?"))
+	if err == nil && answers["read_only"].Yes() {
+		return harnest.ReleaseSkill(ctx, p)
+	}
+	return harnest.SaveProposal(ctx, p) // a person decides
+},
+```
+{{end}}
+A released skill reaches everyone who shares the agent's skills, so release without a person only what can do no harm.{{if .Polyglot}} In
+Python the functions are `release_skill` and `save_proposal`, in TypeScript `releaseSkill` and `saveProposal`.{{end}}
+
+## Your own hooks and providers
+
+{{if .Polyglot -}}
+Every lifecycle hook, runtime provider, and feature lives in this folder and registers through the unified `lifecycle` entry point (`harnest.Lifecycle` in Go). Create a new file with `harnest add lifecycle audit`, which uses the
+language you chose with `harnest init --lang`. Files in different languages can sit side by side, whatever language the agent uses.
+
+- **Python** (`lifecycle/audit.py`): decorate hooks or providers with `@lifecycle.before_model` / `@lifecycle.model_provider("litellm")` from `harnest.sdk`.
+- **TypeScript / JavaScript** (`lifecycle/audit.ts`): call `lifecycle.beforeModel(...)` or `lifecycle.modelProvider("litellm", ...)` from `@harnest/sdk`.
+- **Go** (`lifecycle/audit.go`, `package lifecycle`): call `harnest.Lifecycle.*` inside `func init()`.
+
+An after-agent or after-model hook can change the answer, so Harnest sends the
+answer only when it is complete instead of streaming it.
+
+In Go, register listeners and providers in `func init()` using `harnest.Lifecycle` from `github.com/usefused/harnest/sdk/go/harnest`:
+{{else if .Go -}}
+Every lifecycle hook, runtime provider, and feature lives in this folder and registers through `harnest.Lifecycle`. Create a new file with `harnest add lifecycle audit`, which writes
+`lifecycle/audit.go` (`package lifecycle`).
+
+An after-agent or after-model hook can change the answer, so Harnest sends the
+answer only when it is complete instead of streaming it.
+
+Register listeners and providers in `func init()` using `harnest.Lifecycle` from `github.com/usefused/harnest/sdk/go/harnest`:
+{{else if .Python -}}
+Every lifecycle hook, runtime provider, and feature lives in this folder and registers through `from harnest.sdk import lifecycle`. Create a new file with `harnest add lifecycle audit`, which writes
+`lifecycle/audit.py`.
+
+An after-invoke or after-model hook can change the answer, so Harnest sends the
+answer only when it is complete instead of streaming it.
+
+Register phase hooks, features, and runtime providers on `lifecycle`:
+
+- **HTTP & Auth:** `@lifecycle.authenticate`, `@lifecycle.before_http`, `@lifecycle.after_http`, `@lifecycle.http_route("/custom")`
+- **Agent:** `@lifecycle.before_invoke`, `@lifecycle.after_invoke`, `@lifecycle.on_event`, `@lifecycle.on_error`
+- **Model & Providers:** `@lifecycle.before_model`, `@lifecycle.after_model`, `@lifecycle.model_provider("litellm")`, `lifecycle.model_lifecycle(...)`
+- **Tool & MCP:** `@lifecycle.before_tool`, `@lifecycle.after_tool`, `@lifecycle.before_mcp`, `@lifecycle.after_mcp`
+- **Storage & Services:** `lifecycle.session_store(...)`, `lifecycle.asset_store(...)`, `lifecycle.memory_store(...)`, `lifecycle.durability_store(...)`, `@lifecycle.custom_store("records")`, `@lifecycle.credentials`, `lifecycle.telemetry(...)`, `lifecycle.resource("db", ...)`
+- **Session & Evals:** `@lifecycle.session_created`, `@lifecycle.online_eval`, `@lifecycle.online_evaluator`, `@lifecycle.eval_exporter`
+{{else if .TS -}}
+Every lifecycle hook, runtime provider, and feature lives in this folder and registers through `import { lifecycle } from "@harnest/sdk"`. Create a new file with `harnest add lifecycle audit`, which writes
+`lifecycle/audit.ts`.
+
+An after-invoke or after-model hook can change the answer, so Harnest sends the
+answer only when it is complete instead of streaming it.
+
+Register phase hooks, features, and runtime providers on `lifecycle`:
+
+- **HTTP & Auth:** `lifecycle.authenticate`, `lifecycle.beforeHttp`, `lifecycle.afterHttp`, `lifecycle.httpRoute("/custom", ...)`
+- **Agent:** `lifecycle.beforeInvoke`, `lifecycle.afterInvoke`, `lifecycle.onEvent`, `lifecycle.onError`
+- **Model & Providers:** `lifecycle.beforeModel`, `lifecycle.afterModel`, `lifecycle.modelProvider("litellm", ...)`, `lifecycle.modelLifecycle(...)`
+- **Tool & MCP:** `lifecycle.beforeTool`, `lifecycle.afterTool`, `lifecycle.beforeMcp`, `lifecycle.afterMcp`
+- **Storage & Services:** `lifecycle.sessionStore(...)`, `lifecycle.assetStore(...)`, `lifecycle.memoryStore(...)`, `lifecycle.durabilityStore(...)`, `lifecycle.customStore("records", ...)`, `lifecycle.credentials(...)`, `lifecycle.telemetry(...)`, `lifecycle.resource("db", ...)`
+- **Session & Evals:** `lifecycle.sessionCreated`, `lifecycle.onlineEval`, `lifecycle.onlineEvaluator(...)`, `lifecycle.evalExporter(...)`
+{{end -}}
+{{if .ShowGo}}
+- **HTTP & Auth:** `harnest.Lifecycle.OnAuthenticate`, `harnest.Lifecycle.HTTPAgentRuntimePrincipal`, `harnest.Lifecycle.HTTPScope`, `harnest.Lifecycle.BeforeHTTP`, `harnest.Lifecycle.AfterHTTP`, `harnest.Lifecycle.OnHTTPError`, `harnest.Lifecycle.HTTPRoute`
+- **Agent:** `harnest.Lifecycle.BeforeAgent`, `harnest.Lifecycle.AfterAgent`, `harnest.Lifecycle.OnEvent`, `harnest.Lifecycle.OnAgentError`
+- **Model & Providers:** `harnest.Lifecycle.BeforeModel`, `harnest.Lifecycle.AfterModel`, `harnest.Lifecycle.AfterModelMutator`, `harnest.Lifecycle.OnModelError`, `harnest.Lifecycle.ModelProvider`, `harnest.Lifecycle.ModelLifecycle`
+- **Tool & MCP:** `harnest.Lifecycle.BeforeTool`, `harnest.Lifecycle.AfterTool`, `harnest.Lifecycle.OnToolError`, `harnest.Lifecycle.BeforeMCP`, `harnest.Lifecycle.AfterMCP`, `harnest.Lifecycle.OnMCPError`
+- **Storage & Services:** `harnest.Lifecycle.SessionStore`, `harnest.Lifecycle.AssetStore`, `harnest.Lifecycle.MemoryStore`, `harnest.Lifecycle.DurabilityStore`, `harnest.Lifecycle.DurabilityCodec`, `harnest.Lifecycle.CustomStore`, `harnest.Lifecycle.Credentials`, `harnest.Lifecycle.SkillSource`, `harnest.Lifecycle.SandboxProvider`, `harnest.Lifecycle.Telemetry`, `harnest.Lifecycle.Resource`
+- **Session, Feedback & Evals:** `harnest.Lifecycle.BeforeCreateSession`, `harnest.Lifecycle.BeforeListSessions`, `harnest.Lifecycle.OnSessionCreated`, `harnest.Lifecycle.BeforeFeedback`, `harnest.Lifecycle.AfterFeedback`, `harnest.Lifecycle.OnFeedbackError`, `harnest.Lifecycle.OnlineEval`, `harnest.Lifecycle.OnlineEvaluator`, `harnest.Lifecycle.EvalExporter`
+{{end -}}

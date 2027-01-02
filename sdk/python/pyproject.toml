@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "harnest"
+version = "0.6.0"
+description = "Harnest by Fused: write agents, run them in your app, and add a company's pack to ADK and LangGraph apps."
+requires-python = ">=3.13"
+dependencies = []
+
+[project.optional-dependencies]
+adk = ["google-adk>=1.0"]
+langgraph = ["langgraph>=0.2"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["harnest*"]

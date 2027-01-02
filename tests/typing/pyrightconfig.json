@@ -1,6 +1,0 @@
-{
-  "include": ["public_api.py"],
-  "extraPaths": ["../../src", "../../studio/src"],
-  "pythonVersion": "3.11",
-  "typeCheckingMode": "basic"
-}

@@ -17,6 +17,8 @@ var version = "dev"
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// The first signal ends the work in progress. From then on, a second one stops the process at once.
+	context.AfterFunc(ctx, stop)
 
 	sys := defaultSystem()
 	embedded, err := loadEmbeddedPack(sys)
@@ -31,7 +33,10 @@ func main() {
 	}
 	command := newRootCommandWithPack(sys, version, embedded)
 	command.SetArgs(os.Args[1:])
-	if err := command.ExecuteContext(ctx); err != nil {
+	err = command.ExecuteContext(ctx)
+	// os.Exit skips deferred calls, so this cannot be one.
+	removeCombinedAgents()
+	if err != nil {
 		var exit exitCodeError
 		if errors.As(err, &exit) {
 			// The child process already reported its own failure.

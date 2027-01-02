@@ -1,0 +1,24 @@
+# Agent Skills
+
+Optional: Yes. Delete this folder if the agent needs no progressively loaded guidance.
+
+Add one directory per skill containing `SKILL.md` (the directory name must match the
+frontmatter `name`) plus optional `references/` files. Harnest discovers `skills/`
+and `agent-plugins/*/skills/` automatically without extra root config edits.
+
+For example, `skills/refunds/SKILL.md` can contain:
+
+```markdown
+---
+name: refunds
+description: Apply the refund policy when a user asks to reverse a charge.
+---
+
+# Refunds
+
+1. Verify the order before proposing a refund.
+2. Request approval before committing a reversal.
+```
+
+Keep `SKILL.md` at 400 words or fewer and move detailed tables into `references/`.
+Folders starting with `_` or `.` are ignored.

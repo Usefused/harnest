@@ -1,16 +1,28 @@
-// `harnest skills`: shows or installs the embedded Harnest guidance for coding agents.
+// `harnest skills`: shows or installs the embedded Harnest guidance for coding agents and manages learned skills.
 
 package main
 
 import (
+	"context"
 	"embed"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
+
+	"harnest.dev/harnest/engine"
+	"harnest.dev/harnest/internal/agentir"
+	"harnest.dev/harnest/internal/goruntime/skills"
 )
 
 const (
@@ -23,9 +35,8 @@ const (
 )
 
 type bundledCodingAgentSkill struct {
-	name  string
-	root  string
-	files fs.FS
+	name string
+	root string
 }
 
 var bundledCodingAgentSkills = []bundledCodingAgentSkill{
@@ -33,40 +44,6 @@ var bundledCodingAgentSkills = []bundledCodingAgentSkill{
 	{name: authenticationSkillName, root: authenticationSkillRoot},
 	{name: studioSkillName, root: "authoring_skill/" + studioSkillName},
 	{name: studioUISkillName, root: "authoring_skill/" + studioUISkillName},
-}
-
-// effectiveCodingAgentSkills merges Harnest's built-ins with embedded pack skills.
-func (a *application) effectiveCodingAgentSkills() []bundledCodingAgentSkill {
-	skills := make([]bundledCodingAgentSkill, 0, len(bundledCodingAgentSkills))
-	for _, skill := range bundledCodingAgentSkills {
-		skill.files = authoringSkill
-		skills = append(skills, skill)
-	}
-	if a.embeddedPack == nil {
-		return skills
-	}
-	packFS := os.DirFS(a.embeddedPack.Root)
-	for _, entry := range a.embeddedPack.Manifest.Skills {
-		skills = mergeCodingAgentSkill(skills, bundledCodingAgentSkill{
-			name:  entry.Name,
-			root:  entry.Root,
-			files: packFS,
-		})
-	}
-	return skills
-}
-
-// mergeCodingAgentSkill appends new pack skills and replaces same-named built-ins in place.
-func mergeCodingAgentSkill(
-	skills []bundledCodingAgentSkill, candidate bundledCodingAgentSkill,
-) []bundledCodingAgentSkill {
-	for index, existing := range skills {
-		if existing.name == candidate.name {
-			skills[index] = candidate
-			return skills
-		}
-	}
-	return append(skills, candidate)
 }
 
 // authoringSkill contains focused guidance for coding agents that modify
@@ -95,16 +72,224 @@ func (a *application) newSkillsCommand() *cobra.Command {
 		Short: "Show or install Harnest guidance for coding agents",
 		Long: `Show or install the bundled Harnest coding-agent skills.
 
-These skills cover agent authoring, authentication, Studio configuration, and UI packs.
+These skills cover agent authoring, authentication, and Studio configuration and screens.
 They are separate from the runtime skills/ directory compiled into an agent.`,
 	}
-	command.AddCommand(a.newSkillsShowCommand(), a.newSkillsInstallCommand())
+	command.AddCommand(a.newSkillsShowCommand(), a.newSkillsInstallCommand(), newSkillsLearningCommand())
 	return command
 }
 
-// newSkillsShowCommand prints one explicitly selected embedded skill entrypoint.
-func (a *application) newSkillsShowCommand() *cobra.Command {
+// skillLearningOptions carries shared CLI flags for `harnest skills learning` subcommands.
+type skillLearningOptions struct {
+	project   string
+	agentName string
+	users     []string
+	url       string
+}
+
+// newSkillsLearningCommand registers `harnest skills learning` (list, approve, reject, rollback, retire).
+func newSkillsLearningCommand() *cobra.Command {
+	opts := &skillLearningOptions{}
+	cmd := &cobra.Command{
+		Use:   "learning",
+		Short: "Inspect and review learned skill candidates",
+	}
+	flags := cmd.PersistentFlags()
+	flags.StringVar(&opts.project, "project", ".", "agent project whose database holds the learned skills")
+	flags.StringVar(&opts.agentName, "agent", "", "agent whose learned skills to review; needed only when the database holds several")
+	flags.StringArrayVar(&opts.users, "user", nil, "only the skills of this user; an empty name means the skills that everyone shares")
+	flags.StringVar(&opts.url, "url", "", "optional base URL of a running Harnest server")
+	cmd.AddCommand(
+		newSkillLearningListCmd(opts),
+		newSkillLearningActionCmd(opts, "approve", "Release a draft to the agent by clearing its withheld flag"),
+		newSkillLearningActionCmd(opts, "reject", "Reject a draft learned skill candidate"),
+		newSkillLearningActionCmd(opts, "rollback", "Roll back to a superseded learned skill version"),
+		newSkillLearningActionCmd(opts, "retire", "Retire an active learned skill version"),
+	)
+	return cmd
+}
+
+// newSkillLearningListCmd creates the `skills learning list` subcommand.
+func newSkillLearningListCmd(opts *skillLearningOptions) *cobra.Command {
 	return &cobra.Command{
+		Use:   "list",
+		Short: "List learned skill candidates",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			// Query HTTP endpoint when --url is supplied, otherwise open the project's database.
+			if strings.TrimSpace(opts.url) != "" {
+				return proxyLearningHTTP(cmd, http.MethodGet, opts.url, "/_harnest/skills/learning"+opts.query())
+			}
+			catalogs, done, err := openProjectSkillReviews(cmd.Context(), opts)
+			if err != nil {
+				return err
+			}
+			defer done()
+			items, err := listLearnedSkills(cmd.Context(), catalogs)
+			if err != nil {
+				return err
+			}
+			return writeJSONOutput(cmd.OutOrStdout(), items)
+		},
+	}
+}
+
+// newSkillLearningActionCmd builds approve, reject, rollback, or retire subcommands sharing one dispatch helper.
+func newSkillLearningActionCmd(opts *skillLearningOptions, action, shortDesc string) *cobra.Command {
+	return &cobra.Command{
+		Use:   action + " <version>",
+		Short: shortDesc,
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			version := strings.TrimSpace(args[0])
+			// Proxy mutation to the running server when --url is provided.
+			if strings.TrimSpace(opts.url) != "" {
+				return proxyLearningHTTP(cmd, http.MethodPost, opts.url, "/_harnest/skills/learning/"+version+"/"+action+opts.query())
+			}
+			catalogs, done, err := openProjectSkillReviews(cmd.Context(), opts)
+			if err != nil {
+				return err
+			}
+			defer done()
+			cand, err := applySkillLearningAction(cmd.Context(), catalogs, action, version)
+			if err != nil {
+				return err
+			}
+			return writeJSONOutput(cmd.OutOrStdout(), cand)
+		},
+	}
+}
+
+// query passes the chosen users on to a running server.
+func (o *skillLearningOptions) query() string {
+	if len(o.users) == 0 {
+		return ""
+	}
+	return "?" + url.Values{"user": o.users}.Encode()
+}
+
+// listLearnedSkills returns the skills of every catalog. Each one names its user, unless everyone shares it.
+func listLearnedSkills(ctx context.Context, catalogs []*skills.SkillReview) ([]skills.SkillCandidate, error) {
+	items := []skills.SkillCandidate{}
+	for _, review := range catalogs {
+		found, err := review.List(ctx)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, found...)
+	}
+	return items, nil
+}
+
+// openProjectSkillReviews opens the learned skills in the database that the project configures.
+func openProjectSkillReviews(ctx context.Context, opts *skillLearningOptions) ([]*skills.SkillReview, func(), error) {
+	bundle, err := engine.LoadBundle(opts.project)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open the project (use --project or --url): %w", err)
+	}
+	applyBundleEnvDefaults(bundle.Config.Spec.Environment)
+	var storage agentir.StorageRuntimeSpec
+	mergeStorageSettingsIntoIR(&storage, bundle.Config.Spec.Storage)
+	// Skills that live in a running server's memory cannot be reached from here.
+	if spec, _ := skills.StoreFor(storage); spec == nil || spec.Kind == "memory" {
+		return nil, nil, errors.New("config.yaml names no database for learned skills; set spec.storage.skills, or use --url for a running server")
+	}
+	persistence, err := skills.OpenLearningPersistence(ctx, storage, bundle.ProjectDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	agent, err := reviewedAgent(ctx, persistence, opts.agentName)
+	store := skills.NewLearningStore(skills.LearningOptions{AgentName: agent, Persistence: persistence})
+	var catalogs []*skills.SkillReview
+	if err == nil {
+		catalogs, err = store.Catalogs(ctx, opts.users...)
+	}
+	if err != nil {
+		_ = store.Release()
+		return nil, nil, err
+	}
+	return catalogs, func() { _ = store.Release() }, nil
+}
+
+// reviewedAgent picks the agent whose skills to review, which is only unclear when a database holds several.
+func reviewedAgent(ctx context.Context, persistence skills.LearningPersistence, chosen string) (string, error) {
+	if chosen != "" {
+		return chosen, nil
+	}
+	owners, err := persistence.Owners(ctx)
+	if err != nil || len(owners) == 0 {
+		return "", err
+	}
+	// One agent has an owner for each of its users.
+	var agents []string
+	for _, owner := range owners {
+		if !slices.Contains(agents, owner.Agent) {
+			agents = append(agents, owner.Agent)
+		}
+	}
+	if len(agents) > 1 {
+		return "", fmt.Errorf("the database holds the skills of %s; choose one with --agent", strings.Join(agents, ", "))
+	}
+	return agents[0], nil
+}
+
+// applySkillLearningAction executes one lifecycle transition on the catalog that holds version.
+func applySkillLearningAction(ctx context.Context, catalogs []*skills.SkillReview, action, version string) (skills.SkillCandidate, error) {
+	rev, err := skills.FindVersion(ctx, catalogs, version)
+	if err != nil {
+		return skills.SkillCandidate{}, err
+	}
+	if rev == nil {
+		return skills.SkillCandidate{}, fmt.Errorf("unknown skill version %q", version)
+	}
+	switch action {
+	case "approve":
+		return rev.Approve(ctx, version)
+	case "reject":
+		return rev.Reject(ctx, version)
+	case "rollback":
+		return rev.Rollback(ctx, version)
+	case "retire":
+		return rev.Retire(ctx, version)
+	default:
+		return skills.SkillCandidate{}, fmt.Errorf("unsupported learning action %q", action)
+	}
+}
+
+// proxyLearningHTTP forwards a learning review command to a running Harnest server endpoint.
+func proxyLearningHTTP(cmd *cobra.Command, method, baseURL, endpoint string) error {
+	target := strings.TrimRight(strings.TrimSpace(baseURL), "/") + endpoint
+	req, err := http.NewRequestWithContext(cmd.Context(), method, target, nil)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("learning api %s %s failed (%d): %s", method, target, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s\n", strings.TrimSpace(string(body)))
+	return err
+}
+
+// writeJSONOutput encodes v as indented JSON onto out.
+func writeJSONOutput(out io.Writer, v any) error {
+	enc := json.NewEncoder(out)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+// newSkillsShowCommand prints one explicitly selected embedded or pack skill entrypoint.
+func (a *application) newSkillsShowCommand() *cobra.Command {
+	cmd := &cobra.Command{
 		Use:   "show [skill]",
 		Short: "Print a bundled Harnest coding-agent skill",
 		Args:  cobra.MaximumNArgs(1),
@@ -113,11 +298,11 @@ func (a *application) newSkillsShowCommand() *cobra.Command {
 			if len(args) == 1 {
 				name = args[0]
 			}
-			skill, err := bundledSkill(a.effectiveCodingAgentSkills(), name)
+			skill, err := bundledSkill(bundledCodingAgentSkills, name)
 			if err != nil {
 				return err
 			}
-			contents, err := fs.ReadFile(skill.files, skill.root+"/SKILL.md")
+			contents, err := fs.ReadFile(authoringSkill, skill.root+"/SKILL.md")
 			if err != nil {
 				return fmt.Errorf("read embedded %s skill: %w", skill.name, err)
 			}
@@ -125,6 +310,7 @@ func (a *application) newSkillsShowCommand() *cobra.Command {
 			return err
 		},
 	}
+	return cmd
 }
 
 // newSkillsInstallCommand installs the complete cooperating skill set together.
@@ -153,7 +339,7 @@ func (a *application) newSkillsInstallCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			destinations := skillDestinations(a.effectiveCodingAgentSkills(), project, target)
+			destinations := skillDestinations(bundledCodingAgentSkills, project, target)
 			for _, destination := range destinations {
 				if err := validateSkillDestination(destination.path, force); err != nil {
 					return err
@@ -363,11 +549,7 @@ func validateSkillDestination(destination string, force bool) error {
 
 // copyEmbeddedSkill materializes one declared embedded tree into staging.
 func copyEmbeddedSkill(skill bundledCodingAgentSkill, destination string) error {
-	sourceFS := skill.files
-	if sourceFS == nil {
-		sourceFS = authoringSkill
-	}
-	return fs.WalkDir(sourceFS, skill.root, func(path string, entry fs.DirEntry, walkErr error) error {
+	return fs.WalkDir(authoringSkill, skill.root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -382,7 +564,7 @@ func copyEmbeddedSkill(skill bundledCodingAgentSkill, destination string) error 
 			}
 			return nil
 		}
-		contents, err := fs.ReadFile(sourceFS, path)
+		contents, err := fs.ReadFile(authoringSkill, path)
 		if err != nil {
 			return fmt.Errorf("read embedded skill file %s: %w", path, err)
 		}

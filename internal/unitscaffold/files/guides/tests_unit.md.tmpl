@@ -1,0 +1,42 @@
+# Unit tests
+
+Optional: Yes. Delete this folder if the agent has no authored unit tests.
+
+{{if .Python -}}
+Add offline Python unit tests (`tests/unit/test_*.py`) exercising your helpers and tool functions
+without live model calls:
+
+```python
+import unittest
+
+
+class SanityTests(unittest.TestCase):
+    def test_sanity(self) -> None:
+        self.assertTrue(True)
+```
+{{else if .TS -}}
+Add offline TypeScript unit tests (`tests/unit/*.test.ts`) exercising your helpers and tool handlers
+without live model calls:
+
+```ts
+import assert from "node:assert/strict";
+import test from "node:test";
+
+test("sanity", () => {
+  assert.equal(1 + 1, 2);
+});
+```
+{{else -}}
+Add offline Go unit tests (`*_test.go`) here or alongside your `tools/`, `tasks/`, and `lib/` packages:
+
+```go
+package unit_test
+
+import "testing"
+
+func TestSanity(t *testing.T) {
+	// Test local Go helpers and tool handlers offline without live model calls.
+}
+```
+{{end}}
+Run unit tests from the agent root with `harnest test .`.

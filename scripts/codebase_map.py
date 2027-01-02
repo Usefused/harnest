@@ -86,18 +86,18 @@ AREAS: tuple[tuple[str, str, str], ...] = (
      "Development routes behind `harnest serve` and Studio.",
      r"playground.*"),
     ("Upgrades", "`harnest upgrade` migrations.", r"upgrade.*"),
-    ("Packs", "Harnest packs and branded CLIs (`harnest pack ...`).", r"authoring/.*"),
+    ("Packs", "Harnest packs.", r"authoring/.*"),
     ("Observability", "Logging and OpenTelemetry.", r"telemetry|logging"),
     ("Shared utilities", "Small helpers used across areas.", r".*"),
 )
 
 # Other source roots, rendered one section per directory. "src/" covers the
 # small top-level packages shipped in the same wheel (harnest_postgres, ...).
-PYTHON_ROOTS = ("src/", "studio/src/", "packages/", "official-extensions/", "scripts/")
+PYTHON_ROOTS = ("sdk/python/harnest/", "scripts/")
 GO_PATTERN = "*.go"
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class Entry:
     """One source file and its one-line description (empty when missing)."""
 
@@ -105,7 +105,7 @@ class Entry:
     description: str
 
 
-@dataclass(slots=True)
+@dataclass
 class Section:
     """A heading in the map with its entries."""
 
@@ -208,14 +208,11 @@ def collect() -> list[tuple[str, list[Section]]]:
     """Read every tracked source file into titled groups of sections."""
 
     python = [path for path in tracked_files(["*.py"]) if is_source(path)]
-    harnest = [path for path in python if path.startswith(PACKAGE)]
-    others = [path for path in python if path.startswith(PYTHON_ROOTS) and path not in harnest]
+    others = [path for path in python if path.startswith(PYTHON_ROOTS)]
     go = [path for path in tracked_files([GO_PATTERN]) if is_source(path)]
     return [
-        ("Python package `harnest` (src/harnest)", package_sections(harnest)),
-        ("Other Python: bundled storage packages, Studio, companion packages, extensions, scripts",
-         directory_sections(others, "python")),
-        ("Go: the `harnest` CLI, engine, and internal packages", directory_sections(go, "go")),
+        ("Go: the `harnest` CLI, engine, Studio, and internal packages", directory_sections(go, "go")),
+        ("Python: harnest.sdk and repository scripts", directory_sections(others, "python")),
     ]
 
 

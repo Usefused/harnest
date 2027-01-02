@@ -1,0 +1,14 @@
+name: support-agent
+description: Answers customers
+version: 1.2.0
+supportedInterfaces:
+  - url: http://127.0.0.1:1907/a2a
+    protocolBinding: JSONRPC
+    protocolVersion: "1.0"
+defaultInputModes: [text/plain]
+defaultOutputModes: [text/plain]
+skills:
+  - id: default
+    name: Default
+    description: General assistance
+    tags: [general]

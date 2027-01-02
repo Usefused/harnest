@@ -1,0 +1,23 @@
+# The original agent that the pack tests compile into a company CLI.
+apiVersion: harnest.dev/v1alpha1
+kind: Agent
+pack: true
+metadata:
+  name: support-agent
+spec:
+  framework:
+    name: harnest
+  rules:
+    tools:
+      deny:
+        - wipe_*
+        - tools: [close_company]
+          message: Nobody may close the company
+          onDeny: end_run
+      requireApproval:
+        - tools: [pay_*]
+          message: Pay this invoice?
+    models:
+      allowedModels: [gpt-*]
+      tokenBudget:
+        maxTotalTokens: 1000

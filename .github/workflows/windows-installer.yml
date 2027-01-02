@@ -58,6 +58,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           wix extension add -g WixToolset.UI.wixext/5.0.2
       - name: Verify release source
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag_name || 'latest' }}
@@ -72,10 +73,22 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Release must belong to main' }
           "RELEASE_TAG=$env:RELEASE_TAG" >> $env:GITHUB_ENV
       - name: Build the x64 MSI from verified release archives
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
         run: python scripts/package_windows_release.py --repo $env:REPOSITORY --tag $env:RELEASE_TAG
+      - name: Build the x64 MSI from PR source
+        if: github.event_name == 'pull_request'
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/windows-installer/amd64 | Out-Null
+          go build -o dist/windows-installer/amd64/harnest.exe ./cmd/harnest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $msi = (python scripts/build_windows_installer.py --cli dist/windows-installer/amd64/harnest.exe --version 0.0.1 --arch amd64 --output dist/windows-installer).Trim()
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash -Algorithm SHA256 $msi).Hash.ToLowerInvariant()
+          $name = Split-Path -Leaf $msi
+          [IO.File]::WriteAllText((Join-Path (Resolve-Path dist/windows-installer) "checksums.txt"), "$hash  $name`n")
       - uses: actions/upload-artifact@v4
         with:
           name: windows-installers

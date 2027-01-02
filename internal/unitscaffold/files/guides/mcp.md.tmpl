@@ -1,0 +1,21 @@
+# MCP clients
+
+Optional: Yes. Delete this folder if the agent has no direct MCP connections.
+
+Drop one `*.yaml`, `*.yml`, or `*.json` file per MCP server here (the filename stem
+becomes the server ID), or bundle them in `agent-plugins/<name>/mcp.json`.
+Harnest connects and wires them automatically without extra root config edits.
+
+For example, `mcp/knowledge.yaml` can contain:
+
+```yaml
+transport: streamable_http
+url: https://mcp.example.com/mcp
+headersEnv:
+  Authorization: "Bearer ${KNOWLEDGE_MCP_TOKEN}"
+allowTools: []
+denyTools: []
+```
+
+Use `headersEnv` with `${ENV_VAR}` placeholders — never commit plaintext credentials.
+Files starting with `_` or `.` are ignored.

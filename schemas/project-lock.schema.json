@@ -18,7 +18,7 @@
         "version": {"type": "string", "pattern": "^[0-9][A-Za-z0-9.!+_-]*$"},
         "plugin": {
           "type": "object",
-          "description": "What a plugin framework's adapter declared, recorded by harnest env sync so the CLI can read it without Python.",
+          "description": "Framework adapter metadata stored in older project locks for use without importing Python.",
           "additionalProperties": false,
           "required": ["display_name", "capabilities", "doctor_modules"],
           "properties": {

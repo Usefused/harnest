@@ -9,17 +9,36 @@ import (
 	"os"
 	"path/filepath"
 
-	"harnest.dev/harnest/internal/pysource"
+	"github.com/spf13/cobra"
+
+	"harnest.dev/harnest/internal/unitscaffold"
 )
+
+// addCustomEval writes a scorer to lib/ in the project's language, with the manifest its import needs.
+func addCustomEval(command *cobra.Command, project, requested string) error {
+	path, _, err := addUnitResource(command.OutOrStdout(), project, requested, customEvalScaffold(projectLanguage(project)))
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(command.OutOrStdout(), "Added eval %q at %s\n", requested, path)
+	fmt.Fprintln(command.OutOrStdout(), "Next: implement the scorer and call it from Judge in lifecycle/evals_improvement, which scores live runs and `harnest test --evals`. "+
+		"If that file is missing, run `harnest add lifecycle evals_improvement`.")
+	return nil
+}
+
+// customEvalScaffold selects the scorer template of one language.
+func customEvalScaffold(language string) agentResourceScaffold {
+	extension := lifecycleExtension(language)
+	return agentResourceScaffold{
+		Kind: "eval", Directory: "lib", Extension: extension,
+		Source: func(name string) string {
+			return unitscaffold.Render("add/eval"+extension+".tmpl", map[string]any{"Name": name})
+		},
+	}
+}
 
 // addEvalResource applies the same root, naming, and no-overwrite rules as other resources.
 func addEvalResource(project, requested string, choice evalScaffold, scoped bool) (string, error) {
-	if choice.ID == "custom" {
-		path, _, err := addAgentResource(project, requested, agentResourceScaffold{
-			Kind: "eval", Directory: "lib", Source: customEvalSource,
-		})
-		return path, err
-	}
 	root, err := validatedAgentProject(project)
 	if err != nil {
 		return "", err
@@ -161,11 +180,6 @@ func publishEvalConfig(path string, previous, updated []byte) error {
 		return err
 	}
 	return replaceRegularFileMode(path, updated, info.Mode().Perm())
-}
-
-// customEvalSource leaves scoring and registration to the author, with no passing placeholder.
-func customEvalSource(name string) string {
-	return pysource.Render("add/metric.py.tmpl", map[string]any{"Name": name})
 }
 
 // evalSetSource chooses evidence appropriate to static, multi-turn, or simulated metrics.

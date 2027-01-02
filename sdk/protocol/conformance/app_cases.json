@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "description": "describe.app and negotiation fixtures. Each suite starts the language's conformance program with the given extra environment, then sends every case in exec and serve mode. The matching rules in README.md apply; an explicit null in expect must match a JSON null.",
+  "suites": [
+    {
+      "name": "unit-only worker (no app description provider)",
+      "env": {},
+      "cases": [
+        {
+          "name": "describe.app reports a null app next to the units",
+          "request": {"v": 1, "id": "a-1", "op": "describe.app"},
+          "expect": {
+            "v": 1,
+            "id": "a-1",
+            "describe": {
+              "units": [
+                {"name": "calls_host", "kind": "tool"},
+                {"name": "echo", "kind": "tool", "description": "Echo the text back."},
+                {"name": "fails", "kind": "tool"},
+                {"name": "needs_approval", "kind": "tool", "resumable": true},
+                {"name": "nightly", "kind": "cron"},
+                {"name": "panics", "kind": "tool"},
+                {"name": "queue_receipt", "kind": "task"}
+              ],
+              "app": null
+            }
+          }
+        },
+        {
+          "name": "unknown ops fail with kind unsupported_op",
+          "request": {"v": 1, "id": "a-2", "op": "frobnicate"},
+          "expect": {"v": 1, "id": "a-2", "failed": {"kind": "unsupported_op", "retryable": false, "message": {"$contains": "frobnicate"}}}
+        },
+        {
+          "name": "other protocol versions fail with kind unsupported_version",
+          "request": {"v": 2, "id": "a-3", "op": "describe.app"},
+          "expect": {"id": "a-3", "failed": {"kind": "unsupported_version", "retryable": false}}
+        }
+      ]
+    },
+    {
+      "name": "worker with an app description provider",
+      "env": {"HARNEST_CONFORMANCE_APP": "fixture"},
+      "cases": [
+        {
+          "name": "describe.app returns the units and the provider's app",
+          "request": {"v": 1, "id": "b-1", "op": "describe.app"},
+          "expect": {
+            "v": 1,
+            "id": "b-1",
+            "describe": {
+              "units": {"$present": true},
+              "app": {
+                "apiVersion": "harnest.dev/ir/v1",
+                "metadata": {"name": "conformance_app"},
+                "entrypoint": {"kind": "agent", "id": "root"},
+                "models": {"default": {"provider": "openai", "model": "gpt-4o", "apiKeyEnv": "OPENAI_API_KEY"}},
+                "agents": {"root": {"name": "root", "model": "default", "tools": ["echo"]}},
+                "capabilities": {"phases": ["before_model"], "sessionStore": false, "outputPolicy": null}
+              }
+            }
+          }
+        },
+        {
+          "name": "plain describe is unchanged by the provider",
+          "request": {"v": 1, "id": "b-2", "op": "describe"},
+          "expect": {"v": 1, "id": "b-2", "describe": {"units": {"$present": true}}}
+        },
+        {
+          "name": "units still run alongside the provider",
+          "request": {"v": 1, "id": "b-3", "op": "invoke", "unit": "echo", "input": {"text": "hi"}, "ctx": {"invocation_id": "inv-b3"}},
+          "expect": {"v": 1, "id": "b-3", "done": {"echo": "hi"}}
+        }
+      ]
+    }
+  ]
+}

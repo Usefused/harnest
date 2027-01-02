@@ -1,0 +1,16 @@
+import { cron } from "@harnest/sdk";
+
+export default cron({
+  description: "Perform the scheduled {{words .Name}} work.",
+{{- if .Dynamic}}
+  dynamic: true,
+{{- if .AgentManaged}}
+  agentManaged: true,
+{{- end}}
+{{- else}}
+  schedule: {{quote .Schedule}},
+{{- end}}
+  async run(ctx) {
+    return { status: "completed" };
+  },
+});

@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {"test": "tsc --project tsconfig.json"},
   "devDependencies": {
-    "@harnest/studio-ui": "file:../src/harnest_builder/ui_sdk",
+    "@harnest/studio-ui": "file:../ui_sdk",
     "typescript": "5.9.3"
   }
 }

@@ -32,32 +32,19 @@ type deploymentRun struct {
 	ctx               context.Context
 	cancel            context.CancelFunc
 	plan              DeploymentPlan
-	compiler          Compiler
 	deployer          Deployer
 	errors            []error
 	errorsMutex       sync.Mutex
 	failFastTriggered atomic.Bool
 }
 
-// DeployAll deploys source bundles without compiling them. Deprecated: runtime
-// integrations should use CompileAndDeployAll so deployers never import raw
-// authored entrypoints.
+// DeployAll discovers and deploys validated Harnest loop bundles concurrently.
 func DeployAll(ctx context.Context, plan DeploymentPlan, deployer Deployer) error {
-	return deployAll(ctx, plan, nil, deployer)
+	return deployAll(ctx, plan, deployer)
 }
 
-// CompileAndDeployAll compiles every discovered source bundle before handing it
-// to the deployer. Compilation and deployment share the plan's concurrency and
-// fail-fast policy.
-func CompileAndDeployAll(ctx context.Context, plan DeploymentPlan, compiler Compiler, deployer Deployer) error {
-	if compiler == nil {
-		return fmt.Errorf("compiler is nil")
-	}
-	return deployAll(ctx, plan, compiler, deployer)
-}
-
-// deployAll checks the process opt-in before discovering, compiling, or deploying bundles.
-func deployAll(ctx context.Context, plan DeploymentPlan, compiler Compiler, deployer Deployer) error {
+// deployAll checks the process opt-in before discovering or deploying bundles.
+func deployAll(ctx context.Context, plan DeploymentPlan, deployer Deployer) error {
 	if err := features.RequireDeployment(); err != nil {
 		return err
 	}
@@ -79,7 +66,7 @@ func deployAll(ctx context.Context, plan DeploymentPlan, compiler Compiler, depl
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	run := &deploymentRun{ctx: ctx, cancel: cancel, plan: plan, compiler: compiler, deployer: deployer, errors: make([]error, len(bundles))}
+	run := &deploymentRun{ctx: ctx, cancel: cancel, plan: plan, deployer: deployer, errors: make([]error, len(bundles))}
 	jobs := make(chan deploymentJob)
 	workerCount := min(plan.Parallelism, len(bundles))
 	var workers sync.WaitGroup
@@ -99,33 +86,13 @@ func (r *deploymentRun) worker(jobs <-chan deploymentJob, workers *sync.WaitGrou
 		if r.stopped() {
 			return
 		}
-		bundle, ok := r.compile(job)
-		if !ok {
-			if r.stopped() {
-				return
-			}
-			continue
-		}
-		if err := r.deployer.Deploy(r.ctx, bundle); err != nil {
-			r.record(job.index, "deploy", bundle, err)
+		if err := r.deployer.Deploy(r.ctx, job.bundle); err != nil {
+			r.record(job.index, "deploy", job.bundle, err)
 			if r.stopped() {
 				return
 			}
 		}
 	}
-}
-
-func (r *deploymentRun) compile(job deploymentJob) (Bundle, bool) {
-	if r.compiler == nil {
-		return job.bundle, true
-	}
-	artifact, err := r.compiler.Compile(r.ctx, job.bundle)
-	if err != nil {
-		r.record(job.index, "compile", job.bundle, err)
-		return Bundle{}, false
-	}
-	job.bundle.Compiled = &artifact
-	return job.bundle, true
 }
 
 func (r *deploymentRun) record(index int, operation string, bundle Bundle, err error) {
@@ -190,9 +157,6 @@ func (d CommandDeployer) Deploy(ctx context.Context, bundle Bundle) error {
 		return fmt.Errorf("deployment command is empty")
 	}
 	deploymentDirectory := bundle.Directory
-	if bundle.Compiled != nil {
-		deploymentDirectory = bundle.Compiled.Directory
-	}
 	args := append(append([]string{}, d.Args...), deploymentDirectory)
 	command := exec.CommandContext(ctx, d.Command, args...)
 	command.Stdout = d.Stdout
@@ -209,15 +173,6 @@ func (d CommandDeployer) Deploy(ctx context.Context, bundle Bundle) error {
 		"HARNEST_AGENT_INSTRUCTIONS="+bundle.InstructionsPath,
 		"HARNEST_AGENT_LABELS="+string(labels),
 	)
-	if bundle.Compiled != nil {
-		command.Env = append(command.Env,
-			"HARNEST_AGENT_SOURCE="+bundle.Directory,
-			"HARNEST_COMPILED_DIRECTORY="+bundle.Compiled.Directory,
-			"HARNEST_COMPILED_MANIFEST="+bundle.Compiled.ManifestPath,
-			"HARNEST_COMPILED_ENTRYPOINT="+bundle.Compiled.Manifest.Entrypoint,
-			"HARNEST_COMPILED_DIGEST="+bundle.Compiled.Manifest.Digest,
-		)
-	}
 	return command.Run()
 }
 
@@ -228,11 +183,6 @@ type DryRunDeployer struct {
 func (d DryRunDeployer) Deploy(_ context.Context, bundle Bundle) error {
 	if d.Writer == nil {
 		return fmt.Errorf("dry-run writer is nil")
-	}
-	if bundle.Compiled != nil {
-		_, err := fmt.Fprintf(d.Writer, "deploy %s (%s) from compiled artifact %s using %s\n",
-			bundle.Config.Metadata.Name, bundle.Compiled.Manifest.Digest, bundle.Compiled.Directory, bundle.Compiled.Manifest.Entrypoint)
-		return err
 	}
 	_, err := fmt.Fprintf(d.Writer, "deploy %s (%s) from source %s\n", bundle.Config.Metadata.Name, bundle.Digest, bundle.Directory)
 	return err

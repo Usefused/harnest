@@ -1,214 +1,144 @@
+// Tests `harnest studio` arguments and the units it adds to real projects (other server tests run in internal/studio).
 package main
 
 import (
-	"context"
-	"errors"
-	"os"
-	"os/exec"
+	"bytes"
+	"encoding/json"
+	"maps"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/spf13/cobra"
-	"harnest.dev/harnest/internal/runtimewheel"
-	"harnest.dev/harnest/internal/uvbootstrap"
+	"harnest.dev/harnest/internal/studio"
 )
 
-// TestStudioDefaultsToCallerDirectory verifies the subprocess receives cwd, not a cache/project default.
-func TestStudioDefaultsToCallerDirectory(t *testing.T) {
-	record := filepath.Join(t.TempDir(), "argv")
-	t.Setenv("HARNEST_STUDIO_TEST_RECORD", record)
-	python := writeExecutable(t, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HARNEST_STUDIO_TEST_RECORD\"\nprintf 'PYTHON=%s\\n' \"$HARNEST_PYTHON\" >> \"$HARNEST_STUDIO_TEST_RECORD\"\n")
-	_, _, err := executeForTest(t, defaultSystem(), "--python", python, "studio")
-	if err != nil {
-		t.Fatal(err)
+// TestStudioWorkspaceValidation rejects out-of-range ports and non-existent workspace directories.
+func TestStudioWorkspaceValidation(t *testing.T) {
+	if _, err := studioWorkspace(t.TempDir(), 80); err == nil || !strings.Contains(err.Error(), "1024") {
+		t.Fatalf("expected port range error, got %v", err)
 	}
-	cwd, _ := os.Getwd()
-	executable, _ := os.Executable()
-	assertContainsAll(t, "Studio invocation", string(mustReadTestFile(t, record)), []string{
-		"-m\nharnest_builder\n", "--workspace\n" + cwd, "--port\n1940", "--cli\n" + executable, "PYTHON=" + python,
-	})
-	selected := filepath.Join(t.TempDir(), "workspace with spaces")
-	if err := os.Mkdir(selected, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(selected, packManifestFile), []byte("name: company"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, _, err = executeForTest(t, defaultSystem(), "--python", python, "studio", "--workspace", selected, "--port", "2940", "--pack", selected, "--option", "team=support", "--trust-ui-pack", "company")
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertContainsAll(t, "explicit Studio workspace", string(mustReadTestFile(t, record)), []string{"--workspace\n" + selected, "--port\n2940", "--pack\n" + selected, "--option\nteam=support", "--trust-ui-pack\ncompany"})
-	_, _, err = executeForTest(t, defaultSystem(), "--python", python, "pack", "validate", selected)
-	if err != nil {
-		t.Fatal(err)
-	}
-	invocation := string(mustReadTestFile(t, record))
-	assertContainsAll(t, "pack validation", invocation, []string{"-m\nharnest.cli\npack\nvalidate\n" + selected})
-	if strings.Contains(invocation, "--python") {
-		t.Fatal("inherited Python option leaked into pack arguments")
+	missing := filepath.Join(t.TempDir(), "does-not-exist")
+	if _, err := studioWorkspace(missing, 1940); err == nil {
+		t.Fatal("expected missing workspace error")
 	}
 }
 
-// TestStudioRejectsLegacyStudioPack points old studio-pack.yaml folders at pack.yaml.
-func TestStudioRejectsLegacyStudioPack(t *testing.T) {
-	legacy := t.TempDir()
-	if err := os.WriteFile(filepath.Join(legacy, "studio-pack.yaml"), []byte("name: company"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	_, _, err := executeForTest(t, defaultSystem(), "studio", "--pack", legacy)
-	if err == nil || !strings.Contains(err.Error(), "studio-pack.yaml is no longer supported") {
-		t.Fatalf("legacy Studio Pack accepted: %v", err)
-	}
-	if _, _, err := executeForTest(t, defaultSystem(), "studio", "pack", "validate", legacy); err == nil {
-		t.Fatal("removed `harnest studio pack` command still exists")
+// studioComponents holds one request for every kind that Studio adds with a command.
+var studioComponents = []map[string]any{
+	{"kind": "tool", "name": "find-order"},
+	{"kind": "subagent", "name": "refunds"},
+	{"kind": "mcp", "name": "crm", "url": "https://mcp.example/crm", "token_env": "CRM_TOKEN"},
+	{"kind": "extension", "name": "notes"},
+	{"kind": "task", "name": "report"},
+	{"kind": "cron", "name": "daily", "schedule": "0 9 * * *"},
+	{"kind": "cron", "name": "later", "target": "task", "task": "report", "agent_managed": true},
+	{"kind": "cron", "name": "ask", "target": "prompt"},
+	{"kind": "lifecycle", "name": "audit"},
+	{"kind": "eval", "name": "basic", "metric": "response_match_score"},
+}
+
+// TestStudioAddsComponentsInTheProjectLanguage adds every kind over Studio's API and compiles the result.
+func TestStudioAddsComponentsInTheProjectLanguage(t *testing.T) {
+	binary := buildHarnestForE2E(t)
+	for language, extension := range map[string]string{"go": ".go", "python": ".py", "ts": ".ts"} {
+		t.Run(language, func(t *testing.T) {
+			requireLifecycleToolchain(t, language)
+			project := initProjectForTest(t, "shop", "--lang", language, "--minimal")
+			srv, err := studio.New(studio.Config{Workspace: project, CLIBinary: binary, Samples: studioSamples})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = srv.Close() })
+			for _, component := range studioComponents {
+				addInStudio(t, srv, component)
+			}
+			for _, unit := range []string{"tools/find_order", "tasks/report", "cron/daily"} {
+				if !fileExists(filepath.Join(project, unit+extension)) {
+					t.Errorf("%s%s is missing", unit, extension)
+				}
+			}
+			t.Setenv("OPENAI_BASE_URL", "http://127.0.0.1:1")
+			t.Setenv("OPENAI_MODEL", "test")
+			t.Setenv("CRM_TOKEN", "test")
+			compileProjectForTest(t, project)
+		})
 	}
 }
 
-// TestStudioPackTypes forwards archive output as one argument through the selected runtime.
-func TestStudioPackTypes(t *testing.T) {
-	record := filepath.Join(t.TempDir(), "argv")
-	t.Setenv("HARNEST_STUDIO_TEST_RECORD", record)
-	python := writeExecutable(t, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HARNEST_STUDIO_TEST_RECORD\"\n")
-	output := filepath.Join(t.TempDir(), "types with spaces")
-	_, _, err := executeForTest(t, defaultSystem(), "--python", python, "pack", "types", "--output", output)
-	if err != nil {
-		t.Fatal(err)
-	}
-	invocation := string(mustReadTestFile(t, record))
-	assertContainsAll(t, "type export", invocation, []string{"-m\nharnest_builder\npack\ntypes\n--output\n" + output})
-	if strings.Contains(invocation, "--python") {
-		t.Fatal("inherited Python option leaked into type export arguments")
-	}
-}
-
-// TestStudioRejectsInvalidLaunchBeforeBootstrapping protects unrelated directories and avoids unnecessary installs.
-func TestStudioRejectsInvalidLaunchBeforeBootstrapping(t *testing.T) {
-	for _, arguments := range [][]string{{"--port", "80"}, {"--port", "65536"}, {"--workspace", filepath.Join(t.TempDir(), "absent")}, {"unexpected"}, {"--safe-ui"}} {
-		_, _, err := executeForTest(t, defaultSystem(), append([]string{"studio"}, arguments...)...)
-		if err == nil {
-			t.Fatalf("accepted invalid arguments: %v", arguments)
+// addInStudio adds a component to the workspace's own project and waits until its command succeeds.
+func addInStudio(t *testing.T, srv *studio.Server, component map[string]any) {
+	t.Helper()
+	request := maps.Clone(component)
+	request["action"], request["project"] = "add", "."
+	var job struct{ ID, Status, Output string }
+	callStudio(t, srv, http.MethodPost, "/api/command", request, &job)
+	for job.Status == "running" {
+		time.Sleep(50 * time.Millisecond)
+		var list struct {
+			Jobs []struct{ ID, Status, Output string }
+		}
+		callStudio(t, srv, http.MethodGet, "/api/jobs", nil, &list)
+		for _, current := range list.Jobs {
+			if current.ID == job.ID {
+				job = current
+			}
 		}
 	}
+	if job.Status != "succeeded" {
+		t.Fatalf("add %v: %s\n%s", component, job.Status, job.Output)
+	}
 }
 
-// TestStudioCachesOnlyCompleteReleaseRuntime verifies bootstrap, wheel extras, reuse, and version isolation.
-func TestStudioCachesOnlyCompleteReleaseRuntime(t *testing.T) {
-	root := t.TempDir()
-	calls := filepath.Join(root, "calls")
-	t.Setenv("HARNEST_ENV_TEST_CALLS", calls)
-	app := &application{system: environmentTestSystem(t, root), version: "0.21.3"}
-	command := &cobra.Command{}
-	command.SetContext(context.Background())
-	wheel := runtimewheel.Artifact{Name: "harnest-test.whl", Contents: []byte("first release")}
-	first, err := app.prepareStudioEnvironment(command, filepath.Join(root, "studio"), wheel)
+// callStudio sends an authenticated request and decodes its answer.
+func callStudio(t *testing.T, srv *studio.Server, method, path string, body, result any) {
+	t.Helper()
+	raw, err := json.Marshal(body)
 	if err != nil {
 		t.Fatal(err)
 	}
-	output := string(mustReadTestFile(t, calls))
-	assertContainsAll(t, "Studio bootstrap", output, []string{"venv --python >=3.11,<3.15 --python-preference system", "pip install --python", ".whl[studio]", "-I -c", "harnest-manifest.json"})
-	second, err := app.prepareStudioEnvironment(command, filepath.Join(root, "studio"), wheel)
-	if err != nil || first.Executable != second.Executable {
-		t.Fatalf("cached runtime: %v, %v", second, err)
-	}
-	if string(mustReadTestFile(t, calls)) != output {
-		t.Fatal("cached launch reinstalled dependencies")
-	}
-	wheel.Contents = []byte("next release")
-	next, err := app.prepareStudioEnvironment(command, filepath.Join(root, "studio"), wheel)
-	if err != nil || next.Executable == first.Executable {
-		t.Fatalf("release isolation: %v, %v", next, err)
-	}
-	if _, err := os.Stat(first.Executable); err != nil {
-		t.Fatal("upgrading removed a possibly running older Studio runtime")
+	request := httptest.NewRequest(method, "http://127.0.0.1:1940"+path, bytes.NewReader(raw))
+	request.Header.Set("Authorization", "Bearer "+srv.Token())
+	recorder := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), result) != nil {
+		t.Fatalf("%s %s: %d %s", method, path, recorder.Code, recorder.Body.String())
 	}
 }
 
-// TestStudioFailedInstallCannotPublishReadiness proves a retry cannot reuse an incomplete environment.
-func TestStudioFailedInstallCannotPublishReadiness(t *testing.T) {
-	root := t.TempDir()
-	sys := defaultSystem()
-	// Ensure neither system uv nor embedded uv is available when verifying failure handling.
-	sys.lookPath = func(string) (string, error) { return "", os.ErrNotExist }
-	sys.embeddedUV = func() (uvbootstrap.Artifact, error) { return uvbootstrap.Artifact{}, errors.New("unavailable") }
-	app := &application{system: sys}
-	_, err := app.prepareStudioEnvironment(&cobra.Command{}, root, runtimewheel.Artifact{Contents: []byte("release")})
-	if err == nil {
-		t.Fatal("bootstrap failure was ignored")
+// TestStudioWorkflowKeepsTheAgent turns a project into a workflow over Studio's API. The first step must keep the
+// instructions and tools of the project, in every language.
+func TestStudioWorkflowKeepsTheAgent(t *testing.T) {
+	for _, language := range []string{"go", "python", "ts"} {
+		t.Run(language, func(t *testing.T) {
+			requireLifecycleToolchain(t, language)
+			project := initProjectForTest(t, "shop", "--lang", language, "--minimal")
+			runCLICommand(t, "add", "tool", "look", "--project", project)
+			runCLICommand(t, "add", "subagent", "refunds", "--project", project)
+			srv, err := studio.New(studio.Config{Workspace: project})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = srv.Close() })
+			for _, change := range []map[string]any{{"path": "convert"}, {"path": "steps", "kind": "agent", "name": "refunds", "after": "respond"}} {
+				var view struct{ Graph struct{ Revision string } }
+				callStudio(t, srv, http.MethodGet, "/api/project?project=.", nil, &view)
+				change["project"], change["revision"] = ".", view.Graph.Revision
+				callStudio(t, srv, http.MethodPost, "/api/graph/"+change["path"].(string), change, &map[string]any{})
+			}
+			t.Setenv("OPENAI_BASE_URL", "http://127.0.0.1:1")
+			t.Setenv("OPENAI_MODEL", "test")
+			doc := compileProjectForTest(t, project)
+			first := doc.Agents[doc.Entrypoint.ID]
+			if doc.Entrypoint.Kind != "graph" || first.Instruction == nil || !slices.Contains(first.Tools, "look") {
+				t.Errorf("the first step lost a part of the agent: %+v %+v", doc.Entrypoint, first)
+			}
+			if steps := doc.Graphs[doc.Entrypoint.ID].Nodes; len(steps) != 2 || steps["refunds"].Kind != "agent" {
+				t.Errorf("unexpected steps: %+v", steps)
+			}
+		})
 	}
-	if _, err := os.Stat(filepath.Join(root, "environment.json")); !os.IsNotExist(err) {
-		t.Fatalf("published failed install: %v", err)
-	}
-}
-
-// TestStudioReleasedBinaryDoesNotSilentlyUseUnbundledPython keeps release packaging failures visible.
-func TestStudioReleasedBinaryDoesNotSilentlyUseUnbundledPython(t *testing.T) {
-	sys := defaultSystem()
-	sys.getenv = func(string) string { return "" }
-	sys.embeddedWheel = func(string) (runtimewheel.Artifact, error) {
-		return runtimewheel.Artifact{}, errors.New("missing wheel")
-	}
-	app := &application{system: sys, version: "0.21.3"}
-	_, err := app.studioPython(&cobra.Command{})
-	if err == nil || !strings.Contains(err.Error(), "bundled Studio") {
-		t.Fatalf("unexpected error %v", err)
-	}
-}
-
-// TestInstallStudioEnvironmentPinsWorkingDirectoryOutsideClearedTarget verifies Studio bootstrap survives an unlinked CWD and --clear.
-func TestInstallStudioEnvironmentPinsWorkingDirectoryOutsideClearedTarget(t *testing.T) {
-	root := t.TempDir()
-	studioRoot := filepath.Join(root, "studio")
-	record := filepath.Join(root, "studio-uv-pwd.txt")
-	t.Setenv("HARNEST_UV_PWD_RECORD", record)
-
-	var recorded []*exec.Cmd
-	sys := defaultSystem()
-	// Force embedded uv fallback so this test deterministically exercises the clear-simulating stub.
-	sys.lookPath = func(string) (string, error) { return "", os.ErrNotExist }
-	sys.embeddedUV = func() (uvbootstrap.Artifact, error) {
-		return uvbootstrap.Artifact{Name: "uv", Contents: clearSimulatingUVScript()}, nil
-	}
-	sys.commandContext = func(ctx context.Context, name string, args ...string) *exec.Cmd {
-		cmd := exec.CommandContext(ctx, name, args...)
-		recorded = append(recorded, cmd)
-		return cmd
-	}
-
-	staleDir := enterUnlinkedWorkingDirectory(t)
-	app := &application{system: sys, version: "0.21.3"}
-	command := &cobra.Command{}
-	command.SetContext(context.Background())
-	wheel := runtimewheel.Artifact{Name: "harnest-test.whl", Contents: []byte("studio release")}
-
-	selection, err := app.prepareStudioEnvironment(command, studioRoot, wheel)
-	// Studio bootstrap must succeed even when the user launches it from a removed shell directory.
-	if err != nil {
-		t.Fatalf("prepareStudioEnvironment failed from unlinked CWD: %v", err)
-	}
-	targetDir := filepath.Dir(filepath.Dir(selection.Executable))
-	expectedDir := filepath.Dir(targetDir)
-	// Expect uv venv, uv pip install, and the isolated Studio asset verification probe.
-	if len(recorded) != 3 {
-		t.Fatalf("expected 3 Studio bootstrap commands, got %d", len(recorded))
-	}
-	for index, cmd := range recorded {
-		// Every bootstrap subprocess must run in the existing parent directory, never the stale CWD or cleared venv target.
-		if cmd.Dir == "" || cmd.Dir == staleDir || cmd.Dir == targetDir || cmd.Dir != expectedDir {
-			t.Fatalf("command %d (%v) used Dir=%q, want %q (not stale %q or cleared target %q)", index, cmd.Args, cmd.Dir, expectedDir, staleDir, targetDir)
-		}
-	}
-	log := string(mustReadTestFile(t, record))
-	resolvedExpectedDir, err := filepath.EvalSymlinks(expectedDir)
-	// Normalize symlinked temp roots before matching `pwd -P` output.
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertContainsAll(t, "Studio bootstrap working directory log", log, []string{
-		"UV_PWD=" + resolvedExpectedDir + " ARGS=venv ",
-		"POST_CLEAR_PWD=" + resolvedExpectedDir,
-		"UV_PWD=" + resolvedExpectedDir + " ARGS=pip install ",
-		"PYTHON_PWD=" + resolvedExpectedDir + " ARGS=-I -c ",
-	})
 }

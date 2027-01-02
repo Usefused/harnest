@@ -1,0 +1,52 @@
+{{if .Python -}}
+# Reusable Python helpers
+
+Optional: Yes. Delete this folder if the agent has no shared helper modules.
+
+Add shared Python modules here when `agent.py`, `tools/`, `tasks/`, `cron/`, or `lifecycle/`
+share helper logic or custom evaluation scorers. Harnest makes `lib/` importable without exposing
+it as a model-callable capability. For example, `lib/audit.py` can contain:
+
+```python
+def record_change(action: str) -> dict[str, str]:
+    """Build a structured audit record."""
+    return {"action": action}
+```
+
+Import it from any unit or hook with `from lib.audit import record_change`.
+{{else if .TS -}}
+# Reusable TypeScript helpers
+
+Optional: Yes. Delete this folder if the agent has no shared helper modules.
+
+Add shared TypeScript modules here when `agent.ts`, `tools/`, `tasks/`, `cron/`, or `lifecycle/`
+share helper logic or custom evaluation scorers. Harnest bundles `lib/` with esbuild without
+exposing it as a model-callable capability. For example, `lib/audit.ts` can contain:
+
+```ts
+export function recordChange(action: string): Record<string, string> {
+  return { action };
+}
+```
+
+Import it using a relative path (for example, `import { recordChange } from "../lib/audit.ts"`).
+{{else -}}
+# Reusable Go helpers
+
+Optional: Yes. Delete this folder if the agent has no shared Go helpers.
+
+Add ordinary Go files (`package lib`) here when multiple tools, tasks, crons, or lifecycle
+hooks share helper logic. Harnest compiles `lib/` into your agent binary without exposing it
+as a model-callable capability. For example, `lib/audit.go` can contain:
+
+```go
+package lib
+
+// RecordChange builds a structured audit map.
+func RecordChange(action string) map[string]string {
+	return map[string]string{"action": action}
+}
+```
+
+Import it using your module path from `go.mod` (for example, `import "<module>/lib"`).
+{{end -}}

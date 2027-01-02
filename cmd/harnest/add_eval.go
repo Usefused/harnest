@@ -54,9 +54,12 @@ func (a *application) newAddEvalCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			// Custom metrics are Python modules registered in a config file, not eval sets.
 			if scoped && choice.ID == "custom" {
-				return fmt.Errorf("--scoped applies to built-in eval sets; register custom metrics in tests/evals/test_config.json or <set>.test_config.json")
+				return fmt.Errorf("--scoped applies to built-in eval sets; call a custom metric from Judge in lifecycle/evals_improvement")
+			}
+			// Custom metrics are code, not eval sets, so they follow the project's language.
+			if choice.ID == "custom" {
+				return addCustomEval(command, project, arguments[0])
 			}
 			path, err := addEvalResource(project, arguments[0], choice, scoped)
 			if err != nil {
@@ -79,10 +82,6 @@ func (a *application) newAddEvalCommand() *cobra.Command {
 // writeAddEvalSummary reports the created eval files and where criteria were recorded.
 func writeAddEvalSummary(command *cobra.Command, requested, path string, choice evalScaffold, scoped bool) {
 	fmt.Fprintf(command.OutOrStdout(), "Added eval %q at %s\n", requested, path)
-	if choice.ID == "custom" {
-		fmt.Fprintln(command.OutOrStdout(), "Next: implement the scorer, then register its harnest.lib import in tests/evals/test_config.json customMetrics and criteria.")
-		return
-	}
 	// Report scoped vs shared config clearly so authors know which sets share criteria.
 	if scoped {
 		name, _ := normalizedAgentResourceName(requested)
