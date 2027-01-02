@@ -58,6 +58,8 @@ var attachMCPHeaders func(context.Context, map[string]string) context.Context
 var connectMCP func(context.Context, string, agentir.MCPServerSpec, *http.Client) (mcpClient, error)
 var connectMCPWithOptions func(context.Context, string, agentir.MCPServerSpec, *http.Client, mcpConnectOptions) (mcpClient, error)
 var newMCPOAuthRuntime func(contract.MCPOAuthTokenStore, *http.Client, func(string) error, func(string) mcpClient) (httpserver.MCPOAuthService, any)
+var openMCPOAuthStore func(context.Context, agentir.StorageRuntimeSpec, string) (contract.MCPOAuthTokenStore, error)
+var newSessionMCPOAuthStore func(contract.SessionStore) (contract.MCPOAuthTokenStore, error)
 var registerMCPOAuthServer func(any, string, agentir.MCPServerSpec)
 var mcpClientIsOAuthPending func(mcpClient) bool
 var mcpDiscoverUserTools func(context.Context, mcpClient, string) error
@@ -420,7 +422,50 @@ func (r *Runtime) initAuxiliaryStores(ctx context.Context, storage agentir.Stora
 		r.LongTermMemory = store.NewBackedLongTermStore(r.Memory, 0)
 	}
 	r.RunCoordinator = durability.NewRunCoordinator()
+	if err := r.initMCPOAuthStore(ctx, storage, opts); err != nil {
+		return err
+	}
 	return r.initReviewStores(ctx, storage, opts)
+}
+
+// initMCPOAuthStore opens explicit, custom-SessionStore-backed, SQLite, or in-memory MCP OAuth token/flow storage.
+func (r *Runtime) initMCPOAuthStore(ctx context.Context, storage agentir.StorageRuntimeSpec, opts BuildOptions) error {
+	// Priority 1: Honor an explicit MCPOAuthTokenStore (lifecycle.mcpOAuthStore or embedded.Options).
+	if opts.MCPOAuthTokenStore != nil {
+		r.mcpOAuthStore = opts.MCPOAuthTokenStore
+		return nil
+	}
+	// Skip opening OAuth storage when MCP OAuth is unlinked or unused.
+	if openMCPOAuthStore == nil || (!r.hasAnyOAuthMCP() && storage.MCPOAuth == nil) {
+		return nil
+	}
+	oauthStore, err := r.openDefaultMCPOAuthStore(ctx, storage, opts)
+	if err != nil {
+		return err
+	}
+	r.mcpOAuthStore = oauthStore
+	// Register closeable SQLite OAuth stores for Runtime.Close teardown.
+	if closer, ok := oauthStore.(io.Closer); ok {
+		r.extraClosers = append(r.extraClosers, closer)
+	}
+	return nil
+}
+
+// openDefaultMCPOAuthStore resolves the fallback OAuth store: custom SessionStore first, then configured SQLite/memory.
+func (r *Runtime) openDefaultMCPOAuthStore(ctx context.Context, storage agentir.StorageRuntimeSpec, opts BuildOptions) (contract.MCPOAuthTokenStore, error) {
+	// When no dedicated spec.storage.mcpOAuth is set and a custom SessionStore was provided, persist OAuth records there.
+	if storage.MCPOAuth == nil && opts.SessionStore != nil && newSessionMCPOAuthStore != nil {
+		oauthStore, err := newSessionMCPOAuthStore(r.Store)
+		if err != nil {
+			return nil, fmt.Errorf("init session-backed mcp oauth store: %w", err)
+		}
+		return oauthStore, nil
+	}
+	oauthStore, err := openMCPOAuthStore(ctx, storage, firstNonEmptyStr(opts.StateDir, r.BaseDir))
+	if err != nil {
+		return nil, fmt.Errorf("init mcp oauth store: %w", err)
+	}
+	return oauthStore, nil
 }
 
 // initReviewStores wires feedback and mounts Evals only when explicitly configured via IR, options, or env flags.
@@ -574,8 +619,8 @@ func newAssetStore(spec *agentir.StorageBackendSpec, baseDir string) (contract.A
 	}
 }
 
-// newFeedbackStore creates a memory, SQLite, or PostgreSQL FeedbackStore, failing closed on unsupported kinds.
-func newFeedbackStore(ctx context.Context, spec *agentir.StorageBackendSpec) (contract.FeedbackStore, error) {
+// newFeedbackStore creates a memory or SQLite FeedbackStore, failing closed on unsupported kinds.
+func newFeedbackStore(_ context.Context, spec *agentir.StorageBackendSpec) (contract.FeedbackStore, error) {
 	// Default to an in-memory store when no feedback backend is declared.
 	if spec == nil {
 		return feedback.NewMemoryStore(), nil
@@ -588,20 +633,18 @@ func newFeedbackStore(ctx context.Context, spec *agentir.StorageBackendSpec) (co
 			return nil, fmt.Errorf("SQLite driver not linked")
 		}
 		return feedback.NewSQLiteStore(resolveStoragePath(spec, store.DefaultFeedbackSQLitePath))
-	case "postgres", "postgresql":
-		return newPostgresFeedbackStore(ctx, spec)
 	default:
-		return nil, fmt.Errorf("unsupported feedback backend kind %q", spec.Kind)
+		return nil, fmt.Errorf("unsupported feedback backend kind %q (use memory or sqlite)", spec.Kind)
 	}
 }
 
-// newEvalCaptureStore creates a memory, SQLite, or PostgreSQL EvalCaptureStore, returning nil for "none" and failing closed on unsupported kinds.
-func newEvalCaptureStore(ctx context.Context, spec *agentir.StorageBackendSpec, baseDir string) (contract.EvalCaptureStore, error) {
+// newEvalCaptureStore creates a memory or SQLite EvalCaptureStore, returning nil for "none" and failing closed on unsupported kinds.
+func newEvalCaptureStore(_ context.Context, spec *agentir.StorageBackendSpec, baseDir string) (contract.EvalCaptureStore, error) {
 	// Default to an in-memory capture store when env flags enabled evals without an explicit backend spec.
 	if spec == nil {
 		return evals.NewMemoryStore(), nil
 	}
-	// Dispatch to nil, memory, pure-Go SQLite, or PostgreSQL based on normalized backend kind.
+	// Dispatch to nil, memory, or pure-Go SQLite based on normalized backend kind.
 	switch strings.ToLower(strings.TrimSpace(spec.Kind)) {
 	case "none":
 		return nil, nil
@@ -612,10 +655,8 @@ func newEvalCaptureStore(ctx context.Context, spec *agentir.StorageBackendSpec, 
 			return nil, fmt.Errorf("SQLite driver not linked")
 		}
 		return evals.NewSQLiteStore(resolveSQLiteStoragePath(spec, baseDir, store.DefaultEvalsSQLitePath))
-	case "postgres", "postgresql":
-		return newPostgresEvalCaptureStore(ctx, spec)
 	default:
-		return nil, fmt.Errorf("unsupported evals storage kind %q", spec.Kind)
+		return nil, fmt.Errorf("unsupported evals storage kind %q (use none, memory, or sqlite; for external sinks use lifecycle.evalExporter)", spec.Kind)
 	}
 }
 

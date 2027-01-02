@@ -46,7 +46,20 @@ type Options struct {
 	ProtectedStatePrefixes []string
 	Logger                 *slog.Logger
 	HTTPClient             *http.Client
+	MCPOAuthTokenStore     MCPOAuthTokenStore
 }
+
+// MCPOAuthToken aliases contract.MCPOAuthToken for custom Go MCP OAuth token store implementations.
+type MCPOAuthToken = contract.MCPOAuthToken
+
+// MCPOAuthPendingFlow aliases contract.MCPOAuthPendingFlow for multi-replica PKCE flow store implementations.
+type MCPOAuthPendingFlow = contract.MCPOAuthPendingFlow
+
+// MCPOAuthTokenStore persists per-user OAuth 2.1 tokens across restarts and replicas in embedded hosts.
+type MCPOAuthTokenStore = contract.MCPOAuthTokenStore
+
+// MCPOAuthFlowStore optionally persists single-use PKCE authorization states across replicas in embedded hosts.
+type MCPOAuthFlowStore = contract.MCPOAuthFlowStore
 
 // RunRequest describes one direct in-process invocation against the embedded entrypoint.
 type RunRequest struct {
@@ -140,7 +153,7 @@ func NewHandlerRoundTripper(h http.Handler) http.RoundTripper {
 
 // buildOptions applies the same request limits to live roots and compiled bundles.
 func (o Options) buildOptions() (goruntime.BuildOptions, error) {
-	opts := goruntime.BuildOptions{MaxConcurrency: o.MaxConcurrency, EmbeddedIdentity: true, MaxBodyBytes: o.MaxBodyBytes, RequestTimeout: o.RequestTimeout, Logger: o.Logger, HTTPClient: o.HTTPClient, StateDir: o.BaseDir}
+	opts := goruntime.BuildOptions{MaxConcurrency: o.MaxConcurrency, EmbeddedIdentity: true, MaxBodyBytes: o.MaxBodyBytes, RequestTimeout: o.RequestTimeout, Logger: o.Logger, HTTPClient: o.HTTPClient, StateDir: o.BaseDir, MCPOAuthTokenStore: o.MCPOAuthTokenStore}
 	err := o.Workspace.Configure(&opts)
 	return opts, err
 }

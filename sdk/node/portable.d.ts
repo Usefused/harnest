@@ -116,4 +116,4 @@ export interface PortableModelOptions {
   topP?: number;
 }
 
-export type ProviderKind = "modelProvider" | "modelLifecycle" | "sessionStore" | "assetStore" | "memoryStore" | "durabilityStore" | "durabilityCodec" | "customStore" | "credentialProvider" | "skillSource" | "spanExporter" | "sandboxProvider" | "httpRoute" | "resource" | "tokenCounter" | "tokenObserver" | "toolSelector" | "requestTransform" | "tokenScope" | "interaction" | "onlineEvaluator" | "evalExporter";
+export type ProviderKind = "modelProvider" | "modelLifecycle" | "sessionStore" | "assetStore" | "memoryStore" | "durabilityStore" | "durabilityCodec" | "mcpOAuthStore" | "customStore" | "credentialProvider" | "skillSource" | "spanExporter" | "sandboxProvider" | "httpRoute" | "resource" | "tokenCounter" | "tokenObserver" | "toolSelector" | "requestTransform" | "tokenScope" | "interaction" | "onlineEvaluator" | "evalExporter";

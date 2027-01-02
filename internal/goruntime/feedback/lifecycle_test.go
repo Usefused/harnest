@@ -1,23 +1,17 @@
-//go:build harnest_Postgres || harnest_postgres
-
-// Package feedback tests durable vote/revision/expiry/review state, form validation, inbox pagination, outbox retries, and Postgres SQL builders.
+// Package feedback tests durable vote/revision/expiry/review state, form validation, inbox pagination, and outbox retries.
 package feedback
 
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
 	"harnest.dev/harnest/internal/goruntime/store"
 )
 
-// Compile-time assertions that both backends satisfy DurableFeedbackStore.
-var (
-	_ DurableFeedbackStore = (*MemoryStateStore)(nil)
-	_ DurableFeedbackStore = (*PostgresFeedbackStore)(nil)
-)
+// Compile-time assertion that MemoryStateStore satisfies DurableFeedbackStore.
+var _ DurableFeedbackStore = (*MemoryStateStore)(nil)
 
 // TestFeedbackFormRulesValidation verifies rating, reason allowlist, requireReason, and max length checks.
 func TestFeedbackFormRulesValidation(t *testing.T) {
@@ -143,30 +137,5 @@ func verifyOutboxBehavior(t *testing.T, ctx context.Context, ob FeedbackOutbox) 
 	item2, _ := ob.Enqueue(ctx, "resp-10", 1, map[string]any{"rating": "negative"})
 	if err := ob.Complete(ctx, item2.ID); err != nil {
 		t.Fatalf("Complete: %v", err)
-	}
-}
-
-// TestPostgresFeedbackSQLBuilders verifies table prefix validation and cursor/since/until SQL construction.
-func TestPostgresFeedbackSQLBuilders(t *testing.T) {
-	q, err := buildPostgresFeedbackQueries("fb_")
-	if err != nil || !strings.Contains(q.createSQL, "fb_feedback_states") {
-		t.Fatalf("buildPostgresFeedbackQueries: %+v err=%v", q, err)
-	}
-	if _, err := buildPostgresFeedbackQueries("bad;sql"); err == nil {
-		t.Fatalf("expected invalid prefix rejected")
-	}
-	since := time.Now().UTC().Add(-time.Hour)
-	until := time.Now().UTC()
-	cursor := EncodeInboxCursor(until, "resp-5")
-	sqlText, args, limit, err := buildPostgresInboxSQL("fb_feedback_states", InboxQuery{
-		Agent:  "a1",
-		Rating: "negative",
-		Since:  &since,
-		Until:  &until,
-		Cursor: cursor,
-		Limit:  10,
-	})
-	if err != nil || limit != 10 || !strings.Contains(sqlText, "ORDER BY updated_at DESC, response_id ASC") || !strings.Contains(sqlText, "(updated_at < $5 OR (updated_at = $5 AND response_id > $6))") || len(args) != 7 {
-		t.Fatalf("unexpected inbox SQL: %s args=%v err=%v", sqlText, args, err)
 	}
 }

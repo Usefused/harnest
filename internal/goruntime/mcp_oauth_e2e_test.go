@@ -21,6 +21,7 @@ import (
 	"harnest.dev/harnest/internal/goruntime/contract"
 	"harnest.dev/harnest/internal/goruntime/llm"
 	"harnest.dev/harnest/internal/goruntime/mcp"
+	"harnest.dev/harnest/internal/goruntime/store"
 )
 
 // e2eOAuthMCPServer mocks a full RFC 9728 + RFC 8414 + RFC 7591 + PKCE S256 + MCP server for HTTP runtime E2E tests.
@@ -263,6 +264,173 @@ func TestMCPOAuthHTTPRuntimeEndToEnd(t *testing.T) {
 	// Also verify POST /mcp/github/oauth/disconnect works for Bob.
 	disconnectUser(t, appSrv, "bob", http.MethodPost, "/mcp/github/oauth/disconnect")
 	assertOAuthErrorAndOpenRedirectGuards(t, appSrv)
+}
+
+// TestMCPOAuthSQLiteRestartAndCrossReplica verifies start on Replica A, callback on Replica B, and persisted token survival across full Runtime restart.
+func TestMCPOAuthSQLiteRestartAndCrossReplica(t *testing.T) {
+	t.Setenv(mcp.MCPOAuthEncryptionKeyEnv, "e2e-restart-encryption-secret")
+	upstream := newE2EOAuthMCPServer(t)
+	defer upstream.server.Close()
+
+	dbPath := t.TempDir() + "/mcp_oauth.db"
+	rtA := buildE2EOAuthRuntimeWithSQLite(t, upstream, dbPath)
+	rtB := buildE2EOAuthRuntimeWithSQLite(t, upstream, dbPath)
+	srvA := httptest.NewServer(rtA.Handler)
+	srvB := httptest.NewServer(rtB.Handler)
+
+	// Start PKCE flow on Replica A, complete browser callback on Replica B!
+	start := callOAuthStart(t, srvA, "alice", map[string]any{"returnUrl": "/after-login"})
+	code, state := upstream.approve(t, start.AuthorizationURL, "alice")
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	cbURL := fmt.Sprintf("%s/mcp/github/oauth/callback?code=%s&state=%s", srvB.URL, url.QueryEscape(code), url.QueryEscape(state))
+	// Override Host header so ExpectedRedirectURI matches Replica A's host (as behind a shared load balancer).
+	cbReq, _ := http.NewRequest(http.MethodGet, cbURL, nil)
+	cbReq.Host = strings.TrimPrefix(srvA.URL, "http://")
+	cbResp, err := noRedirect.Do(cbReq)
+	if err != nil {
+		t.Fatalf("cross-replica callback failed: %v", err)
+	}
+	_ = cbResp.Body.Close()
+	if cbResp.StatusCode != http.StatusSeeOther || cbResp.Header.Get("Location") != "/after-login" {
+		t.Fatalf("expected 303 redirect to /after-login on Replica B, got %d loc=%q", cbResp.StatusCode, cbResp.Header.Get("Location"))
+	}
+	// Verify Replica A immediately executes Alice's MCP tool using the token persisted by Replica B.
+	assertAgentTurnResult(t, srvA, "alice", "repos-for-alice")
+
+	// Tear down both replicas completely to simulate a full process restart.
+	srvA.Close()
+	srvB.Close()
+	_ = rtA.Close()
+	_ = rtB.Close()
+
+	// Boot fresh Replica C against the same SQLite DB: upstream still returns 401 on boot, yet Alice runs immediately without re-login!
+	rtC := buildE2EOAuthRuntimeWithSQLite(t, upstream, dbPath)
+	defer func() { _ = rtC.Close() }()
+	srvC := httptest.NewServer(rtC.Handler)
+	defer srvC.Close()
+
+	assertAgentTurnResult(t, srvC, "alice", "repos-for-alice")
+}
+
+// TestMCPOAuthFallsBackToCustomSessionStore verifies custom SessionStore automatically persists MCP OAuth state while staying hidden from /sessions.
+func TestMCPOAuthFallsBackToCustomSessionStore(t *testing.T) {
+	t.Setenv(mcp.MCPOAuthEncryptionKeyEnv, "session-fallback-encryption-key")
+	upstream := newE2EOAuthMCPServer(t)
+	defer upstream.server.Close()
+
+	// Shared custom SessionStore simulates a user's external DB registered via lifecycle.sessionStore.
+	sharedSessions := store.NewMemoryStore()
+	rt1 := buildE2EOAuthRuntimeWithSessionStore(t, upstream, sharedSessions)
+	srv1 := httptest.NewServer(rt1.Handler)
+
+	completeHTTPOAuthLoginJSON(t, srv1, upstream, "alice")
+	assertAgentTurnResult(t, srv1, "alice", "repos-for-alice")
+	assertOAuthRecordsHiddenFromSessionRoutes(t, srv1)
+
+	// Close Runtime #1 and boot Runtime #2 wired ONLY to the same custom SessionStore (zero mcpOAuthStore!).
+	srv1.Close()
+	_ = rt1.Close()
+
+	rt2 := buildE2EOAuthRuntimeWithSessionStore(t, upstream, sharedSessions)
+	defer func() { _ = rt2.Close() }()
+	srv2 := httptest.NewServer(rt2.Handler)
+	defer srv2.Close()
+
+	assertAgentTurnResult(t, srv2, "alice", "repos-for-alice")
+}
+
+// buildE2EOAuthRuntimeWithSessionStore builds a Runtime injecting only BuildOptions.SessionStore (no MCPOAuthTokenStore).
+func buildE2EOAuthRuntimeWithSessionStore(t *testing.T, upstream *e2eOAuthMCPServer, sessStore contract.SessionStore) *Runtime {
+	t.Helper()
+	mcpURL := upstream.server.URL + "/mcp"
+	doc := minimalRuntimeTestDoc()
+	doc.MCPServers = map[string]agentir.MCPServerSpec{
+		"github": {
+			Transport: mcp.TransportStreamableHTTP,
+			URL:       &mcpURL,
+			OAuth:     &agentir.MCPOAuthSpec{Scopes: []string{"repo"}},
+		},
+	}
+	ag := doc.Agents["main"]
+	ag.MCP = []string{"github"}
+	doc.Agents["main"] = ag
+
+	rt, err := Build(context.Background(), doc, t.TempDir(), BuildOptions{
+		HTTPClient:   upstream.server.Client(),
+		LLMClient:    repoCallingLLM{},
+		SessionStore: sessStore,
+		Auth: func(r *http.Request) (contract.Principal, error) {
+			uid := strings.TrimSpace(r.Header.Get("X-User-ID"))
+			// Require X-User-ID header to mirror authenticated multi-user callers.
+			if uid == "" {
+				return contract.Principal{}, fmt.Errorf("missing X-User-ID")
+			}
+			return contract.Principal{UserID: uid}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Build with custom SessionStore failed: %v", err)
+	}
+	return rt
+}
+
+// assertOAuthRecordsHiddenFromSessionRoutes confirms /sessions and /sessions/{id} never leak internal OAuth records.
+func assertOAuthRecordsHiddenFromSessionRoutes(t *testing.T, appSrv *httptest.Server) {
+	t.Helper()
+	listReq, _ := http.NewRequest(http.MethodGet, appSrv.URL+"/sessions", nil)
+	listReq.Header.Set("X-User-ID", "alice")
+	listResp, err := http.DefaultClient.Do(listReq)
+	if err != nil || listResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /sessions failed: err=%v", err)
+	}
+	listBody, _ := io.ReadAll(listResp.Body)
+	_ = listResp.Body.Close()
+	// Confirm internal _harnest_mcp_oauth records never appear in user session listings.
+	if strings.Contains(string(listBody), "_harnest_mcp_oauth") {
+		t.Fatalf("GET /sessions leaked internal OAuth record: %s", string(listBody))
+	}
+	getReq, _ := http.NewRequest(http.MethodGet, appSrv.URL+"/sessions/_harnest_mcp_oauth:tok:alice:github", nil)
+	getReq.Header.Set("X-User-ID", "alice")
+	getResp, err := http.DefaultClient.Do(getReq)
+	if err != nil || getResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 probing internal OAuth session ID, got err=%v", err)
+	}
+	_ = getResp.Body.Close()
+}
+
+// buildE2EOAuthRuntimeWithSQLite builds a full Runtime configured with persistent SQLite spec.storage.mcpOAuth.
+func buildE2EOAuthRuntimeWithSQLite(t *testing.T, upstream *e2eOAuthMCPServer, dbPath string) *Runtime {
+	t.Helper()
+	mcpURL := upstream.server.URL + "/mcp"
+	doc := minimalRuntimeTestDoc()
+	doc.Runtime.Storage.MCPOAuth = &agentir.StorageBackendSpec{Kind: "sqlite", Path: &dbPath}
+	doc.MCPServers = map[string]agentir.MCPServerSpec{
+		"github": {
+			Transport: mcp.TransportStreamableHTTP,
+			URL:       &mcpURL,
+			OAuth:     &agentir.MCPOAuthSpec{Scopes: []string{"repo"}},
+		},
+	}
+	ag := doc.Agents["main"]
+	ag.MCP = []string{"github"}
+	doc.Agents["main"] = ag
+
+	rt, err := Build(context.Background(), doc, t.TempDir(), BuildOptions{
+		HTTPClient: upstream.server.Client(),
+		LLMClient:  repoCallingLLM{},
+		Auth: func(r *http.Request) (contract.Principal, error) {
+			uid := strings.TrimSpace(r.Header.Get("X-User-ID"))
+			// Require X-User-ID header to mirror authenticated multi-user traffic across replicas.
+			if uid == "" {
+				return contract.Principal{}, fmt.Errorf("missing X-User-ID")
+			}
+			return contract.Principal{UserID: uid}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Build with SQLite MCP OAuth store failed: %v", err)
+	}
+	return rt
 }
 
 // buildE2EOAuthRuntime builds a full Runtime wired to an OAuth-protected MCP server and header-based user auth.

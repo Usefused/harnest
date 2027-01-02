@@ -248,6 +248,7 @@ func mergeStorageSettingsIntoIR(dst *agentir.StorageRuntimeSpec, src *engine.Sto
 	dst.Feedback = pickStorageBackend(dst.Feedback, src.Feedback)
 	dst.Evals = pickStorageBackend(dst.Evals, src.Evals)
 	dst.Skills = pickStorageBackend(dst.Skills, src.Skills)
+	dst.MCPOAuth = pickStorageBackend(dst.MCPOAuth, src.MCPOAuth)
 	mergeCustomStorageBackends(dst, src.Custom)
 }
 

@@ -28,10 +28,10 @@ func TestNativePlanUsesFinalIR(t *testing.T) {
 	}
 	doc.Crons = map[string]agentir.CronSpec{"nightly": {Runtime: &python}}
 	doc.Runtime.Storage.Custom = map[string]agentir.StorageBackendSpec{"index": {Kind: "sqlite"}}
-	doc.Runtime.Storage.Sessions = &agentir.StorageBackendSpec{Kind: "postgres"}
+	doc.Runtime.Storage.Sessions = &agentir.StorageBackendSpec{Kind: "sqlite"}
 	doc.Runtime.Server.Playground = true
 	p = ForDocument(doc)
-	for _, key := range []string{"PythonUnit", "SQLite", "Postgres", "Playground", "MCP", "Feedback", "OnlineEval"} {
+	for _, key := range []string{"PythonUnit", "SQLite", "Playground", "MCP", "Feedback", "OnlineEval"} {
 		if !p[key] {
 			t.Errorf("missing %s", key)
 		}
@@ -70,5 +70,15 @@ func TestNativePlanAgentSkillSelection(t *testing.T) {
 	// Confirm agent-level SkillSelection enables the Skills capability even without static doc.Skills entries.
 	if !p["Skills"] {
 		t.Fatalf("expected Skills capability when an agent configures SkillSelection, got %v", p)
+	}
+}
+
+// TestNativePlanMCPOAuthStorage verifies spec.storage.mcpOAuth enables SQLite in compiled executables when configured.
+func TestNativePlanMCPOAuthStorage(t *testing.T) {
+	doc := &agentir.Document{}
+	doc.Runtime.Storage.MCPOAuth = &agentir.StorageBackendSpec{Kind: "sqlite"}
+	// Ensure compiled agents link SQLite when only storage.mcpOAuth requests it.
+	if !ForDocument(doc)["SQLite"] {
+		t.Fatalf("expected SQLite enabled for storage.mcpOAuth kind=sqlite")
 	}
 }

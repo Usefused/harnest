@@ -85,6 +85,13 @@ func registerModelAndStoreProviders(lc LifecycleNamespace, sessions map[string]*
 		Encode: func(_ *Ctx, v any) ([]byte, error) { return json.Marshal(v) },
 		Decode: func(_ *Ctx, b []byte) (any, error) { var out any; return out, json.Unmarshal(b, &out) },
 	})
+	oauthTokens := map[string]*MCPOAuthToken{}
+	lc.MCPOAuthStore(MCPOAuthStoreHooks{
+		GetToken:        func(_ *Ctx, uid, sid string) (*MCPOAuthToken, error) { return oauthTokens[uid+":"+sid], nil },
+		PutToken:        func(_ *Ctx, uid, sid string, tok *MCPOAuthToken) error { oauthTokens[uid+":"+sid] = tok; return nil },
+		DeleteToken:     func(_ *Ctx, uid, sid string) error { delete(oauthTokens, uid+":"+sid); return nil },
+		ListUserServers: func(_ *Ctx, uid string) ([]string, error) { return []string{"github"}, nil },
+	})
 	lc.CustomStore("records", func(_ *Ctx, req CustomStoreRequest) (any, error) {
 		return "custom:" + req.Method, nil
 	})
@@ -160,7 +167,7 @@ func TestLifecycleNamespaceRegistersAll22Providers(t *testing.T) {
 	slices.Sort(gotKinds)
 	wantKinds := []string{
 		"assetStore", "credentialProvider", "customStore", "durabilityCodec", "durabilityStore",
-		"evalExporter", "httpRoute", "interaction", "memoryStore", "modelLifecycle", "modelProvider",
+		"evalExporter", "httpRoute", "interaction", "mcpOAuthStore", "memoryStore", "modelLifecycle", "modelProvider",
 		"onlineEvaluator", "requestTransform", "resource", "sandboxProvider", "sessionStore",
 		"skillSource", "spanExporter", "tokenCounter", "tokenObserver", "tokenScope", "toolSelector",
 	}
@@ -199,6 +206,15 @@ func assertProviderDispatches(t *testing.T, reg *Registry, events *[]string) {
 	dec := invokeProvider(t, reg, "durabilityCodec", "default", "store.durability.decode", enc).(map[string]any)
 	if dec["value"].(map[string]any)["ok"].(float64) != 1 {
 		t.Fatalf("durabilityCodec round-trip got %+v", dec)
+	}
+	invokeProvider(t, reg, "mcpOAuthStore", "default", "store.mcp_oauth.put_token", map[string]any{"user_id": "u1", "server_id": "github", "token": map[string]any{"access_token": "tok-1"}})
+	gotTok := invokeProvider(t, reg, "mcpOAuthStore", "default", "store.mcp_oauth.get_token", map[string]any{"user_id": "u1", "server_id": "github"}).(map[string]any)
+	if gotTok["token"].(map[string]any)["access_token"] != "tok-1" {
+		t.Fatalf("mcpOAuthStore.get_token got %+v", gotTok)
+	}
+	gotFlow := invokeProvider(t, reg, "mcpOAuthStore", "default", "store.mcp_oauth.pop_flow", map[string]any{"state": "st1"}).(map[string]any)
+	if gotFlow["unsupported"] != true {
+		t.Fatalf("expected omitted pop_flow to report unsupported=true, got %+v", gotFlow)
 	}
 	invokeProvider(t, reg, "spanExporter", "default", "telemetry.export", map[string]any{"spans": []map[string]any{{"name": "s"}}})
 	invokeProvider(t, reg, "spanExporter", "default", "telemetry.shutdown", nil)

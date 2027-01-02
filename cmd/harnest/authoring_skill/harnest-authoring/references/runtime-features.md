@@ -126,7 +126,8 @@ changes; it is stored with every score. Runs started by a schedule are scored
 too, with `scheduled` set in the step inputs, the stored score and the export;
 return false from `Select` to skip them. A selected run without scores is stored
 with `status` `error`, `timeout` or `budget` and a reason. Scores live in
-`spec.storage.evals`: `sqlite`, or `postgres` with `urlEnv` for compiled agents.
+`spec.storage.evals` (`sqlite` or `memory`), or forward to your own database
+via `lifecycle.customStore` / a custom `Judge`.
 
 ## AG-UI clients
 
@@ -151,8 +152,8 @@ drafts after each run. Deleting the file turns it off. It uses the models in
   them in `in.Workflow` and in the latest 20 runs of each group, and sets `Create`.
 - A tool can call `ctx.skills.record_outcome(False)` so its run does not count.
   Runs started by a schedule never count.
-- Drafts are stored in `spec.storage.skills` (`sqlite`, `postgres`, `redis`), or
-  in the sessions' database. No agent or subagent sees a draft while its
+- Drafts are stored in `spec.storage.skills` (`sqlite` or `memory`), or
+  in the sessions' SQLite database when omitted. No agent or subagent sees a draft while its
   `withheld` flag is set. Clear the flag in `harnest_learned_skills`, or run
   `harnest skills learning list`, then `approve VERSION`.
 - `OnProposal: harnest.ReleaseSkill` gives a draft to the agent from the next turn

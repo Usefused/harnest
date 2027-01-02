@@ -88,6 +88,13 @@ test("all 22 typed lifecycle providers bind every IR provider kind and dispatch 
     encode: (_ctx, { value }) => Buffer.from(JSON.stringify(value)),
     decode: (_ctx, { data }) => JSON.parse(Buffer.from(data, "base64").toString("utf8")),
   });
+  const oauthTokens = new Map();
+  lifecycle.mcpOAuthStore({
+    getToken: (_ctx, { user_id, server_id }) => oauthTokens.get(`${user_id}:${server_id}`) ?? null,
+    putToken: (_ctx, { user_id, server_id, token }) => { oauthTokens.set(`${user_id}:${server_id}`, token); },
+    deleteToken: (_ctx, { user_id, server_id }) => { oauthTokens.delete(`${user_id}:${server_id}`); },
+    listUserServers: () => ["github"],
+  });
   lifecycle.customStore("records", {
     lookup: (_ctx, args) => `found:${args.id}`,
   });
@@ -146,6 +153,9 @@ test("all 22 typed lifecycle providers bind every IR provider kind and dispatch 
 
   const encoded = await callBinding("durabilityCodec", "default", "store.durability.encode", { value: { ok: 1 } });
   assert.deepEqual(await callBinding("durabilityCodec", "default", "store.durability.decode", encoded), { value: { ok: 1 } });
+  await callBinding("mcpOAuthStore", "default", "store.mcp_oauth.put_token", { user_id: "u1", server_id: "github", token: { access_token: "tok-1" } });
+  assert.deepEqual(await callBinding("mcpOAuthStore", "default", "store.mcp_oauth.get_token", { user_id: "u1", server_id: "github" }), { token: { access_token: "tok-1" } });
+  assert.deepEqual(await callBinding("mcpOAuthStore", "default", "store.mcp_oauth.pop_flow", { state: "st1" }), { unsupported: true });
 
   assert.deepEqual(await callBinding("customStore", "records", "store.custom", { store: "records", method: "lookup", args: { id: 9 } }), { result: "found:9" });
   assert.deepEqual(await callBinding("credentialProvider", "default", "credential.resolve", { audience: "api" }), { credential: "secret:api" });

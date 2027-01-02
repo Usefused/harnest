@@ -24,6 +24,7 @@ const (
 	DefaultFeedbackSQLitePath   = ".harnest/feedback.db"
 	DefaultEvalsSQLitePath      = ".harnest/evals.db"
 	DefaultSkillsSQLitePath     = ".harnest/skills.db"
+	DefaultMCPOAuthSQLitePath   = ".harnest/mcp_oauth.db"
 	DefaultAssetsPath           = ".harnest/assets"
 )
 

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"harnest.dev/harnest/internal/agentir"
+	"harnest.dev/harnest/internal/goruntime/contract"
 )
 
 const (
@@ -36,6 +37,7 @@ const (
 // OAuthManagerConfig configures an OAuthManager instance for a Harnest runtime.
 type OAuthManagerConfig struct {
 	TokenStore   MCPOAuthTokenStore
+	FlowStore    contract.MCPOAuthFlowStore
 	HTTPClient   *http.Client
 	URLChecker   func(rawURL string) error
 	Now          func() time.Time
@@ -105,6 +107,7 @@ type pendingOAuthFlow struct {
 // OAuthManager manages OAuth 2.1 discovery, PKCE flows, per-user token refresh, and disconnect cleanup across MCP servers.
 type OAuthManager struct {
 	store        MCPOAuthTokenStore
+	flowStore    contract.MCPOAuthFlowStore
 	httpClient   *http.Client
 	urlChecker   func(string) error
 	now          func() time.Time
@@ -123,6 +126,13 @@ func NewOAuthManager(cfg OAuthManagerConfig) *OAuthManager {
 	if store == nil {
 		store = NewMemoryOAuthTokenStore()
 	}
+	flowStore := cfg.FlowStore
+	// Automatically share persistent flow state across replicas when store implements MCPOAuthFlowStore.
+	if flowStore == nil {
+		if fs, ok := store.(contract.MCPOAuthFlowStore); ok {
+			flowStore = fs
+		}
+	}
 	nowFn := cfg.Now
 	// Use wall-clock UTC time unless tests inject a deterministic clock.
 	if nowFn == nil {
@@ -130,6 +140,7 @@ func NewOAuthManager(cfg OAuthManagerConfig) *OAuthManager {
 	}
 	return &OAuthManager{
 		store:        store,
+		flowStore:    flowStore,
 		httpClient:   newCheckedOAuthHTTPClient(cfg.HTTPClient, cfg.URLChecker),
 		urlChecker:   cfg.URLChecker,
 		now:          nowFn,
@@ -240,11 +251,12 @@ func (m *OAuthManager) StartFlow(ctx context.Context, req OAuthStartRequest) (OA
 	if err != nil {
 		return OAuthStartResult{}, err
 	}
-	return m.createPendingFlow(entry, userID, redirectURI, req.ReturnURL, req.Scopes, discovered, client)
+	return m.createPendingFlow(ctx, entry, userID, redirectURI, req.ReturnURL, req.Scopes, discovered, client)
 }
 
 // createPendingFlow mints PKCE/state entropy, stores the bounded flow record, and formats the authorization URL.
 func (m *OAuthManager) createPendingFlow(
+	ctx context.Context,
 	entry *oauthServerEntry,
 	userID, redirectURI, returnURL string,
 	reqScopes []string,
@@ -265,7 +277,7 @@ func (m *OAuthManager) createPendingFlow(
 		return OAuthStartResult{}, &OAuthUpstreamError{Message: fmt.Sprintf("build oauth authorization url: %v", err)}
 	}
 	expiresAt := m.now().UTC().Add(oauthFlowTTL)
-	err = m.recordPendingFlow(pendingOAuthFlow{
+	err = m.recordPendingFlow(ctx, pendingOAuthFlow{
 		state:        state,
 		userID:       userID,
 		serverID:     entry.serverID,
@@ -299,7 +311,11 @@ func (m *OAuthManager) CompleteFlow(ctx context.Context, req OAuthCallbackReques
 	if strings.TrimSpace(req.Code) == "" || strings.TrimSpace(req.State) == "" {
 		return OAuthCallbackResult{}, &OAuthValidationError{Message: "missing OAuth code or state parameter"}
 	}
-	flow, ok := m.popFlow(strings.TrimSpace(req.State))
+	flow, ok, err := m.popFlow(ctx, strings.TrimSpace(req.State))
+	// Surface storage backend failures separately from invalid or replayed states.
+	if err != nil {
+		return OAuthCallbackResult{}, err
+	}
 	// Reject missing, forged, or replayed state tokens immediately.
 	if !ok {
 		return OAuthCallbackResult{}, &OAuthValidationError{Message: "OAuth state is invalid, expired, or already consumed"}
@@ -322,6 +338,13 @@ func (m *OAuthManager) CompleteFlow(ctx context.Context, req OAuthCallbackReques
 func (m *OAuthManager) AbortFlow(serverID, state string) {
 	// Skip cleanup when no state parameter was returned with the provider error.
 	if m == nil || strings.TrimSpace(state) == "" {
+		return
+	}
+	// Delegate abort cleanup to the shared flow store when persistent multi-replica storage is enabled.
+	if m.flowStore != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = m.flowStore.AbortFlow(ctx, serverID, strings.TrimSpace(state))
 		return
 	}
 	m.mu.Lock()
@@ -394,7 +417,7 @@ func (m *OAuthManager) Disconnect(ctx context.Context, userID, serverID string) 
 	if err := m.store.DeleteToken(ctx, uid, serverID); err != nil {
 		return err
 	}
-	m.clearUserFlows(uid, serverID)
+	m.clearUserFlows(ctx, uid, serverID)
 	// Notify runtime transports to tear down any per-user SSE/HTTP MCP sessions.
 	if m.onDisconnect != nil {
 		m.onDisconnect(uid, serverID)
@@ -460,8 +483,15 @@ func (m *OAuthManager) ensureMetadata(ctx context.Context, entry *oauthServerEnt
 	return discovered, nil
 }
 
-// recordPendingFlow prunes expired states and stores flow if under oauthMaxPendingFlows.
-func (m *OAuthManager) recordPendingFlow(flow pendingOAuthFlow) error {
+// recordPendingFlow persists flow in the shared flow store when available, else prunes and stores in memory.
+func (m *OAuthManager) recordPendingFlow(ctx context.Context, flow pendingOAuthFlow) error {
+	// Persist pending PKCE state externally so callbacks can complete on any replica.
+	if m.flowStore != nil {
+		if err := m.flowStore.PutFlow(ctx, toContractPendingFlow(flow)); err != nil {
+			return &OAuthUpstreamError{Message: fmt.Sprintf("store pending oauth flow: %v", err)}
+		}
+		return nil
+	}
 	now := m.now()
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -480,7 +510,18 @@ func (m *OAuthManager) recordPendingFlow(flow pendingOAuthFlow) error {
 }
 
 // popFlow atomically fetches and deletes state so each OAuth callback state can only be consumed once.
-func (m *OAuthManager) popFlow(state string) (pendingOAuthFlow, bool) {
+func (m *OAuthManager) popFlow(ctx context.Context, state string) (pendingOAuthFlow, bool, error) {
+	// Atomically pop from the shared multi-replica flow store when configured.
+	if m.flowStore != nil {
+		rec, err := m.flowStore.PopFlow(ctx, state)
+		if err != nil {
+			return pendingOAuthFlow{}, false, &OAuthUpstreamError{Message: fmt.Sprintf("load pending oauth flow: %v", err)}
+		}
+		if rec == nil {
+			return pendingOAuthFlow{}, false, nil
+		}
+		return fromContractPendingFlow(*rec), true, nil
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	flow, ok := m.flows[state]
@@ -488,7 +529,52 @@ func (m *OAuthManager) popFlow(state string) (pendingOAuthFlow, bool) {
 	if ok {
 		delete(m.flows, state)
 	}
-	return flow, ok
+	return flow, ok, nil
+}
+
+// toContractPendingFlow converts an internal pendingOAuthFlow into a serializable contract.MCPOAuthPendingFlow.
+func toContractPendingFlow(flow pendingOAuthFlow) contract.MCPOAuthPendingFlow {
+	return contract.MCPOAuthPendingFlow{
+		State:        flow.state,
+		UserID:       flow.userID,
+		ServerID:     flow.serverID,
+		CodeVerifier: flow.codeVerifier,
+		RedirectURI:  flow.redirectURI,
+		ReturnURL:    flow.returnURL,
+		Resource:     flow.resource,
+		ClientID:     flow.client.ClientID,
+		ClientSecret: flow.client.ClientSecret,
+		AuthMethod:   flow.client.TokenEndpointAuthMethod,
+		TokenURL:     flow.meta.TokenEndpoint,
+		RevokeURL:    flow.meta.RevocationEndpoint,
+		Scopes:       append([]string(nil), flow.scopes...),
+		ExpiresAt:    flow.expiresAt,
+	}
+}
+
+// fromContractPendingFlow reconstructs an internal pendingOAuthFlow from a persisted contract.MCPOAuthPendingFlow.
+func fromContractPendingFlow(rec contract.MCPOAuthPendingFlow) pendingOAuthFlow {
+	return pendingOAuthFlow{
+		state:        rec.State,
+		userID:       rec.UserID,
+		serverID:     rec.ServerID,
+		codeVerifier: rec.CodeVerifier,
+		redirectURI:  rec.RedirectURI,
+		returnURL:    rec.ReturnURL,
+		resource:     rec.Resource,
+		client: RegisteredClient{
+			ClientID:                rec.ClientID,
+			ClientSecret:            rec.ClientSecret,
+			TokenEndpointAuthMethod: rec.AuthMethod,
+			RedirectURI:             rec.RedirectURI,
+		},
+		meta: AuthorizationServerMetadata{
+			TokenEndpoint:      rec.TokenURL,
+			RevocationEndpoint: rec.RevokeURL,
+		},
+		scopes:    append([]string(nil), rec.Scopes...),
+		expiresAt: rec.ExpiresAt,
+	}
 }
 
 // validatePendingFlow enforces expiry, server ID match, and redirect URI match on a consumed flow.
@@ -583,7 +669,7 @@ func (m *OAuthManager) exchangeAuthorizationCode(ctx context.Context, flow pendi
 	if err != nil {
 		return nil, err
 	}
-	return m.buildStoredToken(raw, flow.client, flow.meta.TokenEndpoint, flow.resource, strings.Join(flow.scopes, " "), ""), nil
+	return m.buildStoredToken(raw, flow.client, flow.meta.TokenEndpoint, flow.meta.RevocationEndpoint, flow.resource, strings.Join(flow.scopes, " "), ""), nil
 }
 
 // performRefreshGrant executes grant_type=refresh_token against the stored token endpoint.
@@ -604,7 +690,7 @@ func (m *OAuthManager) performRefreshGrant(ctx context.Context, current *OAuthTo
 	if err != nil {
 		return nil, err
 	}
-	return m.buildStoredToken(raw, client, current.TokenURL, current.Resource, current.Scope, current.RefreshToken), nil
+	return m.buildStoredToken(raw, client, current.TokenURL, current.RevokeURL, current.Resource, current.Scope, current.RefreshToken), nil
 }
 
 // rawOAuthTokenPayload decodes standard RFC 6749 / OAuth 2.1 token endpoint JSON responses.
@@ -697,11 +783,11 @@ func parseOAuthTokenError(status int, body []byte) error {
 	return &OAuthUpstreamError{Message: fmt.Sprintf("oauth token exchange failed (%d)", status)}
 }
 
-// buildStoredToken constructs an OAuthToken record preserving existing scope/refresh_token when omitted on rotation.
+// buildStoredToken constructs an OAuthToken record preserving existing scope, revoke URL, and refresh token on rotation.
 func (m *OAuthManager) buildStoredToken(
 	raw rawOAuthTokenPayload,
 	client RegisteredClient,
-	tokenURL, resource, fallbackScope, fallbackRefresh string,
+	tokenURL, revokeURL, resource, fallbackScope, fallbackRefresh string,
 ) *OAuthToken {
 	tokType := strings.TrimSpace(raw.TokenType)
 	// Default token_type to Bearer per OAuth 2.1 Section 7.
@@ -732,13 +818,19 @@ func (m *OAuthManager) buildStoredToken(
 		ExpiresAt:    expiresAt,
 		ClientID:     client.ClientID,
 		TokenURL:     tokenURL,
+		RevokeURL:    strings.TrimSpace(revokeURL),
 		Resource:     resource,
 		AuthMethod:   client.TokenEndpointAuthMethod,
 	}
 }
 
 // clearUserFlows removes all pending PKCE flows owned by (userID, serverID).
-func (m *OAuthManager) clearUserFlows(userID, serverID string) {
+func (m *OAuthManager) clearUserFlows(ctx context.Context, userID, serverID string) {
+	// Clear shared persistent flows across replicas when an MCPOAuthFlowStore is active.
+	if m.flowStore != nil {
+		_ = m.flowStore.DeleteUserFlows(ctx, userID, serverID)
+		return
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for k, flow := range m.flows {
@@ -749,13 +841,17 @@ func (m *OAuthManager) clearUserFlows(userID, serverID string) {
 	}
 }
 
-// bestEffortRevoke attempts RFC 7009 revocation when a revocation_endpoint was discovered and permitted by URLChecker.
+// bestEffortRevoke attempts RFC 7009 revocation using the token's stored revoke URL or discovered metadata.
 func (m *OAuthManager) bestEffortRevoke(ctx context.Context, serverID string, tok *OAuthToken) {
 	// Skip revocation when no stored token existed.
 	if tok == nil || (tok.RefreshToken == "" && tok.AccessToken == "") {
 		return
 	}
-	revokeURL := m.lookupRevocationURL(serverID)
+	revokeURL := strings.TrimSpace(tok.RevokeURL)
+	// Fall back to in-memory discovery cache when older stored tokens omitted revoke_url.
+	if revokeURL == "" {
+		revokeURL = m.lookupRevocationURL(serverID)
+	}
 	// Skip revocation cleanly when no revocation_endpoint is advertised or outbound policy denies it.
 	if revokeURL == "" || checkOutboundURL(revokeURL, m.urlChecker) != nil {
 		return

@@ -1518,6 +1518,10 @@ func validateAllStorageBackends(s *StorageRuntimeSpec) error {
 	if err := validateEvalsStorageBackend(s.Evals); err != nil {
 		return err
 	}
+	// Validate MCP OAuth token/flow persistence against backends implementing MCPOAuthTokenStore.
+	if err := validateMCPOAuthStorageBackend(s.MCPOAuth); err != nil {
+		return err
+	}
 	for name, backend := range s.Custom {
 		if strings.TrimSpace(name) == "" {
 			return fmt.Errorf("runtime.storage.custom: store name must be non-empty")
@@ -1542,6 +1546,21 @@ func validateEvalsStorageBackend(backend *StorageBackendSpec) error {
 		return nil
 	default:
 		return fmt.Errorf("runtime.storage.evals: unsupported kind %q", backend.Kind)
+	}
+}
+
+// validateMCPOAuthStorageBackend ensures runtime.storage.mcpOAuth uses only supported OAuth token/flow backends.
+func validateMCPOAuthStorageBackend(backend *StorageBackendSpec) error {
+	// Allow omitted mcpOAuth storage to inherit runtime.storage.sessions or default to memory.
+	if backend == nil {
+		return nil
+	}
+	// Restrict declarative MCP OAuth persistence to built-in backends; external DBs register via lifecycle.mcpOAuthStore.
+	switch backend.Kind {
+	case "memory", "sqlite":
+		return nil
+	default:
+		return fmt.Errorf("runtime.storage.mcpOAuth: unsupported kind %q (expected memory or sqlite)", backend.Kind)
 	}
 }
 

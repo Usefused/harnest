@@ -123,6 +123,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 ### embedded/
 
 - [`embedded.go`](../../embedded/embedded.go): Package embedded hosts live Go agents and compiled Harnest bundles with optional HTTP serving.
+- [`feedback.go`](../../embedded/feedback.go): Package embedded exposes programmatic user feedback methods on Runtime for direct Run and Resume turns without HTTP.
 
 ### engine/
 
@@ -194,6 +195,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`dynamic_task.go`](../../internal/goruntime/dynamic_task.go): Package goruntime binds dynamic task handles to validated Unit handlers and live sessions.
 - [`embedded_server.go`](../../internal/goruntime/embedded_server.go): Owns the optional HTTP listener and direct turn streams for embedded agents.
 - [`extensions.go`](../../internal/goruntime/extensions.go): Package goruntime manages extension dependency ordering, lifecycle hooks, and capability enforcement for Harnest by Fused.
+- [`feedback_direct.go`](../../internal/goruntime/feedback_direct.go): Package goruntime exposes direct programmatic feedback helpers on WiredRuntime for embedded Runtime.Run callers.
 - [`guest.go`](../../internal/goruntime/guest.go): Opens the root agent for an app that runs its own turns, such as an ADK or LangGraph app.
 - [`lifecycle_features.go`](../../internal/goruntime/lifecycle_features.go): Attaches the lifecycle features that the project declares to its agent and to the background scheduler.
 - [`lifecycle_improvement.go`](../../internal/goruntime/lifecycle_improvement.go): Connects the decision model and the features that learn from finished runs.
@@ -205,8 +207,6 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`runtime.go`](../../internal/goruntime/runtime.go): Package goruntime assembles the native Go runtime (store, MCP, skills, tools, loops, graphs, and HTTP server) from agent-ir.
 - [`runtime_wiring.go`](../../internal/goruntime/runtime_wiring.go): Package goruntime wires policy converters, skill learning observers, sandbox registries, asset leases, and context sinks for Harnest by Fused.
 - [`skill_learning.go`](../../internal/goruntime/skill_learning.go): Opens the project's learned skills and keeps what tools report about a run until it ends.
-- [`stores_postgres.go`](../../internal/goruntime/stores_postgres.go): Package goruntime wires PostgreSQL-backed feedback and online evaluation stores when Postgres is linked.
-- [`stores_postgres_stub.go`](../../internal/goruntime/stores_postgres_stub.go): Package goruntime returns explicit opt-in errors for PostgreSQL feedback and eval backends when Postgres is not linked.
 - [`turn_operations.go`](../../internal/goruntime/turn_operations.go): Owns authenticated session leases and ephemeral programmatic child-agent handles.
 - [`wire.go`](../../internal/goruntime/wire.go): Package goruntime assembles the native Go runtime (store, MCP, skills, tools, loops, graphs, and HTTP server) from agent-ir.
 - [`wire_extended.go`](../../internal/goruntime/wire_extended.go): Package goruntime implements ExtendedUnitCallbacks on wiredCallbacks for Harnest by Fused unit runtimes.
@@ -240,6 +240,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`callbacks_ext.go`](../../internal/goruntime/contract/callbacks_ext.go): File callbacks_ext.go defines additive unit callback companion interfaces without breaking HarnessCallbacks implementors.
 - [`decisions.go`](../../internal/goruntime/contract/decisions.go): File decisions.go defines typed decision request, result, capability, and provider contracts.
 - [`extensions.go`](../../internal/goruntime/contract/extensions.go): File extensions.go defines lifecycle and capability contracts for runtime extensions.
+- [`feedback_direct.go`](../../internal/goruntime/contract/feedback_direct.go): Package contract defines transport-independent request, result, and sentinel error types for direct programmatic feedback.
 - [`hook_rewrites.go`](../../internal/goruntime/contract/hook_rewrites.go): Lets hooks in one phase build on each other: a later hook sees and may replace what an earlier hook rewrote.
 - [`mcp_oauth.go`](../../internal/goruntime/contract/mcp_oauth.go): Package contract defines per-user MCP OAuth 2.1 token records and pluggable token persistence interfaces.
 - [`scheduled_run.go`](../../internal/goruntime/contract/scheduled_run.go): File scheduled_run.go marks runs that a schedule started, so features can tell them from a user's request.
@@ -284,7 +285,6 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`records.go`](../../internal/goruntime/durability/records.go): Package durability defines the generic versioned JSON-record store tiers that durable execution is built on.
 - [`records_common.go`](../../internal/goruntime/durability/records_common.go): File records_common.go shares validation, permit, and controlled-claim helpers for the durability record stores.
 - [`records_memory.go`](../../internal/goruntime/durability/records_memory.go): File records_memory.go implements the in-memory tier-3 durability record store.
-- [`records_redis.go`](../../internal/goruntime/durability/records_redis.go): File records_redis.go implements the Redis tier-3 durability record store.
 - [`records_sqlite.go`](../../internal/goruntime/durability/records_sqlite.go): File records_sqlite.go implements the SQLite tier-3 durability record store.
 - [`signals_checkpoints.go`](../../internal/goruntime/durability/signals_checkpoints.go): Package durability adds signal wait/deliver coordination and checkpoint rewind/fork support to RunCoordinator.
 - [`sqlite.go`](../../internal/goruntime/durability/sqlite.go): Package durability implements a pure-Go SQLite contract.DurabilityStore preserving runs, waits, leases, and A2A tasks.
@@ -297,7 +297,6 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`metrics.go`](../../internal/goruntime/evals/metrics.go): Package evals implements built-in deterministic metrics, LLM rubric judging, judge interfaces, and custom metric registration.
 - [`observations.go`](../../internal/goruntime/evals/observations.go): File observations.go implements the worker-local evaluation registry that resolves authoritative MCP identities for observed tool calls, mirroring Python's EvaluationRegistry / RegistryEntry / resolve_calls contract.
 - [`online.go`](../../internal/goruntime/evals/online.go): Package evals implements the online evaluation runtime: env controls, policy registry, wired Selector, deferred lease queue, LocalCaptureStore with daily JSONL rotation, and EvaluationExporter retry delivery.
-- [`postgres.go`](../../internal/goruntime/evals/postgres.go): Package evals implements PostgresEvalStore with SQL-side filtering and cursor pagination for online evaluation captures.
 - [`redact.go`](../../internal/goruntime/evals/redact.go): Package evals provides privacy redaction and sampling policy selection for online eval captures.
 - [`runner.go`](../../internal/goruntime/evals/runner.go): Package evals executes multi-turn EvalSets and emits schema-valid EvalRunResult and EvalRunnerSummary envelopes.
 - [`store.go`](../../internal/goruntime/evals/store.go): Package evals implements memory and SQLite contract.EvalCaptureStore backends with automatic privacy redaction.
@@ -308,7 +307,6 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`feedback.go`](../../internal/goruntime/feedback/feedback.go): Package feedback implements memory and SQLite contract.FeedbackStore backends with datastore-side filtering.
 - [`lifecycle.go`](../../internal/goruntime/feedback/lifecycle.go): Package feedback implements durable v0.5.1 feedback vote/revision/expiry/review state, form validation, and inbox pagination.
 - [`outbox.go`](../../internal/goruntime/feedback/outbox.go): Package feedback implements a durable FeedbackOutbox retry queue supporting up to 5 ordered delivery attempts.
-- [`postgres.go`](../../internal/goruntime/feedback/postgres.go): Package feedback implements PostgresFeedbackStore supporting durable votes, revisions, expiry, review, and inbox pagination.
 - [`sqlite_durable.go`](../../internal/goruntime/feedback/sqlite_durable.go): Package feedback implements DurableFeedbackStore persistence (revision, reviewed, expiry, and inbox) on SQLiteStore.
 - [`types.go`](../../internal/goruntime/feedback/types.go): File types.go defines the typed feedback forms shared by hooks, outbox deliveries, and error observers.
 
@@ -328,6 +326,7 @@ Start with [README.md](README.md) for how the pieces fit together.
 ### internal/goruntime/httpserver/
 
 - [`cors.go`](../../internal/goruntime/httpserver/cors.go): Package httpserver implements CORS header handling and OPTIONS preflight responses from ServerRuntimeSpec.CORS.
+- [`feedback_direct.go`](../../internal/goruntime/httpserver/feedback_direct.go): Package httpserver direct feedback methods execute user feedback without HTTP transport for embedded Runtime.Run callers.
 - [`hooks.go`](../../internal/goruntime/httpserver/hooks.go): Package httpserver implements HTTP, authentication, session policy, feedback, and online-evaluation lifecycle hooks.
 - [`playground_dev.go`](../../internal/goruntime/httpserver/playground_dev.go): Package httpserver Playground development routes expose /_harnest/{generation,traces,evals} and delegate /_harnest/work* to the owner-scoped Playground Work API.
 - [`playground_embed.go`](../../internal/goruntime/httpserver/playground_embed.go): Package httpserver embeds browser assets only in Playground-enabled launchers.
@@ -401,10 +400,14 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`capabilities_tools.go`](../../internal/goruntime/mcp/capabilities_tools.go): File capabilities_tools.go exposes MCP resources/prompts as model-callable tools and manages background resource subscriptions.
 - [`client.go`](../../internal/goruntime/mcp/client.go): Package mcp implements a native Go MCP JSON-RPC 2.0 client across streamable HTTP, SSE, and stdio transports.
 - [`oauth_client.go`](../../internal/goruntime/mcp/oauth_client.go): Package mcp integrates OAuth 2.1 lazy startup, per-user Bearer token injection, session isolation, and 401 refresh onto Client.
+- [`oauth_crypto.go`](../../internal/goruntime/mcp/oauth_crypto.go): Package mcp implements secret-preserving persistence codecs and optional AES-256-GCM encryption at rest for OAuth state.
 - [`oauth_dcr.go`](../../internal/goruntime/mcp/oauth_dcr.go): Package mcp implements RFC 7591 Dynamic Client Registration and static OAuth client credential resolution.
 - [`oauth_discovery.go`](../../internal/goruntime/mcp/oauth_discovery.go): Package mcp implements RFC 9728 Protected Resource Metadata and RFC 8414 / OIDC Authorization Server Metadata discovery.
 - [`oauth_manager.go`](../../internal/goruntime/mcp/oauth_manager.go): Package mcp implements the per-user OAuth 2.1 authorization-code + PKCE (S256) flow and token refresh manager.
 - [`oauth_store.go`](../../internal/goruntime/mcp/oauth_store.go): Package mcp implements per-user OAuth 2.1 token storage, error envelopes, and SSRF-checked HTTP helpers.
+- [`oauth_store_factory.go`](../../internal/goruntime/mcp/oauth_store_factory.go): Package mcp resolves and opens built-in in-memory or local SQLite MCP OAuth 2.1 token and PKCE flow stores.
+- [`oauth_store_session.go`](../../internal/goruntime/mcp/oauth_store_session.go): Package mcp adapts any contract.SessionStore (such as a user-supplied database via lifecycle.sessionStore) into a persistent MCP OAuth token and PKCE flow store.
+- [`oauth_store_sqlite.go`](../../internal/goruntime/mcp/oauth_store_sqlite.go): Package mcp implements a pure-Go SQLite persistent per-user OAuth 2.1 token and atomic PKCE flow store.
 - [`openapi.go`](../../internal/goruntime/mcp/openapi.go): File openapi.go adapts OpenAPI 3.0/3.1 specifications into MCP-compatible tool schemas and HTTP executors.
 - [`transport.go`](../../internal/goruntime/mcp/transport.go): Package mcp implements a native Go MCP JSON-RPC 2.0 client across streamable HTTP, SSE, and stdio transports.
 - [`types.go`](../../internal/goruntime/mcp/types.go): Package mcp implements a native Go MCP JSON-RPC 2.0 client across streamable HTTP, SSE, and stdio transports.
@@ -445,8 +448,6 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`learning.go`](../../internal/goruntime/skills/learning.go): File learning.go owns the settings shared by every view of an agent's learned skills, and whose skills a run may load.
 - [`learning_catalog.go`](../../internal/goruntime/skills/learning_catalog.go): File learning_catalog.go owns learned skill proposals: review, publishing, persistence, and loading approved skills.
 - [`learning_db.go`](../../internal/goruntime/skills/learning_db.go): Stores learned skills in the project's own SQL database: one row for each skill, with a flag that withholds it.
-- [`learning_postgres.go`](../../internal/goruntime/skills/learning_postgres.go): Connects learned skills to PostgreSQL.
-- [`learning_redis.go`](../../internal/goruntime/skills/learning_redis.go): Connects learned skills to Redis: one hash for each agent or user, with a withheld:<id> field for every skill.
 - [`learning_sqlite.go`](../../internal/goruntime/skills/learning_sqlite.go): Connects learned skills to SQLite.
 - [`learning_store.go`](../../internal/goruntime/skills/learning_store.go): Defines how learned skills are stored and opens the store that a project configured.
 - [`loader.go`](../../internal/goruntime/skills/loader.go): Package skills implements progressive-disclosure loading and path-safe resource access for SKILL.md bundles.
@@ -465,8 +466,6 @@ Start with [README.md](README.md) for how the pieces fit together.
 - [`memory_full.go`](../../internal/goruntime/store/memory_full.go): Package store implements the full long-term MemoryStore contract with scopes, revisions, expiry, substring search, and pagination.
 - [`memory_kv.go`](../../internal/goruntime/store/memory_kv.go): Package store implements contract.MemoryStore KV backends for in-memory and SQLite storage.
 - [`policy.go`](../../internal/goruntime/store/policy.go): Package store provides session policy helpers for idle TTL expiry, timestamp stamping, and protected state key stripping.
-- [`postgres.go`](../../internal/goruntime/store/postgres.go): Package store implements contract.SessionStore backends for memory, PostgreSQL, and Redis.
-- [`redis.go`](../../internal/goruntime/store/redis.go): Package store implements contract.SessionStore backends for memory, PostgreSQL, and Redis.
 - [`sqlite.go`](../../internal/goruntime/store/sqlite.go): Package store implements contract.SessionStore using pure-Go SQLite with WAL durability.
 - [`sqlite_driver.go`](../../internal/goruntime/store/sqlite_driver.go): Package store registers the SQLite driver only for agents that use SQLite storage.
 

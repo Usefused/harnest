@@ -170,6 +170,12 @@ lifecycle.durabilityCodec({
   encode: (_, { value }) => JSON.stringify(value),
   decode: (_, { data }) => JSON.parse(data),
 });
+lifecycle.mcpOAuthStore({
+  getToken: async (_, { user_id, server_id }) => ({ access_token: `${user_id}:${server_id}` }),
+  putToken: async () => {},
+  deleteToken: async () => {},
+  listUserServers: async () => ["github"],
+});
 lifecycle.outputPolicy({ thinking: false });
 // @ts-expect-error unknown lifecycle methods must fail type-checking
 lifecycle.unsupported("fixture", () => null);

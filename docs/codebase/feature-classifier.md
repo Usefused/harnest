@@ -225,7 +225,7 @@ Units can use the [host operations](../../internal/goruntime/hostops/) `skill.re
 
 ### Application providers
 
-The Harness binds these 22 provider kinds to application code. For example, a token counter reports the size of the request. The Loop uses that count to decide whether another model call can proceed.
+The Harness binds these 23 provider kinds to application code. For example, a token counter reports the size of the request. The Loop uses that count to decide whether another model call can proceed.
 
 | Capability | Provider kinds | Effect |
 | --- | --- | --- |
@@ -233,7 +233,7 @@ The Harness binds these 22 provider kinds to application code. For example, a to
 | Interactive decisions | `interaction` | Answer live approvals and client-tool requests. |
 | Online evaluation | `onlineEvaluator`, `evalExporter` | Score leased assignments and deliver committed results. |
 | Request and budget controls | `tokenScope`, `tokenCounter`, `tokenObserver`, `toolSelector`, `requestTransform` | Count and report usage, select tools and shape a model request. The Loop enforces the limits. |
-| Conversation and application data | `sessionStore`, `memoryStore`, `assetStore`, `customStore` | Supply history, memory entries, attachments and application data. |
+| Conversation and application data | `sessionStore`, `memoryStore`, `assetStore`, `mcpOAuthStore`, `customStore` | Supply history, memory entries, attachments, per-user MCP OAuth state and application data. |
 | Recovery | `durabilityStore`, `durabilityCodec` | Retain and encode execution state that a later invocation can restore. |
 | External capabilities | `credentialProvider`, `skillSource`, `sandboxProvider` | Resolve credentials, supply skills and execute isolated work. |
 | Application operations | `httpRoute`, `resource`, `spanExporter` | Handle custom requests, manage shared dependencies and export completed spans. |

@@ -793,6 +793,51 @@ export interface DurabilityCodecHooks {
   decode: (ctx: Ctx, input: { data: string }) => Awaitable<unknown>;
 }
 
+/** Per-user MCP OAuth 2.1 token record persisted by lifecycle.mcpOAuthStore. */
+export interface MCPOAuthToken {
+  access_token: string;
+  refresh_token?: string;
+  client_secret?: string;
+  token_type?: string;
+  scope?: string;
+  expires_at?: string;
+  client_id?: string;
+  token_url?: string;
+  revoke_url?: string;
+  resource?: string;
+  auth_method?: string;
+}
+
+/** Pending single-use PKCE handshake record persisted across replicas by lifecycle.mcpOAuthStore. */
+export interface MCPOAuthPendingFlow {
+  state: string;
+  user_id: string;
+  server_id: string;
+  code_verifier: string;
+  redirect_uri: string;
+  return_url?: string;
+  resource?: string;
+  client_id: string;
+  client_secret?: string;
+  auth_method?: string;
+  token_url: string;
+  revoke_url?: string;
+  scopes?: string[];
+  expires_at: string;
+}
+
+/** Hooks implementing a bring-your-own-DB store for per-user MCP OAuth 2.1 tokens and optional multi-replica PKCE flows. */
+export interface MCPOAuthStoreHooks {
+  getToken?: (ctx: Ctx, input: { user_id: string; server_id: string }) => Awaitable<MCPOAuthToken | null | undefined>;
+  putToken?: (ctx: Ctx, input: { user_id: string; server_id: string; token: MCPOAuthToken }) => Awaitable<void>;
+  deleteToken?: (ctx: Ctx, input: { user_id: string; server_id: string }) => Awaitable<void>;
+  listUserServers?: (ctx: Ctx, input: { user_id: string }) => Awaitable<string[]>;
+  putFlow?: (ctx: Ctx, input: { flow: MCPOAuthPendingFlow }) => Awaitable<void>;
+  popFlow?: (ctx: Ctx, input: { state: string }) => Awaitable<MCPOAuthPendingFlow | null | undefined>;
+  abortFlow?: (ctx: Ctx, input: { server_id: string; state: string }) => Awaitable<void>;
+  deleteUserFlows?: (ctx: Ctx, input: { user_id: string; server_id: string }) => Awaitable<void>;
+}
+
 /** Request passed to a function-style lifecycle.customStore handler. */
 export interface CustomStoreRequest {
   store: string;
@@ -1105,6 +1150,7 @@ export interface LifecycleNamespace {
   memoryStore(hooks: MemoryStoreHooks): void;
   durabilityStore(hooks: DurabilityStoreHooks): void;
   durabilityCodec(hooks: DurabilityCodecHooks): void;
+  mcpOAuthStore(hooks: MCPOAuthStoreHooks): void;
   customStore(name: string, handler: CustomStoreHandler): void;
   credentials(run: (ctx: Ctx, request: CredentialRequest) => Awaitable<string | Credential>): void;
   skillSource(name: string, hooks: SkillSourceHooks): void;

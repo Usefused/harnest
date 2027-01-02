@@ -132,6 +132,7 @@ export const shapes = {
     "memoryStore",
     "durabilityStore",
     "durabilityCodec",
+    "mcpOAuthStore",
     "customStore",
     "credentialProvider",
     "skillSource",

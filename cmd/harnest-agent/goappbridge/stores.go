@@ -4,6 +4,7 @@ package goappbridge
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"time"
 
 	"harnest.dev/harnest/internal/goruntime"
@@ -320,4 +321,247 @@ func (d *durabilityCodecProxy) Decode(data []byte, target any) error {
 		return err
 	}
 	return json.Unmarshal(raw, target)
+}
+
+// mcpOAuthTokenWire carries secret-bearing OAuth token fields strictly over the private internal provider bridge.
+type mcpOAuthTokenWire struct {
+	AccessToken  string    `json:"access_token"`
+	RefreshToken string    `json:"refresh_token,omitempty"`
+	ClientSecret string    `json:"client_secret,omitempty"`
+	TokenType    string    `json:"token_type,omitempty"`
+	Scope        string    `json:"scope,omitempty"`
+	ExpiresAt    time.Time `json:"expires_at,omitempty"`
+	ClientID     string    `json:"client_id,omitempty"`
+	TokenURL     string    `json:"token_url,omitempty"`
+	RevokeURL    string    `json:"revoke_url,omitempty"`
+	Resource     string    `json:"resource,omitempty"`
+	AuthMethod   string    `json:"auth_method,omitempty"`
+}
+
+// mcpOAuthFlowWire carries pending PKCE handshake fields strictly over the private internal provider bridge.
+type mcpOAuthFlowWire struct {
+	State        string    `json:"state"`
+	UserID       string    `json:"user_id"`
+	ServerID     string    `json:"server_id"`
+	CodeVerifier string    `json:"code_verifier"`
+	RedirectURI  string    `json:"redirect_uri"`
+	ReturnURL    string    `json:"return_url,omitempty"`
+	Resource     string    `json:"resource,omitempty"`
+	ClientID     string    `json:"client_id"`
+	ClientSecret string    `json:"client_secret,omitempty"`
+	AuthMethod   string    `json:"auth_method,omitempty"`
+	TokenURL     string    `json:"token_url"`
+	RevokeURL    string    `json:"revoke_url,omitempty"`
+	Scopes       []string  `json:"scopes,omitempty"`
+	ExpiresAt    time.Time `json:"expires_at"`
+}
+
+// mcpOAuthStoreProxy bridges a polyglot lifecycle.mcpOAuthStore provider to contract.MCPOAuthTokenStore and MCPOAuthFlowStore.
+type mcpOAuthStoreProxy struct {
+	provider   *unitProvider
+	mu         sync.Mutex
+	localFlows map[string]contract.MCPOAuthPendingFlow
+}
+
+// newMCPOAuthStoreProxy constructs a bridge proxy with an in-memory flow fallback when the user omits flow hooks.
+func newMCPOAuthStoreProxy(p *unitProvider) *mcpOAuthStoreProxy {
+	return &mcpOAuthStoreProxy{
+		provider:   p,
+		localFlows: make(map[string]contract.MCPOAuthPendingFlow),
+	}
+}
+
+// GetToken fetches a persisted user OAuth token via store.mcp_oauth.get_token.
+func (m *mcpOAuthStoreProxy) GetToken(ctx context.Context, userID, serverID string) (*contract.MCPOAuthToken, error) {
+	var out struct {
+		Token *mcpOAuthTokenWire `json:"token"`
+	}
+	err := m.provider.invoke(ctx, "store.mcp_oauth.get_token", map[string]any{"user_id": userID, "server_id": serverID}, &out, nil)
+	if err != nil || out.Token == nil {
+		return nil, err
+	}
+	return out.Token.toContract(), nil
+}
+
+// PutToken persists a user OAuth token via store.mcp_oauth.put_token.
+func (m *mcpOAuthStoreProxy) PutToken(ctx context.Context, userID, serverID string, tok *contract.MCPOAuthToken) error {
+	return m.provider.invoke(ctx, "store.mcp_oauth.put_token", map[string]any{
+		"user_id":   userID,
+		"server_id": serverID,
+		"token":     tokenToWire(tok),
+	}, nil, nil)
+}
+
+// DeleteToken removes a user OAuth token via store.mcp_oauth.delete_token.
+func (m *mcpOAuthStoreProxy) DeleteToken(ctx context.Context, userID, serverID string) error {
+	return m.provider.invoke(ctx, "store.mcp_oauth.delete_token", map[string]any{"user_id": userID, "server_id": serverID}, nil, nil)
+}
+
+// ListUserServers lists connected MCP server IDs for userID via store.mcp_oauth.list_user_servers.
+func (m *mcpOAuthStoreProxy) ListUserServers(ctx context.Context, userID string) ([]string, error) {
+	var out struct {
+		Servers []string `json:"servers"`
+	}
+	err := m.provider.invoke(ctx, "store.mcp_oauth.list_user_servers", map[string]any{"user_id": userID}, &out, nil)
+	return out.Servers, err
+}
+
+// PutFlow stores a single-use PKCE handshake on the provider, falling back locally when the provider omits flow hooks.
+func (m *mcpOAuthStoreProxy) PutFlow(ctx context.Context, flow contract.MCPOAuthPendingFlow) error {
+	var out struct {
+		Unsupported bool `json:"unsupported"`
+	}
+	if err := m.provider.invoke(ctx, "store.mcp_oauth.put_flow", map[string]any{"flow": flowToWire(flow)}, &out, nil); err != nil {
+		return err
+	}
+	// Fall back to in-process memory when the user only implemented token hooks on single-node deployments.
+	if out.Unsupported {
+		m.mu.Lock()
+		m.localFlows[flow.State] = flow
+		m.mu.Unlock()
+	}
+	return nil
+}
+
+// PopFlow atomically fetches and deletes one pending PKCE handshake from the provider or local fallback map.
+func (m *mcpOAuthStoreProxy) PopFlow(ctx context.Context, state string) (*contract.MCPOAuthPendingFlow, error) {
+	var out struct {
+		Flow        *mcpOAuthFlowWire `json:"flow"`
+		Unsupported bool              `json:"unsupported"`
+	}
+	if err := m.provider.invoke(ctx, "store.mcp_oauth.pop_flow", map[string]any{"state": state}, &out, nil); err != nil {
+		return nil, err
+	}
+	// Pop from local memory when the user omitted optional multi-replica flow hooks.
+	if out.Unsupported {
+		m.mu.Lock()
+		flow, ok := m.localFlows[state]
+		delete(m.localFlows, state)
+		m.mu.Unlock()
+		if !ok {
+			return nil, nil
+		}
+		return &flow, nil
+	}
+	if out.Flow == nil {
+		return nil, nil
+	}
+	return out.Flow.toContract(), nil
+}
+
+// AbortFlow removes an errored pending PKCE flow matching (serverID, state) from the provider or local fallback.
+func (m *mcpOAuthStoreProxy) AbortFlow(ctx context.Context, serverID, state string) error {
+	var out struct {
+		Unsupported bool `json:"unsupported"`
+	}
+	if err := m.provider.invoke(ctx, "store.mcp_oauth.abort_flow", map[string]any{"server_id": serverID, "state": state}, &out, nil); err != nil {
+		return err
+	}
+	// Mirror abort cleanup into local memory when optional flow hooks were omitted.
+	if out.Unsupported {
+		m.mu.Lock()
+		if flow, ok := m.localFlows[state]; ok && flow.ServerID == serverID {
+			delete(m.localFlows, state)
+		}
+		m.mu.Unlock()
+	}
+	return nil
+}
+
+// DeleteUserFlows clears pending PKCE flows for (userID, serverID) from the provider or local fallback.
+func (m *mcpOAuthStoreProxy) DeleteUserFlows(ctx context.Context, userID, serverID string) error {
+	var out struct {
+		Unsupported bool `json:"unsupported"`
+	}
+	if err := m.provider.invoke(ctx, "store.mcp_oauth.delete_user_flows", map[string]any{"user_id": userID, "server_id": serverID}, &out, nil); err != nil {
+		return err
+	}
+	// Clear local fallback flows when optional flow hooks were omitted.
+	if out.Unsupported {
+		m.mu.Lock()
+		for k, flow := range m.localFlows {
+			if flow.UserID == userID && flow.ServerID == serverID {
+				delete(m.localFlows, k)
+			}
+		}
+		m.mu.Unlock()
+	}
+	return nil
+}
+
+// tokenToWire adapts a contract.MCPOAuthToken into its explicit secret-bearing bridge payload.
+func tokenToWire(tok *contract.MCPOAuthToken) *mcpOAuthTokenWire {
+	if tok == nil {
+		return nil
+	}
+	return &mcpOAuthTokenWire{
+		AccessToken:  tok.AccessToken,
+		RefreshToken: tok.RefreshToken,
+		ClientSecret: tok.ClientSecret,
+		TokenType:    tok.TokenType,
+		Scope:        tok.Scope,
+		ExpiresAt:    tok.ExpiresAt,
+		ClientID:     tok.ClientID,
+		TokenURL:     tok.TokenURL,
+		RevokeURL:    tok.RevokeURL,
+		Resource:     tok.Resource,
+		AuthMethod:   tok.AuthMethod,
+	}
+}
+
+// toContract converts a bridge token payload back into a redacted contract.MCPOAuthToken.
+func (w *mcpOAuthTokenWire) toContract() *contract.MCPOAuthToken {
+	return &contract.MCPOAuthToken{
+		AccessToken:  w.AccessToken,
+		RefreshToken: w.RefreshToken,
+		ClientSecret: w.ClientSecret,
+		TokenType:    w.TokenType,
+		Scope:        w.Scope,
+		ExpiresAt:    w.ExpiresAt,
+		ClientID:     w.ClientID,
+		TokenURL:     w.TokenURL,
+		RevokeURL:    w.RevokeURL,
+		Resource:     w.Resource,
+		AuthMethod:   w.AuthMethod,
+	}
+}
+
+// flowToWire adapts a contract.MCPOAuthPendingFlow into its explicit bridge payload.
+func flowToWire(f contract.MCPOAuthPendingFlow) mcpOAuthFlowWire {
+	return mcpOAuthFlowWire{
+		State:        f.State,
+		UserID:       f.UserID,
+		ServerID:     f.ServerID,
+		CodeVerifier: f.CodeVerifier,
+		RedirectURI:  f.RedirectURI,
+		ReturnURL:    f.ReturnURL,
+		Resource:     f.Resource,
+		ClientID:     f.ClientID,
+		ClientSecret: f.ClientSecret,
+		AuthMethod:   f.AuthMethod,
+		TokenURL:     f.TokenURL,
+		RevokeURL:    f.RevokeURL,
+		Scopes:       append([]string(nil), f.Scopes...),
+		ExpiresAt:    f.ExpiresAt,
+	}
+}
+
+// toContract converts a bridge flow payload back into a redacted contract.MCPOAuthPendingFlow.
+func (w *mcpOAuthFlowWire) toContract() *contract.MCPOAuthPendingFlow {
+	return &contract.MCPOAuthPendingFlow{
+		State:        w.State,
+		UserID:       w.UserID,
+		ServerID:     w.ServerID,
+		CodeVerifier: w.CodeVerifier,
+		RedirectURI:  w.RedirectURI,
+		ReturnURL:    w.ReturnURL,
+		Resource:     w.Resource,
+		ClientID:     w.ClientID,
+		ClientSecret: w.ClientSecret,
+		AuthMethod:   w.AuthMethod,
+		TokenURL:     w.TokenURL,
+		RevokeURL:    w.RevokeURL,
+		Scopes:       append([]string(nil), w.Scopes...),
+		ExpiresAt:    w.ExpiresAt,
+	}
 }

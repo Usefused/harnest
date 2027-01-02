@@ -534,6 +534,11 @@ func (s *Server) withRequestTimeout(ctx context.Context) (context.Context, conte
 
 // checkSessionAccess verifies an existing session belongs to principal, responding 404 on mismatch.
 func (s *Server) checkSessionAccess(w http.ResponseWriter, r *http.Request, sessID string, principal contract.Principal) (*contract.SessionRecord, bool) {
+	// Reject internal runtime session IDs so callers cannot read or pre-squat internal records via /responses.
+	if strings.HasPrefix(strings.TrimSpace(sessID), "_harnest_") {
+		writeErrorJSON(w, http.StatusBadRequest, "Session id uses a reserved prefix")
+		return nil, false
+	}
 	// Skip ownership lookup when store is disabled or request has no session ID.
 	if s.store == nil || sessID == "" {
 		return nil, true

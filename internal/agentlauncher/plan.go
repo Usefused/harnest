@@ -32,8 +32,6 @@ func planUnits(doc *agentir.Document) Plan {
 		"Work":            doc.NeedsScheduler(),
 		"MCP":             len(doc.MCPServers) > 0 || server.Playground,
 		"SQLite":          stores["sqlite"],
-		"Postgres":        stores["postgres"] || stores["postgresql"],
-		"Redis":           stores["redis"],
 		"PythonUnit":      kinds["python_unit"],
 		"ProcessUnit":     kinds["process_unit"],
 		"WASM":            kinds["wasm"],
@@ -67,7 +65,7 @@ func requiresSkills(doc *agentir.Document) bool {
 // storageKinds includes auxiliary and named stores even when sessions use memory.
 func storageKinds(s agentir.StorageRuntimeSpec) map[string]bool {
 	kinds := make(map[string]bool)
-	for _, spec := range []*agentir.StorageBackendSpec{s.Sessions, s.Durability, s.Assets, s.Memory, s.Feedback, s.Evals, s.Skills} {
+	for _, spec := range []*agentir.StorageBackendSpec{s.Sessions, s.Durability, s.Assets, s.Memory, s.Feedback, s.Evals, s.Skills, s.MCPOAuth} {
 		if spec != nil {
 			kinds[strings.ToLower(strings.TrimSpace(spec.Kind))] = true
 		}

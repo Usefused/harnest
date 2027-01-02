@@ -213,6 +213,11 @@ func (s *Server) establishLiveSession(ctx context.Context, lc *liveConn, princip
 
 // loadOrCreateLiveSession resolves or initializes a principal-owned SessionRecord for /live connect.
 func (s *Server) loadOrCreateLiveSession(ctx context.Context, lc *liveConn, principal contract.Principal, sessID string) bool {
+	// Block callers from attaching to or creating reserved internal runtime sessions over WebSocket.
+	if strings.HasPrefix(strings.TrimSpace(sessID), "_harnest_") {
+		_ = lc.writeJSON(map[string]any{"type": "error", "error": "Session id uses a reserved prefix"})
+		return false
+	}
 	// Track ephemeral session metadata when the server has no SessionStore backend.
 	if s.store == nil {
 		s.sessionsMeta.ensure(sessID, nil)

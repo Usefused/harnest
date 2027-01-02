@@ -2253,6 +2253,9 @@
             "skills": {
               "$ref": "#/$defs/storageBackend"
             },
+            "mcpOAuth": {
+              "$ref": "#/$defs/storageBackend"
+            },
             "custom": {
               "type": "object",
               "additionalProperties": {
@@ -2458,6 +2461,7 @@
                   "memoryStore",
                   "durabilityStore",
                   "durabilityCodec",
+                  "mcpOAuthStore",
                   "customStore",
                   "credentialProvider",
                   "skillSource",

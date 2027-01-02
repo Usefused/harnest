@@ -939,8 +939,10 @@ type StorageRuntimeSpec struct {
 	Feedback   *StorageBackendSpec `json:"feedback,omitempty" yaml:"feedback,omitempty"`
 	Evals      *StorageBackendSpec `json:"evals,omitempty" yaml:"evals,omitempty"`
 	// Skills holds learned skills. Without it they are kept in the sessions' database.
-	Skills *StorageBackendSpec           `json:"skills,omitempty" yaml:"skills,omitempty"`
-	Custom map[string]StorageBackendSpec `json:"custom,omitempty" yaml:"custom,omitempty"`
+	Skills *StorageBackendSpec `json:"skills,omitempty" yaml:"skills,omitempty"`
+	// MCPOAuth holds per-user MCP OAuth 2.1 tokens and pending PKCE flows. Without it they share the sessions' database.
+	MCPOAuth *StorageBackendSpec           `json:"mcpOAuth,omitempty" yaml:"mcpOAuth,omitempty"`
+	Custom   map[string]StorageBackendSpec `json:"custom,omitempty" yaml:"custom,omitempty"`
 }
 
 // PythonRuntimeSpec captures whether Python units or external loops are needed at runtime.

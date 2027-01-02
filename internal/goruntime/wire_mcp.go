@@ -66,6 +66,10 @@ func initMCPOAuthHooks() {
 		})
 		return &mcpOAuthHTTPAdapter{mgr: mgr, getClient: getClient}, mgr
 	}
+	openMCPOAuthStore = mcp.OpenOAuthTokenStore
+	newSessionMCPOAuthStore = func(s contract.SessionStore) (contract.MCPOAuthTokenStore, error) {
+		return mcp.NewSessionBackedOAuthStore(s)
+	}
 	registerMCPOAuthServer = func(rawMgr any, serverID string, spec agentir.MCPServerSpec) {
 		if mgr, ok := rawMgr.(*mcp.OAuthManager); ok && mgr != nil {
 			mgr.RegisterServer(serverID, spec)

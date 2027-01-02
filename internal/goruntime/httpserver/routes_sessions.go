@@ -165,8 +165,13 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, s.buildSessionPayload(saved))
 }
 
-// checkCreateSessionPreconditions rejects protected client state keys (400) and duplicate session IDs (409).
+// checkCreateSessionPreconditions rejects reserved IDs, protected client state keys (400), and duplicate session IDs (409).
 func (s *Server) checkCreateSessionPreconditions(w http.ResponseWriter, r *http.Request, sessID string, state map[string]any) bool {
+	// Block callers from creating or colliding with internal runtime session records (such as MCP OAuth state).
+	if strings.HasPrefix(strings.TrimSpace(sessID), "_harnest_") {
+		writeErrorJSON(w, http.StatusBadRequest, "Session id uses a reserved prefix")
+		return false
+	}
 	// Reject client-supplied _harnest* or configured protected state prefixes with HTTP 400.
 	if badKey := s.findForbiddenClientStateKey(state); badKey != "" {
 		writeErrorJSON(w, http.StatusBadRequest, fmt.Sprintf("Protected state key %q is not permitted", badKey))
@@ -366,6 +371,10 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]map[string]any, 0, len(recs))
 	for _, rec := range recs {
+		// Never expose internal reserved runtime records (such as MCP OAuth tokens) via /sessions listing.
+		if strings.HasPrefix(rec.ID, "_harnest_") {
+			continue
+		}
 		// Omit hidden sessions unless before_list_sessions explicitly set IncludeHidden=true.
 		if rec.Hidden && !includeHidden {
 			continue
@@ -509,6 +518,11 @@ func (s *Server) loadOwnedSession(w http.ResponseWriter, r *http.Request, sessID
 	principal, ok := s.authenticate(w, r)
 	// Abort if authentication fails.
 	if !ok {
+		return nil, false
+	}
+	// Never expose internal reserved runtime records (such as MCP OAuth tokens) via /sessions/{id}.
+	if strings.HasPrefix(strings.TrimSpace(sessID), "_harnest_") {
+		writeErrorJSON(w, http.StatusNotFound, "Session not found")
 		return nil, false
 	}
 	// Return 404 when no SessionStore backend is wired.

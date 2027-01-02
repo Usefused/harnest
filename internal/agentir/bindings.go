@@ -14,7 +14,7 @@ type BindingSpec struct {
 }
 
 // BindingKinds names the interfaces understood by this runtime and the SDK generator.
-var BindingKinds = []string{"modelProvider", "modelLifecycle", "sessionStore", "assetStore", "memoryStore", "durabilityStore", "durabilityCodec", "customStore", "credentialProvider", "skillSource", "spanExporter", "sandboxProvider", "httpRoute", "resource", "tokenCounter", "tokenObserver", "toolSelector", "requestTransform", "tokenScope", "interaction", "onlineEvaluator", "evalExporter"}
+var BindingKinds = []string{"modelProvider", "modelLifecycle", "sessionStore", "assetStore", "memoryStore", "durabilityStore", "durabilityCodec", "mcpOAuthStore", "customStore", "credentialProvider", "skillSource", "spanExporter", "sandboxProvider", "httpRoute", "resource", "tokenCounter", "tokenObserver", "toolSelector", "requestTransform", "tokenScope", "interaction", "onlineEvaluator", "evalExporter"}
 
 // IsPrivateCallback distinguishes raw provider and lifecycle results from phase mutations.
 func (d *Document) IsPrivateCallback(id string) bool {
@@ -117,7 +117,7 @@ func (b BindingSpec) validName() bool {
 func (d *Document) checkBindingTarget(b BindingSpec) error {
 	switch b.Kind {
 	// Singletons have a canonical name so two units cannot compete for one slot.
-	case "sessionStore", "assetStore", "memoryStore", "durabilityStore", "durabilityCodec", "credentialProvider", "spanExporter", "interaction", "onlineEvaluator", "evalExporter":
+	case "sessionStore", "assetStore", "memoryStore", "durabilityStore", "durabilityCodec", "mcpOAuthStore", "credentialProvider", "spanExporter", "interaction", "onlineEvaluator", "evalExporter":
 		if b.Name != "default" {
 			return fmt.Errorf("%s requires name default", b.Kind)
 		}

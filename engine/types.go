@@ -115,6 +115,7 @@ type StorageSettings struct {
 	Feedback   *StorageBackendConfig           `yaml:"feedback,omitempty" json:"feedback,omitempty"`
 	Evals      *StorageBackendConfig           `yaml:"evals,omitempty" json:"evals,omitempty"`
 	Skills     *StorageBackendConfig           `yaml:"skills,omitempty" json:"skills,omitempty"`
+	MCPOAuth   *StorageBackendConfig           `yaml:"mcpOAuth,omitempty" json:"mcpOAuth,omitempty"`
 	Custom     map[string]StorageBackendConfig `yaml:"custom,omitempty" json:"custom,omitempty"`
 }
 

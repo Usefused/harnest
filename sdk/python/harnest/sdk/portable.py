@@ -107,7 +107,7 @@ class PortableModelOptions(TypedDict, total=False):
     thinking_budget: int
     top_p: float
 
-ProviderKind = Literal["modelProvider", "modelLifecycle", "sessionStore", "assetStore", "memoryStore", "durabilityStore", "durabilityCodec", "customStore", "credentialProvider", "skillSource", "spanExporter", "sandboxProvider", "httpRoute", "resource", "tokenCounter", "tokenObserver", "toolSelector", "requestTransform", "tokenScope", "interaction", "onlineEvaluator", "evalExporter"]
+ProviderKind = Literal["modelProvider", "modelLifecycle", "sessionStore", "assetStore", "memoryStore", "durabilityStore", "durabilityCodec", "mcpOAuthStore", "customStore", "credentialProvider", "skillSource", "spanExporter", "sandboxProvider", "httpRoute", "resource", "tokenCounter", "tokenObserver", "toolSelector", "requestTransform", "tokenScope", "interaction", "onlineEvaluator", "evalExporter"]
 
 FIELDS = {
     "DecisionTemplate": {
@@ -242,6 +242,7 @@ FIELDS = {
         "memory_store": "memoryStore",
         "durability_store": "durabilityStore",
         "durability_codec": "durabilityCodec",
+        "mcp_o_auth_store": "mcpOAuthStore",
         "custom_store": "customStore",
         "credential_provider": "credentialProvider",
         "skill_source": "skillSource",

@@ -535,6 +535,10 @@ func validateStorageSettings(directory string, storage *StorageSettings) error {
 	if err := validateEvalsStorageConfig(directory, storage.Evals); err != nil {
 		return err
 	}
+	// Validate spec.storage.mcpOAuth against supported per-user OAuth token/flow backends.
+	if err := validateMCPOAuthStorageConfig(directory, storage.MCPOAuth); err != nil {
+		return err
+	}
 	for name, cfg := range storage.Custom {
 		// Require an explicit backend kind on every named custom store.
 		if strings.TrimSpace(cfg.Kind) == "" {
@@ -561,6 +565,26 @@ func validateEvalsStorageConfig(directory string, cfg *StorageBackendConfig) err
 		return nil
 	default:
 		return fmt.Errorf("%s/config.yaml: unsupported spec.storage.evals.kind %q", directory, cfg.Kind)
+	}
+}
+
+// validateMCPOAuthStorageConfig ensures spec.storage.mcpOAuth specifies a supported OAuth token/flow store kind.
+func validateMCPOAuthStorageConfig(directory string, cfg *StorageBackendConfig) error {
+	// Skip validation when spec.storage.mcpOAuth is omitted so it inherits spec.storage.sessions or memory.
+	if cfg == nil {
+		return nil
+	}
+	kind := strings.TrimSpace(cfg.Kind)
+	// Fail fast when spec.storage.mcpOAuth is declared without a kind.
+	if kind == "" {
+		return fmt.Errorf("%s/config.yaml: spec.storage.mcpOAuth.kind is required", directory)
+	}
+	// Restrict declarative MCP OAuth storage to built-in backends; external DBs attach via lifecycle.mcpOAuthStore.
+	switch kind {
+	case "memory", "sqlite":
+		return nil
+	default:
+		return fmt.Errorf("%s/config.yaml: unsupported spec.storage.mcpOAuth.kind %q (expected memory or sqlite; for external databases use lifecycle.mcpOAuthStore)", directory, cfg.Kind)
 	}
 }
 

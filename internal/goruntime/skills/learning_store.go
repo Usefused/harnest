@@ -101,15 +101,9 @@ func OpenLearningPersistence(ctx context.Context, storage agentir.StorageRuntime
 	return open(ctx, dsn)
 }
 
-// unavailableBackend explains what to do about a database that this program cannot open.
+// unavailableBackend explains how to configure learned-skill storage when an unsupported kind is requested.
 func unavailableBackend(kind string) error {
-	switch kind {
-	case "postgres", "postgresql", "redis":
-		return fmt.Errorf("this harnest build has no %s driver for learned skills; compiled agents include it "+
-			"(harnest compile --format executable), or rebuild with -tags harnest_%s", kind, strings.TrimSuffix(kind, "ql"))
-	default:
-		return fmt.Errorf("learned skills cannot be kept in %q; set spec.storage.skills to sqlite, postgres or redis", kind)
-	}
+	return fmt.Errorf("learned skills cannot be kept in %q; set spec.storage.skills to memory or sqlite, or register a custom backend", kind)
 }
 
 // MemoryLearningPersistence keeps learned skills until the process ends.

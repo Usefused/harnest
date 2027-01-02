@@ -105,6 +105,13 @@ class TypedProviderTests(unittest.IsolatedAsyncioTestCase):
             encode=lambda req: json.dumps(req["value"]).encode("utf-8"),
             decode=lambda req: json.loads(base64.b64decode(req["data"]).decode("utf-8")),
         )
+        oauth_tokens: dict[tuple[str, str], dict[str, Any]] = {}
+        lifecycle.mcp_oauth_store(
+            get_token=lambda req: oauth_tokens.get((req["user_id"], req["server_id"])),
+            put_token=lambda req: oauth_tokens.__setitem__((req["user_id"], req["server_id"]), req["token"]),
+            delete_token=lambda req: oauth_tokens.pop((req["user_id"], req["server_id"]), None),
+            list_user_servers=lambda req: [s for u, s in oauth_tokens if u == req["user_id"]],
+        )
 
         class RecordsStore:
             """Object-based custom store verifying method dispatch."""
@@ -199,6 +206,15 @@ class TypedProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             await _invoke_binding("durabilityCodec", "default", "store.durability.decode", encoded),
             {"value": {"ok": 1}},
+        )
+        await _invoke_binding("mcpOAuthStore", "default", "store.mcp_oauth.put_token", {"user_id": "u1", "server_id": "github", "token": {"access_token": "tok-1"}})
+        self.assertEqual(
+            await _invoke_binding("mcpOAuthStore", "default", "store.mcp_oauth.get_token", {"user_id": "u1", "server_id": "github"}),
+            {"token": {"access_token": "tok-1"}},
+        )
+        self.assertEqual(
+            await _invoke_binding("mcpOAuthStore", "default", "store.mcp_oauth.pop_flow", {"state": "st1"}),
+            {"unsupported": True},
         )
         self.assertEqual(
             await _invoke_binding("customStore", "records", "store.custom", {"store": "records", "method": "lookup", "args": {"id": 9}}),

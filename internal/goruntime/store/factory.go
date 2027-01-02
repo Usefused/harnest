@@ -56,13 +56,10 @@ func NewSessionStore(ctx context.Context, spec *agentir.StorageBackendSpec) (con
 	}
 }
 
-// unregisteredBackendError formats an actionable opt-in package hint for postgres/redis or an unsupported-kind error.
+// unregisteredBackendError formats bring-your-own-DB guidance for external backends or an unsupported-kind error.
 func unregisteredBackendError(kind, raw string) error {
-	if kind == "postgres" || kind == "postgresql" {
-		return fmt.Errorf("storage backend %q is not bundled in the default CLI (use sdk/go/stores/postgres or rebuild with -tags harnest_postgres)", raw)
-	}
-	if kind == "redis" {
-		return fmt.Errorf("storage backend %q is not bundled in the default CLI (use sdk/go/stores/redis or rebuild with -tags harnest_redis)", raw)
+	if kind == "postgres" || kind == "postgresql" || kind == "redis" {
+		return fmt.Errorf("storage backend %q is not built into Harnest core; register your database via lifecycle.sessionStore (or sdk/go/stores/%s in Go)", raw, strings.TrimSuffix(kind, "ql"))
 	}
 	return fmt.Errorf("unsupported storage backend kind %q", raw)
 }
@@ -123,7 +120,7 @@ func PlaceStorage(storage agentir.StorageRuntimeSpec, dir string) agentir.Storag
 		&storage.Sessions: DefaultSQLitePath, &storage.Memory: DefaultMemorySQLitePath,
 		&storage.Durability: DefaultDurabilitySQLitePath, &storage.Feedback: DefaultFeedbackSQLitePath,
 		&storage.Evals: DefaultEvalsSQLitePath, &storage.Skills: DefaultSkillsSQLitePath,
-		&storage.Assets: DefaultAssetsPath,
+		&storage.MCPOAuth: DefaultMCPOAuthSQLitePath, &storage.Assets: DefaultAssetsPath,
 	} {
 		*spec = placeBackend(*spec, dir, fallback)
 	}

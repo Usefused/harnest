@@ -71,7 +71,7 @@ func BindProvider(opts *goruntime.BuildOptions, b agentir.BindingSpec, id string
 	bridge := &Bridge{provider: p}
 	switch b.Kind {
 	// Reuse the existing typed store and capability proxies for both protocols.
-	case "sessionStore", "assetStore", "memoryStore", "durabilityStore", "durabilityCodec", "customStore":
+	case "sessionStore", "assetStore", "memoryStore", "durabilityStore", "durabilityCodec", "mcpOAuthStore", "customStore":
 		return bridge.bindStore(opts)
 	case "skillSource", "sandboxProvider", "credentialProvider", "spanExporter":
 		return bridge.bindService(opts)
@@ -103,10 +103,16 @@ func (b *Bridge) bindStore(o *goruntime.BuildOptions) error {
 	p := b.provider
 	taken := map[string]bool{"sessionStore": o.SessionStore != nil, "assetStore": o.AssetStore != nil,
 		"memoryStore": o.MemoryStore != nil, "durabilityStore": o.DurabilityStore != nil,
-		"durabilityCodec": o.DurabilityCodec != nil, "customStore": o.CustomStores[p.Name] != nil}
+		"durabilityCodec": o.DurabilityCodec != nil, "mcpOAuthStore": o.MCPOAuthTokenStore != nil,
+		"customStore": o.CustomStores[p.Name] != nil}
 	// Selecting a second owner could silently route data into a different store.
 	if taken[p.Kind] {
 		return fmt.Errorf("%s %q already configured", p.Kind, p.Name)
+	}
+	// Bind portable MCP OAuth stores directly without legacy Go-only HTTP bridge capabilities.
+	if p.Kind == "mcpOAuthStore" {
+		o.MCPOAuthTokenStore = newMCPOAuthStoreProxy(p)
+		return nil
 	}
 	caps := Capabilities{SessionStore: p.Kind == "sessionStore", AssetStore: p.Kind == "assetStore",
 		MemoryStore: p.Kind == "memoryStore", DurabilityStore: p.Kind == "durabilityStore", DurabilityCodec: p.Kind == "durabilityCodec"}

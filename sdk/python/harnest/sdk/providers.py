@@ -92,6 +92,16 @@ _CODEC_ROUTES: dict[str, _Route] = {
     "store.durability.encode": ("encode", lambda _d: {}, lambda o, _d: {"data": _encode_base64_wire(o)}, False),
     "store.durability.decode": _wrap("decode", "value"),
 }
+_MCP_OAUTH_ROUTES: dict[str, _Route] = {
+    "store.mcp_oauth.get_token": _wrap("get_token", "token"),
+    "store.mcp_oauth.put_token": _void("put_token"),
+    "store.mcp_oauth.delete_token": _void("delete_token"),
+    "store.mcp_oauth.list_user_servers": _wrap("list_user_servers", "servers", default_out=[]),
+    "store.mcp_oauth.put_flow": ("put_flow", lambda _d: {"unsupported": True}, lambda _o, _d: {}, False),
+    "store.mcp_oauth.pop_flow": _wrap("pop_flow", "flow", empty_fallback={"unsupported": True}),
+    "store.mcp_oauth.abort_flow": ("abort_flow", lambda _d: {"unsupported": True}, lambda _o, _d: {}, False),
+    "store.mcp_oauth.delete_user_flows": ("delete_user_flows", lambda _d: {"unsupported": True}, lambda _o, _d: {}, False),
+}
 _SKILL_ROUTES: dict[str, _Route] = {
     "skill.list": _direct("list", {"items": []}),
     "skill.load": _direct("load", {}),
@@ -254,6 +264,10 @@ class _ProviderMixin:
     def durability_codec(self, codec: Any = None, **kwargs: Any) -> None:
         """Register a custom checkpoint serialization codec requiring both encode and decode."""
         self._bind_multi_op("durabilityCodec", "default", codec, kwargs, _CODEC_ROUTES, required=("encode", "decode"))
+
+    def mcp_oauth_store(self, store: Any = None, **kwargs: Any) -> None:
+        """Register a bring-your-own-DB store for per-user MCP OAuth 2.1 tokens and optional multi-replica PKCE flows."""
+        self._bind_multi_op("mcpOAuthStore", "default", store, kwargs, _MCP_OAUTH_ROUTES)
 
     def custom_store(self, name: str, handler: Any = None) -> Any:
         """Register a named custom store (callable, method dict, or object) for ctx.storage(name)."""

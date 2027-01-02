@@ -224,13 +224,13 @@ These ratings cover running steps. Recording an outcome from a tool is a separat
 
 ## Application providers
 
-The [22 IR binding kinds](../../internal/agentir/bindings.go) describe services the application supplies to the runtime. Each binding is lowered to a private unit. Listener-only services require an HTTP request.
+The [23 IR binding kinds](../../internal/agentir/bindings.go) describe services the application supplies to the runtime. Each binding is lowered to a private unit. Listener-only services require an HTTP request.
 
 | Names | Go C | Py C | TS C | Go E | Py E | TS E |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: |
 | `modelProvider`, `modelLifecycle` | Full | Full | Full | Full | Full | Full |
 | `tokenCounter`, `tokenObserver`, `toolSelector`, `requestTransform` | Full | Full | Full | Full | Full | Full |
-| `sessionStore`, `assetStore`, `memoryStore`, `customStore` | Full | Full | Full | Full | Full | Full |
+| `sessionStore`, `assetStore`, `memoryStore`, `mcpOAuthStore`, `customStore` | Full | Full | Full | Full | Full | Full |
 | `durabilityStore`, `durabilityCodec` | Full | Full | Full | Full | Full | Full |
 | `credentialProvider`, `skillSource`, `sandboxProvider` | Full | Full | Full | Full | Full | Full |
 | `resource`, `spanExporter` | Full | Full | Full | Full | Full | Full |

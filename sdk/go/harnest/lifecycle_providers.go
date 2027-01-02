@@ -71,6 +71,77 @@ type DurabilityCodecHooks struct {
 	Decode func(ctx *Ctx, data []byte) (any, error)
 }
 
+// MCPOAuthToken carries one end user's OAuth 2.1 credentials and refresh metadata for a remote MCP server.
+// String and GoString redact secret fields so accidental logging never leaks tokens.
+type MCPOAuthToken struct {
+	AccessToken  string    `json:"access_token"`
+	RefreshToken string    `json:"refresh_token,omitempty"`
+	ClientSecret string    `json:"client_secret,omitempty"`
+	TokenType    string    `json:"token_type,omitempty"`
+	Scope        string    `json:"scope,omitempty"`
+	ExpiresAt    time.Time `json:"expires_at,omitempty"`
+	ClientID     string    `json:"client_id,omitempty"`
+	TokenURL     string    `json:"token_url,omitempty"`
+	RevokeURL    string    `json:"revoke_url,omitempty"`
+	Resource     string    `json:"resource,omitempty"`
+	AuthMethod   string    `json:"auth_method,omitempty"`
+}
+
+// String returns a redacted summary so fmt logging never prints raw OAuth tokens.
+func (t MCPOAuthToken) String() string {
+	return fmt.Sprintf("MCPOAuthToken{access:%s, refresh:%s, expiresAt:%s}", RedactedCredentialValue, RedactedCredentialValue, t.ExpiresAt.UTC().Format(time.RFC3339))
+}
+
+// GoString returns a redacted summary so %#v formatting never prints raw OAuth tokens.
+func (t MCPOAuthToken) GoString() string { return t.String() }
+
+// MCPOAuthPendingFlow carries one single-use PKCE handshake for multi-replica callback completion.
+type MCPOAuthPendingFlow struct {
+	State        string    `json:"state"`
+	UserID       string    `json:"user_id"`
+	ServerID     string    `json:"server_id"`
+	CodeVerifier string    `json:"code_verifier"`
+	RedirectURI  string    `json:"redirect_uri"`
+	ReturnURL    string    `json:"return_url,omitempty"`
+	Resource     string    `json:"resource,omitempty"`
+	ClientID     string    `json:"client_id"`
+	ClientSecret string    `json:"client_secret,omitempty"`
+	AuthMethod   string    `json:"auth_method,omitempty"`
+	TokenURL     string    `json:"token_url"`
+	RevokeURL    string    `json:"revoke_url,omitempty"`
+	Scopes       []string  `json:"scopes,omitempty"`
+	ExpiresAt    time.Time `json:"expires_at"`
+}
+
+// String returns a redacted summary so logging a pending PKCE flow never prints verifiers or secrets.
+func (f MCPOAuthPendingFlow) String() string {
+	return fmt.Sprintf("MCPOAuthPendingFlow{server:%q, user:%q, verifier:%s, expiresAt:%s}", f.ServerID, f.UserID, RedactedCredentialValue, f.ExpiresAt.UTC().Format(time.RFC3339))
+}
+
+// GoString returns a redacted summary so %#v formatting never prints PKCE verifiers or secrets.
+func (f MCPOAuthPendingFlow) GoString() string { return f.String() }
+
+// MCPOAuthStoreHooks implements bring-your-own-DB per-user MCP OAuth token (and optional multi-replica PKCE flow) storage.
+type MCPOAuthStoreHooks struct {
+	GetToken        func(ctx *Ctx, userID, serverID string) (*MCPOAuthToken, error)
+	PutToken        func(ctx *Ctx, userID, serverID string, tok *MCPOAuthToken) error
+	DeleteToken     func(ctx *Ctx, userID, serverID string) error
+	ListUserServers func(ctx *Ctx, userID string) ([]string, error)
+	PutFlow         func(ctx *Ctx, flow MCPOAuthPendingFlow) error
+	PopFlow         func(ctx *Ctx, state string) (*MCPOAuthPendingFlow, error)
+	AbortFlow       func(ctx *Ctx, serverID, state string) error
+	DeleteUserFlows func(ctx *Ctx, userID, serverID string) error
+}
+
+// wireMCPOAuthInput decodes private bridge payloads for store.mcp_oauth.* operations.
+type wireMCPOAuthInput struct {
+	UserID   string               `json:"user_id"`
+	ServerID string               `json:"server_id"`
+	State    string               `json:"state"`
+	Token    *MCPOAuthToken       `json:"token"`
+	Flow     *MCPOAuthPendingFlow `json:"flow"`
+}
+
 // CustomStoreRequest carries the store name, invoked method, and JSON arguments for Lifecycle.CustomStore.
 type CustomStoreRequest struct {
 	Store  string         `json:"store"`
@@ -577,4 +648,42 @@ func (l LifecycleNamespace) EvalExporter(fn func(ctx *Ctx, event map[string]any)
 	l.bindSingleOp("evalExporter", "eval.export", "default", func(c *Ctx, raw map[string]any) (any, error) {
 		return nil, fn(c, raw)
 	})
+}
+
+// MCPOAuthStore registers a bring-your-own-DB store for per-user MCP OAuth 2.1 tokens and optional multi-replica PKCE flows.
+func (l LifecycleNamespace) MCPOAuthStore(hooks MCPOAuthStoreHooks) {
+	empty := map[string]any{}
+	unsupported := map[string]any{"unsupported": true}
+	l.target().bindProvider("mcpOAuthStore", "default", dispatchProviderOp("mcpOAuthStore", map[string]providerOpHandler{
+		"store.mcp_oauth.get_token": opDecode(empty, hooks.GetToken != nil, func(c *Ctx, in wireMCPOAuthInput) (any, error) {
+			tok, err := hooks.GetToken(c, in.UserID, in.ServerID)
+			return map[string]any{"token": tok}, err
+		}),
+		"store.mcp_oauth.put_token": opDecode(nil, hooks.PutToken != nil, func(c *Ctx, in wireMCPOAuthInput) (any, error) {
+			return nil, hooks.PutToken(c, in.UserID, in.ServerID, in.Token)
+		}),
+		"store.mcp_oauth.delete_token": opDecode(nil, hooks.DeleteToken != nil, func(c *Ctx, in wireMCPOAuthInput) (any, error) {
+			return nil, hooks.DeleteToken(c, in.UserID, in.ServerID)
+		}),
+		"store.mcp_oauth.list_user_servers": opDecode(map[string]any{"servers": []string{}}, hooks.ListUserServers != nil, func(c *Ctx, in wireMCPOAuthInput) (any, error) {
+			servers, err := hooks.ListUserServers(c, in.UserID)
+			return map[string]any{"servers": servers}, err
+		}),
+		"store.mcp_oauth.put_flow": opDecode(unsupported, hooks.PutFlow != nil, func(c *Ctx, in wireMCPOAuthInput) (any, error) {
+			if in.Flow == nil {
+				return nil, fmt.Errorf("missing pending oauth flow payload")
+			}
+			return empty, hooks.PutFlow(c, *in.Flow)
+		}),
+		"store.mcp_oauth.pop_flow": opDecode(unsupported, hooks.PopFlow != nil, func(c *Ctx, in wireMCPOAuthInput) (any, error) {
+			flow, err := hooks.PopFlow(c, in.State)
+			return map[string]any{"flow": flow}, err
+		}),
+		"store.mcp_oauth.abort_flow": opDecode(unsupported, hooks.AbortFlow != nil, func(c *Ctx, in wireMCPOAuthInput) (any, error) {
+			return empty, hooks.AbortFlow(c, in.ServerID, in.State)
+		}),
+		"store.mcp_oauth.delete_user_flows": opDecode(unsupported, hooks.DeleteUserFlows != nil, func(c *Ctx, in wireMCPOAuthInput) (any, error) {
+			return empty, hooks.DeleteUserFlows(c, in.UserID, in.ServerID)
+		}),
+	}))
 }

@@ -76,6 +76,16 @@ const ROUTES = {
     "store.durability.encode": { method: "encode", fallback: () => ({}), adapt: (out) => ({ data: encodeBase64Wire(out) }) },
     "store.durability.decode": wrapRoute("decode", "value"),
   },
+  mcpOAuthStore: {
+    "store.mcp_oauth.get_token": wrapRoute("getToken", "token"),
+    "store.mcp_oauth.put_token": voidRoute("putToken"),
+    "store.mcp_oauth.delete_token": voidRoute("deleteToken"),
+    "store.mcp_oauth.list_user_servers": wrapRoute("listUserServers", "servers", []),
+    "store.mcp_oauth.put_flow": { method: "putFlow", fallback: () => ({ unsupported: true }), adapt: () => ({}) },
+    "store.mcp_oauth.pop_flow": { method: "popFlow", fallback: () => ({ unsupported: true }), adapt: (out) => ({ flow: out ?? null }) },
+    "store.mcp_oauth.abort_flow": { method: "abortFlow", fallback: () => ({ unsupported: true }), adapt: () => ({}) },
+    "store.mcp_oauth.delete_user_flows": { method: "deleteUserFlows", fallback: () => ({ unsupported: true }), adapt: () => ({}) },
+  },
   skillSource: {
     "skill.list": directRoute("list", () => ({ items: [] })),
     "skill.load": directRoute("load", () => ({})),
@@ -166,6 +176,8 @@ export function createProviderMethods(bindProvider, configureApp) {
     durabilityStore: (hooks) => bindMultiOp("durabilityStore", "default", hooks),
     /** Register a custom checkpoint serialization codec requiring both encode and decode. */
     durabilityCodec: (hooks) => bindMultiOp("durabilityCodec", "default", hooks, ["encode", "decode"]),
+    /** Register a bring-your-own-DB store for per-user MCP OAuth 2.1 tokens and optional multi-replica PKCE flows. */
+    mcpOAuthStore: (hooks) => bindMultiOp("mcpOAuthStore", "default", hooks),
 
     /** Register a named custom store (dispatcher function or method map) callable via ctx.storage(name). */
     customStore(name, handler) {
