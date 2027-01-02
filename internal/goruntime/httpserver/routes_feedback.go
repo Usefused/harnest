@@ -1357,10 +1357,10 @@ func strictNonNegativeInt(raw any) (int, bool) {
 	}
 }
 
-// mirrorVoteToFeedbackStore writes a FeedbackRecord to s.feedback when a FeedbackStore backend is wired.
+// mirrorVoteToFeedbackStore writes a FeedbackRecord to s.feedback only when no DurableFeedbackStore handles persistence.
 func (s *Server) mirrorVoteToFeedbackStore(r *http.Request, userID, sessID, respID string, vote *feedbackVoteWire) {
-	// Skip persistence when no external FeedbackStore was configured or vote is nil.
-	if s.feedback == nil || vote == nil {
+	// Skip legacy mirroring when DurableFeedbackStore already persisted the vote, no legacy FeedbackStore is wired, or vote is nil.
+	if s.durableFeedback != nil || s.feedback == nil || vote == nil {
 		return
 	}
 	meta := map[string]any{}
